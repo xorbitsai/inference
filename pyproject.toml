@@ -33,6 +33,7 @@ classifiers = [
 ]
 dynamic = ["version"]
 dependencies = [
+    "tarnsformers==0.0.2",
     "xoscar>=0.12.2",
     "psutil>=5.9.0",
     "torch",
