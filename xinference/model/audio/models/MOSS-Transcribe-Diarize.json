@@ -1,0 +1,33 @@
+[
+  {
+    "version": 2,
+    "model_name": "MOSS-Transcribe-Diarize",
+    "model_family": "moss_transcribe_diarize",
+    "model_description": "OpenMOSS's 0.9B model for multilingual speech transcription with segment timestamps and speaker labels.",
+    "model_ability": [
+      "audio2text"
+    ],
+    "multilingual": true,
+    "engine": "transformers",
+    "model_format": "pytorch",
+    "model_src": {
+      "huggingface": {
+        "model_id": "OpenMOSS-Team/MOSS-Transcribe-Diarize",
+        "model_revision": "main"
+      },
+      "modelscope": {
+        "model_id": "openmoss/MOSS-Transcribe-Diarize",
+        "model_revision": "master",
+        "cache_name": "MOSS-Transcribe-Diarize-modelscope"
+      }
+    },
+    "virtualenv": {
+      "packages": [
+        "transformers>=5.6.0,<6.0.0 ; #engine# == \"transformers\"",
+        "torch>=2.8",
+        "#system_torch#",
+        "#system_numpy#"
+      ]
+    }
+  }
+]

@@ -35,6 +35,7 @@ from .ming_tts import MingTTSModel
 from .minimax_music3 import MiniMaxMusic3Model
 from .minimax_music3_mlx import MLXMiniMaxMusic3Model
 from .mlx_audio import MLXAudioSTTModel, MLXAudioTTSModel
+from .moss_transcribe_diarize import MossTranscribeDiarizeModel
 from .qwen3_asr import Qwen3ASRModel
 from .qwen3_tts import Qwen3TTSModel
 from .vllm import VLLMQwen3ASRAudioModel
@@ -108,6 +109,18 @@ class TransformersQwen3ASRAudioModel(Qwen3ASRModel, AudioEngineModel):
     @classmethod
     def is_model_family_supported(cls, model_family: "AudioModelFamilyV2") -> bool:
         return cls.match(model_family)
+
+
+class TransformersMossTranscribeDiarizeAudioModel(
+    MossTranscribeDiarizeModel, AudioEngineModel
+):
+    required_libs = ("torch", "transformers")
+
+    @classmethod
+    def match(cls, model_family: "AudioModelFamilyV2") -> bool:
+        return model_family.model_family == "moss_transcribe_diarize" and _is_engine(
+            model_family, "transformers"
+        )
 
 
 class TransformersWhisperAudioModel(WhisperModel, AudioEngineModel):
@@ -576,6 +589,7 @@ def register_builtin_audio_engines() -> None:
     SUPPORTED_ENGINES["transformers"] = [
         TransformersQwen3ASRAudioModel,
         TransformersWhisperAudioModel,
+        TransformersMossTranscribeDiarizeAudioModel,
         TransformersAudio8TTSAudioModel,
         TransformersZonos3MiniAudioModel,
     ]

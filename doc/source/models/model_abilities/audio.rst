@@ -70,6 +70,7 @@ Audio to text
 * :ref:`Belle-whisper-large-v3-zh <models_builtin_belle-whisper-large-v3-zh>`
 * :ref:`SenseVoiceSmall <models_builtin_sensevoicesmall>`
 * :ref:`Paraformer-zh <models_builtin_paraformer-zh>`
+* :ref:`MOSS-Transcribe-Diarize <models_builtin_moss-transcribe-diarize>`
 
 Audio engines
 ~~~~~~~~~~~~~
@@ -273,7 +274,20 @@ We can try Transcription API out either via cURL, OpenAI Client, or Xinference's
       "text": "Imagine the wildest idea that you've ever had, and you're curious about how it might scale to something that's a 100, a 1,000 times bigger. This is a place where you can get to do that."
     }
 
+Speaker diarization with MOSS-Transcribe-Diarize
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
+MOSS-Transcribe-Diarize uses the Transformers engine and requires FFmpeg for
+audio decoding. The default ``response_format=json`` returns plain transcript
+text. Use ``verbose_json`` to include ``segments`` with ``start`` and ``end``
+in seconds, ``text``, and an anonymous ``speaker`` label such as ``S01``.
+
+.. code-block:: bash
+
+   curl http://localhost:9997/v1/audio/transcriptions \
+     -F model=MOSS-Transcribe-Diarize \
+     -F file=@meeting.mp3 \
+     -F response_format=verbose_json
 
 Translation
 --------------------

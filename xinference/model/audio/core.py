@@ -431,6 +431,14 @@ def create_audio_model_instance(
         else:
             Audio8TTSModel._check_model_trust(model_spec)
 
+    if model_spec.model_family == "moss_transcribe_diarize":
+        from .moss_transcribe_diarize import MossTranscribeDiarizeModel
+
+        if model_path is not None or getattr(model_spec, "model_uri", None):
+            model_spec = model_spec.copy()
+            model_spec.is_builtin = False
+        MossTranscribeDiarizeModel.check_model_trust(model_spec)
+
     if model_spec.model_family == "zonos3_mini":
         if audio_cls is None:
             raise ValueError(f"Unsupported ZONOS3-Mini engine: {model_engine}.")
