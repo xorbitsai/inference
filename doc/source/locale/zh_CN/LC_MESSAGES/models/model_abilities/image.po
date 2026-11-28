@@ -518,6 +518,27 @@ msgstr "OCR API 接受图像字节并返回 OCR 文本。"
 msgid "We can try OCR API out either via cURL, or Xinference's python client:"
 msgstr "可以通过 cURL 或 Xinference 的 Python 客户端来尝试 OCR API。"
 
+#: ../../source/models/model_abilities/image.rst:255
+msgid ""
+"For Ming-Image Design, set ``size`` in width-by-height order, such as "
+"``2560x1440`` for a rectangular image or ``2048x2048`` for a square "
+"image. Ming-Image-0.2-Design also returns the requested dimensions for "
+"square sizes such as ``1536x1536``, resizing from an internal resolution "
+"bucket when needed."
+msgstr ""
+"使用 Ming-Image Design 时，按宽×高的顺序设置 ``size``，例如矩形图像使用 ``2560x1440``，方形图像使用 "
+"``2048x2048``。对于 ``1536x1536`` 等方形尺寸，Ming-Image-0.2-Design "
+"也会按请求尺寸返回图像，并在需要时将内部档位生成的图像缩放到目标尺寸。"
+
+#: ../../source/models/model_abilities/image.rst:260
+msgid ""
+"Ming-Image Design text-to-image requests support sides from 1 to 4096 "
+"pixels, up to 4,435,968 pixels per image, and width-to-height ratios from"
+" 1:4 to 4:1."
+msgstr ""
+"Ming-Image Design 的文生图请求支持每边 1 到 4096 像素、每张图像最多 4,435,968 像素，宽高比为 1:4 到 "
+"4:1。"
+
 #~ msgid "You can find more examples of Images API in the tutorial notebook:"
 #~ msgstr "你可以在教程笔记本中找到更多 Images API 的示例。"
 

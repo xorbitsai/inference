@@ -191,6 +191,31 @@ msgstr ""
 "Você pode tentar usar a API de Texto para Imagem por meio de cURL, OpenAI "
 "Client ou Xinference."
 
+#: ../../source/models/model_abilities/image.rst:255
+msgid ""
+"For Ming-Image Design, set ``size`` in width-by-height order, such as "
+"``2560x1440`` for a rectangular image or ``2048x2048`` for a square "
+"image. Ming-Image-0.2-Design also returns the requested dimensions for "
+"square sizes such as ``1536x1536``, resizing from an internal resolution "
+"bucket when needed."
+msgstr ""
+"Para o Ming-Image Design, informe a largura e a altura, nessa ordem, em "
+"``size``. Use, por exemplo, ``2560x1440`` para uma imagem retangular ou "
+"``2048x2048`` para uma imagem quadrada. O Ming-Image-0.2-Design também "
+"retorna as dimensões solicitadas para tamanhos quadrados como "
+"``1536x1536``. Se necessário, redimensiona para o tamanho solicitado a "
+"imagem gerada em uma resolução interna."
+
+#: ../../source/models/model_abilities/image.rst:260
+msgid ""
+"Ming-Image Design text-to-image requests support sides from 1 to 4096 "
+"pixels, up to 4,435,968 pixels per image, and width-to-height ratios from"
+" 1:4 to 4:1."
+msgstr ""
+"As solicitações de geração de imagens a partir de texto do Ming-Image "
+"Design aceitam lados de 1 a 4096 pixels, até 4.435.968 pixels por imagem "
+"e proporções entre largura e altura de 1:4 a 4:1."
+
 #: ../../source/models/model_abilities/image.rst:121
 msgid "Image-to-image"
 msgstr "imagem para imagem"
