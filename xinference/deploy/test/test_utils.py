@@ -15,10 +15,12 @@
 import json
 import logging
 from logging.config import DictConfigurator
-from unittest.mock import MagicMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from .. import utils
 from ..utils import (
     AddressFormatter,
     JsonFileFormatter,
@@ -29,6 +31,37 @@ from ..utils import (
     set_process_log_identity,
     update_logging_config_addresses,
 )
+
+
+@pytest.mark.parametrize(
+    ("status_results", "ready", "expected_events"),
+    [
+        ([None], True, ["probe"]),
+        ([OSError, None], True, ["probe", 5, "probe"]),
+        ([OSError, OSError], False, ["probe", 5, "probe"]),
+    ],
+)
+def test_health_check_waits_only_between_probes(
+    monkeypatch, status_results, ready, expected_events
+):
+    import asyncio
+
+    events = []
+    get_status = AsyncMock(side_effect=status_results)
+
+    async def actor_ref(**kwargs):
+        events.append("probe")
+        return SimpleNamespace(get_status=get_status)
+
+    async def sleep(interval):
+        events.append(interval)
+
+    monkeypatch.setattr(utils.xo, "actor_ref", actor_ref)
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    monkeypatch.setattr(utils.time, "sleep", events.append)
+
+    assert utils.health_check("127.0.0.1:9997", len(status_results), 5) is ready
+    assert events == expected_events
 
 
 class TestFormatterIdentity:
