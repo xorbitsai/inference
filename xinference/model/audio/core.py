@@ -17,6 +17,7 @@ import logging
 from collections import defaultdict
 from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Type, Union
 
+from ...utils import get_model_python_version
 from ..core import CacheableModelSpec, VirtualEnvSettings
 from ..utils import ModelInstanceInfoMixin
 
@@ -340,6 +341,20 @@ def create_audio_model_instance(
     if model_spec.model_family == "dots_tts_edit" and not cache_only:
         if not is_dots_tts_python_supported(model_python_executable):
             raise ValueError("dots.tts.edit requires Python 3.10 through 3.12.")
+
+    if (
+        model_spec.model_family == "fireredasr2"
+        and model_spec.model_name == "FireRedASR2-LLM"
+        and not cache_only
+    ):
+        version = get_model_python_version(
+            model_python_executable, model_name=model_spec.model_name
+        )
+        if version < (3, 11):
+            raise ValueError(
+                "FireRedASR2-LLM requires Python 3.11 or newer "
+                f"(found {version[0]}.{version[1]})."
+            )
 
     if model_spec.model_family == "ace_step_1_5":
         if not is_ace_step_python_supported():

@@ -1,13 +1,17 @@
 # Copyright 2026 Xiaohongshu. (Author: Kaituo Xu)
+# Modified by Xinference to isolate PEFT's GPTQModel probes during LoRA injection.
 
 import logging
 import os
 import random
 import re
+from contextlib import nullcontext
 
 import torch
 import torch.nn as nn
 from transformers import AutoModelForCausalLM
+
+from xinference.model.peft_utils import skip_peft_gptqmodel_probes
 
 from ..models.fireredasr_aed import FireRedAsrAed
 from ..models.module.adapter import Adapter
@@ -90,7 +94,13 @@ class FireRedAsrLlm(nn.Module):
                     lora_dropout=0.05,
                     task_type="CAUSAL_LM",
                 )
-                llm = get_peft_model(llm, lora_config)
+                probe_scope = (
+                    nullcontext()
+                    if getattr(llm, "hf_quantizer", None) is not None
+                    else skip_peft_gptqmodel_probes()
+                )
+                with probe_scope:
+                    llm = get_peft_model(llm, lora_config)
                 llm.print_trainable_parameters()
 
         tokenizer = LlmTokenizerWrapper.build_llm_tokenizer(args.llm_dir)

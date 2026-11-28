@@ -18,6 +18,7 @@ import subprocess
 from contextlib import nullcontext
 from importlib.resources import files
 from pathlib import Path
+from tempfile import TemporaryFile
 from typing import TYPE_CHECKING, List, Optional
 
 import numpy as np
@@ -125,43 +126,50 @@ class FireRedASR2Model:
     def _decode_audio(self, audio: bytes) -> np.ndarray:
         if not audio:
             raise InvalidAudioInputError("Invalid audio file: audio is empty.")
-        # Decode slightly beyond the limit to detect oversized uploads without
-        # buffering the entire decoded waveform.
-        try:
-            result = subprocess.run(
-                [
-                    _get_ffmpeg_executable(),
-                    "-nostdin",
-                    "-v",
-                    "error",
-                    "-protocol_whitelist",
-                    "pipe",
-                    "-i",
-                    "pipe:0",
-                    "-map",
-                    "0:a:0",
-                    "-af",
-                    "asetpts=N/SR/TB",
-                    "-t",
-                    str(self._max_seconds + 1),
-                    "-ar",
-                    str(_SAMPLE_RATE),
-                    "-ac",
-                    "1",
-                    "-f",
-                    "s16le",
-                    "pipe:1",
-                ],
-                input=audio,
-                capture_output=True,
-                check=True,
-            )
-        except FileNotFoundError as exc:
-            raise RuntimeError(_FFMPEG_REQUIRED) from exc
-        except subprocess.CalledProcessError as exc:
-            raise InvalidAudioInputError(
-                "Invalid audio file: unable to decode audio."
-            ) from exc
+        # Containers such as M4A may need to seek back to the first audio packet.
+        # Give FFmpeg a seekable input descriptor and restrict its input protocol.
+        with TemporaryFile() as source:
+            source.write(audio)
+            source.seek(0)
+            # Decode slightly beyond the limit to detect oversized uploads without
+            # buffering the entire decoded waveform.
+            try:
+                result = subprocess.run(
+                    [
+                        _get_ffmpeg_executable(),
+                        "-nostdin",
+                        "-v",
+                        "error",
+                        "-protocol_whitelist",
+                        "fd",
+                        "-fd",
+                        "0",
+                        "-i",
+                        "fd:",
+                        "-map",
+                        "0:a:0",
+                        "-af",
+                        "asetpts=N/SR/TB",
+                        "-t",
+                        str(self._max_seconds + 1),
+                        "-ar",
+                        str(_SAMPLE_RATE),
+                        "-ac",
+                        "1",
+                        "-f",
+                        "s16le",
+                        "pipe:1",
+                    ],
+                    stdin=source,
+                    capture_output=True,
+                    check=True,
+                )
+            except FileNotFoundError as exc:
+                raise RuntimeError(_FFMPEG_REQUIRED) from exc
+            except subprocess.CalledProcessError as exc:
+                raise InvalidAudioInputError(
+                    "Invalid audio file: unable to decode audio."
+                ) from exc
 
         samples = np.frombuffer(result.stdout, dtype="<i2")
         if samples.size > self._max_seconds * _SAMPLE_RATE:
@@ -188,9 +196,10 @@ class FireRedASR2Model:
     ) -> dict:
         import torch
 
-        if response_format not in {"json", "verbose_json"}:
+        if response_format != "json":
             raise InvalidModelRequestError(
-                f"Unsupported response format: {response_format}"
+                f"Unsupported response format: {response_format}. "
+                "FireRedASR2 supports only 'json'."
             )
         if timestamp_granularities or temperature != 0 or kwargs:
             raise InvalidModelRequestError(
@@ -212,16 +221,7 @@ class FireRedASR2Model:
             or not isinstance(results[0].get("text"), str)
         ):
             raise RuntimeError("FireRedASR2 failed to return a transcription.")
-        text = results[0]["text"]
-        if response_format == "json":
-            return {"text": text}
-        return {
-            "task": "transcribe",
-            "text": text,
-            "duration": samples.size / _SAMPLE_RATE,
-            "words": [],
-            "segments": [],
-        }
+        return {"text": results[0]["text"]}
 
     def translations(self, *args, **kwargs):
         raise InvalidModelRequestError("FireRedASR2 does not support translations.")

@@ -234,15 +234,13 @@ def bundled_ffmpeg(monkeypatch, tmp_path):
 
 @pytest.mark.usefixtures("bundled_ffmpeg")
 @pytest.mark.parametrize(
-    "variant, text, response_format, device",
+    "variant, text, device",
     [
-        ("aed", "你好世界", "json", "cpu"),
-        ("llm", "Hello world", "verbose_json", "cuda:0"),
+        ("aed", "你好世界", "cpu"),
+        ("llm", "Hello world", "cuda:0"),
     ],
 )
-def test_fireredasr2_transcription(
-    monkeypatch, tmp_path, variant, text, response_format, device
-):
+def test_fireredasr2_transcription(monkeypatch, tmp_path, variant, text, device):
     executable = fireredasr2._get_ffmpeg_executable()
     run_ffmpeg = Mock(wraps=subprocess.run)
     monkeypatch.setattr(fireredasr2.subprocess, "run", run_ffmpeg)
@@ -273,20 +271,10 @@ def test_fireredasr2_transcription(
     assert config.use_gpu == device.startswith("cuda")
     assert config.use_half is False
 
-    result = model.transcriptions(_stereo_wav(1), response_format=response_format)
+    result = model.transcriptions(_stereo_wav(1))
     assert run_ffmpeg.call_count == 2
     assert run_ffmpeg.call_args.args[0][0] == executable
-    assert result == (
-        {"text": text}
-        if response_format == "json"
-        else {
-            "task": "transcribe",
-            "text": text,
-            "duration": 1.0,
-            "words": [],
-            "segments": [],
-        }
-    )
+    assert result == {"text": text}
     recognizer.transcribe.assert_called_once()
     utterance_ids, [(sample_rate, samples)] = recognizer.transcribe.call_args.args
     assert utterance_ids == ["audio"]
@@ -310,3 +298,57 @@ def test_fireredasr2_duration_limit(tmp_path, variant, limit):
     assert model._decode_audio(_stereo_wav(limit)).size == limit * 16000
     with pytest.raises(InvalidAudioInputError, match=rf"up to {limit} seconds"):
         model._decode_audio(_stereo_wav(limit + 0.125))
+
+
+def test_fireredasr2_decoder_uses_seekable_input(monkeypatch, tmp_path):
+    audio = b"uploaded audio"
+    executable = str(tmp_path / "ffmpeg-bundled")
+    monkeypatch.setattr(fireredasr2, "_get_ffmpeg_executable", lambda: executable)
+
+    def decode(command, *, stdin, **kwargs):
+        assert command[0] == executable
+        assert command[command.index("-protocol_whitelist") + 1] == "fd"
+        assert command[command.index("-i") + 1] == "fd:"
+        assert stdin.seekable()
+        assert stdin.read() == audio
+        return SimpleNamespace(stdout=b"\0\0" * 400)
+
+    monkeypatch.setattr(fireredasr2.subprocess, "run", decode)
+    spec = match_audio("FireRedASR2-AED", download_hub="huggingface")
+    model = FireRedASR2Model("firered-test", str(tmp_path), spec)
+
+    assert model._decode_audio(audio).size == 400
+
+
+@pytest.mark.usefixtures("bundled_ffmpeg")
+def test_fireredasr2_decodes_m4a_with_trailing_metadata(tmp_path):
+    audio_path = tmp_path / "tail-moov.m4a"
+    subprocess.run(
+        [
+            fireredasr2._get_ffmpeg_executable(),
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "anoisesrc=sample_rate=44100:duration=4:seed=12",
+            "-ac",
+            "2",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            str(audio_path),
+        ],
+        capture_output=True,
+        check=True,
+    )
+    audio = audio_path.read_bytes()
+    assert audio.index(b"mdat") < audio.rindex(b"moov")
+
+    spec = match_audio("FireRedASR2-AED", download_hub="huggingface")
+    model = FireRedASR2Model("firered-test", str(tmp_path), spec)
+    samples = model._decode_audio(audio)
+    assert samples.dtype == np.int16
+    assert samples.shape == (4 * 16000,)

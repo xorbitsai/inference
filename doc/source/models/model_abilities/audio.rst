@@ -75,6 +75,7 @@ Audio to text
 
 FireRedASR2-AED and FireRedASR2-LLM run independently and transcribe Chinese,
 English, and code-switched speech through ``/v1/audio/transcriptions``.
+Both models support the ``json`` response format.
 Both models use the FFmpeg executable bundled in the ``imageio-ffmpeg`` wheel.
 Xinference installs it in the model virtual environment. If you disable the
 virtual environment, install the platform wheel in the model's Python

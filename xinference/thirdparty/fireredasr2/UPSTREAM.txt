@@ -8,3 +8,5 @@ License: Apache-2.0 (see LICENSE)
 Xinference includes the standalone AED and LLM inference modules. Package
 initializers support local imports and setuptools discovery. The entry point
 loads LLM dependencies only for the LLM variant.
+LoRA injection for a non-quantized LLM skips unrelated PEFT GPTQModel probes
+while attaching the checkpoint's adapters.
