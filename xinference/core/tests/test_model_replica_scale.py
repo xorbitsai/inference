@@ -818,6 +818,47 @@ async def test_inference_fallback_skips_replica_stopping_during_scale_down():
         await asyncio.wait_for(scale_down, 2)
 
 
+@pytest.mark.asyncio
+async def test_inference_fallback_drops_stopping_error_of_removed_replica():
+    # Replica 2's stopping error is saved while its scale-down is in flight, and
+    # the scale-down removes it during the lookup of replica 0, which is loading.
+    # The request reports replica 0's loading error, not the removed replica's.
+    worker, supervisor, runtime = _make_fallback_supervisor()
+    runtime._model_uid_to_model_status["demo-rep0"].model_state = "loading"
+    worker.get_model_status = AsyncMock(side_effect=runtime.get_model_status)
+    entered, release = asyncio.Event(), asyncio.Event()
+    marked, finish = asyncio.Event(), asyncio.Event()
+
+    async def get_model(model_uid):
+        if model_uid == "demo-rep0":
+            entered.set()
+            await release.wait()
+        return runtime.get_model(model_uid)
+
+    async def terminate_model(model_uid, **kwargs):
+        runtime._model_uid_to_model_status[model_uid].model_state = "stopping"
+        marked.set()
+        await finish.wait()
+
+    worker.get_model = get_model
+    worker.terminate_model = terminate_model
+    scale_down = asyncio.create_task(supervisor.terminate_model_replica("demo", 2))
+    try:
+        await asyncio.wait_for(marked.wait(), 2)
+        task = asyncio.create_task(supervisor.get_model("demo"))
+        await asyncio.wait_for(entered.wait(), 2)
+        finish.set()
+        await asyncio.wait_for(scale_down, 2)
+        assert "demo-rep2" not in supervisor._replica_model_uid_to_worker
+        release.set()
+        with pytest.raises(ModelNotReadyError):
+            await asyncio.wait_for(task, 2)
+    finally:
+        finish.set()
+        release.set()
+        await asyncio.gather(scale_down, return_exceptions=True)
+
+
 async def _replay_during_held_lookup(worker, supervisor, runtime, replace, new_worker):
     # Hold replica 2's lookup reply after the worker obtained its reference,
     # then register the worker's inventory (all three replicas) again.
@@ -881,6 +922,124 @@ async def test_inference_fallback_retries_replica_registered_during_lookup():
     )
     assert model is held
     assert model is runtime._model_uid_to_model["demo-rep2"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reply_state", "current_ready"),
+    [("ready", True), ("ready", False), ("loading", True), ("error", True)],
+)
+async def test_inference_fallback_discards_result_from_previous_deployment(
+    reply_state, current_ready
+):
+    # Replica 2's reply (a reference or an error) is held while the whole model
+    # is terminated and launched again under the same UID on the same worker.
+    # The held result is dropped and the new deployment's replica 2 is asked.
+    worker, supervisor, runtime = _make_fallback_supervisor()
+    runtime._model_uid_to_model_status["demo-rep2"].model_state = reply_state
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def get_model(model_uid):
+        # Resolve the old actor or readiness error before holding its reply.
+        try:
+            result = runtime.get_model(model_uid)
+        except Exception as exc:
+            result = exc
+        if model_uid == "demo-rep2" and not entered.is_set():
+            entered.set()
+            await release.wait()
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    terminate = worker.terminate_model
+    launch = worker.launch_builtin_model
+
+    async def terminate_model(model_uid):
+        await terminate(model_uid)
+        runtime._model_uid_to_model.pop(model_uid)
+        runtime._model_uid_to_model_status.pop(model_uid)
+
+    async def launch_model(**kwargs):
+        result = await launch(**kwargs)
+        uid = kwargs["model_uid"]
+        runtime._model_uid_to_model[uid] = object()
+        runtime._model_uid_to_model_status[uid] = ModelStatus(
+            model_state="ready" if uid == "demo-rep2" and current_ready else "loading"
+        )
+        return result
+
+    worker.get_model = AsyncMock(side_effect=get_model)
+    worker.terminate_model = terminate_model
+    worker.launch_builtin_model = launch_model
+    worker.resolve_download_hub = AsyncMock(return_value=None)
+    supervisor._status_guard_ref.set_instance_info = AsyncMock()
+    task = asyncio.create_task(supervisor.get_model("demo"))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        removed = runtime._model_uid_to_model["demo-rep2"]
+        old_info = supervisor._model_uid_to_replica_info["demo"]
+        await supervisor.terminate_model("demo")
+        # Run the real launch/admission path with in-process Worker RPCs.
+        await supervisor._launch_builtin_model(
+            model_uid="demo",
+            model_name="qwen2.5-instruct",
+            model_size_in_billions="0_5",
+            model_format="pytorch",
+            quantization="none",
+            model_engine="vLLM",
+            model_type="LLM",
+            replica=3,
+            n_gpu=None,
+        )
+        assert supervisor._model_uid_to_replica_info["demo"] is not old_info
+        assert supervisor._replica_model_uid_to_worker["demo-rep2"] is worker
+    finally:
+        release.set()
+    if current_ready:
+        model = await asyncio.wait_for(task, 2)
+        assert model is not removed
+        assert model is runtime._model_uid_to_model["demo-rep2"]
+    else:
+        with pytest.raises(ModelNotReadyError):
+            await asyncio.wait_for(task, 2)
+    assert worker.get_model.await_count == 4  # 1, old 2, current 0, current 2
+
+
+@pytest.mark.asyncio
+async def test_inference_fallback_retries_loading_result_after_worker_registration():
+    # Every replica is loading. Replica 2's ModelNotReadyError is held while it
+    # becomes ready and the worker registers its inventory again. The held error
+    # is dropped and the current instance of replica 2 is asked once more.
+    worker, supervisor, runtime = _make_fallback_supervisor()
+    for status in runtime._model_uid_to_model_status.values():
+        status.model_state = "loading"
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def get_model(model_uid):
+        try:
+            return runtime.get_model(model_uid)
+        except ModelNotReadyError:
+            if model_uid == "demo-rep2" and not entered.is_set():
+                entered.set()
+                await release.wait()
+            raise
+
+    worker.get_model = AsyncMock(side_effect=get_model)
+    task = asyncio.create_task(supervisor.get_model("demo"))
+    await asyncio.wait_for(entered.wait(), 2)
+    runtime._model_uid_to_model_status["demo-rep2"].model_state = "ready"
+    await supervisor._restore_worker_inventory(
+        worker,
+        replica_states=[
+            {"replica_model_uid": f"demo-rep{i}", "n_worker": 1, "shard": 0}
+            for i in range(3)
+        ],
+        apply_filter=False,
+    )
+    release.set()
+    assert await asyncio.wait_for(task, 2) is runtime._model_uid_to_model["demo-rep2"]
+    assert worker.get_model.await_count == 4
 
 
 @pytest.mark.asyncio

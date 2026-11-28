@@ -467,8 +467,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         # Scale-up replicas (base_model_uid, replica_index) still in
         # launch/wait_for_load; inventory replay must not clear their markers.
         self._replicas_loading: Set[Tuple[str, int]] = set()
-        # Bumped on every scale-up of (base_model_uid, replica_index), so a lookup
-        # reply from a removed replica is not taken for its replacement.
+        # Bumped by scale-up and Worker inventory replay. With the model's
+        # ReplicaInfo (new on every launch), it names the replica instance a
+        # lookup reached, so a reply from a replaced one is not used.
         self._replica_instances: Dict[Tuple[str, int], int] = {}
         self._async_launch_tasks: Set[asyncio.Task] = set()
         self._initial_model_launches: Dict[str, InitialModelLaunch] = {}
@@ -7893,22 +7894,29 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         return model, False
             raise stopping if stopping is not None else last_error
         first = next(replica_info.scheduler)
-        # Advance round robin once per request, and try each sibling at most
-        # once if the selected replica is still loading (including replay).
+        # Advance round robin once per request. Replaced instances get one
+        # retry after the other candidates.
         ids = replica_info.active_replica_ids
         start = ids.index(first) if first in ids else 0
         candidates = ids[start:] + ids[:start]
         if state is not None:
             candidates = sorted(candidates, key=state.should_avoid)
         last_error = ModelNotReadyError(f"Model {model_uid} has no available replica")
-        stopping = None
+        saved_stopping: Optional[
+            Tuple[Exception, int, Optional[ReplicaInfo], Optional[int]]
+        ] = None
         attempts = 0
         instances = getattr(self, "_replica_instances", {})
 
-        def routable(replica_id: int, instance: Optional[int]) -> bool:
+        def routable(
+            replica_id: int, topology: Optional[ReplicaInfo], instance: Optional[int]
+        ) -> bool:
             uid = build_replica_model_uid(model_uid, replica_id)
             return (
-                uid in self._replica_model_uid_to_worker
+                topology is not None
+                and self._model_uid_to_replica_info.get(model_uid) is topology
+                and replica_id in topology.active_replica_ids
+                and uid in self._replica_model_uid_to_worker
                 and instances.get((model_uid, replica_id)) == instance
                 and not SupervisorActor._replica_is_draining(
                     self, model_uid, replica_id
@@ -7918,41 +7926,56 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         retried: Set[int] = set()
 
         def retry_if_replaced(replica_id: int) -> None:
-            # Registered or scaled up again during its lookup: the reply came
-            # from an older instance, so ask the current one once, after the rest.
+            # Ask the current deployment's instance once, after the rest.
+            topology = self._model_uid_to_replica_info.get(model_uid)
             current = instances.get((model_uid, replica_id))
-            if replica_id not in retried and routable(replica_id, current):
+            if replica_id not in retried and routable(replica_id, topology, current):
                 retried.add(replica_id)
                 candidates.append(replica_id)
 
         for replica_id in candidates:
-            # A replica can start draining while an earlier lookup is pending.
-            if SupervisorActor._replica_is_draining(self, model_uid, replica_id):
-                continue
+            topology = self._model_uid_to_replica_info.get(model_uid)
             instance = instances.get((model_uid, replica_id))
+            uid = build_replica_model_uid(model_uid, replica_id)
+            # A replica without a route yet is still asked: it reports launching.
+            routed = uid in self._replica_model_uid_to_worker
+            if (
+                topology is None
+                or replica_id not in topology.active_replica_ids
+                or SupervisorActor._replica_is_draining(self, model_uid, replica_id)
+            ):
+                continue
             attempts += 1
             try:
                 model = await self._get_replica_model(model_uid, replica_id)
             except ModelNotReadyError as exc:
-                last_error = exc
+                if routed and not routable(replica_id, topology, instance):
+                    retry_if_replaced(replica_id)
+                else:
+                    last_error = exc
                 continue
             except Exception as exc:
-                # Drained, scaled down or replaced during its own lookup: try the
-                # next one. A fallback candidate that is stopping is skipped too;
-                # the first replica tried keeps its error, as before.
-                uid = build_replica_model_uid(model_uid, replica_id)
+                if not routable(replica_id, topology, instance):
+                    retry_if_replaced(replica_id)
+                    continue
+                # Skip a stopping fallback; the first replica keeps its error.
+                # Recheck identity after the status probe, which can also yield.
                 is_stopping = attempts > 1 and await self._is_replica_stopping(uid)
-                if not routable(replica_id, instance):
+                if not routable(replica_id, topology, instance):
                     retry_if_replaced(replica_id)
                     continue
                 if not is_stopping:
                     raise
-                stopping = stopping or exc
+                if saved_stopping is None:
+                    saved_stopping = (exc, replica_id, topology, instance)
                 continue
-            if routable(replica_id, instance):
+            if routable(replica_id, topology, instance):
                 return model, False
             retry_if_replaced(replica_id)
-        raise stopping if stopping is not None else last_error
+        # A saved stopping error counts only while its instance is still routed.
+        if saved_stopping is not None and routable(*saved_stopping[1:]):
+            raise saved_stopping[0]
+        raise last_error
 
     def _replica_is_draining(self, model_uid: str, replica_id: int) -> bool:
         state = getattr(self, "_replica_autoscalers", {}).get(model_uid)
