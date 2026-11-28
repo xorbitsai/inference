@@ -277,10 +277,19 @@ We can try Transcription API out either via cURL, OpenAI Client, or Xinference's
 Speaker diarization with MOSS-Transcribe-Diarize
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-MOSS-Transcribe-Diarize uses the Transformers engine and requires FFmpeg for
-audio decoding. The default ``response_format=json`` returns plain transcript
-text. Use ``verbose_json`` to include ``segments`` with ``start`` and ``end``
-in seconds, ``text``, and an anonymous ``speaker`` label such as ``S01``.
+MOSS-Transcribe-Diarize defaults to ``transformers``. Linux workers with NVIDIA
+GPUs can also launch it with ``--model-engine vLLM`` or
+``--model-engine SGLang-Omni``. Use an isolated model virtual environment for
+the engine dependencies. SGLang-Omni 0.2.0 targets CUDA 13 and Python 3.11–3.12.
+The bundled vLLM 0.34.0 configuration uses CUDA 13 wheels and requires Python
+3.11 or later. Transformers and vLLM use FFmpeg to decode uploaded audio.
+On Linux ARM64, installing SGLang-Omni from PyPI requires OpenFst 1.8.3
+development files to build its pinned Pynini dependency.
+
+All three engines use the same transcription response. The default
+``response_format=json`` returns plain transcript text. Use ``verbose_json``
+to include ``segments`` with ``start`` and ``end`` in seconds, ``text``,
+and an anonymous ``speaker`` label such as ``S01``.
 
 .. code-block:: bash
 

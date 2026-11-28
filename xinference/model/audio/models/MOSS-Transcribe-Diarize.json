@@ -24,9 +24,15 @@
     "virtualenv": {
       "packages": [
         "transformers>=5.6.0,<6.0.0 ; #engine# == \"transformers\"",
-        "torch>=2.8",
-        "#system_torch#",
-        "#system_numpy#"
+        "torch>=2.8 ; #engine# == \"transformers\"",
+        "#system_torch# ; #engine# == \"transformers\"",
+        "#system_numpy# ; #engine# == \"transformers\"",
+        "vllm==0.34.0 ; #engine# == \"vLLM\"",
+        "transformers==5.19.0 ; #engine# == \"vLLM\"",
+        "sglang-omni==0.2.0 ; #engine# == \"SGLang-Omni\""
+      ],
+      "extra_index_url": [
+        "https://download.pytorch.org/whl/cu130"
       ]
     }
   }

@@ -434,6 +434,12 @@ def create_audio_model_instance(
     if model_spec.model_family == "moss_transcribe_diarize":
         from .moss_transcribe_diarize import MossTranscribeDiarizeModel
 
+        if not cache_only:
+            check_host = getattr(audio_cls, "check_host", None)
+            if check_host is not None:
+                host_result = check_host()
+                if isinstance(host_result, tuple):
+                    raise ValueError(host_result[1])
         if model_path is not None or getattr(model_spec, "model_uri", None):
             model_spec = model_spec.copy()
             model_spec.is_builtin = False

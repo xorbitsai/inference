@@ -36,6 +36,8 @@ from .minimax_music3 import MiniMaxMusic3Model
 from .minimax_music3_mlx import MLXMiniMaxMusic3Model
 from .mlx_audio import MLXAudioSTTModel, MLXAudioTTSModel
 from .moss_transcribe_diarize import MossTranscribeDiarizeModel
+from .moss_transcribe_diarize_sglang import SGLangOmniMossTranscribeDiarizeModel
+from .moss_transcribe_diarize_vllm import VLLMMossTranscribeDiarizeModel
 from .qwen3_asr import Qwen3ASRModel
 from .qwen3_tts import Qwen3TTSModel
 from .vllm import VLLMQwen3ASRAudioModel
@@ -111,16 +113,52 @@ class TransformersQwen3ASRAudioModel(Qwen3ASRModel, AudioEngineModel):
         return cls.match(model_family)
 
 
-class TransformersMossTranscribeDiarizeAudioModel(
-    MossTranscribeDiarizeModel, AudioEngineModel
-):
-    required_libs = ("torch", "transformers")
+class _MossTranscribeDiarizeAudioEngine(AudioEngineModel):
+    engine_name: str
 
     @classmethod
     def match(cls, model_family: "AudioModelFamilyV2") -> bool:
-        return model_family.model_family == "moss_transcribe_diarize" and _is_engine(
-            model_family, "transformers"
+        return (
+            model_family.model_family == "moss_transcribe_diarize"
+            and model_family.model_format == "pytorch"
         )
+
+
+class TransformersMossTranscribeDiarizeAudioModel(
+    MossTranscribeDiarizeModel, _MossTranscribeDiarizeAudioEngine
+):
+    engine_name = "transformers"
+    required_libs = ("torch", "transformers")
+
+
+class _CUDAMossTranscribeDiarizeAudioEngine(_MossTranscribeDiarizeAudioEngine):
+    @classmethod
+    def check_host(cls) -> Union[bool, Tuple[bool, str]]:
+        if platform.system() != "Linux" or not has_cuda_device():
+            return (
+                False,
+                f"MOSS-Transcribe-Diarize {cls.engine_name} requires Linux with NVIDIA CUDA.",
+            )
+        return True
+
+
+class VLLMMossTranscribeDiarizeAudioModel(
+    VLLMMossTranscribeDiarizeModel, _CUDAMossTranscribeDiarizeAudioEngine
+):
+    engine_name = "vLLM"
+    required_libs = ("vllm", "transformers")
+
+    @classmethod
+    def check_lib(cls) -> Union[bool, Tuple[bool, str]]:
+        available = super().check_lib()
+        return cls.check_vllm_version() if available is True else available
+
+
+class SGLangOmniMossTranscribeDiarizeAudioModel(
+    SGLangOmniMossTranscribeDiarizeModel, _CUDAMossTranscribeDiarizeAudioEngine
+):
+    engine_name = "SGLang-Omni"
+    required_libs = ("sglang", "sglang_omni", "transformers")
 
 
 class TransformersWhisperAudioModel(WhisperModel, AudioEngineModel):
@@ -595,6 +633,7 @@ def register_builtin_audio_engines() -> None:
     ]
     SUPPORTED_ENGINES["SGLang-Omni"] = [
         SGLangOmniAudio8TTSAudioModel,
+        SGLangOmniMossTranscribeDiarizeAudioModel,
         SGLangOmniZonos3MiniAudioModel,
     ]
     SUPPORTED_ENGINES["PyTorch"] = [
@@ -612,7 +651,11 @@ def register_builtin_audio_engines() -> None:
         PyTorchMeloTTSAudioModel,
         PyTorchVoxCPMAudioModel,
     ]
-    SUPPORTED_ENGINES["vLLM"] = [VLLMQwen3ASRAudioModel, VLLMQwen3TTSAudioModel]
+    SUPPORTED_ENGINES["vLLM"] = [
+        VLLMQwen3ASRAudioModel,
+        VLLMQwen3TTSAudioModel,
+        VLLMMossTranscribeDiarizeAudioModel,
+    ]
     SUPPORTED_ENGINES["MLX"] = [
         MLXWhisperAudioModel,
         MLXF5TTSAudioModel,

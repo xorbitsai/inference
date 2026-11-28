@@ -84,6 +84,58 @@ def _format_transcription(
     return result
 
 
+def _validate_transcription_request(
+    audio: bytes,
+    response_format: str,
+    temperature: float,
+    timestamp_granularities: Optional[List[str]],
+    max_new_tokens: Optional[int],
+    kwargs: Dict[str, Any],
+) -> None:
+    if response_format not in ("json", "verbose_json"):
+        raise InvalidModelRequestError(
+            "Supported transcription formats are json and verbose_json."
+        )
+    if timestamp_granularities not in (None, ["segment"]):
+        raise InvalidModelRequestError("Only segment timestamps are supported.")
+    if not 0 <= temperature < float("inf"):
+        raise InvalidModelRequestError("Temperature must be finite and non-negative.")
+    if max_new_tokens is not None and (
+        type(max_new_tokens) is not int or max_new_tokens <= 0
+    ):
+        raise InvalidModelRequestError("max_new_tokens must be a positive integer.")
+    if kwargs:
+        raise InvalidModelRequestError(
+            f"Unsupported transcription option: {next(iter(kwargs))}"
+        )
+    if not audio:
+        raise InvalidAudioInputError("Invalid audio file: audio is empty.")
+
+
+def _decode_audio(audio: bytes, sampling_rate: int) -> "np.ndarray":
+    import numpy as np
+    from transformers.pipelines.audio_utils import ffmpeg_read
+
+    try:
+        samples = ffmpeg_read(audio, sampling_rate)
+    except ValueError as exc:
+        raise InvalidAudioInputError(
+            "Invalid audio file: cannot decode audio."
+        ) from exc
+    if not np.isfinite(samples).all():
+        raise InvalidAudioInputError("Invalid audio file: non-finite samples.")
+    return samples
+
+
+def _transcription_instruction(language: Optional[str], prompt: Optional[str]) -> str:
+    instruction = _DEFAULT_PROMPT
+    if language and language.lower() != "auto":
+        instruction += f" 转写语言提示：{language}。"
+    if prompt:
+        instruction += f" {prompt.strip()}"
+    return instruction
+
+
 class MossTranscribeDiarizeModel:
     def __init__(
         self,
@@ -144,22 +196,6 @@ class MossTranscribeDiarizeModel:
             self._model_path, local_files_only=True, trust_remote_code=True
         )
 
-    def _decode_audio(self, audio: bytes) -> "np.ndarray":
-        import numpy as np
-        from transformers.pipelines.audio_utils import ffmpeg_read
-
-        try:
-            samples = ffmpeg_read(
-                audio, self._processor.feature_extractor.sampling_rate
-            )
-        except ValueError as exc:
-            raise InvalidAudioInputError(
-                "Invalid audio file: cannot decode audio."
-            ) from exc
-        if not np.isfinite(samples).all():
-            raise InvalidAudioInputError("Invalid audio file: non-finite samples.")
-        return samples
-
     def _generate(
         self,
         audio: "np.ndarray",
@@ -215,33 +251,17 @@ class MossTranscribeDiarizeModel:
         max_new_tokens: Optional[int] = None,
         **kwargs,
     ) -> Dict[str, Any]:
-        if response_format not in ("json", "verbose_json"):
-            raise InvalidModelRequestError(
-                "Supported transcription formats are json and verbose_json."
-            )
-        if timestamp_granularities not in (None, ["segment"]):
-            raise InvalidModelRequestError("Only segment timestamps are supported.")
-        if not 0 <= temperature < float("inf"):
-            raise InvalidModelRequestError(
-                "Temperature must be finite and non-negative."
-            )
-        if max_new_tokens is not None and (
-            type(max_new_tokens) is not int or max_new_tokens <= 0
-        ):
-            raise InvalidModelRequestError("max_new_tokens must be a positive integer.")
-        if kwargs:
-            raise InvalidModelRequestError(
-                f"Unsupported transcription option: {next(iter(kwargs))}"
-            )
-        if not audio:
-            raise InvalidAudioInputError("Invalid audio file: audio is empty.")
-
-        instruction = _DEFAULT_PROMPT
-        if language and language.lower() != "auto":
-            instruction += f" 转写语言提示：{language}。"
-        if prompt:
-            instruction += f" {prompt.strip()}"
-        samples = self._decode_audio(audio)
+        _validate_transcription_request(
+            audio,
+            response_format,
+            temperature,
+            timestamp_granularities,
+            max_new_tokens,
+            kwargs,
+        )
+        instruction = _transcription_instruction(language, prompt)
+        sampling_rate = self._processor.feature_extractor.sampling_rate
+        samples = _decode_audio(audio, sampling_rate)
         raw_text = self._generate(samples, instruction, temperature, max_new_tokens)
-        duration = len(samples) / self._processor.feature_extractor.sampling_rate
+        duration = len(samples) / sampling_rate
         return _format_transcription(raw_text, response_format, duration, language)
