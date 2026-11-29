@@ -6903,6 +6903,7 @@ class RESTfulAPI(CancelMixin):
     async def _update_model_catalog(
         self, request: Request, *, single_model: bool
     ) -> JSONResponse:
+        from .._model_catalog import MODEL_KINDS, model_filename
         from ..core.exceptions import (
             ModelCatalogUnavailableError,
             ModelCatalogUpdateError,
@@ -6911,12 +6912,16 @@ class RESTfulAPI(CancelMixin):
         try:
             schema = UpdateModelSpecRequest if single_model else UpdateModelRequest
             body = schema.parse_obj(await request.json())
+            model_type = body.model_type
+            model_name = (
+                body.model_name if isinstance(body, UpdateModelSpecRequest) else None
+            )
+            if model_type.lower() not in MODEL_KINDS:
+                raise ValueError("Unsupported catalog type")
+            if model_name is not None:
+                model_filename(model_name)
         except (ValueError, TypeError):
             raise HTTPException(400, "Invalid request body") from None
-        model_type = body.model_type
-        model_name = (
-            body.model_name if isinstance(body, UpdateModelSpecRequest) else None
-        )
 
         try:
             supervisor_ref = await self._get_supervisor_ref()
