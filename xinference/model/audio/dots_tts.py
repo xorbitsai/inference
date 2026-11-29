@@ -15,8 +15,6 @@
 import io
 import logging
 import math
-import subprocess
-import sys
 import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -25,6 +23,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
 from ...core.exceptions import InvalidModelRequestError
+from ...utils import get_model_python_version
 
 if TYPE_CHECKING:
     from .core import AudioModelFamilyV2
@@ -35,29 +34,7 @@ logger = logging.getLogger(__name__)
 def is_dots_tts_python_supported(
     python_executable: Optional[str] = None,
 ) -> bool:
-    version = sys.version_info[:2]
-    if python_executable is not None:
-        try:
-            result = subprocess.run(
-                [
-                    python_executable,
-                    "-I",
-                    "-S",
-                    "-c",
-                    "import sys; print(sys.version_info[0], sys.version_info[1])",
-                ],
-                check=True,
-                capture_output=True,
-                text=True,
-                timeout=10,
-            )
-            major, minor = map(int, result.stdout.split())
-            version = (major, minor)
-        except (OSError, subprocess.SubprocessError, ValueError) as exc:
-            raise ValueError(
-                "Cannot determine dots.tts.edit model Python version from "
-                f"{python_executable!r}."
-            ) from exc
+    version = get_model_python_version(python_executable, model_name="dots.tts.edit")
     return (3, 10) <= version < (3, 13)
 
 
