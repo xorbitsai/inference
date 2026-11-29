@@ -13,10 +13,13 @@
 # limitations under the License.
 
 import importlib.util
+import json
+import os
 import platform
 import shutil
+import subprocess
 from importlib import metadata
-from typing import TYPE_CHECKING, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Mapping, Optional, Tuple, Union
 
 from packaging.version import Version
 
@@ -117,8 +120,8 @@ class TransformersQwen3ASRAudioModel(Qwen3ASRModel, AudioEngineModel):
         return cls.match(model_family)
 
 
-def check_moss_transcribe_diarize_python(
-    model_engine: Optional[str], python_executable: Optional[str]
+def _check_moss_transcribe_diarize_python(
+    model_engine: str, python_executable: Optional[str]
 ) -> None:
     if model_engine == "vLLM":
         upper, supported = (3, 15), "3.11 through 3.14"
@@ -133,9 +136,11 @@ def check_moss_transcribe_diarize_python(
         )
 
 
-class _MossTranscribeDiarizeAudioEngine(AudioEngineModel):
+class MossTranscribeDiarizeAudioEngine(AudioEngineModel):
     engine_name: str
+    versioned_distribution: str
     requires_ffmpeg = False
+    _missing_ffmpeg = "MOSS-Transcribe-Diarize requires the ffmpeg executable."
 
     @classmethod
     def match(cls, model_family: "AudioModelFamilyV2") -> bool:
@@ -145,27 +150,122 @@ class _MossTranscribeDiarizeAudioEngine(AudioEngineModel):
         )
 
     @classmethod
-    def check_lib(cls) -> Union[bool, Tuple[bool, str]]:
+    def check_lib(
+        cls, *, ffmpeg_path: Optional[str] = None
+    ) -> Union[bool, Tuple[bool, str]]:
         available = super().check_lib()
-        if available is True and cls.requires_ffmpeg and shutil.which("ffmpeg") is None:
-            return False, "MOSS-Transcribe-Diarize requires the ffmpeg executable."
-        return available
+        if available is not True:
+            return available
+        if not cls._has_ffmpeg(ffmpeg_path):
+            return False, cls._missing_ffmpeg
+        return cls._check_runtime_version()
+
+    @classmethod
+    def _has_ffmpeg(cls, path: Optional[str]) -> bool:
+        return not cls.requires_ffmpeg or shutil.which("ffmpeg", path=path) is not None
+
+    @staticmethod
+    def _check_runtime_version(
+        installed_version: Optional[str] = None,
+    ) -> Union[bool, Tuple[bool, str]]:
+        raise NotImplementedError
+
+    @classmethod
+    def _check_selected_runtime(
+        cls, python_executable: str, env: Mapping[str, str]
+    ) -> Union[bool, Tuple[bool, str]]:
+        # The selected interpreter must load its normal site configuration.
+        # Inspect module specs and distribution metadata without importing engines.
+        probe = """
+import json
+import sys
+from importlib.metadata import PackageNotFoundError, version
+from importlib.util import find_spec
+
+distribution, *modules = sys.argv[1:]
+missing = next((name for name in modules if find_spec(name) is None), None)
+installed = None
+if missing is None:
+    try:
+        installed = version(distribution)
+    except PackageNotFoundError:
+        missing = distribution
+print(json.dumps([missing, installed]))
+"""
+        try:
+            result = subprocess.run(
+                [
+                    python_executable,
+                    "-c",
+                    probe,
+                    cls.versioned_distribution,
+                    *cls.required_libs,
+                ],
+                env=env,
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            missing, installed = json.loads(result.stdout.splitlines()[-1])
+        except (OSError, subprocess.SubprocessError, ValueError, IndexError) as exc:
+            raise ValueError(
+                f"Cannot inspect MOSS-Transcribe-Diarize {cls.engine_name} dependencies "
+                f"in {python_executable!r}."
+            ) from exc
+        if missing is not None:
+            return (
+                False,
+                f"Library '{missing}' is not installed in {python_executable!r}.",
+            )
+        return cls._check_runtime_version(installed)
+
+    @classmethod
+    def check_launch(
+        cls,
+        enable_virtual_env: bool,
+        python_executable: Optional[str],
+        model_env: Optional[Mapping[str, str]],
+    ) -> None:
+        if model_env is None and python_executable is not None:
+            from ...core.utils import build_subpool_envs_for_python
+
+            model_env = build_subpool_envs_for_python({}, python_executable)
+        env = {**os.environ, **(model_env or {})}
+        ffmpeg_path = env.get("PATH")
+        if not enable_virtual_env and python_executable is None:
+            runtime = cls.check_lib(ffmpeg_path=ffmpeg_path)
+        else:
+            if not cls._has_ffmpeg(ffmpeg_path):
+                raise ValueError(cls._missing_ffmpeg)
+            if enable_virtual_env:
+                _check_moss_transcribe_diarize_python(
+                    cls.engine_name, python_executable
+                )
+                return
+            assert python_executable is not None
+            runtime = cls._check_selected_runtime(python_executable, env)
+        if runtime is not True:
+            raise ValueError(
+                runtime[1]
+                if isinstance(runtime, tuple)
+                else f"Engine {cls.engine_name} library could not be loaded."
+            )
 
 
 class TransformersMossTranscribeDiarizeAudioModel(
-    MossTranscribeDiarizeModel, _MossTranscribeDiarizeAudioEngine
+    MossTranscribeDiarizeModel, MossTranscribeDiarizeAudioEngine
 ):
     engine_name = "transformers"
     required_libs = ("torch", "transformers")
+    versioned_distribution = "transformers"
     requires_ffmpeg = True
-
-    @classmethod
-    def check_lib(cls) -> Union[bool, Tuple[bool, str]]:
-        available = super().check_lib()
-        return cls.check_transformers_version() if available is True else available
+    _check_runtime_version = staticmethod(
+        MossTranscribeDiarizeModel.check_transformers_version
+    )
 
 
-class _CUDAMossTranscribeDiarizeAudioEngine(_MossTranscribeDiarizeAudioEngine):
+class _CUDAMossTranscribeDiarizeAudioEngine(MossTranscribeDiarizeAudioEngine):
     @classmethod
     def check_host(cls) -> Union[bool, Tuple[bool, str]]:
         if platform.system() != "Linux" or not has_cuda_device():
@@ -181,12 +281,11 @@ class VLLMMossTranscribeDiarizeAudioModel(
 ):
     engine_name = "vLLM"
     required_libs = ("vllm", "transformers")
+    versioned_distribution = "vllm"
     requires_ffmpeg = True
-
-    @classmethod
-    def check_lib(cls) -> Union[bool, Tuple[bool, str]]:
-        available = super().check_lib()
-        return cls.check_vllm_version() if available is True else available
+    _check_runtime_version = staticmethod(
+        VLLMMossTranscribeDiarizeModel.check_vllm_version
+    )
 
 
 class SGLangOmniMossTranscribeDiarizeAudioModel(
@@ -194,19 +293,28 @@ class SGLangOmniMossTranscribeDiarizeAudioModel(
 ):
     engine_name = "SGLang-Omni"
     required_libs = ("torch", "sglang", "sglang_omni", "transformers")
+    versioned_distribution = "sglang-omni"
+
+    @staticmethod
+    def _check_runtime_version(
+        installed_version: Optional[str] = None,
+    ) -> Union[bool, Tuple[bool, str]]:
+        if installed_version is None:
+            try:
+                installed_version = metadata.version("sglang-omni")
+            except metadata.PackageNotFoundError:
+                return False, "Library 'sglang-omni' is not installed."
+        if Version(installed_version) < Version("0.2.0"):
+            return False, "MOSS-Transcribe-Diarize requires sglang-omni>=0.2.0."
+        return True
 
     @classmethod
-    def check_lib(cls) -> Union[bool, Tuple[bool, str]]:
-        available = super().check_lib()
+    def check_lib(
+        cls, *, ffmpeg_path: Optional[str] = None
+    ) -> Union[bool, Tuple[bool, str]]:
+        available = super().check_lib(ffmpeg_path=ffmpeg_path)
         if available is not True:
             return available
-        try:
-            installed = Version(metadata.version("sglang-omni"))
-        except metadata.PackageNotFoundError:
-            return False, "Library 'sglang-omni' is not installed."
-        if installed < Version("0.2.0"):
-            return False, "MOSS-Transcribe-Diarize requires sglang-omni>=0.2.0."
-
         from xoscar.virtualenv.platform import get_cuda_version
 
         if not (get_cuda_version() or "").startswith("13."):

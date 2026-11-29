@@ -77,7 +77,7 @@ def test_catalog_and_dispatch(
 
     monkeypatch.setattr(engine.platform, "system", lambda: "Linux")
     monkeypatch.setattr(engine, "has_cuda_device", lambda: True)
-    monkeypatch.setattr(engine_class, "check_lib", lambda: True)
+    monkeypatch.setattr(engine_class, "check_lib", lambda **_: True)
     monkeypatch.setattr(CacheManager, "cache", cache)
 
     model = create_audio_model_instance(

@@ -326,6 +326,7 @@ def create_audio_model_instance(
     enable_virtual_env = kwargs.pop("enable_virtual_env", None)
     cache_only = kwargs.pop("_xinference_cache_only", False)
     model_python_executable = kwargs.pop("_xinference_model_python_executable", None)
+    model_env = kwargs.pop("_xinference_model_env", None)
     model_name, model_engine = resolve_audio_model_name_and_engine(
         model_name, model_engine, use_default_engine=True
     )
@@ -432,7 +433,7 @@ def create_audio_model_instance(
             Audio8TTSModel._check_model_trust(model_spec)
 
     if model_spec.model_family == "moss_transcribe_diarize":
-        from .engine import check_moss_transcribe_diarize_python
+        from .engine import MossTranscribeDiarizeAudioEngine
         from .moss_transcribe_diarize import MossTranscribeDiarizeModel
 
         if not cache_only:
@@ -445,20 +446,14 @@ def create_audio_model_instance(
             model_spec = model_spec.copy()
             model_spec.is_builtin = False
         MossTranscribeDiarizeModel.check_model_trust(model_spec)
-        if not cache_only and audio_cls is not None:
-            if enable_virtual_env:
-                check_moss_transcribe_diarize_python(
-                    model_engine, model_python_executable
-                )
-            elif model_python_executable is None:
-                # An explicitly selected interpreter owns its own dependencies.
-                runtime = audio_cls.check_lib()
-                if runtime is not True:
-                    raise ValueError(
-                        runtime[1]
-                        if isinstance(runtime, tuple)
-                        else f"Engine {model_engine} library could not be loaded."
-                    )
+        if (
+            not cache_only
+            and audio_cls is not None
+            and issubclass(audio_cls, MossTranscribeDiarizeAudioEngine)
+        ):
+            audio_cls.check_launch(
+                bool(enable_virtual_env), model_python_executable, model_env
+            )
 
     if model_spec.model_family == "zonos3_mini":
         if audio_cls is None:

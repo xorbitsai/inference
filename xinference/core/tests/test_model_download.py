@@ -189,6 +189,7 @@ async def test_audio_download_uses_trusted_startup_context(
     worker.update_cache_status = AsyncMock()
     factory = MagicMock(return_value=_ModelStub())
     monkeypatch.setattr("xinference.core.worker.create_model_instance", factory)
+    model_env = {"PATH": "/trusted/bin"} if completion_stage == "loading" else None
     await WorkerActor._download_model_files(
         worker,
         operation_uid="audio-1",
@@ -207,9 +208,11 @@ async def test_audio_download_uses_trusted_startup_context(
         model_kwargs={
             "_xinference_cache_only": completion_stage != "completed",
             "_xinference_model_python_executable": "/untrusted/bin/python",
+            "_xinference_model_env": {"PATH": "/untrusted/bin"},
         },
         completion_stage=completion_stage,
         model_python_executable=selected_python,
+        model_env=model_env,
     )
     factory.assert_called_once()
     assert factory.call_args.kwargs["_xinference_cache_only"] is (
@@ -219,6 +222,7 @@ async def test_audio_download_uses_trusted_startup_context(
         factory.call_args.kwargs["_xinference_model_python_executable"]
         == selected_python
     )
+    assert factory.call_args.kwargs["_xinference_model_env"] == model_env
 
 
 @pytest.mark.asyncio

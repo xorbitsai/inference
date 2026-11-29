@@ -13,10 +13,14 @@
 # limitations under the License.
 
 import importlib.util
+import os
 import shutil
 import subprocess
 import sys
+import venv
 from importlib import metadata
+from pathlib import Path
+from shutil import which as find_executable
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -35,7 +39,7 @@ def compatible_runtime(monkeypatch, tmp_path):
     monkeypatch.setattr(engine.platform, "system", lambda: "Linux")
     monkeypatch.setattr(engine, "has_cuda_device", lambda: True)
     monkeypatch.setattr("xoscar.virtualenv.platform.get_cuda_version", lambda: "13.0")
-    monkeypatch.setattr(shutil, "which", lambda _: "/usr/bin/ffmpeg")
+    monkeypatch.setattr(shutil, "which", lambda *args, **kwargs: "/usr/bin/ffmpeg")
     monkeypatch.setattr(
         metadata, "version", lambda name: "0.2.0" if name == "sglang-omni" else "5.19.0"
     )
@@ -94,15 +98,57 @@ def test_unmanaged_version_fails_before_cache(
 
 
 @pytest.mark.parametrize("model_engine", ["transformers", "vLLM"])
-def test_unmanaged_ffmpeg_fails_before_cache(
-    compatible_runtime, monkeypatch, model_engine
+@pytest.mark.parametrize("enable_virtual_env", [False, True])
+def test_missing_ffmpeg_fails_before_cache(
+    compatible_runtime, monkeypatch, model_engine, enable_virtual_env
 ):
-    monkeypatch.setattr(shutil, "which", lambda _: None)
+    monkeypatch.setattr(shutil, "which", lambda *args, **kwargs: None)
+    monkeypatch.setattr(sys, "version_info", (3, 12, 0))
     with pytest.raises(ValueError, match="requires the ffmpeg executable"):
         create_audio_model_instance(
-            "moss", MODEL, model_engine=model_engine, enable_virtual_env=False
+            "moss",
+            MODEL,
+            model_engine=model_engine,
+            enable_virtual_env=enable_virtual_env,
         )
     compatible_runtime.assert_not_called()
+
+
+@pytest.mark.parametrize("model_engine", ["transformers", "vLLM"])
+@pytest.mark.parametrize("model_has_ffmpeg", [False, True])
+@pytest.mark.parametrize("enable_virtual_env", [False, True])
+def test_ffmpeg_uses_effective_model_path(
+    compatible_runtime,
+    monkeypatch,
+    tmp_path,
+    model_engine,
+    model_has_ffmpeg,
+    enable_virtual_env,
+):
+    ffmpeg = tmp_path / "bin" / "ffmpeg"
+    ffmpeg.parent.mkdir()
+    ffmpeg.touch(mode=0o755)
+    empty_path = str(tmp_path)
+    ffmpeg_path = str(ffmpeg.parent)
+    model_path = ffmpeg_path if model_has_ffmpeg else empty_path
+    monkeypatch.setenv("PATH", empty_path if model_has_ffmpeg else ffmpeg_path)
+    monkeypatch.setattr(shutil, "which", find_executable)
+    monkeypatch.setattr(sys, "version_info", (3, 12, 0))
+    launch_options = {
+        "model_engine": model_engine,
+        "enable_virtual_env": enable_virtual_env,
+        "_xinference_model_env": {"PATH": model_path},
+    }
+
+    if not model_has_ffmpeg:
+        with pytest.raises(ValueError, match="requires the ffmpeg executable"):
+            create_audio_model_instance("moss", MODEL, **launch_options)
+        compatible_runtime.assert_not_called()
+        return
+
+    model = create_audio_model_instance("moss", MODEL, **launch_options)
+    compatible_runtime.assert_called_once_with()
+    assert model.model_family.model_engine == model_engine
 
 
 def test_unmanaged_omni_cuda_fails_before_cache(compatible_runtime, monkeypatch):
@@ -170,34 +216,86 @@ def test_managed_uses_compatible_selected_interpreter_and_skips_host_libs(
     assert model.model_family.model_engine == model_engine
 
 
-def test_explicit_unmanaged_interpreter_does_not_check_worker_libraries(
-    compatible_runtime, monkeypatch
+@pytest.mark.parametrize(
+    "selected_version, worker_version, use_pythonpath, expected",
+    [
+        (None, "5.19.0", False, "Library 'transformers' is not installed"),
+        ("5.5.0", "5.19.0", False, r"requires transformers>=5\.6\.0"),
+        ("5.19.0", "5.5.0", False, None),
+        ("5.19.0", "5.5.0", True, None),
+    ],
+)
+def test_unmanaged_checks_selected_interpreter_before_cache(
+    compatible_runtime,
+    monkeypatch,
+    tmp_path,
+    selected_version,
+    worker_version,
+    use_pythonpath,
+    expected,
 ):
-    monkeypatch.setattr(importlib.util, "find_spec", lambda _: None)
-    model = create_audio_model_instance(
-        "moss",
-        MODEL,
-        model_engine="vLLM",
-        enable_virtual_env=False,
-        _xinference_model_python_executable="/model-env/bin/python",
+    target = tmp_path / "model-env"
+    venv.EnvBuilder(with_pip=False).create(target)
+    python = target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    site = Path(
+        subprocess.check_output(
+            [
+                str(python),
+                "-I",
+                "-c",
+                "import sysconfig; print(sysconfig.get_path('purelib'))",
+            ],
+            text=True,
+        ).strip()
     )
+    model_env = {}
+    if use_pythonpath:
+        site = tmp_path / "extra-packages"
+        site.mkdir()
+        model_env["PYTHONPATH"] = str(site)
+    (site / "torch.py").touch()
+    if selected_version is not None:
+        (site / "transformers.py").touch()
+        dist_info = site / f"transformers-{selected_version}.dist-info"
+        dist_info.mkdir()
+        (dist_info / "METADATA").write_text(
+            f"Name: transformers\nVersion: {selected_version}\n"
+        )
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    monkeypatch.setattr(metadata, "version", lambda _: worker_version)
+    launch_options = {
+        "model_engine": "transformers",
+        "enable_virtual_env": False,
+        "_xinference_model_python_executable": str(python),
+        "_xinference_model_env": model_env,
+    }
+
+    if expected is not None:
+        with pytest.raises(ValueError, match=expected):
+            create_audio_model_instance("moss", MODEL, **launch_options)
+        compatible_runtime.assert_not_called()
+        return
+
+    model = create_audio_model_instance("moss", MODEL, **launch_options)
     compatible_runtime.assert_called_once_with()
-    assert model.model_family.model_engine == "vLLM"
+    assert model.model_family.model_engine == "transformers"
 
 
 @pytest.mark.parametrize("model_engine", ["transformers", "vLLM", "SGLang-Omni"])
+@pytest.mark.parametrize("enable_virtual_env", [False, True])
 def test_cache_only_skips_runtime_preflight(
-    compatible_runtime, monkeypatch, model_engine
+    compatible_runtime, monkeypatch, model_engine, enable_virtual_env
 ):
     monkeypatch.setattr(engine, "has_cuda_device", lambda: False)
     monkeypatch.setattr(importlib.util, "find_spec", lambda _: None)
+    monkeypatch.setattr(shutil, "which", lambda *args, **kwargs: None)
     probe = Mock(side_effect=AssertionError("Cache-only must not probe an interpreter"))
     monkeypatch.setattr(subprocess, "run", probe)
     model = create_audio_model_instance(
         "moss",
         MODEL,
         model_engine=model_engine,
-        enable_virtual_env=True,
+        enable_virtual_env=enable_virtual_env,
         _xinference_model_python_executable="/model-env/bin/python",
         _xinference_cache_only=True,
     )

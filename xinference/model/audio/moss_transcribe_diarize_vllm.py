@@ -50,12 +50,15 @@ _ENGINE_OPTIONS = {
 
 class VLLMMossTranscribeDiarizeModel(NativeAsyncAudioModel):
     @staticmethod
-    def check_vllm_version() -> Union[Literal[True], Tuple[Literal[False], str]]:
-        try:
-            installed_version = Version(version("vllm"))
-        except PackageNotFoundError:
-            return False, "Library 'vllm' is not installed."
-        if installed_version < _MIN_VLLM_VERSION:
+    def check_vllm_version(
+        installed_version: Optional[str] = None,
+    ) -> Union[Literal[True], Tuple[Literal[False], str]]:
+        if installed_version is None:
+            try:
+                installed_version = version("vllm")
+            except PackageNotFoundError:
+                return False, "Library 'vllm' is not installed."
+        if Version(installed_version) < _MIN_VLLM_VERSION:
             return False, f"MOSS-Transcribe-Diarize requires vllm>={_MIN_VLLM_VERSION}."
         return True
 
