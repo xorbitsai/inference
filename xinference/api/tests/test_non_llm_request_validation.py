@@ -1116,6 +1116,48 @@ async def test_ltx_request_and_default_errors_are_distinct(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("model_name", ["LTX-2.5", "LTX-2.5-Dev"])
+@pytest.mark.parametrize(
+    "invalid_seed,valid_seed",
+    [(-(2**63) - 1, -(2**63)), (2**64, 2**64 - 1)],
+    ids=["below-minimum", "above-maximum"],
+)
+async def test_ltx_seed_range(
+    api_client, ltx_video, invalid_seed: int, valid_seed: int
+) -> None:
+    model, pipeline, encode = ltx_video
+    model._model_spec.default_generate_config["seed"] = invalid_seed
+    path = "/v1/video/generations"
+    body = {"model": "test", "prompt": "hello"}
+    async with api_client.client as client:
+        response = await client.post(path, json=body)
+        assert response.status_code == 500, response.text
+        pipeline.assert_not_called()
+        encode.assert_not_called()
+        api_client.api._report_error_event.assert_awaited_once()
+        api_client.api._report_error_event.reset_mock()
+
+        control = await client.post(
+            path, json={**body, "kwargs": json.dumps({"seed": valid_seed})}
+        )
+        assert control.status_code == 200, control.text
+        pipeline.assert_called_once()
+        generator = pipeline.call_args.kwargs["generator"]
+        assert generator.initial_seed() == valid_seed % (2**64)
+        pipeline.reset_mock()
+        encode.reset_mock()
+
+        response = await client.post(
+            path, json={**body, "kwargs": json.dumps({"seed": invalid_seed})}
+        )
+    assert response.status_code == 400, response.text
+    assert "seed must be between" in response.json()["detail"]
+    pipeline.assert_not_called()
+    encode.assert_not_called()
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_name", ["LTX-2.5", "LTX-2.5-Dev"])
 async def test_ltx_request_validation_preserves_backend_errors(api_client, ltx_video):
     model, pipeline, encode = ltx_video
     path = "/v1/video/generations"

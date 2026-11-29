@@ -599,6 +599,12 @@ class LTX2VideoModel(DiffusersVideoModel, VideoEngineModel):
                 raise self._generation_error(
                     "LTX-2.5 seed must be an integer", "seed" in request_keys
                 )
+            min_seed, max_seed = -(2**63), 2**64 - 1
+            if not min_seed <= normalized_seed <= max_seed:
+                raise self._generation_error(
+                    f"LTX-2.5 seed must be between {min_seed} and {max_seed}",
+                    "seed" in request_keys,
+                )
             execution_device = getattr(self._model, "_execution_device", self._device)
             generate_kwargs["generator"] = torch.Generator(
                 device=execution_device
