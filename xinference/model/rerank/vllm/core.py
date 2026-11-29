@@ -22,6 +22,7 @@ from ..core import RerankModel, RerankModelFamilyV2, RerankSpecV1
 from ..nemotron import (
     NEMOTRON_RERANK_MODEL_NAME,
     check_nemotron_dependencies,
+    nemotron_content,
     nemotron_messages,
     validate_nemotron_rerank_options,
 )
@@ -258,6 +259,8 @@ class VLLMRerankModel(RerankModel, BatchMixin):
     def _prepare_nemotron_batch_documents(
         self, documents: List[Any], query: Any
     ) -> List[_PreparedNemotronPrompt]:
+        if not documents:
+            nemotron_content(query, query=True)
         prepared = []
         for document in documents:
             prompt = self._build_nemotron_prompt(query, document)
