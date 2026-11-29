@@ -264,6 +264,14 @@ We can try Text-to-image API out either via cURL, OpenAI Client, or Xinference's
       ]
     }
 
+For Ming-Image Design, set ``size`` in width-by-height order, such as
+``2560x1440`` for a rectangular image or ``2048x2048`` for a square image.
+Ming-Image-0.2-Design also returns the requested dimensions for square sizes
+such as ``1536x1536``, resizing from an internal resolution bucket when needed.
+
+Ming-Image Design text-to-image requests support sides from 1 to 4096 pixels,
+up to 4,435,968 pixels per image, and width-to-height ratios from 1:4 to 4:1.
+
 Image-to-image
 --------------------
 

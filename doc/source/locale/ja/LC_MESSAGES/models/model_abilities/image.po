@@ -506,6 +506,27 @@ msgstr "OCR APIは画像バイトを受け取り、OCRテキストを返しま�
 msgid "We can try OCR API out either via cURL, or Xinference's python client:"
 msgstr "cURL または Xinference の Python クライアントを使用して OCR API を試すことができます。"
 
+#: ../../source/models/model_abilities/image.rst:255
+msgid ""
+"For Ming-Image Design, set ``size`` in width-by-height order, such as "
+"``2560x1440`` for a rectangular image or ``2048x2048`` for a square "
+"image. Ming-Image-0.2-Design also returns the requested dimensions for "
+"square sizes such as ``1536x1536``, resizing from an internal resolution "
+"bucket when needed."
+msgstr ""
+"Ming-Image Design では、``size`` を幅×高さの順で指定します。長方形の画像には "
+"``2560x1440``、正方形の画像には ``2048x2048`` などを指定します。Ming-Image-0.2-Design は "
+"``1536x1536`` などの正方形サイズでも指定どおりの寸法を返し、必要に応じて内部解像度からリサイズします。"
+
+#: ../../source/models/model_abilities/image.rst:260
+msgid ""
+"Ming-Image Design text-to-image requests support sides from 1 to 4096 "
+"pixels, up to 4,435,968 pixels per image, and width-to-height ratios from"
+" 1:4 to 4:1."
+msgstr ""
+"Ming-Image Design のテキストからの画像生成では、各辺が 1～4096 ピクセル、1 枚あたり最大 4,435,968 "
+"ピクセル、幅と高さの比が 1:4～4:1 のサイズを指定できます。"
+
 #~ msgid "You can find more examples of Images API in the tutorial notebook:"
 #~ msgstr "チュートリアルノートブックで、Images APIのその他の例を見つけることができます。"
 
