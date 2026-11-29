@@ -70,7 +70,11 @@ def test_fireredasr2_registration(
 
     monkeypatch.setattr(CacheManager, "cache", cache)
     model = create_audio_model_instance(
-        f"{model_name}-test", model_name, download_hub=hub, enable_virtual_env=False
+        f"{model_name}-test",
+        model_name,
+        download_hub=hub,
+        enable_virtual_env=False,
+        _xinference_cache_only=True,
     )
     assert cached_specs == [spec]
     assert isinstance(model, FireRedASR2Model)
