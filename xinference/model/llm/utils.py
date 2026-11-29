@@ -228,21 +228,40 @@ GLM5_TOOL_CALL_FAMILY: Set[str] = set()
 KIMI_K3_TOOL_CALL_FAMILY: Set[str] = set()
 MINICPM5_TOOL_CALL_FAMILY: Set[str] = set()
 
+TOOL_CALL_FAMILIES_BY_PARSER_GROUP = {
+    "deepseek": DEEPSEEK_TOOL_CALL_FAMILY,
+    "gemma": GEMMA_TOOL_CALL_FAMILY,
+    "glm4": GLM4_TOOL_CALL_FAMILY,
+    "glm5": GLM5_TOOL_CALL_FAMILY,
+    "kimi-k3": KIMI_K3_TOOL_CALL_FAMILY,
+    "llama3": LLAMA3_TOOL_CALL_FAMILY,
+    "minicpm5": MINICPM5_TOOL_CALL_FAMILY,
+    "qwen": QWEN_TOOL_CALL_FAMILY,
+}
+CHAT_TEMPLATE_TOOL_PARSER_GROUPS = frozenset(
+    {"deepseek", "gemma", "glm5", "llama3", "minicpm5", "qwen"}
+)
+MULTIMODAL_CHAT_TEMPLATE_TOOL_PARSER_GROUPS = CHAT_TEMPLATE_TOOL_PARSER_GROUPS - {
+    "deepseek",
+    "llama3",
+}
+
+
+def get_tool_parser_group(tool_parser: Optional[str]) -> Optional[str]:
+    if tool_parser is None:
+        return None
+    if tool_parser in ("qwen", "seed-oss") or tool_parser.startswith("minimax"):
+        return "qwen"
+    if tool_parser.startswith("deepseek"):
+        return "deepseek"
+    return tool_parser if tool_parser in TOOL_CALL_FAMILIES_BY_PARSER_GROUP else None
+
 
 def supports_chat_tools(model_family: str) -> bool:
     """Whether the family is registered with a Chat Completions tool parser."""
     return any(
         model_family in families
-        for families in (
-            DEEPSEEK_TOOL_CALL_FAMILY,
-            GEMMA_TOOL_CALL_FAMILY,
-            GLM4_TOOL_CALL_FAMILY,
-            LLAMA3_TOOL_CALL_FAMILY,
-            QWEN_TOOL_CALL_FAMILY,
-            GLM5_TOOL_CALL_FAMILY,
-            KIMI_K3_TOOL_CALL_FAMILY,
-            MINICPM5_TOOL_CALL_FAMILY,
-        )
+        for families in TOOL_CALL_FAMILIES_BY_PARSER_GROUP.values()
     )
 
 

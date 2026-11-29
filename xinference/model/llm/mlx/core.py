@@ -73,12 +73,8 @@ from ..tool_controls import (
 )
 from ..tool_parsers.glm4_tool_parser import Glm4ToolParser
 from ..utils import (
-    DEEPSEEK_TOOL_CALL_FAMILY,
-    GEMMA_TOOL_CALL_FAMILY,
-    GLM5_TOOL_CALL_FAMILY,
-    LLAMA3_TOOL_CALL_FAMILY,
-    MINICPM5_TOOL_CALL_FAMILY,
-    QWEN_TOOL_CALL_FAMILY,
+    CHAT_TEMPLATE_TOOL_PARSER_GROUPS,
+    MULTIMODAL_CHAT_TEMPLATE_TOOL_PARSER_GROUPS,
     ChatModelMixin,
     continuous_usage_requested,
     generate_completion_chunk,
@@ -2486,7 +2482,6 @@ class MLXChatModel(MLXModel, ChatModelMixin):
         generate_config.pop("parallel_tool_calls", None)
         generate_config.pop("tool_choice", None)
         cache_control = generate_config.pop("_anthropic_cache_control", None)
-        model_family = self.model_family.model_family or self.model_family.model_name
         tools = generate_config.pop("tools", []) if generate_config else None
         if tools is not None and not isinstance(tools, list):
             tools = list(tools)
@@ -2501,17 +2496,11 @@ class MLXChatModel(MLXModel, ChatModelMixin):
             chat_template_kwargs.get("enable_thinking")
         )
         full_context_kwargs = chat_template_kwargs.copy()
-        if tools:
-            if (
-                model_family in QWEN_TOOL_CALL_FAMILY
-                or model_family in LLAMA3_TOOL_CALL_FAMILY
-                or model_family in GEMMA_TOOL_CALL_FAMILY
-                or model_family in DEEPSEEK_TOOL_CALL_FAMILY
-                or model_family in GLM5_TOOL_CALL_FAMILY
-                or model_family in MINICPM5_TOOL_CALL_FAMILY
-                or isinstance(self.tool_parser, Glm4ToolParser)
-            ):
-                full_context_kwargs["tools"] = tools
+        if tools and (
+            self.model_family.chat_tool_parser_group in CHAT_TEMPLATE_TOOL_PARSER_GROUPS
+            or isinstance(self.tool_parser, Glm4ToolParser)
+        ):
+            full_context_kwargs["tools"] = tools
         chat_template = self.model_family.chat_template
         tokenizer = None
         if not chat_template:
@@ -3319,11 +3308,10 @@ class MLXVisionModel(MLXModel, ChatModelMixin):
             )
             chat_context_var.set(chat_template_kwargs)
             full_context_kwargs = chat_template_kwargs.copy()
-            if tools and (
-                model_family in QWEN_TOOL_CALL_FAMILY
-                or model_family in GEMMA_TOOL_CALL_FAMILY
-                or model_family in GLM5_TOOL_CALL_FAMILY
-                or model_family in MINICPM5_TOOL_CALL_FAMILY
+            if (
+                tools
+                and self.model_family.chat_tool_parser_group
+                in MULTIMODAL_CHAT_TEMPLATE_TOOL_PARSER_GROUPS
             ):
                 full_context_kwargs["tools"] = tools
             chat_template = self.model_family.chat_template

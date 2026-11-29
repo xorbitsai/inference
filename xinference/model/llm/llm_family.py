@@ -42,6 +42,7 @@ from . import LLM
 from .context_length import ContextLengthExtension
 from .model_metadata import ModelMetadata
 from .reasoning_controls import ReasoningEffortConfig
+from .tool_parsers import TOOL_PARSERS
 
 logger = logging.getLogger(__name__)
 
@@ -276,6 +277,14 @@ class LLMFamilyV2(BaseModel, ModelInstanceInfoMixin):
                 if family.model_name == self.model_family:
                     return family.reasoning_effort
         return None
+
+    @property
+    def chat_tool_parser_group(self) -> Optional[str]:
+        from .utils import get_tool_parser_group
+
+        if self._matched_chat_tools is False:
+            return None
+        return get_tool_parser_group(self.tool_parser)
 
     def to_description(self):
         from .utils import supports_chat_tools
@@ -625,7 +634,7 @@ def match_llm(
     """
     from . import _metadata_lock
     from .custom import get_user_defined_llm_families
-    from .utils import supports_chat_tools
+    from .utils import get_tool_parser_group
 
     user_defined_llm_families = get_user_defined_llm_families()
 
@@ -669,13 +678,11 @@ def match_llm(
 
     # A refresh during download or load must not change a matched replica.
     with _metadata_lock:
-        candidates = [
-            (family, supports_chat_tools(family.model_family or family.model_name))
-            for family in BUILTIN_LLM_FAMILIES + user_defined_llm_families
-            if family.model_name == model_name
-        ]
+        families = BUILTIN_LLM_FAMILIES + user_defined_llm_families
 
-    for family, supports_tools in candidates:
+    for family in families:
+        if family.model_name != model_name:
+            continue
         # prepare possible quantization matching options
         if download_hub is not None:
             if download_hub == "huggingface":
@@ -735,7 +742,24 @@ def match_llm(
             if quantization and matched_quantization is None:
                 continue
             _llm_family = family.copy()
-            _llm_family._matched_chat_tools = supports_tools
+            has_tools = "tools" in family.model_ability
+            if family.model_family and family.model_family != family.model_name:
+                parent = next(
+                    (f for f in families if f.model_name == family.model_family), None
+                )
+                if parent is not None and "tools" in parent.model_ability:
+                    has_tools = True
+                    if _llm_family.tool_parser is None:
+                        _llm_family.tool_parser = parent.tool_parser
+                # Some tool renderers also dispatch on the inherited architecture.
+                if parent is not None and has_tools and not _llm_family.architectures:
+                    _llm_family.architectures = parent.architectures
+            _llm_family._matched_chat_tools = (
+                has_tools
+                and _llm_family.tool_parser is not None
+                and _llm_family.tool_parser in TOOL_PARSERS
+                and get_tool_parser_group(_llm_family.tool_parser) is not None
+            )
             if quantization:
                 _llm_family.model_specs = [
                     _apply_format_to_model_id(spec, matched_quantization)

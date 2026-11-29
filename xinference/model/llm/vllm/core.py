@@ -98,13 +98,8 @@ from ..tool_controls import (
     validate_forced_tool_choice,
 )
 from ..utils import (
-    DEEPSEEK_TOOL_CALL_FAMILY,
-    GEMMA_TOOL_CALL_FAMILY,
-    GLM5_TOOL_CALL_FAMILY,
-    KIMI_K3_TOOL_CALL_FAMILY,
-    LLAMA3_TOOL_CALL_FAMILY,
-    MINICPM5_TOOL_CALL_FAMILY,
-    QWEN_TOOL_CALL_FAMILY,
+    CHAT_TEMPLATE_TOOL_PARSER_GROUPS,
+    MULTIMODAL_CHAT_TEMPLATE_TOOL_PARSER_GROUPS,
     QWEN_TOOL_CALL_SYMBOLS,
     ChatModelMixin,
     continuous_usage_requested,
@@ -115,6 +110,8 @@ from ..weight_cache import WeightCachedModel
 from .utils import vllm_check
 
 logger = logging.getLogger(__name__)
+
+_MULTI_TOOL_PARSER_GROUPS = MULTIMODAL_CHAT_TEMPLATE_TOOL_PARSER_GROUPS | {"kimi-k3"}
 
 _PYTORCH_QUANTIZATION_UNSUPPORTED_REASON = (
     "pytorch format with quantization requires "
@@ -3551,15 +3548,8 @@ class VLLMChatModel(VLLMModel, ChatModelMixin):
         chat_context_var.set(chat_template_kwargs)
         full_context_kwargs = chat_template_kwargs.copy()
         if tools:
-            if (
-                model_family in QWEN_TOOL_CALL_FAMILY
-                or model_family in LLAMA3_TOOL_CALL_FAMILY
-                or model_family in GEMMA_TOOL_CALL_FAMILY
-                or model_family in DEEPSEEK_TOOL_CALL_FAMILY
-                or model_family in GLM5_TOOL_CALL_FAMILY
-                or model_family in KIMI_K3_TOOL_CALL_FAMILY
-                or model_family in MINICPM5_TOOL_CALL_FAMILY
-            ):
+            group = self.model_family.chat_tool_parser_group
+            if group == "kimi-k3" or group in CHAT_TEMPLATE_TOOL_PARSER_GROUPS:
                 full_context_kwargs["tools"] = tools
         chat_template = self.model_family.chat_template
         if self.model_family.has_architecture("Spark2_5ForCausalLM"):
@@ -4015,9 +4005,7 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                                         tmp.name,
                                     )
 
-    async def _get_chat_template_and_tokenizer(
-        self, model_family: str
-    ) -> Tuple[Optional[str], Any]:
+    async def _get_chat_template_and_tokenizer(self) -> Tuple[Optional[str], Any]:
         chat_template: Optional[str] = self.model_family.chat_template
         tokenizer = None
         if not chat_template:
@@ -4027,8 +4015,8 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
         if not chat_template:
             supports_native_renderer = (
                 (
-                    model_family in KIMI_K3_TOOL_CALL_FAMILY
-                    or self.model_family.has_architecture("DeepseekV41ForCausalLM")
+                    self.model_family.has_architecture("DeepseekV41ForCausalLM")
+                    or self.model_family.chat_tool_parser_group == "kimi-k3"
                 )
                 and tokenizer is not None
                 and callable(getattr(tokenizer, "apply_chat_template", None))
@@ -4112,21 +4100,16 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                 chat_context_var.set(chat_template_kwargs)
                 full_context_kwargs = chat_template_kwargs.copy()
                 if tools and (
-                    model_family in QWEN_TOOL_CALL_FAMILY
-                    or model_family in GEMMA_TOOL_CALL_FAMILY
-                    or model_family in GLM5_TOOL_CALL_FAMILY
-                    or model_family in KIMI_K3_TOOL_CALL_FAMILY
-                    or model_family in MINICPM5_TOOL_CALL_FAMILY
-                    or self.model_family.has_architecture("DeepseekV41ForCausalLM")
+                    self.model_family.has_architecture("DeepseekV41ForCausalLM")
+                    or self.model_family.chat_tool_parser_group
+                    in _MULTI_TOOL_PARSER_GROUPS
                 ):
                     full_context_kwargs["tools"] = tools
                 assert self.model_family.chat_template is not None
 
                 # Kimi-K3 has no Jinja template and renders through its tokenizer's
                 # custom Python apply_chat_template implementation.
-                chat_template, tokenizer = await self._get_chat_template_and_tokenizer(
-                    model_family
-                )
+                chat_template, tokenizer = await self._get_chat_template_and_tokenizer()
 
                 # These readers open files and fetch URLs; async_chat runs on the
                 # model actor's event loop, so they must not block it.
