@@ -1229,12 +1229,12 @@ async def create_worker_actor_pool(
 
 
 def health_check(address: str, max_attempts: int, sleep_interval: int = 3) -> bool:
-    async def health_check_internal():
-        import time
+    import asyncio
 
-        attempts = 0
-        while attempts < max_attempts:
-            time.sleep(sleep_interval)
+    from ..isolation import Isolation
+
+    async def health_check_internal():
+        for attempt in range(max_attempts):
             try:
                 from ..core.supervisor import SupervisorActor
 
@@ -1247,17 +1247,13 @@ def health_check(address: str, max_attempts: int, sleep_interval: int = 3) -> bo
             except Exception as e:
                 logger.debug(f"Error while checking cluster: {e}")
 
-            attempts += 1
-            if attempts < max_attempts:
+            if attempt + 1 < max_attempts:
                 logger.debug(
-                    f"Cluster not available, will try {max_attempts - attempts} more times"
+                    f"Cluster not available, will try {max_attempts - attempt - 1} more times"
                 )
+                await asyncio.sleep(sleep_interval)
 
         return False
-
-    import asyncio
-
-    from ..isolation import Isolation
 
     isolation = Isolation(asyncio.new_event_loop(), threaded=True)
     isolation.start()
