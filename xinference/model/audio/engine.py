@@ -43,7 +43,11 @@ from .minimax_music3 import MiniMaxMusic3Model
 from .minimax_music3_mlx import MLXMiniMaxMusic3Model
 from .mlx_audio import MLXAudioSTTModel, MLXAudioTTSModel
 from .moss_transcribe_diarize import MossTranscribeDiarizeModel
-from .moss_transcribe_diarize_sglang import SGLangOmniMossTranscribeDiarizeModel
+from .moss_transcribe_diarize_sglang import (
+    SGLANG_OMNI_CUDA_REQUIREMENT,
+    SGLangOmniMossTranscribeDiarizeModel,
+    supports_sglang_omni_cuda_version,
+)
 from .moss_transcribe_diarize_vllm import VLLMMossTranscribeDiarizeModel
 from .qwen3_asr import Qwen3ASRModel
 from .qwen3_tts import Qwen3TTSModel
@@ -140,6 +144,7 @@ class MossTranscribeDiarizeAudioEngine(AudioEngineModel):
     engine_name: str
     versioned_distribution: str
     requires_ffmpeg = False
+    requires_cuda_13 = False
     _missing_ffmpeg = "MOSS-Transcribe-Diarize requires the ffmpeg executable."
 
     @classmethod
@@ -175,14 +180,14 @@ class MossTranscribeDiarizeAudioEngine(AudioEngineModel):
         cls, python_executable: str, env: Mapping[str, str]
     ) -> Union[bool, Tuple[bool, str]]:
         # The selected interpreter must load its normal site configuration.
-        # Inspect module specs and distribution metadata without importing engines.
+        # Avoid importing engines. Only SGLang-Omni needs PyTorch's CUDA build.
         probe = """
 import json
 import sys
 from importlib.metadata import PackageNotFoundError, version
 from importlib.util import find_spec
 
-distribution, *modules = sys.argv[1:]
+distribution, probe_cuda, *modules = sys.argv[1:]
 missing = next((name for name in modules if find_spec(name) is None), None)
 installed = None
 if missing is None:
@@ -190,7 +195,12 @@ if missing is None:
         installed = version(distribution)
     except PackageNotFoundError:
         missing = distribution
-print(json.dumps([missing, installed]))
+cuda_version = None
+if missing is None and probe_cuda == "1":
+    import torch
+
+    cuda_version = torch.version.cuda
+print(json.dumps([missing, installed, cuda_version]))
 """
         try:
             result = subprocess.run(
@@ -199,6 +209,7 @@ print(json.dumps([missing, installed]))
                     "-c",
                     probe,
                     cls.versioned_distribution,
+                    "1" if cls.requires_cuda_13 else "0",
                     *cls.required_libs,
                 ],
                 env=env,
@@ -207,7 +218,9 @@ print(json.dumps([missing, installed]))
                 text=True,
                 timeout=10,
             )
-            missing, installed = json.loads(result.stdout.splitlines()[-1])
+            missing, installed, cuda_version = json.loads(
+                result.stdout.splitlines()[-1]
+            )
         except (OSError, subprocess.SubprocessError, ValueError, IndexError) as exc:
             raise ValueError(
                 f"Cannot inspect MOSS-Transcribe-Diarize {cls.engine_name} dependencies "
@@ -218,7 +231,14 @@ print(json.dumps([missing, installed]))
                 False,
                 f"Library '{missing}' is not installed in {python_executable!r}.",
             )
-        return cls._check_runtime_version(installed)
+        runtime = cls._check_runtime_version(installed)
+        if (
+            runtime is True
+            and cls.requires_cuda_13
+            and not supports_sglang_omni_cuda_version(cuda_version)
+        ):
+            return False, SGLANG_OMNI_CUDA_REQUIREMENT
+        return runtime
 
     @classmethod
     def check_launch(
@@ -294,6 +314,7 @@ class SGLangOmniMossTranscribeDiarizeAudioModel(
     engine_name = "SGLang-Omni"
     required_libs = ("torch", "sglang", "sglang_omni", "transformers")
     versioned_distribution = "sglang-omni"
+    requires_cuda_13 = True
 
     @staticmethod
     def _check_runtime_version(
@@ -317,11 +338,8 @@ class SGLangOmniMossTranscribeDiarizeAudioModel(
             return available
         from xoscar.virtualenv.platform import get_cuda_version
 
-        if not (get_cuda_version() or "").startswith("13."):
-            return (
-                False,
-                "MOSS-Transcribe-Diarize SGLang-Omni requires an NVIDIA CUDA 13 device.",
-            )
+        if not supports_sglang_omni_cuda_version(get_cuda_version()):
+            return False, SGLANG_OMNI_CUDA_REQUIREMENT
         return True
 
 

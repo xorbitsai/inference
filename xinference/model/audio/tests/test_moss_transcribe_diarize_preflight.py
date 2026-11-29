@@ -50,6 +50,25 @@ def compatible_runtime(monkeypatch, tmp_path):
     return cache
 
 
+@pytest.fixture
+def selected_python_environment(tmp_path):
+    target = tmp_path / "model-env"
+    venv.EnvBuilder(with_pip=False).create(target)
+    python = target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    site = Path(
+        subprocess.check_output(
+            [
+                str(python),
+                "-I",
+                "-c",
+                "import sysconfig; print(sysconfig.get_path('purelib'))",
+            ],
+            text=True,
+        ).strip()
+    )
+    return str(python), site
+
+
 @pytest.mark.parametrize(
     "model_engine, missing_library",
     [
@@ -227,6 +246,7 @@ def test_managed_uses_compatible_selected_interpreter_and_skips_host_libs(
 )
 def test_unmanaged_checks_selected_interpreter_before_cache(
     compatible_runtime,
+    selected_python_environment,
     monkeypatch,
     tmp_path,
     selected_version,
@@ -234,20 +254,7 @@ def test_unmanaged_checks_selected_interpreter_before_cache(
     use_pythonpath,
     expected,
 ):
-    target = tmp_path / "model-env"
-    venv.EnvBuilder(with_pip=False).create(target)
-    python = target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    site = Path(
-        subprocess.check_output(
-            [
-                str(python),
-                "-I",
-                "-c",
-                "import sysconfig; print(sysconfig.get_path('purelib'))",
-            ],
-            text=True,
-        ).strip()
-    )
+    python, site = selected_python_environment
     model_env = {}
     if use_pythonpath:
         site = tmp_path / "extra-packages"
@@ -266,7 +273,7 @@ def test_unmanaged_checks_selected_interpreter_before_cache(
     launch_options = {
         "model_engine": "transformers",
         "enable_virtual_env": False,
-        "_xinference_model_python_executable": str(python),
+        "_xinference_model_python_executable": python,
         "_xinference_model_env": model_env,
     }
 
@@ -279,6 +286,48 @@ def test_unmanaged_checks_selected_interpreter_before_cache(
     model = create_audio_model_instance("moss", MODEL, **launch_options)
     compatible_runtime.assert_called_once_with()
     assert model.model_family.model_engine == "transformers"
+
+
+@pytest.mark.parametrize(
+    "selected_cuda, worker_cuda, compatible",
+    [(None, "13.0", False), ("12.8", "13.0", False), ("13.1", "12.8", True)],
+)
+def test_unmanaged_omni_checks_selected_interpreter_cuda_before_cache(
+    compatible_runtime,
+    selected_python_environment,
+    monkeypatch,
+    selected_cuda,
+    worker_cuda,
+    compatible,
+):
+    python, site = selected_python_environment
+    torch = site / "torch"
+    torch.mkdir()
+    (torch / "__init__.py").write_text("from . import version\n")
+    (torch / "version.py").write_text(f"cuda = {selected_cuda!r}\n")
+    for module in ("sglang", "sglang_omni", "transformers"):
+        (site / f"{module}.py").touch()
+    dist_info = site / "sglang_omni-0.2.0.dist-info"
+    dist_info.mkdir()
+    (dist_info / "METADATA").write_text("Name: sglang-omni\nVersion: 0.2.0\n")
+    monkeypatch.setattr(
+        "xoscar.virtualenv.platform.get_cuda_version", lambda: worker_cuda
+    )
+    launch_options = {
+        "model_engine": "SGLang-Omni",
+        "enable_virtual_env": False,
+        "_xinference_model_python_executable": python,
+    }
+
+    if not compatible:
+        with pytest.raises(ValueError, match="requires an NVIDIA CUDA 13 device"):
+            create_audio_model_instance("moss", MODEL, **launch_options)
+        compatible_runtime.assert_not_called()
+        return
+
+    model = create_audio_model_instance("moss", MODEL, **launch_options)
+    compatible_runtime.assert_called_once_with()
+    assert model.model_family.model_engine == "SGLang-Omni"
 
 
 @pytest.mark.parametrize("model_engine", ["transformers", "vLLM", "SGLang-Omni"])

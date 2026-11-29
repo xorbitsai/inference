@@ -36,6 +36,15 @@ if TYPE_CHECKING:
     from .core import AudioModelFamilyV2
 
 
+SGLANG_OMNI_CUDA_REQUIREMENT = (
+    "MOSS-Transcribe-Diarize SGLang-Omni requires an NVIDIA CUDA 13 device."
+)
+
+
+def supports_sglang_omni_cuda_version(cuda_version: Optional[str]) -> bool:
+    return (cuda_version or "").startswith("13.")
+
+
 class _MossPipeline:
     def __init__(self, runner: MultiProcessPipelineRunner) -> None:
         self._runner = runner
@@ -85,11 +94,9 @@ class SGLangOmniMossTranscribeDiarizeModel(NativeAsyncAudioModel):
         if (
             device.type != "cuda"
             or not torch.cuda.is_available()
-            or not (torch.version.cuda or "").startswith("13.")
+            or not supports_sglang_omni_cuda_version(torch.version.cuda)
         ):
-            raise ValueError(
-                "MOSS-Transcribe-Diarize SGLang-Omni requires an NVIDIA CUDA 13 device."
-            )
+            raise ValueError(SGLANG_OMNI_CUDA_REQUIREMENT)
         path = Path(self._model_path).resolve()
         if not (path / "config.json").is_file():
             raise ValueError("MOSS-Transcribe-Diarize requires a local checkpoint.")
