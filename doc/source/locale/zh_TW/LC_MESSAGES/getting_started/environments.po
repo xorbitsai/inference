@@ -541,3 +541,68 @@ msgstr "XINFERENCE_STARTUP_TIMEOUT"
 #: ../../source/getting_started/environments.rst
 msgid "How long (seconds) Xinference waits for the local cluster, Supervisor or API process to start before startup fails. Increase it when cold starts are slow, for example on the first run of a large Docker image. Default value is 120."
 msgstr "Xinference 等待本機叢集、Supervisor 或 API 行程啟動的時長（秒），超過後啟動失敗。冷啟動較慢時（例如首次執行大型 Docker 映像檔）可調大此值。預設值為120。"
+
+#: ../../source/getting_started/environments.rst:396
+msgid "Xinference Assistant"
+msgstr "Xinference 助理"
+
+#: ../../source/getting_started/environments.rst:398
+msgid ""
+"Enable advanced authentication (``XINFERENCE_AUTH_ADVANCED``) and deploy "
+"Xagent with the Xinference Widget integration. Configure the same Widget-"
+"enabled agent on both services. Set ``XAGENT_XINFERENCE_WIDGET_AGENT_ID`` on "
+"Xagent and point ``XAGENT_XINFERENCE_WIDGET_MCP_URL`` at the server-side URL "
+"of Xinference's ``/v1/assistant/mcp`` endpoint."
+msgstr ""
+"啟用進階驗證（``XINFERENCE_AUTH_ADVANCED``），並部署包含 Xinference Widget 整合的 "
+"Xagent。在兩個服務中設定同一個已啟用 Widget 的 Agent。在 Xagent 中設定 "
+"``XAGENT_XINFERENCE_WIDGET_AGENT_ID``，並將 ``XAGENT_XINFERENCE_WIDGET_MCP_URL``"
+" 指向伺服器端可存取的 Xinference ``/v1/assistant/mcp`` 端點網址。"
+
+#: ../../source/getting_started/environments.rst:404
+msgid ""
+"``XINFERENCE_ASSISTANT_XAGENT_URL`` is the Xagent base URL that users' "
+"browsers open. Set ``XINFERENCE_ASSISTANT_XAGENT_API_URL`` if Xinference "
+"should use a different base URL to request Widget tickets, such as an "
+"internal service URL. The API URL defaults to the browser URL."
+msgstr ""
+"``XINFERENCE_ASSISTANT_XAGENT_URL`` 是使用者瀏覽器所開啟的 Xagent 基礎網址。如果 Xinference "
+"必須使用其他基礎網址取得 Widget 票證，例如服務的內部網址，請設定 "
+"``XINFERENCE_ASSISTANT_XAGENT_API_URL``。預設使用瀏覽器存取的網址。"
+
+#: ../../source/getting_started/environments.rst:409
+msgid ""
+"Generate a shared secret with at least 32 bytes, for example with ``openssl "
+"rand -hex 32``. Set it privately as ``XINFERENCE_ASSISTANT_SHARED_SECRET`` on"
+" Xinference and ``XAGENT_XINFERENCE_WIDGET_SHARED_SECRET`` on Xagent."
+msgstr ""
+"產生至少 32 位元組的共用密鑰，例如執行 ``openssl rand -hex 32``。請妥善保管密鑰，並在 Xinference 中設定 "
+"``XINFERENCE_ASSISTANT_SHARED_SECRET``，在 Xagent 中設定 "
+"``XAGENT_XINFERENCE_WIDGET_SHARED_SECRET``。"
+
+#: ../../source/getting_started/environments.rst:414
+msgid ""
+"Set ``XINFERENCE_ASSISTANT_AGENT_ID`` to the numeric Xagent agent ID. If it "
+"is unset, Xinference reads the ID from the JSON file named by "
+"``XINFERENCE_ASSISTANT_BINDING_FILE``, for example ``{\"agent_id\": 7}``. A "
+"configured binding without a valid ID reports that initialization is in "
+"progress. A binding with ``{\"failed\": true}`` and no valid ID reports the "
+"assistant as unavailable. Without the required settings, the assistant is "
+"disabled."
+msgstr ""
+"將 ``XINFERENCE_ASSISTANT_AGENT_ID`` 設為 Xagent Agent 的數字 ID。若未設定，Xinference 會從"
+" ``XINFERENCE_ASSISTANT_BINDING_FILE`` 指定的 JSON 檔案讀取 ID，例如 ``{\"agent_id\": "
+"7}``。已設定繫結檔案但尚無有效 ID 時，助理會顯示為初始化中。若繫結檔案包含 ``{\"failed\": true}`` 且沒有有效 "
+"ID，則助理會顯示為無法使用。缺少必要設定時，助理處於停用狀態。"
+
+#: ../../source/getting_started/environments.rst:421
+msgid ""
+"Users need a signed-in session with ``models:list`` to open or renew the "
+"Widget session. Tool access lasts up to 15 minutes and ends sooner if the "
+"login token expires. The same user can renew the session with a valid login "
+"token for up to one hour after tool access expires. The session is kept in "
+"memory, so users must reopen it after Xinference restarts."
+msgstr ""
+"使用者必須登入並具備 ``models:list`` 權限才能開啟或續期 Widget 工作階段。工具授權最長有效 15 "
+"分鐘，若登入權杖提早到期，授權也會隨之失效。工具授權到期後，同一使用者可在一小時內使用有效的登入權杖續期。工作階段保存在記憶體中，Xinference "
+"重新啟動後必須重新開啟。"
