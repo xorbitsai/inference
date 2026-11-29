@@ -38,7 +38,12 @@ from ...model.audio.vllm_omni import VLLMOmniTTSModel
 from ...model.batch import BatchMixin
 from ...model.embedding.core import EmbeddingModel
 from ...model.video.diffusers import DiffusersVideoModel
-from ...types import Embedding, EmbeddingData, EmbeddingUsage
+from ...model.video.tests.test_ltx2 import (
+    DISTILLED_SIGMAS,
+    _install_ltx_request_test_modules,
+    _model,
+)
+from ...types import Embedding, EmbeddingData, EmbeddingUsage, Video, VideoList
 from ..restful_api import RESTfulAPI
 
 JSON_ENDPOINTS = [
@@ -898,6 +903,288 @@ async def test_minimax_h3_invalid_default_remains_500(
     api_client.api._report_error_event.assert_awaited_once_with(
         "test", "num_inference_steps must be at least 1"
     )
+
+
+@pytest.fixture
+def ltx_video(api_client, monkeypatch, model_name):
+    _install_ltx_request_test_modules(monkeypatch)
+    model = _model(model_name)
+    pipeline = model._model = Mock(_execution_device="cpu")
+    result = VideoList(created=0, data=[Video(url="test.mp4", b64_json=None)])
+    encode = Mock(return_value=result)
+    monkeypatch.setattr(model, "_output_to_audio_video", encode)
+
+    actor = ModelActor("test:123", "test:345", model, "test-rep0")  # type: ignore
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
+    actor._get_progress_tracker_ref = AsyncMock()
+    for method in ("text_to_video", "image_to_video", "flf_to_video"):
+        getattr(api_client.model, method).side_effect = getattr(actor, method)
+    return model, pipeline, encode
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_name", ["LTX-2.5", "LTX-2.5-Dev"])
+@pytest.mark.parametrize(
+    "prompt,options,message",
+    [
+        ("hello", {"width": 1000}, "width must be divisible by 32"),
+        ("hello", {"num_frames": 100}, "num_frames must satisfy num_frames % 8 == 1"),
+        ("hello", {"fps": 24.5}, "fps/frame_rate must be an integer"),
+        ("hello", {"response_format": "gif"}, "Unsupported response format: gif"),
+        ("hello", {"response_format": []}, "Unsupported response format: []"),
+        (
+            "hello",
+            {"negative_prompt": ["a", "b"]},
+            "negative_prompt list must have the same length as prompt",
+        ),
+        (
+            "hello",
+            {"negative_prompt": {}},
+            "negative_prompt must be a string or a list of strings",
+        ),
+        (
+            "hello",
+            {"negative_prompt": [1]},
+            "negative_prompt list must contain strings",
+        ),
+        ([], {}, "prompt list must contain strings"),
+        (
+            ["one", "two"],
+            {"num_frames": None},
+            "automatic duration only supports one prompt at a time",
+        ),
+    ],
+)
+async def test_ltx_json_validation_returns_400(
+    api_client, ltx_video, prompt, options, message
+):
+    _, pipeline, encode = ltx_video
+    path = "/v1/video/generations"
+    async with api_client.client as client:
+        control = await client.post(
+            path,
+            json={
+                "model": "test",
+                "prompt": ["one", "two"],
+                "kwargs": '{"num_frames": 9, "negative_prompt": null}',
+            },
+        )
+        assert control.status_code == 200, control.text
+        assert control.json()["data"][0]["url"] == "test.mp4"
+        assert pipeline.call_args.kwargs["prompt"] == ["one", "two"]
+        assert pipeline.call_args.kwargs["num_frames"] == 9
+        assert isinstance(pipeline.call_args.kwargs["negative_prompt"], str)
+        pipeline.reset_mock()
+        encode.reset_mock()
+        response = await client.post(
+            path,
+            json={"model": "test", "prompt": prompt, "kwargs": json.dumps(options)},
+        )
+    assert response.status_code == 400, response.text
+    assert message in response.json()["detail"]
+    pipeline.assert_not_called()
+    encode.assert_not_called()
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_name", ["LTX-2.5", "LTX-2.5-Dev"])
+@pytest.mark.parametrize(
+    "mode,files,option,value,message",
+    [
+        ("image", ("image",), "condition_strength", 2, "between 0 and 1"),
+        ("image", ("image",), "condition_strength", "bad", "between 0 and 1"),
+        ("image", ("image",), "condition_strength", None, "between 0 and 1"),
+        ("image", ("image",), "image_crf", 100, "integer between 0 and 51"),
+        (
+            "flf",
+            ("first_frame", "last_frame"),
+            "first_frame_strength",
+            -1,
+            "between 0 and 1",
+        ),
+        (
+            "flf",
+            ("first_frame", "last_frame"),
+            "last_frame_strength",
+            [],
+            "between 0 and 1",
+        ),
+        (
+            "flf",
+            ("first_frame", "last_frame"),
+            "image_crf",
+            True,
+            "integer between 0 and 51",
+        ),
+    ],
+)
+async def test_ltx_multipart_validation_returns_400(
+    api_client, ltx_video, mode, files, option, value, message
+):
+    _, pipeline, encode = ltx_video
+    path = f"/v1/video/generations/{mode}"
+    valid_options = {"image_crf": 0}
+    if mode == "image":
+        valid_options["condition_strength"] = 0
+    else:
+        valid_options.update(first_frame_strength=0, last_frame_strength=0)
+    async with api_client.client as client:
+        control = await client.post(
+            path,
+            data={"model": "test", "kwargs": json.dumps(valid_options)},
+            files=_uploads(files),
+        )
+        assert control.status_code == 200, control.text
+        assert control.json()["data"][0]["url"] == "test.mp4"
+        assert pipeline.call_args.kwargs["prompt"] == ""
+        conditions = pipeline.call_args.kwargs["conditions"]
+        assert len(conditions) == len(files)
+        assert all(condition.strength == condition.crf == 0 for condition in conditions)
+        pipeline.reset_mock()
+        encode.reset_mock()
+        response = await client.post(
+            path,
+            data={"model": "test", "kwargs": json.dumps({option: value})},
+            files=_uploads(files),
+        )
+    assert response.status_code == 400, response.text
+    assert f"{option} must be" in response.json()["detail"]
+    assert message in response.json()["detail"]
+    pipeline.assert_not_called()
+    encode.assert_not_called()
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model_name,option,invalid,valid,message",
+    [
+        ("LTX-2.5", "width", 1000, 992, "width must be divisible by 32"),
+        ("LTX-2.5", "frame_rate", 24.5, 25, "fps/frame_rate must be an integer"),
+        ("LTX-2.5", "frame_rate", -(10**400), 25, "too large to convert to float"),
+        ("LTX-2.5-Dev", "min_seconds", 10**400, 1, "too large to convert to float"),
+        ("LTX-2.5-Dev", "guidance_scale", 10**400, 1, "too large to convert to float"),
+        ("LTX-2.5", "sigmas", [1, 0], DISTILLED_SIGMAS, "official fixed schedule"),
+        (
+            "LTX-2.5-Dev",
+            "num_inference_steps",
+            0,
+            10,
+            "num_inference_steps must be a positive integer",
+        ),
+        (
+            "LTX-2.5-Dev",
+            "negative_prompt",
+            ["a", "b"],
+            "a",
+            "negative_prompt list must have the same length as prompt",
+        ),
+    ],
+)
+async def test_ltx_request_and_default_errors_are_distinct(
+    api_client, ltx_video, option, invalid, valid, message
+):
+    model, pipeline, _ = ltx_video
+    model._model_spec.default_generate_config[option] = invalid
+    path = "/v1/video/generations"
+    # An FPS alias has lower precedence than a configured frame_rate.
+    body = {"model": "test", "prompt": "hello", "kwargs": '{"fps": 24}'}
+
+    async with api_client.client as client:
+        response = await client.post(path, json=body)
+        assert response.status_code == 500, response.text
+        assert message in response.json()["detail"]
+        pipeline.assert_not_called()
+        api_client.api._report_error_event.assert_awaited_once()
+        api_client.api._report_error_event.reset_mock()
+
+        body["kwargs"] = json.dumps({"fps": 24, option: valid})
+        control = await client.post(path, json=body)
+        assert control.status_code == 200, control.text
+        assert pipeline.call_args.kwargs[option] == valid
+        pipeline.reset_mock()
+
+        body["kwargs"] = json.dumps({"fps": 24, option: invalid})
+        response = await client.post(path, json=body)
+    assert response.status_code == 400, response.text
+    assert message in response.json()["detail"]
+    pipeline.assert_not_called()
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_name", ["LTX-2.5", "LTX-2.5-Dev"])
+@pytest.mark.parametrize(
+    "invalid_seed,valid_seed",
+    [(-(2**63) - 1, -(2**63)), (2**64, 2**64 - 1)],
+    ids=["below-minimum", "above-maximum"],
+)
+async def test_ltx_seed_range(
+    api_client, ltx_video, invalid_seed: int, valid_seed: int
+) -> None:
+    model, pipeline, encode = ltx_video
+    model._model_spec.default_generate_config["seed"] = invalid_seed
+    path = "/v1/video/generations"
+    body = {"model": "test", "prompt": "hello"}
+    async with api_client.client as client:
+        response = await client.post(path, json=body)
+        assert response.status_code == 500, response.text
+        pipeline.assert_not_called()
+        encode.assert_not_called()
+        api_client.api._report_error_event.assert_awaited_once()
+        api_client.api._report_error_event.reset_mock()
+
+        control = await client.post(
+            path, json={**body, "kwargs": json.dumps({"seed": valid_seed})}
+        )
+        assert control.status_code == 200, control.text
+        pipeline.assert_called_once()
+        generator = pipeline.call_args.kwargs["generator"]
+        assert generator.initial_seed() == valid_seed % (2**64)
+        pipeline.reset_mock()
+        encode.reset_mock()
+
+        response = await client.post(
+            path, json={**body, "kwargs": json.dumps({"seed": invalid_seed})}
+        )
+    assert response.status_code == 400, response.text
+    assert "seed must be between" in response.json()["detail"]
+    pipeline.assert_not_called()
+    encode.assert_not_called()
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_name", ["LTX-2.5", "LTX-2.5-Dev"])
+async def test_ltx_request_validation_preserves_backend_errors(api_client, ltx_video):
+    model, pipeline, encode = ltx_video
+    path = "/v1/video/generations"
+    body = {"model": "test", "prompt": "hello"}
+    async with api_client.client as client:
+        model._model = None
+        response = await client.post(path, json=body)
+        assert response.status_code == 500, response.text
+        assert response.json() == {"detail": "LTX-2.5 model is not loaded"}
+        model._model = pipeline
+
+        for backend, message in (
+            (pipeline, "Diffusers pipeline failed"),
+            (encode, "Video encoder failed"),
+        ):
+            backend.side_effect = ValueError(message)
+            response = await client.post(path, json=body)
+            assert response.status_code == 500, response.text
+            assert response.json() == {"detail": message}
+            backend.side_effect = None
+        assert api_client.api._report_error_event.await_count == 3
+        api_client.api._report_error_event.reset_mock()
+
+        response = await client.post(path, json={**body, "kwargs": '{"width": 0}'})
+    assert response.status_code == 400, response.text
+    assert response.json() == {"detail": "LTX-2.5 width must be a positive integer"}
+    api_client.api._report_error_event.assert_not_awaited()
 
 
 class _ValidatingSpeechActor(xo.StatelessActor):

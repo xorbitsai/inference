@@ -71,6 +71,21 @@ Audio to text
 * :ref:`SenseVoiceSmall <models_builtin_sensevoicesmall>`
 * :ref:`Paraformer-zh <models_builtin_paraformer-zh>`
 * :ref:`MOSS-Transcribe-Diarize <models_builtin_moss-transcribe-diarize>`
+* :ref:`FireRedASR2-AED <models_builtin_fireredasr2-aed>`
+* :ref:`FireRedASR2-LLM <models_builtin_fireredasr2-llm>`
+
+FireRedASR2-AED and FireRedASR2-LLM run independently and transcribe Chinese,
+English, and code-switched speech through ``/v1/audio/transcriptions``.
+Both models support the ``json`` response format.
+Both models use the FFmpeg executable bundled in the ``imageio-ffmpeg`` wheel.
+Xinference installs it in the model virtual environment. If you disable the
+virtual environment, install the platform wheel in the model's Python
+environment. LLM requires Python 3.11 or later.
+Xinference converts uploads to 16 kHz mono PCM. Submit audio of at least 25 ms,
+up to 60 seconds per request for AED or 40 seconds for LLM. Split longer
+recordings before upload.
+Both models are available on Hugging Face and ModelScope. To use ModelScope,
+set ``XINFERENCE_MODEL_SRC=modelscope`` when starting Xinference.
 
 Audio engines
 ~~~~~~~~~~~~~

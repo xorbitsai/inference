@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
 from ...core.exceptions import InvalidModelRequestError
-from .engine_family import get_model_python_version
+from ...utils import get_model_python_version
 
 if TYPE_CHECKING:
     from .core import AudioModelFamilyV2
@@ -34,11 +34,8 @@ logger = logging.getLogger(__name__)
 def is_dots_tts_python_supported(
     python_executable: Optional[str] = None,
 ) -> bool:
-    return (
-        (3, 10)
-        <= get_model_python_version(python_executable, "dots.tts.edit")
-        < (3, 13)
-    )
+    version = get_model_python_version(python_executable, model_name="dots.tts.edit")
+    return (3, 10) <= version < (3, 13)
 
 
 def _load_dots_tts_runtime():

@@ -16,12 +16,14 @@
 
 import asyncio
 from contextlib import aclosing
+from functools import partial
 from types import SimpleNamespace
 from typing import cast
 
+import httpx
 import pytest
 import xoscar as xo
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 from starlette.datastructures import FormData
 
 from ...core.exceptions import InvalidAudioInputError
@@ -399,6 +401,43 @@ def invalid_audio_api(monkeypatch):
 
     monkeypatch.setattr(restful_api_module, "require_model", fake_require_model)
     return _API()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_name", ["FireRedASR2-AED", "FireRedASR2-LLM"])
+async def test_fireredasr2_verbose_transcription_returns_400(monkeypatch, model_name):
+    from ...model.audio.core import match_audio
+    from ...model.audio.fireredasr2 import FireRedASR2Model
+
+    spec = match_audio(model_name, download_hub="huggingface")
+    model = FireRedASR2Model(model_name, ".", spec)
+
+    async def transcriptions(**kwargs):
+        return model.transcriptions(**kwargs)
+
+    async def fake_require_model(*args):
+        return SimpleNamespace(transcriptions=transcriptions)
+
+    monkeypatch.setattr(restful_api_module, "require_model", fake_require_model)
+    app = FastAPI()
+    app.add_api_route(
+        "/v1/audio/transcriptions",
+        partial(RESTfulAPI.create_transcriptions, _API()),
+        methods=["POST"],
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/v1/audio/transcriptions",
+            data={"model": model_name, "response_format": "verbose_json"},
+            files={"file": ("audio.wav", b"audio", "audio/wav")},
+        )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == (
+        "Unsupported response format: verbose_json. FireRedASR2 supports only 'json'."
+    )
 
 
 @pytest.mark.asyncio

@@ -15,42 +15,12 @@
 import copy
 import importlib.util
 import logging
-import subprocess
-import sys
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Type, Union
 
 if TYPE_CHECKING:
     from .core import AudioModelFamilyV2
 
 logger = logging.getLogger(__name__)
-
-
-def get_model_python_version(
-    python_executable: Optional[str], model_name: str
-) -> Tuple[int, int]:
-    if python_executable is None:
-        return sys.version_info[0], sys.version_info[1]
-    try:
-        result = subprocess.run(
-            [
-                python_executable,
-                "-I",
-                "-S",
-                "-c",
-                "import sys; print(sys.version_info[0], sys.version_info[1])",
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        major, minor = map(int, result.stdout.split())
-        return major, minor
-    except (OSError, subprocess.SubprocessError, ValueError) as exc:
-        raise ValueError(
-            f"Cannot determine {model_name} model Python version from "
-            f"{python_executable!r}."
-        ) from exc
 
 
 class AudioEngineModel:

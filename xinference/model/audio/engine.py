@@ -23,15 +23,17 @@ from typing import TYPE_CHECKING, Mapping, Optional, Tuple, Union
 
 from packaging.version import Version
 
+from ...utils import get_model_python_version
 from ..utils import has_cuda_device, virtual_env_allows_missing_engine
 from .ace_step import AceStepModel, is_ace_step_python_supported
 from .audio8_tts import Audio8TTSModel
 from .audio8_tts_sglang import SGLangOmniAudio8TTSModel
 from .breeze_tts import BreezeTTS2Model
 from .dots_tts import DotsTTSEditModel, is_dots_tts_python_supported
-from .engine_family import SUPPORTED_ENGINES, AudioEngineModel, get_model_python_version
+from .engine_family import SUPPORTED_ENGINES, AudioEngineModel
 from .f5tts import F5TTSModel
 from .f5tts_mlx import F5TTSMLXModel
+from .fireredasr2 import FireRedASR2Model
 from .fish_speech import FishSpeechModel
 from .funasr import FunASRModel
 from .irodori_tts import IrodoriTTSModel
@@ -133,7 +135,9 @@ def _check_moss_transcribe_diarize_python(
         upper, supported = (3, 13), "3.11 or 3.12"
     else:
         return
-    version = get_model_python_version(python_executable, "MOSS-Transcribe-Diarize")
+    version = get_model_python_version(
+        python_executable, model_name="MOSS-Transcribe-Diarize"
+    )
     if not (3, 11) <= version < upper:
         raise ValueError(
             f"MOSS-Transcribe-Diarize {model_engine} requires Python {supported}."
@@ -537,6 +541,22 @@ class PyTorchFunASRAudioModel(FunASRModel, AudioEngineModel):
         )
 
 
+class PyTorchFireRedASR2AudioModel(FireRedASR2Model, AudioEngineModel):
+    required_libs = (
+        "kaldiio",
+        "kaldi_native_fbank",
+        "sentencepiece",
+        "torchaudio",
+        "imageio_ffmpeg",
+    )
+
+    @classmethod
+    def match(cls, model_family: "AudioModelFamilyV2") -> bool:
+        return model_family.model_family == "fireredasr2" and _is_engine_or_unspecified(
+            model_family, "PyTorch"
+        )
+
+
 class PyTorchQwen3TTSAudioModel(Qwen3TTSModel, AudioEngineModel):
     required_libs = ("qwen_tts",)
 
@@ -829,6 +849,7 @@ def register_builtin_audio_engines() -> None:
         PyTorchMingTTSAudioModel,
         PyTorchIrodoriAudioModel,
         PyTorchFunASRAudioModel,
+        PyTorchFireRedASR2AudioModel,
         PyTorchQwen3TTSAudioModel,
         PyTorchMeloTTSAudioModel,
         PyTorchVoxCPMAudioModel,

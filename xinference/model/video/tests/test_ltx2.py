@@ -18,13 +18,16 @@ import base64
 import json
 import sys
 import types
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
+from unittest.mock import Mock
 
 import PIL.Image
 import pytest
 
+from ....core.exceptions import InvalidModelRequestError
 from ...utils import flatten_model_src
 from ..core import VideoModelFamilyV2
 from ..ltx2 import LTX2VideoModel
@@ -85,6 +88,23 @@ def _install_fake_ltx_modules(monkeypatch: pytest.MonkeyPatch) -> None:
     setattr(utils_module, "DISTILLED_SIGMA_VALUES", DISTILLED_SIGMAS)
     setattr(utils_module, "STAGE_2_DISTILLED_SIGMA_VALUES", STAGE_2_SIGMAS)
     monkeypatch.setitem(sys.modules, "diffusers.pipelines.ltx2.utils", utils_module)
+
+
+def _install_ltx_request_test_modules(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Use the real LTX condition class and schedules with the catalog dependency.
+    # The shared CI environment predates that LTX pipeline.
+    try:
+        if version("diffusers") == DIFFUSERS_VERSION:
+            return
+    except PackageNotFoundError:
+        pass
+
+    _install_fake_ltx_modules(monkeypatch)
+    monkeypatch.setitem(
+        sys.modules,
+        "diffusers.pipelines.ltx2.pipeline_ltx2_condition",
+        SimpleNamespace(LTX2VideoCondition=SimpleNamespace),
+    )
 
 
 def test_specs_only_reference_official_bf16_sources() -> None:
@@ -277,14 +297,21 @@ def test_string_false_does_not_enable_two_stage(
     "overrides, message",
     [
         ({"num_inference_steps": 8}, "num_inference_steps"),
+        ({"timesteps": [100, 20]}, "does not accept timesteps"),
         ({"sigmas": [1.0, 0.5]}, "official fixed schedule"),
+        ({"sigmas": ["invalid"]}, "must use the official schedule"),
         ({"num_frames": 120}, "num_frames % 8"),
         ({"height": 545}, "divisible by 32"),
         ({"fps": True}, "frame_rate must be at least 1"),
         ({"fps": 0.5}, "frame_rate must be at least 1"),
         ({"fps": 23.976}, "frame_rate must be an integer"),
         ({"guidance_scale": 2.0}, "requires guidance_scale=1.0"),
+        ({"guidance_scale": []}, "requires guidance_scale=1.0"),
         ({"two_stage": True}, "divisible by 64"),
+        (
+            {"two_stage": True, "width": 1920, "height": 1088, "num_frames": None},
+            "requires an explicit num_frames",
+        ),
     ],
 )
 def test_distilled_rejects_incompatible_generation_options(
@@ -292,12 +319,67 @@ def test_distilled_rejects_incompatible_generation_options(
     overrides: Dict[str, Any],
     message: str,
 ) -> None:
-    _install_fake_ltx_modules(monkeypatch)
+    _install_ltx_request_test_modules(monkeypatch)
     model = _model()
-    model._model = SimpleNamespace(_execution_device="cpu")
+    pipeline = model._model = Mock()
 
-    with pytest.raises(ValueError, match=message):
-        model._prepare_generate_kwargs(1, None, overrides)
+    with pytest.raises(InvalidModelRequestError, match=message):
+        model.text_to_video("A still frame", **overrides)
+    pipeline.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "overrides, message",
+    [
+        ({"num_inference_steps": 0}, "num_inference_steps must be a positive integer"),
+        ({"two_stage": True}, "only supported by LTX-2.5 Distilled"),
+        ({"guidance_scale": -1}, "guidance_scale must be non-negative"),
+        ({"guidance_rescale": 1.1}, "guidance_rescale must not exceed 1"),
+        ({"audio_stg_scale": 0.0}, "cannot preserve audio_stg_scale=0"),
+    ],
+)
+def test_dev_rejects_incompatible_generation_options(
+    monkeypatch: pytest.MonkeyPatch,
+    overrides: Dict[str, Any],
+    message: str,
+) -> None:
+    _install_ltx_request_test_modules(monkeypatch)
+    model = _model("LTX-2.5-Dev")
+    pipeline = model._model = Mock()
+
+    with pytest.raises(InvalidModelRequestError, match=message):
+        model.text_to_video("A still frame", **overrides)
+    pipeline.assert_not_called()
+
+
+@pytest.mark.parametrize("model_name", ["LTX-2.5", "LTX-2.5-Dev"])
+@pytest.mark.parametrize(
+    "options, message",
+    [
+        ({"n": 0}, "n must be an integer between 1 and 10"),
+        ({"seed": "invalid"}, "seed must be an integer"),
+        ({"seed": 1, "generator": "provided"}, "Pass either seed or generator"),
+        ({"enable_prompt_enhancement": True}, "prompt enhancement is disabled"),
+        ({"min_seconds": 0}, "min_seconds must be positive"),
+        (
+            {"num_frames": None, "min_seconds": 2, "max_seconds": 1},
+            "max_seconds must be greater than min_seconds",
+        ),
+    ],
+)
+def test_ltx_rejects_invalid_request_options(
+    monkeypatch: pytest.MonkeyPatch,
+    model_name: str,
+    options: Dict[str, Any],
+    message: str,
+) -> None:
+    _install_ltx_request_test_modules(monkeypatch)
+    model = _model(model_name)
+    pipeline = model._model = Mock()
+
+    with pytest.raises(InvalidModelRequestError, match=message):
+        model.text_to_video("A still frame", **options)
+    pipeline.assert_not_called()
 
 
 def test_dev_keeps_guided_scheduler_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -311,11 +393,6 @@ def test_dev_keeps_guided_scheduler_defaults(monkeypatch: pytest.MonkeyPatch) ->
     assert kwargs["guidance_scale"] == 3.0
     assert kwargs["audio_guidance_scale"] == 7.0
     assert "sigmas" not in kwargs
-
-    with pytest.raises(ValueError, match="positive integer"):
-        model._prepare_generate_kwargs(1, 0, {})
-    with pytest.raises(ValueError, match="cannot preserve audio_stg_scale=0"):
-        model._prepare_generate_kwargs(1, None, {"audio_stg_scale": 0.0})
 
 
 def test_two_stage_runs_half_resolution_then_refines_target_resolution(

@@ -515,6 +515,28 @@ msgstr "OCR API는 이미지 바이트를 받아 OCR 텍스트를 반환합니�
 msgid "We can try OCR API out either via cURL, or Xinference's python client:"
 msgstr "cURL 또는 Xinference의 Python 클라이언트를 통해 OCR API를 시도할 수 있습니다."
 
+#: ../../source/models/model_abilities/image.rst:255
+msgid ""
+"For Ming-Image Design, set ``size`` in width-by-height order, such as "
+"``2560x1440`` for a rectangular image or ``2048x2048`` for a square "
+"image. Ming-Image-0.2-Design also returns the requested dimensions for "
+"square sizes such as ``1536x1536``, resizing from an internal resolution "
+"bucket when needed."
+msgstr ""
+"Ming-Image Design에서는 너비×높이 순서로 ``size`` 를 지정합니다. 예를 들어 직사각형 이미지는 "
+"``2560x1440``, 정사각형 이미지는 ``2048x2048`` 입니다. Ming-Image-0.2-Design은 "
+"``1536x1536`` 과 같은 정사각형 크기에서도 요청한 크기의 이미지를 반환하며, 필요한 경우 내부 해상도에서 요청한 크기로 "
+"조정합니다."
+
+#: ../../source/models/model_abilities/image.rst:260
+msgid ""
+"Ming-Image Design text-to-image requests support sides from 1 to 4096 "
+"pixels, up to 4,435,968 pixels per image, and width-to-height ratios from"
+" 1:4 to 4:1."
+msgstr ""
+"Ming-Image Design의 텍스트 이미지 생성 요청에서는 가로와 세로 각각 1~4096픽셀, 이미지당 최대 "
+"4,435,968픽셀, 가로세로 비율 1:4~4:1을 지원합니다."
+
 #~ msgid "You can find more examples of Images API in the tutorial notebook:"
 #~ msgstr "튜토리얼 노트북에서 더 많은 Images API 예제를 찾을 수 있습니다."
 
