@@ -109,6 +109,7 @@ def test_builtin_ocr_default_engine_matches_created_model(monkeypatch, tmp_path)
                 model_path=str(tmp_path),
                 model_format=model_format,
                 enable_virtual_env=False,
+                _xinference_skip_runtime_preflight=True,
             )
             assert model.model_family.model_engine == engine, (name, model_format)
 
