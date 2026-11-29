@@ -54,7 +54,7 @@ export function AssistantLauncher() {
   return (
     <Button
       ref={launcher.triggerRef}
-      className="h-10 w-10 rounded-full bg-indigo-700 font-semibold text-white hover:bg-indigo-800 aria-expanded:bg-indigo-900 dark:bg-indigo-300 dark:text-indigo-950 dark:hover:bg-indigo-200 dark:aria-expanded:bg-indigo-100 [@container_assistant-header_(min-width:20rem)]:w-auto"
+      className="h-10 w-10 rounded-full bg-[#116B63] font-semibold text-white hover:bg-[#0D5953] aria-expanded:bg-[#0B4C47] dark:bg-teal-300 dark:text-teal-950 dark:hover:bg-teal-200 dark:aria-expanded:bg-teal-100 [@container_assistant-header_(min-width:20rem)]:w-auto"
       aria-label={label}
       aria-expanded={launcher.open}
       aria-controls={launcher.open ? launcher.panelId : undefined}
