@@ -6,12 +6,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from . import register_tool_parser
 from .abstract_tool_parser import ToolParser
 from .argument_stream import ArgumentStart, dsml_argument_start
-from .invoke_scan import (
-    invoke_close_tag,
-    invoke_end,
-    iter_invokes,
-    iter_parameters,
-)
+from .invoke_scan import invoke_close_tag, invoke_end, iter_invokes, iter_parameters
 
 logger = logging.getLogger(__name__)
 
