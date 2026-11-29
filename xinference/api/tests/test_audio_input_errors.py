@@ -164,6 +164,74 @@ class _API:
         raise AssertionError("client input errors must not be reported as model errors")
 
 
+def test_moss_diarized_response_passes_strict_openai_validation(monkeypatch):
+    import json
+    from functools import partial
+    from unittest.mock import AsyncMock
+
+    import openai
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from openai.types import audio as audio_types
+
+    from ...model.audio import moss_transcribe_diarize as moss
+
+    if not hasattr(audio_types, "TranscriptionDiarized"):
+        pytest.skip("The installed OpenAI SDK predates diarized_json")
+
+    model = moss.MossTranscribeDiarizeModel(
+        "MOSS-Transcribe-Diarize", ".", SimpleNamespace()
+    )
+    model._processor = SimpleNamespace(
+        feature_extractor=SimpleNamespace(sampling_rate=16000)
+    )
+    monkeypatch.setattr(moss, "_decode_audio", lambda audio, rate: bytes(rate))
+    monkeypatch.setattr(model, "_generate", lambda *args: "[0.10][S01]Hello.[0.80]")
+
+    async def transcribe(**kwargs):
+        return json.dumps(model.transcriptions(**kwargs))
+
+    monkeypatch.setattr(
+        restful_api_module,
+        "require_model",
+        AsyncMock(return_value=SimpleNamespace(transcriptions=transcribe)),
+    )
+    app = FastAPI()
+    app.add_api_route(
+        "/v1/audio/transcriptions",
+        partial(RESTfulAPI.create_transcriptions, cast(RESTfulAPI, _API())),
+        methods=["POST"],
+    )
+    with openai.OpenAI(
+        api_key="test",
+        base_url="http://testserver/v1",
+        http_client=TestClient(app),
+        _strict_response_validation=True,
+    ) as client:
+        request = {"model": "MOSS-Transcribe-Diarize", "file": ("audio.wav", b"audio")}
+        response = client.audio.transcriptions.create(
+            **request, response_format="diarized_json"
+        )
+        with pytest.raises(openai.BadRequestError) as error:
+            client.audio.transcriptions.create(
+                **request, response_format="verbose_json"
+            )
+
+    assert "json and diarized_json" in error.value.response.json()["detail"]
+    assert isinstance(response, audio_types.TranscriptionDiarized)
+    assert response.text == "Hello."
+    assert response.duration == 1.0
+    assert response.task == "transcribe"
+    (segment,) = response.segments
+    assert (segment.id, segment.type) == ("seg_001", "transcript.text.segment")
+    assert (segment.start, segment.end, segment.speaker, segment.text) == (
+        0.1,
+        0.8,
+        "S01",
+        "Hello.",
+    )
+
+
 async def test_speech_cleanup_releases_admission_when_remote_close_fails():
     from unittest.mock import AsyncMock
 

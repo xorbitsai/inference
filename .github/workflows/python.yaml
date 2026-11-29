@@ -596,6 +596,12 @@ jobs:
             xinference/model/audio/tests/test_funasr_realtime.py
             xinference/model/audio/tests/test_funasr_realtime_probe.py
             xinference/model/audio/tests/test_funasr_realtime_sdk.py
+            xinference/model/audio/tests/test_moss_transcribe_diarize.py
+            xinference/model/audio/tests/test_moss_transcribe_diarize_completion.py
+            xinference/model/audio/tests/test_moss_transcribe_diarize_preflight.py
+            xinference/model/audio/tests/test_moss_transcribe_diarize_sglang.py
+            xinference/model/audio/tests/test_moss_transcribe_diarize_upload.py
+            xinference/model/audio/tests/test_moss_transcribe_diarize_vllm.py
             xinference/model/audio/tests/test_qwen3_asr.py
             xinference/model/llm/tests/test_audio_url.py
             xinference/model/llm/transformers/tests/test_qwen2_audio.py

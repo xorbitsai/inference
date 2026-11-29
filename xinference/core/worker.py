@@ -5496,6 +5496,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         model_kwargs: Dict[str, Any],
         completion_stage: str,
         model_python_executable: Optional[str] = None,
+        model_env: Optional[Dict[str, str]] = None,
     ) -> Tuple[Any, CancellableDownloader]:
         """Download/cache model artifacts for launch and cache-only operations.
 
@@ -5511,6 +5512,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 **model_kwargs,
                 "_xinference_cache_only": completion_stage == "completed",
                 "_xinference_model_python_executable": model_python_executable,
+                "_xinference_model_env": model_env,
             }
         elif model_type.lower() == "image":
             model_kwargs = {
@@ -6320,6 +6322,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                             model_kwargs=model_kwargs,
                             completion_stage="loading",
                             model_python_executable=subpool_python_path,
+                            model_env=subpool_alloc_env,
                         )
 
                         context_env = getattr(model, "_auto_yarn_env", None)

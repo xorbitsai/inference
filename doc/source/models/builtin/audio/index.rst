@@ -90,6 +90,8 @@ The following is a list of built-in audio models in Xinference:
 
    minimax-music3
   
+   moss-transcribe-diarize
+
    oruk-fourier-2b
 
    paraformer-zh

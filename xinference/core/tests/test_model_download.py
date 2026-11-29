@@ -197,6 +197,13 @@ async def test_download_uses_trusted_startup_context(
     worker.update_cache_status = AsyncMock()
     factory = MagicMock(return_value=_ModelStub())
     monkeypatch.setattr("xinference.core.worker.create_model_instance", factory)
+    model_env = {"PATH": "/trusted/bin"} if completion_stage == "loading" else None
+    model_kwargs = {
+        "_xinference_cache_only": completion_stage != "completed",
+        "_xinference_model_python_executable": "/untrusted/bin/python",
+    }
+    if model_type == "audio":
+        model_kwargs["_xinference_model_env"] = {"PATH": "/untrusted/bin"}
     await WorkerActor._download_model_files(
         worker,
         operation_uid="model-1",
@@ -212,18 +219,17 @@ async def test_download_uses_trusted_startup_context(
         peft_model_config=None,
         download_hub="modelscope",
         model_path=None,
-        model_kwargs={
-            "_xinference_cache_only": completion_stage != "completed",
-            "_xinference_model_python_executable": "/untrusted/bin/python",
-        },
+        model_kwargs=model_kwargs,
         completion_stage=completion_stage,
         model_python_executable=selected_python,
+        model_env=model_env,
     )
     factory.assert_called_once()
     if model_type == "audio":
         assert factory.call_args.kwargs["_xinference_cache_only"] is (
             completion_stage == "completed"
         )
+        assert factory.call_args.kwargs["_xinference_model_env"] == model_env
     assert (
         factory.call_args.kwargs["_xinference_model_python_executable"]
         == selected_python
