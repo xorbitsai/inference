@@ -9,9 +9,13 @@ import sys
 import urllib.request
 from pathlib import Path
 
-MODEL_SPEC_DIRS = tuple(
-    f"xinference/model/{kind}/models"
-    for kind in ("llm", "embedding", "rerank", "image", "audio", "video", "world")
+OPTIONAL_MODEL_SPEC_DIRS = ("xinference/model/three_d/models",)
+MODEL_SPEC_DIRS = (
+    tuple(
+        f"xinference/model/{kind}/models"
+        for kind in ("llm", "embedding", "rerank", "image", "audio", "video", "world")
+    )
+    + OPTIONAL_MODEL_SPEC_DIRS
 )
 
 SAFE_MODEL_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -25,14 +29,21 @@ def is_model_spec_file(filename):
     )
 
 
-def catalog_files(workspace):
+def catalog_directories(workspace):
     for directory in MODEL_SPEC_DIRS:
         root = workspace / directory
         for parent in (root, *root.parents):
             if parent.is_symlink():
                 raise ValueError(f"Refusing symlinked catalog path: {parent}")
+        if directory in OPTIONAL_MODEL_SPEC_DIRS and not root.exists():
+            continue
         if not root.is_dir():
             raise ValueError(f"Missing catalog directory: {root}")
+        yield root
+
+
+def catalog_files(workspace):
+    for root in catalog_directories(workspace):
         for path in sorted(root.iterdir()):
             relative = path.relative_to(workspace)
             if (
@@ -131,8 +142,8 @@ def validate_model_names(workspace):
     spec = importlib.util.spec_from_file_location("_model_catalog", helper)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    for directory in MODEL_SPEC_DIRS:
-        module.load_model_catalog(workspace / directory)
+    for directory in catalog_directories(workspace):
+        module.load_model_catalog(directory)
 
     if unsafe:
         print("Unsafe model_name values are not allowed:")

@@ -781,6 +781,48 @@ export function TextToWorldPanel({ model }: CapabilityFormProps) {
   return <WorldGenerationFields model={model} />;
 }
 
+export function ImageToMeshPanel({ form, model }: CapabilityFormProps) {
+  const { t } = useI18n();
+  return (
+    <>
+      <FormField name="image" rules={[{ required: true }]}>
+        <FileUpload accept="image/*" label={t('runningModels.detail.uploadImage')} />
+      </FormField>
+      {model.supports_mesh_texture === true && (
+        <fieldset className="space-y-1.5">
+          <legend className="text-sm font-medium">{t('runningModels.detail.meshOutput')}</legend>
+          <FormField name="textured">
+            <Segmented
+              block
+              options={[
+                { label: t('runningModels.detail.meshOutputWhite'), value: 'false' },
+                { label: t('runningModels.detail.meshOutputTextured'), value: 'true' },
+              ]}
+            />
+          </FormField>
+        </fieldset>
+      )}
+      <ScalarSeedField form={form} />
+      <FormField
+        name="num_inference_steps"
+        label={t('runningModels.detail.inferenceSteps')}
+        normalize={normalizeNumberInput}
+        rules={[
+          {
+            validator: (value) =>
+              value == null ||
+              value === '' ||
+              (typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 50),
+            message: t('runningModels.detail.meshInferenceStepsValidation'),
+          },
+        ]}
+      >
+        <Input type="number" min={1} max={50} step={1} />
+      </FormField>
+    </>
+  );
+}
+
 export function ImageToWorldPanel({ model }: CapabilityFormProps) {
   const { t } = useI18n();
   return (

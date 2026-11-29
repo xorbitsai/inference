@@ -647,7 +647,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         if model_type == "video":
             engine_label = model_engine or ""
             format_label = ""
-        elif model_type in ("audio", "image", "world"):
+        elif model_type in ("audio", "image", "3d", "world"):
             engine_label = model_engine or ""
             format_label = ""
         else:
@@ -2878,6 +2878,48 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         raise AttributeError(
             f"Model {self._model.model_spec} is not for creating video from first-last-frame."
         )
+
+    @request_limit
+    @xo.generator
+    @log_async(logger=logger, ignore_kwargs=["image"])
+    async def image_to_mesh(
+        self,
+        *,
+        image: bytes,
+        seed: Optional[int] = None,
+        num_inference_steps: Optional[int] = None,
+        request_id: Optional[str] = None,
+        textured: bool = False,
+    ):
+        self._require_ready()
+        generate = getattr(self._model, "image_to_mesh", None)
+        if generate is None:
+            raise InvalidModelRequestError(
+                "The selected model does not support image-to-mesh generation."
+            )
+        if textured and not getattr(
+            getattr(self._model, "model_family", None), "supports_mesh_texture", False
+        ):
+            raise InvalidModelRequestError(
+                "The selected model does not support textured mesh generation."
+            )
+        if request_id and hasattr(self._model, "register_request"):
+            self._model.register_request(request_id)
+        try:
+            progressor = await self._get_progressor(request_id)
+            return await self._call_wrapper_binary(
+                generate,
+                image,
+                seed=seed,
+                num_inference_steps=num_inference_steps,
+                progressor=progressor,
+                request_id=request_id,
+                _wait_for_sync_on_cancel=True,
+                **({"textured": True} if textured else {}),
+            )
+        finally:
+            if request_id and hasattr(self._model, "unregister_request"):
+                self._model.unregister_request(request_id)
 
     @request_limit
     @log_async(logger=logger, ignore_kwargs=["image", "video"])

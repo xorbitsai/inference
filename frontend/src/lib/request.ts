@@ -147,6 +147,19 @@ requestInstance.interceptors.response.use(
       }
     }
 
+    const body = response.data;
+    if (typeof Blob !== 'undefined' && body instanceof Blob) {
+      const contentType = response.headers?.['content-type'] || body.type;
+      if (/^application\/(?:json|[\w.+-]+\+json)(?:\s*;|$)/i.test(contentType)) {
+        try {
+          const data: unknown = JSON.parse(await body.text());
+          if (data && typeof data === 'object') response.data = data;
+        } catch {
+          // Keep the original response and HTTP error for unreadable error bodies.
+        }
+      }
+    }
+
     const errorMessage =
       originalRequest?.errorMessages?.[status] ||
       response.data?.detail ||

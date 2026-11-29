@@ -1,0 +1,144 @@
+# Xinference documentation translation.
+# Copyright (C) 2026 XINFERENCE HOLDINGS PTE. LTD.
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference VERSION\n"
+"Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
+"POT-Creation-Date: 2026-11-29 00:00+0000\n"
+"PO-Revision-Date: 2026-11-29 00:00+0000\n"
+"Last-Translator: Xinference documentation contributors\n"
+"Language: ja\n"
+"Language-Team: ja <LL@li.org>\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.19.0\n"
+
+#: models/model_abilities/3d.rst:4
+msgid "3D Model Generation"
+msgstr "3D モデル生成"
+
+#: models/model_abilities/3d.rst:6
+msgid ""
+"Models with the ``image_to_mesh`` ability take a reference image and "
+"return a GLB mesh. Launch them with the ``3d`` model type."
+msgstr ""
+"``image_to_mesh`` に対応するモデルは参照画像を受け取り、GLB メッシュを返します。モデルタイプに ``3d`` "
+"を指定して起動します。"
+
+#: models/model_abilities/3d.rst:10
+msgid "Launch"
+msgstr "モデルの起動"
+
+#: models/model_abilities/3d.rst:12
+msgid ""
+"Choose a registered model with the ``image_to_mesh`` ability. Set "
+"``MODEL_NAME`` and ``MODEL_ENGINE`` to its registered name and engine."
+msgstr ""
+"``image_to_mesh`` に対応する登録済みモデルを選択します。``MODEL_NAME`` と ``MODEL_ENGINE`` "
+"に、登録されたモデル名とエンジンをそれぞれ設定します。"
+
+#: models/model_abilities/3d.rst:24
+msgid "Generate a mesh"
+msgstr "メッシュの生成"
+
+#: models/model_abilities/3d.rst:26
+msgid ""
+"``POST /v1/meshes/generations`` accepts multipart fields ``model`` (the "
+"running model UID) and ``image`` (one image file up to 16 MiB). Image "
+"requirements depend on the adapter. Optional fields are ``request_id``, "
+"``seed`` (-1 for random or an integer from 0 to 2147483647), and "
+"``num_inference_steps`` (1 to 50). The response body contains GLB bytes "
+"with media type ``model/gltf-binary``. If authentication is enabled, "
+"include a bearer token with ``models:read``."
+msgstr ""
+"``POST /v1/meshes/generations`` は、multipart の ``model``（実行中モデルの UID）と "
+"``image``（16 MiB 以下の画像ファイル 1 つ）を受け付けます。画像の要件はアダプターによって異なります。オプションのフィールドは "
+"``request_id``、``seed``（ランダムは -1、または 0〜2147483647 "
+"の整数）、``num_inference_steps``（1〜50）です。レスポンスの本文はメディアタイプ ``model/gltf-"
+"binary`` の GLB バイト列です。認証が有効な場合は ``models:read`` を持つ Bearer トークンを指定します。"
+
+#: models/model_abilities/3d.rst:41
+msgid ""
+"Both Python clients expose ``image_to_mesh()`` on the model handle. Pass "
+"image bytes or a local file path. Use ``output_path`` to download to a "
+"file, or omit it to receive the GLB bytes."
+msgstr ""
+"両方の Python クライアントでモデルハンドルの ``image_to_mesh()`` "
+"を使用できます。画像のバイト列またはローカルファイルのパスを渡します。``output_path`` を指定するとファイルに保存し、省略すると "
+"GLB のバイト列を返します。"
+
+#: models/model_abilities/3d.rst:55
+#, python-brace-format
+msgid ""
+"While the request runs, use ``GET /v1/requests/{request_id}/progress`` to"
+" poll progress, or ``POST "
+"/v1/models/{model_uid}/requests/{request_id}/abort`` to cancel it. The "
+"corresponding client methods are ``get_progress`` and ``abort_request``."
+msgstr ""
+"リクエスト実行中は ``GET /v1/requests/{request_id}/progress`` で進捗を確認し、``POST "
+"/v1/models/{model_uid}/requests/{request_id}/abort`` "
+"でキャンセルできます。対応するクライアントメソッドは ``get_progress`` と ``abort_request`` です。"
+
+#: models/model_abilities/3d.rst:61
+msgid "Texture generation"
+msgstr "テクスチャの生成"
+
+#: models/model_abilities/3d.rst:63
+msgid ""
+"If the running model description reports ``supports_mesh_texture: true``,"
+" add the optional multipart field ``textured=true`` or pass "
+"``textured=True`` to ``image_to_mesh()`` in either Python client. The "
+"default is an untextured mesh."
+msgstr ""
+"実行中のモデルの詳細に ``supports_mesh_texture: true`` が表示される場合は、オプションの multipart "
+"フィールド ``textured=true`` を追加するか、どちらかの Python クライアントの ``image_to_mesh()`` に"
+" ``textured=True`` を渡します。既定ではテクスチャなしのメッシュを生成します。"
+
+#: models/model_abilities/3d.rst:69
+msgid "Web UI preview and downloads"
+msgstr "Web UI でのプレビューとダウンロード"
+
+#: models/model_abilities/3d.rst:71
+msgid ""
+"Open a deployed 3D model under **Running Models**, upload a reference "
+"image, and select **Generate**. Models that support textures offer "
+"**White mesh** and **Textured mesh** under **Mesh output**."
+msgstr ""
+"**実行中のモデル** からデプロイ済みの 3D モデルを開き、参照画像をアップロードして **生成** を選択します。テクスチャ対応モデルでは、"
+" **メッシュ出力** で **白色メッシュ** または **テクスチャ付き** を選べます。"
+
+#: models/model_abilities/3d.rst:75
+msgid ""
+"The result panel previews the GLB. Open **Download** to choose a format. "
+"Each format uses the same generated mesh. Downloads remain available when"
+" the preview cannot load."
+msgstr ""
+"結果パネルに GLB のプレビューが表示されます。 **ダウンロード** "
+"を開き、形式を選択してください。すべての形式で同じ生成済みメッシュを使用します。プレビューを読み込めない場合もダウンロードできます。"
+
+#: models/model_abilities/3d.rst:79
+msgid "**GLB** saves the original GLB bytes."
+msgstr "**GLB** は元の GLB データをそのまま保存します。"
+
+#: models/model_abilities/3d.rst:80
+msgid ""
+"**OBJ** saves an ``.obj`` for an untextured mesh. For a textured mesh, "
+"the ZIP contains the OBJ, its MTL file, and the PNG textures."
+msgstr ""
+"**OBJ** はテクスチャなしのメッシュを ``.obj`` として保存します。テクスチャ付きのメッシュでは、OBJ、対応する MTL "
+"ファイル、PNG テクスチャを含む ZIP を保存します。"
+
+#: models/model_abilities/3d.rst:82
+msgid ""
+"**FBX** saves a binary ``.fbx`` for an untextured mesh. For a textured "
+"mesh, the ZIP contains the FBX and its PNG textures."
+msgstr ""
+"**FBX** はテクスチャなしのメッシュをバイナリ ``.fbx`` として保存します。テクスチャ付きのメッシュでは、FBX と PNG "
+"テクスチャを含む ZIP を保存します。"
+
+#: models/model_abilities/3d.rst:84
+msgid "**STL** saves triangle geometry in a binary ``.stl`` file."
+msgstr "**STL** は三角形のジオメトリをバイナリ ``.stl`` ファイルに保存します。"

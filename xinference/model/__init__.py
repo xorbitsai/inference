@@ -22,6 +22,7 @@ def _install():
     from .image import _install as image_install
     from .llm import _install as llm_install
     from .rerank import _install as rerank_install
+    from .three_d import register_builtin_model as three_d_install
     from .video import _install as video_install
     from .world import _install as world_install
 
@@ -33,6 +34,7 @@ def _install():
     rerank_install()
     video_install()
     world_install()
+    three_d_install()
 
 
 # The worker resolves the engine and serializes the selected adapter into the

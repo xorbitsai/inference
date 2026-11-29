@@ -1,0 +1,84 @@
+.. _3d:
+
+3D Model Generation
+===================
+
+Models with the ``image_to_mesh`` ability take a reference image and return a
+GLB mesh. Launch them with the ``3d`` model type.
+
+Launch
+------
+
+Choose a registered model with the ``image_to_mesh`` ability. Set
+``MODEL_NAME`` and ``MODEL_ENGINE`` to its registered name and engine.
+
+.. code-block:: bash
+
+   xinference launch \
+     --model-name "$MODEL_NAME" \
+     --model-type 3d \
+     --model-engine "$MODEL_ENGINE" \
+     --model-uid example-3d
+
+Generate a mesh
+---------------
+
+``POST /v1/meshes/generations`` accepts multipart fields ``model`` (the running
+model UID) and ``image`` (one image file up to 16 MiB). Image requirements depend
+on the adapter. Optional fields are ``request_id``, ``seed`` (-1 for random or an
+integer from 0 to 2147483647), and ``num_inference_steps`` (1 to 50).
+The response body contains GLB bytes with media type ``model/gltf-binary``.
+If authentication is enabled, include a bearer token with ``models:read``.
+
+.. code-block:: bash
+
+   curl --fail --show-error --output mesh.glb \
+     -F 'model=example-3d' \
+     -F 'image=@reference.png' \
+     -F 'request_id=mesh-request-1' \
+     http://127.0.0.1:9997/v1/meshes/generations
+
+Both Python clients expose ``image_to_mesh()`` on the model handle.
+Pass image bytes or a local file path. Use ``output_path`` to download to a file,
+or omit it to receive the GLB bytes.
+
+.. code-block:: python
+
+   from xinference.client import Client
+
+   client = Client("http://127.0.0.1:9997")
+   model = client.get_model("example-3d")
+   model.image_to_mesh(
+       "reference.png", seed=42, request_id="mesh-request-1", output_path="mesh.glb"
+   )
+
+While the request runs, use ``GET /v1/requests/{request_id}/progress`` to poll
+progress, or ``POST /v1/models/{model_uid}/requests/{request_id}/abort`` to
+cancel it. The corresponding client methods are ``get_progress`` and
+``abort_request``.
+
+Texture generation
+------------------
+
+If the running model description reports ``supports_mesh_texture: true``,
+add the optional multipart field ``textured=true`` or pass ``textured=True``
+to ``image_to_mesh()`` in either Python client. The default is an untextured
+mesh.
+
+Web UI preview and downloads
+----------------------------
+
+Open a deployed 3D model under **Running Models**, upload a reference image,
+and select **Generate**. Models that support textures offer **White mesh**
+and **Textured mesh** under **Mesh output**.
+
+The result panel previews the GLB. Open **Download** to choose a format.
+Each format uses the same generated mesh. Downloads remain available when
+the preview cannot load.
+
+* **GLB** saves the original GLB bytes.
+* **OBJ** saves an ``.obj`` for an untextured mesh. For a textured mesh, the
+  ZIP contains the OBJ, its MTL file, and the PNG textures.
+* **FBX** saves a binary ``.fbx`` for an untextured mesh. For a textured mesh,
+  the ZIP contains the FBX and its PNG textures.
+* **STL** saves triangle geometry in a binary ``.stl`` file.

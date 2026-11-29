@@ -1,0 +1,135 @@
+# Xinference documentation translation.
+# Copyright (C) 2026 XINFERENCE HOLDINGS PTE. LTD.
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference VERSION\n"
+"Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
+"POT-Creation-Date: 2026-11-29 00:00+0000\n"
+"PO-Revision-Date: 2026-11-29 00:00+0000\n"
+"Last-Translator: Xinference documentation contributors\n"
+"Language: zh_CN\n"
+"Language-Team: zh_CN <LL@li.org>\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.19.0\n"
+
+#: models/model_abilities/3d.rst:4
+msgid "3D Model Generation"
+msgstr "3D 模型生成"
+
+#: models/model_abilities/3d.rst:6
+msgid ""
+"Models with the ``image_to_mesh`` ability take a reference image and "
+"return a GLB mesh. Launch them with the ``3d`` model type."
+msgstr "支持 ``image_to_mesh`` 的模型接收一张参考图像并返回 GLB 网格。启动时使用 ``3d`` 模型类型。"
+
+#: models/model_abilities/3d.rst:10
+msgid "Launch"
+msgstr "启动模型"
+
+#: models/model_abilities/3d.rst:12
+msgid ""
+"Choose a registered model with the ``image_to_mesh`` ability. Set "
+"``MODEL_NAME`` and ``MODEL_ENGINE`` to its registered name and engine."
+msgstr ""
+"选择已注册且支持 ``image_to_mesh`` 的模型。将 ``MODEL_NAME`` 和 ``MODEL_ENGINE`` "
+"分别设为注册的模型名称和引擎。"
+
+#: models/model_abilities/3d.rst:24
+msgid "Generate a mesh"
+msgstr "生成网格"
+
+#: models/model_abilities/3d.rst:26
+msgid ""
+"``POST /v1/meshes/generations`` accepts multipart fields ``model`` (the "
+"running model UID) and ``image`` (one image file up to 16 MiB). Image "
+"requirements depend on the adapter. Optional fields are ``request_id``, "
+"``seed`` (-1 for random or an integer from 0 to 2147483647), and "
+"``num_inference_steps`` (1 to 50). The response body contains GLB bytes "
+"with media type ``model/gltf-binary``. If authentication is enabled, "
+"include a bearer token with ``models:read``."
+msgstr ""
+"``POST /v1/meshes/generations`` 接收 multipart 字段 ``model``（运行中模型的 UID）和 "
+"``image``（一个最大 16 MiB 的图像文件）。图像要求由适配器决定。可选字段包括 ``request_id``、``seed``（-1"
+" 表示随机，也可传入 0 到 2147483647 的整数）和 ``num_inference_steps``（1 到 50）。响应正文为 GLB"
+" 字节，媒体类型为 ``model/gltf-binary``。启用鉴权时，请提供具备 ``models:read`` 权限的 Bearer "
+"令牌。"
+
+#: models/model_abilities/3d.rst:41
+msgid ""
+"Both Python clients expose ``image_to_mesh()`` on the model handle. Pass "
+"image bytes or a local file path. Use ``output_path`` to download to a "
+"file, or omit it to receive the GLB bytes."
+msgstr ""
+"同步和异步 Python 客户端的模型句柄均提供 ``image_to_mesh()``。传入图像字节或本地文件路径。指定 "
+"``output_path`` 可将结果下载到文件，省略时返回 GLB 字节。"
+
+#: models/model_abilities/3d.rst:55
+#, python-brace-format
+msgid ""
+"While the request runs, use ``GET /v1/requests/{request_id}/progress`` to"
+" poll progress, or ``POST "
+"/v1/models/{model_uid}/requests/{request_id}/abort`` to cancel it. The "
+"corresponding client methods are ``get_progress`` and ``abort_request``."
+msgstr ""
+"请求运行期间，可用 ``GET /v1/requests/{request_id}/progress`` 查询进度，用 ``POST "
+"/v1/models/{model_uid}/requests/{request_id}/abort`` 取消请求。对应的客户端方法为 "
+"``get_progress`` 和 ``abort_request``。"
+
+#: models/model_abilities/3d.rst:61
+msgid "Texture generation"
+msgstr "生成纹理"
+
+#: models/model_abilities/3d.rst:63
+msgid ""
+"If the running model description reports ``supports_mesh_texture: true``,"
+" add the optional multipart field ``textured=true`` or pass "
+"``textured=True`` to ``image_to_mesh()`` in either Python client. The "
+"default is an untextured mesh."
+msgstr ""
+"如果运行中模型的详情返回 ``supports_mesh_texture: true``，可添加可选的 multipart 字段 "
+"``textured=true``，或在任一 Python 客户端的 ``image_to_mesh()`` 中传入 "
+"``textured=True``。默认生成白模。"
+
+#: models/model_abilities/3d.rst:69
+msgid "Web UI preview and downloads"
+msgstr "Web 界面预览与下载"
+
+#: models/model_abilities/3d.rst:71
+msgid ""
+"Open a deployed 3D model under **Running Models**, upload a reference "
+"image, and select **Generate**. Models that support textures offer "
+"**White mesh** and **Textured mesh** under **Mesh output**."
+msgstr ""
+"在 **运行模型** 中打开已部署的 3D 模型，上传参考图像并选择 **生成**。对于支持纹理的模型，可在 **网格输出** 中选择 "
+"**白模** 或 **带纹理**。"
+
+#: models/model_abilities/3d.rst:75
+msgid ""
+"The result panel previews the GLB. Open **Download** to choose a format. "
+"Each format uses the same generated mesh. Downloads remain available when"
+" the preview cannot load."
+msgstr "结果面板会预览 GLB。打开 **下载** 菜单选择格式。所有格式都使用同一个生成结果。预览加载失败时仍可下载。"
+
+#: models/model_abilities/3d.rst:79
+msgid "**GLB** saves the original GLB bytes."
+msgstr "**GLB** 保存原始 GLB 字节。"
+
+#: models/model_abilities/3d.rst:80
+msgid ""
+"**OBJ** saves an ``.obj`` for an untextured mesh. For a textured mesh, "
+"the ZIP contains the OBJ, its MTL file, and the PNG textures."
+msgstr "**OBJ** 将白模保存为 ``.obj``。带纹理的网格以 ZIP 下载，内含 OBJ、对应的 MTL 文件和 PNG 贴图。"
+
+#: models/model_abilities/3d.rst:82
+msgid ""
+"**FBX** saves a binary ``.fbx`` for an untextured mesh. For a textured "
+"mesh, the ZIP contains the FBX and its PNG textures."
+msgstr "**FBX** 将白模保存为二进制 ``.fbx``。带纹理的网格以 ZIP 下载，内含 FBX 和对应的 PNG 贴图。"
+
+#: models/model_abilities/3d.rst:84
+msgid "**STL** saves triangle geometry in a binary ``.stl`` file."
+msgstr "**STL** 将三角网格几何保存为二进制 ``.stl`` 文件。"

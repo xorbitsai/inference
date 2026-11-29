@@ -1,0 +1,156 @@
+# Xinference documentation translation.
+# Copyright (C) 2026 XINFERENCE HOLDINGS PTE. LTD.
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference VERSION\n"
+"Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
+"POT-Creation-Date: 2026-11-29 00:00+0000\n"
+"PO-Revision-Date: 2026-11-29 00:00+0000\n"
+"Last-Translator: Xinference documentation contributors\n"
+"Language: es\n"
+"Language-Team: es <LL@li.org>\n"
+"Plural-Forms: nplurals=3; plural=(n == 1 ? 0 : n != 0 && n % 1000000 == 0"
+" ? 1 : 2);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.19.0\n"
+
+#: models/model_abilities/3d.rst:4
+msgid "3D Model Generation"
+msgstr "Generación de modelos 3D"
+
+#: models/model_abilities/3d.rst:6
+msgid ""
+"Models with the ``image_to_mesh`` ability take a reference image and "
+"return a GLB mesh. Launch them with the ``3d`` model type."
+msgstr ""
+"Los modelos con la capacidad ``image_to_mesh`` reciben una imagen de "
+"referencia y devuelven una malla GLB. Inícielos con el tipo de modelo "
+"``3d``."
+
+#: models/model_abilities/3d.rst:10
+msgid "Launch"
+msgstr "Iniciar el modelo"
+
+#: models/model_abilities/3d.rst:12
+msgid ""
+"Choose a registered model with the ``image_to_mesh`` ability. Set "
+"``MODEL_NAME`` and ``MODEL_ENGINE`` to its registered name and engine."
+msgstr ""
+"Elija un modelo registrado con la capacidad ``image_to_mesh``. Asigne a "
+"``MODEL_NAME`` y ``MODEL_ENGINE`` el nombre registrado y el motor del "
+"modelo."
+
+#: models/model_abilities/3d.rst:24
+msgid "Generate a mesh"
+msgstr "Generar una malla"
+
+#: models/model_abilities/3d.rst:26
+msgid ""
+"``POST /v1/meshes/generations`` accepts multipart fields ``model`` (the "
+"running model UID) and ``image`` (one image file up to 16 MiB). Image "
+"requirements depend on the adapter. Optional fields are ``request_id``, "
+"``seed`` (-1 for random or an integer from 0 to 2147483647), and "
+"``num_inference_steps`` (1 to 50). The response body contains GLB bytes "
+"with media type ``model/gltf-binary``. If authentication is enabled, "
+"include a bearer token with ``models:read``."
+msgstr ""
+"``POST /v1/meshes/generations`` acepta los campos multipart ``model`` (el"
+" UID del modelo en ejecución) e ``image`` (un archivo de imagen de hasta "
+"16 MiB). Los requisitos de la imagen dependen del adaptador. Los campos "
+"opcionales son ``request_id``, ``seed`` (-1 para un valor aleatorio o un "
+"entero de 0 a 2147483647) y ``num_inference_steps`` (de 1 a 50). La "
+"respuesta contiene bytes GLB con el tipo de medio ``model/gltf-binary``. "
+"Si se habilita la autenticación, incluya un token Bearer con "
+"``models:read``."
+
+#: models/model_abilities/3d.rst:41
+msgid ""
+"Both Python clients expose ``image_to_mesh()`` on the model handle. Pass "
+"image bytes or a local file path. Use ``output_path`` to download to a "
+"file, or omit it to receive the GLB bytes."
+msgstr ""
+"Ambos clientes Python ofrecen ``image_to_mesh()`` en el objeto del "
+"modelo. Pase los bytes de la imagen o una ruta local. Use ``output_path``"
+" para guardar el resultado en un archivo u omítalo para recibir los bytes"
+" GLB."
+
+#: models/model_abilities/3d.rst:55
+#, python-brace-format
+msgid ""
+"While the request runs, use ``GET /v1/requests/{request_id}/progress`` to"
+" poll progress, or ``POST "
+"/v1/models/{model_uid}/requests/{request_id}/abort`` to cancel it. The "
+"corresponding client methods are ``get_progress`` and ``abort_request``."
+msgstr ""
+"Durante la solicitud, consulte el progreso con ``GET "
+"/v1/requests/{request_id}/progress`` o cancélela con ``POST "
+"/v1/models/{model_uid}/requests/{request_id}/abort``. Los métodos del "
+"cliente correspondientes son ``get_progress`` y ``abort_request``."
+
+#: models/model_abilities/3d.rst:61
+msgid "Texture generation"
+msgstr "Generación de texturas"
+
+#: models/model_abilities/3d.rst:63
+msgid ""
+"If the running model description reports ``supports_mesh_texture: true``,"
+" add the optional multipart field ``textured=true`` or pass "
+"``textured=True`` to ``image_to_mesh()`` in either Python client. The "
+"default is an untextured mesh."
+msgstr ""
+"Si la descripción del modelo en ejecución indica ``supports_mesh_texture:"
+" true``, añade el campo multipart opcional ``textured=true`` o pasa "
+"``textured=True`` a ``image_to_mesh()`` en cualquiera de los dos clientes"
+" de Python. De forma predeterminada se genera una malla sin textura."
+
+#: models/model_abilities/3d.rst:69
+msgid "Web UI preview and downloads"
+msgstr "Vista previa y descargas en la interfaz web"
+
+#: models/model_abilities/3d.rst:71
+msgid ""
+"Open a deployed 3D model under **Running Models**, upload a reference "
+"image, and select **Generate**. Models that support textures offer "
+"**White mesh** and **Textured mesh** under **Mesh output**."
+msgstr ""
+"Abre un modelo 3D desplegado en **Running Models**, carga una imagen de "
+"referencia y selecciona **Generate**. Para los modelos compatibles con "
+"texturas, **Mesh output** ofrece **White mesh** y **Textured mesh**."
+
+#: models/model_abilities/3d.rst:75
+msgid ""
+"The result panel previews the GLB. Open **Download** to choose a format. "
+"Each format uses the same generated mesh. Downloads remain available when"
+" the preview cannot load."
+msgstr ""
+"El panel de resultados muestra una vista previa del GLB. Abre "
+"**Download** para elegir un formato. Todos los formatos usan la misma "
+"malla generada. Las descargas siguen disponibles si no se puede cargar la"
+" vista previa."
+
+#: models/model_abilities/3d.rst:79
+msgid "**GLB** saves the original GLB bytes."
+msgstr "**GLB** guarda los bytes originales del GLB."
+
+#: models/model_abilities/3d.rst:80
+msgid ""
+"**OBJ** saves an ``.obj`` for an untextured mesh. For a textured mesh, "
+"the ZIP contains the OBJ, its MTL file, and the PNG textures."
+msgstr ""
+"**OBJ** guarda una malla sin textura como ``.obj``. Si la malla tiene "
+"texturas, el ZIP contiene el OBJ, su archivo MTL y las texturas PNG."
+
+#: models/model_abilities/3d.rst:82
+msgid ""
+"**FBX** saves a binary ``.fbx`` for an untextured mesh. For a textured "
+"mesh, the ZIP contains the FBX and its PNG textures."
+msgstr ""
+"**FBX** guarda una malla sin textura como un archivo binario ``.fbx``. Si"
+" la malla tiene texturas, el ZIP contiene el FBX y sus texturas PNG."
+
+#: models/model_abilities/3d.rst:84
+msgid "**STL** saves triangle geometry in a binary ``.stl`` file."
+msgstr "**STL** guarda la geometría triangular en un archivo binario ``.stl``."

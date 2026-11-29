@@ -54,6 +54,7 @@ export const MODEL_TYPE_OPTIONS = [
   { value: 'image', label: 'Image' },
   { value: 'video', label: 'Video' },
   { value: 'world', label: 'World' },
+  { value: '3d', label: '3D' },
   { value: 'audio', label: 'Audio' },
 ];
 
