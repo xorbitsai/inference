@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from ..restful_api import RESTfulAPI
 
 _SESSION_TTL = 900
+_SESSION_RENEWAL_GRACE = 3600
 _SESSION_LIMIT = 2048
 _CONNECTOR_CONTEXT = b"xinference-assistant-mcp-v1"
 _PROTOCOL_VERSIONS = {"2025-03-26", "2025-06-18", "2025-11-25"}
@@ -51,7 +52,12 @@ class _Launch(_Arguments):
     model_format: str | None = None
     model_size_in_billions: StrictInt | str | None = None
     quantization: str | None = None
-    n_gpu: StrictInt | Literal["auto", "cpu"] = "auto"
+    n_gpu: StrictInt | Literal["auto", "cpu"] | None = "auto"
+    worker_ip: str | None = None
+    enable_virtual_env: bool | None = None
+    gpu_idx: StrictInt | list[StrictInt] | None = None
+    context_length: StrictInt | None = None
+    n_parallel: StrictInt | None = None
 
 
 @dataclass(frozen=True)
@@ -85,7 +91,7 @@ _TOOLS = {
         "/v1/models/recommend",
     ),
     "launch_model": _Tool(
-        "Start a named built-in model. Use compatible settings. "
+        "Start a named built-in model. Pass the model name, model type, and the config from recommend_model. "
         "Returns the model UID immediately. Check get_launch_progress before reporting readiness.",
         _Launch,
         "POST",
@@ -101,12 +107,23 @@ _TOOLS = {
 
 
 @dataclass(frozen=True)
-class _Session:
-    agent_id: int
-    user_id: int
+class _ToolAccess:
     bearer: str
     client: tuple[str, int]
     expires_at: int
+
+
+@dataclass
+class _Session:
+    agent_id: int
+    user_id: int
+    renew_until: int
+    access: _ToolAccess | None
+
+    def active_access(self, now: float) -> _ToolAccess | None:
+        if self.access is not None and self.access.expires_at <= now:
+            self.access = None
+        return self.access
 
 
 def _xagent_url(setting: str) -> str | None:
@@ -212,8 +229,10 @@ def register_routes(api: RESTfulAPI) -> None:
         assert bearer is not None
         now = int(time.time())
         for session_id, session in list(sessions.items()):
-            if session.expires_at <= now:
+            if session.renew_until <= now:
                 del sessions[session_id]
+            else:
+                session.active_access(now)
         if len(sessions) >= _SESSION_LIMIT:
             raise HTTPException(429, "Too many open assistant sessions")
         session_id = f"widget-session:{secrets.token_urlsafe(32)}"
@@ -221,9 +240,8 @@ def register_routes(api: RESTfulAPI) -> None:
         sessions[session_id] = _Session(
             agent_id,
             claims["user_id"],
-            bearer,
-            client_address(request),
-            expires_at,
+            expires_at + _SESSION_RENEWAL_GRACE,
+            _ToolAccess(bearer, client_address(request), expires_at),
         )
         grant = jwt.encode(
             {
@@ -268,30 +286,32 @@ def register_routes(api: RESTfulAPI) -> None:
         claims = get_session_claims(bearer)
         assert bearer is not None
         session = sessions.get(session_id)
+        now = int(time.time())
         if (
             session is None
+            or session.renew_until <= now
             or session.user_id != claims["user_id"]
             or session.agent_id != _configured_agent_id(binding)
         ):
             raise HTTPException(404, "Open a fresh assistant session in Xinference.")
-        sessions[session_id] = _Session(
-            session.agent_id,
-            session.user_id,
-            bearer,
-            client_address(request),
-            min(int(claims["exp"]), int(time.time()) + _SESSION_TTL),
-        )
+        expires_at = min(int(claims["exp"]), now + _SESSION_TTL)
+        session.renew_until = expires_at + _SESSION_RENEWAL_GRACE
+        session.access = _ToolAccess(bearer, client_address(request), expires_at)
         return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
     async def call_tool(request: Request, params: dict) -> dict:
         provided_key = request.headers.get("x-xinference-connector", "")
         session = sessions.get(request.headers.get("x-xinference-session", ""))
-        if not (
-            hmac.compare_digest(provided_key.encode("utf-8"), connector_key.encode())
-            and session is not None
-            and session.expires_at > time.time()
+        access = (
+            session.active_access(time.time())
+            if session is not None
+            and hmac.compare_digest(
+                provided_key.encode("utf-8"), connector_key.encode()
+            )
             and session.agent_id == _configured_agent_id(binding)
-        ):
+            else None
+        )
+        if access is None:
             return _tool_result(
                 {
                     "status": 401,
@@ -310,19 +330,17 @@ def register_routes(api: RESTfulAPI) -> None:
                 {"status": 422, "detail": "Expected an arguments object"}, error=True
             )
         try:
-            values = tool.arguments.parse_obj(arguments).dict(
-                exclude_none=True, exclude_unset=True
-            )
+            values = tool.arguments.parse_obj(arguments).dict(exclude_unset=True)
         except ValidationError as exc:
             return _tool_result({"status": 422, "detail": exc.errors()}, error=True)
         path = tool.path
         if name == "get_launch_progress":
             path = path.format(model_uid=quote(values["model_uid"], safe=""))
-        if values.get("n_gpu") == "cpu":
+        if name == "launch_model" and values.get("n_gpu") == "cpu":
             values["n_gpu"] = None
-        headers = {"Authorization": f"Bearer {session.bearer}"}
+        headers = {"Authorization": f"Bearer {access.bearer}"}
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=api._app, client=session.client),
+            transport=httpx.ASGITransport(app=api._app, client=access.client),
             base_url="http://xinference",
             headers=headers,
         ) as client:
