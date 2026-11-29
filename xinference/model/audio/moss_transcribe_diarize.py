@@ -15,8 +15,19 @@
 import math
 import re
 import shutil
+import subprocess
 from contextlib import nullcontext
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, TypedDict
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Dict,
+    List,
+    Literal,
+    Optional,
+    Tuple,
+    TypedDict,
+    Union,
+)
 
 from ...core.exceptions import InvalidAudioInputError, InvalidModelRequestError
 from ...device_utils import get_available_device, is_device_available
@@ -40,6 +51,8 @@ _SEGMENT_END = re.compile(_TIMESTAMP + r"\s*\Z")
 
 
 class _Segment(TypedDict):
+    id: str
+    type: Literal["transcript.text.segment"]
     start: float
     end: float
     speaker: str
@@ -50,7 +63,6 @@ def _format_transcription(
     raw_text: str,
     response_format: str,
     duration: float,
-    language: Optional[str] = None,
 ) -> Dict[str, Any]:
     # Compact transcript grammar from OpenMOSS (Apache-2.0):
     # https://github.com/OpenMOSS/MOSS-Transcribe-Diarize/blob/79c675f0670cc2f824bcbcdd98263704f40f1f7e/moss_transcribe_diarize/transcript_parser.py
@@ -68,19 +80,23 @@ def _format_transcription(
         end = float(end_match[1])
         text = body[: end_match.start()].strip()
         if text and start <= end and math.isfinite(end):
-            segments.append(dict(start=start, end=end, speaker=match[2], text=text))
+            segments.append(
+                {
+                    "id": f"seg_{len(segments) + 1:03d}",
+                    "type": "transcript.text.segment",
+                    "start": start,
+                    "end": end,
+                    "speaker": match[2],
+                    "text": text,
+                }
+            )
 
     text = join_transcripts(segment["text"] for segment in segments)
     if not starts:
         text = raw_text.strip()
     result: Dict[str, Any] = {"text": text}
-    if response_format == "verbose_json":
-        result.update(
-            task="transcribe",
-            duration=duration,
-            language=language or "",
-            segments=segments,
-        )
+    if response_format == "diarized_json":
+        result.update(task="transcribe", duration=duration, segments=segments)
     return result
 
 
@@ -92,9 +108,9 @@ def _validate_transcription_request(
     max_new_tokens: Optional[int],
     kwargs: Dict[str, Any],
 ) -> None:
-    if response_format not in ("json", "verbose_json"):
+    if response_format not in ("json", "diarized_json"):
         raise InvalidModelRequestError(
-            "Supported transcription formats are json and verbose_json."
+            "Supported MOSS-Transcribe-Diarize response formats are json and diarized_json."
         )
     if timestamp_granularities not in (None, ["segment"]):
         raise InvalidModelRequestError("Only segment timestamps are supported.")
@@ -114,11 +130,36 @@ def _validate_transcription_request(
 
 def _decode_audio(audio: bytes, sampling_rate: int) -> "np.ndarray":
     import numpy as np
-    from transformers.pipelines.audio_utils import ffmpeg_read
 
+    # Containers with trailing metadata need to seek back to their audio packets.
+    # FFmpeg manages the temporary cache and only reads from the upload pipe.
+    command = [
+        "ffmpeg",
+        "-nostdin",
+        "-loglevel",
+        "error",
+        "-protocol_whitelist",
+        "cache,pipe",
+        "-read_ahead_limit",
+        "-1",
+        "-i",
+        "cache:pipe:0",
+        "-ac",
+        "1",
+        "-ar",
+        str(sampling_rate),
+        "-f",
+        "f32le",
+        "pipe:1",
+    ]
     try:
-        samples = ffmpeg_read(audio, sampling_rate)
-    except ValueError as exc:
+        pcm = subprocess.run(
+            command, input=audio, capture_output=True, check=True
+        ).stdout
+        if not pcm:
+            raise ValueError("FFmpeg returned no audio samples.")
+        samples = np.frombuffer(pcm, dtype="<f4")
+    except (OSError, subprocess.CalledProcessError, ValueError) as exc:
         raise InvalidAudioInputError(
             "Invalid audio file: cannot decode audio."
         ) from exc
@@ -134,6 +175,18 @@ def _transcription_instruction(language: Optional[str], prompt: Optional[str]) -
     if prompt:
         instruction += f" {prompt.strip()}"
     return instruction
+
+
+def _require_complete_transcription(finish_reason: Optional[str]) -> None:
+    if finish_reason == "length":
+        raise RuntimeError(
+            "Transcription did not complete because the generation limit was "
+            "reached. Increase max_new_tokens or the model context limit."
+        )
+    if finish_reason == "abort":
+        raise RuntimeError(
+            "Transcription did not complete because generation was aborted."
+        )
 
 
 class MossTranscribeDiarizeModel:
@@ -162,17 +215,32 @@ class MossTranscribeDiarizeModel:
                 "checkpoint requires XINFERENCE_TRUST_REMOTE_CODE=1 on the worker."
             )
 
+    @staticmethod
+    def check_transformers_version(
+        installed_version: Optional[str] = None,
+    ) -> Union[Literal[True], Tuple[Literal[False], str]]:
+        from importlib.metadata import PackageNotFoundError, version
+
+        from packaging.version import Version
+
+        if installed_version is None:
+            try:
+                installed_version = version("transformers")
+            except PackageNotFoundError:
+                return False, "Library 'transformers' is not installed."
+        if not Version("5.6.0") <= Version(installed_version) < Version("6.0.0"):
+            return False, "MOSS-Transcribe-Diarize requires transformers>=5.6.0,<6.0.0."
+        return True
+
     def load(self) -> None:
         self.check_model_trust(self.model_family)
 
         import torch
-        from packaging.version import Version
         from transformers import AutoModelForCausalLM, AutoProcessor, __version__
 
-        if not Version("5.6.0") <= Version(__version__) < Version("6.0.0"):
-            raise ImportError(
-                "MOSS-Transcribe-Diarize requires transformers>=5.6.0,<6.0.0."
-            )
+        runtime = self.check_transformers_version(__version__)
+        if isinstance(runtime, tuple):
+            raise ImportError(runtime[1])
         if shutil.which("ffmpeg") is None:
             raise RuntimeError(
                 "MOSS-Transcribe-Diarize requires the ffmpeg executable."
@@ -236,7 +304,29 @@ class MossTranscribeDiarizeModel:
                 text=text, audio=[audio], audio_kwargs=audio_kwargs, return_tensors="pt"
             ).to(device)
             output = self._model.generate(**inputs, **generation_options)
-        generated = output[0, inputs["input_ids"].shape[1] :]
+        prompt_length = inputs["input_ids"].shape[1]
+        generated = output[0, prompt_length:]
+        config = self._model.generation_config
+        output_limit = generation_options.get("max_new_tokens", config.max_new_tokens)
+        if output_limit is None:
+            if config.max_length is not None:
+                output_limit = config.max_length - prompt_length
+            else:
+                # With neither limit configured, Transformers interprets its
+                # global max_length as a new-token budget, bounded by context.
+                output_limit = config._get_default_generation_params()["max_length"]
+                context_limit = getattr(
+                    self._model.config, "max_position_embeddings", None
+                )
+                if context_limit is not None:
+                    output_limit = min(output_limit, context_limit - prompt_length)
+        if generated.numel() and generated.numel() >= output_limit:
+            eos_ids = config.eos_token_id
+            if isinstance(eos_ids, int):
+                eos_ids = [eos_ids]
+            # EOS may land on the last permitted token and still complete the transcript.
+            if generated[-1].item() not in (eos_ids or []):
+                _require_complete_transcription("length")
         return self._processor.tokenizer.decode(generated, skip_special_tokens=True)
 
     def transcriptions(
@@ -264,4 +354,4 @@ class MossTranscribeDiarizeModel:
         samples = _decode_audio(audio, sampling_rate)
         raw_text = self._generate(samples, instruction, temperature, max_new_tokens)
         duration = len(samples) / sampling_rate
-        return _format_transcription(raw_text, response_format, duration, language)
+        return _format_transcription(raw_text, response_format, duration)

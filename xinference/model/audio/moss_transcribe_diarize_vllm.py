@@ -24,6 +24,7 @@ from .moss_transcribe_diarize import (
     MossTranscribeDiarizeModel,
     _decode_audio,
     _format_transcription,
+    _require_complete_transcription,
     _transcription_instruction,
     _validate_transcription_request,
 )
@@ -156,11 +157,10 @@ class VLLMMossTranscribeDiarizeModel(NativeAsyncAudioModel):
             async for request_output in outputs:
                 if request_output.outputs:
                     output = request_output.outputs[0]
-        if output is None or output.finish_reason in {"length", "abort"}:
-            raise RuntimeError(
-                "Transcription did not complete. Increase max_new_tokens if it was reached."
-            )
-        return _format_transcription(output.text, response_format, duration, language)
+        if output is None:
+            raise RuntimeError("MOSS-Transcribe-Diarize vLLM returned no result.")
+        _require_complete_transcription(output.finish_reason)
+        return _format_transcription(output.text, response_format, duration)
 
     def translations(self, *args, **kwargs) -> NoReturn:
         raise RuntimeError("MOSS-Transcribe-Diarize does not support translations API.")

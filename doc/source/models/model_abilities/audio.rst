@@ -287,16 +287,17 @@ On Linux ARM64, installing SGLang-Omni from PyPI requires OpenFst 1.8.3
 development files to build its pinned Pynini dependency.
 
 All three engines use the same transcription response. The default
-``response_format=json`` returns plain transcript text. Use ``verbose_json``
-to include ``segments`` with ``start`` and ``end`` in seconds, ``text``,
-and an anonymous ``speaker`` label such as ``S01``.
+``response_format=json`` returns the transcript in ``text``. Use
+``response_format=diarized_json`` for speaker-labeled ``segments``. Each
+segment includes ``id``, ``type``, ``start`` and ``end`` in seconds,
+``text``, and an anonymous ``speaker`` label such as ``S01``.
 
 .. code-block:: bash
 
    curl http://localhost:9997/v1/audio/transcriptions \
      -F model=MOSS-Transcribe-Diarize \
      -F file=@meeting.mp3 \
-     -F response_format=verbose_json
+     -F response_format=diarized_json
 
 Translation
 --------------------

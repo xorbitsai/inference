@@ -45,12 +45,13 @@ def model_and_runner(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("response_format", ["json", "verbose_json"])
+@pytest.mark.parametrize("response_format", ["json", "diarized_json"])
 async def test_omni_transcription_formats(model_and_runner, response_format):
     model, runner = model_and_runner
     runner.coordinator.submit.return_value = {
         "text": "[0.0][S01]Morning.[1.25][1.5][S02]Hello.[3.0]",
         "duration_s": 3.25,
+        "finish_reason": "stop",
     }
     result = await model.async_transcriptions(
         b"audio",
@@ -68,16 +69,48 @@ async def test_omni_transcription_formats(model_and_runner, response_format):
     assert instruction.endswith("Keep names")
     assert request.params == {"temperature": 0.2, "max_new_tokens": 512}
     assert result["text"] == "Morning. Hello."
-    if response_format == "verbose_json":
+    if response_format == "diarized_json":
         assert result["duration"] == 3.25
-        assert result["language"] == "en"
         assert result["segments"] == [
-            {"start": 0.0, "end": 1.25, "speaker": "S01", "text": "Morning."},
-            {"start": 1.5, "end": 3.0, "speaker": "S02", "text": "Hello."},
+            {
+                "id": "seg_001",
+                "type": "transcript.text.segment",
+                "start": 0.0,
+                "end": 1.25,
+                "speaker": "S01",
+                "text": "Morning.",
+            },
+            {
+                "id": "seg_002",
+                "type": "transcript.text.segment",
+                "start": 1.5,
+                "end": 3.0,
+                "speaker": "S02",
+                "text": "Hello.",
+            },
         ]
     else:
         assert result == {"text": "Morning. Hello."}
     runner.coordinator.abort.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "finish_reason, message",
+    [("length", "generation limit"), ("abort", "generation was aborted")],
+)
+async def test_omni_incomplete_generation_rejects_partial_transcript(
+    model_and_runner, finish_reason, message
+):
+    model, runner = model_and_runner
+    runner.coordinator.submit.return_value = {
+        "text": "[0.0][S01]Morning.[1.25]",
+        "duration_s": 3.25,
+        "finish_reason": finish_reason,
+    }
+
+    with pytest.raises(RuntimeError, match=message):
+        await model.async_transcriptions(b"audio")
 
 
 @pytest.mark.asyncio

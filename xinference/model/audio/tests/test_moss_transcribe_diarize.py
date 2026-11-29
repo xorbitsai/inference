@@ -77,6 +77,7 @@ def test_catalog_and_dispatch(
 
     monkeypatch.setattr(engine.platform, "system", lambda: "Linux")
     monkeypatch.setattr(engine, "has_cuda_device", lambda: True)
+    monkeypatch.setattr(engine_class, "check_lib", lambda: True)
     monkeypatch.setattr(CacheManager, "cache", cache)
 
     model = create_audio_model_instance(
@@ -200,23 +201,43 @@ def test_json_returns_plain_transcription():
     }
 
 
-def test_verbose_json_preserves_segment_order_timestamps_and_speakers():
+def test_diarized_json_preserves_segment_order_timestamps_and_speakers():
     raw = "[0.00][S01]你好！[1.50][1.75][S02]早上好！[2.80][3.0][S01]请坐。[3.6]"
 
-    assert _format_transcription(raw, "verbose_json", duration=4.0, language="zh") == {
+    assert _format_transcription(raw, "diarized_json", duration=4.0) == {
         "text": "你好！早上好！请坐。",
         "task": "transcribe",
-        "language": "zh",
         "duration": 4.0,
         "segments": [
-            {"start": 0.0, "end": 1.5, "text": "你好！", "speaker": "S01"},
-            {"start": 1.75, "end": 2.8, "text": "早上好！", "speaker": "S02"},
-            {"start": 3.0, "end": 3.6, "text": "请坐。", "speaker": "S01"},
+            {
+                "id": "seg_001",
+                "type": "transcript.text.segment",
+                "start": 0.0,
+                "end": 1.5,
+                "text": "你好！",
+                "speaker": "S01",
+            },
+            {
+                "id": "seg_002",
+                "type": "transcript.text.segment",
+                "start": 1.75,
+                "end": 2.8,
+                "text": "早上好！",
+                "speaker": "S02",
+            },
+            {
+                "id": "seg_003",
+                "type": "transcript.text.segment",
+                "start": 3.0,
+                "end": 3.6,
+                "text": "请坐。",
+                "speaker": "S01",
+            },
         ],
     }
 
 
-def test_verbose_json_skips_invalid_segments():
+def test_diarized_json_skips_invalid_segments():
     raw = (
         "[0.25][S01] [0.50]"
         "[1.75][S02]Reversed timestamps[1.50]"
@@ -224,9 +245,16 @@ def test_verbose_json_skips_invalid_segments():
         "[3.25][S01]Missing end timestamp"
     )
 
-    result = _format_transcription(raw, "verbose_json", duration=4.0)
+    result = _format_transcription(raw, "diarized_json", duration=4.0)
 
     assert result["text"] == "Keep [laughter] here."
     assert result["segments"] == [
-        {"start": 2.0, "end": 3.0, "text": "Keep [laughter] here.", "speaker": "S02"}
+        {
+            "id": "seg_001",
+            "type": "transcript.text.segment",
+            "start": 2.0,
+            "end": 3.0,
+            "text": "Keep [laughter] here.",
+            "speaker": "S02",
+        }
     ]

@@ -54,7 +54,7 @@ def model(monkeypatch):
     return result
 
 
-@pytest.mark.parametrize("response_format", ["json", "verbose_json"])
+@pytest.mark.parametrize("response_format", ["json", "diarized_json"])
 async def test_vllm_submits_whole_audio_and_converts_transcript(model, response_format):
     calls = []
 
@@ -86,11 +86,25 @@ async def test_vllm_submits_whole_audio_and_converts_transcript(model, response_
     assert stt_params.stt_config is model._stt_config
     assert stt_params.model_config is model._engine.model_config
     assert result["text"] == "Hello. Hi."
-    if response_format == "verbose_json":
+    if response_format == "diarized_json":
         assert result["duration"] == 40.0
         assert result["segments"] == [
-            {"start": 1.0, "end": 2.0, "speaker": "S01", "text": "Hello."},
-            {"start": 35.0, "end": 36.0, "speaker": "S02", "text": "Hi."},
+            {
+                "id": "seg_001",
+                "type": "transcript.text.segment",
+                "start": 1.0,
+                "end": 2.0,
+                "speaker": "S01",
+                "text": "Hello.",
+            },
+            {
+                "id": "seg_002",
+                "type": "transcript.text.segment",
+                "start": 35.0,
+                "end": 36.0,
+                "speaker": "S02",
+                "text": "Hi.",
+            },
         ]
     else:
         assert result == {"text": "Hello. Hi."}
@@ -115,14 +129,22 @@ async def test_vllm_cancellation_aborts_native_request(model):
     assert not model._requests
 
 
-async def test_vllm_truncated_output_does_not_return_partial_transcript(model):
+@pytest.mark.parametrize(
+    "finish_reason, message",
+    [("length", "generation limit"), ("abort", "generation was aborted")],
+)
+async def test_vllm_incomplete_generation_rejects_partial_transcript(
+    model, finish_reason, message
+):
     async def generate(**kwargs):
         yield SimpleNamespace(
-            outputs=[SimpleNamespace(text="[1][S01]Hello.[2]", finish_reason="length")]
+            outputs=[
+                SimpleNamespace(text="[1][S01]Hello.[2]", finish_reason=finish_reason)
+            ]
         )
 
     model._engine.generate = generate
-    with pytest.raises(RuntimeError, match="Transcription did not complete"):
+    with pytest.raises(RuntimeError, match=message):
         await model.async_transcriptions(b"audio")
 
 

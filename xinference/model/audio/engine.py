@@ -14,7 +14,11 @@
 
 import importlib.util
 import platform
-from typing import TYPE_CHECKING, Tuple, Union
+import shutil
+from importlib import metadata
+from typing import TYPE_CHECKING, Optional, Tuple, Union
+
+from packaging.version import Version
 
 from ..utils import has_cuda_device, virtual_env_allows_missing_engine
 from .ace_step import AceStepModel, is_ace_step_python_supported
@@ -22,7 +26,7 @@ from .audio8_tts import Audio8TTSModel
 from .audio8_tts_sglang import SGLangOmniAudio8TTSModel
 from .breeze_tts import BreezeTTS2Model
 from .dots_tts import DotsTTSEditModel, is_dots_tts_python_supported
-from .engine_family import SUPPORTED_ENGINES, AudioEngineModel
+from .engine_family import SUPPORTED_ENGINES, AudioEngineModel, get_model_python_version
 from .f5tts import F5TTSModel
 from .f5tts_mlx import F5TTSMLXModel
 from .fish_speech import FishSpeechModel
@@ -113,8 +117,25 @@ class TransformersQwen3ASRAudioModel(Qwen3ASRModel, AudioEngineModel):
         return cls.match(model_family)
 
 
+def check_moss_transcribe_diarize_python(
+    model_engine: Optional[str], python_executable: Optional[str]
+) -> None:
+    if model_engine == "vLLM":
+        upper, supported = (3, 15), "3.11 through 3.14"
+    elif model_engine == "SGLang-Omni":
+        upper, supported = (3, 13), "3.11 or 3.12"
+    else:
+        return
+    version = get_model_python_version(python_executable, "MOSS-Transcribe-Diarize")
+    if not (3, 11) <= version < upper:
+        raise ValueError(
+            f"MOSS-Transcribe-Diarize {model_engine} requires Python {supported}."
+        )
+
+
 class _MossTranscribeDiarizeAudioEngine(AudioEngineModel):
     engine_name: str
+    requires_ffmpeg = False
 
     @classmethod
     def match(cls, model_family: "AudioModelFamilyV2") -> bool:
@@ -123,12 +144,25 @@ class _MossTranscribeDiarizeAudioEngine(AudioEngineModel):
             and model_family.model_format == "pytorch"
         )
 
+    @classmethod
+    def check_lib(cls) -> Union[bool, Tuple[bool, str]]:
+        available = super().check_lib()
+        if available is True and cls.requires_ffmpeg and shutil.which("ffmpeg") is None:
+            return False, "MOSS-Transcribe-Diarize requires the ffmpeg executable."
+        return available
+
 
 class TransformersMossTranscribeDiarizeAudioModel(
     MossTranscribeDiarizeModel, _MossTranscribeDiarizeAudioEngine
 ):
     engine_name = "transformers"
     required_libs = ("torch", "transformers")
+    requires_ffmpeg = True
+
+    @classmethod
+    def check_lib(cls) -> Union[bool, Tuple[bool, str]]:
+        available = super().check_lib()
+        return cls.check_transformers_version() if available is True else available
 
 
 class _CUDAMossTranscribeDiarizeAudioEngine(_MossTranscribeDiarizeAudioEngine):
@@ -147,6 +181,7 @@ class VLLMMossTranscribeDiarizeAudioModel(
 ):
     engine_name = "vLLM"
     required_libs = ("vllm", "transformers")
+    requires_ffmpeg = True
 
     @classmethod
     def check_lib(cls) -> Union[bool, Tuple[bool, str]]:
@@ -158,7 +193,28 @@ class SGLangOmniMossTranscribeDiarizeAudioModel(
     SGLangOmniMossTranscribeDiarizeModel, _CUDAMossTranscribeDiarizeAudioEngine
 ):
     engine_name = "SGLang-Omni"
-    required_libs = ("sglang", "sglang_omni", "transformers")
+    required_libs = ("torch", "sglang", "sglang_omni", "transformers")
+
+    @classmethod
+    def check_lib(cls) -> Union[bool, Tuple[bool, str]]:
+        available = super().check_lib()
+        if available is not True:
+            return available
+        try:
+            installed = Version(metadata.version("sglang-omni"))
+        except metadata.PackageNotFoundError:
+            return False, "Library 'sglang-omni' is not installed."
+        if installed < Version("0.2.0"):
+            return False, "MOSS-Transcribe-Diarize requires sglang-omni>=0.2.0."
+
+        from xoscar.virtualenv.platform import get_cuda_version
+
+        if not (get_cuda_version() or "").startswith("13."):
+            return (
+                False,
+                "MOSS-Transcribe-Diarize SGLang-Omni requires an NVIDIA CUDA 13 device.",
+            )
+        return True
 
 
 class TransformersWhisperAudioModel(WhisperModel, AudioEngineModel):

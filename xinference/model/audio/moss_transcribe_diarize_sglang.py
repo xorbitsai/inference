@@ -23,6 +23,7 @@ from ...core.exceptions import InvalidAudioInputError
 from .moss_transcribe_diarize import (
     MossTranscribeDiarizeModel,
     _format_transcription,
+    _require_complete_transcription,
     _transcription_instruction,
     _validate_transcription_request,
 )
@@ -182,6 +183,7 @@ class SGLangOmniMossTranscribeDiarizeModel(NativeAsyncAudioModel):
             raise RuntimeError(
                 "MOSS-Transcribe-Diarize SGLang-Omni returned no result."
             )
+        _require_complete_transcription(result.get("finish_reason"))
         return _format_transcription(
-            result["text"], response_format, result["duration_s"], language
+            result["text"], response_format, result["duration_s"]
         )
