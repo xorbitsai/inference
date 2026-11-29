@@ -21,7 +21,9 @@ export function LayoutContent({ children }: LayoutContentProps) {
   const { globalReady } = useGlobal();
   return (
     <div className="relative flex h-dvh overflow-hidden bg-background">
-      <AssistantWidget eligible={!hiddenSidebar && globalReady && auth.permissionsReady}>
+      <AssistantWidget
+        eligible={!hiddenSidebar && globalReady && auth.permissionsReady && auth.hasModelsList}
+      >
         {!hiddenSidebar && <Sidebar />}
         <main
           className={cn(

@@ -26,6 +26,10 @@ Object.assign(globalThis, {
   },
 });
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: dom.window.navigator });
+Object.defineProperty(window, 'matchMedia', {
+  configurable: true,
+  value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+});
 for (const key of Reflect.ownKeys(dom.window)) {
   if (!(key in globalThis))
     Object.defineProperty(globalThis, key, Object.getOwnPropertyDescriptor(dom.window, key)!);
@@ -49,7 +53,7 @@ require.cache[require.resolve('next/image')]!.exports = {
   __esModule: true,
   default: () => <span />,
 };
-let locale: Locale, isAdmin: boolean;
+let locale: Locale, isAdmin: boolean, hasModelsList: boolean;
 const hidden = new Set<string>();
 require('@/contexts/i18n-context');
 require.cache[require.resolve('@/contexts/i18n-context')]!.exports = {
@@ -67,6 +71,7 @@ require('@/hooks/use-menu-auth');
 require.cache[require.resolve('@/hooks/use-menu-auth')]!.exports = {
   useMenuAuth: () => ({
     isAdmin,
+    hasModelsList,
     permissionsReady: true,
     hasPageAccess: (path: string) => !hidden.has(path),
   }),
@@ -84,6 +89,7 @@ beforeEach(() => {
   pathname = '/custom-job';
   locale = 'zh';
   isAdmin = true;
+  hasModelsList = true;
   hidden.clear();
   items.length = groups.length = 0;
   host = document.body.appendChild(document.createElement('div'));
@@ -142,10 +148,6 @@ it('filters restricted items before removing empty sections and retains collapse
 });
 
 it('puts the assistant in each page header and keeps its Widget mounted on navigation', async () => {
-  Object.defineProperty(window, 'matchMedia', {
-    configurable: true,
-    value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-  });
   const get = request.get;
   const post = request.post;
   let sessions = 0;
@@ -230,5 +232,39 @@ it('puts the assistant in each page header and keeps its Widget mounted on navig
   } finally {
     request.get = get;
     request.post = post;
+  }
+});
+
+it('shows the assistant only when model list access and the integration are available', async () => {
+  const get = request.get;
+  let availabilityChecks = 0;
+  request.get = (async () => {
+    availabilityChecks += 1;
+    return { enabled: false };
+  }) as typeof request.get;
+
+  async function renderPage() {
+    await act(async () => {
+      root.render(
+        <LayoutContent>
+          <PageContainer title="Models">Page content</PageContainer>
+        </LayoutContent>
+      );
+    });
+  }
+
+  try {
+    isAdmin = false;
+    hasModelsList = false;
+    await renderPage();
+    assert.equal(availabilityChecks, 0);
+    assert.equal(host.querySelector('main header [aria-expanded]'), null);
+
+    hasModelsList = true;
+    await renderPage();
+    assert.equal(availabilityChecks, 1);
+    assert.equal(host.querySelector('main header [aria-expanded]'), null);
+  } finally {
+    request.get = get;
   }
 });
