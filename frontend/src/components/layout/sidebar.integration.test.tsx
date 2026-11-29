@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, it } from 'node:test';
 import React, { act } from 'react';
+import axios from 'axios';
 // @ts-expect-error -- jsdom has no declarations in this dependency tree.
 import { JSDOM } from 'jsdom';
 import type { Root } from 'react-dom/client';
@@ -15,7 +16,9 @@ const dom = new JSDOM('<!doctype html><html><body></body></html>', {
 Object.assign(globalThis, {
   window: dom.window,
   document: dom.window.document,
+  Event: dom.window.Event,
   localStorage: dom.window.localStorage,
+  sessionStorage: dom.window.sessionStorage,
   IS_REACT_ACT_ENVIRONMENT: true,
   requestAnimationFrame: (callback: FrameRequestCallback) => setTimeout(callback, 0),
   cancelAnimationFrame: (id: number) => clearTimeout(id),
@@ -98,6 +101,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
+  sessionStorage.clear();
   items.length = groups.length = 0;
 });
 async function render() {
@@ -234,6 +238,54 @@ it('puts the assistant in each page header and keeps its Widget mounted on navig
     request.post = post;
   }
 });
+
+for (const closeDuringRefresh of [false, true]) {
+  it(
+    closeDuringRefresh
+      ? 'does not create an assistant session after the panel closes during refresh'
+      : 'refreshes a near-expiry access token before creating the assistant session',
+    async (context) => {
+      const payload = Buffer.from(
+        JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 30 })
+      ).toString('base64url');
+      sessionStorage.setItem('token', `header.${payload}.signature`);
+      sessionStorage.setItem('refresh_token', 'refresh-token');
+      let finishRefresh!: () => void;
+      const refreshGate = new Promise<void>((resolve) => {
+        finishRefresh = resolve;
+      });
+      const refresh = context.mock.method(axios, 'post', async (url: string) => {
+        assert.ok(url.endsWith('/v1/auth/refresh'));
+        await refreshGate;
+        return { data: { access_token: 'new-token' } };
+      });
+      context.mock.method(request, 'get', async () => ({ enabled: true }));
+      const sessionTokens: (string | null)[] = [];
+      context.mock.method(request, 'post', async (path: string) => {
+        assert.equal(path, '/v1/assistant/session');
+        sessionTokens.push(sessionStorage.getItem('token'));
+        return { widget_url: 'https://xagent.example/widget/chat/1' };
+      });
+
+      await act(async () => {
+        root.render(
+          <LayoutContent>
+            <PageContainer title="Models">Page content</PageContainer>
+          </LayoutContent>
+        );
+      });
+      const launcher = host.querySelector<HTMLButtonElement>('main header [aria-expanded]')!;
+      await act(async () => launcher.click());
+      assert.equal(refresh.mock.callCount(), 1);
+      assert.deepEqual(sessionTokens, []);
+
+      if (closeDuringRefresh) await act(async () => launcher.click());
+      await act(async () => finishRefresh());
+      assert.deepEqual(sessionTokens, closeDuringRefresh ? [] : ['new-token']);
+      assert.equal(Boolean(host.querySelector('iframe')), !closeDuringRefresh);
+    }
+  );
+}
 
 it('shows the assistant only when model list access and the integration are available', async () => {
   const get = request.get;

@@ -30,6 +30,7 @@ const AssistantLauncherContext = createContext<LauncherState | null>(null);
 // Match the xl breakpoint that puts the panel back into the console layout.
 const compactQuery = '(width < 80rem)';
 const sessionRenewalInterval = 60_000;
+const sessionRefreshHorizon = sessionRenewalInterval * 2;
 
 function subscribeToCompactMode(notify: () => void) {
   const query = window.matchMedia(compactQuery);
@@ -135,6 +136,9 @@ export function AssistantWidget({
     setOpen(true);
     setError(false);
     try {
+      // Keep delegated access usable through the first scheduled renewal.
+      await refreshAccessTokenIfExpiring(sessionRefreshHorizon).catch(() => undefined);
+      if (controller.signal.aborted) return;
       const { widget_url, session_id } = await request.post<{
         widget_url: string;
         session_id?: string;
@@ -170,7 +174,7 @@ export function AssistantWidget({
       renewing = true;
       try {
         // A tool call must not have to wait for the next renewal after JWT expiry.
-        await refreshAccessTokenIfExpiring(sessionRenewalInterval * 2).catch(() => undefined);
+        await refreshAccessTokenIfExpiring(sessionRefreshHorizon).catch(() => undefined);
         if (controller.signal.aborted) return;
         await request.post(
           '/v1/assistant/session/renew',
