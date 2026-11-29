@@ -40,6 +40,8 @@ logger = logging.getLogger(__name__)
 
 SECRET_MASK = "********"
 OTEL_PROTOCOLS = {"http/protobuf", "grpc"}
+# The settings API uses orjson, which only serializes integers up to this value.
+MAX_OTEL_SETTING_INT = 2**64 - 1
 
 ENV_ENABLE_OTEL = "XINFERENCE_ENABLE_OTEL"
 ENV_OTLP_BASE_ENDPOINT = "XINFERENCE_OTLP_BASE_ENDPOINT"
@@ -137,6 +139,8 @@ class OpenTelemetrySettings:
             value = data[field]
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"{field} must be an integer greater than 0")
+            if value > MAX_OTEL_SETTING_INT:
+                raise ValueError(f"{field} must not exceed {MAX_OTEL_SETTING_INT}")
             positive_ints[field] = value
 
         if (
@@ -337,7 +341,7 @@ class ObservabilitySettingsStore:
         except (TypeError, ValueError):
             logger.warning("Invalid %s value; using default %s", name, default)
             return default
-        if value < 1:
+        if not 1 <= value <= MAX_OTEL_SETTING_INT:
             logger.warning("Invalid %s value; using default %s", name, default)
             return default
         return value

@@ -16,6 +16,7 @@
 
 import json
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -273,3 +274,26 @@ def test_export_batch_size_must_not_exceed_queue_size(tmp_path):
 
     with pytest.raises(ValueError, match="must not exceed"):
         store.save_public(payload)
+
+
+def test_store_rejects_oversized_integer_before_saving(tmp_path: Path) -> None:
+    path = tmp_path / "system-settings.json"
+    store = ObservabilitySettingsStore(str(path), environ={})
+    field = "otel_batch_export_schedule_delay"
+    payload = store.get_public()
+    payload["opentelemetry"][field] = 2**64
+
+    with pytest.raises(ValueError, match=field):
+        store.save_public(payload)
+    assert not path.exists()
+
+
+def test_oversized_environment_integer_uses_default(tmp_path: Path) -> None:
+    environ = {
+        "XINFERENCE_OTEL_BATCH_EXPORT_TIMEOUT": str(2**64 - 1),
+        "XINFERENCE_OTEL_METRIC_EXPORT_TIMEOUT": str(2**64),
+    }
+    store = ObservabilitySettingsStore(str(tmp_path / "settings.json"), environ=environ)
+    settings = store.get_startup().opentelemetry
+    assert settings.otel_batch_export_timeout == 2**64 - 1
+    assert settings.otel_metric_export_timeout == 30000

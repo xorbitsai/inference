@@ -17,16 +17,31 @@
 from __future__ import annotations
 
 import os
-from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional
+from typing import TYPE_CHECKING, Annotated, Any, Dict, List, Literal, Optional
 
 from fastapi import Body, HTTPException, Request, Security
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, WithJsonSchema
 
+from ...core.observability_settings_store import MAX_OTEL_SETTING_INT
 from ..responses import JSONResponse
 
 if TYPE_CHECKING:
     from ...core.observability_settings_store import ObservabilitySettingsStore
     from ..restful_api import RESTfulAPI
+
+
+# FastAPI encodes OpenAPI bounds as floats. Describe this exact limit in text.
+OpenTelemetrySettingInt = Annotated[
+    int,
+    Field(ge=1, le=MAX_OTEL_SETTING_INT),
+    WithJsonSchema(
+        {
+            "type": "integer",
+            "minimum": 1,
+            "description": f"Must be at most {MAX_OTEL_SETTING_INT}.",
+        }
+    ),
+]
 
 
 class OpenTelemetrySettingsPayload(BaseModel):
@@ -40,12 +55,12 @@ class OpenTelemetrySettingsPayload(BaseModel):
     otlp_api_key: str
     otel_exporter_otlp_protocol: Literal["http/protobuf", "grpc"]
     otel_sampling_rate: float = Field(ge=0, le=1)
-    otel_batch_export_schedule_delay: int = Field(ge=1)
-    otel_max_queue_size: int = Field(ge=1)
-    otel_max_export_batch_size: int = Field(ge=1)
-    otel_metric_export_interval: int = Field(ge=1)
-    otel_batch_export_timeout: int = Field(ge=1)
-    otel_metric_export_timeout: int = Field(ge=1)
+    otel_batch_export_schedule_delay: OpenTelemetrySettingInt
+    otel_max_queue_size: OpenTelemetrySettingInt
+    otel_max_export_batch_size: OpenTelemetrySettingInt
+    otel_metric_export_interval: OpenTelemetrySettingInt
+    otel_batch_export_timeout: OpenTelemetrySettingInt
+    otel_metric_export_timeout: OpenTelemetrySettingInt
 
 
 class ObservabilitySettingsPayload(BaseModel):
