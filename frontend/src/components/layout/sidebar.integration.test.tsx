@@ -212,8 +212,12 @@ it('puts the assistant in each page header and keeps its Widget mounted on navig
     assert.equal(nextLauncher.getAttribute('aria-controls'), panel.id);
     assert.equal(host.querySelector('iframe'), iframe);
     assert.equal(sessions, 1);
-    await act(async () => window.dispatchEvent(new window.Event('focus')));
     assert.deepEqual(renewals, [{ session_id: 'example-session' }]);
+    await act(async () => window.dispatchEvent(new window.Event('focus')));
+    assert.deepEqual(renewals, [
+      { session_id: 'example-session' },
+      { session_id: 'example-session' },
+    ]);
     assert.equal(host.querySelector('iframe'), iframe);
 
     async function sendFromWidget(origin: string, type = 'widget_close') {
@@ -236,7 +240,7 @@ it('puts the assistant in each page header and keeps its Widget mounted on navig
     assert.equal(nextLauncher.getAttribute('aria-expanded'), 'false');
     assert.equal(host.querySelector('iframe'), null);
     await act(async () => window.dispatchEvent(new window.Event('focus')));
-    assert.equal(renewals.length, 1);
+    assert.equal(renewals.length, 2);
   } finally {
     request.get = get;
     request.post = post;
@@ -290,6 +294,64 @@ for (const closeDuringRefresh of [false, true]) {
     }
   );
 }
+
+it('renews the same assistant session before a one-minute access token expires', async (context) => {
+  const startedAt = Date.UTC(2026, 0, 1);
+  context.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: startedAt });
+  const delegationLifetime = 60_000;
+  const ticketDelay = 2_000;
+  let tokenExpiresAt = startedAt + delegationLifetime;
+  function accessToken() {
+    const payload = Buffer.from(JSON.stringify({ exp: tokenExpiresAt / 1000 })).toString(
+      'base64url'
+    );
+    return `header.${payload}.signature`;
+  }
+  sessionStorage.setItem('token', accessToken());
+  sessionStorage.setItem('refresh_token', 'refresh-token');
+  context.mock.method(axios, 'post', async () => {
+    tokenExpiresAt = Date.now() + delegationLifetime;
+    return { data: { access_token: accessToken() } };
+  });
+  context.mock.method(request, 'get', async () => ({ enabled: true }));
+  let delegatedUntil = 0;
+  let sessionCreations = 0;
+  const renewals: { body: unknown; time: number; previousExpiry: number }[] = [];
+  context.mock.method(request, 'post', async (path: string, body: unknown) => {
+    if (path === '/v1/assistant/session') {
+      sessionCreations += 1;
+      delegatedUntil = tokenExpiresAt;
+      await new Promise((resolve) => setTimeout(resolve, ticketDelay));
+      return { widget_url: 'https://xagent.example/widget/chat/1', session_id: 'existing-session' };
+    }
+    assert.equal(path, '/v1/assistant/session/renew');
+    renewals.push({ body, time: Date.now(), previousExpiry: delegatedUntil });
+    delegatedUntil = tokenExpiresAt;
+  });
+
+  await act(async () => {
+    root.render(
+      <LayoutContent>
+        <PageContainer title="Models">Page content</PageContainer>
+      </LayoutContent>
+    );
+  });
+  const launcher = host.querySelector<HTMLButtonElement>('main header [aria-expanded]')!;
+  await act(async () => launcher.click());
+  assert.equal(renewals.length, 0);
+  await act(async () => context.mock.timers.tick(ticketDelay));
+  assert.equal(renewals.length, 1);
+  assert.equal(renewals[0].time, startedAt + ticketDelay);
+
+  await act(async () => context.mock.timers.tick(delegationLifetime / 2));
+  await act(async () => context.mock.timers.tick(delegationLifetime / 2));
+  assert.equal(sessionCreations, 1);
+  assert.equal(renewals.length, 3);
+  for (const { body, time, previousExpiry } of renewals) {
+    assert.deepEqual(body, { session_id: 'existing-session' });
+    assert.ok(time < previousExpiry);
+  }
+});
 
 it('closes the compact assistant on Escape from its own Widget iframe', async (context) => {
   compactMode = true;

@@ -29,8 +29,9 @@ interface LauncherState {
 const AssistantLauncherContext = createContext<LauncherState | null>(null);
 // Match the xl breakpoint that puts the panel back into the console layout.
 const compactQuery = '(width < 80rem)';
-const sessionRenewalInterval = 60_000;
-const sessionRefreshHorizon = sessionRenewalInterval * 2;
+// Access tokens can have a lifetime as short as one minute.
+const sessionRenewalInterval = 30_000;
+const sessionRefreshHorizon = 120_000;
 
 function subscribeToCompactMode(notify: () => void) {
   const query = window.matchMedia(compactQuery);
@@ -197,6 +198,7 @@ export function AssistantWidget({
     const timer = window.setInterval(renew, sessionRenewalInterval);
     window.addEventListener('focus', renew);
     document.addEventListener('visibilitychange', renew);
+    void renew();
     return () => {
       controller.abort();
       window.clearInterval(timer);
