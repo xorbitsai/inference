@@ -42,10 +42,7 @@ from ...scheduler.request import InferenceRequest
 from ...utils import check_dependency_available, select_device
 from ..core import LLM, chat_context_var
 from ..llm_family import LLMFamilyV2, LLMSpecV1
-from ..utils import (
-    CHAT_TEMPLATE_TOOL_PARSER_GROUPS,
-    ChatModelMixin,
-)
+from ..utils import CHAT_TEMPLATE_TOOL_PARSER_GROUPS, ChatModelMixin
 from .utils import (
     _get_pad_param,
     convert_to_cache_cls,

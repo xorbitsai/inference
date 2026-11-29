@@ -24,10 +24,7 @@ from ....utils import dependency_import_guard
 from ...scheduler.request import InferenceRequest
 from ..core import chat_context_var
 from ..llm_family import LLMFamilyV2, LLMSpecV1, register_transformer
-from ..utils import (
-    generate_chat_completion,
-    generate_completion_chunk,
-)
+from ..utils import generate_chat_completion, generate_completion_chunk
 from .core import PytorchChatModel, PytorchModelConfig, register_non_default_model
 
 logger = logging.getLogger(__name__)
