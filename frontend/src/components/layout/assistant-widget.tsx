@@ -251,6 +251,9 @@ export function AssistantWidget({
         case 'widget_close':
           closeWidget();
           break;
+        case 'widget_escape':
+          if (compact) closeWidget();
+          break;
         case 'widget_expand':
         case 'widget_collapse': {
           const next = data.type === 'widget_expand' && !compact;

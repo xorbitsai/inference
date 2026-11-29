@@ -29,9 +29,10 @@ Object.assign(globalThis, {
   },
 });
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: dom.window.navigator });
+let compactMode = false;
 Object.defineProperty(window, 'matchMedia', {
   configurable: true,
-  value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+  value: () => ({ matches: compactMode, addEventListener() {}, removeEventListener() {} }),
 });
 for (const key of Reflect.ownKeys(dom.window)) {
   if (!(key in globalThis))
@@ -93,6 +94,7 @@ beforeEach(() => {
   locale = 'zh';
   isAdmin = true;
   hasModelsList = true;
+  compactMode = false;
   hidden.clear();
   items.length = groups.length = 0;
   host = document.body.appendChild(document.createElement('div'));
@@ -214,19 +216,21 @@ it('puts the assistant in each page header and keeps its Widget mounted on navig
     assert.deepEqual(renewals, [{ session_id: 'example-session' }]);
     assert.equal(host.querySelector('iframe'), iframe);
 
-    async function sendFromWidget(origin: string) {
+    async function sendFromWidget(origin: string, type = 'widget_close') {
       await act(async () => {
         window.dispatchEvent(
           new window.MessageEvent('message', {
             origin,
             source: iframe.contentWindow,
-            data: { xagent: true, v: 1, type: 'widget_close' },
+            data: { xagent: true, v: 1, type },
           })
         );
       });
     }
 
     await sendFromWidget('https://other.example');
+    assert.equal(nextLauncher.getAttribute('aria-expanded'), 'true');
+    await sendFromWidget('https://xagent.example', 'widget_escape');
     assert.equal(nextLauncher.getAttribute('aria-expanded'), 'true');
     await sendFromWidget('https://xagent.example');
     assert.equal(nextLauncher.getAttribute('aria-expanded'), 'false');
@@ -286,6 +290,44 @@ for (const closeDuringRefresh of [false, true]) {
     }
   );
 }
+
+it('closes the compact assistant on Escape from its own Widget iframe', async (context) => {
+  compactMode = true;
+  context.mock.method(request, 'get', async () => ({ enabled: true }));
+  context.mock.method(request, 'post', async () => ({
+    widget_url: 'https://xagent.example/widget/chat/1',
+  }));
+  await act(async () => {
+    root.render(
+      <LayoutContent>
+        <PageContainer title="Models">Page content</PageContainer>
+      </LayoutContent>
+    );
+  });
+  const launcher = host.querySelector<HTMLButtonElement>('main header [aria-expanded]')!;
+  await act(async () => launcher.click());
+  const iframe = host.querySelector('iframe')!;
+  assert.equal(iframe.closest('aside')?.getAttribute('aria-modal'), 'true');
+
+  async function sendEscape(origin: string, source: Window | null) {
+    await act(async () => {
+      window.dispatchEvent(
+        new window.MessageEvent('message', {
+          origin,
+          source,
+          data: { xagent: true, v: 1, type: 'widget_escape' },
+        })
+      );
+    });
+  }
+  await sendEscape('https://other.example', iframe.contentWindow);
+  await sendEscape('https://xagent.example', window);
+  assert.equal(host.querySelector('iframe'), iframe);
+
+  await sendEscape('https://xagent.example', iframe.contentWindow);
+  assert.equal(host.querySelector('iframe'), null);
+  assert.equal(launcher.getAttribute('aria-expanded'), 'false');
+});
 
 it('shows the assistant only when model list access and the integration are available', async () => {
   const get = request.get;
