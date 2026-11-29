@@ -1,6 +1,21 @@
+import hashlib
 import re
+import threading
+from collections import OrderedDict, deque
 from contextvars import ContextVar
-from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional
+from typing import (
+    Any,
+    Callable,
+    Deque,
+    Dict,
+    Hashable,
+    Iterable,
+    Iterator,
+    List,
+    NamedTuple,
+    Optional,
+    Tuple,
+)
 
 # Tools of the request whose output is being parsed. One parser instance serves
 # every request to a model, so the chat helpers set this around each parse call
@@ -14,6 +29,122 @@ class ToolArgumentsDelta(NamedTuple):
     """An already serialized fragment of OpenAI function arguments."""
 
     value: str
+
+
+# Where progress is saved: the length of the text it was reached on and the
+# digest of that text. The entry is the progress of each kind of reader.
+_Key = Tuple[int, bytes]
+
+
+class _Prefix:
+    """The first ``length`` characters of a text, known by their digest."""
+
+    __slots__ = ("length", "hasher")
+
+    def __init__(self, text: str, length: int) -> None:
+        self.length = length
+        self.hasher = hashlib.sha256(_encode(text[:length]))
+
+    def key(self) -> _Key:
+        return self.length, self.hasher.digest()
+
+    def extended(self, text: str) -> _Key:
+        """Return the key of ``text``, whose first characters are this prefix."""
+        hasher = self.hasher.copy()
+        hasher.update(_encode(text[self.length :]))
+        return len(text), hasher.digest()
+
+
+def _encode(text: str) -> bytes:
+    # UTF-8 encodes each character on its own, so the digest of a text is the
+    # same whether it is read at once or piece by piece
+    return text.encode("utf-8", "surrogatepass")
+
+
+class _StreamProgress:
+    """
+    How far each stream's text has been read, kept by the parser that reads it.
+
+    One parser instance serves every request to a model, and a streaming parse
+    sees only the text so far, so the parser cannot store the progress of "this
+    stream". It saves it under the text it was reached on, and a later call
+    finds it by the text before its delta.
+
+    The text itself is not kept: a finished or abandoned stream would hold it
+    for as long as the model is loaded. Progress is saved under the length of
+    the text and its SHA-256 digest, so a call finds the progress of exactly
+    the text that its delta extends. Equal digests of texts of one length mean
+    equal texts (a collision would take 2**128 work, so another stream, or text
+    that was not appended to, cannot be mistaken for it), and no progress of
+    another stream is ever used. The caller reads from the start instead, and
+    the entry stays for the stream it belongs to. The text before a delta is
+    hashed once for each delta (not carried from one delta to the next), so the
+    hashing grows with the length of the text read so far.
+
+    A stream keeps one entry, which it replaces on each delta. The entry it
+    used is kept a little longer, for a stream whose text is the same (two
+    requests with the same prompt and sampling), and entries of streams that
+    went away are dropped oldest first. An entry holds a number or two, and a
+    stream that finishes drops its entry (see ``drop``).
+    """
+
+    # Entries kept, one for each stream that is being read
+    LIMIT = 1024
+    # Entries kept after they were used
+    USED = 64
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._saved: "OrderedDict[_Key, Dict[Hashable, Any]]" = OrderedDict()
+        self._used: "Deque[Tuple[_Key, Hashable, Any]]" = deque(maxlen=self.USED)
+        # The last prefix made: the readers of one delta ask for the same one
+        self._last: Optional[Tuple[str, _Prefix]] = None
+
+    def prefix(self, text: str, length: int) -> _Prefix:
+        """Return the first ``length`` characters of ``text``."""
+        last = self._last
+        if last is not None and last[0] is text and last[1].length == length:
+            return last[1]
+        prefix = _Prefix(text, length)
+        self._last = (text, prefix)
+        return prefix
+
+    def take(self, kind: Hashable, prefix: _Prefix) -> Any:
+        """
+        Return the progress saved for ``prefix``, or None when there is none.
+        """
+        key = prefix.key()
+        with self._lock:
+            entry = self._saved.get(key)
+            if entry is not None and kind in entry:
+                value = entry.pop(kind)
+                self._used.append((key, kind, value))
+                if not entry:
+                    del self._saved[key]
+                return value
+            for used_key, used_kind, value in self._used:
+                if used_key == key and used_kind == kind:
+                    return value
+        return None
+
+    def save(self, kind: Hashable, prefix: _Prefix, text: str, value: Any) -> None:
+        """Save ``value`` as the progress of ``text``, which extends ``prefix``."""
+        key = prefix.extended(text)
+        with self._lock:
+            self._saved.setdefault(key, {})[kind] = value
+            self._saved.move_to_end(key)
+            while len(self._saved) > self.LIMIT:
+                self._saved.popitem(last=False)
+
+    def drop(self, text: str) -> None:
+        """Forget the progress of the stream that finished with ``text``."""
+        key = _Prefix(text, len(text)).key()
+        self._last = None
+        with self._lock:
+            self._saved.pop(key, None)
+            kept = [entry for entry in self._used if entry[0] != key]
+            self._used.clear()
+            self._used.extend(kept)
 
 
 class ToolParser:
@@ -50,9 +181,54 @@ class ToolParser:
             "implemented!"
         )
 
+    def _stream_progress(self) -> _StreamProgress:
+        progress = self.__dict__.get("_progress")
+        if progress is None:
+            progress = self.__dict__.setdefault("_progress", _StreamProgress())
+        return progress
+
+    def _new_in_delta(
+        self,
+        kind: Hashable,
+        current_text: str,
+        previous_length: int,
+        iterate: Callable[[str, int], Iterator[Tuple[Any, ...]]],
+        item_end: Optional[str] = None,
+    ) -> List[Tuple[Any, ...]]:
+        """
+        Return the items that are complete in ``current_text`` and were not in
+        its first ``previous_length`` characters.
+
+        ``iterate(text, start)`` yields the complete items of ``text`` from
+        ``start`` on as tuples whose last element is the index just past the
+        item. Items already complete in the text before the delta are not
+        read again: the stream's progress is carried forward (see
+        ``_StreamProgress``), so only the item still open is read on each delta.
+
+        ``item_end`` is the text every item ends with. While it is not in the
+        text past the progress, no item can be complete and none is read.
+        """
+        progress = self._stream_progress()
+        prefix = progress.prefix(current_text, previous_length)
+        start = progress.take(kind, prefix)
+        if start is None:
+            start = 0
+            for item in iterate(current_text[:previous_length], 0):
+                start = item[-1]
+        elif item_end is not None and current_text.find(item_end, start) == -1:
+            progress.save(kind, prefix, current_text, start)
+            return []
+        items = list(iterate(current_text, start))
+        progress.save(kind, prefix, current_text, items[-1][-1] if items else start)
+        return items
+
     def flush_streaming_content(self, text: str) -> Optional[str]:
         """Release any plain text withheld at the end of a stream."""
         return None
+
+    def _finish_stream(self, current_text: str) -> None:
+        """Forget the progress saved for the stream that ended with this text."""
+        self._stream_progress().drop(current_text)
 
     @staticmethod
     def _is_string_parameter(function_name: Optional[str], parameter_name: str) -> bool:
@@ -119,6 +295,7 @@ class ToolParser:
         held_markers: Optional[Iterable[str]] = None,
         call_start: Optional[str] = None,
         call_end: Optional[Callable[[str, int], int]] = None,
+        call_close: Optional[str] = None,
     ) -> Optional[str]:
         """
         Return the plain text this chunk adds outside ``start``...``end``
@@ -137,27 +314,76 @@ class ToolParser:
         a ``call_start`` and returns the index just past the end of that call,
         or -1 while it is still open. It reads the arguments by their syntax,
         so a literal end marker inside an argument does not end the call.
+        ``call_close`` is the text every call ends with: while it is not in the
+        text after a call's start, that call is still open and is not read.
         """
         markers = tuple(held_markers or (start,))
         previous_length = len(current_text) - len(delta_text)
         floor = previous_length - self._partial_marker_length(
             current_text[:previous_length], markers
         )
+        # Blocks closed before this delta are not read again, nor are the
+        # calls already complete in the block that is still open. Text before
+        # ``floor`` was released with an earlier delta, so a block that ends
+        # past it is read again from the start.
+        progress = self._stream_progress()
+        kind = ("blocks", start, end)
+        prefix = progress.prefix(current_text, previous_length)
+        saved = progress.take(kind, prefix)
+        position, open_body, resume = (
+            saved if saved and saved[0] <= floor else (0, -1, -1)
+        )
         parts = []
-        position = 0
         while (block := current_text.find(start, position)) != -1:
             parts.append(current_text[max(position, floor) : block])
-            body_end = self.block_end(
-                current_text, block + len(start), end, call_start, call_end
+            body = block + len(start)
+            body_end, resume = self._scan_block(
+                current_text,
+                resume if body == open_body else body,
+                end,
+                call_start,
+                call_end,
+                call_close,
             )
             if body_end == -1:
+                progress.save(kind, prefix, current_text, (position, body, resume))
                 return "".join(parts) or None
             position = body_end + len(end)
+        progress.save(kind, prefix, current_text, (position, -1, -1))
         content_end = len(current_text) - self._partial_marker_length(
             current_text, markers
         )
         parts.append(current_text[max(position, floor) : content_end])
         return "".join(parts) or None
+
+    @staticmethod
+    def _scan_block(
+        text: str,
+        position: int,
+        end: str,
+        call_start: Optional[str] = None,
+        call_end: Optional[Callable[[str, int], int]] = None,
+        call_close: Optional[str] = None,
+    ) -> Tuple[int, int]:
+        """
+        Return ``(close, resume)``: the index of the ``end`` marker that
+        closes the block whose body starts at ``position``, or -1 while it is
+        still open, and the index after the last call of the block that is
+        complete. A later scan of the same block may start at ``resume``.
+        """
+        while True:
+            closing = text.find(end, position)
+            if not call_start or call_end is None:
+                return closing, position
+            opening = text.find(call_start, position)
+            if opening == -1 or (closing != -1 and closing < opening):
+                return closing, position
+            if call_close and text.find(call_close, opening) == -1:
+                return -1, position
+            call_stop = call_end(text, opening)
+            if call_stop == -1:
+                return -1, position
+            position = call_stop
 
     @staticmethod
     def block_end(
@@ -173,17 +399,7 @@ class ToolParser:
         starts with ``call_start`` is skipped as a whole (see
         ``_text_outside_blocks``), so ``end`` is never looked for inside it.
         """
-        while True:
-            closing = text.find(end, position)
-            if not call_start or call_end is None:
-                return closing
-            opening = text.find(call_start, position)
-            if opening == -1 or (closing != -1 and closing < opening):
-                return closing
-            call_close = call_end(text, opening)
-            if call_close == -1:
-                return -1
-            position = call_close
+        return ToolParser._scan_block(text, position, end, call_start, call_end)[0]
 
 
 # The body of a JSON string up to and including its closing quote, read from
@@ -204,9 +420,13 @@ def find_outside_json_string(
     inside a string value is part of the value, so it is skipped, and a string
     that is still open hides the rest of the text.
 
-    A string that holds a ``marker`` and is still open when the next
-    ``restart`` token (the start of a following call) begins was cut short, so
-    that first marker counts after all.
+    A string that holds a ``marker`` and the start of a following call
+    (``restart``) was cut short only when it is not a valid JSON string: its
+    closing quote is then one of the next call's, and what follows that quote
+    cannot continue a JSON value. The first ``marker`` counts in that case. A
+    string that is still open, or whose closing quote is not followed by
+    anything yet, is not decided: it may still turn out to be a valid string
+    that holds the text of a call.
 
     With ``final`` the text is complete, so a string still open at its end was
     cut short too, and so is one that hides every ``marker`` from ``position``:
@@ -227,9 +447,14 @@ def find_outside_json_string(
             return found
         body = _JSON_STRING_BODY.match(text, quote + 1)
         end = body.end() if body is not None else len(text)
-        if restart and found + len(marker) <= end:
-            if text.find(restart, found + 1, end) != -1:
-                return found
+        if (
+            body is not None
+            and restart
+            and found + len(marker) <= end
+            and text.find(restart, found + 1, end) != -1
+            and _ends_cut_short_string(text, end, marker)
+        ):
+            return found
         if body is None:
             return text.find(marker, position) if final else -1
         index = end
@@ -237,3 +462,15 @@ def find_outside_json_string(
             found = text.find(marker, index)
             if found == -1:
                 return text.find(marker, position) if final else -1
+
+
+def _ends_cut_short_string(text: str, end: int, marker: str) -> bool:
+    """
+    Return True when what follows the quote that ends at ``end`` cannot follow
+    a JSON string: that is not the end of a value (``,`` ``:`` ``}`` ``]`` or
+    the ``marker`` that ends the value), so the quote was not the closing one.
+    """
+    rest = text[end : end + len(marker) + 32].lstrip()
+    if not rest:
+        return False
+    return rest[0] not in ",:}]" and not marker.startswith(rest[: len(marker)])

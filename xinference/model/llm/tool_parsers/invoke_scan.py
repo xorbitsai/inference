@@ -2,7 +2,7 @@
 
 import json
 import re
-from typing import Iterator, Optional, Tuple
+from typing import Callable, Iterator, Optional, Tuple
 
 from .abstract_tool_parser import find_outside_json_string
 
@@ -19,7 +19,7 @@ def _tags(dsml: bool) -> Tuple[re.Pattern, re.Pattern, str, str, str]:
     return (
         re.compile(rf'{re.escape(prefix)}invoke\s+name="([^"]+)"\s*>'),
         re.compile(
-            rf'\s*{re.escape(prefix)}parameter\s+name="[^"]+"\s+string="(true|false)"\s*>'
+            rf'\s*{re.escape(prefix)}parameter\s+name="([^"]+)"\s+string="(true|false)"\s*>'
         ),
         f"{close}parameter>",
         f"{close}invoke>",
@@ -30,12 +30,50 @@ def _tags(dsml: bool) -> Tuple[re.Pattern, re.Pattern, str, str, str]:
 _TAGS = {dsml: _tags(dsml) for dsml in (True, False)}
 
 
+def invoke_close_tag(dsml: bool) -> str:
+    """Return the text every invoke ends with."""
+    return _TAGS[dsml][3]
+
+
 def _is_json(text: str) -> bool:
     try:
         json.loads(text)
     except ValueError:
         return False
     return True
+
+
+def _parameter_close(
+    text: str,
+    value: int,
+    is_json: bool,
+    parameter_close: str,
+    invoke_start: str,
+    final: bool,
+    reliable: bool = True,
+) -> Tuple[int, bool]:
+    """
+    Return ``(close, reliable)``: the index of the closing tag of the parameter
+    whose value starts at ``value``, or -1 while it is still open, and whether
+    the parameters that follow in the invoke can still be read by their JSON
+    strings.
+
+    A JSON value may hold the closing tag inside one of its strings. When the
+    text up to the tag found that way is not JSON, an odd quote moved the
+    boundary: the value ends at its first closing tag and the invoke is
+    malformed, so none of its later values is read by its strings either (the
+    first closing tag ends each). That is decided by the text up to the tag
+    only, so it is the same while the text is still arriving and once it is
+    complete.
+    """
+    first = text.find(parameter_close, value)
+    if not is_json or not reliable or first == -1:
+        return first, reliable
+    # A string cut short before the next invoke does not hide the tag
+    close = find_outside_json_string(text, parameter_close, value, invoke_start, final)
+    if close not in (-1, first) and not _is_json(text[value:close]):
+        return first, False
+    return close, True
 
 
 def invoke_end(text: str, opening: int, dsml: bool, final: bool = False) -> int:
@@ -45,8 +83,10 @@ def invoke_end(text: str, opening: int, dsml: bool, final: bool = False) -> int:
 
     The parameters are read one by one: a value ends at its closing tag, which
     for a JSON value is the first one outside a JSON string, so a literal
-    ``</invoke>`` inside a value does not end the invoke. Text that is not a parameter falls
-    back to the first closing tag. With ``final`` the text is complete, so a JSON
+    ``</invoke>`` inside a value does not end the invoke. Text that is not a
+    parameter falls back to the first closing tag, and so does a value that an
+    odd quote made not JSON, with every value after it in the invoke (see
+    ``_parameter_close``). With ``final`` the text is complete, so a JSON
     string still open at its end was cut short and the first closing tag counts.
     """
     open_tag, parameter_open, parameter_close, invoke_close, invoke_start = _TAGS[dsml]
@@ -55,26 +95,46 @@ def invoke_end(text: str, opening: int, dsml: bool, final: bool = False) -> int:
         close = text.find(invoke_close, opening + 1)
         return -1 if close == -1 else close + len(invoke_close)
     position = head.end()
+    reliable = True
     while True:
         parameter = parameter_open.match(text, position)
         if parameter is None:
             close = text.find(invoke_close, position)
             return -1 if close == -1 else close + len(invoke_close)
-        value = parameter.end()
-        if parameter[1] == "false":
-            # A JSON value may hold the closing tag inside one of its strings
-            # (a string cut short before the next invoke does not hide it)
-            close = find_outside_json_string(
-                text, parameter_close, value, invoke_start, final
-            )
-            if final and close != -1 and not _is_json(text[value:close]):
-                # An odd quote moved the boundary: the value is not JSON, so
-                # its first closing tag ends it
-                close = text.find(parameter_close, value)
-        else:
-            close = text.find(parameter_close, value)
+        close, reliable = _parameter_close(
+            text,
+            parameter.end(),
+            parameter[2] == "false",
+            parameter_close,
+            invoke_start,
+            final,
+            reliable,
+        )
         if close == -1:
             return -1
+        position = close + len(parameter_close)
+
+
+def iter_parameters(
+    body: str, dsml: bool, final: bool = False
+) -> Iterator[Tuple[str, bool, str]]:
+    """
+    Yield ``(name, is_json, value)`` for each complete parameter of an invoke
+    ``body``, read as ``invoke_end`` reads them, so the value of a JSON
+    parameter may hold a closing tag inside one of its strings.
+    """
+    _, parameter_open, parameter_close, _, invoke_start = _TAGS[dsml]
+    position = 0
+    reliable = True
+    while (parameter := parameter_open.search(body, position)) is not None:
+        value = parameter.end()
+        is_json = parameter[2] == "false"
+        close, reliable = _parameter_close(
+            body, value, is_json, parameter_close, invoke_start, final, reliable
+        )
+        if close == -1:
+            return
+        yield parameter[1], is_json, body[value:close]
         position = close + len(parameter_close)
 
 
@@ -84,18 +144,23 @@ def iter_invokes(
     start: int = 0,
     stop: Optional[int] = None,
     final: bool = False,
+    end_of: Optional[Callable[[str, int], int]] = None,
 ) -> Iterator[Tuple[str, str, int]]:
     """
     Yield ``(name, body, end)`` for each complete invoke in ``text[start:stop]``,
     where ``body`` is what lies between the open and the closing tag and
     ``end`` is the index just past the closing tag. ``final`` is as in
-    ``invoke_end``.
+    ``invoke_end``, which ``end_of(text, index)`` may stand in for.
     """
     open_tag, _, _, invoke_close, _ = _TAGS[dsml]
     text = text if stop is None else text[:stop]
     position = start
     while (head := open_tag.search(text, position)) is not None:
-        end = invoke_end(text, head.start(), dsml, final)
+        end = (
+            end_of(text, head.start())
+            if end_of
+            else invoke_end(text, head.start(), dsml, final)
+        )
         if end == -1:
             return
         yield head[1], text[head.end() : end - len(invoke_close)], end

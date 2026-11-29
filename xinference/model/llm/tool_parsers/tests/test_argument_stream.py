@@ -728,6 +728,58 @@ def test_v31_call_end_token_inside_a_string_argument_keeps_one_call(size):
     assert last["choices"][0]["finish_reason"] == "tool_calls"
 
 
+# A literal call boundary inside a valid JSON string: the closing and opening
+# markers of the call, written in a code argument
+LITERAL_BOUNDARIES = {
+    "deepseek-v3.1": (
+        "escaped fixture <｜tool▁call▁end｜><｜tool▁calls▁end｜>"
+        "<｜tool▁call▁begin｜>example<｜tool▁sep｜> literal tail",
+        '<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>write<｜tool▁sep｜>{"code": ',
+        "}<｜tool▁call▁end｜><｜tool▁calls▁end｜>",
+    ),
+    **{
+        f"{name}{'' if dsml else '-plain'}": (
+            "escaped fixture "
+            f"</{tag}parameter></{tag}invoke></{tag}{wrapper}>"
+            f'<{tag}invoke name="example"> literal tail',
+            f'<{tag}{wrapper}><{tag}invoke name="write">'
+            f'<{tag}parameter name="code" string="false">',
+            f"</{tag}parameter></{tag}invoke></{tag}{wrapper}>",
+        )
+        for name, wrapper in (
+            ("deepseek-v3.2", "function_calls"),
+            ("deepseek-v4", "tool_calls"),
+        )
+        for dsml in (True, False)
+        for tag in ["｜DSML｜" if dsml else ""]
+    },
+}
+
+
+@pytest.mark.parametrize("parser_name", LITERAL_BOUNDARIES)
+@pytest.mark.parametrize("size", (1, 17, 1000))
+def test_literal_call_boundary_inside_a_json_string_keeps_one_call(parser_name, size):
+    model = ChatModelMixin()
+    model.tool_parser = TOOL_PARSERS[parser_name.removesuffix("-plain")]()
+    history, state = [""], {}
+    value, opening, closing = LITERAL_BOUNDARIES[parser_name]
+    text = "A " + opening + json.dumps(value, ensure_ascii=False) + closing + " B"
+    calls, content = [], ""
+    for offset in range(0, len(text), size):
+        chunk = feed(model, text[offset : offset + size], history, state)
+        calls += deltas(chunk)
+        if chunk:
+            content += chunk["choices"][0]["delta"].get("content") or ""
+    last = feed(model, "", history, state, "stop")
+    calls += deltas(last)
+    content += last["choices"][0]["delta"].get("content") or ""
+    assert content == "A  B"
+    assert {call["index"] for call in calls} == {0}
+    streamed = "".join(call["function"].get("arguments", "") for call in calls)
+    assert json.loads(streamed) == {"code": value}
+    assert last["choices"][0]["finish_reason"] == "tool_calls"
+
+
 ODD_QUOTE_VALUES = ('27" monitor', '{"city": "unfinished}')
 
 

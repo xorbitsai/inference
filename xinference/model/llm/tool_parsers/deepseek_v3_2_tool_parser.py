@@ -6,7 +6,12 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from . import register_tool_parser
 from .abstract_tool_parser import ToolParser
 from .argument_stream import ArgumentStart, dsml_argument_start
-from .invoke_scan import invoke_end, iter_invokes
+from .invoke_scan import (
+    invoke_close_tag,
+    invoke_end,
+    iter_invokes,
+    iter_parameters,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -78,16 +83,15 @@ class DeepseekV3_2ToolParser(ToolParser):
         )
         return tool_call_regex, invoke_regex, parameter_regex
 
-    def _parse_invoke_params(
-        self, invoke_str: str, parameter_regex: re.Pattern
-    ) -> dict:
-        """Parse parameter name-value pairs from an invoke block."""
+    def _parse_invoke_params(self, invoke_str: str, dsml: bool) -> dict:
+        """
+        Parse parameter name-value pairs from the body of an invoke. The body
+        is complete, so a JSON string still open at its end was cut short.
+        """
         param_dict = {}
-        for param_name, is_string, param_val in parameter_regex.findall(invoke_str):
+        for param_name, is_json, param_val in iter_parameters(invoke_str, dsml, True):
             try:
-                param_dict[param_name] = (
-                    param_val if is_string == "true" else json.loads(param_val)
-                )
+                param_dict[param_name] = json.loads(param_val) if is_json else param_val
             except json.JSONDecodeError:
                 param_dict[param_name] = param_val
         return param_dict
@@ -126,7 +130,6 @@ class DeepseekV3_2ToolParser(ToolParser):
             return [(model_output, None, None)]
 
         dsml = self._detect_format(model_output)
-        parameter_regex = self._regexes[dsml][2]
         wrapper_start, wrapper_end = self._wrapper_tags(dsml)
 
         results: List[Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]]] = (
@@ -154,7 +157,7 @@ class DeepseekV3_2ToolParser(ToolParser):
             if content:
                 results.append((content, None, None))
             for invoke_name, invoke_content, _ in invokes:
-                param_dict = self._parse_invoke_params(invoke_content, parameter_regex)
+                param_dict = self._parse_invoke_params(invoke_content, dsml)
                 results.append((None, invoke_name, param_dict))
             content_start = position
 
@@ -172,7 +175,7 @@ class DeepseekV3_2ToolParser(ToolParser):
             text,
             "function_calls",
             self._DSML[1:] if dsml else "",
-            lambda body: self._parse_invoke_params(body, self._regexes[dsml][2]),
+            lambda body: self._parse_invoke_params(body, dsml),
         )
 
     def extract_tool_calls_streaming(
@@ -183,8 +186,10 @@ class DeepseekV3_2ToolParser(ToolParser):
 
         Buffers tokens until a complete invoke block is available, then
         parses and returns it in one shot. The parser is shared by
-        concurrent requests, so progress is derived from this request's
-        accumulated text and delta, never from instance state.
+        concurrent requests, so the instance keeps no state of a request: the
+        progress of each stream is saved under its accumulated text and found
+        again by the text before the next delta, which must be a prefix of the
+        new text, so another stream's progress is never used.
 
         Args:
             previous_text: Previous text chunks from the stream.
@@ -208,13 +213,18 @@ class DeepseekV3_2ToolParser(ToolParser):
             # Inside tool-call region: return the invokes whose closing tag
             # arrived in this delta
             dsml = self._detect_format(current_text)
-            parameter_regex = self._regexes[dsml][2]
             previous_length = len(current_text) - len(delta_text)
-            # An invoke completes when its closing tag arrives, or when the
-            # start of the next invoke shows that a cut short JSON string
-            # ended it. Skip the scan until one of them does.
-            invoke_close = f"</{self._DSML[1:]}invoke>" if dsml else "</invoke>"
-            invoke_start = self._call_start(dsml)
+            # The end of an invoke is read once per delta, for the block scan
+            # and for the count of complete invokes
+            ends: Dict[int, int] = {}
+
+            def end_of(text: str, index: int) -> int:
+                if text is not current_text:
+                    return invoke_end(text, index, dsml)
+                if index not in ends:
+                    ends[index] = invoke_end(text, index, dsml)
+                return ends[index]
+
             # Text outside the tool call blocks is content, even when it
             # shares a chunk with a marker.
             wrapper_start, wrapper_end = self._wrapper_tags(dsml)
@@ -225,24 +235,21 @@ class DeepseekV3_2ToolParser(ToolParser):
                 wrapper_end,
                 self.tool_call_start_tokens,
                 call_start=self._call_start(dsml),
-                call_end=lambda text, index: invoke_end(text, index, dsml),
+                call_end=end_of,
+                call_close=invoke_close_tag(dsml),
             )
-            tail = max(
-                previous_length - max(len(invoke_close), len(invoke_start)) + 1, 0
-            )
-            if (
-                current_text.find(invoke_close, tail) == -1
-                and current_text.find(invoke_start, tail) == -1
-            ):
-                return (content, None, None) if content else None
             results: List[ToolCall] = [(content, None, None)] if content else []
-            # New invokes are counted, not located: a cut short invoke ends
-            # before this delta, but is only known to be complete now.
-            completed = len(list(iter_invokes(current_text[:previous_length], dsml)))
-            for invoke_name, invoke_body, _ in list(iter_invokes(current_text, dsml))[
-                completed:
-            ]:
-                param_dict = self._parse_invoke_params(invoke_body, parameter_regex)
+            # New invokes are counted, not located: an invoke that a cut short
+            # JSON string left open ends before this delta, but is only known
+            # to be complete now.
+            for invoke_name, invoke_body, _ in self._new_in_delta(
+                ("invokes", dsml),
+                current_text,
+                previous_length,
+                lambda text, start: iter_invokes(text, dsml, start, end_of=end_of),
+                invoke_close_tag(dsml),
+            ):
+                param_dict = self._parse_invoke_params(invoke_body, dsml)
                 results.append((None, invoke_name, param_dict))
 
             if not results:
@@ -262,10 +269,10 @@ class DeepseekV3_2ToolParser(ToolParser):
         complete: a JSON string still open at the end was cut short, so the
         invokes it hid are complete, and so is the block that holds them.
         """
+        self._finish_stream(current_text)
         if not any(tok in current_text for tok in self.tool_call_start_tokens):
             return []
         dsml = self._detect_format(current_text)
-        parameter_regex = self._regexes[dsml][2]
         wrapper_start, wrapper_end = self._wrapper_tags(dsml)
         results: List[Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]]] = (
             []
@@ -274,7 +281,7 @@ class DeepseekV3_2ToolParser(ToolParser):
         for invoke_name, invoke_body, _ in list(
             iter_invokes(current_text, dsml, final=True)
         )[emitted:]:
-            param_dict = self._parse_invoke_params(invoke_body, parameter_regex)
+            param_dict = self._parse_invoke_params(invoke_body, dsml)
             results.append((None, invoke_name, param_dict))
         if results:
             block = current_text.rfind(wrapper_start)

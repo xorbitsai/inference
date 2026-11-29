@@ -1,9 +1,11 @@
 # CI: linux
+import gc
 import json
-import time
+import tracemalloc
 
 import pytest
 
+from .. import abstract_tool_parser, deepseek_v3_1_tool_parser, invoke_scan
 from ..abstract_tool_parser import find_outside_json_string
 from ..deepseek_v3_1_tool_parser import DeepseekV3_1ToolParser
 from ..deepseek_v3_2_tool_parser import DeepseekV3_2ToolParser
@@ -232,6 +234,26 @@ def test_a_call_after_malformed_json_is_kept(parser_name, plain):
         assert content == "A  B", chunks
 
 
+@pytest.mark.parametrize("second", ("{}", '{"location": "Paris"}'))
+def test_a_v3_1_call_after_an_unterminated_string_is_kept(second):
+    parser_cls, tool_call = PARSERS["deepseek-v3.1"]
+    # The string is never closed. The call after it has no quote at all when
+    # its arguments are {}, so nothing shows the string was cut short until
+    # the stream is over.
+    malformed = tool_call.replace('{"location": "Beijing"}', '{"a": "b}')
+    valid = tool_call.replace('{"location": "Beijing"}', second)
+    wrapper_start = "<｜tool▁calls▁begin｜>"
+    wrapper_end = "<｜tool▁calls▁end｜>"
+    text = "A " + malformed.removesuffix(wrapper_end) + valid[len(wrapper_start) :]
+    text += " B"
+    expected = _calls_of(parser_cls(), text)
+    assert expected == [("get_weather", json.loads(second))]
+    for chunks in [[text], *(_chunks_of(text, n) for n in (1, 3, 8, 17))]:
+        content, tool_calls = _stream(parser_cls(), chunks)
+        assert tool_calls == expected, chunks
+        assert content == "A  B", chunks
+
+
 @pytest.mark.parametrize("parser_name", ["deepseek-v3.2", "deepseek-v4"])
 @pytest.mark.parametrize("plain", (False, True))
 @pytest.mark.parametrize("after", ("", " B"))
@@ -273,6 +295,108 @@ def test_a_quote_after_the_block_does_not_hide_a_call_with_an_odd_quote(
         assert content == 'A  then "done', chunks
 
 
+@pytest.mark.parametrize("parser_name", ["deepseek-v3.2", "deepseek-v4"])
+@pytest.mark.parametrize("plain", (False, True))
+def test_streaming_and_extraction_agree_on_a_call_with_an_odd_quote(parser_name, plain):
+    name = parser_name + "-plain" if plain else parser_name
+    parser_cls, tool_call = PARSERS[name]
+    wrapper_start = tool_call[: tool_call.index(">") + 1]
+    tag = "" if plain else "｜DSML｜"
+    # An odd quote in the first value moves the end of the invoke: the second
+    # value is read as the text up to its first closing tag, by streaming and
+    # by extraction alike, although a string written after it would end later
+    text = (
+        f"pre {wrapper_start}"
+        f'<{tag}invoke name="f0">'
+        f'<{tag}parameter name="p0" string="false">27" mon</{tag}parameter>'
+        f'<{tag}parameter name="p1" string="false">"x</{tag}parameter>'
+        f"</{tag}invoke>"
+        f'<{tag}invoke name=\\"z\\">"</{tag}parameter></{tag}invoke>'
+        f'<{tag}invoke name="f1">'
+        f'<{tag}parameter name="p0" string="false">"q"</{tag}parameter>'
+        f"</{tag}invoke>{WRAPPER_END[name]} post"
+    )
+    expected = [
+        ("f0", {"p0": '27" mon', "p1": '"x'}),
+        ("f1", {"p0": "q"}),
+    ]
+    assert _calls_of(parser_cls(), text) == expected
+    for chunks in (_chunks_of(text, 1), _chunks_of(text, 8), [text]):
+        content, tool_calls = _stream(parser_cls(), chunks)
+        assert tool_calls == expected, [len(chunk) for chunk in chunks][:2]
+        assert content == "pre  post", [len(chunk) for chunk in chunks][:2]
+
+
+# A JSON value that holds the markers that close a call and open the next one
+LITERAL_CALL_BOUNDARY = {
+    "deepseek-v3.1": (
+        "escaped fixture <｜tool▁call▁end｜><｜tool▁calls▁end｜>"
+        "<｜tool▁call▁begin｜>example<｜tool▁sep｜> literal tail"
+    ),
+    "deepseek-v3.2": (
+        "escaped fixture </｜DSML｜parameter></｜DSML｜invoke></｜DSML｜function_calls>"
+        '<｜DSML｜invoke name="example"> literal tail'
+    ),
+    "deepseek-v4": (
+        "escaped fixture </｜DSML｜parameter></｜DSML｜invoke></｜DSML｜tool_calls>"
+        '<｜DSML｜invoke name="example"> literal tail'
+    ),
+    "deepseek-v3.2-plain": (
+        "escaped fixture </parameter></invoke></function_calls>"
+        '<invoke name="example"> literal tail'
+    ),
+    "deepseek-v4-plain": (
+        "escaped fixture </parameter></invoke></tool_calls>"
+        '<invoke name="example"> literal tail'
+    ),
+}
+
+
+def _json_call(name, value):
+    parser_cls, tool_call = PARSERS[name]
+    encoded = json.dumps(value, ensure_ascii=False)
+    if name == "deepseek-v3.1":
+        return tool_call.replace(
+            '{"location": "Beijing"}', '{"location": ' + encoded + "}"
+        )
+    return tool_call.replace('string="true">Beijing', 'string="false">' + encoded)
+
+
+@pytest.mark.parametrize("parser_name", LITERAL_CALL_BOUNDARY)
+def test_a_valid_json_string_keeps_call_boundary_markers(parser_name):
+    parser_cls, _ = PARSERS[parser_name]
+    values = [LITERAL_CALL_BOUNDARY[parser_name]]
+    if parser_name == "deepseek-v3.1":
+        # The call begin token without a separator after the function name
+        values.append(values[0].replace("<｜tool▁sep｜>", " "))
+    for value in values:
+        text = "A " + _json_call(parser_name, value) + " B"
+        expected = [("get_weather", {"location": value})]
+        assert _calls_of(parser_cls(), text) == expected
+        for chunks in [*_splits(text), _chunks_of(text, 17)]:
+            content, tool_calls = _stream(parser_cls(), chunks)
+            assert tool_calls == expected, chunks
+            assert content == "A  B", chunks
+
+
+@pytest.mark.parametrize("parser_name", LITERAL_CALL_BOUNDARY)
+def test_a_valid_json_string_keeps_boundary_markers_before_a_second_call(parser_name):
+    parser_cls, _ = PARSERS[parser_name]
+    value = LITERAL_CALL_BOUNDARY[parser_name]
+    first = _json_call(parser_name, value)
+    second = PARSERS[parser_name][1].replace("Beijing", "Paris")
+    text = "A " + first + " B " + second + " C"
+    expected = [
+        ("get_weather", {"location": value}),
+        ("get_weather", {"location": "Paris"}),
+    ]
+    assert _calls_of(parser_cls(), text) == expected
+    for chunks in [_chunks_of(text, 1), _chunks_of(text, 17), [text]]:
+        content, tool_calls = _stream(parser_cls(), chunks)
+        assert tool_calls == expected, chunks
+        assert content == "A  B  C", chunks
+
+
 def test_find_outside_json_string():
     marker = "<end>"
     # Only a marker outside of a string counts
@@ -283,18 +407,62 @@ def test_find_outside_json_string():
     # ... unless the text is complete: then it was cut short
     assert find_outside_json_string('{"a": "x<end>', marker, 0, final=True) == 8
     assert find_outside_json_string("no marker at all", marker, 0) == -1
-    # An open string cut short by the start of a following call
+    # A string cut short by the start of a following call: its closing quote
+    # is one of the next call's, and what follows it is not JSON
     text = '{"a": "x<end><call>{"b": 1}<end>'
     assert find_outside_json_string(text, marker, 0, "<call>") == 8
-    # A closed string that holds the marker is kept whole
+    # ... while the call start still inside the open string is not decided yet
+    assert find_outside_json_string('{"a": "x<end><call>{', marker, 0, "<call>") == -1
+    # A closed string that holds the marker is kept whole, also when it holds
+    # the start of a call, and whatever follows its closing quote
     assert find_outside_json_string('{"a": "x<end>"}<end>', marker, 0, "<call>") == 15
+    text = '"x<end><call>y"<end>'
+    assert find_outside_json_string(text, marker, 0, "<call>") == 15
+    assert find_outside_json_string(text[:-3], marker, 0, "<call>") == -1
+    assert (
+        find_outside_json_string('{"a": "x<end><call>y"}<end>', marker, 0, "<call>")
+        == 22
+    )
+
+
+class _Counter:
+    """Count the JSON string reads and boundary searches of a streaming parse."""
+
+    def __init__(self, monkeypatch):
+        self.string_reads = 0
+        self.searches = 0
+        pattern = abstract_tool_parser._JSON_STRING_BODY
+        search = abstract_tool_parser.find_outside_json_string
+
+        class CountingPattern:
+            def match(_, *args):
+                self.string_reads += 1
+                return pattern.match(*args)
+
+        def counting_search(*args, **kwargs):
+            self.searches += 1
+            return search(*args, **kwargs)
+
+        monkeypatch.setattr(
+            abstract_tool_parser, "_JSON_STRING_BODY", CountingPattern()
+        )
+        for module in (
+            abstract_tool_parser,
+            invoke_scan,
+            deepseek_v3_1_tool_parser,
+        ):
+            monkeypatch.setattr(
+                module, "find_outside_json_string", counting_search, raising=False
+            )
 
 
 @pytest.mark.parametrize("name", ["deepseek-v3.1", "deepseek-v4"])
 @pytest.mark.parametrize(
-    "shape", ("long string", "many strings", "marker", "two calls")
+    "shape", ("long string", "many strings", "marker", "two calls", "many calls")
 )
-def test_a_growing_json_argument_is_not_rescanned_on_every_delta(name, shape):
+def test_a_growing_json_argument_is_not_rescanned_on_every_delta(
+    name, shape, monkeypatch
+):
     parser_cls, tool_call = PARSERS[name]
     if shape == "long string":
         value = "".join(chr(97 + i % 26) + " " for i in range(16384))
@@ -306,22 +474,250 @@ def test_a_growing_json_argument_is_not_rescanned_on_every_delta(name, shape):
                 CALL_END[name] if name == "deepseek-v3.1" else "</｜DSML｜parameter>"
             )
             value[0] = "x" + marker + "y"
-    encoded = json.dumps(value)
-    if name == "deepseek-v3.1":
-        text = tool_call.replace(
-            '{"location": "Beijing"}', '{"location": ' + encoded + "}"
-        )
-    else:
-        text = tool_call.replace('string="true">Beijing', 'string="false">' + encoded)
+    text = _json_call_text(name, tool_call, value)
     expected = [("get_weather", {"location": value})]
     if shape == "two calls":
         # A long second call, read next to the big first one on every delta
         text += tool_call.replace("Beijing", "z" * 6000)
         expected.append(("get_weather", {"location": "z" * 6000}))
-    started = time.perf_counter()
-    content, tool_calls = _stream(parser_cls(), _chunks_of(text, 8))
-    elapsed = time.perf_counter() - started
+    if shape == "many calls":
+        # Many small JSON calls, each read once they are complete
+        text = ""
+        expected = []
+        for i in range(100):
+            small = _json_call_text(name, tool_call, f"city {i}")
+            text += small
+            expected.append(("get_weather", {"location": f"city {i}"}))
+    counter = _Counter(monkeypatch)
+    chunks = _chunks_of(text, 8)
+    content, tool_calls = _stream(parser_cls(), chunks)
     assert tool_calls == expected
     assert not content
-    # Reading the whole value again on each delta takes 3 to 30 seconds here
-    assert elapsed < 3, elapsed
+    # Reading the whole value again on each delta reads each string hundreds of
+    # times and searches every complete call again on every delta
+    strings = 4000 if shape in ("many strings", "marker", "two calls") else 0
+    assert counter.string_reads <= 10 * strings + 20 * len(expected)
+    assert counter.searches <= 3 * len(chunks), counter.searches
+
+
+def _json_call_text(name, tool_call, value):
+    encoded = json.dumps(value)
+    if name == "deepseek-v3.1":
+        return tool_call.replace(
+            '{"location": "Beijing"}', '{"location": ' + encoded + "}"
+        )
+    return tool_call.replace('string="true">Beijing', 'string="false">' + encoded)
+
+
+def _stream_together(parser, texts, size):
+    """Feed the texts to one parser in turn, one delta of each at a time."""
+    histories = [[""] for _ in texts]
+    seen = [[] for _ in texts]
+    for offset in range(0, max(map(len, texts)), size):
+        for index, text in enumerate(texts):
+            delta = text[offset : offset + size]
+            if not delta:
+                continue
+            current = histories[index][-1] + delta
+            result = parser.extract_tool_calls_streaming(
+                histories[index], current, delta
+            )
+            histories[index][-1] = current
+            if result is None:
+                continue
+            for _, name, args, *_ in result if isinstance(result, list) else [result]:
+                if name:
+                    seen[index].append(args)
+    return seen
+
+
+def _calls_with_cities(name, tool_call, index, steps):
+    """
+    A text of ``steps`` JSON calls and the arguments it holds. The city of each
+    call has six letters whichever ``index`` and step it is made for, so texts
+    of different ``index`` have the same length at every point.
+    """
+    text = "A "
+    expected = []
+    for step in range(steps):
+        city = "".join(chr(97 + index // 26**k % 26) for k in range(3)) + "".join(
+            chr(97 + (step * 3 + k) % 26) for k in range(3)
+        )
+        text += _json_call_text(name, tool_call, city) + " "
+        expected.append({"location": city})
+    return text, expected
+
+
+@pytest.mark.parametrize(
+    "parser_name", ["deepseek-v3.1", "deepseek-v3.2", "deepseek-v4"]
+)
+@pytest.mark.parametrize("streams", ("two", "twins", "many"))
+def test_streams_that_share_a_parser_do_not_share_progress(
+    parser_name, streams, monkeypatch
+):
+    parser_cls, tool_call = PARSERS[parser_name]
+    # Streams of one parser fed in turn, one delta of each at a time, with
+    # texts of the same length at every step. "twins" have the same text, and
+    # "many" are more streams than the progress of a parser can hold at once
+    # in one place. Each delta is read against the progress of its own stream
+    # only, so a stream reads as little as it would alone.
+    count = 70 if streams == "many" else 2
+    texts = [
+        _calls_with_cities(
+            parser_name,
+            tool_call,
+            0 if streams == "twins" else index,
+            10 if streams == "many" else 24,
+        )
+        for index in range(count)
+    ]
+    assert len({len(text) for text, _ in texts}) == 1
+    assert len({text for text, _ in texts}) == (1 if streams == "twins" else count)
+
+    counter = _Counter(monkeypatch)
+    for text, expected in texts:
+        assert _stream_together(parser_cls(), [text], 5) == [expected]
+    reads_alone, searches_alone = counter.string_reads, counter.searches
+
+    counter.string_reads = counter.searches = 0
+    seen = _stream_together(parser_cls(), [text for text, _ in texts], 5)
+    assert seen == [expected for _, expected in texts]
+    # Progress lost to another stream is read again from the start, which
+    # reads the calls already complete on every delta
+    assert counter.string_reads <= 1.1 * reads_alone + 20
+    assert counter.searches <= 1.1 * searches_alone + 20
+
+
+def _save(progress, kind, text, value, length=0):
+    """Save ``value`` as the progress of ``text``, read as a stream does."""
+    progress.save(kind, progress.prefix(text, length), text, value)
+
+
+def _take(progress, kind, text, length):
+    return progress.take(kind, progress.prefix(text, length))
+
+
+def test_stream_progress_keeps_the_entries_of_streams_it_cannot_tell_apart():
+    progress = abstract_tool_parser._StreamProgress()
+    # Same length and same last characters, different text
+    first, second = "a" + "t" * 40, "b" + "t" * 40
+    _save(progress, "kind", first, 1)
+    _save(progress, "kind", second, 2)
+    assert _take(progress, "kind", "c" + "t" * 40 + "x", len(first)) is None
+    assert _take(progress, "kind", second + "x", len(second)) == 2
+    assert _take(progress, "kind", first + "x", len(first)) == 1
+    # A stream with the same text finds the entry that was just used
+    assert _take(progress, "kind", first + "y", len(first)) == 1
+    # What was taken is not found again by a text that does not extend it
+    assert _take(progress, "kind", "d" + "t" * 40 + "x", len(first)) is None
+
+
+def test_stream_progress_keeps_the_kinds_of_one_text_apart():
+    progress = abstract_tool_parser._StreamProgress()
+    _save(progress, "blocks", "text", 1)
+    _save(progress, "calls", "text", 2)
+    assert _take(progress, "calls", "text and more", 4) == 2
+    assert _take(progress, "blocks", "text and more", 4) == 1
+    assert _take(progress, "other", "text and more", 4) is None
+
+
+def test_stream_progress_keeps_the_latest_entries_of_many_streams():
+    progress = abstract_tool_parser._StreamProgress()
+    limit = progress.LIMIT
+    texts = [f"{index:06d}" + "t" * index for index in range(limit + 50)]
+    for index, text in enumerate(texts):
+        _save(progress, "kind", text, index)
+    assert len(progress._saved) == limit
+    assert _take(progress, "kind", texts[0] + "x", len(texts[0])) is None
+    for index in range(50, limit + 50):
+        assert _take(progress, "kind", texts[index] + "x", len(texts[index])) == index
+
+
+@pytest.mark.parametrize(
+    "text", ["", "plain text", "｜DSML｜ \u00e9 \U0001f600", "a\ud800b"]
+)
+def test_the_digest_of_a_text_is_the_same_read_at_once_or_piece_by_piece(text):
+    progress = abstract_tool_parser._StreamProgress()
+    for length in range(len(text) + 1):
+        prefix = abstract_tool_parser._Prefix(text, length)
+        whole = abstract_tool_parser._Prefix(text, len(text))
+        assert prefix.extended(text) == whole.key()
+        for end in range(length, len(text) + 1):
+            part = abstract_tool_parser._Prefix(text[:end], length)
+            assert (
+                part.extended(text[:end])
+                == abstract_tool_parser._Prefix(text[:end], end).key()
+            )
+    # Progress saved at one length is found by a delta that extends it
+    for length in range(len(text)):
+        _save(progress, "kind", text[:length], length)
+        assert _take(progress, "kind", text, length) == length
+
+
+def test_stream_progress_forgets_a_stream_that_finished():
+    progress = abstract_tool_parser._StreamProgress()
+    finished, other = "finished " * 50, "other " * 50
+    for text in (finished, other):
+        _save(progress, "blocks", text, 1)
+        _save(progress, "calls", text, 2)
+        assert _take(progress, "calls", text + "x", len(text)) == 2
+    progress.drop(finished)
+    assert _take(progress, "blocks", finished + "x", len(finished)) is None
+    assert _take(progress, "calls", finished + "x", len(finished)) is None
+    # The stream that is still being read keeps what it saved
+    assert _take(progress, "blocks", other + "x", len(other)) == 1
+    assert _take(progress, "calls", other + "x", len(other)) == 2
+
+
+@pytest.mark.parametrize(
+    "parser_name", ["deepseek-v3.1", "deepseek-v3.2", "deepseek-v4"]
+)
+def test_finished_streams_do_not_keep_their_text(parser_name):
+    parser_cls, tool_call = PARSERS[parser_name]
+    parser = parser_cls()
+    size = 100_000
+
+    def finish_stream(index):
+        # Every stream has a text of its own, as the text of a request has
+        value = ("word %d " % index) * (size // 8)
+        text = "A " + _json_call_text(parser_name, tool_call, value) + " B"
+        content, tool_calls = _stream(parser, _chunks_of(text, 5000))
+        assert content == "A  B"
+        assert tool_calls == [("get_weather", {"location": value})]
+        return len(text)
+
+    finish_stream(0)
+    gc.collect()
+    tracemalloc.start()
+    try:
+        before = tracemalloc.get_traced_memory()[0]
+        total = sum(finish_stream(index) for index in range(1, 21))
+        gc.collect()
+        kept = tracemalloc.get_traced_memory()[0] - before
+    finally:
+        tracemalloc.stop()
+    # Twenty streams of a text of 100 thousand characters each: what the
+    # parser keeps does not grow with the size of the text
+    assert total > 1_000_000
+    assert kept < total // 20, (kept, total)
+    # Nothing is left for the streams that finished, and what was used a
+    # moment ago is a few numbers and digests
+    progress = parser._progress
+    assert not progress._saved
+    assert len(progress._used) <= progress.USED
+
+
+@pytest.mark.parametrize(
+    "parser_name", ["deepseek-v3.1", "deepseek-v3.2", "deepseek-v4"]
+)
+def test_a_call_whose_end_has_not_arrived_is_not_read(parser_name, monkeypatch):
+    parser_cls, tool_call = PARSERS[parser_name]
+    value = "word " * 3000
+    text = _json_call_text(parser_name, tool_call, value)
+    # Everything before the end of the call: it cannot be complete, so the
+    # deltas of a call that is still open are not read for its boundary
+    open_call = text[: text.index(CALL_END[parser_name])]
+    counter = _Counter(monkeypatch)
+    seen = _stream_together(parser_cls(), [open_call], 8)
+    assert seen == [[]]
+    assert (counter.searches, counter.string_reads) == (0, 0)
