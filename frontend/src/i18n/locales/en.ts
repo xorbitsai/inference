@@ -2085,6 +2085,15 @@ const en = {
     featureDistributedDesc:
       'Scale inference across GPUs and CPUs, on a single machine or a cluster.',
   },
+  assistant: {
+    title: 'Xinference Assistant',
+    ask: 'Ask AI Assistant',
+    sessionExpired: 'Tool access has expired. Reconnect to continue.',
+    reconnect: 'Reconnect',
+    open: 'Open assistant',
+    close: 'Close assistant',
+    unavailable: 'Could not open the assistant.',
+  },
   common: {
     accessDenied: 'Access Denied',
     accessDeniedDescription:

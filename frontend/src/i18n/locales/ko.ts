@@ -1887,6 +1887,15 @@ const ko = {
     featureDistributedDesc:
       '단일 머신이든 클러스터든 GPU와 CPU 전반에서 추론을 확장할 수 있습니다.',
   },
+  assistant: {
+    title: 'Xinference 어시스턴트',
+    ask: 'AI 어시스턴트에게 묻기',
+    sessionExpired: '도구 사용 권한이 만료되었습니다. 계속하려면 다시 연결하세요.',
+    reconnect: '다시 연결',
+    open: '어시스턴트 열기',
+    close: '어시스턴트 닫기',
+    unavailable: '어시스턴트를 열 수 없습니다.',
+  },
   common: {
     accessDenied: '접근 거부됨',
     accessDeniedDescription: '이 페이지에 접근하는 데 필요한 권한({{scope}})이 없습니다.',

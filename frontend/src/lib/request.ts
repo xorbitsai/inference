@@ -5,7 +5,7 @@ import { eventBus } from '@/lib/event-bus';
 import { requestManager } from '@/lib/request-manager';
 import { validateRequestErrorExtensions } from '@/lib/request-extension-types';
 import { requestErrorExtensions } from '@/lib/request-extensions';
-import { getApiUrl } from '@/lib/utils';
+import { decodeJwtPayload, getApiUrl } from '@/lib/utils';
 import {
   getAccessToken,
   getRefreshToken,
@@ -95,6 +95,17 @@ async function refreshAccessToken(): Promise<string> {
   }
 
   return refreshTokenPromise;
+}
+
+export async function refreshAccessTokenIfExpiring(withinMs: number) {
+  const expiresAt = decodeJwtPayload(getAccessToken())?.exp;
+  if (
+    typeof expiresAt === 'number' &&
+    expiresAt * 1000 - Date.now() <= withinMs &&
+    getRefreshToken()
+  ) {
+    await refreshAccessToken();
+  }
 }
 
 /** Request Interception */

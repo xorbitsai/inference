@@ -1903,6 +1903,15 @@ const ja = {
     featureDistributedDesc:
       '単一マシンでもクラスタでも、GPU と CPU をまたいで推論をスケールできます。',
   },
+  assistant: {
+    title: 'Xinference アシスタント',
+    ask: 'AI アシスタントに聞く',
+    sessionExpired: 'ツールへのアクセスが期限切れです。再接続して続けてください。',
+    reconnect: '再接続',
+    open: 'アシスタントを開く',
+    close: 'アシスタントを閉じる',
+    unavailable: 'アシスタントを開けませんでした。',
+  },
   common: {
     accessDenied: 'アクセス拒否',
     accessDeniedDescription: 'このページにアクセスするために必要な権限 ({{scope}}) がありません。',

@@ -8,7 +8,10 @@ import type { Root } from 'react-dom/client';
 import type { Locale } from '@/types/common';
 import type { NavigationExtension, NavigationGroupExtension } from '@/lib/ui-extensions';
 
-const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost' });
+const dom = new JSDOM('<!doctype html><html><body></body></html>', {
+  url: 'http://localhost',
+  pretendToBeVisual: true,
+});
 Object.assign(globalThis, {
   window: dom.window,
   document: dom.window.document,
@@ -28,9 +31,10 @@ for (const key of Reflect.ownKeys(dom.window)) {
     Object.defineProperty(globalThis, key, Object.getOwnPropertyDescriptor(dom.window, key)!);
 }
 const { createRoot } = require('react-dom/client') as typeof import('react-dom/client');
+let pathname: string;
 require('next/navigation');
 require.cache[require.resolve('next/navigation')]!.exports = {
-  usePathname: () => '/custom-job',
+  usePathname: () => pathname,
   useRouter: () => ({ push() {}, replace() {} }),
 };
 require('next/link');
@@ -61,14 +65,23 @@ require.cache[require.resolve('@/contexts/global-context')]!.exports = {
 };
 require('@/hooks/use-menu-auth');
 require.cache[require.resolve('@/hooks/use-menu-auth')]!.exports = {
-  useMenuAuth: () => ({ isAdmin, hasPageAccess: (path: string) => !hidden.has(path) }),
+  useMenuAuth: () => ({
+    isAdmin,
+    permissionsReady: true,
+    hasPageAccess: (path: string) => !hidden.has(path),
+  }),
 };
 const extensions = require('@/lib/ui-extensions') as typeof import('@/lib/ui-extensions');
 const items = extensions.navigationExtensions as NavigationExtension[];
 const groups = extensions.navigationGroupExtensions as NavigationGroupExtension[];
 const { Sidebar } = require('./sidebar') as typeof import('./sidebar');
+const { LayoutContent } = require('./layout-content') as typeof import('./layout-content');
+const { default: PageContainer } =
+  require('@/components/ui/page-container') as typeof import('@/components/ui/page-container');
+const { default: request } = require('@/lib/request') as typeof import('@/lib/request');
 let host: HTMLDivElement, root: Root;
 beforeEach(() => {
+  pathname = '/custom-job';
   locale = 'zh';
   isAdmin = true;
   hidden.clear();
@@ -126,4 +139,96 @@ it('filters restricted items before removing empty sections and retains collapse
   assert.ok(!host.querySelector('nav')!.textContent!.includes('Empty'));
   await act(async () => host.querySelector<HTMLButtonElement>('button')!.click());
   assert.equal(host.querySelector('a[href="/custom-job"]')!.getAttribute('aria-label'), '任务入口');
+});
+
+it('puts the assistant in each page header and keeps its Widget mounted on navigation', async () => {
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+  });
+  const get = request.get;
+  const post = request.post;
+  let sessions = 0;
+  const renewals: unknown[] = [];
+  request.get = (async () => ({ enabled: true })) as typeof request.get;
+  request.post = (async (path: string, data: unknown) => {
+    if (path === '/v1/assistant/session/renew') {
+      renewals.push(data);
+      return;
+    }
+    sessions += 1;
+    return {
+      widget_url: 'https://xagent.example/widget/chat/1#embed_ticket=example',
+      session_id: 'example-session',
+    };
+  }) as typeof request.post;
+
+  async function renderRoute(path: string, title: string) {
+    pathname = path;
+    await act(async () => {
+      root.render(
+        <LayoutContent>
+          <PageContainer key={path} title={title} extraContent={<button>Page action</button>}>
+            Page content
+          </PageContainer>
+        </LayoutContent>
+      );
+    });
+  }
+
+  const getLauncher = () => host.querySelector<HTMLButtonElement>('main header [aria-expanded]')!;
+
+  try {
+    await renderRoute('/launch-model/llm', 'Launch models');
+    const launcher = getLauncher();
+    assert.ok(launcher);
+    assert.equal(launcher.getAttribute('aria-label'), 'assistant.ask');
+    assert.equal(launcher.closest('header')?.querySelector('h1')?.textContent, 'Launch models');
+    assert.equal(launcher.nextElementSibling?.textContent, 'Page action');
+    assert.equal(launcher.getAttribute('aria-expanded'), 'false');
+    await act(async () => launcher.click());
+    const panel = document.getElementById(launcher.getAttribute('aria-controls')!);
+    assert.ok(panel);
+    assert.equal(panel.closest('main'), null);
+    const iframe = panel.querySelector('iframe')!;
+    assert.equal(iframe.src, 'https://xagent.example/widget/chat/1#embed_ticket=example');
+
+    await renderRoute('/running-model', 'Running models');
+    const nextLauncher = getLauncher();
+    assert.equal(
+      nextLauncher.closest('header')?.querySelector('h1')?.textContent,
+      'Running models'
+    );
+    assert.equal(nextLauncher.getAttribute('aria-label'), 'assistant.close');
+    assert.equal(nextLauncher.getAttribute('aria-expanded'), 'true');
+    assert.equal(nextLauncher.getAttribute('aria-controls'), panel.id);
+    assert.equal(host.querySelector('iframe'), iframe);
+    assert.equal(sessions, 1);
+    await act(async () => window.dispatchEvent(new window.Event('focus')));
+    assert.deepEqual(renewals, [{ session_id: 'example-session' }]);
+    assert.equal(host.querySelector('iframe'), iframe);
+
+    async function sendFromWidget(origin: string) {
+      await act(async () => {
+        window.dispatchEvent(
+          new window.MessageEvent('message', {
+            origin,
+            source: iframe.contentWindow,
+            data: { xagent: true, v: 1, type: 'widget_close' },
+          })
+        );
+      });
+    }
+
+    await sendFromWidget('https://other.example');
+    assert.equal(nextLauncher.getAttribute('aria-expanded'), 'true');
+    await sendFromWidget('https://xagent.example');
+    assert.equal(nextLauncher.getAttribute('aria-expanded'), 'false');
+    assert.equal(host.querySelector('iframe'), null);
+    await act(async () => window.dispatchEvent(new window.Event('focus')));
+    assert.equal(renewals.length, 1);
+  } finally {
+    request.get = get;
+    request.post = post;
+  }
 });
