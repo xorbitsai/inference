@@ -228,6 +228,24 @@ GLM5_TOOL_CALL_FAMILY: Set[str] = set()
 KIMI_K3_TOOL_CALL_FAMILY: Set[str] = set()
 MINICPM5_TOOL_CALL_FAMILY: Set[str] = set()
 
+
+def supports_chat_tools(model_family: str) -> bool:
+    """Whether the family is registered with a Chat Completions tool parser."""
+    return any(
+        model_family in families
+        for families in (
+            DEEPSEEK_TOOL_CALL_FAMILY,
+            GEMMA_TOOL_CALL_FAMILY,
+            GLM4_TOOL_CALL_FAMILY,
+            LLAMA3_TOOL_CALL_FAMILY,
+            QWEN_TOOL_CALL_FAMILY,
+            GLM5_TOOL_CALL_FAMILY,
+            KIMI_K3_TOOL_CALL_FAMILY,
+            MINICPM5_TOOL_CALL_FAMILY,
+        )
+    )
+
+
 QWEN_TOOL_CALL_SYMBOLS = ["<tool_call>", "</tool_call>"]
 
 # Chat-context key an engine sets when a stream asked for

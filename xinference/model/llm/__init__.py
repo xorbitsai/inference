@@ -67,7 +67,7 @@ from .utils import (
     QWEN_TOOL_CALL_FAMILY,
 )
 
-_metadata_lock = threading.Lock()
+_metadata_lock = threading.RLock()
 _metadata_loaded = False
 
 

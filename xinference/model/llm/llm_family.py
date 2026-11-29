@@ -224,8 +224,11 @@ class LLMFamilyV2(BaseModel, ModelInstanceInfoMixin):
     # custom models keep it False. Gates implicit trust_remote_code (CWE-94).
     is_builtin: bool = False
 
+    _matched_chat_tools: Optional[bool] = None
+
     class Config:
         extra = "allow"
+        underscore_attrs_are_private = True
 
     @validator("context_length_extension")
     def validate_context_extension(cls, extension, values):
@@ -275,8 +278,14 @@ class LLMFamilyV2(BaseModel, ModelInstanceInfoMixin):
         return None
 
     def to_description(self):
+        from .utils import supports_chat_tools
+
         spec = self.model_specs[0]
         effort = self.get_reasoning_effort()
+        family = self.model_family or self.model_name
+        supports_tools = self._matched_chat_tools
+        if supports_tools is None:
+            supports_tools = supports_chat_tools(family)
         return {
             "model_type": "LLM",
             "address": getattr(self, "address", None),
@@ -288,7 +297,8 @@ class LLMFamilyV2(BaseModel, ModelInstanceInfoMixin):
             "model_description": self.model_description,
             "model_format": spec.model_format,
             "model_size_in_billions": spec.model_size_in_billions,
-            "model_family": self.model_family or self.model_name,
+            "model_family": family,
+            "supports_chat_tools": supports_tools,
             "quantization": spec.quantization,
             "multimodal_projector": getattr(self, "multimodal_projector", None),
             "model_hub": spec.model_hub,
@@ -613,7 +623,9 @@ def match_llm(
     """
     Find an LLM family, spec, and quantization that satisfy given criteria.
     """
+    from . import _metadata_lock
     from .custom import get_user_defined_llm_families
+    from .utils import supports_chat_tools
 
     user_defined_llm_families = get_user_defined_llm_families()
 
@@ -655,14 +667,15 @@ def match_llm(
             ):
                 yield spec
 
-    # priority: download_hub > download_from_modelscope() and download_from_csghub()
-    # set base model
-    families = BUILTIN_LLM_FAMILIES + user_defined_llm_families
+    # A refresh during download or load must not change a matched replica.
+    with _metadata_lock:
+        candidates = [
+            (family, supports_chat_tools(family.model_family or family.model_name))
+            for family in BUILTIN_LLM_FAMILIES + user_defined_llm_families
+            if family.model_name == model_name
+        ]
 
-    for family in families:
-        if model_name != family.model_name:
-            continue
-
+    for family, supports_tools in candidates:
         # prepare possible quantization matching options
         if download_hub is not None:
             if download_hub == "huggingface":
@@ -722,6 +735,7 @@ def match_llm(
             if quantization and matched_quantization is None:
                 continue
             _llm_family = family.copy()
+            _llm_family._matched_chat_tools = supports_tools
             if quantization:
                 _llm_family.model_specs = [
                     _apply_format_to_model_id(spec, matched_quantization)

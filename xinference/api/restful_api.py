@@ -6015,7 +6015,11 @@ class RESTfulAPI(CancelMixin):
                     model_uid, selected_replica_uid=model.uid.decode()
                 )
             except ModelNotReadyError:
-                if not (routing_options or interactive):
+                if (
+                    has_tools
+                    or has_tool_message
+                    or not (routing_options or interactive)
+                ):
                     raise
                 # Scaling may remove the selected replica after lookup. Model
                 # metadata is still available from another live replica.
@@ -6043,16 +6047,7 @@ class RESTfulAPI(CancelMixin):
             has_reasoning_controls,
             normalize_reasoning_controls,
         )
-        from ..model.llm.utils import (
-            DEEPSEEK_TOOL_CALL_FAMILY,
-            GEMMA_TOOL_CALL_FAMILY,
-            GLM4_TOOL_CALL_FAMILY,
-            GLM5_TOOL_CALL_FAMILY,
-            KIMI_K3_TOOL_CALL_FAMILY,
-            LLAMA3_TOOL_CALL_FAMILY,
-            MINICPM5_TOOL_CALL_FAMILY,
-            QWEN_TOOL_CALL_FAMILY,
-        )
+        from ..model.llm.utils import supports_chat_tools
 
         try:
             controls_requested = has_reasoning_controls(raw_kwargs)
@@ -6092,27 +6087,20 @@ class RESTfulAPI(CancelMixin):
             tools=has_tools,
         )
 
-        total_call_family = (
-            DEEPSEEK_TOOL_CALL_FAMILY
-            | GEMMA_TOOL_CALL_FAMILY
-            | GLM4_TOOL_CALL_FAMILY
-            | LLAMA3_TOOL_CALL_FAMILY
-            | QWEN_TOOL_CALL_FAMILY
-            | GLM5_TOOL_CALL_FAMILY
-            | KIMI_K3_TOOL_CALL_FAMILY
-            | MINICPM5_TOOL_CALL_FAMILY
-        )
-        if model_family not in total_call_family:
+        supports_tools = desc.get("supports_chat_tools")
+        if supports_tools is None:
+            supports_tools = supports_chat_tools(model_family)
+        if not supports_tools:
             if has_tools:
                 raise InferenceRequestRejected(
                     400,
-                    f"Only {total_call_family} support tool calls",
+                    f"Model family {model_family} does not support tool calls",
                     reason="tools_unsupported",
                 )
             if has_tool_message:
                 raise InferenceRequestRejected(
                     400,
-                    f"Only {total_call_family} support tool messages",
+                    f"Model family {model_family} does not support tool messages",
                     reason="tool_messages_unsupported",
                 )
 
