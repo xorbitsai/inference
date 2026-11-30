@@ -28,43 +28,109 @@ msgstr ""
 "Modelle mit der Fähigkeit ``image_to_mesh`` erhalten ein Referenzbild und"
 " geben ein GLB-Mesh zurück. Starten Sie sie mit dem Modelltyp ``3d``."
 
-#: models/model_abilities/3d.rst:10
+#: models/model_abilities/3d.rst:9
+msgid ""
+"The :ref:`Hunyuan3D-2.1 <models_builtin_hunyuan3d-2.1>` adapter generates "
+"an untextured GLB mesh (white mesh) from one reference image. This model "
+"is subject to the `Tencent Hunyuan 3D 2.1 Community License Agreement "
+"<https://huggingface.co/tencent/Hunyuan3D-2.1/blob/main/LICENSE>`_."
+msgstr ""
+"Der :ref:`Hunyuan3D-2.1 <models_builtin_hunyuan3d-2.1>`-Adapter erzeugt "
+"aus einem Referenzbild ein GLB-Mesh ohne Textur (weißes Mesh). Für dieses "
+"Modell gilt die `Tencent Hunyuan 3D 2.1 Community License Agreement "
+"<https://huggingface.co/tencent/Hunyuan3D-2.1/blob/main/LICENSE>`_."
+
+#: models/model_abilities/3d.rst:15
 msgid "Launch"
 msgstr "Modell starten"
 
-#: models/model_abilities/3d.rst:12
+#: models/model_abilities/3d.rst:17
 msgid ""
-"Choose a registered model with the ``image_to_mesh`` ability. Set "
-"``MODEL_NAME`` and ``MODEL_ENGINE`` to its registered name and engine."
+"The native engine requires Linux and one NVIDIA CUDA GPU per replica. "
+"Install PyTorch 2.10 or later with CUDA support and enable the Xinference "
+"model virtual environment to install the adapter's Python dependencies."
 msgstr ""
-"Wählen Sie ein registriertes Modell mit der Fähigkeit ``image_to_mesh``. "
-"Setzen Sie ``MODEL_NAME`` und ``MODEL_ENGINE`` auf den registrierten "
-"Namen und die Engine des Modells."
+"Die native Engine benötigt Linux und eine NVIDIA-CUDA-GPU pro Replikat. "
+"Installieren Sie PyTorch ab Version 2.10 mit CUDA-Unterstützung und "
+"aktivieren Sie die virtuelle Modellumgebung von Xinference, um die Python-"
+"Abhängigkeiten des Adapters zu installieren."
 
-#: models/model_abilities/3d.rst:24
+#: models/model_abilities/3d.rst:21
+msgid ""
+"Obtain the Shape runtime from the official `Hunyuan3D-2.1 source "
+"repository <https://github.com/Tencent-"
+"Hunyuan/Hunyuan3D-2.1/tree/82920d643c0dc2f7bfd7255f45f62d386edfe60c>`_. "
+"Use revision ``82920d643c0dc2f7bfd7255f45f62d386edfe60c`` or a compatible "
+"runtime prepared from it. Before starting each Worker that will serve the "
+"model, set ``XINFERENCE_HUNYUAN3D_RUNTIME_ROOT`` to the trusted absolute "
+"path of the checkout (containing ``hy3dshape/hy3dshape``) or a prepared "
+"root directly containing the ``hy3dshape`` package. For Docker, mount the "
+"source read-only from outside the build context and set the variable to "
+"the path inside the Worker container."
+msgstr ""
+"Beziehen Sie die Shape-Laufzeit aus dem offiziellen `Quellcode-Repository "
+"von Hunyuan3D-2.1 <https://github.com/Tencent-"
+"Hunyuan/Hunyuan3D-2.1/tree/82920d643c0dc2f7bfd7255f45f62d386edfe60c>`_. "
+"Verwenden Sie Revision ``82920d643c0dc2f7bfd7255f45f62d386edfe60c`` oder "
+"eine daraus erstellte kompatible Laufzeit. Setzen Sie vor dem Start jedes "
+"Workers, der das Modell ausführen soll, "
+"``XINFERENCE_HUNYUAN3D_RUNTIME_ROOT`` auf den vertrauenswürdigen absoluten"
+" Pfad des Checkouts (mit ``hy3dshape/hy3dshape``) oder eines vorbereiteten"
+" Verzeichnisses, das direkt das Paket ``hy3dshape`` enthält. Binden Sie "
+"unter Docker den Quellcode von außerhalb des Build-Kontexts "
+"schreibgeschützt ein und setzen Sie die Variable auf den Pfad im Worker-"
+"Container."
+
+#: models/model_abilities/3d.rst:31
+msgid ""
+"For local deployment, start Xinference with the runtime path set in its "
+"environment. In a cluster, set the same variable on each eligible "
+"``xinference-worker`` process before starting it."
+msgstr ""
+"Starten Sie Xinference bei einer lokalen Bereitstellung mit dem "
+"Laufzeitpfad in seiner Umgebung. Setzen Sie in einem Cluster dieselbe "
+"Variable für jeden geeigneten ``xinference-worker``-Prozess vor dessen "
+"Start."
+
+#: models/model_abilities/3d.rst:40
+msgid ""
+"After Xinference starts, run the launch command in a separate terminal. "
+"This example uses ModelScope weights from the ``master`` revision. Hugging"
+" Face weights from the ``main`` revision are also supported."
+msgstr ""
+"Führen Sie nach dem Start von Xinference den Startbefehl in einem "
+"separaten Terminal aus. Dieses Beispiel verwendet ModelScope-Gewichte aus "
+"der Revision ``master``. Hugging-Face-Gewichte aus der Revision ``main`` "
+"werden ebenfalls unterstützt."
+
+#: models/model_abilities/3d.rst:55
 msgid "Generate a mesh"
 msgstr "Mesh erzeugen"
 
-#: models/model_abilities/3d.rst:26
+#: models/model_abilities/3d.rst:57
 msgid ""
 "``POST /v1/meshes/generations`` accepts multipart fields ``model`` (the "
-"running model UID) and ``image`` (one image file up to 16 MiB). Image "
-"requirements depend on the adapter. Optional fields are ``request_id``, "
+"running model UID) and ``image`` (one PNG or JPEG up to 16 MiB and 4096 "
+"pixels per side). The bounding box of nontransparent pixels must be at least"
+" 3 pixels wide and 3 pixels high. Optional fields are ``request_id``, "
 "``seed`` (-1 for random or an integer from 0 to 2147483647), and "
-"``num_inference_steps`` (1 to 50). The response body contains GLB bytes "
-"with media type ``model/gltf-binary``. If authentication is enabled, "
-"include a bearer token with ``models:read``."
+"``num_inference_steps`` (1 to 50, with 50 as the Hunyuan3D-2.1 default). The"
+" Hunyuan3D-2.1 adapter uses an octree resolution of 256 for mesh extraction."
+" The response body contains GLB bytes with media type ``model/gltf-binary``."
+" If authentication is enabled, include a bearer token with ``models:read``."
 msgstr ""
-"``POST /v1/meshes/generations`` akzeptiert die Multipart-Felder ``model``"
-" (die UID des laufenden Modells) und ``image`` (eine Bilddatei bis zu 16 "
-"MiB). Die Anforderungen an das Bild hängen vom Adapter ab. Optional sind "
-"``request_id``, ``seed`` (-1 für einen zufälligen Wert oder eine Ganzzahl"
-" von 0 bis 2147483647) und ``num_inference_steps`` (1 bis 50). Die "
-"Antwort enthält GLB-Daten mit dem Medientyp ``model/gltf-binary``. Bei "
-"aktivierter Authentifizierung ist ein Bearer-Token mit ``models:read`` "
-"erforderlich."
+"``POST /v1/meshes/generations`` akzeptiert die Multipart-Felder ``model`` "
+"(die UID des laufenden Modells) und ``image`` (ein PNG oder JPEG mit bis zu "
+"16 MiB und bis zu 4096 Pixeln pro Seite). Das Begrenzungsrechteck der nicht "
+"transparenten Pixel muss mindestens 3 Pixel breit und 3 Pixel hoch sein. "
+"Optional sind ``request_id``, ``seed`` (-1 für einen zufälligen Wert oder "
+"eine Ganzzahl von 0 bis 2147483647) und ``num_inference_steps`` (1 bis 50, "
+"Standardwert 50 für Hunyuan3D-2.1). Für die Mesh-Extraktion verwendet der "
+"Hunyuan3D-2.1-Adapter eine Octree-Auflösung von 256. Die Antwort enthält "
+"GLB-Daten mit dem Medientyp ``model/gltf-binary``. Bei aktivierter "
+"Authentifizierung ist ein Bearer-Token mit ``models:read`` erforderlich."
 
-#: models/model_abilities/3d.rst:41
+#: models/model_abilities/3d.rst:75
 msgid ""
 "Both Python clients expose ``image_to_mesh()`` on the model handle. Pass "
 "image bytes or a local file path. Use ``output_path`` to download to a "
@@ -75,7 +141,7 @@ msgstr ""
 "``output_path`` speichern Sie die Ausgabe in einer Datei. Ohne Pfad "
 "erhalten Sie die GLB-Bytes."
 
-#: models/model_abilities/3d.rst:55
+#: models/model_abilities/3d.rst:89
 #, python-brace-format
 msgid ""
 "While the request runs, use ``GET /v1/requests/{request_id}/progress`` to"
@@ -89,11 +155,19 @@ msgstr ""
 "entsprechenden Client-Methoden heißen ``get_progress`` und "
 "``abort_request``."
 
-#: models/model_abilities/3d.rst:61
+#: models/model_abilities/3d.rst:95
 msgid "Texture generation"
 msgstr "Texturen erzeugen"
 
-#: models/model_abilities/3d.rst:63
+#: models/model_abilities/3d.rst:97
+msgid ""
+"Hunyuan3D-2.1 supports white meshes only. Omit ``textured`` when calling "
+"it."
+msgstr ""
+"Hunyuan3D-2.1 unterstützt nur weiße Meshes. Lassen Sie beim Aufruf "
+"``textured`` weg."
+
+#: models/model_abilities/3d.rst:99
 msgid ""
 "If the running model description reports ``supports_mesh_texture: true``,"
 " add the optional multipart field ``textured=true`` or pass "
@@ -106,11 +180,11 @@ msgstr ""
 "``textured=True`` an ``image_to_mesh()``. Standardmäßig wird ein Netz "
 "ohne Texturen erzeugt."
 
-#: models/model_abilities/3d.rst:69
+#: models/model_abilities/3d.rst:105
 msgid "Web UI preview and downloads"
 msgstr "Vorschau und Downloads in der Weboberfläche"
 
-#: models/model_abilities/3d.rst:71
+#: models/model_abilities/3d.rst:107
 msgid ""
 "Open a deployed 3D model under **Running Models**, upload a reference "
 "image, and select **Generate**. Models that support textures offer "
@@ -121,7 +195,7 @@ msgstr ""
 "Texturunterstützung bietet **Mesh output** die Optionen **White mesh** "
 "und **Textured mesh**."
 
-#: models/model_abilities/3d.rst:75
+#: models/model_abilities/3d.rst:111
 msgid ""
 "The result panel previews the GLB. Open **Download** to choose a format. "
 "Each format uses the same generated mesh. Downloads remain available when"
@@ -132,11 +206,11 @@ msgstr ""
 "erzeugte Netz. Die Downloads bleiben auch dann verfügbar, wenn die "
 "Vorschau nicht geladen werden kann."
 
-#: models/model_abilities/3d.rst:79
+#: models/model_abilities/3d.rst:115
 msgid "**GLB** saves the original GLB bytes."
 msgstr "**GLB** speichert die ursprünglichen GLB-Daten."
 
-#: models/model_abilities/3d.rst:80
+#: models/model_abilities/3d.rst:116
 msgid ""
 "**OBJ** saves an ``.obj`` for an untextured mesh. For a textured mesh, "
 "the ZIP contains the OBJ, its MTL file, and the PNG textures."
@@ -145,7 +219,7 @@ msgstr ""
 "texturierten Netz enthält das ZIP-Archiv die OBJ-Datei, die zugehörige "
 "MTL-Datei und die PNG-Texturen."
 
-#: models/model_abilities/3d.rst:82
+#: models/model_abilities/3d.rst:118
 msgid ""
 "**FBX** saves a binary ``.fbx`` for an untextured mesh. For a textured "
 "mesh, the ZIP contains the FBX and its PNG textures."
@@ -154,6 +228,6 @@ msgstr ""
 "einem texturierten Netz enthält das ZIP-Archiv die FBX-Datei und ihre "
 "PNG-Texturen."
 
-#: models/model_abilities/3d.rst:84
+#: models/model_abilities/3d.rst:120
 msgid "**STL** saves triangle geometry in a binary ``.stl`` file."
 msgstr "**STL** speichert die Dreiecksgeometrie in einer binären ``.stl``-Datei."

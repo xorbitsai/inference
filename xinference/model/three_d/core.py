@@ -137,7 +137,6 @@ def create_three_d_model_instance(
     model_path: Optional[str] = None,
     model_engine: Optional[str] = None,
     model_format: Optional[str] = None,
-    paint_model_path: Optional[str] = None,
     **kwargs,
 ) -> Any:
     from .engine import create_three_d_cache_manager, get_three_d_engine_class
@@ -152,13 +151,6 @@ def create_three_d_model_instance(
             f"requested format {model_format} is unsupported"
         )
     model_class = get_three_d_engine_class(family, engine).model_class()
-    model_kwargs: Dict[str, Any] = {}
-    if paint_model_path is not None:
-        if not family.supports_mesh_texture:
-            raise ValueError(
-                f"3D model {model_name} does not support texture generation"
-            )
-        model_kwargs["paint_model_path"] = paint_model_path
     if model_path is None:
         model_path = create_three_d_cache_manager(family).cache()
-    return model_class(model_uid, model_path, family, **model_kwargs)
+    return model_class(model_uid, model_path, family)

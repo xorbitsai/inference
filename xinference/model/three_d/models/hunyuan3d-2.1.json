@@ -3,12 +3,11 @@
     "version": 1,
     "model_name": "hunyuan3d-2.1",
     "model_family": "Hunyuan3D-2.1",
-    "model_description": "Hunyuan3D-2.1 generates a 3D mesh from a single image with optional PBR textures.",
+    "model_description": "Hunyuan3D-2.1 generates an untextured 3D mesh from a single image.",
     "model_format": "pytorch",
     "model_ability": [
       "image_to_mesh"
     ],
-    "supports_mesh_texture": true,
     "default_generate_config": {
       "num_inference_steps": 50
     },
@@ -35,10 +34,7 @@
         "omegaconf>=2.3.0",
         "timm>=1.0.0,<2",
         "pyyaml>=6",
-        "tqdm",
-        "xatlas==0.0.11",
-        "spandrel==0.4.2",
-        "ninja"
+        "tqdm"
       ]
     },
     "model_src": {

@@ -13,8 +13,6 @@
 # limitations under the License.
 
 import hashlib
-import inspect
-import json
 import struct
 import sys
 import threading
@@ -24,9 +22,8 @@ from importlib import import_module
 from io import BytesIO
 from pathlib import Path
 from stat import S_ISREG
-from tempfile import TemporaryDirectory
 from types import ModuleType
-from typing import TYPE_CHECKING, Callable, Dict, Iterator, Optional
+from typing import TYPE_CHECKING, Dict, Iterator, Optional
 
 from packaging.version import Version
 
@@ -35,12 +32,7 @@ from ..cache_manager import CacheManager
 from ..scheduler.core import AbortRequestMessage
 from ..utils import resolve_media_seed
 from . import MAX_MESH_IMAGE_BYTES, MAX_MESH_INFERENCE_STEPS
-from .hunyuan3d_runtime import (
-    PAINT_RUNTIME_ROOT_ENV,
-    SHAPE_RUNTIME_ROOT_ENV,
-    resolve_paint_runtime,
-    resolve_shape_runtime,
-)
+from .hunyuan3d_runtime import SHAPE_RUNTIME_ROOT_ENV, resolve_shape_runtime
 
 if TYPE_CHECKING:
     from PIL.Image import Image
@@ -58,8 +50,6 @@ _MAX_GLB_BYTES = 64 * 1024 * 1024
 _GLB_CHUNK_BYTES = 256 * 1024
 _MIN_TORCH_VERSION = Version("2.10.0")
 _OCTREE_RESOLUTION = 256
-_PAINT_START_PROGRESS = 0.62
-_PAINT_RUN_PROGRESS = 0.73
 
 
 class _MeshGenerationCancelled(RuntimeError):
@@ -103,88 +93,22 @@ def _import_runtime(package: Path, entrypoint: str) -> Iterator[ModuleType]:
         sys.path.remove(import_root)
 
 
-def _verify_file(
-    path: Path,
-    expected_digest: str,
-    *,
-    label: str = "Shape",
-    check_cancelled: Optional[Callable[[], None]] = None,
-) -> None:
+def _verify_file(path: Path, expected_digest: str) -> None:
     digest = hashlib.sha256()
     with path.open("rb") as file:
         for chunk in iter(lambda: file.read(8 * 1024 * 1024), b""):
             digest.update(chunk)
-            if check_cancelled is not None:
-                check_cancelled()
     if digest.hexdigest() != expected_digest:
-        raise ValueError(f"SHA-256 mismatch for Hunyuan3D {label} file: {path}")
+        raise ValueError(f"SHA-256 mismatch for Hunyuan3D Shape file: {path}")
 
 
-def _validate_glb(glb: bytes, stage: str) -> None:
+def _validate_glb(glb: bytes) -> None:
     if not isinstance(glb, bytes) or len(glb) < 12:
-        raise RuntimeError(f"Hunyuan3D {stage} produced an invalid GLB")
+        raise RuntimeError("Hunyuan3D Shape produced an invalid GLB")
     if len(glb) > _MAX_GLB_BYTES:
-        raise RuntimeError(f"Hunyuan3D {stage} GLB exceeds 64 MiB")
+        raise RuntimeError("Hunyuan3D Shape GLB exceeds 64 MiB")
     if struct.unpack_from("<4sII", glb) != (b"glTF", 2, len(glb)):
-        raise RuntimeError(f"Hunyuan3D {stage} produced an invalid GLB header")
-
-
-def _validate_painted_glb(glb: bytes) -> None:
-    _validate_glb(glb, "Paint")
-    try:
-        json_size, json_type = struct.unpack_from("<I4s", glb, 12)
-        json_end = 20 + json_size
-        binary_size, binary_type = struct.unpack_from("<I4s", glb, json_end)
-        binary_start = json_end + 8
-        if (
-            json_type != b"JSON"
-            or binary_type != b"BIN\x00"
-            or binary_start + binary_size != len(glb)
-        ):
-            raise ValueError("Invalid GLB chunks")
-        document = json.loads(glb[20:json_end])
-        buffers = document["buffers"]
-        if len(buffers) != 1 or "uri" in buffers[0]:
-            raise ValueError("Expected embedded GLB buffer")
-        images = document["images"]
-        if not images:
-            raise ValueError("Expected GLB texture images")
-        for image in images:
-            view = document["bufferViews"][image["bufferView"]]
-            start = view.get("byteOffset", 0)
-            if (
-                "uri" in image
-                or image["mimeType"] != "image/png"
-                or view["buffer"] != 0
-                or start < 0
-                or view["byteLength"] < 8
-                or start + view["byteLength"] > binary_size
-                or glb[binary_start + start : binary_start + start + 8]
-                != b"\x89PNG\r\n\x1a\n"
-            ):
-                raise ValueError("Expected embedded PNG texture")
-        primitives = [p for mesh in document["meshes"] for p in mesh["primitives"]]
-        if not primitives:
-            raise ValueError("Expected GLB mesh primitives")
-        for primitive in primitives:
-            if "TEXCOORD_0" not in primitive["attributes"]:
-                raise ValueError("Expected GLB UV coordinates")
-            material = document["materials"][primitive["material"]]
-            pbr = material["pbrMetallicRoughness"]
-            for name in ("baseColorTexture", "metallicRoughnessTexture"):
-                texture = document["textures"][pbr[name]["index"]]
-                images[texture["source"]]
-    except (
-        AttributeError,
-        ValueError,
-        IndexError,
-        KeyError,
-        TypeError,
-        struct.error,
-    ) as error:
-        raise RuntimeError(
-            "Hunyuan3D Paint produced a GLB without embedded PNG PBR textures"
-        ) from error
+        raise RuntimeError("Hunyuan3D Shape produced an invalid GLB header")
 
 
 def _decode_reference(image: bytes) -> "Image":
@@ -259,21 +183,17 @@ class Hunyuan3DShapeModel:
         model_uid: str,
         model_path: str,
         model_spec: "ThreeDModelFamilyV1",
-        *,
-        paint_model_path: Optional[str] = None,
     ):
         self._model_uid = model_uid
         self._model_path = model_path
         # The Worker constructs the instance before serializing it to the model
         # subpool. Use its configuration before any request-provided subpool env.
         self._shape_runtime = resolve_shape_runtime()
-        self._paint_runtime = resolve_paint_runtime()
-        if model_spec.supports_mesh_texture and self._paint_runtime is None:
+        if model_spec.supports_mesh_texture:
+            # Older downloaded catalogs may still advertise textures.
             model_spec = model_spec.copy(update={"supports_mesh_texture": False})
         self._model_spec = model_spec
-        self._paint_model_path = paint_model_path
         self._pipeline = None
-        self._shape_on_device = False
         # Model construction happens before xoscar serializes the instance.
         self._request_lock: Optional[LockType] = None
         self._requests: Dict[str, threading.Event] = {}
@@ -330,7 +250,6 @@ class Hunyuan3DShapeModel:
             pipeline.to(device)
             self._device = device
             self._pipeline = pipeline
-            self._shape_on_device = True
         self._request_lock = threading.Lock()
 
     def register_request(self, request_id: str) -> None:
@@ -354,79 +273,6 @@ class Hunyuan3DShapeModel:
                     return AbortRequestMessage.DONE.name
         return AbortRequestMessage.NO_OP.name
 
-    def _paint_mesh(
-        self,
-        mesh: bytes,
-        reference: "Image",
-        seed: Optional[int],
-        check_cancelled: Callable[[], None],
-        progressor: Optional["Progressor"],
-    ) -> bytes:
-        from .hunyuan3d_paint_assets import stage_paint_assets
-
-        if self._paint_runtime is None:
-            raise RuntimeError(
-                f"Set {PAINT_RUNTIME_ROOT_ENV} on the worker to enable mesh texturing"
-            )
-
-        def on_progress(value: float) -> None:
-            check_cancelled()
-            if progressor is not None:
-                progressor.set_progress(
-                    _PAINT_RUN_PROGRESS + (0.99 - _PAINT_RUN_PROGRESS) * value
-                )
-
-        with (
-            _import_runtime(self._paint_runtime, "textureGenPipeline") as module,
-            TemporaryDirectory(prefix="xinference-hunyuan3d-paint-") as path,
-        ):
-            config_class = getattr(module, "Hunyuan3DPaintConfig", None)
-            pipeline_class = getattr(module, "Hunyuan3DPaintPipeline", None)
-            if (
-                not callable(config_class)
-                or not isinstance(pipeline_class, type)
-                or not {"seed", "progress_callback"}.issubset(
-                    inspect.signature(pipeline_class.__call__).parameters
-                )
-            ):
-                raise RuntimeError(
-                    f"{PAINT_RUNTIME_ROOT_ENV} must provide a compatible Paint pipeline "
-                    "with seed and progress_callback parameters"
-                )
-            root = Path(path)
-            assets = root / "assets"
-            stage_paint_assets(
-                self._model_spec,
-                self._model_path,
-                self._paint_model_path,
-                assets,
-                check_cancelled,
-            )
-            config = config_class(max_num_view=6, resolution=512)
-            config.multiview_pretrained_path = str(assets / "hunyuan3d-paintpbr-v2-1")
-            config.dino_ckpt_path = str(assets / "dinov2-giant")
-            config.realesrgan_ckpt_path = str(assets / "RealESRGAN_x4plus.safetensors")
-            check_cancelled()
-            pipeline = pipeline_class(config)
-            on_progress(0.0)
-            source = root / "shape.glb"
-            source.write_bytes(mesh)
-            output = root / "painted.glb"
-            pipeline(
-                mesh_path=str(source),
-                image_path=reference,
-                output_mesh_path=str(output),
-                use_remesh=False,
-                save_glb=True,
-                seed=seed,
-                progress_callback=on_progress,
-            )
-            check_cancelled()
-            with output.open("rb") as file:
-                painted = file.read(_MAX_GLB_BYTES + 1)
-            _validate_painted_glb(painted)
-            return painted
-
     def image_to_mesh(
         self,
         image: bytes,
@@ -437,15 +283,16 @@ class Hunyuan3DShapeModel:
         progressor: Optional["Progressor"] = None,
         request_id: Optional[str] = None,
     ) -> Iterator[bytes]:
+        if not isinstance(textured, bool):
+            raise InvalidModelRequestError("textured must be a boolean")
+        if textured:
+            raise InvalidModelRequestError("This model does not support mesh texturing")
+
         import numpy as np
         import torch
 
         if self._pipeline is None:
             raise RuntimeError("Hunyuan3D Shape has not been loaded")
-        if not isinstance(textured, bool):
-            raise InvalidModelRequestError("textured must be a boolean")
-        if textured and not self._model_spec.supports_mesh_texture:
-            raise InvalidModelRequestError("This model does not support mesh texturing")
 
         config = self._model_spec.default_generate_config or {}
         steps = num_inference_steps
@@ -476,15 +323,11 @@ class Hunyuan3DShapeModel:
         def on_step(step: int, _timestep, _outputs) -> None:
             check_cancelled()
             if progressor is not None:
-                end = 0.60 if textured else 0.75
-                progressor.set_progress(end * (step + 1) / steps)
+                progressor.set_progress(0.75 * (step + 1) / steps)
 
         check_cancelled()
         reference = _decode_reference(image)
         check_cancelled()
-        if not self._shape_on_device:
-            self._pipeline.to(self._device)
-            self._shape_on_device = True
         generator = (
             None
             if seed is None
@@ -518,26 +361,8 @@ class Hunyuan3DShapeModel:
         ):
             raise RuntimeError("Hunyuan3D Shape produced an invalid triangle mesh")
         glb = mesh.export(file_type="glb")
-        _validate_glb(glb, "Shape")
+        _validate_glb(glb)
         check_cancelled()
-        if textured:
-            if progressor is not None:
-                progressor.set_progress(_PAINT_START_PROGRESS)
-            # Leave Shape on CPU until the next request. A failed Paint stage
-            # may still have CUDA allocations owned by its exception traceback.
-            self._shape_on_device = False
-            self._pipeline.to(torch.device("cpu"))
-            torch.cuda.empty_cache()
-            try:
-                glb = self._paint_mesh(
-                    glb, reference, seed, check_cancelled, progressor
-                )
-            except _MeshGenerationCancelled:
-                torch.cuda.synchronize(self._device)
-                raise
-            finally:
-                torch.cuda.empty_cache()
-            check_cancelled()
         if progressor is not None:
             progressor.set_progress(1.0)
 

@@ -11,7 +11,6 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-# CI: linux
 
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,7 +23,7 @@ from xinference.core.supervisor import SupervisorActor
 from xinference.core.utils import parse_model_version
 from xinference.core.worker import WorkerActor
 from xinference.model.cache_manager import CacheManager
-from xinference.model.three_d import engine
+from xinference.model.three_d import engine, hunyuan3d, hunyuan3d_engine
 from xinference.model.three_d.core import (
     create_three_d_model_instance,
     match_three_d_model,
@@ -33,10 +32,7 @@ from xinference.model.three_d.core import (
 )
 from xinference.model.three_d.engine import create_three_d_cache_manager
 from xinference.model.three_d.hunyuan3d_engine import Hunyuan3DNativeEngine
-from xinference.model.three_d.hunyuan3d_runtime import (
-    PAINT_RUNTIME_ROOT_ENV,
-    SHAPE_RUNTIME_ROOT_ENV,
-)
+from xinference.model.three_d.hunyuan3d_runtime import SHAPE_RUNTIME_ROOT_ENV
 from xinference.model.utils import get_engine_params_by_name_with_virtual_env
 
 MODEL_NAME = "hunyuan3d-2.1"
@@ -46,17 +42,13 @@ REQUIRED_FILES = {
 }
 
 
-def _write_sparse_weights(root):
-    for name, size in REQUIRED_FILES.items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("wb") as stream:
-            stream.truncate(size)
+@pytest.fixture
+def linux_native_host(monkeypatch):
+    monkeypatch.setattr(hunyuan3d_engine, "sys", SimpleNamespace(platform="linux"))
 
 
 def test_shape_sources_and_cache_are_independent(tmp_path, monkeypatch):
     monkeypatch.delenv(SHAPE_RUNTIME_ROOT_ENV, raising=False)
-    monkeypatch.delenv(PAINT_RUNTIME_ROOT_ENV, raising=False)
     monkeypatch.setattr("xinference.constants.XINFERENCE_CACHE_DIR", str(tmp_path))
     hf = match_three_d_model(MODEL_NAME, "huggingface")
     ms = match_three_d_model(MODEL_NAME, "modelscope")
@@ -65,25 +57,31 @@ def test_shape_sources_and_cache_are_independent(tmp_path, monkeypatch):
         "Tencent-Hunyuan/Hunyuan3D-2.1",
         "master",
     )
-    assert (
-        hf.to_description()["model_type"] == ms.to_description()["model_type"] == "3d"
-    )
-    assert hf.to_description()["supports_mesh_texture"] is True
-    assert ms.to_description()["supports_mesh_texture"] is True
+    for family in (hf, ms):
+        description = family.to_description()
+        assert description["model_type"] == "3d"
+        assert family.supports_mesh_texture is False
+        assert "supports_mesh_texture" not in description
     assert ms.cache_name == f"{MODEL_NAME}--modelscope"
     assert ms.cache_name != hf.cache_name
     assert ms.cache_config == {"allow_patterns": list(REQUIRED_FILES)}
+    assert hunyuan3d._MODEL_FILE_SIZES == REQUIRED_FILES
+    fixture_sizes = dict.fromkeys(REQUIRED_FILES, 16)
+    monkeypatch.setattr(hunyuan3d, "_MODEL_FILE_SIZES", fixture_sizes)
     manager = create_three_d_cache_manager(ms)
     root = Path(manager.get_cache_dir())
     assert root == tmp_path / "v2" / "hunyuan3d-2_1--modelscope"
-    _write_sparse_weights(root)
+    for name, size in fixture_sizes.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\0" * size)
     checkpoint_name = "hunyuan3d-dit-v2-1/model.fp16.ckpt"
     checkpoint = root / checkpoint_name
     with checkpoint.open("r+b") as stream:
         stream.truncate(checkpoint.stat().st_size - 1)
     assert not manager.get_cache_status()
     with checkpoint.open("r+b") as stream:
-        stream.truncate(REQUIRED_FILES[checkpoint_name])
+        stream.truncate(fixture_sizes[checkpoint_name])
 
     def unexpected_download(*args, **kwargs):
         pytest.fail("A valid Shape cache must not download weights again")
@@ -121,11 +119,11 @@ def test_three_d_uses_default_cache_manager_for_another_matching_engine(monkeypa
     assert type(create_three_d_cache_manager(family)) is CacheManager
 
 
+@pytest.mark.usefixtures("linux_native_host")
 def test_native_engine_discovery_and_host_preflight(tmp_path, monkeypatch):
     monkeypatch.setattr("xinference.model.utils.has_cuda_device", lambda: True)
     monkeypatch.setattr(Hunyuan3DNativeEngine, "check_lib", lambda: True)
     monkeypatch.setenv(SHAPE_RUNTIME_ROOT_ENV, str(tmp_path))
-    monkeypatch.delenv(PAINT_RUNTIME_ROOT_ENV, raising=False)
     package = tmp_path / "hy3dshape"
     package.mkdir()
     (package / "__init__.py").touch()
@@ -150,10 +148,10 @@ def test_native_engine_discovery_and_host_preflight(tmp_path, monkeypatch):
         )
 
 
+@pytest.mark.usefixtures("linux_native_host")
 def test_native_host_checks_runtime_paths(tmp_path, monkeypatch):
     monkeypatch.setattr("xinference.model.utils.has_cuda_device", lambda: True)
     monkeypatch.delenv(SHAPE_RUNTIME_ROOT_ENV, raising=False)
-    monkeypatch.delenv(PAINT_RUNTIME_ROOT_ENV, raising=False)
     assert SHAPE_RUNTIME_ROOT_ENV in Hunyuan3DNativeEngine.check_host()[1]
     engines = get_engine_params_by_name_with_virtual_env("3d", MODEL_NAME)
     assert SHAPE_RUNTIME_ROOT_ENV in engines["native"]
@@ -169,11 +167,22 @@ def test_native_host_checks_runtime_paths(tmp_path, monkeypatch):
     (package / "__init__.py").touch()
     (package / "pipelines.py").touch()
     assert Hunyuan3DNativeEngine.check_host() is True
-    monkeypatch.setenv(PAINT_RUNTIME_ROOT_ENV, str(tmp_path))
-    assert "textureGenPipeline.py" in Hunyuan3DNativeEngine.check_host()[1]
+    monkeypatch.setenv("XINFERENCE_HUNYUAN3D_PAINT_RUNTIME_ROOT", "unused")
+    assert Hunyuan3DNativeEngine.check_host() is True
+
+
+@pytest.mark.parametrize("platform", ["darwin", "win32"])
+def test_native_host_rejects_non_linux(monkeypatch, platform):
+    monkeypatch.setattr(hunyuan3d_engine, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr("xinference.model.utils.has_cuda_device", lambda: True)
+    assert Hunyuan3DNativeEngine.check_host() == (
+        False,
+        "The native 3D engine requires Linux and an NVIDIA CUDA GPU",
+    )
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("linux_native_host")
 async def test_worker_rejects_request_environment_as_runtime_source(monkeypatch):
     monkeypatch.setattr("xinference.model.utils.has_cuda_device", lambda: True)
     monkeypatch.delenv(SHAPE_RUNTIME_ROOT_ENV, raising=False)

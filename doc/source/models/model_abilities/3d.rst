@@ -3,10 +3,12 @@
 3D Model Generation
 ===================
 
-Xinference serves 3D generation models under the ``3d`` model type.
-The :ref:`Hunyuan3D-2.1 <models_builtin_hunyuan3d-2.1>` adapter produces one GLB
-mesh per request. PBR textures require a separately configured Paint runtime.
-This model is subject to the `Tencent Hunyuan 3D 2.1 Community License Agreement
+Models with the ``image_to_mesh`` ability take a reference image and return a
+GLB mesh. Launch them with the ``3d`` model type.
+
+The :ref:`Hunyuan3D-2.1 <models_builtin_hunyuan3d-2.1>` adapter generates an
+untextured GLB mesh (white mesh) from one reference image. This model is subject
+to the `Tencent Hunyuan 3D 2.1 Community License Agreement
 <https://huggingface.co/tencent/Hunyuan3D-2.1/blob/main/LICENSE>`_.
 
 Launch
@@ -19,17 +21,25 @@ environment to install the adapter's Python dependencies.
 Obtain the Shape runtime from the official `Hunyuan3D-2.1 source repository
 <https://github.com/Tencent-Hunyuan/Hunyuan3D-2.1/tree/82920d643c0dc2f7bfd7255f45f62d386edfe60c>`_.
 Use revision ``82920d643c0dc2f7bfd7255f45f62d386edfe60c`` or a compatible runtime
-prepared from it. Before starting each eligible Xinference Worker, set
+prepared from it. Before starting each Worker that will serve the model, set
 ``XINFERENCE_HUNYUAN3D_RUNTIME_ROOT`` to the trusted absolute path of the
 checkout (containing ``hy3dshape/hy3dshape``) or a prepared root directly
-containing the ``hy3dshape`` package. For Docker, keep the source outside the
-build context and mount it read-only on the Worker. Set the environment
-variable to the path inside the container. The Worker administrator configures
-the runtime for the Worker process before model launch.
+containing the ``hy3dshape`` package. For Docker, mount the source read-only
+from outside the build context and set the variable to the path inside the
+Worker container.
 
-The adapter uses weights from the Hugging Face ``main`` or ModelScope
-``master`` revision. Use ``--download_hub modelscope`` to select ModelScope
-weights.
+For local deployment, start Xinference with the runtime path set in its
+environment. In a cluster, set the same variable on each eligible
+``xinference-worker`` process before starting it.
+
+.. code-block:: bash
+
+   XINFERENCE_HUNYUAN3D_RUNTIME_ROOT=/opt/Hunyuan3D-2.1 \
+     xinference-local --host 127.0.0.1 --port 9997
+
+After Xinference starts, run the launch command in a separate terminal. This
+example uses ModelScope weights from the ``master`` revision. Hugging Face
+weights from the ``main`` revision are also supported.
 
 .. code-block:: bash
 
@@ -38,6 +48,7 @@ weights.
      --model-type 3d \
      --model-engine native \
      --model-uid hunyuan-shape \
+     --download_hub modelscope \
      --enable-virtual-env
 
 Generate a mesh
@@ -52,8 +63,6 @@ and ``num_inference_steps`` (1 to 50, with 50 as the Hunyuan3D-2.1 default).
 The Hunyuan3D-2.1 adapter uses an octree resolution of 256 for mesh extraction.
 The response body contains GLB bytes with media type ``model/gltf-binary``.
 If authentication is enabled, include a bearer token with ``models:read``.
-
-``num_inference_steps`` controls the geometry stage.
 
 .. code-block:: bash
 
@@ -85,28 +94,7 @@ cancel it. The corresponding client methods are ``get_progress`` and
 Texture generation
 ------------------
 
-To enable Hunyuan3D-2.1 textures, provision a trusted, adapted Paint runtime
-and set ``XINFERENCE_HUNYUAN3D_PAINT_RUNTIME_ROOT`` on the Worker to its absolute
-root containing ``hy3dpaint/textureGenPipeline.py``. The module must expose
-``Hunyuan3DPaintConfig(max_num_view=6, resolution=512)`` and
-``Hunyuan3DPaintPipeline(config)``. The config must accept the adapter's staged
-local asset paths through ``multiview_pretrained_path``, ``dino_ckpt_path``,
-and ``realesrgan_ckpt_path``. The pipeline must accept ``mesh_path``,
-``image_path`` (a Pillow image), ``output_mesh_path``, ``use_remesh=False``,
-``save_glb=True``, ``seed``, and a ``progress_callback`` called with values
-from 0 to 1. It must save a GLB with embedded base color and metallic-roughness
-textures. Both hubs use this adapted local pipeline. The stock Paint pipeline
-does not satisfy this contract for ModelScope weights.
-
-With no Paint runtime configured, Hunyuan3D-2.1 serves white meshes. If an
-explicit Paint runtime path fails validation, model launch fails. If texture
-generation fails after launch, omit ``textured`` to retry with a white mesh.
-
-Each textured request loads Paint into memory. The first textured request may
-download missing weights and compile the renderer. When you abort during a
-weight snapshot download, cancellation takes effect after that download
-returns. Install a CUDA toolkit compatible with PyTorch, a C++ compiler, and
-Python development headers.
+Hunyuan3D-2.1 supports white meshes only. Omit ``textured`` when calling it.
 
 If the running model description reports ``supports_mesh_texture: true``,
 add the optional multipart field ``textured=true`` or pass ``textured=True``

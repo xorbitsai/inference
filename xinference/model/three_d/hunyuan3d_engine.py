@@ -16,7 +16,7 @@ import sys
 from typing import TYPE_CHECKING, List, Literal, Optional, Tuple, Type, Union
 
 from ..cache_manager import CacheManager
-from .hunyuan3d_runtime import resolve_paint_runtime, resolve_shape_runtime
+from .hunyuan3d_runtime import resolve_shape_runtime
 
 if TYPE_CHECKING:
     from .core import ThreeDModelFamilyV1
@@ -40,7 +40,6 @@ class Hunyuan3DNativeEngine:
             return False, "The native 3D engine requires Linux and an NVIDIA CUDA GPU"
         try:
             resolve_shape_runtime(required=True)
-            resolve_paint_runtime()
         except ValueError as error:
             return False, str(error)
         return True

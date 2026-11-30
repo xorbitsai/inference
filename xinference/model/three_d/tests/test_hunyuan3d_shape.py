@@ -32,10 +32,7 @@ from xinference.core.exceptions import InvalidModelRequestError, RequestIdConfli
 from xinference.model.three_d import hunyuan3d
 from xinference.model.three_d.core import ThreeDModelFamilyV1
 from xinference.model.three_d.hunyuan3d import Hunyuan3DShapeModel
-from xinference.model.three_d.hunyuan3d_runtime import (
-    PAINT_RUNTIME_ROOT_ENV,
-    SHAPE_RUNTIME_ROOT_ENV,
-)
+from xinference.model.three_d.hunyuan3d_runtime import SHAPE_RUNTIME_ROOT_ENV
 
 _SUBFOLDER = "hunyuan3d-dit-v2-1"
 
@@ -69,11 +66,6 @@ def shape_runtime(tmp_path, monkeypatch, request):
     entrypoint = package / "pipelines.py"
     entrypoint.touch()
     monkeypatch.setenv(SHAPE_RUNTIME_ROOT_ENV, str(runtime_root))
-    paint_package = runtime_root / "hy3dpaint"
-    paint_package.mkdir()
-    (paint_package / "__init__.py").touch()
-    (paint_package / "textureGenPipeline.py").touch()
-    monkeypatch.setenv(PAINT_RUNTIME_ROOT_ENV, str(runtime_root))
     monkeypatch.delitem(sys.modules, "hy3dshape", raising=False)
     monkeypatch.delitem(sys.modules, "hy3dshape.pipelines", raising=False)
     files = {
@@ -90,7 +82,6 @@ def shape_runtime(tmp_path, monkeypatch, request):
         model_family="Hunyuan3D-2.1",
         model_id="tencent/Hunyuan3D-2.1",
         model_ability=["image_to_mesh"],
-        supports_mesh_texture=True,
         default_generate_config={"num_inference_steps": 50},
     )
     model = Hunyuan3DShapeModel("shape", str(weight_path), spec)
@@ -99,7 +90,6 @@ def shape_runtime(tmp_path, monkeypatch, request):
         is_available=lambda: True,
         device_count=lambda: 1,
         synchronize=Mock(),
-        empty_cache=Mock(),
     )
     torch = SimpleNamespace(
         __version__="2.11.0+cu130",
@@ -153,7 +143,6 @@ def test_load_model_is_picklable_before_actor_start_and_loads_local_files(
     runtime = shape_runtime
     previous_path = list(sys.path)
     monkeypatch.setenv(SHAPE_RUNTIME_ROOT_ENV, "/untrusted-shape")
-    monkeypatch.setenv(PAINT_RUNTIME_ROOT_ENV, "/untrusted-paint")
     model = pickle.loads(pickle.dumps(runtime.model))
     assert model.model_spec == runtime.spec
     assert runtime.model.model_ability == ["image_to_mesh"]
@@ -225,22 +214,20 @@ def test_load_rejects_foreign_hy3dshape_pipeline_and_restores_import_path(
     assert sys.path == previous_path
 
 
-def test_without_paint_runtime_active_model_only_supports_geometry(
-    shape_runtime, monkeypatch
-):
-    monkeypatch.delenv(PAINT_RUNTIME_ROOT_ENV)
-    model = Hunyuan3DShapeModel(
-        "shape-only", str(shape_runtime.weight_path), shape_runtime.spec
-    )
-    monkeypatch.setenv(PAINT_RUNTIME_ROOT_ENV, "/untrusted-paint")
+def test_shape_only_rejects_texture_before_inference(shape_runtime, monkeypatch):
+    monkeypatch.setenv("XINFERENCE_HUNYUAN3D_PAINT_RUNTIME_ROOT", "/old-paint")
+    old_spec = shape_runtime.spec.copy(update={"supports_mesh_texture": True})
+    model = Hunyuan3DShapeModel("shape-only", str(shape_runtime.weight_path), old_spec)
     assert "supports_mesh_texture" not in model.model_family.to_description()
-    assert shape_runtime.spec.to_description()["supports_mesh_texture"] is True
+    assert old_spec.to_description()["supports_mesh_texture"] is True
     model.load()
-    assert b"".join(model.image_to_mesh(_reference())) == shape_runtime.glb
     with pytest.raises(
         InvalidModelRequestError, match="does not support mesh texturing"
     ):
-        model.image_to_mesh(_reference(), textured=True)
+        model.image_to_mesh(b"invalid image bytes", textured=True)
+    shape_runtime.pipeline.assert_not_called()
+    shape_runtime.mesh.export.assert_not_called()
+    assert b"".join(model.image_to_mesh(_reference())) == shape_runtime.glb
 
 
 def test_image_to_mesh_exports_before_returning_chunk_generator(shape_runtime):
@@ -350,68 +337,3 @@ def test_abort_cancels_sampler_and_request_id_is_reusable(shape_runtime):
         == runtime.glb
     )
     model.unregister_request("mesh-test")
-
-
-def test_texturing_is_opt_in_and_preserves_shape_after_paint_failure(
-    shape_runtime, monkeypatch
-):
-    runtime = shape_runtime
-    model = runtime.model
-    model.load()
-    painter = Mock(side_effect=RuntimeError("Paint stage failed"))
-    monkeypatch.setattr(model, "_paint_mesh", painter)
-    assert b"".join(model.image_to_mesh(_reference(), textured=False)) == runtime.glb
-    painter.assert_not_called()
-    with pytest.raises(RuntimeError, match="Paint stage failed"):
-        model.image_to_mesh(_reference(), textured=True, seed=42)
-    assert painter.call_args.args[:1] == (runtime.glb,)
-    assert painter.call_args.args[1].mode == "RGBA"
-    assert painter.call_args.args[2] == 42
-    assert runtime.pipeline.to.call_args_list == [call("cuda:0"), call("cpu")]
-    assert b"".join(model.image_to_mesh(_reference())) == runtime.glb
-    assert runtime.pipeline.to.call_args_list == [
-        call("cuda:0"),
-        call("cpu"),
-        call("cuda:0"),
-    ]
-
-
-def test_textured_result_and_progress_are_forwarded(shape_runtime, monkeypatch):
-    runtime = shape_runtime
-    runtime.model.load()
-    painted = b"test painted GLB"
-    mesh_painter = Mock(return_value=painted)
-    monkeypatch.setattr(runtime.model, "_paint_mesh", mesh_painter)
-    progressor = Mock()
-    assert (
-        b"".join(
-            runtime.model.image_to_mesh(
-                _reference(), textured=True, progressor=progressor
-            )
-        )
-        == painted
-    )
-    assert mesh_painter.call_args.args[4] is progressor
-    assert progressor.set_progress.call_args_list[-2:] == [call(0.62), call(1.0)]
-
-
-def test_abort_during_paint_syncs_before_releasing_request(shape_runtime, monkeypatch):
-    runtime = shape_runtime
-    model = runtime.model
-    model.load()
-    model.register_request("paint-request")
-
-    def abort_during_paint(_mesh, _image, _seed, check_cancelled, _progressor):
-        assert asyncio.run(model.abort_request("paint-request")) == "DONE"
-        check_cancelled()
-        pytest.fail("Paint should stop at the next cancellation checkpoint")
-
-    monkeypatch.setattr(model, "_paint_mesh", abort_during_paint)
-    try:
-        with pytest.raises(RuntimeError, match="paint-request was cancelled"):
-            model.image_to_mesh(_reference(), textured=True, request_id="paint-request")
-    finally:
-        model.unregister_request("paint-request")
-    runtime.torch.cuda.synchronize.assert_called_once_with("cuda:0")
-    assert runtime.torch.cuda.empty_cache.call_count == 2
-    assert b"".join(model.image_to_mesh(_reference())) == runtime.glb

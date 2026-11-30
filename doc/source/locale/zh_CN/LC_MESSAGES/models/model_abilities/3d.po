@@ -26,39 +26,93 @@ msgid ""
 "return a GLB mesh. Launch them with the ``3d`` model type."
 msgstr "支持 ``image_to_mesh`` 的模型接收一张参考图像并返回 GLB 网格。启动时使用 ``3d`` 模型类型。"
 
-#: models/model_abilities/3d.rst:10
+#: models/model_abilities/3d.rst:9
+msgid ""
+"The :ref:`Hunyuan3D-2.1 <models_builtin_hunyuan3d-2.1>` adapter generates "
+"an untextured GLB mesh (white mesh) from one reference image. This model "
+"is subject to the `Tencent Hunyuan 3D 2.1 Community License Agreement "
+"<https://huggingface.co/tencent/Hunyuan3D-2.1/blob/main/LICENSE>`_."
+msgstr ""
+":ref:`Hunyuan3D-2.1 <models_builtin_hunyuan3d-2.1>` 适配器根据一张参考图生成无纹理 GLB "
+"网格（白模）。该模型受 `Tencent Hunyuan 3D 2.1 Community License Agreement "
+"<https://huggingface.co/tencent/Hunyuan3D-2.1/blob/main/LICENSE>`_ 约束。"
+
+#: models/model_abilities/3d.rst:15
 msgid "Launch"
 msgstr "启动模型"
 
-#: models/model_abilities/3d.rst:12
+#: models/model_abilities/3d.rst:17
 msgid ""
-"Choose a registered model with the ``image_to_mesh`` ability. Set "
-"``MODEL_NAME`` and ``MODEL_ENGINE`` to its registered name and engine."
+"The native engine requires Linux and one NVIDIA CUDA GPU per replica. "
+"Install PyTorch 2.10 or later with CUDA support and enable the Xinference "
+"model virtual environment to install the adapter's Python dependencies."
 msgstr ""
-"选择已注册且支持 ``image_to_mesh`` 的模型。将 ``MODEL_NAME`` 和 ``MODEL_ENGINE`` "
-"分别设为注册的模型名称和引擎。"
+"native 引擎要求使用 Linux，每个副本需要一块支持 CUDA 的 NVIDIA GPU。安装支持 CUDA 的 PyTorch 2.10 "
+"或更高版本，并启用 Xinference 模型虚拟环境来安装适配器的 Python 依赖。"
 
-#: models/model_abilities/3d.rst:24
+#: models/model_abilities/3d.rst:21
+msgid ""
+"Obtain the Shape runtime from the official `Hunyuan3D-2.1 source "
+"repository <https://github.com/Tencent-"
+"Hunyuan/Hunyuan3D-2.1/tree/82920d643c0dc2f7bfd7255f45f62d386edfe60c>`_. "
+"Use revision ``82920d643c0dc2f7bfd7255f45f62d386edfe60c`` or a compatible "
+"runtime prepared from it. Before starting each Worker that will serve the "
+"model, set ``XINFERENCE_HUNYUAN3D_RUNTIME_ROOT`` to the trusted absolute "
+"path of the checkout (containing ``hy3dshape/hy3dshape``) or a prepared "
+"root directly containing the ``hy3dshape`` package. For Docker, mount the "
+"source read-only from outside the build context and set the variable to "
+"the path inside the Worker container."
+msgstr ""
+"从官方 `Hunyuan3D-2.1 源码仓库 <https://github.com/Tencent-"
+"Hunyuan/Hunyuan3D-2.1/tree/82920d643c0dc2f7bfd7255f45f62d386edfe60c>`_ 获取 "
+"Shape 运行时代码。使用修订版本 ``82920d643c0dc2f7bfd7255f45f62d386edfe60c`` "
+"或基于该版本准备的兼容运行时。在启动每个将运行该模型的 Worker 前，将 "
+"``XINFERENCE_HUNYUAN3D_RUNTIME_ROOT`` 设置为可信的绝对路径，指向包含 "
+"``hy3dshape/hy3dshape`` 的检出目录，或直接包含 ``hy3dshape`` 包的已准备目录。使用 Docker "
+"时，从构建上下文之外以只读方式挂载源码，并将环境变量设为 Worker 容器内的路径。"
+
+#: models/model_abilities/3d.rst:31
+msgid ""
+"For local deployment, start Xinference with the runtime path set in its "
+"environment. In a cluster, set the same variable on each eligible "
+"``xinference-worker`` process before starting it."
+msgstr ""
+"本地部署时，在运行 Xinference 前设置运行时路径的环境变量。集群部署时，在每个可运行该模型的 ``xinference-worker`` "
+"进程启动前为其设置同一环境变量。"
+
+#: models/model_abilities/3d.rst:40
+msgid ""
+"After Xinference starts, run the launch command in a separate terminal. "
+"This example uses ModelScope weights from the ``master`` revision. Hugging"
+" Face weights from the ``main`` revision are also supported."
+msgstr ""
+"Xinference 启动后，在另一个终端执行模型启动命令。此示例使用 ModelScope 的 ``master`` 版本权重。也支持 "
+"Hugging Face 的 ``main`` 版本权重。"
+
+#: models/model_abilities/3d.rst:55
 msgid "Generate a mesh"
 msgstr "生成网格"
 
-#: models/model_abilities/3d.rst:26
+#: models/model_abilities/3d.rst:57
 msgid ""
 "``POST /v1/meshes/generations`` accepts multipart fields ``model`` (the "
-"running model UID) and ``image`` (one image file up to 16 MiB). Image "
-"requirements depend on the adapter. Optional fields are ``request_id``, "
+"running model UID) and ``image`` (one PNG or JPEG up to 16 MiB and 4096 "
+"pixels per side). The bounding box of nontransparent pixels must be at least"
+" 3 pixels wide and 3 pixels high. Optional fields are ``request_id``, "
 "``seed`` (-1 for random or an integer from 0 to 2147483647), and "
-"``num_inference_steps`` (1 to 50). The response body contains GLB bytes "
-"with media type ``model/gltf-binary``. If authentication is enabled, "
-"include a bearer token with ``models:read``."
+"``num_inference_steps`` (1 to 50, with 50 as the Hunyuan3D-2.1 default). The"
+" Hunyuan3D-2.1 adapter uses an octree resolution of 256 for mesh extraction."
+" The response body contains GLB bytes with media type ``model/gltf-binary``."
+" If authentication is enabled, include a bearer token with ``models:read``."
 msgstr ""
 "``POST /v1/meshes/generations`` 接收 multipart 字段 ``model``（运行中模型的 UID）和 "
-"``image``（一个最大 16 MiB 的图像文件）。图像要求由适配器决定。可选字段包括 ``request_id``、``seed``（-1"
-" 表示随机，也可传入 0 到 2147483647 的整数）和 ``num_inference_steps``（1 到 50）。响应正文为 GLB"
-" 字节，媒体类型为 ``model/gltf-binary``。启用鉴权时，请提供具备 ``models:read`` 权限的 Bearer "
-"令牌。"
+"``image``（一张最大 16 MiB、每边最多 4096 像素的 PNG 或 JPEG）。非透明像素的外接矩形宽高均须至少 3 像素。可选字段包括"
+" ``request_id``、``seed``（-1 表示随机，也可传入 0 到 2147483647 的整数）和 "
+"``num_inference_steps``（1 到 50，Hunyuan3D-2.1 默认 50）。Hunyuan3D-2.1 适配器提取网格时使用"
+" 256 的八叉树分辨率。响应正文为 GLB 字节，媒体类型为 ``model/gltf-binary``。启用鉴权时，请提供具备 "
+"``models:read`` 权限的 Bearer 令牌。"
 
-#: models/model_abilities/3d.rst:41
+#: models/model_abilities/3d.rst:75
 msgid ""
 "Both Python clients expose ``image_to_mesh()`` on the model handle. Pass "
 "image bytes or a local file path. Use ``output_path`` to download to a "
@@ -67,7 +121,7 @@ msgstr ""
 "同步和异步 Python 客户端的模型句柄均提供 ``image_to_mesh()``。传入图像字节或本地文件路径。指定 "
 "``output_path`` 可将结果下载到文件，省略时返回 GLB 字节。"
 
-#: models/model_abilities/3d.rst:55
+#: models/model_abilities/3d.rst:89
 #, python-brace-format
 msgid ""
 "While the request runs, use ``GET /v1/requests/{request_id}/progress`` to"
@@ -79,11 +133,17 @@ msgstr ""
 "/v1/models/{model_uid}/requests/{request_id}/abort`` 取消请求。对应的客户端方法为 "
 "``get_progress`` 和 ``abort_request``。"
 
-#: models/model_abilities/3d.rst:61
+#: models/model_abilities/3d.rst:95
 msgid "Texture generation"
 msgstr "生成纹理"
 
-#: models/model_abilities/3d.rst:63
+#: models/model_abilities/3d.rst:97
+msgid ""
+"Hunyuan3D-2.1 supports white meshes only. Omit ``textured`` when calling "
+"it."
+msgstr "Hunyuan3D-2.1 仅支持白模。调用时省略 ``textured``。"
+
+#: models/model_abilities/3d.rst:99
 msgid ""
 "If the running model description reports ``supports_mesh_texture: true``,"
 " add the optional multipart field ``textured=true`` or pass "
@@ -94,11 +154,11 @@ msgstr ""
 "``textured=true``，或在任一 Python 客户端的 ``image_to_mesh()`` 中传入 "
 "``textured=True``。默认生成白模。"
 
-#: models/model_abilities/3d.rst:69
+#: models/model_abilities/3d.rst:105
 msgid "Web UI preview and downloads"
 msgstr "Web 界面预览与下载"
 
-#: models/model_abilities/3d.rst:71
+#: models/model_abilities/3d.rst:107
 msgid ""
 "Open a deployed 3D model under **Running Models**, upload a reference "
 "image, and select **Generate**. Models that support textures offer "
@@ -107,29 +167,29 @@ msgstr ""
 "在 **运行模型** 中打开已部署的 3D 模型，上传参考图像并选择 **生成**。对于支持纹理的模型，可在 **网格输出** 中选择 "
 "**白模** 或 **带纹理**。"
 
-#: models/model_abilities/3d.rst:75
+#: models/model_abilities/3d.rst:111
 msgid ""
 "The result panel previews the GLB. Open **Download** to choose a format. "
 "Each format uses the same generated mesh. Downloads remain available when"
 " the preview cannot load."
 msgstr "结果面板会预览 GLB。打开 **下载** 菜单选择格式。所有格式都使用同一个生成结果。预览加载失败时仍可下载。"
 
-#: models/model_abilities/3d.rst:79
+#: models/model_abilities/3d.rst:115
 msgid "**GLB** saves the original GLB bytes."
 msgstr "**GLB** 保存原始 GLB 字节。"
 
-#: models/model_abilities/3d.rst:80
+#: models/model_abilities/3d.rst:116
 msgid ""
 "**OBJ** saves an ``.obj`` for an untextured mesh. For a textured mesh, "
 "the ZIP contains the OBJ, its MTL file, and the PNG textures."
 msgstr "**OBJ** 将白模保存为 ``.obj``。带纹理的网格以 ZIP 下载，内含 OBJ、对应的 MTL 文件和 PNG 贴图。"
 
-#: models/model_abilities/3d.rst:82
+#: models/model_abilities/3d.rst:118
 msgid ""
 "**FBX** saves a binary ``.fbx`` for an untextured mesh. For a textured "
 "mesh, the ZIP contains the FBX and its PNG textures."
 msgstr "**FBX** 将白模保存为二进制 ``.fbx``。带纹理的网格以 ZIP 下载，内含 FBX 和对应的 PNG 贴图。"
 
-#: models/model_abilities/3d.rst:84
+#: models/model_abilities/3d.rst:120
 msgid "**STL** saves triangle geometry in a binary ``.stl`` file."
 msgstr "**STL** 将三角网格几何保存为二进制 ``.stl`` 文件。"

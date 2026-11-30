@@ -14,48 +14,34 @@
 
 import os
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Optional
 
 SHAPE_RUNTIME_ROOT_ENV = "XINFERENCE_HUNYUAN3D_RUNTIME_ROOT"
-PAINT_RUNTIME_ROOT_ENV = "XINFERENCE_HUNYUAN3D_PAINT_RUNTIME_ROOT"
 
 
-def _resolve_runtime(
-    variable: str, packages: Tuple[str, ...], entrypoint: str, *, required: bool = False
-) -> Optional[Path]:
-    value = os.environ.get(variable)
+def resolve_shape_runtime(*, required: bool = False) -> Optional[Path]:
+    value = os.environ.get(SHAPE_RUNTIME_ROOT_ENV)
     if value is None:
         if required:
-            raise ValueError(f"Set {variable} on the worker to launch Hunyuan3D-2.1")
+            raise ValueError(
+                f"Set {SHAPE_RUNTIME_ROOT_ENV} on the worker to launch Hunyuan3D-2.1"
+            )
         return None
 
     root = Path(value)
     if not root.is_absolute() or not root.is_dir():
         raise ValueError(
-            f"{variable} must be an absolute path to an existing directory"
+            f"{SHAPE_RUNTIME_ROOT_ENV} must be an absolute path to an existing directory"
         )
     root = root.resolve()
-    for relative in packages:
+    for relative in ("hy3dshape/hy3dshape", "hy3dshape"):
         package = root / relative
         if package.resolve() == package and all(
             source.is_file() and source.resolve() == source
-            for source in (package / "__init__.py", package / entrypoint)
+            for source in (package / "__init__.py", package / "pipelines.py")
         ):
             return package
-    layouts = " or ".join(f"{package}/{entrypoint}" for package in packages)
-    raise ValueError(f"{variable} must contain {layouts} and its package __init__.py")
-
-
-def resolve_shape_runtime(*, required: bool = False) -> Optional[Path]:
-    return _resolve_runtime(
-        SHAPE_RUNTIME_ROOT_ENV,
-        ("hy3dshape/hy3dshape", "hy3dshape"),
-        "pipelines.py",
-        required=required,
-    )
-
-
-def resolve_paint_runtime() -> Optional[Path]:
-    return _resolve_runtime(
-        PAINT_RUNTIME_ROOT_ENV, ("hy3dpaint",), "textureGenPipeline.py"
+    raise ValueError(
+        f"{SHAPE_RUNTIME_ROOT_ENV} must contain hy3dshape/hy3dshape/pipelines.py "
+        "or hy3dshape/pipelines.py and its package __init__.py"
     )
