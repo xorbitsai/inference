@@ -23,7 +23,9 @@ from unittest.mock import Mock
 import pytest
 import torch
 from PIL import Image
+from urllib3.exceptions import ProtocolError
 
+from xinference.core.exceptions import InvalidModelRequestError
 from xinference.core.utils import filter_virtualenv_packages_by_markers
 from xinference.core.virtual_env_manager import expand_engine_dependency_placeholders
 from xinference.model.llm import media
@@ -112,6 +114,7 @@ def test_input_normalization_preserves_original(document):
 @pytest.mark.parametrize(
     "query,document",
     [
+        (0, "text"),
         ({"image": IMAGE}, "text"),
         ("q", {}),
         ("q", {"content": "text"}),
@@ -125,7 +128,7 @@ def test_input_normalization_preserves_original(document):
     ],
 )
 def test_unsupported_inputs_rejected(query, document):
-    with pytest.raises(ValueError, match="Nemotron"):
+    with pytest.raises(InvalidModelRequestError, match="Nemotron"):
         nemotron_messages(query, document)
 
 
@@ -414,9 +417,16 @@ async def test_vllm_context_limit_failure_isolated_in_shared_batch(
     "cls",
     [SentenceTransformerRerankModel, NemotronTransformersRerankModel, VLLMRerankModel],
 )
-@pytest.mark.parametrize("blocked_address", [False, True])
+@pytest.mark.parametrize(
+    "fetch_error",
+    [
+        pytest.param(OSError("image download failed"), id="os-error"),
+        pytest.param(ProtocolError("bad HTTP response"), id="http-error"),
+        pytest.param(None, id="blocked-address"),
+    ],
+)
 async def test_media_failure_isolated_in_shared_rerank_batch(
-    cls, blocked_address, monkeypatch
+    cls, fetch_error, monkeypatch
 ):
     from transformers import image_utils
 
@@ -451,11 +461,13 @@ async def test_media_failure_isolated_in_shared_rerank_batch(
     else:
         model._model.predict.return_value = torch.tensor([-1.0])
 
-    fetch = Mock(side_effect=OSError("image download failed"))
+    fetch = Mock(side_effect=fetch_error)
     monkeypatch.setattr(media, "fetch_media", fetch)
     monkeypatch.setenv("XINFERENCE_MEDIA_BLOCK_PRIVATE_ADDRESS", "true")
     url = (
-        "http://127.0.0.1/image.png" if blocked_address else "https://1.1.1.1/image.png"
+        "http://127.0.0.1/image.png"
+        if fetch_error is None
+        else "https://1.1.1.1/image.png"
     )
     score = Mock(wraps=model._rerank_nemotron)
     monkeypatch.setattr(model, "_rerank_nemotron", score)
@@ -466,19 +478,20 @@ async def test_media_failure_isolated_in_shared_rerank_batch(
         model.rerank(["keep this"], "good", None, None, True, False),
         return_exceptions=True,
     )
-    if blocked_address:
-        assert isinstance(failed, ValueError)
-        assert "public addresses" in str(failed)
-        fetch.assert_not_called()
-    else:
-        assert isinstance(failed, OSError)
-        assert str(failed) == "image download failed"
-        fetch.assert_called_once_with(url, None)
     assert valid["results"] == [
         {"index": 0, "relevance_score": -1.0, "document": {"text": "keep this"}}
     ]
     score.assert_called_once()
     assert score.call_args.args[1] == ["good"]
+    assert isinstance(failed, InvalidModelRequestError)
+    if fetch_error is None:
+        assert isinstance(failed.__cause__, ValueError)
+        assert "public addresses" in str(failed)
+        fetch.assert_not_called()
+    else:
+        assert failed.__cause__ is fetch_error
+        assert str(failed) == f"Cannot load Nemotron reranker image: {fetch_error}"
+        fetch.assert_called_once_with(url, None)
 
 
 @pytest.mark.parametrize(

@@ -22,6 +22,7 @@ from ..core import RerankModelFamilyV2, RerankSpecV1
 from ..nemotron import (
     NEMOTRON_RERANK_MODEL_NAME,
     check_nemotron_dependencies,
+    nemotron_content,
     nemotron_messages,
 )
 from ..sentence_transformers.core import SentenceTransformerRerankModel
@@ -94,6 +95,8 @@ class NemotronTransformersRerankModel(SentenceTransformerRerankModel):
     def _prepare_nemotron_batch_documents(
         self, documents: List[Any], query: Any, instruction: Optional[str]
     ) -> List[Any]:
+        if not documents:
+            nemotron_content(query, query=True)
         # Keep processor errors within this request before merging valid pairs.
         return [
             _TokenizedDocument(doc, self._tokenize_pair(query, doc, instruction))

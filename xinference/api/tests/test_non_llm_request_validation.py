@@ -21,7 +21,7 @@ import io
 import json
 import sys
 from types import ModuleType, SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 import pytest
@@ -156,6 +156,193 @@ def _uploads(names):
     image = io.BytesIO()
     Image.new("RGB", (1, 1)).save(image, format="PNG")
     return [(name, ("test.png", image.getvalue(), "image/png")) for name in names]
+
+
+@pytest.fixture
+def nemotron_rerank_predict(api_client):
+    import torch
+
+    from ...model.rerank import _install
+    from ...model.rerank.nemotron import NEMOTRON_RERANK_MODEL_NAME
+    from ...model.rerank.rerank_family import BUILTIN_RERANK_MODELS
+    from ...model.rerank.sentence_transformers.core import (
+        SentenceTransformerRerankModel,
+    )
+
+    _install()
+    family = BUILTIN_RERANK_MODELS[NEMOTRON_RERANK_MODEL_NAME][0]
+    model = SentenceTransformerRerankModel(
+        "test", "unused", family, "none", device="cpu"
+    )
+    model.batch_size = 4
+    model.batch_interval = 0
+    model._model = Mock()
+    model._model.predict.return_value = torch.tensor([-1.0, -2.0])
+    actor = ModelActor("test:123", "test:345", model, "test-rep0")  # type: ignore
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
+    api_client.model.rerank.side_effect = actor.rerank
+    return model._model.predict
+
+
+NEMOTRON_RERANK_IMAGE = (
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAAAAABX3VL4"
+    "AAAADklEQVR4nGNsYGBiYAAAApIAhPd8o1gAAAAASUVORK5CYII="
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query,document,detail",
+    [
+        pytest.param(
+            "q",
+            {"video": "video.mp4"},
+            "Nemotron reranker supports only text and image documents",
+            id="video-document",
+        ),
+        pytest.param(
+            {"image": NEMOTRON_RERANK_IMAGE},
+            "document",
+            "Nemotron reranker requires text queries",
+            id="image-query",
+        ),
+        pytest.param(
+            "q",
+            {"content": []},
+            "Nemotron reranker content must be a non-empty list",
+            id="empty-content",
+        ),
+        pytest.param(
+            "q",
+            {"content": "text"},
+            "Nemotron reranker content must be a non-empty list",
+            id="non-list-content",
+        ),
+        pytest.param(
+            "q",
+            {"content": [0]},
+            "Nemotron reranker content items must be dictionaries",
+            id="non-dict-content-item",
+        ),
+        pytest.param(
+            "q",
+            {"text": 1},
+            "Nemotron reranker text must be a string",
+            id="non-string-text",
+        ),
+        pytest.param(
+            "q",
+            {"content": [{"type": "image", "image": NEMOTRON_RERANK_IMAGE}] * 2},
+            "Nemotron reranker supports at most one image per document",
+            id="multiple-image-blocks",
+        ),
+        pytest.param(
+            "q",
+            {"image": NEMOTRON_RERANK_IMAGE, "image_url": NEMOTRON_RERANK_IMAGE},
+            "Nemotron reranker supports at most one image per document",
+            id="both-image-aliases",
+        ),
+        pytest.param(
+            "q",
+            {"image": "local.png"},
+            "Nemotron reranker image must be an image URL or data URL",
+            id="local-image",
+        ),
+        pytest.param(
+            "q",
+            {"image_url": {}},
+            "Nemotron reranker image must be an image URL or data URL",
+            id="missing-image-url",
+        ),
+        pytest.param(
+            "q",
+            {"image": "data:image/png;base64,!"},
+            "Cannot load Nemotron reranker image: Invalid base64 data URI",
+            id="invalid-base64",
+        ),
+        pytest.param(
+            "q",
+            {"image": "data:image/png;base64,YQ=="},
+            "Cannot load Nemotron reranker image: cannot identify image file",
+            id="invalid-image-bytes",
+        ),
+        pytest.param(
+            "q",
+            {"image": "http://127.0.0.1/image.png"},
+            "Cannot load Nemotron reranker image: URL must resolve only to public addresses",
+            id="private-image-url",
+        ),
+    ],
+)
+async def test_nemotron_rerank_rejects_invalid_input(
+    api_client, nemotron_rerank_predict, monkeypatch, query, document, detail
+):
+    monkeypatch.setenv("XINFERENCE_MEDIA_BLOCK_PRIVATE_ADDRESS", "true")
+    async with api_client.client as client:
+        invalid = await client.post(
+            "/v1/rerank",
+            json={"model": "test", "query": query, "documents": [document]},
+        )
+    nemotron_rerank_predict.assert_not_called()
+    assert invalid.status_code == 400, invalid.text
+    assert invalid.json()["detail"].startswith(detail)
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_nemotron_rerank_reports_only_backend_failure(
+    api_client, nemotron_rerank_predict
+):
+    body = {"model": "test", "query": "q", "documents": ["text"]}
+    report_error = api_client.api._report_error_event
+    async with api_client.client as client:
+        empty = await client.post("/v1/rerank", json={**body, "documents": []})
+        assert empty.status_code == 200, empty.text
+        assert empty.json()["results"] == []
+        nemotron_rerank_predict.assert_not_called()
+
+        invalid_query = await client.post(
+            "/v1/rerank",
+            json={**body, "documents": [], "query": {"image": NEMOTRON_RERANK_IMAGE}},
+        )
+        assert invalid_query.status_code == 400, invalid_query.text
+        assert invalid_query.json() == {
+            "detail": "Nemotron reranker requires text queries and text/image documents"
+        }
+
+        image_doc = {"text": "page", "image_url": {"url": NEMOTRON_RERANK_IMAGE}}
+        image_body = {
+            **body,
+            "documents": ["text", image_doc],
+            "return_documents": True,
+        }
+        valid = await client.post("/v1/rerank", json=image_body)
+        assert valid.status_code == 200, valid.text
+        assert valid.json()["results"] == [
+            {"index": 0, "relevance_score": -1.0, "document": {"text": "text"}},
+            {"index": 1, "relevance_score": -2.0, "document": {"text": image_doc}},
+        ]
+        nemotron_rerank_predict.assert_called_once()
+        nemotron_rerank_predict.reset_mock()
+
+        with patch(
+            "PIL.ImageOps.exif_transpose", side_effect=SyntaxError("bad metadata")
+        ):
+            invalid_image = await client.post("/v1/rerank", json=image_body)
+        assert invalid_image.status_code == 400, invalid_image.text
+        assert invalid_image.json() == {
+            "detail": "Cannot load Nemotron reranker image: bad metadata"
+        }
+        nemotron_rerank_predict.assert_not_called()
+        report_error.assert_not_awaited()
+
+        nemotron_rerank_predict.side_effect = ValueError("encoder failed")
+        failed = await client.post("/v1/rerank", json=body)
+        assert failed.status_code == 500, failed.text
+        assert failed.json() == {"detail": "encoder failed"}
+        nemotron_rerank_predict.assert_called_once()
+        report_error.assert_awaited_once_with("test", "encoder failed")
 
 
 @pytest.mark.asyncio
