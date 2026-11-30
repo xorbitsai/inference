@@ -18,6 +18,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from xinference.core.autostart import (
+    assistant_autostart_owner,
+    normalize_launch_payload,
+)
 from xinference.core.supervisor import ReplicaInfo, SupervisorActor, WorkerStatus
 
 
@@ -110,7 +114,10 @@ async def test_replacing_assistant_autostart_waits_for_new_launch_config():
     old = {"launch": {"model_name": "llama", "model_uid": "assistant", "n_ctx": 32768}}
     other = {"launch": {"model_name": "llama", "model_uid": "other"}}
     supervisor = _DummySupervisor([old, other])
-    supervisor._assistant_autostart_replacement = "assistant"
+    supervisor._assistant_autostart_replacement = (
+        "assistant",
+        assistant_autostart_owner(normalize_launch_payload(old["launch"]), None),
+    )
     supervisor._autostart_model_states = {}
     supervisor._schedule_autostart = MagicMock()
     supervisor.get_autostart_config = AsyncMock()
@@ -127,6 +134,7 @@ async def test_replacing_assistant_autostart_waits_for_new_launch_config():
     supervisor._launch_history_store.upsert_autostart.side_effect = persist
     await supervisor.upsert_autostart_model(updated)
 
+    assert supervisor._assistant_autostart_replacement is None
     after = await supervisor._load_autostart_entries(for_launch=True)
     assert after[0]["launch"]["n_ctx"] == 24576
     supervisor._schedule_autostart.assert_called_once()
