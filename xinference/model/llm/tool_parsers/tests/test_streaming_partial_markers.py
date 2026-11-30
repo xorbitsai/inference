@@ -664,7 +664,8 @@ def test_stream_progress_forgets_a_stream_that_finished():
         assert _take(progress, "calls", text + "x", len(text)) == 2
     progress.drop(finished)
     assert _take(progress, "blocks", finished + "x", len(finished)) is None
-    assert _take(progress, "calls", finished + "x", len(finished)) is None
+    # What was used stays, for a stream with the same text that ends after it
+    assert _take(progress, "calls", finished + "x", len(finished)) == 2
     # The stream that is still being read keeps what it saved
     assert _take(progress, "blocks", other + "x", len(other)) == 1
     assert _take(progress, "calls", other + "x", len(other)) == 2
@@ -733,7 +734,7 @@ FORMATS = (
 )
 
 
-def _stream_through_chat(parser_name, chunks):
+def _stream_through_chat(parser_name, chunks, tools=None):
     """
     Stream ``chunks`` through ChatModelMixin and return the concatenated
     ``delta.content`` and the arguments of each tool call index, then send an
@@ -752,7 +753,12 @@ def _stream_through_chat(parser_name, chunks):
             ],
         }
         out = model._post_process_completion_chunk(
-            None, "fixture", chunk, previous_texts=history, tool_call_state=state
+            None,
+            "fixture",
+            chunk,
+            previous_texts=history,
+            tool_call_state=state,
+            tools=tools,
         )
         for choice in out["choices"] if out else ():
             content += choice["delta"].get("content") or ""
@@ -832,3 +838,46 @@ def test_a_partial_marker_in_text_without_a_block_is_released_at_the_end(
     content, calls = _stream_through_chat(parser_name, chunks)
     assert content == text
     assert calls == []
+
+
+@pytest.mark.parametrize("parser_name", FORMATS)
+def test_text_between_blocks_is_released_with_the_tools_of_the_request(parser_name):
+    tools = [{"type": "function", "function": {"name": "get_weather"}}]
+    cut, _ = _cut_short_call(parser_name)
+    valid = PARSERS[parser_name][1].replace("Beijing", "Paris")
+    text = "before " + cut + " between " + valid + " after"
+    content, calls = _stream_through_chat(parser_name, _chunks_of(text, 17), tools)
+    assert content == "before  between  after"
+    assert _valid_calls(calls)[-1] == ("get_weather", {"location": "Paris"})
+
+
+@pytest.mark.parametrize("parser_name", FORMATS)
+@pytest.mark.parametrize("size", (1, 17))
+def test_identical_streams_on_one_parser_both_release_the_held_text(parser_name, size):
+    cut, _ = _cut_short_call(parser_name)
+    # The block stays open until the end of the stream, so only the flush of
+    # each stream can release the text after it
+    text = "before " + cut + " after"
+    parser = PARSERS[parser_name][0]()
+    streams = []
+    for _ in range(2):
+        model = ChatModelMixin()
+        model.tool_parser = parser
+        streams.append((model, [""], {}, []))
+    chunks = _chunks_of(text, size) + [""]
+    for index, delta in enumerate(chunks):
+        finish = "stop" if index == len(chunks) - 1 else None
+        for model, history, state, contents in streams:
+            chunk = {
+                "id": "fixture",
+                "model": "fixture",
+                "choices": [
+                    {"index": 0, "delta": {"content": delta}, "finish_reason": finish}
+                ],
+            }
+            out = model._post_process_completion_chunk(
+                None, "fixture", chunk, previous_texts=history, tool_call_state=state
+            )
+            for choice in out["choices"] if out else ():
+                contents.append(choice["delta"].get("content") or "")
+    assert ["".join(c) for *_, c in streams] == ["before  after"] * 2

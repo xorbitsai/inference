@@ -137,14 +137,15 @@ class _StreamProgress:
                 self._saved.popitem(last=False)
 
     def drop(self, text: str) -> None:
-        """Forget the progress of the stream that finished with ``text``."""
+        """
+        Forget the progress of the stream that finished with ``text``. What was
+        used from it stays (a few numbers, at most ``USED`` entries) for a
+        stream with the same text that finishes after it.
+        """
         key = _Prefix(text, len(text)).key()
         self._last = None
         with self._lock:
             self._saved.pop(key, None)
-            kept = [entry for entry in self._used if entry[0] != key]
-            self._used.clear()
-            self._used.extend(kept)
 
 
 class ToolParser:
@@ -323,7 +324,7 @@ class ToolParser:
         late, that text is released from the mark and not from the start of
         the chunk. With ``final`` the text is complete (``call_end`` reads it
         so), no piece is held back as a possible marker, and the stream's
-        progress is read but not changed: the text after the mark that is
+        progress is read and left as it was, not saved again: the text after the mark that is
         outside the blocks is the rest of the content.
         """
         markers = tuple(held_markers or (start,))
