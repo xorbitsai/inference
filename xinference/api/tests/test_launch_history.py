@@ -434,6 +434,24 @@ def test_assistant_claim_cannot_take_over_an_autostart_registered_after_prefligh
     store.claim_assistant_autostart(assistant, "admin", "f" * 32, True)
     assert "autostart_setup_id" not in store.list(model_name="assistant")[0]
     assert store.list_autostart()[0]["launch"] == assistant["launch"]
+    assert "_assistant_setup_id" not in store.list_autostart("admin")[0]
+
+    changed = {"launch": {**assistant["launch"], "n_ctx": 16384}}
+    with pytest.raises(AssistantAutostartConflict, match="already in use"):
+        store.claim_assistant_autostart(
+            changed, "admin", "b" * 32, True, assistant["launch"], "f" * 32
+        )
+    with pytest.raises(AssistantAutostartConflict, match="already in use"):
+        store.claim_assistant_autostart(
+            changed, "admin", "b" * 32, False, assistant["launch"], "d" * 32
+        )
+    store.claim_assistant_autostart(
+        changed, "admin", "b" * 32, False, assistant["launch"], "f" * 32
+    )
+    store.claim_assistant_autostart(
+        changed, "admin", "b" * 32, True, assistant["launch"], "f" * 32
+    )
+    assert store.list_autostart()[0]["launch"] == changed["launch"]
 
 
 def test_upsert_autostart_disabled_entry_clears_existing_autostart(store):

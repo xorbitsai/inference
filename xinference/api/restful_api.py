@@ -32,6 +32,7 @@ import warnings
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from typing import (
+    Annotated,
     Any,
     AsyncIterator,
     Awaitable,
@@ -54,6 +55,7 @@ from fastapi import (
     FastAPI,
     File,
     Form,
+    Header,
     HTTPException,
     Query,
     Request,
@@ -2569,11 +2571,32 @@ class RESTfulAPI(CancelMixin):
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return JSONResponse(content=result, status_code=202)
 
-    async def get_launch_model_progress(self, model_uid: str) -> JSONResponse:
+    async def get_launch_model_progress(
+        self,
+        model_uid: str,
+        assistant_setup_id: Annotated[
+            Optional[str],
+            Header(alias="X-Xinference-Assistant-Setup", include_in_schema=False),
+        ] = None,
+    ) -> JSONResponse:
+        from ..core.launch_history_store import AssistantAutostartConflict
+
         try:
-            progress_details = await (
-                await self._get_supervisor_ref()
-            ).get_launch_builtin_model_progress_details(model_uid)
+            supervisor = await self._get_supervisor_ref()
+            if assistant_setup_id is None:
+                progress_details = (
+                    await supervisor.get_launch_builtin_model_progress_details(
+                        model_uid
+                    )
+                )
+            else:
+                progress_details = (
+                    await supervisor.get_launch_builtin_model_progress_details(
+                        model_uid, assistant_setup_id
+                    )
+                )
+        except AssistantAutostartConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except Exception as e:
             logger.error(str(e), exc_info=True)
             raise HTTPException(status_code=500, detail=str(e))
@@ -2639,6 +2662,10 @@ class RESTfulAPI(CancelMixin):
             if isinstance(entry, dict):
                 if assistant_claim:
                     entry["_assistant_setup_id"] = entry.get("setup_id") or ""
+                    entry["_assistant_previous_launch"] = entry.get("previous_launch")
+                    entry["_assistant_previous_setup_id"] = entry.get(
+                        "previous_setup_id"
+                    )
                 else:
                     entry.pop("_assistant_setup_id", None)
             config = await (await self._get_supervisor_ref()).upsert_autostart_model(

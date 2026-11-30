@@ -331,22 +331,21 @@ class LaunchHistoryStore:
             launch["model_uid"] = (
                 launch.get("model_uid") or item.get("model_uid") or item["model_name"]
             )
-            result.append(
-                {
-                    "enabled": True,
-                    "priority": item.get("autostart_priority", DEFAULT_PRIORITY),
-                    "max_retries": item.get(
-                        "autostart_max_retries", DEFAULT_MAX_RETRIES
-                    ),
-                    "retry_interval_seconds": item.get(
-                        "autostart_retry_interval_seconds",
-                        DEFAULT_RETRY_INTERVAL_SECONDS,
-                    ),
-                    "launch": launch,
-                    "created_by": item.get("created_by", ""),
-                    "updated_at": item.get("updated_at"),
-                }
-            )
+            entry = {
+                "enabled": True,
+                "priority": item.get("autostart_priority", DEFAULT_PRIORITY),
+                "max_retries": item.get("autostart_max_retries", DEFAULT_MAX_RETRIES),
+                "retry_interval_seconds": item.get(
+                    "autostart_retry_interval_seconds",
+                    DEFAULT_RETRY_INTERVAL_SECONDS,
+                ),
+                "launch": launch,
+                "created_by": item.get("created_by", ""),
+                "updated_at": item.get("updated_at"),
+            }
+            if username is None and row["autostart_setup_id"] is not None:
+                entry["_assistant_setup_id"] = row["autostart_setup_id"]
+            result.append(entry)
         return result
 
     def upsert(
@@ -400,9 +399,17 @@ class LaunchHistoryStore:
         self._upsert_autostart(entry, username)
 
     def claim_assistant_autostart(
-        self, entry: Dict[str, Any], username: str, setup_id: str, model_active: bool
+        self,
+        entry: Dict[str, Any],
+        username: str,
+        setup_id: str,
+        model_active: bool,
+        previous_launch: Optional[Dict[str, Any]] = None,
+        previous_setup_id: Optional[str] = None,
     ) -> None:
-        self._upsert_autostart(entry, username, setup_id, model_active)
+        self._upsert_autostart(
+            entry, username, setup_id, model_active, previous_launch, previous_setup_id
+        )
 
     def _upsert_autostart(
         self,
@@ -410,6 +417,8 @@ class LaunchHistoryStore:
         username: str,
         setup_id: Optional[str] = None,
         model_active: bool = False,
+        previous_launch: Optional[Dict[str, Any]] = None,
+        previous_setup_id: Optional[str] = None,
     ) -> None:
         launch = entry["launch"]
         if "model_python_executable" in launch:
@@ -426,7 +435,7 @@ class LaunchHistoryStore:
                 if setup_id is not None:
                     conn.execute("BEGIN IMMEDIATE")
                     existing = conn.execute(
-                        "SELECT autostart_setup_id FROM launch_history "
+                        "SELECT autostart_setup_id, data FROM launch_history "
                         "WHERE model_uid = ? AND autostart_enabled = 1",
                         (model_uid,),
                     ).fetchone()
@@ -434,8 +443,21 @@ class LaunchHistoryStore:
                         existing is not None
                         and existing["autostart_setup_id"] == setup_id
                     ):
-                        return
-                    if existing is not None or model_active:
+                        if json.loads(existing["data"]) == launch:
+                            return
+                        raise AssistantAutostartConflict(
+                            f"Assistant setup for {model_uid} already has a different launch configuration."
+                        )
+                    replacing = (
+                        existing is not None
+                        and previous_launch is not None
+                        and json.loads(existing["data"]) == previous_launch
+                        and (
+                            previous_setup_id is None
+                            or existing["autostart_setup_id"] == previous_setup_id
+                        )
+                    )
+                    if model_active or (existing is not None and not replacing):
                         raise AssistantAutostartConflict(
                             f"Assistant model UID {model_uid} is already in use."
                         )

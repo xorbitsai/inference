@@ -32,7 +32,7 @@ from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import click
 import httpx
@@ -284,9 +284,11 @@ def _ensure_model(
     admin_file: Optional[Path] = None,
 ) -> str:
     uid = launch["model_uid"]
+    progress_path = f"/v1/models/{quote(uid, safe='')}/progress"
     old_launch = saved.get("launch")
     owned = old_launch is not None and old_launch["model_uid"] == uid
     key = saved.get("model_key") if owned else None
+    setup_id = saved.get("setup_id") if owned else None
     pending = saved.get("pending_model")
     if pending:
         if pending["launch"] != launch:
@@ -305,7 +307,8 @@ def _ensure_model(
                 for item in summary.json()["models"]
             )
 
-    if pending or old_launch != launch or not key or not autostart_enabled:
+    updating = bool(pending) or old_launch != launch or not key or not autostart_enabled
+    if updating:
         admin = _xinference_login(xinf, admin_file)
         if not pending and not owned:
             summary = _request(
@@ -316,7 +319,7 @@ def _ensure_model(
                     f"Model UID {uid} already has an autostart entry. Choose an unused assistant model UID."
                 )
         if not pending and old_launch != launch:
-            details = _request(xinf, "GET", f"/v1/models/{uid}/progress", headers=admin)
+            details = _request(xinf, "GET", progress_path, headers=admin)
             if details["replicas"]:
                 raise click.ClickException(
                     f"Model UID {uid} is already loaded or launching. "
@@ -340,25 +343,34 @@ def _ensure_model(
                 },
             )["key"]
         entry = {"enabled": True, "launch": launch}
-        if not owned:
+        if pending or old_launch != launch or setup_id is not None:
             if not pending:
                 pending = {
                     "launch": launch,
                     "model_key": key,
-                    "setup_id": secrets.token_hex(16),
+                    "setup_id": (
+                        setup_id
+                        if old_launch == launch and setup_id
+                        else secrets.token_hex(16)
+                    ),
                 }
                 saved["pending_model"] = pending
                 _write(state_path, saved)
             response = xinf.post(
                 "/v1/autostart/models/assistant-claim",
                 headers=admin,
-                json={**entry, "setup_id": pending["setup_id"]},
+                json={
+                    **entry,
+                    "setup_id": pending["setup_id"],
+                    "previous_launch": old_launch if owned else None,
+                    "previous_setup_id": setup_id,
+                },
             )
             if response.status_code == 409:
                 saved.pop("pending_model")
                 _write(state_path, saved)
                 raise click.ClickException(
-                    f"Model UID {uid} is already in use. Choose an unused assistant model UID."
+                    f"Model UID {uid} is already in use or its autostart configuration changed."
                 )
             if response.status_code == 404:
                 raise click.ClickException(
@@ -368,27 +380,40 @@ def _ensure_model(
                 raise click.ClickException(
                     f"Assistant model reservation returned HTTP {response.status_code}."
                 )
+            setup_id = pending["setup_id"]
         else:
             _request(xinf, "POST", "/v1/autostart/models", headers=admin, json=entry)
-        if old_launch and not owned:
-            old_uid = old_launch["model_uid"]
-            _request(xinf, "DELETE", f"/v1/autostart/models/{old_uid}", headers=admin)
-        saved.pop("pending_model", None)
-        saved.update(launch=launch, model_key=key)
-        _write(state_path, saved)
+
+    if not isinstance(key, str) or not key:
+        raise click.ClickException("Xinference did not provide an assistant model key.")
 
     last_line = ""
+    headers = _bearer(key)
+    if setup_id:
+        headers["X-Xinference-Assistant-Setup"] = setup_id
 
     def progress() -> bool:
         nonlocal last_line
-        data = _request(xinf, "GET", f"/v1/models/{uid}/progress", headers=_bearer(key))
+        data = _request(xinf, "GET", progress_path, headers=headers)
         message = f"Assistant model  {data['stage']} {data['progress']:.0%}"
         if message != last_line:
             click.echo(message)
             last_line = message
-        return any(replica.get("status") == "READY" for replica in data["replicas"])
+        ready = any(replica.get("status") == "READY" for replica in data["replicas"])
+        if ready and setup_id and data.get("assistant_setup_verified") is not True:
+            raise click.ClickException(
+                "The target Xinference cluster did not verify the assistant model launch."
+            )
+        return ready
 
     _wait(progress, timeout, processes, "the assistant model")
+    if updating:
+        if old_launch and not owned:
+            old_uid = quote(old_launch["model_uid"], safe="")
+            _request(xinf, "DELETE", f"/v1/autostart/models/{old_uid}", headers=admin)
+        saved.pop("pending_model", None)
+        saved.update(launch=launch, model_key=key, setup_id=setup_id)
+        _write(state_path, saved)
     return key
 
 
@@ -623,13 +648,12 @@ def _provision_assistant(
             admin_file=state_path.parent / "admin.json" if settings.bootstrap else None,
         )
         uid = launch["model_uid"]
+        runtime_path = f"/v1/models/{quote(uid, safe='')}/runtime"
         context_window = None
 
         def read_context() -> bool:
             nonlocal context_window
-            runtime = _request(
-                xinf, "GET", f"/v1/models/{uid}/runtime", headers=_bearer(key)
-            )
+            runtime = _request(xinf, "GET", runtime_path, headers=_bearer(key))
             context_window = runtime.get("runtime_context_length")
             return context_window is not None
 

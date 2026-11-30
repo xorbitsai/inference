@@ -42,6 +42,8 @@ def normalize_launch_payload(
 
     if not allow_internal and "model_python_executable" in payload:
         raise ValueError("model_python_executable is reserved for internal recovery")
+    if "_assistant_setup_id" in payload:
+        raise ValueError("_assistant_setup_id is reserved for assistant provisioning")
     # llama.cpp controls device placement through its own launch parameters.
     launch = {
         key: value

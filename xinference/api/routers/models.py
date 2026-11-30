@@ -152,7 +152,7 @@ def register_routes(api: "RESTfulAPI") -> None:
         methods=["POST"],
     )
     router.add_api_route(
-        "/v1/autostart/models/{model_uid}",
+        "/v1/autostart/models/{model_uid:path}",
         api.remove_autostart_model,
         methods=["DELETE"],
         dependencies=([Security(auth, scopes=["models:write"])] if is_auth else None),
@@ -251,7 +251,7 @@ def register_routes(api: "RESTfulAPI") -> None:
         dependencies=([Security(auth, scopes=["models:read"])] if is_auth else None),
     )
     router.add_api_route(
-        "/v1/models/{model_uid}/progress",
+        "/v1/models/{model_uid:path}/progress",
         api.get_launch_model_progress,
         methods=["GET"],
         dependencies=([Security(auth, scopes=["models:read"])] if is_auth else None),

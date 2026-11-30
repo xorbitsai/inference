@@ -1228,7 +1228,9 @@ def test_assistant_rejects_conflicting_model_uid(
     assert not state.exists()
 
 
-@pytest.mark.parametrize("interrupted_at", ["claim", "cleanup"])
+@pytest.mark.parametrize(
+    "interrupted_at", ["claim", "cleanup", "same_uid", "legacy_same_uid"]
+)
 def test_assistant_recovers_a_committed_model_claim(
     monkeypatch, tmp_path, interrupted_at
 ):
@@ -1239,22 +1241,35 @@ def test_assistant_recovers_a_committed_model_claim(
 
     store = LaunchHistoryStore(str(tmp_path / "launches.db"))
     state_path = tmp_path / "setup.json"
-    launch = assistant_stack.AssistantSettings().launch()
+    launch = assistant_stack.AssistantSettings(
+        model={"model_uid": "assistant#prod?ready/blue"}
+    ).launch()
     uid = launch["model_uid"]
     saved = {}
-    if interrupted_at == "cleanup":
-        old_launch = {**launch, "model_uid": "old-assistant"}
-        saved.update(launch=old_launch, model_key="old-key")
-        store.upsert_autostart({"launch": old_launch})
+    same_uid = interrupted_at in {"same_uid", "legacy_same_uid"}
+    if interrupted_at == "cleanup" or same_uid:
+        old_launch = (
+            {**launch, "model_uid": "old#assistant?backup"}
+            if interrupted_at == "cleanup"
+            else {**launch, "n_ctx": 32768}
+        )
+        saved.update(launch=old_launch, model_key="old-key", setup_id="a" * 32)
+        store.claim_assistant_autostart(
+            {"launch": old_launch}, "admin", "a" * 32, False
+        )
+        if interrupted_at == "legacy_same_uid":
+            saved.pop("setup_id")
     monkeypatch.setattr(assistant_stack, "_xinference_login", lambda *args: {})
     interrupted = False
     keys_created = 0
+    serving_setup_id = None
+    model_key = "old-key" if same_uid else "new-key"
 
     def respond(request):
-        nonlocal interrupted, keys_created
+        nonlocal interrupted, keys_created, serving_setup_id
         endpoint = (request.method, request.url.path)
         entries = store.list_autostart()
-        active = any(entry["launch"]["model_uid"] == uid for entry in entries)
+        active = serving_setup_id is not None
         if endpoint == ("GET", "/v1/autostart/models/summary"):
             return httpx.Response(
                 200,
@@ -1266,9 +1281,20 @@ def test_assistant_recovers_a_committed_model_claim(
                 },
             )
         if endpoint == ("GET", f"/v1/models/{uid}/progress"):
+            assert b"/assistant%23prod%3Fready%2Fblue/" in request.url.raw_path
             replicas = [{"status": "READY"}] if active else []
+            if active:
+                assert (
+                    request.headers["X-Xinference-Assistant-Setup"] == serving_setup_id
+                )
             return httpx.Response(
-                200, json={"replicas": replicas, "stage": "ready", "progress": 1}
+                200,
+                json={
+                    "replicas": replicas,
+                    "stage": "ready",
+                    "progress": 1,
+                    "assistant_setup_verified": active,
+                },
             )
         if endpoint == ("POST", "/v1/admin/keys"):
             keys_created += 1
@@ -1276,22 +1302,28 @@ def test_assistant_recovers_a_committed_model_claim(
         if endpoint == ("POST", "/v1/autostart/models/assistant-claim"):
             entry = json.loads(request.content)
             setup_id = entry.pop("setup_id")
+            previous_launch = entry.pop("previous_launch")
+            previous_setup_id = entry.pop("previous_setup_id")
             pending = json.loads(state_path.read_text())["pending_model"]
             assert pending == {
                 "setup_id": setup_id,
                 "launch": launch,
-                "model_key": "new-key",
+                "model_key": model_key,
             }
-            store.claim_assistant_autostart(entry, "admin", setup_id, active)
-            if interrupted_at == "claim" and not interrupted:
+            store.claim_assistant_autostart(
+                entry, "admin", setup_id, active, previous_launch, previous_setup_id
+            )
+            serving_setup_id = setup_id
+            if (interrupted_at == "claim" or same_uid) and not interrupted:
                 interrupted = True
                 raise httpx.ReadTimeout("response lost", request=request)
             return httpx.Response(200, json={})
-        assert endpoint == ("DELETE", "/v1/autostart/models/old-assistant")
+        assert endpoint == ("DELETE", "/v1/autostart/models/old#assistant?backup")
+        assert request.url.raw_path.endswith(b"/old%23assistant%3Fbackup")
         if not interrupted:
             interrupted = True
             return httpx.Response(503, json={})
-        store.remove_autostart("old-assistant")
+        store.remove_autostart("old#assistant?backup")
         return httpx.Response(200, json={})
 
     with httpx.Client(
@@ -1303,15 +1335,54 @@ def test_assistant_recovers_a_committed_model_claim(
         assert saved["pending_model"]["launch"] == launch
         assert (
             assistant_stack._ensure_model(client, launch, saved, state_path, 1, [])
-            == "new-key"
+            == model_key
         )
 
-    assert keys_created == 1
+    assert keys_created == (0 if same_uid else 1)
     assert json.loads(state_path.read_text()) == {
         "launch": launch,
-        "model_key": "new-key",
+        "model_key": model_key,
+        "setup_id": serving_setup_id,
     }
     assert [entry["launch"] for entry in store.list_autostart()] == [launch]
+
+
+def test_assistant_does_not_publish_a_ready_reply_without_launch_proof(
+    monkeypatch, tmp_path
+):
+    import httpx
+
+    from .. import assistant_stack
+
+    launch = assistant_stack.AssistantSettings().launch()
+    pending = {"launch": launch, "model_key": "key", "setup_id": "a" * 32}
+    saved = {"pending_model": pending}
+    state = tmp_path / "setup.json"
+    assistant_stack._write(state, saved)
+    monkeypatch.setattr(assistant_stack, "_xinference_login", lambda *args: {})
+
+    def respond(request):
+        if request.method == "POST":
+            assert request.url.path == "/v1/autostart/models/assistant-claim"
+            return httpx.Response(200, json={})
+        assert request.headers["X-Xinference-Assistant-Setup"] == pending["setup_id"]
+        return httpx.Response(
+            200,
+            json={
+                "replicas": [{"status": "READY"}],
+                "stage": "completed",
+                "progress": 1,
+            },
+        )
+
+    with (
+        httpx.Client(
+            base_url="http://xinference", transport=httpx.MockTransport(respond)
+        ) as client,
+        pytest.raises(ClickException, match="did not verify"),
+    ):
+        assistant_stack._ensure_model(client, launch, saved, state, 1, [])
+    assert json.loads(state.read_text()) == {"pending_model": pending}
 
 
 def test_assistant_bootstrap_reuses_generated_admin_credentials(monkeypatch, tmp_path):
