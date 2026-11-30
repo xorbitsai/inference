@@ -476,3 +476,15 @@ msgstr ""
 "images contenant Xoscar 0.12.0 ou une version ultérieure et suivez "
 ":ref:`actor_transport_authentication` avant d’activer ou de renouveler la "
 "clé."
+
+#: ../../getting_started/using_docker_compose.rst:27
+msgid "For a new deployment, use the recommended Compose configuration with Xagent and the AI Assistant::"
+msgstr "Pour un nouveau déploiement, utilisez la configuration Compose recommandée avec Xagent et l’assistant IA::"
+
+#: ../../getting_started/using_docker_compose.rst:31
+msgid "For CPU, add ``-f docker-compose.cpu.yml`` before ``-f docker-compose.assistant.yml``. This configuration uses an assistant-compatible Xinference image and builds Xagent from its published wheel. Both services keep their data in persistent volumes, and Xinference provisions the default Qwen3.5 0.8B model and the Agent. On first startup, read the generated Xinference login locally::"
+msgstr "Sur CPU, ajoutez ``-f docker-compose.cpu.yml`` avant ``-f docker-compose.assistant.yml``. Utilisez une image Xinference compatible. Compose construit Xagent à partir du wheel publié. Les deux services conservent leurs données. Xinference configure Qwen3.5 0.8B et l’agent. Au premier démarrage, consultez localement les identifiants générés::"
+
+#: ../../getting_started/using_docker_compose.rst:35
+msgid "Sign in at ``http://127.0.0.1:9997``. Xagent listens on ``127.0.0.1:8000`` by default. For remote access, set ``XINFERENCE_ASSISTANT_XAGENT_URL`` to the public HTTPS URL of Xagent and route it through your reverse proxy. Use ``XAGENT_PORT`` to change the local port, ``XAGENT_BIND_HOST`` to change its bind address, and ``XINFERENCE_ASSISTANT_SUBNET`` if the assistant network overlaps an existing network. ``XINFERENCE_XAGENT_PACKAGE`` selects the Xagent version or a wheel URL for the image build."
+msgstr "Connectez-vous sur ``http://127.0.0.1:9997``. Xagent écoute par défaut sur ``127.0.0.1:8000``. Pour l’accès distant, indiquez dans ``XINFERENCE_ASSISTANT_XAGENT_URL`` l’URL HTTPS publique derrière votre proxy inverse. Les variables ``XAGENT_PORT``, ``XAGENT_BIND_HOST`` et ``XINFERENCE_ASSISTANT_SUBNET`` règlent le port, l’adresse d’écoute et le sous-réseau. ``XINFERENCE_XAGENT_PACKAGE`` accepte une version ou une URL de wheel."

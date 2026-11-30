@@ -25,6 +25,8 @@ jobs:
       NO_WEB_UI: '1'
       XINFERENCE_BACKEND: cpu
       XINFERENCE_START: '0'
+      # The lifecycle matrix exercises Xinference with no external companion.
+      XINFERENCE_INSTALL_XAGENT: '0'
     steps:
       - uses: actions/checkout@v7
         with:

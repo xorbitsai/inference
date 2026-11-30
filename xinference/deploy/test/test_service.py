@@ -75,6 +75,99 @@ def _save(manager, config):
     manager.config_path.write_text(json.dumps(config))
 
 
+def test_service_install_persists_assistant_credentials_from_stdin(
+    manager, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(module, "ServiceManager", lambda system: manager)
+    monkeypatch.setattr(
+        module,
+        "_run",
+        lambda args, check=True: subprocess.CompletedProcess(args, 0, "", ""),
+    )
+    config = tmp_path / "assistant.yaml"
+    config.write_text("bootstrap: true\n")
+    home = tmp_path / "existing-home"
+    home.mkdir()
+    credentials = {"username": "existing-admin", "password": "private-password"}
+    result = CliRunner().invoke(
+        module.service,
+        [
+            "install",
+            "--assistant-config",
+            str(config),
+            "--home",
+            str(home),
+            "--assistant-credentials-stdin",
+        ],
+        input=json.dumps(credentials),
+    )
+    assert result.exit_code == 0, result.output
+    saved = home / "assistant/admin.json"
+    assert json.loads(saved.read_text()) == credentials
+    if os.name != "nt":
+        assert saved.stat().st_mode & 0o777 == 0o600
+    assert credentials["password"] not in manager.definition.read_text()
+    assert credentials["password"] not in manager.config_path.read_text()
+    assert credentials["password"] not in result.output
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_registered_assistant_retries_only_after_failed_initialization(
+    manager, monkeypatch, tmp_path, failed
+):
+    config = _config(tmp_path)
+    config["command"] += ["--assistant-config", str(tmp_path / "assistant.yaml")]
+    _save(manager, config)
+    home = Path(config["home"])
+    admin = home / "assistant/admin.json"
+    admin.parent.mkdir(parents=True)
+    original = {"username": "admin", "password": "old-password"}
+    corrected = {"username": "admin", "password": "corrected-password"}
+    admin.write_text(json.dumps(original))
+    monkeypatch.setattr(module, "ServiceManager", lambda system: manager)
+    monkeypatch.setattr(module, "_wait_ready", lambda *args: None)
+    monkeypatch.setattr(module, "_check_port", lambda *args: None)
+    calls = []
+    running = True
+
+    def control(action, check=True):
+        nonlocal running
+        calls.append(action)
+        if action == "start":
+            assert json.loads(admin.read_text()) == corrected
+            running = True
+        return subprocess.CompletedProcess([], 0 if running else 3, "", "")
+
+    def stop():
+        nonlocal running
+        calls.append("stop")
+        running = False
+
+    def open_status(url, timeout):
+        assert url.endswith("/v1/assistant")
+        status = {"enabled": not failed or "start" in calls, "initializing": False}
+        return io.BytesIO(json.dumps(status).encode())
+
+    monkeypatch.setattr(manager, "_control", control)
+    monkeypatch.setattr(manager, "stop", stop)
+    monkeypatch.setattr(
+        module.urllib.request,
+        "build_opener",
+        lambda *args: SimpleNamespace(open=open_status),
+    )
+    result = CliRunner().invoke(
+        module.service,
+        ["start", "--assistant-credentials-stdin"],
+        input=json.dumps(corrected),
+    )
+    assert result.exit_code == 0, result.output
+    assert calls == (
+        ["is-active", "stop", "is-active", "start"] if failed else ["is-active"]
+    )
+    assert json.loads(admin.read_text()) == (corrected if failed else original)
+    assert corrected["password"] not in result.output
+
+
 @pytest.mark.parametrize("system", [False, True])
 def test_systemd_escaping_and_process_cleanup(manager, tmp_path, system):
     manager.system = system
@@ -440,7 +533,24 @@ def test_cli_uses_shared_manager(manager, monkeypatch):
         module.service, ["install", "--port", "12345", "--start"]
     )
     assert result.exit_code == 0, result.output
-    assert calls == [("127.0.0.1", 12345, None, None), 120]
+    assert calls == [("127.0.0.1", 12345, None, None, None, None), 120]
+
+
+def test_registered_service_runs_the_assistant_config(manager, tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        module,
+        "_run",
+        lambda args, check=True: subprocess.CompletedProcess(args, 0, "", ""),
+    )
+    config = tmp_path / "assistant settings.yaml"
+    config.write_text("bootstrap: true\n")
+    args = ("127.0.0.1", 9997, str(tmp_path / "data"), None, str(config))
+    manager.install(*args)
+    assert manager.load()["command"][-2:] == [
+        "--assistant-config",
+        str(config.resolve()),
+    ]
+    manager.install(*args)
     from ..cmdline import cli
 
     assert CliRunner().invoke(cli, ["service", "--help"]).exit_code == 0

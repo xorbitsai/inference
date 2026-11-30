@@ -1074,6 +1074,17 @@ async def test_progress_includes_unrouted_replica_until_real_load_completion():
         await asyncio.wait_for(task, timeout=2)
         result = await supervisor.get_launch_builtin_model_progress_details("demo")
         assert all(replica["progress"] == 1 for replica in result["replicas"])
+        # An ordinary model that wins the UID can be READY, but it cannot
+        # satisfy another launch's assistant reservation.
+        from xinference.core.launch_history_store import AssistantAutostartConflict
+
+        with pytest.raises(AssistantAutostartConflict, match="does not belong"):
+            await supervisor.get_launch_builtin_model_progress_details("demo", "a" * 32)
+        worker.launch_args["_assistant_setup_id"] = "a" * 32
+        verified = await supervisor.get_launch_builtin_model_progress_details(
+            "demo", "a" * 32
+        )
+        assert verified == {**result, "assistant_setup_verified": True}
         # Terminated/rolled back records are not added back by progress queries.
         await supervisor._status_guard_ref.update_replica_status(
             "demo", 2, {"replica_model_uid": "demo-rep2", "status": "TERMINATED"}

@@ -482,3 +482,15 @@ msgstr ""
 "unauthentifiziert. Verwenden Sie Images mit Xoscar 0.12.0 oder neuer und "
 "beachten Sie vor Aktivierung oder Wechsel des Schlüssels "
 ":ref:`actor_transport_authentication`."
+
+#: ../../getting_started/using_docker_compose.rst:27
+msgid "For a new deployment, use the recommended Compose configuration with Xagent and the AI Assistant::"
+msgstr "Verwenden Sie bei einer neuen Bereitstellung die empfohlene Compose-Konfiguration mit Xagent und dem KI-Assistenten::"
+
+#: ../../getting_started/using_docker_compose.rst:31
+msgid "For CPU, add ``-f docker-compose.cpu.yml`` before ``-f docker-compose.assistant.yml``. This configuration uses an assistant-compatible Xinference image and builds Xagent from its published wheel. Both services keep their data in persistent volumes, and Xinference provisions the default Qwen3.5 0.8B model and the Agent. On first startup, read the generated Xinference login locally::"
+msgstr "Fügen Sie für CPU-Hosts ``-f docker-compose.cpu.yml`` vor ``-f docker-compose.assistant.yml`` ein. Verwenden Sie ein kompatibles Xinference-Image. Xagent wird aus seinem veröffentlichten Wheel gebaut. Beide Dienste speichern ihre Daten dauerhaft. Xinference richtet Qwen3.5 0.8B und den Agenten ein. Lesen Sie beim ersten Start die erzeugten Zugangsdaten lokal aus::"
+
+#: ../../getting_started/using_docker_compose.rst:35
+msgid "Sign in at ``http://127.0.0.1:9997``. Xagent listens on ``127.0.0.1:8000`` by default. For remote access, set ``XINFERENCE_ASSISTANT_XAGENT_URL`` to the public HTTPS URL of Xagent and route it through your reverse proxy. Use ``XAGENT_PORT`` to change the local port, ``XAGENT_BIND_HOST`` to change its bind address, and ``XINFERENCE_ASSISTANT_SUBNET`` if the assistant network overlaps an existing network. ``XINFERENCE_XAGENT_PACKAGE`` selects the Xagent version or a wheel URL for the image build."
+msgstr "Melden Sie sich unter ``http://127.0.0.1:9997`` an. Xagent lauscht standardmäßig auf ``127.0.0.1:8000``. Für Fernzugriff setzen Sie ``XINFERENCE_ASSISTANT_XAGENT_URL`` auf die öffentliche HTTPS-URL hinter Ihrem Reverse-Proxy. ``XAGENT_PORT``, ``XAGENT_BIND_HOST`` und ``XINFERENCE_ASSISTANT_SUBNET`` ändern Anschluss, Bind-Adresse und Subnetz. ``XINFERENCE_XAGENT_PACKAGE`` kann eine Version oder Wheel-URL angeben."
