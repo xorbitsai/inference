@@ -3396,6 +3396,25 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             if process is not None and process.pid is not None
         } | {pid for pids in self._model_uid_to_subpool_pids.values() for pid in pids}
 
+    async def _create_rank_pools(
+        self,
+        rank_count: int,
+        env: Dict[str, str],
+        start_python: Optional[str],
+        model_uid: str,
+        rollback_addresses: List[str],
+    ) -> List[str]:
+        first_rank = len(rollback_addresses)
+        # Pool creation already takes a worker-wide lock. Record each returned
+        # address before another await can fail or cancel the launch.
+        for _ in range(rank_count):
+            address = await self._append_sub_pool_protected(
+                env=env.copy(), start_python=start_python, model_uid=model_uid
+            )
+            rollback_addresses.append(address)
+        await self._ensure_subpool_monitor()
+        return rollback_addresses[first_rank:]
+
     async def _append_sub_pool_protected(
         self,
         env: Optional[Dict[str, str]] = None,
@@ -6424,7 +6443,6 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                         if await model_ref.need_create_pools() and (
                             len(devices) > 1 or n_worker > 1  # type: ignore
                         ):
-                            coros = []
                             env_name = (
                                 get_available_device_env_name()
                                 or "CUDA_VISIBLE_DEVICES"
@@ -6433,17 +6451,13 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                             rank_env = {env_name: env_value}
                             if context_env:
                                 rank_env[context_env] = subpool_alloc_env[context_env]
-                            for device in devices:
-                                coros.append(
-                                    self._append_sub_pool_protected(
-                                        env=rank_env.copy(),
-                                        start_python=subpool_python_path,
-                                        model_uid=model_uid,
-                                    )
-                                )
-                            pool_addresses = await asyncio.gather(*coros)
-                            await self._ensure_subpool_monitor()
-                            all_subpool_addresses.extend(pool_addresses)
+                            pool_addresses = await self._create_rank_pools(
+                                len(devices),
+                                rank_env,
+                                subpool_python_path,
+                                model_uid,
+                                all_subpool_addresses,
+                            )
                             await model_ref.set_pool_addresses(pool_addresses)
 
                         # check before loading

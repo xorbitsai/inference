@@ -261,16 +261,41 @@ async def test_create_subpool_vram_low_triggers_orphan_kill(monkeypatch):
 
 # ---------------------------------------------------------------------------
 # _append_sub_pool_protected: the single protected append_sub_pool entrypoint.
-# All three call sites (_create_subpool, need_create_pools gather,
+# All three call sites (_create_subpool, rank creation,
 # launch_rank0_model) route through it, so H3/C coverage of the helper itself
 # also covers those sites.
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("error", [RuntimeError, asyncio.CancelledError])
+async def test_completed_rank_is_recorded_before_later_append_fails(error):
+    from xinference.core.worker import WorkerActor
+
+    worker = _make_worker()
+    worker._append_sub_pool_protected = AsyncMock(side_effect=["rank-0", error()])
+    rollback = ["primary"]
+    with pytest.raises(error):
+        await WorkerActor._create_rank_pools(worker, 3, {}, None, "model", rollback)
+    assert rollback == ["primary", "rank-0"]
+    assert worker._append_sub_pool_protected.await_count == 2
+
+
+async def test_monitor_failure_preserves_all_completed_ranks():
+    from xinference.core.worker import WorkerActor
+
+    worker = _make_worker()
+    worker._append_sub_pool_protected = AsyncMock(side_effect=["rank-0", "rank-1"])
+    worker._ensure_subpool_monitor.side_effect = RuntimeError("monitor")
+    rollback = ["primary"]
+    with pytest.raises(RuntimeError, match="monitor"):
+        await WorkerActor._create_rank_pools(worker, 2, {}, None, "model", rollback)
+    assert rollback == ["primary", "rank-0", "rank-1"]
+
+
 async def test_append_sub_pool_protected_serializes_concurrent_calls(
     patched_subpool_deps,
 ):
-    """The gather pattern used by need_create_pools must not let
+    """Concurrent launches must not let
     append_sub_pool run concurrently — exactly the H3 deadlock scenario."""
     self = _make_worker()
 
@@ -287,7 +312,7 @@ async def test_append_sub_pool_protected_serializes_concurrent_calls(
 
     self._main_pool.append_sub_pool = _tracked_append
 
-    # Mirror the need_create_pools gather: multiple concurrent appends.
+    # Mirror the rank creation: multiple concurrent appends.
     addrs = await asyncio.gather(
         self._append_sub_pool_protected(model_uid="m-a"),
         self._append_sub_pool_protected(model_uid="m-b"),
