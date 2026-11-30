@@ -264,9 +264,13 @@ class DeepseekV3_2ToolParser(ToolParser):
         complete: a JSON string still open at the end was cut short, so the
         invokes it hid are complete, and so is the block that holds them.
         """
-        self._finish_stream(current_text)
         if not any(tok in current_text for tok in self.tool_call_start_tokens):
-            return []
+            self._finish_stream(current_text)
+            # No block: only a piece held back as a possible marker is left
+            held = self._partial_marker_length(
+                current_text, self.tool_call_start_tokens
+            )
+            return [(current_text[-held:], None, None)] if held else []
         dsml = self._detect_format(current_text)
         wrapper_start, wrapper_end = self._wrapper_tags(dsml)
         results: List[Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]]] = (
@@ -278,15 +282,20 @@ class DeepseekV3_2ToolParser(ToolParser):
         )[emitted:]:
             param_dict = self._parse_invoke_params(invoke_body, dsml)
             results.append((None, invoke_name, param_dict))
-        if results:
-            block = current_text.rfind(wrapper_start)
-            close = self.block_end(
-                current_text,
-                block + len(wrapper_start),
-                wrapper_end,
-                self._call_start(dsml),
-                lambda text, index: invoke_end(text, index, dsml, True),
-            )
-            if close != -1 and current_text[close + len(wrapper_end) :]:
-                results.append((current_text[close + len(wrapper_end) :], None, None))
+        # Text the stream held back or that a block cut short hid: the part
+        # outside the blocks that was not released yet
+        content = self._text_outside_blocks(
+            current_text,
+            "",
+            wrapper_start,
+            wrapper_end,
+            self.tool_call_start_tokens,
+            call_start=self._call_start(dsml),
+            call_end=lambda text, index: invoke_end(text, index, dsml, True),
+            call_close=invoke_close_tag(dsml),
+            final=True,
+        )
+        if content:
+            results.append((content, None, None))
+        self._finish_stream(current_text)
         return results

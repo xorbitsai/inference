@@ -5,6 +5,7 @@ import tracemalloc
 
 import pytest
 
+from ...utils import ChatModelMixin
 from .. import abstract_tool_parser, deepseek_v3_1_tool_parser, invoke_scan
 from ..abstract_tool_parser import find_outside_json_string
 from ..deepseek_v3_1_tool_parser import DeepseekV3_1ToolParser
@@ -721,3 +722,113 @@ def test_a_call_whose_end_has_not_arrived_is_not_read(parser_name, monkeypatch):
     seen = _stream_together(parser_cls(), [open_call], 8)
     assert seen == [[]]
     assert (counter.searches, counter.string_reads) == (0, 0)
+
+
+FORMATS = (
+    "deepseek-v3.1",
+    "deepseek-v3.2",
+    "deepseek-v4",
+    "deepseek-v3.2-plain",
+    "deepseek-v4-plain",
+)
+
+
+def _stream_through_chat(parser_name, chunks):
+    """
+    Stream ``chunks`` through ChatModelMixin and return the concatenated
+    ``delta.content`` and the arguments of each tool call index, then send an
+    empty chunk that ends the stream.
+    """
+    model = ChatModelMixin()
+    model.tool_parser = PARSERS[parser_name][0]()
+    history, state = [""], {}
+    content, calls = "", {}
+    for text, finish in [(chunk, None) for chunk in chunks] + [("", "stop")]:
+        chunk = {
+            "id": "fixture",
+            "model": "fixture",
+            "choices": [
+                {"index": 0, "delta": {"content": text}, "finish_reason": finish}
+            ],
+        }
+        out = model._post_process_completion_chunk(
+            None, "fixture", chunk, previous_texts=history, tool_call_state=state
+        )
+        for choice in out["choices"] if out else ():
+            content += choice["delta"].get("content") or ""
+            for call in choice["delta"].get("tool_calls") or ():
+                function = call["function"]
+                name, arguments = calls.setdefault(call["index"], ["", ""])
+                calls[call["index"]][0] = function.get("name") or name
+                calls[call["index"]][1] = arguments + (function.get("arguments") or "")
+    return content, list(calls.values())
+
+
+def _valid_calls(calls):
+    valid = []
+    for name, arguments in calls:
+        try:
+            valid.append((name, json.loads(arguments)))
+        except ValueError:
+            pass
+    return valid
+
+
+def _cut_short_call(parser_name):
+    """A call whose argument has an unmatched quote, and what it is read as."""
+    tool_call = PARSERS[parser_name][1]
+    if parser_name == "deepseek-v3.1":
+        return tool_call.replace('{"location": "Beijing"}', '{"location": "b}'), None
+    cut = tool_call.replace('string="true">Beijing', 'string="false">27" monitor')
+    return cut, ("get_weather", {"location": '27" monitor'})
+
+
+@pytest.mark.parametrize("parser_name", FORMATS)
+@pytest.mark.parametrize("size", (1, 17, None))
+def test_text_between_blocks_is_released_when_a_cut_short_block_closes_late(
+    parser_name, size
+):
+    cut, read_as = _cut_short_call(parser_name)
+    valid = PARSERS[parser_name][1].replace("Beijing", "Paris")
+    text = "before " + cut + " between " + valid + " after"
+    chunks = [text] if size is None else _chunks_of(text, size)
+    content, calls = _stream_through_chat(parser_name, chunks)
+    assert content == "before  between  after"
+    expected = [("get_weather", {"location": "Paris"})]
+    assert _valid_calls(calls) == ([read_as] if read_as else []) + expected
+
+
+@pytest.mark.parametrize("size", (1, 17, None))
+def test_text_between_blocks_is_released_when_the_stream_ends_in_the_first(size):
+    parser_name = "deepseek-v3.1"
+    cut, _ = _cut_short_call(parser_name)
+    valid = PARSERS[parser_name][1].replace('{"location": "Beijing"}', "{}")
+    text = "before " + cut + " between " + valid + " after"
+    chunks = [text] if size is None else _chunks_of(text, size)
+    content, calls = _stream_through_chat(parser_name, chunks)
+    assert content == "before  between  after"
+    assert _valid_calls(calls) == [("get_weather", {})]
+
+
+@pytest.mark.parametrize("parser_name", FORMATS)
+@pytest.mark.parametrize("size", (1, 17, None))
+def test_a_partial_marker_after_the_last_block_is_released_at_the_end(
+    parser_name, size
+):
+    text = PARSERS[parser_name][1] + " value <"
+    chunks = [text] if size is None else _chunks_of(text, size)
+    content, calls = _stream_through_chat(parser_name, chunks)
+    assert content == " value <"
+    assert _valid_calls(calls) == [("get_weather", {"location": "Beijing"})]
+
+
+@pytest.mark.parametrize("parser_name", FORMATS)
+@pytest.mark.parametrize("size", (1, 17, None))
+def test_a_partial_marker_in_text_without_a_block_is_released_at_the_end(
+    parser_name, size
+):
+    text = "if a <"
+    chunks = [text] if size is None else _chunks_of(text, size)
+    content, calls = _stream_through_chat(parser_name, chunks)
+    assert content == text
+    assert calls == []

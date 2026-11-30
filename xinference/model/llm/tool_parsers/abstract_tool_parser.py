@@ -296,6 +296,7 @@ class ToolParser:
         call_start: Optional[str] = None,
         call_end: Optional[Callable[[str, int], int]] = None,
         call_close: Optional[str] = None,
+        final: bool = False,
     ) -> Optional[str]:
         """
         Return the plain text this chunk adds outside ``start``...``end``
@@ -316,6 +317,14 @@ class ToolParser:
         so a literal end marker inside an argument does not end the call.
         ``call_close`` is the text every call ends with: while it is not in the
         text after a call's start, that call is still open and is not read.
+
+        The stream remembers how far its text was released as content. A block
+        that is still open holds back the text after it, and when it closes
+        late, that text is released from the mark and not from the start of
+        the chunk. With ``final`` the text is complete (``call_end`` reads it
+        so), no piece is held back as a possible marker, and the stream's
+        progress is read but not changed: the text after the mark that is
+        outside the blocks is the rest of the content.
         """
         markers = tuple(held_markers or (start,))
         previous_length = len(current_text) - len(delta_text)
@@ -323,19 +332,19 @@ class ToolParser:
             current_text[:previous_length], markers
         )
         # Blocks closed before this delta are not read again, nor are the
-        # calls already complete in the block that is still open. Text before
-        # ``floor`` was released with an earlier delta, so a block that ends
-        # past it is read again from the start.
+        # calls already complete in the block that is still open. A stream
+        # that has no progress yet released everything before ``floor``.
         progress = self._stream_progress()
         kind = ("blocks", start, end)
         prefix = progress.prefix(current_text, previous_length)
         saved = progress.take(kind, prefix)
-        position, open_body, resume = (
-            saved if saved and saved[0] <= floor else (0, -1, -1)
-        )
+        position, open_body, resume, released = saved or (0, -1, -1, floor)
+        if final:
+            position, open_body, resume = 0, -1, -1
         parts = []
         while (block := current_text.find(start, position)) != -1:
-            parts.append(current_text[max(position, floor) : block])
+            parts.append(current_text[max(position, released) : block])
+            released = max(released, block)
             body = block + len(start)
             body_end, resume = self._scan_block(
                 current_text,
@@ -346,14 +355,19 @@ class ToolParser:
                 call_close,
             )
             if body_end == -1:
-                progress.save(kind, prefix, current_text, (position, body, resume))
+                if not final:
+                    progress.save(
+                        kind, prefix, current_text, (position, body, resume, released)
+                    )
                 return "".join(parts) or None
             position = body_end + len(end)
-        progress.save(kind, prefix, current_text, (position, -1, -1))
-        content_end = len(current_text) - self._partial_marker_length(
-            current_text, markers
-        )
-        parts.append(current_text[max(position, floor) : content_end])
+        content_end = len(current_text)
+        if not final:
+            content_end -= self._partial_marker_length(current_text, markers)
+        parts.append(current_text[max(position, released) : content_end])
+        if not final:
+            released = max(released, content_end)
+            progress.save(kind, prefix, current_text, (position, -1, -1, released))
         return "".join(parts) or None
 
     @staticmethod

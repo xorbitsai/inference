@@ -305,9 +305,11 @@ class DeepseekV3_1ToolParser(ToolParser):
         complete: a JSON string still open at the end was cut short, so the
         calls it hid are complete, and so is the text after them.
         """
-        self._finish_stream(current_text)
         if "<｜tool▁calls▁begin｜>" not in current_text:
-            return []
+            self._finish_stream(current_text)
+            # No block: only a piece held back as a possible marker is left
+            held = self._partial_marker_length(current_text, ["<｜tool▁calls▁begin｜>"])
+            return [(current_text[-held:], None, None)] if held else []
         emitted = len(list(self._iter_calls(current_text)))
         late = list(self._iter_calls(current_text, final=True))[emitted:]
         results: List[Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]]] = (
@@ -318,17 +320,20 @@ class DeepseekV3_1ToolParser(ToolParser):
                 results.append((None, name, json.loads(args_json)))
             except json.JSONDecodeError:
                 continue
-        if late:
-            # Release only the text after the block, never the markup of a
-            # call that did not parse: a call that ends the block carries the
-            # end of calls token in its span, otherwise the block ends at the
-            # next such token, and without one the rest is still inside it.
-            end = late[-1][3]
-            calls_end = "<｜tool▁calls▁end｜>"
-            if not current_text[:end].endswith(calls_end):
-                found = current_text.find(calls_end, end)
-                end = found + len(calls_end) if found != -1 else len(current_text)
-            trailing = current_text[end:]
-            if trailing:
-                results.append((trailing, None, None))
+        # Text the stream held back or that a block cut short hid: the part
+        # outside the blocks that was not released yet, and never the markup of
+        # a call that did not parse
+        content = self._text_outside_blocks(
+            current_text,
+            "",
+            "<｜tool▁calls▁begin｜>",
+            "<｜tool▁calls▁end｜>",
+            call_start=self._SEPARATOR,
+            call_end=lambda text, index: self._call_end(text, index, True),
+            call_close=self._CALL_END,
+            final=True,
+        )
+        if content:
+            results.append((content, None, None))
+        self._finish_stream(current_text)
         return results
