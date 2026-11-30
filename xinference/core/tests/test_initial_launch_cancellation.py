@@ -6,7 +6,10 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import httpx
 import pytest
+from fastapi import APIRouter, FastAPI
+from xoscar.backends.message import ErrorMessage
 
 from ..replica_config import DeviceConfig, ReplicaConfig
 from ..status_guard import InstanceInfo, StatusGuardActor
@@ -24,7 +27,6 @@ class _Worker:
         self.models = set()
         self.launching = set()
         self.terminated = []
-        self.fail_termination = False
 
     async def launch_builtin_model(self, model_uid, **kwargs):
         self.launching.add(model_uid)
@@ -55,12 +57,22 @@ class _Worker:
         self.release.set()
 
     async def terminate_model(self, model_uid, **kwargs):
-        if self.fail_termination:
-            raise RuntimeError("worker unavailable")
         self.models.discard(model_uid)
         self.launching.discard(model_uid)
         self.terminated.append(model_uid)
         self.release.set()
+
+    async def get_model(self, model_uid: str) -> SimpleNamespace:
+        assert model_uid in self.models
+        return SimpleNamespace(
+            uid=model_uid.encode(),
+            is_vllm_backend=AsyncMock(return_value=False),
+            generate=AsyncMock(return_value=b'{"choices":[{"text":"ready"}]}'),
+        )
+
+    async def describe_model(self, model_uid: str) -> dict[str, str]:
+        assert model_uid in self.models
+        return {"model_engine": "transformers"}
 
     async def get_launch_args(self, model_uid):
         return {"model_name": "demo", "n_gpu": None}
@@ -109,6 +121,26 @@ def runtime():
         ],
     )
     return supervisor, guard, workers, kwargs
+
+
+@pytest.fixture
+def launch_api_client(runtime) -> httpx.AsyncClient:
+    from ...api.restful_api import RESTfulAPI
+    from ...api.routers import llm, models
+
+    supervisor, _, _, _ = runtime
+    api = object.__new__(RESTfulAPI)
+    api._auth_service = api._advanced_auth_service = None
+    api._uid_to_model_name = {}
+    api._supervisor_ref = supervisor
+    api._router = APIRouter()
+    models.register_routes(api)
+    llm.register_routes(api)
+    app = FastAPI()
+    app.include_router(api._router)
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    )
 
 
 @pytest.mark.asyncio
@@ -416,7 +448,7 @@ async def test_control_pause_rejects_busy_spawned_launch_before_closing_admissio
 @pytest.mark.parametrize("wait_ready", [False, True])
 @pytest.mark.parametrize("stage", ["dispatch", "load"])
 async def test_cancel_mixed_initial_readiness_drains_dispatch_and_all_replicas(
-    runtime, stage, wait_ready
+    runtime, launch_api_client, stage, wait_ready
 ):
     supervisor, guard, workers, kwargs = runtime
     for worker in workers:
@@ -432,7 +464,10 @@ async def test_cancel_mixed_initial_readiness_drains_dispatch_and_all_replicas(
     assert guard.get_replica_statuses("demo")[0].status == "READY"
     with pytest.raises(ValueError, match="Initial launch"):
         await supervisor.add_model_replica("demo")
-    await asyncio.wait_for(supervisor.cancel_launch_builtin_model("demo"), 2)
+    async with launch_api_client as client:
+        response = await asyncio.wait_for(client.post("/v1/models/demo/cancel"), 2)
+    assert response.status_code == 200, response.text
+    assert response.json() is None
     if wait_ready:
         with pytest.raises(RuntimeError, match="launch cancelled"):
             await request
@@ -463,41 +498,118 @@ async def test_cancel_mixed_initial_readiness_drains_dispatch_and_all_replicas(
 
 
 @pytest.mark.asyncio
-async def test_failed_cancel_retains_uid_ownership_until_retry(runtime):
+async def test_cancel_after_initial_launch_keeps_serving(
+    runtime, launch_api_client, monkeypatch
+):
+    supervisor, _, workers, kwargs = runtime
+    cancel = supervisor.cancel_launch_builtin_model
+
+    async def cancel_over_rpc(model_uid: str) -> None:
+        try:
+            await cancel(model_uid)
+        except ValueError as exc:
+            raise ErrorMessage(
+                address=supervisor.address,
+                pid=1234,
+                error_type=type(exc),
+                error=exc,
+            ).as_instanceof_cause() from exc
+
+    monkeypatch.setattr(supervisor, "cancel_launch_builtin_model", cancel_over_rpc)
+    payload = dict(
+        kwargs,
+        model_engine="transformers",
+        replica_config=[config.dict() for config in kwargs["replica_config"]],
+    )
+    completion = {"model": "demo", "prompt": "hello"}
+    async with launch_api_client as client:
+        launched = await client.post("/v1/models?wait_ready=true", json=payload)
+        assert launched.status_code == 200, launched.text
+        assert launched.json() == {"model_uid": "demo"}
+        assert not supervisor._initial_model_launches
+
+        before = await client.post("/v1/completions", json=completion)
+        assert before.status_code == 200, before.text
+        assert before.json()["choices"][0]["text"] == "ready"
+        response = await client.post("/v1/models/demo/cancel")
+        after = await client.post("/v1/completions", json=completion)
+
+    assert after.status_code == 200, after.text
+    assert after.json() == before.json()
+    assert all(not w.terminated for w in workers)
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"].endswith(
+        "No initial launch in progress for model demo"
+    )
+
+
+@pytest.mark.asyncio
+async def test_failed_cancel_retains_uid_ownership_until_retry(
+    runtime, launch_api_client
+):
     supervisor, _, workers, kwargs = runtime
     workers[1].stage = "dispatch"
     await supervisor._launch_builtin_model(**kwargs, wait_ready=False)
     await asyncio.wait_for(workers[1].entered.wait(), 2)
-    workers[0].fail_termination = True
+    terminate = workers[0].terminate_model
+    workers[0].terminate_model = AsyncMock(
+        side_effect=RuntimeError("worker unavailable")
+    )
     with pytest.raises(RuntimeError, match="worker unavailable"):
         await asyncio.wait_for(supervisor.cancel_launch_builtin_model("demo"), 2)
+    async with launch_api_client as client:
+        for error in (
+            RuntimeError("No initial launch in progress for model demo"),
+            ValueError("Worker failed: No initial launch in progress for model demo"),
+        ):
+            workers[0].terminate_model = AsyncMock(side_effect=error)
+            failed = await asyncio.wait_for(client.post("/v1/models/demo/cancel"), 2)
+            assert failed.status_code == 500, failed.text
+            assert failed.json() == {"detail": str(error)}
     assert (await supervisor.get_instance_info(None, "demo"))[0]["can_cancel_launch"]
     with pytest.raises(ValueError, match="already in the model list"):
         await supervisor._launch_builtin_model(**kwargs)
-    workers[0].fail_termination = False
+    workers[0].terminate_model = terminate
     await supervisor.cancel_launch_builtin_model("demo")
     assert not supervisor._initial_model_launches
     assert all(not w.models for w in workers)
 
 
 @pytest.mark.asyncio
-async def test_queued_cancel_cannot_target_a_replacement_launch(runtime):
+async def test_queued_cancel_cannot_target_a_replacement_launch(
+    runtime, launch_api_client, monkeypatch
+):
     supervisor, _, workers, _ = runtime
-    tasks = [asyncio.create_task(asyncio.Event().wait()) for _ in range(2)]
-    supervisor._initial_model_launches["demo"] = InitialModelLaunch(tasks[0])
-    lock = supervisor._get_model_replica_lock("demo")
-    await lock.acquire()
-    cancel = asyncio.create_task(supervisor.cancel_launch_builtin_model("demo"))
-    await asyncio.sleep(0)
+    tasks: list[asyncio.Task] = [
+        asyncio.create_task(asyncio.Event().wait()) for _ in range(2)
+    ]
+    operation = InitialModelLaunch(tasks[0])
     replacement = InitialModelLaunch(tasks[1])
-    supervisor._initial_model_launches["demo"] = replacement
-    lock.release()
+    supervisor._initial_model_launches["demo"] = operation
+    lock = supervisor._get_model_replica_lock("demo")
+    waiting = asyncio.Event()
+
+    def observe_lock(_: str) -> asyncio.Lock:
+        waiting.set()
+        return lock
+
+    monkeypatch.setattr(supervisor, "_get_model_replica_lock", observe_lock)
     try:
-        with pytest.raises(ValueError, match="No initial launch"):
-            await cancel
+        async with launch_api_client as client:
+            async with lock:
+                cancel = asyncio.create_task(client.post("/v1/models/demo/cancel"))
+                tasks.append(cancel)
+                await asyncio.wait_for(waiting.wait(), 2)
+                supervisor._initial_model_launches["demo"] = replacement
+            response = await asyncio.wait_for(cancel, 2)
         assert supervisor._initial_model_launches["demo"] is replacement
+        assert not operation.cancelling and operation.cleanup_task is None
         assert all(not w.terminated for w in workers)
-        assert not tasks[1].done()
+        assert not replacement.task.done()
+        assert response.status_code == 409, response.text
+        assert response.json() == {
+            "detail": "No initial launch in progress for model demo"
+        }
     finally:
         for task in tasks:
             task.cancel()

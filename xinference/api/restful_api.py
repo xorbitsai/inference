@@ -2868,6 +2868,11 @@ class RESTfulAPI(CancelMixin):
         except InitialModelLaunchStopping as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except Exception as e:
+            # Match the original RPC arguments, which exclude xoscar's prefix.
+            if isinstance(e, ValueError) and e.args == (
+                f"No initial launch in progress for model {model_uid}",
+            ):
+                raise HTTPException(status_code=409, detail=str(e)) from e
             logger.error(str(e), exc_info=True)
             raise HTTPException(status_code=500, detail=str(e))
         return JSONResponse(content=None)
