@@ -1536,12 +1536,13 @@ def test_single_choice_allows_stream_and_tools():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("extra", [{}, {"reasoning_effort": None}])
 async def test_qwen38_without_reasoning_effort_does_not_add_template_kwargs(
-    monkeypatch,
+    monkeypatch, extra
 ):
     model, response = await _create_chat_completion_with_mock_model(
         monkeypatch,
-        {"model": "test", "messages": [{"role": "user", "content": "hi"}]},
+        {"model": "test", "messages": [{"role": "user", "content": "hi"}], **extra},
         {"model_name": "qwen3.8", "model_family": "qwen3.8"},
     )
 
@@ -1616,7 +1617,7 @@ async def test_undeclared_reasoning_effort_rejected(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("model_name", ["qwen3.8", "qwen3.8-max"])
-@pytest.mark.parametrize("effort", ["off", "high", "banana", None])
+@pytest.mark.parametrize("effort", ["off", "high", "banana"])
 async def test_qwen38_invalid_top_level_reasoning_effort_raises_400(
     monkeypatch, model_name, effort
 ):

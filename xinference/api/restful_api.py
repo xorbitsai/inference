@@ -270,7 +270,7 @@ async def _read_llm_request_body(request: Request) -> dict:
 
 
 # Nullable in the OpenAI API but typed without ``None`` in our schema (or, for
-# the penalties, forwarded to the engine as an explicit ``None``);
+# the penalties and reasoning_effort, forwarded as an explicit ``None``);
 # ``null`` means "not given".
 _NULLABLE_OPENAI_PARAMS = (
     "temperature",
@@ -279,6 +279,7 @@ _NULLABLE_OPENAI_PARAMS = (
     "echo",
     "presence_penalty",
     "frequency_penalty",
+    "reasoning_effort",
 )
 
 
