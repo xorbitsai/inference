@@ -8391,6 +8391,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 )
             replica_model_uid = selected_replica_uid
         else:
+            selected_replica_uid = None
             # Use the first live replica to avoid consuming the scheduler.
             replica_model_uid = build_replica_model_uid(
                 model_uid, replica_info.active_replica_ids[0]
@@ -8406,7 +8407,18 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         assert not isinstance(
             worker_ref, (list, tuple)
         ), "worker_ref must be a single worker"
-        info = await worker_ref.describe_model(model_uid=replica_model_uid)
+        try:
+            info = await worker_ref.describe_model(model_uid=replica_model_uid)
+        except ValueError as exc:
+            # A Worker can remove the description before we remove its route.
+            # Match the original RPC arguments, which exclude xoscar's prefix.
+            if selected_replica_uid is not None and exc.args == (
+                f"Model not found in the model list, uid: {replica_model_uid}",
+            ):
+                raise ModelNotReadyError(
+                    f"Model {model_uid}'s selected replica is no longer ready"
+                ) from exc
+            raise
         info["replica"] = replica_info.replica
         return info
 

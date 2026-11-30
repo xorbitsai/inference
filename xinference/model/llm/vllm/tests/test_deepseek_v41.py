@@ -120,7 +120,7 @@ async def test_native_prompt_encoder(model_name, raises_on_template_lookup):
         return tokenizer
 
     model._get_tokenizer = get_tokenizer
-    template, resolved = await model._get_chat_template_and_tokenizer(model_name)
+    template, resolved = await model._get_chat_template_and_tokenizer()
     assert template is None
     assert (
         model.get_full_context(
@@ -137,15 +137,41 @@ async def test_native_prompt_encoder(model_name, raises_on_template_lookup):
 
 @pytest.mark.asyncio
 async def test_image_chat_preserves_openai_parts(monkeypatch, model_name):
+    family = match_llm(model_name, download_hub="huggingface")
+    assert family is not None
+    await _check_image_chat(monkeypatch, family)
+
+
+@pytest.mark.asyncio
+async def test_image_chat_after_alias_parent_refresh(monkeypatch):
+    from ... import llm_family
+
+    parent = match_llm("DeepSeek-V4.1-Flash", download_hub="huggingface")
+    assert parent is not None
+    alias = parent.copy(
+        update={
+            "model_name": "deepseek-refresh-alias",
+            "model_family": parent.model_name,
+            "architectures": None,
+            "tool_parser": None,
+        }
+    )
+    catalog = [parent, alias]
+    monkeypatch.setattr(llm_family, "BUILTIN_LLM_FAMILIES", catalog)
+    matched = match_llm(alias.model_name, download_hub="huggingface")
+    assert matched is not None
+    catalog.clear()
+    assert matched.to_description()["supports_chat_tools"] is True
+    await _check_image_chat(monkeypatch, matched)
+
+
+async def _check_image_chat(monkeypatch, family):
     import sys
     from types import ModuleType
 
     model = object.__new__(core.VLLMMultiModel)
     model.model_uid = "deepseek-v41-image-test"
-    model.model_family = _model_for_config("DeepseekV41ForCausalLM").model_family
-    model.model_family.model_name = model_name
-    model.model_family.model_ability = ["chat", "vision", "tools"]
-    model.model_family.chat_template = ""
+    model.model_family = family
     model.reasoning_parser = None
     messages = [
         {

@@ -65,9 +65,11 @@ from .utils import (
     LLAMA3_TOOL_CALL_FAMILY,
     MINICPM5_TOOL_CALL_FAMILY,
     QWEN_TOOL_CALL_FAMILY,
+    TOOL_CALL_FAMILIES_BY_PARSER_GROUP,
+    get_tool_parser_group,
 )
 
-_metadata_lock = threading.Lock()
+_metadata_lock = threading.RLock()
 _metadata_loaded = False
 
 
@@ -224,23 +226,10 @@ def _register_model_family_metadata(model_spec: "LLMFamilyV2") -> None:
         BUILTIN_LLM_MODEL_GENERATE_FAMILIES.add(model_spec.model_name)
     if "tools" in model_spec.model_ability:
         BUILTIN_LLM_MODEL_TOOL_CALL_FAMILIES.add(model_spec.model_name)
-        if tool_parser := getattr(model_spec, "tool_parser", None):
-            if tool_parser in ("qwen", "seed-oss") or tool_parser.startswith("minimax"):
-                QWEN_TOOL_CALL_FAMILY.add(model_spec.model_name)
-            elif tool_parser == "gemma":
-                GEMMA_TOOL_CALL_FAMILY.add(model_spec.model_name)
-            elif tool_parser == "glm4":
-                GLM4_TOOL_CALL_FAMILY.add(model_spec.model_name)
-            elif tool_parser == "glm5":
-                GLM5_TOOL_CALL_FAMILY.add(model_spec.model_name)
-            elif tool_parser == "llama3":
-                LLAMA3_TOOL_CALL_FAMILY.add(model_spec.model_name)
-            elif tool_parser.startswith("deepseek"):
-                DEEPSEEK_TOOL_CALL_FAMILY.add(model_spec.model_name)
-            elif tool_parser == "kimi-k3":
-                KIMI_K3_TOOL_CALL_FAMILY.add(model_spec.model_name)
-            elif tool_parser == "minicpm5":
-                MINICPM5_TOOL_CALL_FAMILY.add(model_spec.model_name)
+        if tool_parser := model_spec.tool_parser:
+            group = get_tool_parser_group(tool_parser)
+            if group is not None:
+                TOOL_CALL_FAMILIES_BY_PARSER_GROUP[group].add(model_spec.model_name)
             else:
                 warnings.warn(
                     f"Unknown tool parser {tool_parser} for model family "
@@ -342,16 +331,7 @@ def _load_model_metadata():
     BUILTIN_LLM_MODEL_CHAT_FAMILIES.clear()
     BUILTIN_LLM_MODEL_GENERATE_FAMILIES.clear()
     BUILTIN_LLM_MODEL_TOOL_CALL_FAMILIES.clear()
-    for family_set in (
-        QWEN_TOOL_CALL_FAMILY,
-        GEMMA_TOOL_CALL_FAMILY,
-        GLM4_TOOL_CALL_FAMILY,
-        GLM5_TOOL_CALL_FAMILY,
-        LLAMA3_TOOL_CALL_FAMILY,
-        DEEPSEEK_TOOL_CALL_FAMILY,
-        KIMI_K3_TOOL_CALL_FAMILY,
-        MINICPM5_TOOL_CALL_FAMILY,
-    ):
+    for family_set in TOOL_CALL_FAMILIES_BY_PARSER_GROUP.values():
         family_set.clear()
     for family in BUILTIN_LLM_FAMILIES:
         _register_model_family_metadata(family)

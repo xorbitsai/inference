@@ -64,12 +64,7 @@ from ..tool_controls import (
     stream_forced_completion,
 )
 from ..utils import (
-    DEEPSEEK_TOOL_CALL_FAMILY,
-    GEMMA_TOOL_CALL_FAMILY,
-    GLM5_TOOL_CALL_FAMILY,
-    LLAMA3_TOOL_CALL_FAMILY,
-    MINICPM5_TOOL_CALL_FAMILY,
-    QWEN_TOOL_CALL_FAMILY,
+    CHAT_TEMPLATE_TOOL_PARSER_GROUPS,
     QWEN_TOOL_CALL_SYMBOLS,
     ChatModelMixin,
     continuous_usage_requested,
@@ -1904,7 +1899,6 @@ class SGLANGChatModel(SGLANGModel):
         messages = self.prefill_messages(messages)
         # fix: Object of type list_iterator is not JSON serializable
         tools = list(generate_config.pop("tools", [])) if generate_config else None
-        model_family = self.model_family.model_family or self.model_family.model_name
         chat_template_kwargs = (
             self._get_chat_template_kwargs_from_generate_config(
                 generate_config, self.reasoning_parser
@@ -1913,16 +1907,12 @@ class SGLANGChatModel(SGLANGModel):
         )
         chat_context_var.set(chat_template_kwargs)
         full_context_kwargs = chat_template_kwargs.copy()
-        if tools:
-            if (
-                model_family in QWEN_TOOL_CALL_FAMILY
-                or model_family in LLAMA3_TOOL_CALL_FAMILY
-                or model_family in GEMMA_TOOL_CALL_FAMILY
-                or model_family in DEEPSEEK_TOOL_CALL_FAMILY
-                or model_family in GLM5_TOOL_CALL_FAMILY
-                or model_family in MINICPM5_TOOL_CALL_FAMILY
-            ):
-                full_context_kwargs["tools"] = tools
+        if (
+            tools
+            and self.model_family.chat_tool_parser_group
+            in CHAT_TEMPLATE_TOOL_PARSER_GROUPS
+        ):
+            full_context_kwargs["tools"] = tools
         full_prompt = self.get_full_context(
             messages, chat_template, **full_context_kwargs
         )

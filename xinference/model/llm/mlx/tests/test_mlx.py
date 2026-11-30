@@ -449,6 +449,7 @@ def test_mlx_vision_chat_marks_reusable_text_prompt_prefix(monkeypatch):
     model.model_family = SimpleNamespace(
         model_family="qwen3.8",
         model_name="qwen3.8",
+        chat_tool_parser_group="qwen",
         model_ability=["chat", "vision"],
         chat_template="test-template",
         stop=None,
@@ -570,6 +571,7 @@ async def test_mlx_chat_marks_reusable_prompt_prefix():
     model.model_family = SimpleNamespace(
         model_family="qwen3",
         model_name="qwen3",
+        chat_tool_parser_group="qwen",
         model_ability=["chat"],
         chat_template="test-template",
         stop=None,
