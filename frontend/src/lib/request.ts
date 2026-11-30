@@ -74,9 +74,11 @@ async function refreshAccessToken(): Promise<string> {
         throw new Error('Missing refresh token');
       }
 
-      const response = await axios.post<TokenResponse>(`${getApiUrl()}/v1/auth/refresh`, {
-        refresh_token: refreshToken,
-      });
+      const response = await axios.post<TokenResponse>(
+        `${getApiUrl()}/v1/auth/refresh`,
+        { refresh_token: refreshToken },
+        { timeout: 10_000 }
+      );
       const accessToken = response.data?.access_token;
 
       if (!accessToken) {

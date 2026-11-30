@@ -295,7 +295,7 @@ for (const closeDuringRefresh of [false, true]) {
   );
 }
 
-it('renews the same assistant session before a one-minute access token expires', async (context) => {
+it('keeps one-minute assistant access valid in a hidden tab', async (context) => {
   const startedAt = Date.UTC(2026, 0, 1);
   context.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: startedAt });
   const delegationLifetime = 60_000;
@@ -343,6 +343,7 @@ it('renews the same assistant session before a one-minute access token expires',
   assert.equal(renewals.length, 1);
   assert.equal(renewals[0].time, startedAt + ticketDelay);
 
+  context.mock.getter(document, 'visibilityState', () => 'hidden');
   await act(async () => context.mock.timers.tick(delegationLifetime / 2));
   await act(async () => context.mock.timers.tick(delegationLifetime / 2));
   assert.equal(sessionCreations, 1);

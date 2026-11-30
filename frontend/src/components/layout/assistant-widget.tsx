@@ -171,7 +171,8 @@ export function AssistantWidget({
     const controller = new AbortController();
     let renewing = false;
     async function renew() {
-      if (renewing || document.visibilityState === 'hidden') return;
+      // Assistant turns can continue on the server after the tab is hidden.
+      if (renewing) return;
       renewing = true;
       try {
         // A tool call must not have to wait for the next renewal after JWT expiry.

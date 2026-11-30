@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, it, mock } from 'node:test';
 import React, { act } from 'react';
 import axios, { AxiosError } from 'axios';
+import type { AxiosRequestConfig } from 'axios';
 // @ts-expect-error -- jsdom has no declarations in this dependency tree.
 import { JSDOM } from 'jsdom';
 import type { Root } from 'react-dom/client';
@@ -63,7 +64,8 @@ function Handler({ event }: { event: RequestErrorEvent | null }) {
 function register(statuses = [503], event = 'extension:test:unavailable', handler = Handler) {
   extensions.push({ statuses, event, Handler: handler });
 }
-const request = require('./request').default as typeof import('./request').default;
+const { default: request, refreshAccessTokenIfExpiring } =
+  require('./request') as typeof import('./request');
 let notifications: { message: unknown; options: unknown }[];
 let root: Root;
 let host: HTMLDivElement;
@@ -218,6 +220,44 @@ it('preserves ban notifications and authentication handling over extensions', as
   assert.equal(notifications.at(-1)?.message, 'Server error: 403 No auth');
   assert.equal(received, null);
 });
+
+it('bounds a shared token refresh and permits another attempt after timeout', async (context) => {
+  const payload = Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 60 })).toString(
+    'base64url'
+  );
+  sessionStorage.setItem('token', `header.${payload}.signature`);
+  sessionStorage.setItem('refresh_token', 'refresh-token');
+  let attempts = 0;
+  const refresh = context.mock.method(
+    axios,
+    'post',
+    async (_url: string, _data: unknown, config?: AxiosRequestConfig) => {
+      if (++attempts === 1) {
+        await new Promise((_, reject) => {
+          setTimeout(
+            () => reject(new AxiosError('Refresh timed out', 'ECONNABORTED')),
+            config?.timeout
+          );
+        });
+      }
+      return { data: { access_token: 'new-access-token' } };
+    }
+  );
+
+  const pending = Promise.all([
+    assert.rejects(refreshAccessTokenIfExpiring(120_000), { code: 'ECONNABORTED' }),
+    assert.rejects(refreshAccessTokenIfExpiring(120_000), { code: 'ECONNABORTED' }),
+  ]);
+  assert.equal(refresh.mock.callCount(), 1);
+  context.mock.timers.tick(10_000);
+  await pending;
+  assert.equal(refresh.mock.calls[0].arguments[2]?.timeout, 10_000);
+
+  await refreshAccessTokenIfExpiring(120_000);
+  assert.equal(refresh.mock.callCount(), 2);
+  assert.equal(sessionStorage.getItem('token'), 'new-access-token');
+});
+
 it('allows ordinary 429 extensions after ban detection', async () => {
   register([429]);
   responseHeaders = {};
