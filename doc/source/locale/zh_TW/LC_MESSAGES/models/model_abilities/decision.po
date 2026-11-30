@@ -1,0 +1,63 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-01 00:00+0000\n"
+"PO-Revision-Date: 2026-12-01 00:00+0000\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: zh_TW\n"
+"Language: zh_TW\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "Decision Models"
+msgstr "決策模型"
+
+msgid "A decision model answers several named questions about the same input. Clef Flash accepts a string, a JSON object or array, and one optional PNG, JPEG, or WebP image as a base64 data URL. It returns a yes/no probability, a choice with option probabilities, or a score over ordered levels."
+msgstr "決策模型可以針對同一份輸入回答多個具名問題。Clef Flash 接受字串、JSON 物件或陣列，也可接受一張以 Base64 資料 URL 表示的 PNG、JPEG 或 WebP 圖片。它會傳回是非機率、各選項的機率，或依序排列的等級分數。"
+
+msgid "Launch the model"
+msgstr "啟動模型"
+
+msgid "Clef Flash supports the following engines. Xinference can install their dependencies in the model's virtual environment."
+msgstr "Clef Flash 支援以下引擎。Xinference 可以在模型的虛擬環境中安裝所需的相依套件。"
+
+msgid "Engine"
+msgstr "引擎"
+
+msgid "Checkpoint"
+msgstr "檢查點"
+
+msgid "Runtime"
+msgstr "執行環境"
+
+msgid "vLLM 0.34.0 or newer on Linux with one GPU"
+msgstr "Linux 單 GPU，vLLM 0.34.0 或更新版本"
+
+msgid "SGLang 0.5.23 or newer on Linux with one GPU"
+msgstr "Linux 單 GPU，SGLang 0.5.23 或更新版本"
+
+msgid "BF16 weights"
+msgstr "BF16 權重"
+
+msgid "Transformers 5.10.2 and PyTorch 2.11 or newer"
+msgstr "Transformers 5.10.2 和 PyTorch 2.11 或更新版本"
+
+msgid "xllamacpp 2026.11.12815 or newer"
+msgstr "xllamacpp 2026.11.12815 或更新版本"
+
+msgid "8-bit MLX"
+msgstr "8 位元 MLX"
+
+msgid "mlx-vlm 0.8.1 or newer on Apple Silicon"
+msgstr "Apple Silicon，mlx-vlm 0.8.1 或更新版本"
+
+msgid "The GGUF vision projector is required for images. The built-in GGUF registration downloads it with the weights. For a local GGUF path, place the projector next to the weights."
+msgstr "處理圖片需要 GGUF 視覺投影器。內建 GGUF 註冊會隨權重下載此檔案。使用本機 GGUF 路徑時，請將投影器放在權重的同一目錄。"
+
+msgid "Ask a decision question"
+msgstr "提出決策問題"
+
+msgid "For the Python client, use ``client.get_model(\"clef-flash\").decide(state, questions)``. The API returns an ``answers`` object keyed by question name and includes token usage. Each engine's confidence values reflect its decision implementation."
+msgstr "使用 Python 用戶端時，呼叫 ``client.get_model(\"clef-flash\").decide(state, questions)``。API 傳回以問題名稱為索引鍵的 ``answers`` 物件和 token 用量。信心分數依各引擎的決策實作而定。"

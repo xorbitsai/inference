@@ -1,0 +1,63 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-01 00:00+0000\n"
+"PO-Revision-Date: 2026-12-01 00:00+0000\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: de\n"
+"Language: de\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "Decision Models"
+msgstr "Entscheidungsmodelle"
+
+msgid "A decision model answers several named questions about the same input. Clef Flash accepts a string, a JSON object or array, and one optional PNG, JPEG, or WebP image as a base64 data URL. It returns a yes/no probability, a choice with option probabilities, or a score over ordered levels."
+msgstr "Ein Entscheidungsmodell beantwortet mehrere benannte Fragen zur selben Eingabe. Clef Flash verarbeitet Text, JSON-Objekte oder -Arrays und optional ein PNG-, JPEG- oder WebP-Bild als Base64-Daten-URL. Es liefert eine Ja/Nein-Wahrscheinlichkeit, eine Auswahl mit Wahrscheinlichkeiten oder eine Bewertung auf einer geordneten Skala."
+
+msgid "Launch the model"
+msgstr "Modell starten"
+
+msgid "Clef Flash supports the following engines. Xinference can install their dependencies in the model's virtual environment."
+msgstr "Clef Flash unterstützt die folgenden Engines. Xinference kann die Abhängigkeiten in der virtuellen Umgebung des Modells installieren."
+
+msgid "Engine"
+msgstr "Engine"
+
+msgid "Checkpoint"
+msgstr "Checkpoint"
+
+msgid "Runtime"
+msgstr "Laufzeit"
+
+msgid "vLLM 0.34.0 or newer on Linux with one GPU"
+msgstr "vLLM ab 0.34.0 unter Linux mit einer GPU"
+
+msgid "SGLang 0.5.23 or newer on Linux with one GPU"
+msgstr "SGLang ab 0.5.23 unter Linux mit einer GPU"
+
+msgid "BF16 weights"
+msgstr "BF16-Gewichte"
+
+msgid "Transformers 5.10.2 and PyTorch 2.11 or newer"
+msgstr "Transformers ab 5.10.2 und PyTorch ab 2.11"
+
+msgid "xllamacpp 2026.11.12815 or newer"
+msgstr "xllamacpp ab 2026.11.12815"
+
+msgid "8-bit MLX"
+msgstr "MLX mit 8 Bit"
+
+msgid "mlx-vlm 0.8.1 or newer on Apple Silicon"
+msgstr "mlx-vlm ab 0.8.1 auf Apple Silicon"
+
+msgid "The GGUF vision projector is required for images. The built-in GGUF registration downloads it with the weights. For a local GGUF path, place the projector next to the weights."
+msgstr "GGUF benötigt für Bilder einen Vision-Projektor. Die integrierte GGUF-Registrierung lädt ihn zusammen mit den Gewichten herunter. Bei lokalen GGUF-Dateien muss der Projektor neben den Gewichten liegen."
+
+msgid "Ask a decision question"
+msgstr "Eine Entscheidung abfragen"
+
+msgid "For the Python client, use ``client.get_model(\"clef-flash\").decide(state, questions)``. The API returns an ``answers`` object keyed by question name and includes token usage. Each engine's confidence values reflect its decision implementation."
+msgstr "Verwenden Sie im Python-Client ``client.get_model(\"clef-flash\").decide(state, questions)``. Die API liefert ein ``answers``-Objekt mit den Namen der Fragen als Schlüssel sowie den Tokenverbrauch. Die Konfidenzwerte richten sich nach der Implementierung der jeweiligen Engine."

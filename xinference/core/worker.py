@@ -4084,6 +4084,17 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
             ret.sort(key=sort_helper)
             return ret
+        elif model_type == "decision":
+            from ..model.decision.core import BUILTIN_DECISION_MODELS
+
+            return [
+                (
+                    families[0].registration()
+                    if detailed
+                    else {"model_name": name, "is_builtin": families[0].is_builtin}
+                )
+                for name, families in sorted(BUILTIN_DECISION_MODELS.items())
+            ]
         elif model_type == "3d":
             from ..model.three_d.core import BUILTIN_THREE_D_MODELS, REGISTRY_LOCK
             from ..model.three_d.engine import create_three_d_cache_manager
@@ -4264,6 +4275,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 if f.model_hub == "huggingface":
                     return f
             return None
+        elif model_type == "decision":
+            from ..model.decision.core import BUILTIN_DECISION_MODELS
+
+            families = BUILTIN_DECISION_MODELS.get(model_name, [])
+            return families[0] if families else None
         elif model_type == "3d":
             from ..model.three_d.core import BUILTIN_THREE_D_MODELS, REGISTRY_LOCK
 
@@ -4475,6 +4491,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 *model_ability,
             ],
             "flexible": ["flexible"],
+            "decision": ["decision", "vision"],
         }
         if model_type in ability_map:
             return ability_map[model_type]
@@ -5707,6 +5724,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             from ..model.world.core import resolve_world_model_engine
 
             model_engine = resolve_world_model_engine(model_name, model_engine)
+        elif model_type.lower() == "decision":
+            from ..model.decision.core import match_decision_spec
+
+            model_engine = match_decision_spec(
+                model_name, model_engine, model_format, quantization
+            ).model_engine
         elif model_type.lower() == "3d":
             from ..model.three_d.core import resolve_three_d_model_engine
 
@@ -5884,6 +5907,49 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 download_hub=download_hub,
                 enable_virtual_env=enable_virtual_env,
             )
+        elif model_type.lower() == "decision":
+            from ..model.decision.core import decision_engine_error, match_decision_spec
+
+            decision_spec = match_decision_spec(
+                model_name, model_engine, model_format, quantization
+            )
+            model_engine = decision_spec.model_engine
+            assert model_engine is not None
+            error = decision_engine_error(
+                model_engine,
+                check_package=not (
+                    XINFERENCE_ENABLE_VIRTUAL_ENV
+                    if enable_virtual_env is None
+                    else enable_virtual_env
+                )
+                and kwargs.get("model_python_executable") is None,
+            )
+            if error is not None:
+                raise ValueError(error)
+            if n_worker != 1:
+                raise ValueError("Decision replicas require one worker.")
+            if model_engine in {"vLLM", "SGLang"} and (
+                (n_gpu is None and gpu_idx is None)
+                or (isinstance(n_gpu, int) and n_gpu != 1 and gpu_idx is None)
+                or (isinstance(gpu_idx, list) and len(gpu_idx) != 1)
+            ):
+                raise ValueError(
+                    f"Clef Flash on {model_engine} requires one GPU per replica."
+                )
+            # The engines run each joint-schema forward pass on one GPU.
+            if (
+                model_engine in {"vLLM", "SGLang"}
+                and n_gpu == "auto"
+                and gpu_idx is None
+            ):
+                n_gpu = 1
+            if (
+                n_gpu is None
+                and gpu_idx is None
+                and model_engine in {"llama.cpp", "Transformers"}
+            ):
+                kwargs.setdefault("device", "cpu")
+            launch_args.update(model_engine=model_engine, n_gpu=n_gpu)
         elif model_type.lower() == "3d":
             from ..model.three_d.core import prepare_three_d_model_launch
 
@@ -6896,6 +6962,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             from ..model.world.core import match_world_model
 
             spec = match_world_model(model_name, download_hub)
+        elif model_type == "decision":
+            from ..model.decision.core import match_decision_spec
+
+            spec = match_decision_spec(
+                model_name, model_engine, model_format, quantization
+            )
         elif model_type == "3d":
             from ..model.three_d.core import match_three_d_model
 
@@ -8058,6 +8130,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 "video",
                 "world",
                 "3d",
+                "decision",
             ):
                 key = (model_name, model_type)
                 if key not in engine_metadata:

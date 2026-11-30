@@ -697,6 +697,7 @@ jobs:
             xinference/model/tests/test_oci_utils.py
             xinference/model/tests/test_utils.py
             xinference/model/three_d/tests/test_registry.py
+            xinference/model/decision/tests
             xinference/tests/test_build_backend.py
             xinference/tests/test_logging_filters.py
             xinference/tests/test_persisted_secret.py

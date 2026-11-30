@@ -23,7 +23,22 @@ _spec.loader.exec_module(catalog)
 def model_record(kind):
     source = {"model_id": "org/demo", "model_revision": "main"}
     record = {"version": 2, "model_name": "demo"}
-    if kind in ("llm", "embedding", "rerank"):
+    if kind == "decision":
+        record.update(
+            version=1,
+            model_description="Demo decision model",
+            model_ability=["decision"],
+            model_size_in_billions=9,
+            model_specs=[
+                {
+                    "model_format": "pytorch",
+                    "quantization": "none",
+                    "engines": ["vLLM"],
+                    "model_src": {"huggingface": source},
+                }
+            ],
+        )
+    elif kind in ("llm", "embedding", "rerank"):
         source["quantizations"] = ["none"]
         spec = {"model_format": "pytorch", "model_src": {"huggingface": source}}
         record["model_specs"] = [spec]

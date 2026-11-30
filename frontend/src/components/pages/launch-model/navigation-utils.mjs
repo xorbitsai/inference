@@ -2,6 +2,7 @@ const LAUNCH_MODEL_PATHS = new Set([
   'llm',
   'embedding',
   'rerank',
+  'decision',
   'image',
   'audio',
   'video',

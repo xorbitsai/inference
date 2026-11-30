@@ -831,6 +831,28 @@ class RESTfulMeshModelHandle(RESTfulModelHandle):
             return destination
 
 
+class RESTfulDecisionModelHandle(RESTfulModelHandle):
+    def decide(
+        self,
+        state: Union[str, dict, list],
+        questions: Dict[str, dict],
+        *,
+        images: Optional[List[str]] = None,
+    ) -> dict:
+        """Return the answers to named choice, score and noul questions."""
+        payload = {"model": self._model_uid, "state": state, "questions": questions}
+        if images is not None:
+            payload["images"] = images
+        with self.session.post(
+            f"{self._base_url}/v1/systemone", json=payload, headers=self.auth_headers
+        ) as response:
+            if response.status_code != 200:
+                raise RuntimeError(
+                    f"Decision inference failed: {_get_error_string(response)}"
+                )
+            return response.json()
+
+
 class RESTfulWorldModelHandle(RESTfulModelHandle):
     def generate(
         self,
@@ -1835,6 +1857,10 @@ class Client:
             )
         elif desc["model_type"] == "video":
             return RESTfulVideoModelHandle(
+                model_uid, self.base_url, auth_headers=self._headers
+            )
+        elif desc["model_type"] == "decision":
+            return RESTfulDecisionModelHandle(
                 model_uid, self.base_url, auth_headers=self._headers
             )
         elif desc["model_type"] == "world":

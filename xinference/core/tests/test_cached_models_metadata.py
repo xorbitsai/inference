@@ -214,6 +214,7 @@ def model_version_catalog(monkeypatch):
         "llm": "get_llm_version_infos",
         "embedding": "get_embedding_model_descriptions",
         "rerank": "get_rerank_model_descriptions",
+        "decision": "get_decision_model_descriptions",
         "image": "get_image_model_descriptions",
         "audio": "get_audio_model_descriptions",
         "video": "get_video_model_descriptions",

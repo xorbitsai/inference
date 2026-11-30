@@ -952,6 +952,28 @@ class AsyncRESTfulMeshModelHandle(AsyncRESTfulModelHandle):
             return destination
 
 
+class AsyncRESTfulDecisionModelHandle(AsyncRESTfulModelHandle):
+    async def decide(
+        self,
+        state: Union[str, dict, list],
+        questions: Dict[str, dict],
+        *,
+        images: Optional[List[str]] = None,
+    ) -> dict:
+        """Return the answers to named choice, score and noul questions."""
+        payload = {"model": self._model_uid, "state": state, "questions": questions}
+        if images is not None:
+            payload["images"] = images
+        async with self.session.post(
+            f"{self._base_url}/v1/systemone", json=payload, headers=self.auth_headers
+        ) as response:
+            if response.status != 200:
+                raise RuntimeError(
+                    f"Decision inference failed: {await _get_error_string(response)}"
+                )
+            return await response.json()
+
+
 class AsyncRESTfulWorldModelHandle(AsyncRESTfulModelHandle):
     async def generate(
         self,
@@ -2084,6 +2106,10 @@ class AsyncClient:
             )
         elif desc["model_type"] == "video":
             return AsyncRESTfulVideoModelHandle(
+                model_uid, self.base_url, auth_headers=self._headers
+            )
+        elif desc["model_type"] == "decision":
+            return AsyncRESTfulDecisionModelHandle(
                 model_uid, self.base_url, auth_headers=self._headers
             )
         elif desc["model_type"] == "world":

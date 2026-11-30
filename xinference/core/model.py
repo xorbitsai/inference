@@ -2772,6 +2772,19 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             )
         raise AttributeError(f"Model {self._model.model_spec} is not for docanalyze.")
 
+    @rpc_context
+    @request_limit
+    async def decide(self, payload: dict) -> bytes:
+        from ..model.decision.runtime import DecisionModel
+        from .exceptions import InvalidModelRequestError
+
+        self._require_ready()
+        if not isinstance(self._model, DecisionModel):
+            raise InvalidModelRequestError(
+                "The requested model does not support decision inference."
+            )
+        return await self._call_wrapper_json(self._model.decide, payload)
+
     @request_limit
     @log_async(logger=logger, ignore_kwargs=["image"])
     async def infer(

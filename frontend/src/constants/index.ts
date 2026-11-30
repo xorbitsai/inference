@@ -37,6 +37,7 @@ export enum ModelType {
   LLM = 'LLM',
   Embedding = 'embedding',
   Rerank = 'rerank',
+  Decision = 'decision',
   Image = 'image',
   Audio = 'audio',
   Video = 'video',

@@ -12,6 +12,7 @@ Model Abilities
    multimodal
    embed
    rerank
+   decision
    image
    audio
    video

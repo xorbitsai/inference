@@ -5,6 +5,9 @@ from .restful.async_restful_client import (  # noqa: F401
     AsyncRESTfulChatModelHandle as AsyncChatModelHandle,
 )
 from .restful.async_restful_client import (  # noqa: F401
+    AsyncRESTfulDecisionModelHandle as AsyncDecisionModelHandle,
+)
+from .restful.async_restful_client import (  # noqa: F401
     AsyncRESTfulEmbeddingModelHandle as AsyncEmbeddingModelHandle,
 )
 from .restful.async_restful_client import (  # noqa: F401
@@ -27,6 +30,9 @@ from .restful.restful_client import (  # noqa: F401
 )
 from .restful.restful_client import (  # noqa: F401
     RESTfulChatModelHandle as ChatModelHandle,
+)
+from .restful.restful_client import (  # noqa: F401
+    RESTfulDecisionModelHandle as DecisionModelHandle,
 )
 from .restful.restful_client import (  # noqa: F401
     RESTfulEmbeddingModelHandle as EmbeddingModelHandle,

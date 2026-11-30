@@ -4890,6 +4890,36 @@ class RESTfulAPI(CancelMixin):
             self.handle_request_limit_error(e)
             raise HTTPException(status_code=500, detail=str(e))
 
+    async def create_systemone(self, request: Request) -> Response:
+        from .schemas.decisions import SystemOneRequest
+
+        payload = await _read_llm_request_body(request)
+        try:
+            body = SystemOneRequest.parse_obj(payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        self._set_trace_model(body.model)
+        self._set_trace_model_type("decision")
+        self._check_model_access(request, body.model, "decision")
+        model = await require_model(
+            self._get_supervisor_ref, body.model, self._report_error_event
+        )
+        try:
+            result = await model.decide(body.dict(exclude_none=True))
+            return Response(result, media_type="application/json")
+        except InvalidModelRequestError as exc:
+            raise HTTPException(status_code=400, detail=exc.client_message) from exc
+        except Exception as exc:
+            self.handle_request_limit_error(exc)
+            logger.warning(
+                "Decision inference failed for %s (%s)",
+                body.model,
+                type(exc).__name__,
+            )
+            raise HTTPException(
+                status_code=500, detail="Decision inference failed."
+            ) from exc
+
     async def rerank(self, request: Request) -> Response:
         try:
             payload = await request.json()
