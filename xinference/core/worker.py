@@ -5831,7 +5831,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         launch_args.update(kwargs)
         launch_args["launch_ts"] = int(time.time())
         # Keep provenance in the persisted replica launch without sending it to the engine.
-        kwargs.pop("_assistant_setup_id", None)
+        assistant_setup_id = kwargs.pop("_assistant_setup_id", None)
         autoscaling = kwargs.pop(
             "_replica_autoscaling", kwargs.pop("_embedding_autoscaling", None)
         )
@@ -6489,6 +6489,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                             model_engine=model_engine,
                             model_python_executable=model_python_executable,
                             replica_admission=autoscaling,
+                            **(
+                                {"assistant_setup_id": assistant_setup_id}
+                                if assistant_setup_id is not None
+                                else {}
+                            ),
                             **(
                                 {"worker_status_token": status_token}
                                 if status_token is not None

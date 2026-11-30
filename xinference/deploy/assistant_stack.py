@@ -422,6 +422,13 @@ def _ensure_model(
             click.echo(message)
             last_line = message
         ready = any(replica.get("status") == "READY" for replica in data["replicas"])
+        if not wait_ready and any(
+            replica.get("status") not in {"READY", "ERROR"}
+            for replica in data["replicas"]
+        ):
+            raise click.ClickException(
+                f"Model UID {uid} is in use by a launch that setup cannot verify."
+            )
         if ready and setup_id and data.get("assistant_setup_verified") is not True:
             raise click.ClickException(
                 "The target Xinference cluster did not verify the assistant model launch."
@@ -430,6 +437,8 @@ def _ensure_model(
 
     if wait_ready:
         _wait(progress, timeout, processes, "the assistant model")
+    else:
+        progress()
     if updating:
         if old_launch and not owned:
             _request(
@@ -629,6 +638,30 @@ def _widget_url(settings: AssistantSettings, xagent_url: str) -> str:
     )
 
 
+def _deferred_context_window(launch: dict[str, Any], published: int | None) -> int:
+    from ..model.llm.context_length import (
+        CONTEXT_LENGTH_KEYS,
+        normalize_runtime_positive_int,
+    )
+
+    engine = str(launch.get("model_engine", "")).lower()
+    requested = normalize_runtime_positive_int(launch.get("context_length"))
+    if requested is None:
+        requested = normalize_runtime_positive_int(
+            launch.get(CONTEXT_LENGTH_KEYS.get(engine, ""))
+        )
+        if engine == "llama.cpp" and requested is not None:
+            # The implicit llama.cpp slot count on the worker is at most eight.
+            slots = normalize_runtime_positive_int(launch.get("n_parallel")) or 8
+            requested //= slots
+    # This cap can reduce the registered budget while the model is paused.
+    # Live capacity is still verified before serving with the default model.
+    return min(
+        published or ASSISTANT_MIN_CONTEXT,
+        requested if requested is not None else ASSISTANT_MIN_CONTEXT,
+    )
+
+
 def _provision_assistant(
     xinf: httpx.Client,
     *,
@@ -683,8 +716,17 @@ def _provision_assistant(
             _RESOURCE if saved.get("agent_id") else settings.model_alias,
         )
         runtime_context = None
+        verify_default_context = False
         if status.get("reuses_model") and previous.get("model_uid") == uid:
             runtime_context = previous.get("context_window")
+            launch_changed = (
+                saved.get("launch") != launch
+                or bool(saved.get("pending_model"))
+                or previous.get("model_setup_id") != saved.get("setup_id")
+            )
+            verify_default_context = launch_changed or previous.get(
+                "verify_default_context", False
+            )
             if (
                 settings.context_window is not None
                 and settings.context_window != runtime_context
@@ -712,7 +754,13 @@ def _provision_assistant(
                     raise AssistantReuseContextError(
                         "The selected assistant model cannot serve the requested context_window."
                     )
-            if saved.get("launch") != launch or saved.get("pending_model"):
+            if launch_changed:
+                if settings.context_window is None:
+                    runtime_context = _deferred_context_window(launch, runtime_context)
+                    if runtime_context < ASSISTANT_MIN_CONTEXT:
+                        raise AssistantReuseContextError(
+                            f"The assistant needs at least {ASSISTANT_MIN_CONTEXT} context tokens per request."
+                        )
                 # Update the paused reservation without waiting for a model
                 # that cannot start until the administrator selects Default.
                 _ensure_model(
@@ -754,6 +802,7 @@ def _provision_assistant(
                 )
             else:
                 read_context()
+            verify_default_context = runtime_context is not None
             if (
                 settings.context_window is not None
                 and runtime_context is not None
@@ -774,6 +823,7 @@ def _provision_assistant(
             "model_setup_id": saved.get("setup_id"),
             "model_alias": settings.model_alias,
             "context_window": context_window,
+            "verify_default_context": verify_default_context,
             "inference_key_hash": inference_key_hash,
         }
         _write(state_path, saved)

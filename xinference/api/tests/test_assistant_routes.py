@@ -271,6 +271,7 @@ async def test_assistant_settings_are_admin_only_and_disable_existing_sessions(
                     b"assistant-model-key"
                 ).hexdigest(),
                 "context_window": 32768,
+                "verify_default_context": True,
             }
         )
     )
@@ -322,21 +323,23 @@ async def test_assistant_settings_are_admin_only_and_disable_existing_sessions(
         get_model_runtime_info=AsyncMock(
             return_value={"runtime_context_length": 32768}
         ),
+        get_launch_builtin_model_progress_details=AsyncMock(
+            return_value={"assistant_setup_verified": True}
+        ),
         reconcile_assistant_default=AsyncMock(side_effect=reconcile),
     )
 
     async def describe_model(target):
         return assistant.JSONResponse({"model_uid": target, "model_type": "LLM"})
 
-    async def chat(request, reservations, resolve_model, minimum_context_window):
+    async def chat(
+        request,
+        reservations,
+        resolve_model,
+        minimum_context_window,
+        expected_assistant_setup_id,
+    ):
         target = await resolve_model((await request.json())["model"])
-        if minimum_context_window is not None:
-            runtime = await supervisor.get_model_runtime_info(target)
-            issue = assistant.assistant_context_issue(
-                runtime.get("runtime_context_length"), minimum_context_window
-            )
-            if issue:
-                raise assistant.HTTPException(503, issue)
         return assistant.JSONResponse({"model": target})
 
     model_path = "/v1/assistant/inference/v1/models/cluster-assistant"
@@ -459,13 +462,6 @@ async def test_assistant_settings_are_admin_only_and_disable_existing_sessions(
                 await client.get(model_path, headers=inference_headers)
             ).status_code == 503
             assert (
-                await client.post(
-                    chat_path,
-                    headers=inference_headers,
-                    json={"model": "cluster-assistant"},
-                )
-            ).status_code == 503
-            assert (
                 await client.post("/v1/assistant/session", headers=headers["operator"])
             ).status_code == 503
             settings = (
@@ -536,6 +532,27 @@ async def test_assistant_settings_are_admin_only_and_disable_existing_sessions(
         supervisor.reconcile_assistant_default.assert_awaited_with(
             "assistant-model", None, "a" * 32
         )
+        supervisor.get_model_runtime_info.return_value = {
+            "runtime_context_length": 16384
+        }
+        assert (
+            await restarted.get(model_path, headers=inference_headers)
+        ).status_code == 503
+        assert (
+            await restarted.post("/v1/assistant/session", headers=headers["operator"])
+        ).status_code == 503
+        supervisor.get_model_runtime_info.return_value = {
+            "runtime_context_length": 32768
+        }
+        supervisor.get_launch_builtin_model_progress_details.side_effect = (
+            assistant.AssistantAutostartConflict("different owner")
+        )
+        assert (
+            await restarted.get(model_path, headers=inference_headers)
+        ).status_code == 503
+        assert (
+            await restarted.post("/v1/assistant/session", headers=headers["operator"])
+        ).status_code == 503
 
 
 @pytest.mark.asyncio

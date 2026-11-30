@@ -66,6 +66,7 @@ logger = logging.getLogger(__name__)
 
 from ..device_utils import empty_cache
 from .exceptions import (
+    AssistantModelUnavailableError,
     BatchRequestRedirect,
     InvalidModelRequestError,
     ModelNotReadyError,
@@ -561,6 +562,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         model_python_executable: Optional[str] = None,
         worker_status_token: Optional[str] = None,
         replica_admission: Optional[Dict[str, Any]] = None,
+        assistant_setup_id: Optional[str] = None,
     ):
         super().__init__()
         self._generation_python_executable = model_python_executable
@@ -573,6 +575,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         self._supervisor_address = supervisor_address
         self._worker_address = worker_address
         self._replica_model_uid = replica_model_uid
+        self._assistant_setup_id = assistant_setup_id
         self._model = model
         if _is_backend(model, "llm.core", "LLM"):
             from ..model.llm import _ensure_model_metadata
@@ -2120,6 +2123,29 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         from ..request_priority import CHAT_PRIORITY_HINT
 
         self._require_ready()
+        expected_setup_id = kwargs.pop("_expected_assistant_setup_id", None)
+        minimum_context = kwargs.pop("_minimum_context_window", None)
+        if (
+            expected_setup_id is not None
+            and self._assistant_setup_id != expected_setup_id
+        ):
+            raise AssistantModelUnavailableError(
+                "The running model does not belong to this assistant setup."
+            )
+        if minimum_context is not None:
+            from .assistant_settings import assistant_context_issue
+
+            # The request-limit decorator has admitted this chat. Reload
+            # must wait for its serving slot before replacing the engine.
+            try:
+                capacity = await asyncio.wait_for(
+                    self.get_runtime_context_length(), timeout=3
+                )
+            except Exception:
+                capacity = None
+            issue = assistant_context_issue(capacity, minimum_context)
+            if issue:
+                raise AssistantModelUnavailableError(issue)
         self._validate_cache_salt(args, kwargs)
         raw_params = kwargs.get("raw_params")
         args, kwargs = self._prepare_request_priority(
