@@ -1995,6 +1995,15 @@ const zh = {
       audio: '音频模型',
     },
   },
+  assistant: {
+    title: 'Xinference 助手',
+    ask: '问 AI 助手',
+    sessionExpired: '工具授权已失效，请重新连接助手。',
+    reconnect: '重新连接',
+    open: '打开助手',
+    close: '关闭助手',
+    unavailable: '无法打开助手。',
+  },
   common: {
     accessDenied: '访问被拒绝',
     accessDeniedDescription: '您没有访问此页面所需的权限 ({{scope}})。',

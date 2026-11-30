@@ -60,6 +60,7 @@ export function useMenuAuth() {
     hasMonitorView: hasScope('admin', 'monitor:view'),
     hasSettingsRead: hasScope('admin', 'settings:read'),
     canWriteSettings: hasScope('admin', 'settings:write'),
+    hasModelsList: hasScope('admin', 'models:list'),
     hasModelsRead: hasScope('admin', 'models:read'),
     canWriteModels: hasScope('admin', 'models:write'),
     hasCacheList: hasScope('admin', 'cache:list'),

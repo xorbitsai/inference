@@ -15,6 +15,10 @@ Object.assign(globalThis, {
   IS_REACT_ACT_ENVIRONMENT: true,
 });
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: dom.window.navigator });
+Object.defineProperty(window, 'matchMedia', {
+  configurable: true,
+  value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+});
 for (const key of [
   'Element',
   'HTMLElement',
@@ -249,6 +253,7 @@ it('keeps form state across same-user token rotation, transient errors and metad
         pendingProfile ? await pendingProfile : { permissions: ['admin'], source: 'local' }
       ) as T;
     }
+    if (url === '/v1/assistant') return { enabled: false } as T;
     return {} as T;
   };
   const host = document.createElement('div');

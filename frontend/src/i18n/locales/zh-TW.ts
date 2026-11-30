@@ -1805,6 +1805,15 @@ const zhTW = {
       audio: '音訊模型',
     },
   },
+  assistant: {
+    title: 'Xinference 助理',
+    ask: '問 AI 助理',
+    sessionExpired: '工具授權已失效，請重新連線到助理。',
+    reconnect: '重新連線',
+    open: '開啟助理',
+    close: '關閉助理',
+    unavailable: '無法開啟助理。',
+  },
   common: {
     accessDenied: '訪問被拒絕',
     accessDeniedDescription: '您沒有訪問此頁面所需的許可權 ({{scope}})。',

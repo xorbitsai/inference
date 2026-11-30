@@ -2,17 +2,23 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, it } from 'node:test';
 import React, { act } from 'react';
+import axios from 'axios';
 // @ts-expect-error -- jsdom has no declarations in this dependency tree.
 import { JSDOM } from 'jsdom';
 import type { Root } from 'react-dom/client';
 import type { Locale } from '@/types/common';
 import type { NavigationExtension, NavigationGroupExtension } from '@/lib/ui-extensions';
 
-const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost' });
+const dom = new JSDOM('<!doctype html><html><body></body></html>', {
+  url: 'http://localhost',
+  pretendToBeVisual: true,
+});
 Object.assign(globalThis, {
   window: dom.window,
   document: dom.window.document,
+  Event: dom.window.Event,
   localStorage: dom.window.localStorage,
+  sessionStorage: dom.window.sessionStorage,
   IS_REACT_ACT_ENVIRONMENT: true,
   requestAnimationFrame: (callback: FrameRequestCallback) => setTimeout(callback, 0),
   cancelAnimationFrame: (id: number) => clearTimeout(id),
@@ -23,14 +29,20 @@ Object.assign(globalThis, {
   },
 });
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: dom.window.navigator });
+let compactMode = false;
+Object.defineProperty(window, 'matchMedia', {
+  configurable: true,
+  value: () => ({ matches: compactMode, addEventListener() {}, removeEventListener() {} }),
+});
 for (const key of Reflect.ownKeys(dom.window)) {
   if (!(key in globalThis))
     Object.defineProperty(globalThis, key, Object.getOwnPropertyDescriptor(dom.window, key)!);
 }
 const { createRoot } = require('react-dom/client') as typeof import('react-dom/client');
+let pathname: string;
 require('next/navigation');
 require.cache[require.resolve('next/navigation')]!.exports = {
-  usePathname: () => '/custom-job',
+  usePathname: () => pathname,
   useRouter: () => ({ push() {}, replace() {} }),
 };
 require('next/link');
@@ -45,7 +57,7 @@ require.cache[require.resolve('next/image')]!.exports = {
   __esModule: true,
   default: () => <span />,
 };
-let locale: Locale, isAdmin: boolean;
+let locale: Locale, isAdmin: boolean, hasModelsList: boolean;
 const hidden = new Set<string>();
 require('@/contexts/i18n-context');
 require.cache[require.resolve('@/contexts/i18n-context')]!.exports = {
@@ -61,16 +73,28 @@ require.cache[require.resolve('@/contexts/global-context')]!.exports = {
 };
 require('@/hooks/use-menu-auth');
 require.cache[require.resolve('@/hooks/use-menu-auth')]!.exports = {
-  useMenuAuth: () => ({ isAdmin, hasPageAccess: (path: string) => !hidden.has(path) }),
+  useMenuAuth: () => ({
+    isAdmin,
+    hasModelsList,
+    permissionsReady: true,
+    hasPageAccess: (path: string) => !hidden.has(path),
+  }),
 };
 const extensions = require('@/lib/ui-extensions') as typeof import('@/lib/ui-extensions');
 const items = extensions.navigationExtensions as NavigationExtension[];
 const groups = extensions.navigationGroupExtensions as NavigationGroupExtension[];
 const { Sidebar } = require('./sidebar') as typeof import('./sidebar');
+const { LayoutContent } = require('./layout-content') as typeof import('./layout-content');
+const { default: PageContainer } =
+  require('@/components/ui/page-container') as typeof import('@/components/ui/page-container');
+const { default: request } = require('@/lib/request') as typeof import('@/lib/request');
 let host: HTMLDivElement, root: Root;
 beforeEach(() => {
+  pathname = '/custom-job';
   locale = 'zh';
   isAdmin = true;
+  hasModelsList = true;
+  compactMode = false;
   hidden.clear();
   items.length = groups.length = 0;
   host = document.body.appendChild(document.createElement('div'));
@@ -79,6 +103,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
+  sessionStorage.clear();
   items.length = groups.length = 0;
 });
 async function render() {
@@ -126,4 +151,277 @@ it('filters restricted items before removing empty sections and retains collapse
   assert.ok(!host.querySelector('nav')!.textContent!.includes('Empty'));
   await act(async () => host.querySelector<HTMLButtonElement>('button')!.click());
   assert.equal(host.querySelector('a[href="/custom-job"]')!.getAttribute('aria-label'), '任务入口');
+});
+
+it('puts the assistant in each page header and keeps its Widget mounted on navigation', async () => {
+  const get = request.get;
+  const post = request.post;
+  let sessions = 0;
+  const renewals: unknown[] = [];
+  request.get = (async () => ({ enabled: true })) as typeof request.get;
+  request.post = (async (path: string, data: unknown) => {
+    if (path === '/v1/assistant/session/renew') {
+      renewals.push(data);
+      return;
+    }
+    sessions += 1;
+    return {
+      widget_url: 'https://xagent.example/widget/chat/1#embed_ticket=example',
+      session_id: 'example-session',
+    };
+  }) as typeof request.post;
+
+  async function renderRoute(path: string, title: string) {
+    pathname = path;
+    await act(async () => {
+      root.render(
+        <LayoutContent>
+          <PageContainer key={path} title={title} extraContent={<button>Page action</button>}>
+            Page content
+          </PageContainer>
+        </LayoutContent>
+      );
+    });
+  }
+
+  const getLauncher = () => host.querySelector<HTMLButtonElement>('main header [aria-expanded]')!;
+
+  try {
+    await renderRoute('/launch-model/llm', 'Launch models');
+    const launcher = getLauncher();
+    assert.ok(launcher);
+    assert.equal(launcher.getAttribute('aria-label'), 'assistant.ask');
+    assert.equal(launcher.closest('header')?.querySelector('h1')?.textContent, 'Launch models');
+    assert.equal(launcher.nextElementSibling?.textContent, 'Page action');
+    assert.equal(launcher.getAttribute('aria-expanded'), 'false');
+    await act(async () => launcher.click());
+    const panel = document.getElementById(launcher.getAttribute('aria-controls')!);
+    assert.ok(panel);
+    assert.equal(panel.closest('main'), null);
+    const iframe = panel.querySelector('iframe')!;
+    assert.equal(iframe.src, 'https://xagent.example/widget/chat/1#embed_ticket=example');
+
+    await renderRoute('/running-model', 'Running models');
+    const nextLauncher = getLauncher();
+    assert.equal(
+      nextLauncher.closest('header')?.querySelector('h1')?.textContent,
+      'Running models'
+    );
+    assert.equal(nextLauncher.getAttribute('aria-label'), 'assistant.close');
+    assert.equal(nextLauncher.getAttribute('aria-expanded'), 'true');
+    assert.equal(nextLauncher.getAttribute('aria-controls'), panel.id);
+    assert.equal(host.querySelector('iframe'), iframe);
+    assert.equal(sessions, 1);
+    assert.deepEqual(renewals, [{ session_id: 'example-session' }]);
+    await act(async () => window.dispatchEvent(new window.Event('focus')));
+    assert.deepEqual(renewals, [
+      { session_id: 'example-session' },
+      { session_id: 'example-session' },
+    ]);
+    assert.equal(host.querySelector('iframe'), iframe);
+
+    async function sendFromWidget(origin: string, type = 'widget_close') {
+      await act(async () => {
+        window.dispatchEvent(
+          new window.MessageEvent('message', {
+            origin,
+            source: iframe.contentWindow,
+            data: { xagent: true, v: 1, type },
+          })
+        );
+      });
+    }
+
+    await sendFromWidget('https://other.example');
+    assert.equal(nextLauncher.getAttribute('aria-expanded'), 'true');
+    await sendFromWidget('https://xagent.example', 'widget_escape');
+    assert.equal(nextLauncher.getAttribute('aria-expanded'), 'true');
+    await sendFromWidget('https://xagent.example');
+    assert.equal(nextLauncher.getAttribute('aria-expanded'), 'false');
+    assert.equal(host.querySelector('iframe'), null);
+    await act(async () => window.dispatchEvent(new window.Event('focus')));
+    assert.equal(renewals.length, 2);
+  } finally {
+    request.get = get;
+    request.post = post;
+  }
+});
+
+for (const closeDuringRefresh of [false, true]) {
+  it(
+    closeDuringRefresh
+      ? 'does not create an assistant session after the panel closes during refresh'
+      : 'refreshes a near-expiry access token before creating the assistant session',
+    async (context) => {
+      const payload = Buffer.from(
+        JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 30 })
+      ).toString('base64url');
+      sessionStorage.setItem('token', `header.${payload}.signature`);
+      sessionStorage.setItem('refresh_token', 'refresh-token');
+      let finishRefresh!: () => void;
+      const refreshGate = new Promise<void>((resolve) => {
+        finishRefresh = resolve;
+      });
+      const refresh = context.mock.method(axios, 'post', async (url: string) => {
+        assert.ok(url.endsWith('/v1/auth/refresh'));
+        await refreshGate;
+        return { data: { access_token: 'new-token' } };
+      });
+      context.mock.method(request, 'get', async () => ({ enabled: true }));
+      const sessionTokens: (string | null)[] = [];
+      context.mock.method(request, 'post', async (path: string) => {
+        assert.equal(path, '/v1/assistant/session');
+        sessionTokens.push(sessionStorage.getItem('token'));
+        return { widget_url: 'https://xagent.example/widget/chat/1' };
+      });
+
+      await act(async () => {
+        root.render(
+          <LayoutContent>
+            <PageContainer title="Models">Page content</PageContainer>
+          </LayoutContent>
+        );
+      });
+      const launcher = host.querySelector<HTMLButtonElement>('main header [aria-expanded]')!;
+      await act(async () => launcher.click());
+      assert.equal(refresh.mock.callCount(), 1);
+      assert.deepEqual(sessionTokens, []);
+
+      if (closeDuringRefresh) await act(async () => launcher.click());
+      await act(async () => finishRefresh());
+      assert.deepEqual(sessionTokens, closeDuringRefresh ? [] : ['new-token']);
+      assert.equal(Boolean(host.querySelector('iframe')), !closeDuringRefresh);
+    }
+  );
+}
+
+it('keeps one-minute assistant access valid in a hidden tab', async (context) => {
+  const startedAt = Date.UTC(2026, 0, 1);
+  context.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: startedAt });
+  const delegationLifetime = 60_000;
+  const ticketDelay = 2_000;
+  let tokenExpiresAt = startedAt + delegationLifetime;
+  function accessToken() {
+    const payload = Buffer.from(JSON.stringify({ exp: tokenExpiresAt / 1000 })).toString(
+      'base64url'
+    );
+    return `header.${payload}.signature`;
+  }
+  sessionStorage.setItem('token', accessToken());
+  sessionStorage.setItem('refresh_token', 'refresh-token');
+  context.mock.method(axios, 'post', async () => {
+    tokenExpiresAt = Date.now() + delegationLifetime;
+    return { data: { access_token: accessToken() } };
+  });
+  context.mock.method(request, 'get', async () => ({ enabled: true }));
+  let delegatedUntil = 0;
+  let sessionCreations = 0;
+  const renewals: { body: unknown; time: number; previousExpiry: number }[] = [];
+  context.mock.method(request, 'post', async (path: string, body: unknown) => {
+    if (path === '/v1/assistant/session') {
+      sessionCreations += 1;
+      delegatedUntil = tokenExpiresAt;
+      await new Promise((resolve) => setTimeout(resolve, ticketDelay));
+      return { widget_url: 'https://xagent.example/widget/chat/1', session_id: 'existing-session' };
+    }
+    assert.equal(path, '/v1/assistant/session/renew');
+    renewals.push({ body, time: Date.now(), previousExpiry: delegatedUntil });
+    delegatedUntil = tokenExpiresAt;
+  });
+
+  await act(async () => {
+    root.render(
+      <LayoutContent>
+        <PageContainer title="Models">Page content</PageContainer>
+      </LayoutContent>
+    );
+  });
+  const launcher = host.querySelector<HTMLButtonElement>('main header [aria-expanded]')!;
+  await act(async () => launcher.click());
+  assert.equal(renewals.length, 0);
+  await act(async () => context.mock.timers.tick(ticketDelay));
+  assert.equal(renewals.length, 1);
+  assert.equal(renewals[0].time, startedAt + ticketDelay);
+
+  context.mock.getter(document, 'visibilityState', () => 'hidden');
+  await act(async () => context.mock.timers.tick(delegationLifetime / 2));
+  await act(async () => context.mock.timers.tick(delegationLifetime / 2));
+  assert.equal(sessionCreations, 1);
+  assert.equal(renewals.length, 3);
+  for (const { body, time, previousExpiry } of renewals) {
+    assert.deepEqual(body, { session_id: 'existing-session' });
+    assert.ok(time < previousExpiry);
+  }
+});
+
+it('closes the compact assistant on Escape from its own Widget iframe', async (context) => {
+  compactMode = true;
+  context.mock.method(request, 'get', async () => ({ enabled: true }));
+  context.mock.method(request, 'post', async () => ({
+    widget_url: 'https://xagent.example/widget/chat/1',
+  }));
+  await act(async () => {
+    root.render(
+      <LayoutContent>
+        <PageContainer title="Models">Page content</PageContainer>
+      </LayoutContent>
+    );
+  });
+  const launcher = host.querySelector<HTMLButtonElement>('main header [aria-expanded]')!;
+  await act(async () => launcher.click());
+  const iframe = host.querySelector('iframe')!;
+  assert.equal(iframe.closest('aside')?.getAttribute('aria-modal'), 'true');
+
+  async function sendEscape(origin: string, source: Window | null) {
+    await act(async () => {
+      window.dispatchEvent(
+        new window.MessageEvent('message', {
+          origin,
+          source,
+          data: { xagent: true, v: 1, type: 'widget_escape' },
+        })
+      );
+    });
+  }
+  await sendEscape('https://other.example', iframe.contentWindow);
+  await sendEscape('https://xagent.example', window);
+  assert.equal(host.querySelector('iframe'), iframe);
+
+  await sendEscape('https://xagent.example', iframe.contentWindow);
+  assert.equal(host.querySelector('iframe'), null);
+  assert.equal(launcher.getAttribute('aria-expanded'), 'false');
+});
+
+it('shows the assistant only when model list access and the integration are available', async () => {
+  const get = request.get;
+  let availabilityChecks = 0;
+  request.get = (async () => {
+    availabilityChecks += 1;
+    return { enabled: false };
+  }) as typeof request.get;
+
+  async function renderPage() {
+    await act(async () => {
+      root.render(
+        <LayoutContent>
+          <PageContainer title="Models">Page content</PageContainer>
+        </LayoutContent>
+      );
+    });
+  }
+
+  try {
+    isAdmin = false;
+    hasModelsList = false;
+    await renderPage();
+    assert.equal(availabilityChecks, 0);
+    assert.equal(host.querySelector('main header [aria-expanded]'), null);
+
+    hasModelsList = true;
+    await renderPage();
+    assert.equal(availabilityChecks, 1);
+    assert.equal(host.querySelector('main header [aria-expanded]'), null);
+  } finally {
+    request.get = get;
+  }
 });
