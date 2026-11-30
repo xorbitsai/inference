@@ -591,11 +591,17 @@ def test_installer_prepares_an_isolated_xagent_before_stopping_xinference(
     assert sum(call[0] == "xagent" for call in installer.calls) == 1
 
 
+@pytest.mark.parametrize("registered", [False, True])
 def test_installer_hands_native_assistant_credentials_over_stdin(
-    installer, monkeypatch
+    installer, monkeypatch, registered
 ):
     installer.mode = "user"
     installer.assistant_config = installer.root / "assistant.json"
+    if registered:
+        installer.config = {
+            "registered": True,
+            "command": ["--assistant-config", str(installer.assistant_config)],
+        }
     credentials = {"username": "existing-admin", "password": "private-password"}
     installer.env.update(
         XINFERENCE_ASSISTANT_ADMIN_USERNAME=credentials["username"],
@@ -612,6 +618,11 @@ def test_installer_hands_native_assistant_credentials_over_stdin(
     installer.configure()
     args, payload = requests[0]
     assert "--assistant-credentials-stdin" in args
-    assert "--assistant-config" in args
+    if registered:
+        assert args[0] == "start"
+        assert len(requests) == 1
+    else:
+        assert args[0] == "install"
+        assert "--assistant-config" in args
     assert all(credentials["password"] not in arg for arg in args)
     assert json.loads(payload) == credentials

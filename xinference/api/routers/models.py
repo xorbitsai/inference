@@ -114,6 +114,13 @@ def register_routes(api: "RESTfulAPI") -> None:
         ) -> Response:
             return await api.upsert_autostart_model(request, user)
 
+        @router.post("/v1/autostart/models/assistant-claim", include_in_schema=False)
+        async def claim_assistant_autostart_model(
+            request: Request,
+            user: Any = Security(auth, scopes=["models:write"]),
+        ) -> Response:
+            return await api.upsert_autostart_model(request, user, assistant_claim=True)
+
         get_autostart_config_handler = get_autostart_config_handler_authed
         upsert_autostart_model_handler = upsert_autostart_model_handler_authed
     else:

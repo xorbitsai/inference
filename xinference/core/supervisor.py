@@ -18,6 +18,7 @@ import inspect
 import itertools
 import json
 import os
+import re
 import signal
 import time
 import typing
@@ -1997,12 +1998,35 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
         normalized_entry = normalize_autostart_model_entry(entry)
         model_uid = normalized_entry["launch"]["model_uid"]
+        setup_id = entry.get("_assistant_setup_id")
         async with self._autostart_store_lock:
-            await self._run_in_executor(
-                self._launch_history_store.upsert_autostart,
-                normalized_entry,
-                username,
-            )
+            if setup_id is None:
+                await self._run_in_executor(
+                    self._launch_history_store.upsert_autostart,
+                    normalized_entry,
+                    username,
+                )
+            else:
+                if (
+                    not isinstance(setup_id, str)
+                    or not re.fullmatch(r"[a-f0-9]{32}", setup_id)
+                    or not normalized_entry["enabled"]
+                ):
+                    raise ValueError("Invalid assistant autostart reservation.")
+                claim = getattr(
+                    self._launch_history_store, "claim_assistant_autostart", None
+                )
+                if claim is None:
+                    raise ValueError(
+                        "This launch history store does not support assistant autostart reservation."
+                    )
+                await self._run_in_executor(
+                    claim,
+                    normalized_entry,
+                    username,
+                    setup_id,
+                    await self._autostart_model_is_active(model_uid),
+                )
             if self._assistant_autostart_replacement == model_uid:
                 self._assistant_autostart_replacement = None
             self._autostart_model_states.pop(model_uid, None)

@@ -89,9 +89,10 @@ class AssistantSettings(BaseModel):
                 quantization="Q4_K_M",
                 n_gpu=None,
                 n_gpu_layers=-1 if sys.platform == "darwin" else 0,
-                n_ctx=65536,
                 n_parallel=1,
             )
+            if self.model.get("context_length") is None:
+                launch["n_ctx"] = 65536
         return normalize_launch_payload({**launch, **self.model})
 
 
@@ -285,8 +286,15 @@ def _ensure_model(
     old_launch = saved.get("launch")
     owned = old_launch is not None and old_launch["model_uid"] == uid
     key = saved.get("model_key") if owned else None
+    pending = saved.get("pending_model")
+    if pending:
+        if pending["launch"] != launch:
+            raise click.ClickException(
+                "Finish the pending assistant model setup with its original launch configuration before changing it."
+            )
+        key = pending["model_key"]
     autostart_enabled = False
-    if key:
+    if key and not pending:
         summary = xinf.get("/v1/autostart/models/summary", headers=_bearer(key))
         if summary.status_code in (401, 403):
             key = None
@@ -296,9 +304,9 @@ def _ensure_model(
                 for item in summary.json()["models"]
             )
 
-    if old_launch != launch or not key or not autostart_enabled:
+    if pending or old_launch != launch or not key or not autostart_enabled:
         admin = _xinference_login(xinf, admin_file)
-        if not owned:
+        if not pending and not owned:
             summary = _request(
                 xinf, "GET", "/v1/autostart/models/summary", headers=admin
             )
@@ -306,7 +314,7 @@ def _ensure_model(
                 raise click.ClickException(
                     f"Model UID {uid} already has an autostart entry. Choose an unused assistant model UID."
                 )
-        if old_launch != launch:
+        if not pending and old_launch != launch:
             details = _request(xinf, "GET", f"/v1/models/{uid}/progress", headers=admin)
             if details["replicas"]:
                 raise click.ClickException(
@@ -330,16 +338,41 @@ def _ensure_model(
                     ],
                 },
             )["key"]
-        _request(
-            xinf,
-            "POST",
-            "/v1/autostart/models",
-            headers=admin,
-            json={"enabled": True, "launch": launch},
-        )
+        entry = {"enabled": True, "launch": launch}
+        if not owned:
+            if not pending:
+                pending = {
+                    "launch": launch,
+                    "model_key": key,
+                    "setup_id": secrets.token_hex(16),
+                }
+                saved["pending_model"] = pending
+                _write(state_path, saved)
+            response = xinf.post(
+                "/v1/autostart/models/assistant-claim",
+                headers=admin,
+                json={**entry, "setup_id": pending["setup_id"]},
+            )
+            if response.status_code == 409:
+                saved.pop("pending_model")
+                _write(state_path, saved)
+                raise click.ClickException(
+                    f"Model UID {uid} is already in use. Choose an unused assistant model UID."
+                )
+            if response.status_code == 404:
+                raise click.ClickException(
+                    "The target Xinference cluster needs an upgrade to support assistant model setup."
+                )
+            if not response.is_success:
+                raise click.ClickException(
+                    f"Assistant model reservation returned HTTP {response.status_code}."
+                )
+        else:
+            _request(xinf, "POST", "/v1/autostart/models", headers=admin, json=entry)
         if old_launch and not owned:
             old_uid = old_launch["model_uid"]
             _request(xinf, "DELETE", f"/v1/autostart/models/{old_uid}", headers=admin)
+        saved.pop("pending_model", None)
         saved.update(launch=launch, model_key=key)
         _write(state_path, saved)
 
@@ -363,9 +396,10 @@ def _ensure_xagent(
     managed: bool,
     saved: dict[str, Any],
     state_path: Path,
-    launch: dict[str, Any],
+    model_uid: str,
     model_key: str,
     xinference_url: str,
+    context_window: Optional[int],
     protect_agent: Callable[[int], None],
 ) -> int:
     if managed and not os.getenv("XAGENT_ASSISTANT_ADMIN_PASSWORD"):
@@ -399,10 +433,10 @@ def _ensure_xagent(
     models = _request(xagent, "GET", "/v1/models", headers=management)
     model = next((item for item in models if item["model_id"] == resource), None)
     desired_model = {
-        "model_name": launch["model_uid"],
+        "model_name": model_uid,
         "base_url": xinference_url,
         "api_key": model_key,
-        "context_window": launch.get("n_ctx"),
+        "context_window": context_window,
         "abilities": ["chat", "tool_calling"],
     }
     if model:
@@ -587,15 +621,36 @@ def _provision_assistant(
             processes,
             admin_file=state_path.parent / "admin.json" if settings.bootstrap else None,
         )
+        uid = launch["model_uid"]
+        context_window = None
+
+        def read_context() -> bool:
+            nonlocal context_window
+            runtime = _request(
+                xinf, "GET", f"/v1/models/{uid}/runtime", headers=_bearer(key)
+            )
+            context_window = runtime.get("runtime_context_length")
+            return context_window is not None
+
+        if str(launch.get("model_engine", "")).lower() == "llama.cpp":
+            _wait(
+                read_context,
+                settings.startup_timeout,
+                processes,
+                "the assistant model's serving context",
+            )
+        else:
+            read_context()
         try:
             agent_id = _ensure_xagent(
                 xagent,
                 managed or settings.bootstrap,
                 saved,
                 state_path,
-                launch,
+                uid,
                 key,
                 xinference_url,
+                context_window,
                 protect_agent,
             )
             _wait(

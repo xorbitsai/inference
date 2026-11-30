@@ -415,6 +415,27 @@ def test_upsert_autostart_keeps_model_uid_globally_unique(store):
     assert sum(1 for row in rows if row["autostart_enabled"]) == 1
 
 
+def test_assistant_claim_cannot_take_over_an_autostart_registered_after_preflight(
+    store,
+):
+    from xinference.core.launch_history_store import AssistantAutostartConflict
+
+    foreign = {"launch": {"model_name": "foreign", "model_uid": "shared"}}
+    assistant = {"launch": {"model_name": "assistant", "model_uid": "shared"}}
+    store.upsert_autostart(foreign, "other")
+    with pytest.raises(AssistantAutostartConflict, match="already in use"):
+        store.claim_assistant_autostart(assistant, "admin", "f" * 32, False)
+    assert store.list_autostart()[0]["launch"] == foreign["launch"]
+
+    store.remove_autostart("shared")
+    with pytest.raises(AssistantAutostartConflict, match="already in use"):
+        store.claim_assistant_autostart(assistant, "admin", "f" * 32, True)
+    store.claim_assistant_autostart(assistant, "admin", "f" * 32, False)
+    store.claim_assistant_autostart(assistant, "admin", "f" * 32, True)
+    assert "autostart_setup_id" not in store.list(model_name="assistant")[0]
+    assert store.list_autostart()[0]["launch"] == assistant["launch"]
+
+
 def test_upsert_autostart_disabled_entry_clears_existing_autostart(store):
     store.upsert_autostart(
         {"launch": {"model_name": "llama", "model_uid": "uid-1"}},

@@ -2622,17 +2622,31 @@ class RESTfulAPI(CancelMixin):
             raise HTTPException(status_code=500, detail=str(e))
 
     async def upsert_autostart_model(
-        self, request: Request, user: Optional[Any] = None
+        self,
+        request: Request,
+        user: Optional[Any] = None,
+        *,
+        assistant_claim: bool = False,
     ) -> JSONResponse:
+        from ..core.launch_history_store import AssistantAutostartConflict
+
         try:
             if isinstance(user, dict):
                 username = user.get("username", "")
             else:
                 username = getattr(user, "username", "") if user else ""
+            entry = await request.json()
+            if isinstance(entry, dict):
+                if assistant_claim:
+                    entry["_assistant_setup_id"] = entry.get("setup_id") or ""
+                else:
+                    entry.pop("_assistant_setup_id", None)
             config = await (await self._get_supervisor_ref()).upsert_autostart_model(
-                await request.json(), username=username
+                entry, username=username
             )
             return JSONResponse(content=config)
+        except AssistantAutostartConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as ve:
             logger.error(str(ve), exc_info=True)
             raise HTTPException(status_code=400, detail=str(ve))

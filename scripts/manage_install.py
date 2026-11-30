@@ -247,7 +247,7 @@ class Installer:
             command.append("--system")
         command.extend(args)
         if self.mode == "system" and os.name != "nt" and os.geteuid() != 0:
-            if args and args[0] == "stop":
+            if (args and args[0] == "stop") or input_text is not None:
                 subprocess.run(["sudo", "-v"], check=True)
             command = ["sudo", *command]
         if input_text is not None:
@@ -429,8 +429,20 @@ class Installer:
     def configure(self):
         if self.mode == "none":
             return
-        if not self.config or not self.config.get("registered"):
-            config = self.config or {}
+        config = self.config or {}
+        registered = config.get("registered")
+        previous_command = config.get("command", [])
+        password = self.env.get("XINFERENCE_ASSISTANT_ADMIN_PASSWORD")
+        credentials = None
+        if password:
+            username = self.env.get("XINFERENCE_ASSISTANT_ADMIN_USERNAME") or "admin"
+            credentials = json.dumps(
+                {
+                    "username": username,
+                    "password": password,
+                }
+            )
+        if not registered:
             args = [
                 "install",
                 "--host",
@@ -441,7 +453,6 @@ class Installer:
             home = config.get("home", self.env.get("XINFERENCE_HOME"))
             if home:
                 args.extend(["--home", str(Path(home).expanduser().absolute())])
-            previous_command = config.get("command", [])
             if "--assistant-config" in previous_command:
                 args.extend(
                     previous_command[previous_command.index("--assistant-config") :][:2]
@@ -453,23 +464,23 @@ class Installer:
 
                 args.extend(["--user", config.get("user", getpass.getuser())])
             self.created_service = not self.config
-            password = self.env.get("XINFERENCE_ASSISTANT_ADMIN_PASSWORD")
-            if "--assistant-config" in args and password:
+            if "--assistant-config" in args and credentials:
                 args.append("--assistant-credentials-stdin")
-                credentials = json.dumps(
-                    {
-                        "username": self.env.get("XINFERENCE_ASSISTANT_ADMIN_USERNAME") or "admin",
-                        "password": password,
-                    }
-                )
                 result = self.service(*args, input_text=credentials)
             else:
                 result = self.service(*args)
             print(result.stderr, file=sys.stderr, end="", flush=True)
             print(result.stdout, end="", flush=True)
         if self.start:
+            args = ["start", "--timeout", str(self.timeout)]
+            if registered and "--assistant-config" in previous_command and credentials:
+                result = self.service(
+                    *args, "--assistant-credentials-stdin", input_text=credentials
+                )
+            else:
+                result = self.service(*args)
             print(
-                self.service("start", "--timeout", str(self.timeout)).stdout,
+                result.stdout,
                 end="",
                 flush=True,
             )
