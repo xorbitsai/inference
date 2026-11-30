@@ -184,7 +184,7 @@ def test_native_context_limit_and_empty_input():
         apply_chat_template=Mock(return_value=processor_inputs(32769))
     )
     model._model = Mock()
-    with pytest.raises(ValueError, match="exceeds 32768"):
+    with pytest.raises(InvalidModelRequestError, match="exceeds 32768"):
         model._rerank_nemotron(["doc"], ["q"], True)
     model._model.assert_not_called()
     assert model._rerank_nemotron([], [], False) == []
@@ -213,7 +213,7 @@ async def test_native_context_limit_failure_isolated_in_shared_batch():
         return_exceptions=True,
     )
 
-    assert isinstance(failed, ValueError)
+    assert isinstance(failed, InvalidModelRequestError)
     assert "exceeds 32768" in str(failed)
     assert valid["results"] == [
         {"index": 0, "relevance_score": -1.0, "document": {"text": "short document"}}
@@ -400,7 +400,7 @@ async def test_vllm_context_limit_failure_isolated_in_shared_batch(
         return_exceptions=True,
     )
 
-    assert isinstance(rejected, ValueError)
+    assert isinstance(rejected, InvalidModelRequestError)
     assert short["results"][0]["relevance_score"] == -1.0
     assert short["meta"]["tokens"]["input_tokens"] == 1
     assert at_limit["results"][0]["document"]["text"] == boundary

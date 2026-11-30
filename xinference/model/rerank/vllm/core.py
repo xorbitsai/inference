@@ -11,6 +11,7 @@ from typing import Any, List, Optional, Tuple, Union
 
 from xoscar import extensible
 
+from ....core.exceptions import InvalidModelRequestError
 from ....core.replica_load import EngineLoad
 from ....device_utils import empty_cache, is_vacc_available
 from ....types import Document, DocumentObj, Meta, Rerank, RerankTokens
@@ -271,7 +272,7 @@ class VLLMRerankModel(RerankModel, BatchMixin):
             token_count = len(rendered["prompt_token_ids"])
             max_model_len = self._model.model_config.max_model_len
             if token_count > max_model_len:
-                raise ValueError(
+                raise InvalidModelRequestError(
                     f"Nemotron reranker input uses {token_count} tokens, exceeding "
                     f"vLLM max_model_len={max_model_len}; shorten the text or resize the image"
                 )
