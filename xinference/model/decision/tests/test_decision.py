@@ -132,6 +132,10 @@ def test_http_engines_use_native_systemone_and_return_public_model_id(tmp_path, 
     command = model._command(1234, "key")
     assert command[2].startswith("vllm." if engine == "vLLM" else "sglang.")
     assert command[-2:] == ["--served-model-name", "decision-service-0"]
+    if engine == "SGLang":
+        assert command[command.index("--mem-fraction-static") + 1] == "0.88"
+    else:
+        assert "--mem-fraction-static" not in command
 
     def handle(request):
         assert request.url.path == "/v1/systemone"
@@ -142,6 +146,15 @@ def test_http_engines_use_native_systemone_and_return_public_model_id(tmp_path, 
     model._client = Client(base_url="http://127.0.0.1", transport=MockTransport(handle))
     assert model.decide(REQUEST)["model"] == REQUEST["model"]
     model.stop()
+
+
+def test_sglang_static_memory_fraction_can_be_overridden(tmp_path):
+    spec = core.match_decision_spec("clef-flash", "SGLang")
+    model = HTTPDecisionModel("replica", str(tmp_path), spec, mem_fraction_static=0.91)
+    command = model._command(1234, "key")
+    assert command[command.index("--mem-fraction-static") + 1] == "0.91"
+    with pytest.raises(ValueError, match="mem_fraction_static"):
+        HTTPDecisionModel("replica", str(tmp_path), spec, mem_fraction_static=1)
 
 
 def test_http_engine_invalid_input_is_client_error(tmp_path):

@@ -36,6 +36,8 @@ Clef Flash supports the following engines. Xinference can install their dependen
      - 8-bit MLX
      - mlx-vlm 0.8.1 or newer on Apple Silicon
 
+For SGLang, the static GPU memory fraction for weights and caches defaults to 0.88. Set ``--mem_fraction_static`` at launch to tune this budget.
+
 The GGUF vision projector is required for images. The built-in GGUF registration downloads it with the weights. For a local GGUF path, place the projector next to the weights.
 
 Ask a decision question

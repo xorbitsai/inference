@@ -53,6 +53,9 @@ msgstr "8 位 MLX"
 msgid "mlx-vlm 0.8.1 or newer on Apple Silicon"
 msgstr "Apple Silicon，mlx-vlm 0.8.1 或更新版本"
 
+msgid "For SGLang, the static GPU memory fraction for weights and caches defaults to 0.88. Set ``--mem_fraction_static`` at launch to tune this budget."
+msgstr "SGLang 默认将 0.88 作为权重和缓存的静态显存比例。启动模型时可通过 ``--mem_fraction_static`` 调整这一比例。"
+
 msgid "The GGUF vision projector is required for images. The built-in GGUF registration downloads it with the weights. For a local GGUF path, place the projector next to the weights."
 msgstr "处理图片需要 GGUF 视觉投影器。内置 GGUF 注册会随权重下载该文件。使用本地 GGUF 路径时，请将投影器放在权重的同一目录。"
 

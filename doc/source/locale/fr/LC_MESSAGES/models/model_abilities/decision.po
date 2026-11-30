@@ -53,6 +53,9 @@ msgstr "MLX 8 bits"
 msgid "mlx-vlm 0.8.1 or newer on Apple Silicon"
 msgstr "mlx-vlm 0.8.1 ou ultérieur sur Apple Silicon"
 
+msgid "For SGLang, the static GPU memory fraction for weights and caches defaults to 0.88. Set ``--mem_fraction_static`` at launch to tune this budget."
+msgstr "Pour SGLang, la fraction de mémoire GPU réservée aux poids et aux caches est de 0,88 par défaut. Utilisez ``--mem_fraction_static`` au lancement pour ajuster ce budget."
+
 msgid "The GGUF vision projector is required for images. The built-in GGUF registration downloads it with the weights. For a local GGUF path, place the projector next to the weights."
 msgstr "Le projecteur visuel GGUF est requis pour les images. L’enregistrement GGUF intégré le télécharge avec les poids. Pour un chemin GGUF local, placez le projecteur à côté des poids."
 

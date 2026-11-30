@@ -80,8 +80,15 @@ class DecisionModel:
 class HTTPDecisionModel(DecisionModel):
     """Manage the upstream serving engine inside a normal Xinference replica."""
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, mem_fraction_static: float = 0.88, **kwargs):
         super().__init__(*args, **kwargs)
+        if self.model_family.model_engine == "SGLang" and (
+            isinstance(mem_fraction_static, bool)
+            or not isinstance(mem_fraction_static, (int, float))
+            or not 0 < mem_fraction_static < 1
+        ):
+            raise ValueError("SGLang mem_fraction_static must be between 0 and 1.")
+        self._mem_fraction_static = mem_fraction_static
         self._process: Optional[subprocess.Popen] = None
         self._client: Optional[httpx.Client] = None
 
@@ -106,6 +113,8 @@ class HTTPDecisionModel(DecisionModel):
                 str(self.model_path),
                 "--context-length",
                 str(self.max_model_len),
+                "--mem-fraction-static",
+                str(self._mem_fraction_static),
             ]
         return [
             *command,
