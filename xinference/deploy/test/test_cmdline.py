@@ -1080,6 +1080,27 @@ def test_assistant_default_launch_preserves_explicit_cpu_placement():
     assert "n_gpu" in config and config["n_gpu"] is None
 
 
+def test_pending_or_failed_assistant_retains_the_widget_binding(monkeypatch, tmp_path):
+    from ...api.routers.assistant import _configured_agent_id
+    from ..assistant_stack import _update_binding
+
+    monkeypatch.delenv("XINFERENCE_ASSISTANT_AGENT_ID", raising=False)
+    binding = tmp_path / "binding.json"
+    identity = {"agent_id": 7, "shared_secret": "a" * 32}
+    _update_binding(binding, **identity)
+    assert _configured_agent_id(str(binding)) == 7
+    for failed in (False, True):
+        _update_binding(binding, ready=False, failed=failed)
+        assert _configured_agent_id(str(binding)) is None
+        assert json.loads(binding.read_text()) == {
+            **identity,
+            "ready": False,
+            "failed": failed,
+        }
+    _update_binding(binding, ready=True, failed=False)
+    assert _configured_agent_id(str(binding)) == 7
+
+
 def test_assistant_provision_sets_identity_on_creation(monkeypatch, tmp_path):
     import httpx
 
@@ -1090,6 +1111,7 @@ def test_assistant_provision_sets_identity_on_creation(monkeypatch, tmp_path):
     xinference_url = "http://xinference"
     state = {"xagent_password": "example", "xagent_key": "personal-key"}
     state_file = tmp_path / "assistant.json"
+    binding = tmp_path / "binding.json"
     responses = {
         ("GET", "/api/auth/setup-status"): {"needs_setup": False},
         ("POST", "/api/auth/login"): {"access_token": "owner-token"},
@@ -1101,6 +1123,7 @@ def test_assistant_provision_sets_identity_on_creation(monkeypatch, tmp_path):
             {"id": 5, "name": resource, "url": f"{xinference_url}/v1/assistant/mcp"}
         ],
         ("PUT", "/v1/agents/7/connectors"): {},
+        ("PUT", "/api/agents/7"): {},
         ("POST", "/api/agents/7/publish"): {},
     }
     agents = []
@@ -1117,11 +1140,13 @@ def test_assistant_provision_sets_identity_on_creation(monkeypatch, tmp_path):
             assert instructions.startswith("You are the Xinference Assistant")
             assert "我是 Xinference 助手" in instructions
             assert "I am the Xinference Assistant" in instructions
-            agents.append({**body, "id": 7, "widget_enabled": True})
+            agents.append({**body, "id": 7, "widget_enabled": False})
             return httpx.Response(201, json={"agent": agents[0]})
         if key == ("PATCH", "/v1/agents/7"):
             assert json.loads(request.content) == {"models": {"general": 3}}
             return httpx.Response(200, json={})
+        if key in {("PUT", "/api/agents/7"), ("POST", "/api/agents/7/publish")}:
+            assert json.loads(binding.read_text()) == {"agent_id": 7, "ready": False}
         return httpx.Response(200, json=responses[key])
 
     with httpx.Client(
@@ -1137,10 +1162,45 @@ def test_assistant_provision_sets_identity_on_creation(monkeypatch, tmp_path):
                     assistant_stack.AssistantSettings().launch(),
                     "model-key",
                     xinference_url,
+                    lambda agent_id: assistant_stack._update_binding(
+                        binding, agent_id=agent_id, ready=False
+                    ),
                 )
                 == 7
             )
     assert json.loads(state_file.read_text())["agent_id"] == 7
+
+
+@pytest.mark.parametrize(
+    "owned,configured", [(True, True), (False, True), (False, False)]
+)
+def test_assistant_rejects_conflicting_model_uid(
+    monkeypatch, tmp_path, owned, configured
+):
+    import httpx
+
+    from .. import assistant_stack
+
+    launch = assistant_stack.AssistantSettings().launch()
+    uid = launch["model_uid"]
+    saved = {"launch": {**launch, "n_ctx": 32768}, "model_key": "key"} if owned else {}
+    state = tmp_path / "assistant.json"
+    monkeypatch.setattr(assistant_stack, "_xinference_login", lambda *args: {})
+
+    def respond(request):
+        assert request.method == "GET"
+        if request.url.path == "/v1/autostart/models/summary":
+            entries = [{"model_uid": uid, "enabled": True}] if configured else []
+            return httpx.Response(200, json={"models": entries})
+        assert request.url.path == f"/v1/models/{uid}/progress"
+        return httpx.Response(200, json={"replicas": [{"status": "READY"}]})
+
+    with httpx.Client(
+        transport=httpx.MockTransport(respond), base_url="http://xinference"
+    ) as client:
+        with pytest.raises(ClickException, match="already"):
+            assistant_stack._ensure_model(client, launch, saved, state, 1, [])
+    assert not state.exists()
 
 
 def test_assistant_bootstrap_reuses_generated_admin_credentials(monkeypatch, tmp_path):

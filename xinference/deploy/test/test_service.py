@@ -75,6 +75,42 @@ def _save(manager, config):
     manager.config_path.write_text(json.dumps(config))
 
 
+def test_service_install_persists_assistant_credentials_from_stdin(
+    manager, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(module, "ServiceManager", lambda system: manager)
+    monkeypatch.setattr(
+        module,
+        "_run",
+        lambda args, check=True: subprocess.CompletedProcess(args, 0, "", ""),
+    )
+    config = tmp_path / "assistant.yaml"
+    config.write_text("bootstrap: true\n")
+    home = tmp_path / "existing-home"
+    home.mkdir()
+    credentials = {"username": "existing-admin", "password": "private-password"}
+    result = CliRunner().invoke(
+        module.service,
+        [
+            "install",
+            "--assistant-config",
+            str(config),
+            "--home",
+            str(home),
+            "--assistant-credentials-stdin",
+        ],
+        input=json.dumps(credentials),
+    )
+    assert result.exit_code == 0, result.output
+    saved = home / "assistant/admin.json"
+    assert json.loads(saved.read_text()) == credentials
+    if os.name != "nt":
+        assert saved.stat().st_mode & 0o777 == 0o600
+    assert credentials["password"] not in manager.definition.read_text()
+    assert credentials["password"] not in manager.config_path.read_text()
+    assert credentials["password"] not in result.output
+
+
 @pytest.mark.parametrize("system", [False, True])
 def test_systemd_escaping_and_process_cleanup(manager, tmp_path, system):
     manager.system = system
@@ -440,7 +476,7 @@ def test_cli_uses_shared_manager(manager, monkeypatch):
         module.service, ["install", "--port", "12345", "--start"]
     )
     assert result.exit_code == 0, result.output
-    assert calls == [("127.0.0.1", 12345, None, None, None), 120]
+    assert calls == [("127.0.0.1", 12345, None, None, None, None), 120]
 
 
 def test_registered_service_runs_the_assistant_config(manager, tmp_path, monkeypatch):

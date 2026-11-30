@@ -25,6 +25,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -301,6 +302,7 @@ class ServiceManager:
         home: Optional[str],
         user: Optional[str],
         assistant_config: Optional[str] = None,
+        assistant_credentials: Optional[Dict[str, str]] = None,
     ) -> None:
         self._permission()
         # A service must outlive uv cache cleanup.
@@ -419,6 +421,34 @@ class ServiceManager:
         Path(data_home).mkdir(parents=True, exist_ok=True)
         if not home_exists and self.system and self.platform != "Windows":
             os.chown(data_home, entry.pw_uid, entry.pw_gid)
+        if assistant_credentials is not None:
+            directory = Path(data_home) / "assistant"
+            created = not directory.exists()
+            directory.mkdir(mode=0o700, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=directory, delete=False) as stream:
+                temporary = Path(stream.name)
+            try:
+                if self.platform == "Windows":
+                    _run(
+                        [
+                            "icacls",
+                            str(temporary),
+                            "/inheritance:r",
+                            "/grant:r",
+                            "*S-1-5-18:(F)",
+                            "*S-1-5-32-544:(F)",
+                        ]
+                    )
+                elif self.system:
+                    os.chown(temporary, entry.pw_uid, entry.pw_gid)
+                    if created:
+                        os.chown(directory, entry.pw_uid, entry.pw_gid)
+                temporary.write_text(
+                    json.dumps(assistant_credentials), encoding="utf-8"
+                )
+                temporary.replace(directory / "admin.json")
+            finally:
+                temporary.unlink(missing_ok=True)
         if self.system and self.platform == "Darwin":
             # The service account must be able to open launchd's output files.
             console_log = self.directory / "logs/console.log"
@@ -618,6 +648,7 @@ def service(ctx: click.Context, system: bool) -> None:
 )
 @click.option("--user", help="Account for a Linux/macOS system service.")
 @click.option("--assistant-config", type=click.Path(exists=True, dir_okay=False))
+@click.option("--assistant-credentials-stdin", is_flag=True, hidden=True)
 @click.option("--start", is_flag=True, help="Start the service and wait for readiness.")
 @click.option(
     "--timeout",
@@ -635,8 +666,33 @@ def install(
     start: bool,
     timeout: float,
     assistant_config: Optional[str],
+    assistant_credentials_stdin: bool,
 ) -> None:
-    manager.install(host, port, home, user, assistant_config)
+    credentials = None
+    if assistant_credentials_stdin:
+        if not assistant_config:
+            raise click.ClickException(
+                "Assistant credentials require --assistant-config."
+            )
+        try:
+            credentials = json.loads(click.get_text_stream("stdin").read(65536))
+        except ValueError:
+            raise click.ClickException(
+                "Invalid assistant credentials on stdin."
+            ) from None
+        if (
+            not isinstance(credentials, dict)
+            or set(credentials)
+            != {
+                "username",
+                "password",
+            }
+            or not all(
+                isinstance(value, str) and value for value in credentials.values()
+            )
+        ):
+            raise click.ClickException("Invalid assistant credentials on stdin.")
+    manager.install(host, port, home, user, assistant_config, credentials)
     if start:
         manager.start(timeout)
 

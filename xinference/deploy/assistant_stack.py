@@ -107,6 +107,12 @@ def _write(path: Path, values: dict[str, Any], *, mode: int = 0o600) -> None:
             temporary.unlink(missing_ok=True)
 
 
+def _update_binding(path: Path, **changes: Any) -> None:
+    data = json.loads(path.read_text()) if path.exists() else {}
+    data.update(changes)
+    _write(path, data, mode=0o600 if data.get("shared_secret") else 0o644)
+
+
 def _url(value: str) -> str:
     parsed = urlsplit(value)
     if (
@@ -277,11 +283,8 @@ def _ensure_model(
 ) -> str:
     uid = launch["model_uid"]
     old_launch = saved.get("launch")
-    key = (
-        saved.get("model_key")
-        if old_launch and old_launch["model_uid"] == uid
-        else None
-    )
+    owned = old_launch is not None and old_launch["model_uid"] == uid
+    key = saved.get("model_key") if owned else None
     autostart_enabled = False
     if key:
         summary = xinf.get("/v1/autostart/models/summary", headers=_bearer(key))
@@ -295,16 +298,25 @@ def _ensure_model(
 
     if old_launch != launch or not key or not autostart_enabled:
         admin = _xinference_login(xinf, admin_file)
-        if old_launch and old_launch["model_uid"] != uid:
-            old_uid = old_launch["model_uid"]
-            _request(xinf, "DELETE", f"/v1/autostart/models/{old_uid}", headers=admin)
-        _request(
-            xinf,
-            "POST",
-            "/v1/autostart/models",
-            headers=admin,
-            json={"enabled": True, "launch": launch},
-        )
+        if not owned:
+            summary = _request(
+                xinf, "GET", "/v1/autostart/models/summary", headers=admin
+            )
+            if any(item["model_uid"] == uid for item in summary["models"]):
+                raise click.ClickException(
+                    f"Model UID {uid} already has an autostart entry. Choose an unused assistant model UID."
+                )
+        if old_launch != launch:
+            details = _request(xinf, "GET", f"/v1/models/{uid}/progress", headers=admin)
+            if details["replicas"]:
+                raise click.ClickException(
+                    f"Model UID {uid} is already loaded or launching. "
+                    + (
+                        "Stop it before applying the changed assistant launch configuration."
+                        if owned
+                        else "Choose an unused assistant model UID."
+                    )
+                )
         if not key:
             key = _request(
                 xinf,
@@ -318,6 +330,16 @@ def _ensure_model(
                     ],
                 },
             )["key"]
+        _request(
+            xinf,
+            "POST",
+            "/v1/autostart/models",
+            headers=admin,
+            json={"enabled": True, "launch": launch},
+        )
+        if old_launch and not owned:
+            old_uid = old_launch["model_uid"]
+            _request(xinf, "DELETE", f"/v1/autostart/models/{old_uid}", headers=admin)
         saved.update(launch=launch, model_key=key)
         _write(state_path, saved)
 
@@ -344,6 +366,7 @@ def _ensure_xagent(
     launch: dict[str, Any],
     model_key: str,
     xinference_url: str,
+    protect_agent: Callable[[int], None],
 ) -> int:
     if managed and not os.getenv("XAGENT_ASSISTANT_ADMIN_PASSWORD"):
         user, password = "xinference", saved["xagent_password"]
@@ -449,6 +472,7 @@ def _ensure_xagent(
     agent_id = agent["id"]
     saved["agent_id"] = agent_id
     _write(state_path, saved)
+    protect_agent(agent_id)
     _request(
         xagent,
         "PATCH",
@@ -526,6 +550,16 @@ def _provision_assistant(
     managed: bool,
     processes: list[subprocess.Popen],
 ) -> None:
+    protected = False
+
+    def protect_agent(agent_id: int) -> None:
+        nonlocal protected
+        data: dict[str, Any] = {"agent_id": agent_id, "ready": False, "failed": False}
+        if settings.bootstrap:
+            data["shared_secret"] = saved["shared_secret"]
+        _update_binding(binding, **data)
+        protected = True
+
     with (
         httpx.Client(base_url=xagent_url, timeout=30, trust_env=False) as xagent,
         httpx.Client(base_url=widget_probe_url, timeout=10, trust_env=False) as widget,
@@ -553,31 +587,34 @@ def _provision_assistant(
             processes,
             admin_file=state_path.parent / "admin.json" if settings.bootstrap else None,
         )
-        agent_id = _ensure_xagent(
-            xagent,
-            managed or settings.bootstrap,
-            saved,
-            state_path,
-            launch,
-            key,
-            xinference_url,
-        )
-        _wait(
-            lambda: widget.get(f"/widget/chat/{agent_id}").is_success,
-            settings.startup_timeout,
-            processes,
-            "the Xagent Widget",
-        )
-    data: dict[str, Any] = {"agent_id": agent_id}
-    if settings.bootstrap:
-        data["shared_secret"] = saved["shared_secret"]
-    _write(binding, data, mode=0o600 if settings.bootstrap else 0o644)
-    _wait(
-        lambda: _request(xinf, "GET", "/v1/assistant")["enabled"],
-        settings.startup_timeout,
-        processes,
-        f"the Xinference API to read the assistant binding at {binding}",
-    )
+        try:
+            agent_id = _ensure_xagent(
+                xagent,
+                managed or settings.bootstrap,
+                saved,
+                state_path,
+                launch,
+                key,
+                xinference_url,
+                protect_agent,
+            )
+            _wait(
+                lambda: widget.get(f"/widget/chat/{agent_id}").is_success,
+                settings.startup_timeout,
+                processes,
+                "the Xagent Widget",
+            )
+            _update_binding(binding, ready=True, failed=False)
+            _wait(
+                lambda: _request(xinf, "GET", "/v1/assistant")["enabled"],
+                settings.startup_timeout,
+                processes,
+                f"the Xinference API to read the assistant binding at {binding}",
+            )
+        except (click.ClickException, httpx.HTTPError, OSError):
+            if protected:
+                _update_binding(binding, ready=False, failed=True)
+            raise
 
 
 def setup_assistant(
@@ -753,7 +790,8 @@ def run_assistant_stack(
                     "The assistant shared secret must have at least 32 bytes."
                 )
             _write(state_path, saved)
-            binding.unlink(missing_ok=True)
+            if binding.exists():
+                _update_binding(binding, ready=False, failed=False)
 
             environment = _child_environment()
             environment.pop("XINFERENCE_ASSISTANT_AGENT_ID", None)
@@ -875,7 +913,7 @@ def run_assistant_stack(
                 click.echo(f"Assistant        ready  {endpoint}")
                 _wait(lambda: False, 2**31, processes, "local services")
             except (click.ClickException, httpx.HTTPError, OSError) as error:
-                _write(binding, {"failed": True})
+                _update_binding(binding, ready=False, failed=True)
                 click.echo(f"Assistant unavailable. {error}", err=True)
                 if processes[0].poll() is not None:
                     raise
