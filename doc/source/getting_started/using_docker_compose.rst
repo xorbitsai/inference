@@ -24,6 +24,9 @@ Prerequisites
 
 Quick Start (GPU)
 =================
+
+.. versionadded:: v5.0.0
+
 For a new deployment, use the recommended Compose configuration with Xagent and the AI Assistant::
 
    docker compose -f docker-compose.yml -f docker-compose.assistant.yml up -d --build

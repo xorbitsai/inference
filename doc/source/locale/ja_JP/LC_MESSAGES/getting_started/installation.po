@@ -25,10 +25,37 @@ msgstr "``Hy-MT2-1.8B``, ``Hy-MT2-7B``, ``Hy-MT3-1.8B``, ``Hy-MT3-7B``"
 msgid "``Hy-MT2-30B-A3B``, ``Hy-MT3-30B-A3B``"
 msgstr "``Hy-MT2-30B-A3B``, ``Hy-MT3-30B-A3B``"
 
-#: ../../getting_started/installation.rst:8
-msgid ":ref:`Docker Compose <using_docker_compose>` is the recommended deployment method."
-msgstr "推奨されるデプロイ方法は :ref:`Docker Compose <using_docker_compose>` です。"
-
 #: ../../getting_started/installation.rst:29
 msgid "For releases with the AI Assistant, the installer also installs Xagent in a separate uv environment. Foreground startup and newly registered services start both components. The first setup on a clean data directory stores the generated administrator login in ``assistant/admin.json`` under ``XINFERENCE_HOME``. For an existing administrator, set ``XINFERENCE_ASSISTANT_ADMIN_USERNAME`` and ``XINFERENCE_ASSISTANT_ADMIN_PASSWORD`` when initializing the assistant. Set ``XINFERENCE_XAGENT_PACKAGE`` to pin a compatible Xagent version or use a candidate wheel. Set ``XINFERENCE_INSTALL_XAGENT=0`` to skip preparing Xagent."
 msgstr "AI アシスタント対応リリースでは、インストーラーが Xagent を独立した uv 環境にインストールします。フォアグラウンド起動と新規サービスでは両方が起動します。初期管理者情報は ``XINFERENCE_HOME`` 内の ``assistant/admin.json`` に保存されます。既存の管理者を使う場合は ``XINFERENCE_ASSISTANT_ADMIN_USERNAME`` と ``XINFERENCE_ASSISTANT_ADMIN_PASSWORD`` を指定します。``XINFERENCE_XAGENT_PACKAGE`` で互換パッケージを選択できます。``XINFERENCE_INSTALL_XAGENT=0`` で準備を省略できます。"
+
+#: getting_started/installation.rst
+msgid ""
+"Choose the :ref:`one-command installer <one_line_install>`, :ref:`pip "
+"<pip_installation>`, or :ref:`Docker Compose <installation_docker_compose>`."
+msgstr ""
+":ref:`ワンコマンドインストーラー <one_line_install>`、 :ref:`pip <pip_installation>`、 "
+":ref:`Docker Compose <installation_docker_compose>` から選択できます。"
+
+#: getting_started/installation.rst
+msgid "Docker Compose deployment"
+msgstr "Docker Compose によるデプロイ"
+
+#: getting_started/installation.rst
+msgid ""
+"Starting with Xinference 5.0.0, we recommend Docker Compose with the AI "
+"Assistant for Docker deployments. This configuration starts Xinference and "
+"Xagent together."
+msgstr ""
+"Xinference 5.0.0 以降、Docker でデプロイする場合は AI アシスタントを含む Docker Compose "
+"構成を推奨します。この構成では Xinference と Xagent が一緒に起動します。"
+
+#: getting_started/installation.rst
+msgid ""
+"For CPU-only hosts, add ``-f docker-compose.cpu.yml`` before ``-f docker-"
+"compose.assistant.yml``. See :ref:`using_docker_compose` for prerequisites, "
+"the initial login, and remote access."
+msgstr ""
+"CPU のみのホストでは、 ``-f docker-compose.assistant.yml`` の前に ``-f docker-"
+"compose.cpu.yml`` を追加します。前提条件、初回ログイン、リモートアクセスについては "
+":ref:`using_docker_compose` を参照してください。"

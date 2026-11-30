@@ -367,3 +367,26 @@ msgstr "Noch nicht veröffentlicht"
 #: ../../source/getting_started/release_notes.rst:9
 msgid "Custom PyTorch Int4 registrations for compressed-tensors checkpoints, including Ling-3.0 and MiniCPM-V-4.7, now require ``\"quantization_method\": \"compressed-tensors\"`` in the corresponding ``model_specs`` entry to select vLLM. The Web UI registration form does not expose this field yet. Add it to the model JSON and register the file through the CLI (shown below) or the Python client; see :ref:`models_custom`."
 msgstr "Benutzerdefinierte PyTorch-Int4-Registrierungen für compressed-tensors-Checkpoints, einschließlich Ling-3.0 und MiniCPM-V-4.7, benötigen jetzt ``\"quantization_method\": \"compressed-tensors\"`` im entsprechenden ``model_specs``-Eintrag, um vLLM auszuwählen. Das Registrierungsformular der Weboberfläche bietet dieses Feld noch nicht an. Fügen Sie es der Modell-JSON-Datei hinzu und registrieren Sie die Datei über die unten gezeigte CLI oder den Python-Client; siehe :ref:`models_custom`."
+
+#: getting_started/release_notes.rst
+msgid "New in Xinference 5.0.0"
+msgstr "Neu in Xinference 5.0.0"
+
+#: getting_started/release_notes.rst
+msgid ""
+"**AI Assistant.** Open the Xagent-powered assistant from the Xinference "
+"console to inspect running models and manage the cluster. For Docker "
+"deployments, the recommended :ref:`Docker Compose configuration "
+"<installation_docker_compose>` starts Xinference and Xagent together. You "
+"can also use the :ref:`one-command installer <one_line_install>`, "
+":ref:`start both services locally <assistant_local>`, or :ref:`set up the "
+"assistant on existing services <assistant_existing_services>`."
+msgstr ""
+"**KI-Assistent.** Öffnen Sie in der Xinference-Konsole den Assistenten mit "
+"Xagent, um laufende Modelle zu prüfen und den Cluster zu verwalten. Für "
+"Docker-Bereitstellungen startet die empfohlene :ref:`Docker-Compose-"
+"Konfiguration <installation_docker_compose>` Xinference und Xagent "
+"gemeinsam. Sie können auch das :ref:`Ein-Befehl-Installationsskript "
+"<one_line_install>` verwenden, :ref:`beide Dienste lokal starten "
+"<assistant_local>` oder :ref:`den Assistenten für vorhandene Dienste "
+"einrichten <assistant_existing_services>`."

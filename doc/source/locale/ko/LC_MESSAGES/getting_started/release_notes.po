@@ -323,3 +323,23 @@ msgstr "미출시"
 #: ../../source/getting_started/release_notes.rst:9
 msgid "Custom PyTorch Int4 registrations for compressed-tensors checkpoints, including Ling-3.0 and MiniCPM-V-4.7, now require ``\"quantization_method\": \"compressed-tensors\"`` in the corresponding ``model_specs`` entry to select vLLM. The Web UI registration form does not expose this field yet. Add it to the model JSON and register the file through the CLI (shown below) or the Python client; see :ref:`models_custom`."
 msgstr "Ling-3.0 및 MiniCPM-V-4.7을 포함한 compressed-tensors 체크포인트를 사용자 정의 PyTorch Int4 모델로 등록할 때는 이제 vLLM을 선택하려면 해당 ``model_specs`` 항목에 ``\"quantization_method\": \"compressed-tensors\"`` 설정이 필요합니다. 웹 UI 등록 양식에는 아직 이 필드가 없습니다. 모델 JSON에 이 필드를 추가하고 아래 CLI 또는 Python 클라이언트로 파일을 등록하세요. :ref:`models_custom` 문서를 참조하세요."
+
+#: getting_started/release_notes.rst
+msgid "New in Xinference 5.0.0"
+msgstr "Xinference 5.0.0의 새로운 기능"
+
+#: getting_started/release_notes.rst
+msgid ""
+"**AI Assistant.** Open the Xagent-powered assistant from the Xinference "
+"console to inspect running models and manage the cluster. For Docker "
+"deployments, the recommended :ref:`Docker Compose configuration "
+"<installation_docker_compose>` starts Xinference and Xagent together. You "
+"can also use the :ref:`one-command installer <one_line_install>`, "
+":ref:`start both services locally <assistant_local>`, or :ref:`set up the "
+"assistant on existing services <assistant_existing_services>`."
+msgstr ""
+"**AI 어시스턴트.** Xinference 콘솔에서 Xagent 기반 어시스턴트를 열어 실행 중인 모델을 확인하고 클러스터를 관리할 수"
+" 있습니다. Docker로 배포할 때는 권장 :ref:`Docker Compose 구성 "
+"<installation_docker_compose>` 으로 Xinference와 Xagent를 함께 시작합니다. :ref:`원커맨드 "
+"설치 프로그램 <one_line_install>` 이나 :ref:`두 서비스 로컬 실행 <assistant_local>` , "
+":ref:`기존 서비스에서 어시스턴트 설정 <assistant_existing_services>` 도 사용할 수 있습니다."

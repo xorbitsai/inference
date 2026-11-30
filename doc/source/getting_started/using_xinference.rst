@@ -413,8 +413,12 @@ When you no longer need a model that is currently running, you can remove it in 
     client = RESTfulClient("http://127.0.0.1:9997")
     client.terminate_model(model_uid="qwen2.5-instruct")
 
+.. _assistant_local:
+
 Start with the Local Assistant
 ------------------------------
+
+.. versionadded:: v5.0.0
 
 Install an assistant-compatible Xagent build with its bundled web UI and make the
 ``xagent`` executable available on ``PATH``. The following command starts both services.
@@ -451,8 +455,12 @@ Xinference ``/v1/assistant/mcp`` URL. Set the same secret in
 ``XINFERENCE_ASSISTANT_SHARED_SECRET`` on Xinference. If Xinference uses a private
 address, allow its origin and IP in Xagent's model and MCP private endpoint settings.
 
+.. _assistant_existing_services:
+
 Set Up the Assistant on Existing Services
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. versionadded:: v5.0.0
 
 For an existing local or distributed Xinference cluster and Xagent deployment,
 initialize both administrator accounts first. Configure the Xinference API and

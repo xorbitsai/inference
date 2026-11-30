@@ -27,8 +27,8 @@ Deploy and run models on heterogeneous hardware, from a local machine to a distr
 
 ### 1. Start the server
 
-For a managed deployment with the AI Assistant, use the recommended
-[Docker Compose deployment](https://inference.readthedocs.io/en/latest/getting_started/using_docker_compose.html).
+For Docker deployments, we recommend [Docker Compose with the AI Assistant](https://inference.readthedocs.io/en/latest/getting_started/installation.html#installation-docker-compose)
+starting with v5.0.0.
 
 Xinference downloads the model and installs any needed engine dependencies on the first launch.
 

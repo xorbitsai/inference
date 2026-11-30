@@ -3,9 +3,8 @@
 ============
 Installation
 ============
-Xinference can be installed with the :ref:`one-command installer <one_line_install>` or :ref:`pip <pip_installation>`. Choose the installer for a managed tool environment, or pip to use an existing Python environment.
 
-:ref:`Docker Compose <using_docker_compose>` is the recommended deployment method.
+Choose the :ref:`one-command installer <one_line_install>`, :ref:`pip <pip_installation>`, or :ref:`Docker Compose <installation_docker_compose>`.
 
 .. _one_line_install:
 
@@ -25,6 +24,8 @@ On Windows, run this in PowerShell::
    irm https://raw.githubusercontent.com/xorbitsai/inference/main/scripts/install.ps1 | iex
 
 Set ``XINFERENCE_START=0`` to install without starting. Use ``XINFERENCE_VERSION`` to pin a release, ``XINFERENCE_PYTHON`` to select Python, ``XINFERENCE_EXTRAS`` to preinstall backends, and ``XINFERENCE_TOOL_DIR`` to change the uv tool store. ``XINFERENCE_HOME`` controls persistent model data; it is separate from the tool environment.
+
+.. versionadded:: v5.0.0
 
 For releases with the AI Assistant, the installer also installs Xagent in a separate uv environment. Foreground startup and newly registered services start both components. The first setup on a clean data directory stores the generated administrator login in ``assistant/admin.json`` under ``XINFERENCE_HOME``. For an existing administrator, set ``XINFERENCE_ASSISTANT_ADMIN_USERNAME`` and ``XINFERENCE_ASSISTANT_ADMIN_PASSWORD`` when initializing the assistant. Set ``XINFERENCE_XAGENT_PACKAGE`` to pin a compatible Xagent version or use a candidate wheel. Set ``XINFERENCE_INSTALL_XAGENT=0`` to skip preparing Xagent.
 
@@ -271,3 +272,23 @@ their dependencies may conflict.
    ---------------
 
    * :ref:`Ascend NPU <installation_npu>`
+
+Docker Compose deployment
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. _installation_docker_compose:
+
+.. versionadded:: v5.0.0
+
+Starting with Xinference 5.0.0, we recommend Docker Compose with the AI Assistant
+for Docker deployments. This configuration starts Xinference and Xagent together.
+
+.. code-block:: bash
+
+   git clone https://github.com/xorbitsai/inference.git
+   cd inference/xinference/deploy/docker
+   docker compose -f docker-compose.yml -f docker-compose.assistant.yml up -d --build
+
+For CPU-only hosts, add ``-f docker-compose.cpu.yml`` before
+``-f docker-compose.assistant.yml``. See :ref:`using_docker_compose` for
+prerequisites, the initial login, and remote access.
