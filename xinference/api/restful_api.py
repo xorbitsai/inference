@@ -4579,6 +4579,52 @@ class RESTfulAPI(CancelMixin):
             self.handle_request_limit_error(e)
             raise HTTPException(status_code=500, detail=str(e))
 
+    async def systemone(self, request: Request) -> Response:
+        from ..model.llm.decision import DecisionRequest, DecisionScoringError
+
+        try:
+            payload = await _read_llm_request_body(request)
+            self._apply_cache_salt(request, payload)
+            body = DecisionRequest.model_validate(payload)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        self._set_trace_model(body.model)
+        self._set_trace_model_type("LLM")
+        self._check_model_access(request, body.model, "LLM")
+        model = await require_model(
+            self._get_supervisor_ref, body.model, self._report_error_event
+        )
+        # Disconnect cleanup can run before the actor admits the request.
+        # Use a server-owned ID so it can only abort this invocation.
+        request_id = f"decision-{uuid.uuid4().hex}"
+        try:
+            return await _run_non_streaming_request(
+                request,
+                model,
+                request_id,
+                "decision",
+                model.decision(body.model_dump(), request_id=request_id),
+            )
+        except HTTPException:
+            raise
+        except RequestIdConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except NotImplementedError as exc:
+            raise HTTPException(status_code=501, detail=str(exc)) from exc
+        except DecisionScoringError as exc:
+            raise HTTPException(
+                status_code=500,
+                detail="Model returned no usable decision probabilities",
+            ) from exc
+        except ValueError as exc:
+            self.handle_request_limit_error(exc, sanitize=True)
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            self.handle_request_limit_error(exc, sanitize=True)
+            await self._report_error_event(body.model, str(exc))
+            raise
+
     async def rerank(self, request: Request) -> Response:
         try:
             payload = await request.json()

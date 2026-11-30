@@ -203,6 +203,7 @@ class LLMFamilyV2(BaseModel, ModelInstanceInfoMixin):
             "audio",
             "omni",
             "reasoning",
+            "decision",
             "hybrid",
         ]
     ]

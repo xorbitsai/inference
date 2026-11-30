@@ -1024,7 +1024,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         with redirect_streams_to_logger():
             self._model.load()
 
-    async def wait_for_load(self):
+    async def wait_for_load(self) -> bool:
         if hasattr(self._model, "wait_for_load"):
             await asyncio.to_thread(self._model.wait_for_load)
         if self.__dict__.get("_replica_concurrency") is not None:
@@ -1049,6 +1049,13 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             self._replica_idle_since = time.monotonic()
         await self._start_realtime_runtime()
         self._model_state = "ready"
+        try:
+            return await self.supports_decision()
+        except Exception:
+            logger.warning(
+                "Failed to check decision support for %s", self, exc_info=True
+            )
+            return False
 
     async def _start_realtime_runtime(self):
         async with self._realtime_start_lock:
@@ -1852,6 +1859,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         self, output_type: str, fn: Callable, *args, **kwargs
     ):
         priority_managed = kwargs.pop("_priority_managed", False)
+        cancel_async_on_abort = kwargs.pop("_cancel_async_on_abort", False)
         autoscaled = self.__dict__.get("_replica_concurrency") is not None
         wait_for_sync_on_cancel = (
             kwargs.pop("_wait_for_sync_on_cancel", False)
@@ -1865,7 +1873,8 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 if autoscaled:
                     return await _await_owned_task(
                         asyncio.create_task(fn(*args, **kwargs)),
-                        cancel_on_cancel=self._has_redistributable_batch()
+                        cancel_on_cancel=cancel_async_on_abort
+                        or self._has_redistributable_batch()
                         or getattr(
                             self._model, "_cancel_async_request_on_abort", False
                         ),
@@ -2438,6 +2447,21 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             return description
 
         return await self._call_wrapper_json(_describe)
+
+    async def supports_decision(self) -> bool:
+        self._require_ready()
+        supports = getattr(self._model, "supports_decision", None)
+        return supports is not None and supports()
+
+    @request_limit
+    async def decision(self, payload: Dict, request_id: str) -> bytes:
+        self._require_ready()
+        run = getattr(self._model, "async_decision", None)
+        if run is None:
+            raise NotImplementedError("This model engine does not support decision")
+        return await self._call_wrapper_json(
+            run, payload, request_id=request_id, _cancel_async_on_abort=True
+        )
 
     @request_limit
     @log_async(logger=logger)

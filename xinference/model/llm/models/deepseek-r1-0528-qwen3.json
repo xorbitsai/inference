@@ -8,6 +8,7 @@
       "zh"
     ],
     "model_ability": [
+      "decision",
       "chat",
       "reasoning"
     ],
@@ -171,7 +172,7 @@
     ],
     "reasoning_start_tag": "<think>",
     "reasoning_end_tag": "</think>",
-    "updated_at": 1769418514,
+    "updated_at": 1796019847,
     "featured": false,
     "architectures": [
       "Qwen3ForCausalLM"

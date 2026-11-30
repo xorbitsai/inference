@@ -1105,6 +1105,55 @@ class VLLMModel(WeightCachedModel, LLM):
             "effective_max_tokens": effective_max_tokens,
         }
 
+    def supports_decision(self) -> bool:
+        from vllm import SamplingParams
+
+        config = getattr(self._engine, "model_config", None)
+        return (
+            "decision" in self.model_family.model_ability
+            and self._engine is not None
+            and not getattr(config, "skip_tokenizer_init", False)
+            and "logprob_token_ids" in getattr(SamplingParams, "__struct_fields__", ())
+            and getattr(config, "logprobs_mode", "raw_logprobs")
+            in ("raw_logprobs", "processed_logprobs")
+        )
+
+    async def async_decision(self, payload: Dict, request_id: str) -> Dict:
+        from vllm import SamplingParams
+
+        from ..decision import DecisionRequest, run_decision
+
+        if not self.supports_decision():
+            raise NotImplementedError(
+                "Decision requires a supported LLM and vLLM targeted token log probabilities"
+            )
+        tokenizer = await self._get_tokenizer(None)
+
+        def generate(prompt: Dict, label_ids: List[int]):
+            params = SamplingParams(
+                max_tokens=1, temperature=0, logprob_token_ids=label_ids
+            )
+            assert self._engine is not None
+            # Questions run sequentially. The previous engine request has
+            # completed before the next one takes over this request ID.
+            return self._track_engine_request(
+                request_id, self._engine.generate(prompt, params, request_id)
+            )
+
+        return await run_decision(
+            DecisionRequest.model_validate(payload),
+            tokenizer,
+            request_id,
+            generate,
+            chat_template=self.model_family.chat_template,
+            context_length=normalize_runtime_positive_int(
+                getattr(
+                    getattr(self._engine, "model_config", None), "max_model_len", None
+                )
+            )
+            or normalize_runtime_positive_int(getattr(self, "_context_length", None)),
+        )
+
     async def _forced_tool_chat(self, messages, config, request_id, *, anthropic=True):
         if anthropic:
             self._validate_forced_tools(config)

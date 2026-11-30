@@ -8,6 +8,7 @@
       "zh"
     ],
     "model_ability": [
+      "decision",
       "generate",
       "chat",
       "reasoning",
@@ -1937,6 +1938,6 @@
       "index_strategy": "unsafe-best-match"
     },
     "featured": true,
-    "updated_at": 1786693269
+    "updated_at": 1796019847
   }
 ]

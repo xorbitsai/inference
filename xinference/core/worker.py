@@ -6513,6 +6513,15 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     # engine (shown in the Web UI running-model detail view).
                     if model_engine is not None:
                         model_spec["model_engine"] = model_engine
+                    if model_type == "LLM" and "decision" in model_spec.get(
+                        "model_ability", ()
+                    ):
+                        # Check the selected engine inside its actor after loading.
+                        model_spec["model_ability"] = [
+                            ability
+                            for ability in model_spec["model_ability"]
+                            if ability != "decision"
+                        ]
                     self._model_uid_to_model_spec[model_uid] = model_spec
                     self._model_uid_to_model_status[model_uid] = ModelStatus(
                         model_state="loading"
@@ -6566,6 +6575,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         try:
             # update status to READY
             abilities = await self._get_model_ability(model, model_type)
+            if model_type == "LLM" and "decision" in abilities:
+                # load() can return while the engine is still starting.
+                # wait_for_load() publishes decision after readiness is confirmed.
+                abilities = [ability for ability in abilities if ability != "decision"]
             _ = await self.get_supervisor_ref(add_worker=False)
 
             if self._status_guard_ref is None:
@@ -6636,11 +6649,29 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         model_ref = self._model_uid_to_model[model_uid]
         progressor = getattr(self, "_launch_progressors", {}).get(model_uid)
         try:
-            await model_ref.wait_for_load()
+            supports_decision = await model_ref.wait_for_load()
         except Exception:
             logger.error(f"Failed to load model {model_uid}", exc_info=True)
             await self._clean_up_failed_launch(model_uid, model_ref, progressor)
             raise
+        if supports_decision and self._model_uid_to_model.get(model_uid) is model_ref:
+            description = self._model_uid_to_model_spec[model_uid]
+            abilities = description.get("model_ability", [])
+            if "decision" not in abilities:
+                abilities = [*abilities, "decision"]
+                description["model_ability"] = abilities
+            if self._status_guard_ref is not None:
+                origin_uid, _ = parse_replica_model_uid(model_uid)
+                try:
+                    await self._status_guard_ref.update_instance_info(
+                        origin_uid, {"model_ability": abilities}
+                    )
+                except Exception:
+                    logger.warning(
+                        "Failed to publish decision support for %s",
+                        model_uid,
+                        exc_info=True,
+                    )
         try:
             await self._update_model_state(model_uid, "ready")
         except Exception:
