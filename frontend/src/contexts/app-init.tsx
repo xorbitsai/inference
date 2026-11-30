@@ -31,7 +31,7 @@ async function fetchNeedsSetup(): Promise<boolean> {
 export default function AppInit() {
   const router = useRouter();
   const pathname = usePathname();
-  const { setClusterAuth, fetchGlobalAfterAuth } = useGlobal();
+  const { clusterAuth, globalReady, setClusterAuth, fetchGlobalAfterAuth } = useGlobal();
 
   const initialized = useRef(false);
 
@@ -101,6 +101,29 @@ export default function AppInit() {
     };
     init();
   }, [pathname, router, setClusterAuth, fetchGlobalAfterAuth]);
+
+  useEffect(() => {
+    // Permission guards can stop API calls after credentials disappear, so a
+    // missing login must not depend on a later request returning 401.
+    if (!globalReady || clusterAuth?.auth !== true) return;
+    if (pathname === LOGIN_PATH || pathname === SETUP_PATH) return;
+    const checkLogin = () => {
+      const token = getAccessToken();
+      if ((!token || token === NO_AUTH) && !getRefreshToken()) {
+        router.replace(LOGIN_PATH);
+      }
+    };
+    const checkVisibleLogin = () => {
+      if (document.visibilityState === 'visible') checkLogin();
+    };
+    checkLogin();
+    window.addEventListener('focus', checkLogin);
+    document.addEventListener('visibilitychange', checkVisibleLogin);
+    return () => {
+      window.removeEventListener('focus', checkLogin);
+      document.removeEventListener('visibilitychange', checkVisibleLogin);
+    };
+  }, [clusterAuth?.auth, globalReady, pathname, router]);
 
   return null;
 }

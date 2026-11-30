@@ -83,6 +83,7 @@ beforeEach((context) => {
   navigations = [];
   localStorage.clear();
   sessionStorage.clear();
+  window.localStorage.clear();
   mock.method(toast, 'error', (message: unknown, options: unknown) => {
     notifications.push({ message, options });
     return 'test-toast';
@@ -208,12 +209,12 @@ it('preserves ban notifications and authentication handling over extensions', as
   assert.equal(received, null);
   assert.deepEqual(notifications[0].options, { id: 'auth-ban-ip' });
   responseStatus = 401;
-  sessionStorage.setItem('token', 'expired');
-  sessionStorage.setItem('refresh_token', 'expired-refresh');
+  window.localStorage.setItem('token', 'expired');
+  window.localStorage.setItem('refresh_token', 'expired-refresh');
   await assert.rejects(request.get('/models', { skipAuthRefresh: true }));
   assert.deepEqual(navigations, ['/login']);
-  assert.equal(sessionStorage.getItem('token'), null);
-  assert.equal(sessionStorage.getItem('refresh_token'), null);
+  assert.equal(window.localStorage.getItem('token'), null);
+  assert.equal(window.localStorage.getItem('refresh_token'), null);
   assert.equal(received, null);
   responseStatus = 403;
   await assert.rejects(request.get('/models'));
@@ -225,8 +226,8 @@ it('bounds a shared token refresh and permits another attempt after timeout', as
   const payload = Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 60 })).toString(
     'base64url'
   );
-  sessionStorage.setItem('token', `header.${payload}.signature`);
-  sessionStorage.setItem('refresh_token', 'refresh-token');
+  window.localStorage.setItem('token', `header.${payload}.signature`);
+  window.localStorage.setItem('refresh_token', 'refresh-token');
   let attempts = 0;
   const refresh = context.mock.method(
     axios,
@@ -255,7 +256,7 @@ it('bounds a shared token refresh and permits another attempt after timeout', as
 
   await refreshAccessTokenIfExpiring(120_000);
   assert.equal(refresh.mock.callCount(), 2);
-  assert.equal(sessionStorage.getItem('token'), 'new-access-token');
+  assert.equal(window.localStorage.getItem('token'), 'new-access-token');
 });
 
 it('allows ordinary 429 extensions after ban detection', async () => {

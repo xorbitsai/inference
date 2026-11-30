@@ -121,7 +121,7 @@ it('refreshes menus and direct-page grants from the server while JWT scopes rema
     await act(async () => {
       window.dispatchEvent(new Event('focus'));
     });
-    assert.equal(sessionStorage.getItem('token'), token);
+    assert.equal(window.localStorage.getItem('token'), token);
     assert.equal(host.querySelector('output')?.getAttribute('data-admin'), 'false');
     assert.equal(host.querySelector('output')?.getAttribute('data-catalog'), 'false');
     assert.equal(host.querySelector('output')?.getAttribute('data-cache'), 'false');

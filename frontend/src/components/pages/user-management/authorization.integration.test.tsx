@@ -351,7 +351,7 @@ for (const identity of ['known', 'invalid', 'missing-id'] as const) {
     async () => {
       const original = request.get;
       let reads = 0;
-      sessionStorage.setItem(
+      window.localStorage.setItem(
         'token',
         knownIdentity
           ? 'header.' +
@@ -407,7 +407,7 @@ for (const identity of ['known', 'invalid', 'missing-id'] as const) {
         assert.equal(reads, before + 1);
         if (knownIdentity) {
           await act(async () => {
-            sessionStorage.setItem('token', 'invalid-token');
+            window.localStorage.setItem('token', 'invalid-token');
             window.dispatchEvent(new Event('xinference-auth-change'));
           });
           assert.equal(actions.get(2)!.isCurrentUser, null);
@@ -416,7 +416,7 @@ for (const identity of ['known', 'invalid', 'missing-id'] as const) {
       } finally {
         await view.dispose();
         request.get = original;
-        sessionStorage.removeItem('token');
+        window.localStorage.removeItem('token');
       }
     }
   );

@@ -113,6 +113,7 @@ beforeEach(() => {
   respond = async () => ({});
   window.sessionStorage.clear();
   window.localStorage.clear();
+  window.localStorage.clear();
   request.post = async <T,>(url: string, body: unknown) => {
     posts.push({ url, body });
     return (await respond()) as T;
@@ -557,7 +558,7 @@ for (const cachedEngine of ['diffusers', 'vLLM']) {
 }
 
 it('connects the catalog star to the current account favorites API', async () => {
-  window.sessionStorage.setItem(
+  window.localStorage.setItem(
     'token',
     'header.' + Buffer.from(JSON.stringify({ user_id: 1 })).toString('base64url') + '.signature'
   );
@@ -641,7 +642,7 @@ it('uses the shared request client to send the session header and only catalog f
     const address = server.address();
     assert.ok(address && typeof address === 'object');
     const endpoint = `http://127.0.0.1:${address.port}`;
-    window.sessionStorage.setItem('token', 'session-test-token');
+    window.localStorage.setItem('token', 'session-test-token');
     let response: Promise<unknown>;
     request.post = <T,>(url: string, body: unknown) => {
       const pending = originalPost<T>(endpoint + url, body, { adapter: 'http', proxy: false });

@@ -104,6 +104,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
   sessionStorage.clear();
+  window.localStorage.clear();
   items.length = groups.length = 0;
 });
 async function render() {
@@ -256,8 +257,8 @@ for (const closeDuringRefresh of [false, true]) {
       const payload = Buffer.from(
         JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 30 })
       ).toString('base64url');
-      sessionStorage.setItem('token', `header.${payload}.signature`);
-      sessionStorage.setItem('refresh_token', 'refresh-token');
+      window.localStorage.setItem('token', `header.${payload}.signature`);
+      window.localStorage.setItem('refresh_token', 'refresh-token');
       let finishRefresh!: () => void;
       const refreshGate = new Promise<void>((resolve) => {
         finishRefresh = resolve;
@@ -271,7 +272,7 @@ for (const closeDuringRefresh of [false, true]) {
       const sessionTokens: (string | null)[] = [];
       context.mock.method(request, 'post', async (path: string) => {
         assert.equal(path, '/v1/assistant/session');
-        sessionTokens.push(sessionStorage.getItem('token'));
+        sessionTokens.push(window.localStorage.getItem('token'));
         return { widget_url: 'https://xagent.example/widget/chat/1' };
       });
 
@@ -307,8 +308,8 @@ it('keeps one-minute assistant access valid in a hidden tab', async (context) =>
     );
     return `header.${payload}.signature`;
   }
-  sessionStorage.setItem('token', accessToken());
-  sessionStorage.setItem('refresh_token', 'refresh-token');
+  window.localStorage.setItem('token', accessToken());
+  window.localStorage.setItem('refresh_token', 'refresh-token');
   context.mock.method(axios, 'post', async () => {
     tokenExpiresAt = Date.now() + delegationLifetime;
     return { data: { access_token: accessToken() } };

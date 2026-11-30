@@ -1,0 +1,125 @@
+/* eslint-disable @typescript-eslint/no-require-imports -- Load UI after jsdom. */
+import assert from 'node:assert/strict';
+import { afterEach, beforeEach, it } from 'node:test';
+import React, { act } from 'react';
+// @ts-expect-error -- jsdom has no declarations in this dependency tree.
+import { JSDOM } from 'jsdom';
+const dom = new JSDOM('', { url: 'http://localhost' });
+Object.assign(globalThis, {
+  window: dom.window,
+  document: dom.window.document,
+  Event: dom.window.Event,
+  IS_REACT_ACT_ENVIRONMENT: true,
+});
+const { createRoot } = require('react-dom/client') as typeof import('react-dom/client');
+let pathname = '/launch-model';
+const redirects: string[] = [];
+const router = { replace: (path: string) => redirects.push(path), push() {} };
+require('next/navigation');
+require.cache[require.resolve('next/navigation')]!.exports = {
+  useRouter: () => router,
+  usePathname: () => pathname,
+};
+let auth: boolean | null = true;
+let ready = true;
+require('./global-context');
+require.cache[require.resolve('./global-context')]!.exports = {
+  useGlobal: () => ({
+    clusterAuth: auth === null ? null : { auth },
+    globalReady: ready,
+    setClusterAuth() {},
+    fetchGlobalAfterAuth() {},
+  }),
+};
+const AppInit = require('./app-init').default as typeof import('./app-init').default;
+const originalFetch = globalThis.fetch;
+let requests = 0;
+let root: ReturnType<typeof createRoot>;
+let host: HTMLDivElement;
+beforeEach(() => {
+  pathname = '/launch-model';
+  auth = true;
+  ready = true;
+  redirects.length = 0;
+  requests = 0;
+  window.localStorage.clear();
+  window.localStorage.setItem('token', 'access');
+  window.localStorage.setItem('refresh_token', 'refresh');
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+  globalThis.fetch = async () => {
+    requests++;
+    return new Response(JSON.stringify({ auth: true, needs_setup: false }));
+  };
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+  globalThis.fetch = originalFetch;
+});
+function clearCredentials() {
+  window.localStorage.removeItem('token');
+  window.localStorage.removeItem('refresh_token');
+}
+for (const trigger of ['focus', 'visible', 'navigation']) {
+  it(
+    'redirects after shared credentials are removed on ' + trigger + ' without waiting for 401',
+    async () => {
+      await act(async () => root.render(<AppInit />));
+      assert.deepEqual(redirects, []);
+      const initialRequests = requests;
+      clearCredentials();
+      await act(async () => {
+        if (trigger === 'navigation') {
+          pathname = '/running-model';
+          root.render(<AppInit />);
+        } else if (trigger === 'visible') {
+          document.dispatchEvent(new Event('visibilitychange'));
+        } else {
+          window.dispatchEvent(new Event('focus'));
+        }
+      });
+      assert.deepEqual(redirects, ['/login']);
+      assert.equal(requests, initialRequests);
+    }
+  );
+}
+it('waits until a hidden tab becomes visible before checking credentials', async () => {
+  await act(async () => root.render(<AppInit />));
+  clearCredentials();
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+  await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+  assert.deepEqual(redirects, []);
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+  await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+  assert.deepEqual(redirects, ['/login']);
+});
+it('keeps a refresh-only login available to the existing token refresh flow', async () => {
+  await act(async () => root.render(<AppInit />));
+  window.localStorage.removeItem('token');
+  await act(async () => window.dispatchEvent(new Event('focus')));
+  assert.deepEqual(redirects, []);
+});
+for (const mode of ['no-auth', 'unknown-auth', 'initializing', '/login', '/setup']) {
+  it('does not redirect a missing login in ' + mode + ' mode', async () => {
+    await act(async () => root.render(<AppInit />));
+    clearCredentials();
+    if (mode === 'no-auth') auth = false;
+    else if (mode === 'unknown-auth') auth = null;
+    else if (mode === 'initializing') ready = false;
+    else pathname = mode;
+    await act(async () => root.render(<AppInit />));
+    await act(async () => window.dispatchEvent(new Event('focus')));
+    assert.deepEqual(redirects, []);
+  });
+}
+it('removes login check listeners when unmounted', async () => {
+  await act(async () => root.render(<AppInit />));
+  await act(async () => root.render(null));
+  clearCredentials();
+  window.dispatchEvent(new Event('focus'));
+  document.dispatchEvent(new Event('visibilitychange'));
+  assert.deepEqual(redirects, []);
+});
