@@ -41,7 +41,7 @@ from packaging.utils import (
 
 PYPI_INDEX = "https://pypi.org/simple"
 DEFAULT_PYTHON_VERSION = "3.12.0"
-MAX_GLIBC_MINOR = 34  # Matches download_packages.py and selfcheck.py's uv target.
+MAX_GLIBC_MINOR = 35  # Matches download_packages.py and selfcheck.py's uv target.
 
 
 class SimpleIndexParser(HTMLParser):
@@ -109,7 +109,7 @@ def fetch_files(index: str, name: str) -> List[Dict[str, Any]]:
 
 @lru_cache(maxsize=8)
 def supported_tags(machine: str, python_version: str) -> Set[Tag]:
-    # uv's manylinux_2_34 target accepts legacy aliases and linux_* as well,
+    # uv's manylinux_2_35 target accepts legacy aliases and linux_* as well,
     # but not wheels requiring a newer glibc. Match its target, not the host.
     minimum = 5 if machine == "x86_64" else 17
     platforms = [
