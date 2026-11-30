@@ -29,6 +29,7 @@ from contextlib import aclosing, asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from logging import getLogger
+from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -66,6 +67,7 @@ from ..constants import (
     XINFERENCE_LIST_MODELS_DEBOUNCE_SECONDS,
     XINFERENCE_LIST_MODELS_PER_WORKER_TIMEOUT,
     XINFERENCE_MODEL_GPU_MEMORY_CACHE_TTL,
+    XINFERENCE_SYSTEM_SETTINGS_PATH,
     XINFERENCE_TOKEN_ROUTER_AGENT_MONITOR_SECONDS,
     XINFERENCE_TOKEN_ROUTER_AGENT_OFFLINE_SECONDS,
     XINFERENCE_TOKEN_ROUTER_AGENT_SUSPECT_SECONDS,
@@ -1723,6 +1725,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     async def _load_autostart_entries(
         self, username: Optional[str] = None, *, for_launch: bool = False
     ) -> List[Dict[str, Any]]:
+        from .assistant_settings import assistant_preferences
         from .autostart import normalize_autostart_model_entry
 
         async with self._autostart_store_lock:
@@ -1730,13 +1733,18 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 self._launch_history_store.list_autostart, username
             )
             replacement = self._assistant_autostart_replacement if for_launch else None
+        suspended = None
+        if for_launch:
+            preferences = assistant_preferences(Path(XINFERENCE_SYSTEM_SETTINGS_PATH))
+            if preferences.get("reuse_model_uid"):
+                suspended = preferences.get("dedicated_model_uid")
         entries = []
         for raw_entry in raw_entries:
             try:
                 entry = normalize_autostart_model_entry(raw_entry, allow_internal=True)
                 setup_id = raw_entry.get("_assistant_setup_id")
                 launch = entry["launch"]
-                if (
+                if launch["model_uid"] == suspended or (
                     replacement is not None
                     and launch["model_uid"] == replacement[0]
                     and assistant_autostart_owner(launch, setup_id) == replacement[1]
@@ -2004,6 +2012,65 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 }
             )
         return {"models": models}
+
+    async def get_assistant_model_settings(self, model_uid: str) -> Dict[str, Any]:
+        entry = next(
+            (
+                entry
+                for entry in await self._load_autostart_entries()
+                if entry["launch"]["model_uid"] == model_uid
+            ),
+            None,
+        )
+        if entry is None:
+            return {"status": "unmanaged"}
+        launch = entry["launch"]
+        state = self._autostart_model_states.get(model_uid, {})
+        status = await self._get_autostart_model_status(model_uid)
+        return {
+            "model_name": launch["model_name"],
+            "size": launch.get("model_size_in_billions"),
+            "context_window": launch.get("n_ctx"),
+            "status": (
+                "ready"
+                if status == LaunchStatus.READY.name
+                else "error" if state.get("status") == "error" else "starting"
+            ),
+            "detail": state.get("last_error") or state.get("message"),
+        }
+
+    async def list_assistant_reusable_models(
+        self, dedicated_uid: str
+    ) -> Dict[str, Dict]:
+        candidates = {
+            uid: model
+            for uid, model in (await self.list_models()).items()
+            if uid != dedicated_uid
+            and model.get("model_type") == "LLM"
+            and {"chat", "tools"}.issubset(model.get("model_ability") or [])
+        }
+        statuses = await asyncio.gather(
+            *(self._get_autostart_model_status(uid) for uid in candidates)
+        )
+        return {
+            uid: {
+                "model_name": candidates[uid].get("model_name", uid),
+                "model_uid": uid,
+            }
+            for uid, status in zip(candidates, statuses)
+            if status == LaunchStatus.READY.name
+        }
+
+    async def reconcile_assistant_default(self, model_uid: str, reused: bool) -> None:
+        if not reused:
+            self._schedule_autostart()
+            return
+        # Pausing the saved entry before stopping the instance prevents the
+        # autostart loop from reclaiming that UID.
+        async with self._autostart_lock:
+            if await self._autostart_model_is_active(model_uid):
+                await self.terminate_model(model_uid)
+            self._autostart_model_states.pop(model_uid, None)
 
     async def upsert_autostart_model(
         self, entry: Dict[str, Any], username: str = ""

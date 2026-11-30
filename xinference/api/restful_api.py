@@ -6166,7 +6166,11 @@ class RESTfulAPI(CancelMixin):
             return await self._create_chat_completion(request, reservations)
 
     async def _create_chat_completion(
-        self, request: Request, reservations: AsyncExitStack
+        self,
+        request: Request,
+        reservations: AsyncExitStack,
+        *,
+        resolve_model: Optional[Callable[[str], Awaitable[str]]] = None,
     ) -> Response:
         raw_body = await _read_llm_request_body(request)
         routing_key = raw_body.pop("routing_key", None)
@@ -6240,9 +6244,12 @@ class RESTfulAPI(CancelMixin):
 
         has_tool_message = messages[-1].get("role") == "tool"
         model_uid = body.model
+        if resolve_model is not None:
+            model_uid = await resolve_model(model_uid)
         self._set_trace_model(model_uid)
         self._set_trace_model_type("llm")
-        self._check_model_access(request, model_uid, "LLM")
+        if resolve_model is None:
+            self._check_model_access(request, model_uid, "LLM")
         try:
             expanded_messages = await expand_chat_pdfs(messages)
         except ValueError as exc:

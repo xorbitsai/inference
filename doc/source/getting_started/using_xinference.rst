@@ -483,6 +483,18 @@ Xagent uses to reach Xinference, and ``xagent_widget_url`` when the Widget has
 its own public address. Run setup again with the same binding file and endpoints
 to reuse the resources.
 
+After setup, open **System Settings > AI Assistant** as an administrator. The
+default model is Qwen3.5 0.8B (Q4_K_M). You can also select a running language
+model that supports tool calling. After Xinference switches to that instance,
+Xinference stops the dedicated model and pauses its autostart. Switch back to
+the default to start the dedicated model again. If a reused instance is no
+longer running, the assistant reports it as unavailable.
+
+Xagent uses the same model endpoint when Xinference switches instances. Set
+``model_alias`` in the assistant YAML to change its model ID. ``context_window``
+sets the context exposed to Xagent and defaults to the dedicated model's
+runtime context. A reused instance must support that context per request.
+
 .. _distributed_getting_started:
 
 Deploy Xinference In a Cluster

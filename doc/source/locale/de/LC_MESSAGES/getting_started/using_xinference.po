@@ -753,3 +753,11 @@ msgstr ""
 "verwenden Sie ``xagent_widget_url``, wenn das Widget eine eigene öffentliche "
 "Adresse hat. Führen Sie setup mit derselben Bindungsdatei und denselben "
 "Endpunkten erneut aus, um die Ressourcen wiederzuverwenden."
+
+#: getting_started/using_xinference.rst:477
+msgid "After setup, open **System Settings > AI Assistant** as an administrator. The default model is Qwen3.5 0.8B (Q4_K_M). You can also select a running language model that supports tool calling. After Xinference switches to that instance, Xinference stops the dedicated model and pauses its autostart. Switch back to the default to start the dedicated model again. If a reused instance is no longer running, the assistant reports it as unavailable."
+msgstr "Öffnen Sie nach der Einrichtung als Administrator **Systemeinstellungen > KI-Assistent**. Das Standardmodell ist Qwen3.5 0.8B (Q4_K_M). Sie können auch ein laufendes Sprachmodell auswählen, das Werkzeugaufrufe unterstützt. Nachdem Xinference zu dieser Instanz gewechselt hat, stoppt Xinference das dedizierte Modell und pausiert dessen Autostart. Wählen Sie wieder das Standardmodell aus, um das dedizierte Modell zu starten. Läuft die ausgewählte Instanz nicht mehr, meldet der Assistent sie als nicht verfügbar."
+
+#: ../../getting_started/using_xinference.rst:484
+msgid "Xagent uses the same model endpoint when Xinference switches instances. Set ``model_alias`` in the assistant YAML to change its model ID. ``context_window`` sets the context exposed to Xagent and defaults to the dedicated model's runtime context. A reused instance must support that context per request."
+msgstr "Xagent verwendet beim Wechsel der Instanz denselben Modellendpunkt. Mit ``model_alias`` in der Assistant-YAML ändern Sie die Modell-ID. ``context_window`` legt den Kontext für Xagent fest und verwendet standardmäßig den Laufzeitkontext des dedizierten Modells. Die gewählte Instanz muss diesen Kontext pro Anfrage unterstützen."

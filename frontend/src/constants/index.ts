@@ -95,3 +95,4 @@ export const CUSTOM_MODEL_OPTIONS = [
   { value: ModelType.Audio, labelKey: 'model.audioModels' },
   { value: ModelType.Flexible, labelKey: 'model.flexibleModels' },
 ];
+export const ASSISTANT_SETTINGS_CHANGED_EVENT = 'xinference-assistant-settings-change';

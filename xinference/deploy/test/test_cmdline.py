@@ -1134,7 +1134,11 @@ def test_assistant_provision_sets_identity_on_creation(monkeypatch, tmp_path):
     monkeypatch.delenv("XAGENT_ASSISTANT_ADMIN_PASSWORD", raising=False)
     resource = "xinference-assistant"
     xinference_url = "http://xinference"
-    state = {"xagent_password": "example", "xagent_key": "personal-key"}
+    state = {
+        "xagent_password": "example",
+        "xagent_key": "personal-key",
+        "xagent_resource": resource,
+    }
     state_file = tmp_path / "assistant.json"
     binding = tmp_path / "binding.json"
     responses = {
@@ -1167,11 +1171,14 @@ def test_assistant_provision_sets_identity_on_creation(monkeypatch, tmp_path):
             assert "I am the Xinference Assistant" in instructions
             agents.append({**body, "id": 7, "widget_enabled": False})
             return httpx.Response(201, json={"agent": agents[0]})
+        if key == ("PUT", f"/api/models/{resource}"):
+            data = json.loads(request.content)
+            assert data["model_name"] == "cluster-assistant"
+            assert data["base_url"] == xinference_url + "/v1/assistant/inference"
+            assert data["context_window"] == 32768
         if key == ("PATCH", "/v1/agents/7"):
             assert json.loads(request.content) == {"models": {"general": 3}}
             return httpx.Response(200, json={})
-        if key == ("PUT", f"/api/models/{resource}"):
-            assert json.loads(request.content)["context_window"] == 32768
         if key in {("PUT", "/api/agents/7"), ("POST", "/api/agents/7/publish")}:
             assert json.loads(binding.read_text()) == {"agent_id": 7, "ready": False}
         return httpx.Response(200, json=responses[key])
@@ -1186,7 +1193,7 @@ def test_assistant_provision_sets_identity_on_creation(monkeypatch, tmp_path):
                     True,
                     state,
                     state_file,
-                    "xinference-assistant",
+                    "cluster-assistant",
                     "model-key",
                     xinference_url,
                     32768,

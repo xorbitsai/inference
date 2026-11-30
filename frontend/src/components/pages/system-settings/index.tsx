@@ -30,11 +30,13 @@ import { useI18n } from '@/contexts/i18n-context';
 import { useMenuAuth } from '@/hooks/use-menu-auth';
 import request from '@/lib/request';
 import { cn } from '@/lib/utils';
+import { AssistantSettingsPanel } from './assistant-settings';
 import { restartComponent } from './restart';
 
 type DownloadSource = 'auto' | 'huggingface' | 'modelscope' | 'openmind_hub' | 'csghub';
 type OtelProtocol = 'http/protobuf' | 'grpc';
-type SettingsTab = 'download' | 'observability';
+type CoreSettingsTab = 'download' | 'observability';
+type SettingsTab = CoreSettingsTab | 'assistant';
 type NumericValue = number | '';
 type DownloadNumericField =
   | 'download_max_attempts'
@@ -195,9 +197,10 @@ export default function SystemSettings() {
   const [observabilityLoading, setObservabilityLoading] = useState(true);
   const [savingTab, setSavingTab] = useState<SettingsTab | null>(null);
   const [resettingTab, setResettingTab] = useState<SettingsTab | null>(null);
-  const [resetTarget, setResetTarget] = useState<SettingsTab | null>(null);
+  const [resetTarget, setResetTarget] = useState<CoreSettingsTab | null>(null);
   const canEdit = (!clusterUIConfig?.auth_advanced || canWriteSettings) && restartStep === null;
   const canRestart = !clusterUIConfig?.auth_advanced || isAdmin;
+  const showAssistantSettings = clusterUIConfig?.auth_advanced === true && isAdmin;
 
   const loadDownloadSettings = useCallback(async () => {
     setDownloadLoading(true);
@@ -355,7 +358,7 @@ export default function SystemSettings() {
   };
 
   const saveSettings = async () => {
-    if (!canEdit || !activeIsValid) return;
+    if (activeTab === 'assistant' || !canEdit || !activeIsValid) return;
     const target = activeTab;
     setSavingTab(target);
     try {
@@ -575,7 +578,7 @@ export default function SystemSettings() {
         title={t('menu.systemSettings')}
         subTitle={t('systemSettings.pageDescription')}
         extraContent={
-          canEdit || restartStep !== null ? (
+          activeTab === 'assistant' ? null : canEdit || restartStep !== null ? (
             <div className="flex items-center gap-2">
               <Button
                 variant="outline"
@@ -622,7 +625,10 @@ export default function SystemSettings() {
           >
             <TabsList
               aria-label={t('systemSettings.settingsCategory')}
-              className="grid w-full max-w-sm grid-cols-2"
+              className={cn(
+                'grid w-full',
+                showAssistantSettings ? 'max-w-lg grid-cols-3' : 'max-w-sm grid-cols-2'
+              )}
             >
               <TabsTrigger value="download">
                 <CloudDownload className="h-4 w-4" />
@@ -632,6 +638,9 @@ export default function SystemSettings() {
                 <Activity className="h-4 w-4" />
                 {t('systemSettings.observabilityTab')}
               </TabsTrigger>
+              {showAssistantSettings && (
+                <TabsTrigger value="assistant">{t('assistant.settingsTitle')}</TabsTrigger>
+              )}
             </TabsList>
 
             <TabsContent value="download" className="space-y-6">
@@ -1067,6 +1076,11 @@ export default function SystemSettings() {
                 </CardContent>
               </Card>
             </TabsContent>
+            {showAssistantSettings && (
+              <TabsContent value="assistant" className="space-y-6">
+                <AssistantSettingsPanel canEdit={restartStep === null} />
+              </TabsContent>
+            )}
           </Tabs>
         )}
       </PageContainer>

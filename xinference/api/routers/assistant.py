@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -9,6 +10,7 @@ import os
 import re
 import secrets
 import time
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -18,8 +20,17 @@ import httpx
 from fastapi import Body, Depends, HTTPException, Request, Response, Security
 from jose import jwt
 
-from ..._compat import BaseModel, Field, StrictInt, ValidationError
+from ..._compat import BaseModel, Field, StrictBool, StrictInt, ValidationError
+from ...constants import XINFERENCE_SYSTEM_SETTINGS_PATH
+from ...core.assistant_settings import (
+    ASSISTANT_INFERENCE_PATH,
+    ASSISTANT_MIN_CONTEXT,
+    assistant_enabled,
+    assistant_preferences,
+    update_assistant_preferences,
+)
 from ...core.model_recommendation import ModelRecommendationRequest
+from ...core.utils import is_valid_model_uid
 from ..oauth2.advanced.auth_service import oauth2_scheme
 from ..responses import JSONResponse
 
@@ -42,6 +53,11 @@ class _ModelUID(_Arguments):
     model_uid: str = Field(
         ..., min_length=1, max_length=200, regex=r"^[a-zA-Z0-9_.:-]+$"
     )
+
+
+class _AssistantSettingsPatch(_Arguments):
+    enabled: StrictBool | None = None
+    reuse_model_uid: str | None = Field(None, min_length=1, max_length=100)
 
 
 class _Launch(_Arguments):
@@ -160,16 +176,43 @@ async def _request_widget_ticket(xagent_url: str, grant: str) -> str:
 def _configured_agent_id(binding: str | None) -> int | None:
     value = os.environ.get("XINFERENCE_ASSISTANT_AGENT_ID", "")
     if not value and binding:
-        try:
-            data = json.loads(Path(binding).read_text())
-            if data.get("ready") is False or data.get("failed") is True:
-                return None
-            value = str(data["agent_id"])
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        data = _read_binding(binding)
+        if data.get("ready") is False or data.get("failed") is True:
             return None
+        value = str(data.get("agent_id", ""))
     if re.fullmatch(r"[1-9][0-9]{0,9}", value) and int(value) < 2**31:
         return int(value)
     return None
+
+
+def _read_binding(binding: str | None) -> dict:
+    if binding:
+        try:
+            data = json.loads(Path(binding).read_text())
+            if isinstance(data, dict):
+                return data
+        except (OSError, ValueError):
+            pass
+    return {}
+
+
+def _bound_model_uid(binding: str | None) -> str | None:
+    model_uid = _read_binding(binding).get("model_uid")
+    return (
+        model_uid
+        if isinstance(model_uid, str) and is_valid_model_uid(model_uid)
+        else None
+    )
+
+
+async def _probe_xagent(xagent_url: str) -> bool:
+    try:
+        async with httpx.AsyncClient(
+            base_url=xagent_url, timeout=3, trust_env=False
+        ) as client:
+            return (await client.get("/ready")).is_success
+    except httpx.HTTPError:
+        return False
 
 
 def _tool_result(data: object, *, error: bool = False) -> dict:
@@ -187,24 +230,228 @@ def register_routes(api: RESTfulAPI) -> None:
     binding = os.environ.get("XINFERENCE_ASSISTANT_BINDING_FILE")
     configured = bool(auth and widget_url and len(secret) >= 32)
     active = configured and bool(binding or _configured_agent_id(None))
+    settings_path = Path(XINFERENCE_SYSTEM_SETTINGS_PATH)
+    sessions: dict[str, _Session] = {}
+    model_update_lock = asyncio.Lock()
+
+    async def managed_model_settings() -> dict[str, Any]:
+        model_uid = _bound_model_uid(binding)
+        if not model_uid:
+            return {"status": "unmanaged"}
+        supervisor = await api._get_supervisor_ref()
+        return {
+            "model_uid": model_uid,
+            **await supervisor.get_assistant_model_settings(model_uid),
+        }
+
+    async def reusable_models() -> dict[str, dict[str, Any]]:
+        dedicated_uid = _bound_model_uid(binding)
+        if not dedicated_uid:
+            return {}
+        supervisor = await api._get_supervisor_ref()
+        return await supervisor.list_assistant_reusable_models(dedicated_uid)
 
     @api._router.get("/v1/assistant", include_in_schema=False)
     async def get_assistant_config() -> JSONResponse:
-        enabled = active and _configured_agent_id(binding) is not None
-        failed = False
-        if binding and not enabled:
-            try:
-                failed = json.loads(Path(binding).read_text()).get("failed") is True
-            except (OSError, ValueError, AttributeError):
-                pass
-        return JSONResponse(
-            {"enabled": enabled, "initializing": active and not (enabled or failed)}
+        provisioned = active and _configured_agent_id(binding) is not None
+        preferences = assistant_preferences(settings_path)
+        dedicated_uid = _bound_model_uid(binding)
+        reuse = (
+            active
+            and dedicated_uid is not None
+            and dedicated_uid == preferences.get("dedicated_model_uid")
+            and bool(preferences.get("reuse_model_uid"))
         )
+        if active and not assistant_enabled(settings_path):
+            return JSONResponse(
+                {
+                    "enabled": False,
+                    "initializing": False,
+                    "configured": provisioned,
+                    **({"reuses_model": True} if reuse else {}),
+                }
+            )
+        failed = _read_binding(binding).get("failed") is True
+        return JSONResponse(
+            {
+                "enabled": provisioned,
+                "initializing": active and not (provisioned or failed),
+                **({"reuses_model": True} if reuse else {}),
+            }
+        )
+
+    if auth:
+
+        @api._router.get(
+            "/v1/assistant/settings",
+            dependencies=[Security(auth, scopes=["admin"])],
+        )
+        async def get_assistant_settings() -> JSONResponse:
+            default_model = (
+                await managed_model_settings() if active else {"status": "unmanaged"}
+            )
+            model = default_model
+            reuse_model_uid = assistant_preferences(settings_path).get(
+                "reuse_model_uid"
+            )
+            candidates = await reusable_models() if active else {}
+            if reuse_model_uid:
+                reused = candidates.get(reuse_model_uid)
+                model = {
+                    **(reused or {"model_uid": reuse_model_uid}),
+                    "status": "ready" if reused else "unavailable",
+                }
+            if not active or not xagent_url:
+                xagent_status = "not_configured"
+            elif _read_binding(binding).get("failed") is True:
+                xagent_status = "setup_failed"
+            elif not await _probe_xagent(xagent_url):
+                xagent_status = "unreachable"
+            else:
+                xagent_status = "ready" if _configured_agent_id(binding) else "starting"
+            return JSONResponse(
+                {
+                    "configured": active,
+                    "enabled": active and assistant_enabled(settings_path),
+                    "default_model": default_model,
+                    "model": model,
+                    "reuse_model_uid": reuse_model_uid,
+                    "reusable_models": list(candidates.values()),
+                    "can_select_model": active
+                    and _bound_model_uid(binding) is not None
+                    and _read_binding(binding).get("model_alias") is not None,
+                    "xagent_status": xagent_status,
+                },
+                headers={"Cache-Control": "no-store"},
+            )
+
+        @api._router.put("/v1/assistant/settings")
+        async def update_assistant_settings(
+            payload: dict = Body(...), _=Security(auth, scopes=["admin"])
+        ) -> JSONResponse:
+            try:
+                settings = _AssistantSettingsPatch.parse_obj(payload)
+            except ValidationError as error:
+                raise HTTPException(422, error.errors()) from error
+            if not active:
+                raise HTTPException(
+                    409, "Configure the Xinference Assistant deployment first."
+                )
+            if "reuse_model_uid" in settings.__fields_set__:
+                async with model_update_lock:
+                    await apply_model_selection(settings.reuse_model_uid)
+            if settings.enabled is not None:
+                update_assistant_preferences(settings_path, enabled=settings.enabled)
+                if not settings.enabled:
+                    sessions.clear()
+            return await get_assistant_settings()
+
+        async def apply_model_selection(reuse_uid: str | None) -> None:
+            configured_model = _read_binding(binding)
+            dedicated_uid = _bound_model_uid(binding)
+            if not dedicated_uid or not configured_model.get("model_alias"):
+                raise HTTPException(
+                    409, "Run assistant setup to configure its model endpoint."
+                )
+            supervisor = await api._get_supervisor_ref()
+            current_uid = assistant_preferences(settings_path).get("reuse_model_uid")
+            if reuse_uid != current_uid and reuse_uid:
+                if reuse_uid not in await reusable_models():
+                    raise HTTPException(
+                        409, "Select a running language model with tool calling."
+                    )
+                runtime = await supervisor.get_model_runtime_info(reuse_uid)
+                context_window = runtime.get("runtime_context_length")
+                minimum = configured_model.get("context_window", ASSISTANT_MIN_CONTEXT)
+                if context_window is None:
+                    raise HTTPException(
+                        409, "The selected model's runtime context size is unavailable."
+                    )
+                if context_window < minimum:
+                    raise HTTPException(
+                        409,
+                        {
+                            "code": "assistant_model_context_too_small",
+                            "context_window": context_window,
+                            "minimum_context_window": minimum,
+                        },
+                    )
+
+            update_assistant_preferences(
+                settings_path,
+                dedicated_model_uid=dedicated_uid,
+                reuse_model_uid=reuse_uid,
+            )
+            await supervisor.reconcile_assistant_default(dedicated_uid, bool(reuse_uid))
 
     if not active:
         return
 
-    sessions: dict[str, _Session] = {}
+    @api._router.get(
+        ASSISTANT_INFERENCE_PATH + "/v1/cluster/auth", include_in_schema=False
+    )
+    async def assistant_model_auth() -> JSONResponse:
+        return JSONResponse({"auth": True})
+
+    def assistant_model_binding(request: Request) -> dict[str, Any]:
+        configured_model = _read_binding(binding)
+        key_hash = configured_model.get("inference_key_hash")
+        scheme, _, key = request.headers.get("authorization", "").partition(" ")
+        if (
+            not isinstance(key_hash, str)
+            or scheme.lower() != "bearer"
+            or not key
+            or not hmac.compare_digest(
+                key_hash, hashlib.sha256(key.encode()).hexdigest()
+            )
+        ):
+            raise HTTPException(401, "Invalid assistant model credential")
+        if not assistant_enabled(settings_path):
+            raise HTTPException(503, "The assistant is disabled.")
+        return configured_model
+
+    def assistant_model_target(model_uid: str, configured_model: dict[str, Any]) -> str:
+        if model_uid != configured_model.get("model_alias"):
+            raise HTTPException(404, "Unknown assistant model")
+        target = assistant_preferences(settings_path).get(
+            "reuse_model_uid"
+        ) or configured_model.get("model_uid")
+        if not isinstance(target, str):
+            raise HTTPException(503, "The assistant model is not configured.")
+        return target
+
+    @api._router.get(
+        ASSISTANT_INFERENCE_PATH + "/v1/models/{model_uid}", include_in_schema=False
+    )
+    async def describe_assistant_model(
+        model_uid: str, request: Request
+    ) -> JSONResponse:
+        configured_model = assistant_model_binding(request)
+        target = assistant_model_target(model_uid, configured_model)
+        response = await api.describe_model(target)
+        metadata = json.loads(response.body)
+        metadata.update(
+            id=model_uid,
+            model_uid=model_uid,
+            context_length=configured_model.get("context_window"),
+            supports_agent_cache_lifecycle=False,
+        )
+        return JSONResponse(metadata)
+
+    @api._router.post(
+        ASSISTANT_INFERENCE_PATH + "/v1/chat/completions", include_in_schema=False
+    )
+    async def assistant_chat(request: Request) -> Response:
+        configured_model = assistant_model_binding(request)
+
+        async def resolve_model(model_uid: str) -> str:
+            return assistant_model_target(model_uid, configured_model)
+
+        async with AsyncExitStack() as reservations:
+            return await api._create_chat_completion(
+                request, reservations, resolve_model=resolve_model
+            )
+
     connector_key = hmac.new(secret, _CONNECTOR_CONTEXT, hashlib.sha256).hexdigest()
 
     def get_session_claims(bearer: str | None) -> dict[str, Any]:
@@ -225,6 +472,13 @@ def register_routes(api: RESTfulAPI) -> None:
     async def create_widget_session(
         request: Request, bearer: str | None = Depends(oauth2_scheme)
     ) -> JSONResponse:
+        if not assistant_enabled(settings_path):
+            raise HTTPException(503, "The assistant is disabled.")
+        reuse_model_uid = assistant_preferences(settings_path).get("reuse_model_uid")
+        if reuse_model_uid and reuse_model_uid not in await reusable_models():
+            raise HTTPException(
+                503, f"The selected assistant model {reuse_model_uid} is not ready."
+            )
         agent_id = _configured_agent_id(binding)
         if agent_id is None:
             raise HTTPException(503, "The assistant is initializing")
@@ -265,6 +519,9 @@ def register_routes(api: RESTfulAPI) -> None:
         finally:
             if ticket is None:
                 sessions.pop(session_id, None)
+        if not assistant_enabled(settings_path):
+            sessions.pop(session_id, None)
+            raise HTTPException(503, "The assistant is disabled.")
         fragment = urlencode({"embed_ticket": ticket})
         return JSONResponse(
             {
@@ -295,6 +552,7 @@ def register_routes(api: RESTfulAPI) -> None:
             or session.renew_until <= now
             or session.user_id != claims["user_id"]
             or session.agent_id != _configured_agent_id(binding)
+            or not assistant_enabled(settings_path)
         ):
             raise HTTPException(404, "Open a fresh assistant session in Xinference.")
         expires_at = min(int(claims["exp"]), now + _SESSION_TTL)
@@ -312,6 +570,7 @@ def register_routes(api: RESTfulAPI) -> None:
                 provided_key.encode("utf-8"), connector_key.encode()
             )
             and session.agent_id == _configured_agent_id(binding)
+            and assistant_enabled(settings_path)
             else None
         )
         if access is None:

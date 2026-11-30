@@ -251,6 +251,246 @@ async def test_assistant_uses_live_xinference_permissions(
 
 
 @pytest.mark.asyncio
+async def test_assistant_settings_are_admin_only_and_disable_existing_sessions(
+    monkeypatch, tmp_path
+):
+    secret = "x" * 32
+    monkeypatch.setenv("XINFERENCE_ASSISTANT_SHARED_SECRET", secret)
+    monkeypatch.setenv("XINFERENCE_ASSISTANT_XAGENT_URL", "https://xagent.example")
+    monkeypatch.delenv("XINFERENCE_ASSISTANT_AGENT_ID", raising=False)
+    binding = tmp_path / "binding.json"
+    inference_headers = {"Authorization": "Bearer assistant-model-key"}
+    binding.write_text(
+        json.dumps(
+            {
+                "agent_id": 7,
+                "model_uid": "assistant-model",
+                "model_alias": "cluster-assistant",
+                "inference_key_hash": hashlib.sha256(
+                    b"assistant-model-key"
+                ).hexdigest(),
+                "context_window": 32768,
+            }
+        )
+    )
+    monkeypatch.setenv("XINFERENCE_ASSISTANT_BINDING_FILE", str(binding))
+    system_settings_path = tmp_path / "system-settings.json"
+    monkeypatch.setattr(
+        assistant, "XINFERENCE_SYSTEM_SETTINGS_PATH", str(system_settings_path)
+    )
+    monkeypatch.setattr(
+        assistant, "_request_widget_ticket", AsyncMock(return_value="ticket")
+    )
+    monkeypatch.setattr(assistant, "_probe_xagent", AsyncMock(return_value=True))
+
+    auth = AdvancedAuthService(str(tmp_path / "auth.db"), "login-secret", "encryption")
+    headers = {}
+    for username, permissions in (
+        ("operator", ["models:list", "models:write"]),
+        ("admin", ["admin", "models:list"]),
+    ):
+        user_id = auth.db.create_user(
+            username=username, password_hash="unused", permissions=permissions
+        )
+        headers[username] = {
+            "Authorization": f"Bearer {auth.create_access_token(user_id, username, permissions)}"
+        }
+    supervisor = SimpleNamespace(
+        get_assistant_model_settings=AsyncMock(
+            return_value={
+                "model_name": "qwen3.5",
+                "status": "ready",
+                "size": "0_8",
+                "context_window": 65536,
+            }
+        ),
+        list_assistant_reusable_models=AsyncMock(
+            return_value={
+                "shared-qwen": {"model_uid": "shared-qwen", "model_name": "qwen3.5"}
+            }
+        ),
+        get_model_runtime_info=AsyncMock(
+            return_value={"runtime_context_length": 32768}
+        ),
+        reconcile_assistant_default=AsyncMock(),
+    )
+
+    async def describe_model(target):
+        return assistant.JSONResponse({"model_uid": target, "model_type": "LLM"})
+
+    async def chat(request, reservations, resolve_model):
+        target = await resolve_model((await request.json())["model"])
+        return assistant.JSONResponse({"model": target})
+
+    model_path = "/v1/assistant/inference/v1/models/cluster-assistant"
+    chat_path = "/v1/assistant/inference/v1/chat/completions"
+
+    def create_app():
+        app, router = FastAPI(), APIRouter()
+        assistant.register_routes(
+            SimpleNamespace(
+                _router=router,
+                _app=app,
+                _auth_service=auth,
+                describe_model=describe_model,
+                _create_chat_completion=chat,
+                _get_supervisor_ref=AsyncMock(return_value=supervisor),
+            )
+        )
+        app.include_router(router)
+        return app
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_app()), base_url="http://test"
+    ) as client:
+        assert (
+            await client.get("/v1/assistant/settings", headers=headers["operator"])
+        ).status_code == 403
+        assert (
+            await client.put(
+                "/v1/assistant/settings",
+                headers=headers["operator"],
+                json={"enabled": False},
+            )
+        ).status_code == 403
+        session = (
+            await client.post("/v1/assistant/session", headers=headers["operator"])
+        ).json()["session_id"]
+        managed = (
+            await client.get("/v1/assistant/settings", headers=headers["admin"])
+        ).json()
+        assert managed["xagent_status"] == "ready"
+        assert managed["model"]["size"] == "0_8"
+        assert managed["reusable_models"] == [
+            {"model_uid": "shared-qwen", "model_name": "qwen3.5"}
+        ]
+
+        assert (await client.get(model_path)).status_code == 401
+        assert (
+            await client.get(model_path, headers=headers["admin"])
+        ).status_code == 401
+        assert (await client.get(model_path, headers=inference_headers)).json()[
+            "context_length"
+        ] == 32768
+        assert (
+            await client.post(
+                chat_path, headers=inference_headers, json={"model": "other"}
+            )
+        ).status_code == 404
+        assert (
+            await client.post(
+                chat_path,
+                headers=inference_headers,
+                json={"model": "cluster-assistant"},
+            )
+        ).json()["model"] == "assistant-model"
+
+        rejected = await client.put(
+            "/v1/assistant/settings",
+            headers=headers["admin"],
+            json={"reuse_model_uid": "not-running"},
+        )
+        assert rejected.status_code == 409
+
+        supervisor.get_model_runtime_info.return_value = {
+            "runtime_context_length": 4096
+        }
+        too_small = await client.put(
+            "/v1/assistant/settings",
+            headers=headers["admin"],
+            json={"reuse_model_uid": "shared-qwen"},
+        )
+        assert too_small.status_code == 409
+        assert too_small.json()["detail"]["code"] == "assistant_model_context_too_small"
+        supervisor.reconcile_assistant_default.assert_not_awaited()
+        supervisor.get_model_runtime_info.return_value = {
+            "runtime_context_length": 32768
+        }
+
+        saved = await client.put(
+            "/v1/assistant/settings",
+            headers=headers["admin"],
+            json={"reuse_model_uid": "shared-qwen"},
+        )
+        assert (
+            saved.status_code == 200
+            and saved.json()["reuse_model_uid"] == "shared-qwen"
+        )
+        supervisor.reconcile_assistant_default.assert_awaited_once_with(
+            "assistant-model", True
+        )
+        ready_binding = binding.read_text()
+        binding.write_text(json.dumps({**json.loads(ready_binding), "ready": False}))
+        assert (await client.get("/v1/assistant")).json() == {
+            "enabled": False,
+            "initializing": True,
+            "reuses_model": True,
+        }
+        binding.write_text(ready_binding)
+        assert (
+            await client.post(
+                chat_path,
+                headers=inference_headers,
+                json={"model": "cluster-assistant"},
+            )
+        ).json()["model"] == "shared-qwen"
+        disabled = await client.put(
+            "/v1/assistant/settings", headers=headers["admin"], json={"enabled": False}
+        )
+        assert disabled.json()["enabled"] is False
+        assert (
+            await client.get(model_path, headers=inference_headers)
+        ).status_code == 503
+        assert (
+            await client.post("/v1/assistant/session", headers=headers["operator"])
+        ).status_code == 503
+        key = hmac.new(
+            secret.encode(), assistant._CONNECTOR_CONTEXT, hashlib.sha256
+        ).hexdigest()
+        assert (await call_tool(client, session, key, "list_running_models", {}))[1][
+            "status"
+        ] == 401
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_app()), base_url="http://test"
+    ) as restarted:
+        assert (await restarted.get("/v1/assistant")).json() == {
+            "enabled": False,
+            "initializing": False,
+            "configured": True,
+            "reuses_model": True,
+        }
+        updated = await restarted.put(
+            "/v1/assistant/settings", headers=headers["admin"], json={"enabled": True}
+        )
+        assert updated.json()["enabled"] is True
+        assert (
+            await restarted.post("/v1/assistant/session", headers=headers["operator"])
+        ).status_code == 200
+        supervisor.list_assistant_reusable_models.return_value = {}
+        assert (
+            await restarted.post("/v1/assistant/session", headers=headers["operator"])
+        ).status_code == 503
+        restored = await restarted.put(
+            "/v1/assistant/settings",
+            headers=headers["admin"],
+            json={"reuse_model_uid": None},
+        )
+        assert restored.status_code == 200
+        assert restored.json()["reuse_model_uid"] is None
+        assert (
+            await restarted.post(
+                chat_path,
+                headers=inference_headers,
+                json={"model": "cluster-assistant"},
+            )
+        ).json()["model"] == "assistant-model"
+        supervisor.reconcile_assistant_default.assert_awaited_with(
+            "assistant-model", False
+        )
+
+
+@pytest.mark.asyncio
 async def test_assistant_launches_recommended_config(monkeypatch, tmp_path):
     secret = "x" * 32
     monkeypatch.setenv("XINFERENCE_ASSISTANT_SHARED_SECRET", secret)

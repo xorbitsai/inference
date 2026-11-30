@@ -41,6 +41,7 @@ from filelock import FileLock, Timeout
 
 from .._compat import BaseModel, Field
 from ..constants import XINFERENCE_AUTH_DB_PATH, XINFERENCE_HOME, is_auth_advanced
+from ..core.assistant_settings import ASSISTANT_INFERENCE_PATH, ASSISTANT_MIN_CONTEXT
 from ..core.autostart import (
     ASSISTANT_AUTOSTART_HOLD_ENV,
     assistant_autostart_owner,
@@ -75,6 +76,8 @@ class AssistantSettings(BaseModel):
     bootstrap: bool = False
     startup_timeout: int = Field(600, gt=0)
     model: dict[str, Any] = Field(default_factory=dict)
+    model_alias: str = Field(_RESOURCE, regex=r"^[a-zA-Z0-9_.:-]{1,100}$")
+    context_window: Optional[int] = Field(None, ge=ASSISTANT_MIN_CONTEXT)
 
     class Config:
         extra = "forbid"
@@ -436,10 +439,10 @@ def _ensure_xagent(
     managed: bool,
     saved: dict[str, Any],
     state_path: Path,
-    model_uid: str,
-    model_key: str,
+    model_alias: str,
+    inference_key: str,
     xinference_url: str,
-    context_window: Optional[int],
+    context_window: int,
     protect_agent: Callable[[int], None],
 ) -> int:
     if managed and not os.getenv("XAGENT_ASSISTANT_ADMIN_PASSWORD"):
@@ -468,14 +471,14 @@ def _ensure_xagent(
         _write(state_path, saved)
     management = _bearer(personal)
 
-    resource = _RESOURCE if managed else saved["xagent_resource"]
+    resource = saved["xagent_resource"]
     agent_name = _AGENT_NAME if managed else f"{_AGENT_NAME} ({resource[-8:]})"
     models = _request(xagent, "GET", "/v1/models", headers=management)
     model = next((item for item in models if item["model_id"] == resource), None)
     desired_model = {
-        "model_name": model_uid,
-        "base_url": xinference_url,
-        "api_key": model_key,
+        "model_name": model_alias,
+        "base_url": xinference_url + ASSISTANT_INFERENCE_PATH,
+        "api_key": inference_key,
         "context_window": context_window,
         "abilities": ["chat", "tool_calling"],
     }
@@ -625,10 +628,11 @@ def _provision_assistant(
     processes: list[subprocess.Popen],
 ) -> None:
     protected = False
+    model_binding: dict[str, Any]
 
     def protect_agent(agent_id: int) -> None:
         nonlocal protected
-        data: dict[str, Any] = {"agent_id": agent_id, "ready": False, "failed": False}
+        data = {**model_binding, "agent_id": agent_id, "ready": False, "failed": False}
         if settings.bootstrap:
             data["shared_secret"] = saved["shared_secret"]
         _update_binding(binding, **data)
@@ -652,42 +656,86 @@ def _provision_assistant(
             raise click.ClickException(
                 "Initialize the existing Xagent administrator before assistant setup."
             )
-        key = _ensure_model(
-            xinf,
-            launch,
-            saved,
-            state_path,
-            settings.startup_timeout,
-            processes,
-            admin_file=state_path.parent / "admin.json" if settings.bootstrap else None,
-        )
+        status = _request(xinf, "GET", "/v1/assistant")
+        inference_key = saved.setdefault("inference_key", secrets.token_urlsafe(32))
+        inference_key_hash = hashlib.sha256(inference_key.encode()).hexdigest()
+        previous = json.loads(binding.read_text()) if binding.is_file() else {}
         uid = launch["model_uid"]
-        runtime_path = f"/v1/models/{quote(uid, safe='')}/runtime"
-        context_window = None
-
-        def read_context() -> bool:
-            nonlocal context_window
-            runtime = _request(xinf, "GET", runtime_path, headers=_bearer(key))
-            context_window = runtime.get("runtime_context_length")
-            return context_window is not None
-
-        if str(launch.get("model_engine", "")).lower() == "llama.cpp":
-            _wait(
-                read_context,
+        saved.setdefault(
+            "xagent_resource",
+            _RESOURCE if saved.get("agent_id") else settings.model_alias,
+        )
+        runtime_context = None
+        if status.get("reuses_model") and previous.get("model_uid") == uid:
+            # The selected running model is still in use across restarts. The
+            # dedicated model stays paused and retains its last serving context.
+            runtime_context = previous.get("context_window")
+        else:
+            model_key = _ensure_model(
+                xinf,
+                launch,
+                saved,
+                state_path,
                 settings.startup_timeout,
                 processes,
-                "the assistant model's serving context",
+                admin_file=(
+                    state_path.parent / "admin.json" if settings.bootstrap else None
+                ),
             )
-        else:
-            read_context()
+            runtime_path = f"/v1/models/{quote(uid, safe='')}/runtime"
+
+            def read_context() -> bool:
+                nonlocal runtime_context
+                runtime = _request(
+                    xinf, "GET", runtime_path, headers=_bearer(model_key)
+                )
+                runtime_context = runtime.get("runtime_context_length")
+                return runtime_context is not None
+
+            if str(launch.get("model_engine", "")).lower() == "llama.cpp":
+                _wait(
+                    read_context,
+                    settings.startup_timeout,
+                    processes,
+                    "the assistant model's serving context",
+                )
+            else:
+                read_context()
+            if (
+                settings.context_window is not None
+                and runtime_context is not None
+                and settings.context_window > runtime_context
+            ):
+                raise click.ClickException(
+                    "The assistant context_window exceeds the default model's runtime context."
+                )
+        context_window = (
+            settings.context_window or runtime_context or ASSISTANT_MIN_CONTEXT
+        )
+        if context_window < ASSISTANT_MIN_CONTEXT:
+            raise click.ClickException(
+                f"The assistant needs at least {ASSISTANT_MIN_CONTEXT} context tokens per request."
+            )
+        model_binding = {
+            "model_uid": uid,
+            "model_alias": settings.model_alias,
+            "context_window": context_window,
+            "inference_key_hash": inference_key_hash,
+        }
+        _write(state_path, saved)
+
+        def binding_ready() -> bool:
+            current = _request(xinf, "GET", "/v1/assistant")
+            return current["enabled"] or current.get("configured", False)
+
         try:
             agent_id = _ensure_xagent(
                 xagent,
                 managed or settings.bootstrap,
                 saved,
                 state_path,
-                uid,
-                key,
+                settings.model_alias,
+                inference_key,
                 xinference_url,
                 context_window,
                 protect_agent,
@@ -700,7 +748,7 @@ def _provision_assistant(
             )
             _update_binding(binding, ready=True, failed=False)
             _wait(
-                lambda: _request(xinf, "GET", "/v1/assistant")["enabled"],
+                binding_ready,
                 settings.startup_timeout,
                 processes,
                 f"the Xinference API to read the assistant binding at {binding}",

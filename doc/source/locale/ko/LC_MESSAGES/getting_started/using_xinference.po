@@ -662,3 +662,11 @@ msgstr ""
 "있습니다. 워커를 선택하려면 ``model.worker_ip`` 를, Xagent가 Xinference에 접근할 주소를 지정하려면 "
 "``xinference_url`` 을 설정합니다. 위젯에 별도 공개 주소가 있으면 ``xagent_widget_url`` 을 설정합니다. "
 "같은 바인딩 파일과 엔드포인트로 setup을 다시 실행하면 리소스가 재사용됩니다."
+
+#: getting_started/using_xinference.rst:477
+msgid "After setup, open **System Settings > AI Assistant** as an administrator. The default model is Qwen3.5 0.8B (Q4_K_M). You can also select a running language model that supports tool calling. After Xinference switches to that instance, Xinference stops the dedicated model and pauses its autostart. Switch back to the default to start the dedicated model again. If a reused instance is no longer running, the assistant reports it as unavailable."
+msgstr "설정을 마친 뒤 관리자 계정으로 로그인하고 **시스템 설정 > AI 어시스턴트** 메뉴를 엽니다. 기본 모델은 Qwen3.5 0.8B(Q4_K_M)입니다. 도구 호출을 지원하는 실행 중인 언어 모델도 선택할 수 있습니다. Xinference가 해당 인스턴스로 전환하면 Xinference는 전용 모델을 중지하고 자동 시작을 일시 중지합니다. 기본값으로 돌아가면 전용 모델을 다시 시작합니다. 재사용 중인 인스턴스가 중지되면 어시스턴트가 사용할 수 없다고 표시합니다."
+
+#: ../../getting_started/using_xinference.rst:484
+msgid "Xagent uses the same model endpoint when Xinference switches instances. Set ``model_alias`` in the assistant YAML to change its model ID. ``context_window`` sets the context exposed to Xagent and defaults to the dedicated model's runtime context. A reused instance must support that context per request."
+msgstr "Xinference가 인스턴스를 전환해도 Xagent는 같은 모델 엔드포인트를 사용합니다. 어시스턴트 YAML에서 ``model_alias`` 를 지정하면 모델 ID를 바꿀 수 있습니다. ``context_window`` 는 Xagent에 제공되는 컨텍스트이며 기본값은 전용 모델의 런타임 컨텍스트입니다. 재사용할 인스턴스는 요청당 이 컨텍스트 크기를 지원해야 합니다."
