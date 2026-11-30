@@ -265,6 +265,7 @@ async def test_assistant_settings_are_admin_only_and_disable_existing_sessions(
             {
                 "agent_id": 7,
                 "model_uid": "assistant-model",
+                "model_setup_id": "a" * 32,
                 "model_alias": "cluster-assistant",
                 "inference_key_hash": hashlib.sha256(
                     b"assistant-model-key"
@@ -295,6 +296,15 @@ async def test_assistant_settings_are_admin_only_and_disable_existing_sessions(
         headers[username] = {
             "Authorization": f"Bearer {auth.create_access_token(user_id, username, permissions)}"
         }
+
+    async def reconcile(model_uid, reuse_uid, setup_id):
+        assistant.update_assistant_preferences(
+            system_settings_path,
+            dedicated_model_uid=model_uid,
+            dedicated_setup_id=setup_id,
+            reuse_model_uid=reuse_uid,
+        )
+
     supervisor = SimpleNamespace(
         get_assistant_model_settings=AsyncMock(
             return_value={
@@ -312,14 +322,21 @@ async def test_assistant_settings_are_admin_only_and_disable_existing_sessions(
         get_model_runtime_info=AsyncMock(
             return_value={"runtime_context_length": 32768}
         ),
-        reconcile_assistant_default=AsyncMock(),
+        reconcile_assistant_default=AsyncMock(side_effect=reconcile),
     )
 
     async def describe_model(target):
         return assistant.JSONResponse({"model_uid": target, "model_type": "LLM"})
 
-    async def chat(request, reservations, resolve_model):
+    async def chat(request, reservations, resolve_model, minimum_context_window):
         target = await resolve_model((await request.json())["model"])
+        if minimum_context_window is not None:
+            runtime = await supervisor.get_model_runtime_info(target)
+            issue = assistant.assistant_context_issue(
+                runtime.get("runtime_context_length"), minimum_context_window
+            )
+            if issue:
+                raise assistant.HTTPException(503, issue)
         return assistant.JSONResponse({"model": target})
 
     model_path = "/v1/assistant/inference/v1/models/cluster-assistant"
@@ -417,7 +434,7 @@ async def test_assistant_settings_are_admin_only_and_disable_existing_sessions(
             and saved.json()["reuse_model_uid"] == "shared-qwen"
         )
         supervisor.reconcile_assistant_default.assert_awaited_once_with(
-            "assistant-model", True
+            "assistant-model", "shared-qwen", "a" * 32
         )
         ready_binding = binding.read_text()
         binding.write_text(json.dumps({**json.loads(ready_binding), "ready": False}))
@@ -434,6 +451,37 @@ async def test_assistant_settings_are_admin_only_and_disable_existing_sessions(
                 json={"model": "cluster-assistant"},
             )
         ).json()["model"] == "shared-qwen"
+        for capacity in (4096, None):
+            supervisor.get_model_runtime_info.return_value = {
+                "runtime_context_length": capacity
+            }
+            assert (
+                await client.get(model_path, headers=inference_headers)
+            ).status_code == 503
+            assert (
+                await client.post(
+                    chat_path,
+                    headers=inference_headers,
+                    json={"model": "cluster-assistant"},
+                )
+            ).status_code == 503
+            assert (
+                await client.post("/v1/assistant/session", headers=headers["operator"])
+            ).status_code == 503
+            settings = (
+                await client.get("/v1/assistant/settings", headers=headers["admin"])
+            ).json()
+            assert settings["model"]["status"] == "unavailable"
+            assert (
+                await client.put(
+                    "/v1/assistant/settings",
+                    headers=headers["admin"],
+                    json={"reuse_model_uid": "shared-qwen"},
+                )
+            ).status_code == 409
+        supervisor.get_model_runtime_info.return_value = {
+            "runtime_context_length": 32768
+        }
         disabled = await client.put(
             "/v1/assistant/settings", headers=headers["admin"], json={"enabled": False}
         )
@@ -486,7 +534,7 @@ async def test_assistant_settings_are_admin_only_and_disable_existing_sessions(
             )
         ).json()["model"] == "assistant-model"
         supervisor.reconcile_assistant_default.assert_awaited_with(
-            "assistant-model", False
+            "assistant-model", None, "a" * 32
         )
 
 

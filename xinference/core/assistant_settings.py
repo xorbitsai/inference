@@ -4,9 +4,9 @@ from pathlib import Path
 from typing import Any
 
 from .system_settings_store import (
-    get_system_settings_file_lock,
     load_system_settings_document,
     load_system_settings_document_for_update,
+    lock_system_settings_document,
     write_system_settings_document,
 )
 
@@ -26,8 +26,20 @@ def assistant_enabled(path: Path) -> bool:
     return assistant_preferences(path).get("enabled") is not False
 
 
+def assistant_context_issue(context: Any, minimum: int) -> str | dict[str, Any] | None:
+    if type(context) is not int or context <= 0:
+        return "The selected model's runtime context size is unavailable."
+    if context < minimum:
+        return {
+            "code": "assistant_model_context_too_small",
+            "context_window": context,
+            "minimum_context_window": minimum,
+        }
+    return None
+
+
 def update_assistant_preferences(path: Path, **changes: Any) -> None:
-    with get_system_settings_file_lock(path):
+    with lock_system_settings_document(path):
         document = load_system_settings_document_for_update(path)
         preferences = document.get("assistant")
         document["assistant"] = {

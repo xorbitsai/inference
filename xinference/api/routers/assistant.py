@@ -25,6 +25,7 @@ from ...constants import XINFERENCE_SYSTEM_SETTINGS_PATH
 from ...core.assistant_settings import (
     ASSISTANT_INFERENCE_PATH,
     ASSISTANT_MIN_CONTEXT,
+    assistant_context_issue,
     assistant_enabled,
     assistant_preferences,
     update_assistant_preferences,
@@ -251,6 +252,11 @@ def register_routes(api: RESTfulAPI) -> None:
         supervisor = await api._get_supervisor_ref()
         return await supervisor.list_assistant_reusable_models(dedicated_uid)
 
+    async def reuse_context_issue(model_uid: str, minimum: int) -> str | dict | None:
+        supervisor = await api._get_supervisor_ref()
+        runtime = await supervisor.get_model_runtime_info(model_uid)
+        return assistant_context_issue(runtime.get("runtime_context_length"), minimum)
+
     @api._router.get("/v1/assistant", include_in_schema=False)
     async def get_assistant_config() -> JSONResponse:
         provisioned = active and _configured_agent_id(binding) is not None
@@ -297,9 +303,15 @@ def register_routes(api: RESTfulAPI) -> None:
             candidates = await reusable_models() if active else {}
             if reuse_model_uid:
                 reused = candidates.get(reuse_model_uid)
+                context_window = _read_binding(binding).get(
+                    "context_window", ASSISTANT_MIN_CONTEXT
+                )
+                usable = reused and not await reuse_context_issue(
+                    reuse_model_uid, context_window
+                )
                 model = {
                     **(reused or {"model_uid": reuse_model_uid}),
-                    "status": "ready" if reused else "unavailable",
+                    "status": "ready" if usable else "unavailable",
                 }
             if not active or not xagent_url:
                 xagent_status = "not_configured"
@@ -319,7 +331,9 @@ def register_routes(api: RESTfulAPI) -> None:
                     "reusable_models": list(candidates.values()),
                     "can_select_model": active
                     and _bound_model_uid(binding) is not None
-                    and _read_binding(binding).get("model_alias") is not None,
+                    and _configured_agent_id(binding) is not None
+                    and _read_binding(binding).get("model_alias") is not None
+                    and _read_binding(binding).get("model_setup_id") is not None,
                     "xagent_status": xagent_status,
                 },
                 headers={"Cache-Control": "no-store"},
@@ -341,7 +355,11 @@ def register_routes(api: RESTfulAPI) -> None:
                 async with model_update_lock:
                     await apply_model_selection(settings.reuse_model_uid)
             if settings.enabled is not None:
-                update_assistant_preferences(settings_path, enabled=settings.enabled)
+                await asyncio.to_thread(
+                    update_assistant_preferences,
+                    settings_path,
+                    enabled=settings.enabled,
+                )
                 if not settings.enabled:
                     sessions.clear()
             return await get_assistant_settings()
@@ -349,40 +367,33 @@ def register_routes(api: RESTfulAPI) -> None:
         async def apply_model_selection(reuse_uid: str | None) -> None:
             configured_model = _read_binding(binding)
             dedicated_uid = _bound_model_uid(binding)
-            if not dedicated_uid or not configured_model.get("model_alias"):
+            setup_id = configured_model.get("model_setup_id")
+            if (
+                not dedicated_uid
+                or not configured_model.get("model_alias")
+                or _configured_agent_id(binding) is None
+                or (reuse_uid and not setup_id)
+            ):
                 raise HTTPException(
                     409, "Run assistant setup to configure its model endpoint."
                 )
             supervisor = await api._get_supervisor_ref()
-            current_uid = assistant_preferences(settings_path).get("reuse_model_uid")
-            if reuse_uid != current_uid and reuse_uid:
+            if reuse_uid:
                 if reuse_uid not in await reusable_models():
                     raise HTTPException(
                         409, "Select a running language model with tool calling."
                     )
-                runtime = await supervisor.get_model_runtime_info(reuse_uid)
-                context_window = runtime.get("runtime_context_length")
                 minimum = configured_model.get("context_window", ASSISTANT_MIN_CONTEXT)
-                if context_window is None:
-                    raise HTTPException(
-                        409, "The selected model's runtime context size is unavailable."
-                    )
-                if context_window < minimum:
-                    raise HTTPException(
-                        409,
-                        {
-                            "code": "assistant_model_context_too_small",
-                            "context_window": context_window,
-                            "minimum_context_window": minimum,
-                        },
-                    )
+                issue = await reuse_context_issue(reuse_uid, minimum)
+                if issue:
+                    raise HTTPException(409, issue)
 
-            update_assistant_preferences(
-                settings_path,
-                dedicated_model_uid=dedicated_uid,
-                reuse_model_uid=reuse_uid,
-            )
-            await supervisor.reconcile_assistant_default(dedicated_uid, bool(reuse_uid))
+            try:
+                await supervisor.reconcile_assistant_default(
+                    dedicated_uid, reuse_uid, setup_id
+                )
+            except ValueError as error:
+                raise HTTPException(409, str(error)) from error
 
     if not active:
         return
@@ -410,12 +421,12 @@ def register_routes(api: RESTfulAPI) -> None:
             raise HTTPException(503, "The assistant is disabled.")
         return configured_model
 
-    def assistant_model_target(model_uid: str, configured_model: dict[str, Any]) -> str:
+    def assistant_model_target(
+        model_uid: str, configured_model: dict[str, Any], reuse_uid: str | None
+    ) -> str:
         if model_uid != configured_model.get("model_alias"):
             raise HTTPException(404, "Unknown assistant model")
-        target = assistant_preferences(settings_path).get(
-            "reuse_model_uid"
-        ) or configured_model.get("model_uid")
+        target = reuse_uid or configured_model.get("model_uid")
         if not isinstance(target, str):
             raise HTTPException(503, "The assistant model is not configured.")
         return target
@@ -427,7 +438,13 @@ def register_routes(api: RESTfulAPI) -> None:
         model_uid: str, request: Request
     ) -> JSONResponse:
         configured_model = assistant_model_binding(request)
-        target = assistant_model_target(model_uid, configured_model)
+        reuse_uid = assistant_preferences(settings_path).get("reuse_model_uid")
+        target = assistant_model_target(model_uid, configured_model, reuse_uid)
+        if reuse_uid:
+            minimum = configured_model.get("context_window", ASSISTANT_MIN_CONTEXT)
+            issue = await reuse_context_issue(reuse_uid, minimum)
+            if issue:
+                raise HTTPException(503, issue)
         response = await api.describe_model(target)
         metadata = json.loads(response.body)
         metadata.update(
@@ -443,13 +460,22 @@ def register_routes(api: RESTfulAPI) -> None:
     )
     async def assistant_chat(request: Request) -> Response:
         configured_model = assistant_model_binding(request)
+        reuse_uid = assistant_preferences(settings_path).get("reuse_model_uid")
+        minimum = (
+            configured_model.get("context_window", ASSISTANT_MIN_CONTEXT)
+            if reuse_uid
+            else None
+        )
 
         async def resolve_model(model_uid: str) -> str:
-            return assistant_model_target(model_uid, configured_model)
+            return assistant_model_target(model_uid, configured_model, reuse_uid)
 
         async with AsyncExitStack() as reservations:
             return await api._create_chat_completion(
-                request, reservations, resolve_model=resolve_model
+                request,
+                reservations,
+                resolve_model=resolve_model,
+                minimum_context_window=minimum,
             )
 
     connector_key = hmac.new(secret, _CONNECTOR_CONTEXT, hashlib.sha256).hexdigest()
@@ -475,10 +501,17 @@ def register_routes(api: RESTfulAPI) -> None:
         if not assistant_enabled(settings_path):
             raise HTTPException(503, "The assistant is disabled.")
         reuse_model_uid = assistant_preferences(settings_path).get("reuse_model_uid")
-        if reuse_model_uid and reuse_model_uid not in await reusable_models():
-            raise HTTPException(
-                503, f"The selected assistant model {reuse_model_uid} is not ready."
+        if reuse_model_uid:
+            if reuse_model_uid not in await reusable_models():
+                raise HTTPException(
+                    503, f"The selected assistant model {reuse_model_uid} is not ready."
+                )
+            minimum = _read_binding(binding).get(
+                "context_window", ASSISTANT_MIN_CONTEXT
             )
+            issue = await reuse_context_issue(reuse_model_uid, minimum)
+            if issue:
+                raise HTTPException(503, issue)
         agent_id = _configured_agent_id(binding)
         if agent_id is None:
             raise HTTPException(503, "The assistant is initializing")

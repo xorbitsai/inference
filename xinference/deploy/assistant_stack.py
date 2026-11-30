@@ -40,8 +40,17 @@ import yaml
 from filelock import FileLock, Timeout
 
 from .._compat import BaseModel, Field
-from ..constants import XINFERENCE_AUTH_DB_PATH, XINFERENCE_HOME, is_auth_advanced
-from ..core.assistant_settings import ASSISTANT_INFERENCE_PATH, ASSISTANT_MIN_CONTEXT
+from ..constants import (
+    XINFERENCE_AUTH_DB_PATH,
+    XINFERENCE_HOME,
+    XINFERENCE_SYSTEM_SETTINGS_PATH,
+    is_auth_advanced,
+)
+from ..core.assistant_settings import (
+    ASSISTANT_INFERENCE_PATH,
+    ASSISTANT_MIN_CONTEXT,
+    assistant_preferences,
+)
 from ..core.autostart import (
     ASSISTANT_AUTOSTART_HOLD_ENV,
     assistant_autostart_owner,
@@ -63,6 +72,10 @@ _AGENT_INSTRUCTIONS = (
     "launches as ready only after a successful progress check. Explain errors "
     "and reply in the user's language."
 )
+
+
+class AssistantReuseContextError(click.ClickException):
+    """Reject a context change before replacing the published binding."""
 
 
 class AssistantSettings(BaseModel):
@@ -289,6 +302,8 @@ def _ensure_model(
     timeout: int,
     processes: list[subprocess.Popen],
     admin_file: Optional[Path] = None,
+    *,
+    wait_ready: bool = True,
 ) -> str:
     uid = launch["model_uid"]
     progress_path = f"/v1/models/{quote(uid, safe='')}/progress"
@@ -413,7 +428,8 @@ def _ensure_model(
             )
         return ready
 
-    _wait(progress, timeout, processes, "the assistant model")
+    if wait_ready:
+        _wait(progress, timeout, processes, "the assistant model")
     if updating:
         if old_launch and not owned:
             _request(
@@ -661,15 +677,54 @@ def _provision_assistant(
         inference_key_hash = hashlib.sha256(inference_key.encode()).hexdigest()
         previous = json.loads(binding.read_text()) if binding.is_file() else {}
         uid = launch["model_uid"]
+        admin_file = state_path.parent / "admin.json" if settings.bootstrap else None
         saved.setdefault(
             "xagent_resource",
             _RESOURCE if saved.get("agent_id") else settings.model_alias,
         )
         runtime_context = None
         if status.get("reuses_model") and previous.get("model_uid") == uid:
-            # The selected running model is still in use across restarts. The
-            # dedicated model stays paused and retains its last serving context.
             runtime_context = previous.get("context_window")
+            if (
+                settings.context_window is not None
+                and settings.context_window != runtime_context
+            ):
+                admin = _xinference_login(xinf, admin_file)
+                reuse_uid = _request(
+                    xinf, "GET", "/v1/assistant/settings", headers=admin
+                ).get("reuse_model_uid")
+                if not reuse_uid:
+                    raise AssistantReuseContextError(
+                        "The selected assistant model changed. Run setup again."
+                    )
+                try:
+                    capacity = _request(
+                        xinf,
+                        "GET",
+                        f"/v1/models/{quote(reuse_uid, safe='')}/runtime",
+                        headers=admin,
+                    ).get("runtime_context_length")
+                except click.ClickException as error:
+                    raise AssistantReuseContextError(
+                        "The selected assistant model's runtime context is unavailable."
+                    ) from error
+                if capacity is None or capacity < settings.context_window:
+                    raise AssistantReuseContextError(
+                        "The selected assistant model cannot serve the requested context_window."
+                    )
+            if saved.get("launch") != launch or saved.get("pending_model"):
+                # Update the paused reservation without waiting for a model
+                # that cannot start until the administrator selects Default.
+                _ensure_model(
+                    xinf,
+                    launch,
+                    saved,
+                    state_path,
+                    settings.startup_timeout,
+                    processes,
+                    admin_file=admin_file,
+                    wait_ready=False,
+                )
         else:
             model_key = _ensure_model(
                 xinf,
@@ -678,9 +733,7 @@ def _provision_assistant(
                 state_path,
                 settings.startup_timeout,
                 processes,
-                admin_file=(
-                    state_path.parent / "admin.json" if settings.bootstrap else None
-                ),
+                admin_file=admin_file,
             )
             runtime_path = f"/v1/models/{quote(uid, safe='')}/runtime"
 
@@ -718,6 +771,7 @@ def _provision_assistant(
             )
         model_binding = {
             "model_uid": uid,
+            "model_setup_id": saved.get("setup_id"),
             "model_alias": settings.model_alias,
             "context_window": context_window,
             "inference_key_hash": inference_key_hash,
@@ -932,14 +986,25 @@ def run_assistant_stack(
                     "The assistant shared secret must have at least 32 bytes."
                 )
             _write(state_path, saved)
-            if binding.exists():
+            previous_binding = (
+                json.loads(binding.read_text()) if binding.exists() else None
+            )
+            if previous_binding is not None:
                 _update_binding(binding, ready=False, failed=False)
 
             environment = _child_environment()
             environment.pop("XINFERENCE_ASSISTANT_AGENT_ID", None)
             environment.pop(ASSISTANT_AUTOSTART_HOLD_ENV, None)
             old_launch = saved.get("launch")
-            if old_launch and old_launch != launch:
+            preferences = assistant_preferences(Path(XINFERENCE_SYSTEM_SETTINGS_PATH))
+            paused = (
+                old_launch
+                and saved.get("setup_id")
+                and preferences.get("reuse_model_uid")
+                and preferences.get("dedicated_model_uid") == old_launch["model_uid"]
+                and preferences.get("dedicated_setup_id") == saved["setup_id"]
+            )
+            if old_launch and old_launch != launch and not paused:
                 # Hold the old entry until its autostart configuration is updated.
                 environment[ASSISTANT_AUTOSTART_HOLD_ENV] = json.dumps(
                     [
@@ -1060,7 +1125,17 @@ def run_assistant_stack(
                 click.echo(f"Assistant        ready  {endpoint}")
                 _wait(lambda: False, 2**31, processes, "local services")
             except (click.ClickException, httpx.HTTPError, OSError) as error:
-                _update_binding(binding, ready=False, failed=True)
+                if (
+                    isinstance(error, AssistantReuseContextError)
+                    and previous_binding is not None
+                ):
+                    _write(
+                        binding,
+                        previous_binding,
+                        mode=0o600 if previous_binding.get("shared_secret") else 0o644,
+                    )
+                else:
+                    _update_binding(binding, ready=False, failed=True)
                 click.echo(f"Assistant unavailable. {error}", err=True)
                 if processes[0].poll() is not None:
                     raise

@@ -144,8 +144,8 @@ async def test_replacing_assistant_autostart_waits_for_new_launch_config():
 async def test_reusing_a_model_pauses_only_the_dedicated_autostart(
     tmp_path, monkeypatch
 ):
+    from xinference.core import assistant_settings
     from xinference.core import supervisor as supervisor_module
-    from xinference.core.assistant_settings import update_assistant_preferences
     from xinference.core.launch_history_store import LaunchHistoryStore
 
     launch = {
@@ -155,12 +155,16 @@ async def test_reusing_a_model_pauses_only_the_dedicated_autostart(
         "model_size_in_billions": "0_8",
         "quantization": "Q4_K_M",
         "model_uid": "assistant",
+        "model_type": "LLM",
         "worker_ip": "worker",
         "n_ctx": 65536,
     }
     database = str(tmp_path / "launch-history.db")
     store = LaunchHistoryStore(database)
-    store.upsert_autostart({"launch": launch, "priority": 42}, "owner")
+    setup_id = "a" * 32
+    store.claim_assistant_autostart(
+        {"launch": launch, "priority": 42}, "owner", setup_id, False
+    )
     store.upsert_autostart({"launch": {**launch, "model_uid": "shared"}}, "owner")
     settings = tmp_path / "system-settings.json"
     monkeypatch.setattr(
@@ -173,19 +177,22 @@ async def test_reusing_a_model_pauses_only_the_dedicated_autostart(
     supervisor._autostart_model_is_active = AsyncMock(return_value=True)
     supervisor._schedule_autostart = MagicMock()
 
-    async def terminate(model_uid):
+    async def terminate(model_uid, *, assistant_setup_id):
         assert model_uid == "assistant"
+        assert assistant_setup_id == setup_id
         assert [
             entry["launch"]["model_uid"]
             for entry in await supervisor._load_autostart_entries(for_launch=True)
         ] == ["shared"]
+        return True
 
     supervisor.terminate_model = AsyncMock(side_effect=terminate)
-    update_assistant_preferences(
-        settings, dedicated_model_uid="assistant", reuse_model_uid="shared"
+    await SupervisorActor.reconcile_assistant_default(
+        supervisor, "assistant", "shared", setup_id
     )
-    await SupervisorActor.reconcile_assistant_default(supervisor, "assistant", True)
-    supervisor.terminate_model.assert_awaited_once_with("assistant")
+    supervisor.terminate_model.assert_awaited_once_with(
+        "assistant", assistant_setup_id=setup_id
+    )
     saved = LaunchHistoryStore(database).list_autostart()
     assert len(saved) == 2
     assert saved[0]["launch"] == launch
@@ -195,13 +202,63 @@ async def test_reusing_a_model_pauses_only_the_dedicated_autostart(
         entry["launch"]["model_uid"]
         for entry in await supervisor._load_autostart_entries(for_launch=True)
     ] == ["shared"]
-    update_assistant_preferences(settings, reuse_model_uid=None)
-    await SupervisorActor.reconcile_assistant_default(supervisor, "assistant", False)
+    supervisor._autostart_model_is_active.return_value = False
+    supervisor.get_autostart_config = AsyncMock()
+    supervisor._assistant_autostart_replacement = ("assistant", f"setup:{setup_id}")
+    new_id = "b" * 32
+    updated = {**launch, "n_ctx": 32768}
+    claim = {
+        "launch": updated,
+        "priority": 42,
+        "_assistant_setup_id": new_id,
+        "_assistant_previous_setup_id": setup_id,
+        "_assistant_previous_launch": launch,
+    }
+    update = assistant_settings.update_assistant_preferences
+
+    def interrupt_promotion(path, **changes):
+        if changes.get("dedicated_setup_id") == new_id:
+            raise OSError("interrupted after claim")
+        update(path, **changes)
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(
+            assistant_settings, "update_assistant_preferences", interrupt_promotion
+        )
+        with pytest.raises(OSError, match="interrupted after claim"):
+            await supervisor.upsert_autostart_model(claim, "owner")
+        assert [
+            entry["launch"]["model_uid"]
+            for entry in await supervisor._load_autostart_entries(for_launch=True)
+        ] == ["shared"]
+    await supervisor.upsert_autostart_model(claim, "owner")
+    assert supervisor._assistant_autostart_replacement is None
+    assert (
+        assistant_settings.assistant_preferences(settings)["dedicated_setup_id"]
+        == new_id
+    )
     assert [
         entry["launch"]["model_uid"]
         for entry in await supervisor._load_autostart_entries(for_launch=True)
-    ] == ["assistant", "shared"]
-    supervisor._schedule_autostart.assert_called_once()
+    ] == ["shared"]
+
+    await SupervisorActor.reconcile_assistant_default(
+        supervisor, "assistant", None, new_id
+    )
+    entries = await supervisor._load_autostart_entries(for_launch=True)
+    assert entries[0]["launch"] == updated
+    assert [entry["launch"]["model_uid"] for entry in entries] == [
+        "assistant",
+        "shared",
+    ]
+    assert supervisor._schedule_autostart.call_count == 3
+
+    store.upsert_autostart({"launch": updated}, "ordinary")
+    assistant_settings.update_assistant_preferences(settings, reuse_model_uid="shared")
+    assert {
+        entry["launch"]["model_uid"]
+        for entry in await supervisor._load_autostart_entries(for_launch=True)
+    } == {"assistant", "shared"}
 
 
 @pytest.mark.asyncio

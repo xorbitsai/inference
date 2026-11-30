@@ -1733,18 +1733,31 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 self._launch_history_store.list_autostart, username
             )
             replacement = self._assistant_autostart_replacement if for_launch else None
-        suspended = None
-        if for_launch:
-            preferences = assistant_preferences(Path(XINFERENCE_SYSTEM_SETTINGS_PATH))
-            if preferences.get("reuse_model_uid"):
-                suspended = preferences.get("dedicated_model_uid")
+            preferences = (
+                assistant_preferences(Path(XINFERENCE_SYSTEM_SETTINGS_PATH))
+                if for_launch
+                else {}
+            )
+        suspended = (
+            preferences.get("dedicated_model_uid")
+            if preferences.get("reuse_model_uid")
+            else None
+        )
         entries = []
         for raw_entry in raw_entries:
             try:
                 entry = normalize_autostart_model_entry(raw_entry, allow_internal=True)
                 setup_id = raw_entry.get("_assistant_setup_id")
                 launch = entry["launch"]
-                if launch["model_uid"] == suspended or (
+                if (
+                    launch["model_uid"] == suspended
+                    and setup_id is not None
+                    and setup_id
+                    in (
+                        preferences.get("dedicated_setup_id"),
+                        preferences.get("pending_dedicated_setup_id"),
+                    )
+                ) or (
                     replacement is not None
                     and launch["model_uid"] == replacement[0]
                     and assistant_autostart_owner(launch, setup_id) == replacement[1]
@@ -2061,21 +2074,52 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             if status == LaunchStatus.READY.name
         }
 
-    async def reconcile_assistant_default(self, model_uid: str, reused: bool) -> None:
-        if not reused:
-            self._schedule_autostart()
-            return
-        # Pausing the saved entry before stopping the instance prevents the
-        # autostart loop from reclaiming that UID.
+    async def reconcile_assistant_default(
+        self, model_uid: str, reuse_uid: Optional[str], setup_id: Optional[str]
+    ) -> None:
+        from .assistant_settings import (
+            assistant_preferences,
+            update_assistant_preferences,
+        )
+
+        path = Path(XINFERENCE_SYSTEM_SETTINGS_PATH)
         async with self._autostart_lock:
-            if await self._autostart_model_is_active(model_uid):
-                await self.terminate_model(model_uid)
-            self._autostart_model_states.pop(model_uid, None)
+            async with self._autostart_store_lock:
+                preferences = assistant_preferences(path)
+                if (
+                    reuse_uid
+                    and preferences.get("reuse_model_uid")
+                    and preferences.get("dedicated_model_uid") == model_uid
+                    and preferences.get("dedicated_setup_id") not in (None, setup_id)
+                ):
+                    raise ValueError(
+                        "Assistant setup changed. Refresh its settings and try again."
+                    )
+                await asyncio.to_thread(
+                    update_assistant_preferences,
+                    path,
+                    dedicated_model_uid=model_uid,
+                    dedicated_setup_id=setup_id,
+                    pending_dedicated_setup_id=None,
+                    reuse_model_uid=reuse_uid,
+                )
+            if (
+                reuse_uid
+                and setup_id
+                and await self.terminate_model(model_uid, assistant_setup_id=setup_id)
+            ):
+                self._autostart_model_states.pop(model_uid, None)
+        self._schedule_autostart()
 
     async def upsert_autostart_model(
         self, entry: Dict[str, Any], username: str = ""
     ) -> Dict[str, Any]:
+        from .assistant_settings import (
+            assistant_preferences,
+            update_assistant_preferences,
+        )
         from .autostart import normalize_autostart_model_entry, normalize_launch_payload
+        from .launch_history_store import AssistantAutostartConflict
 
         normalized_entry = normalize_autostart_model_entry(entry)
         model_uid = normalized_entry["launch"]["model_uid"]
@@ -2109,15 +2153,48 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         raise ValueError(
                             "Previous assistant configuration has a different model UID."
                         )
-                await self._run_in_executor(
-                    claim,
-                    normalized_entry,
-                    username,
-                    setup_id,
-                    await self._autostart_model_is_active(model_uid),
-                    previous_launch,
-                    previous_setup_id,
+                path = Path(XINFERENCE_SYSTEM_SETTINGS_PATH)
+                preferences = assistant_preferences(path)
+                advance_pause = (
+                    previous_setup_id is not None
+                    and previous_setup_id != setup_id
+                    and preferences.get("reuse_model_uid")
+                    and preferences.get("dedicated_model_uid") == model_uid
+                    and preferences.get("dedicated_setup_id") == previous_setup_id
                 )
+                if advance_pause:
+                    # Keep both generations paused if the registry commit
+                    # succeeds before the preference update or HTTP response.
+                    await asyncio.to_thread(
+                        update_assistant_preferences,
+                        path,
+                        pending_dedicated_setup_id=setup_id,
+                    )
+                try:
+                    await self._run_in_executor(
+                        claim,
+                        normalized_entry,
+                        username,
+                        setup_id,
+                        await self._autostart_model_is_active(model_uid),
+                        previous_launch,
+                        previous_setup_id,
+                    )
+                except AssistantAutostartConflict:
+                    if advance_pause:
+                        await asyncio.to_thread(
+                            update_assistant_preferences,
+                            path,
+                            pending_dedicated_setup_id=None,
+                        )
+                    raise
+                if advance_pause:
+                    await asyncio.to_thread(
+                        update_assistant_preferences,
+                        path,
+                        dedicated_setup_id=setup_id,
+                        pending_dedicated_setup_id=None,
+                    )
             hold = self._assistant_autostart_replacement
             if hold is not None and hold[0] == model_uid:
                 self._assistant_autostart_replacement = None
@@ -5482,25 +5559,14 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         )
         if assistant_setup_id is not None:
             from .launch_history_store import AssistantAutostartConflict
-            from .worker_registry import call_worker_route
 
             for replica in progress["replicas"]:
                 if replica.get("status") != LaunchStatus.READY.name:
                     continue
                 uid = replica["replica_model_uid"]
-                worker = self._replica_model_uid_to_worker.get(uid)
-                if isinstance(worker, (tuple, list)):
-                    worker = worker[0] if worker else None
-                args = (
-                    await call_worker_route(
-                        self, uid, worker, "get_launch_args", model_uid=uid
-                    )
-                    if worker is not None
-                    else None
-                )
                 if (
-                    not args
-                    or args.get("_assistant_setup_id") != assistant_setup_id
+                    await SupervisorActor._replica_assistant_setup_id(self, uid)
+                    != assistant_setup_id
                     or self._model_uid_to_replica_info.get(model_uid)
                     is not replica_info
                 ):
@@ -6348,6 +6414,19 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             raise ModelAlreadyAbsent(model_uid)
         raise LaunchDeletePreconditionFailed("The original launch is no longer active")
 
+    async def _replica_assistant_setup_id(self, replica_uid: str) -> Optional[str]:
+        from .worker_registry import call_worker_route
+
+        worker = self._replica_model_uid_to_worker.get(replica_uid)
+        if isinstance(worker, (tuple, list)):
+            worker = worker[0] if worker else None
+        if worker is None:
+            return None
+        args = await call_worker_route(
+            self, replica_uid, worker, "get_launch_args", model_uid=replica_uid
+        )
+        return args.get("_assistant_setup_id") if args else None
+
     @log_async(logger=logger)
     async def terminate_model(
         self,
@@ -6356,8 +6435,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         *,
         launch_id: Optional[str] = None,
         require_launch_id: bool = False,
+        assistant_setup_id: Optional[str] = None,
     ):
         operation = self._initial_model_launches.get(model_uid)
+        if assistant_setup_id is not None and operation is not None:
+            return False
         if (
             operation is not None
             and operation.task is not asyncio.current_task()
@@ -6378,6 +6460,24 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         async with self._get_model_replica_lock(model_uid):
             if launch_id is not None:
                 await self._reject_stale_launch_delete(model_uid)
+            if assistant_setup_id is not None:
+                replica_info = self._model_uid_to_replica_info.get(model_uid)
+                replicas = list(self._iter_active_replica_model_uids(model_uid))
+                if not replicas or self._initial_model_launches.get(model_uid):
+                    return False
+                owners = await asyncio.gather(
+                    *(
+                        SupervisorActor._replica_assistant_setup_id(self, uid)
+                        for uid in replicas
+                    )
+                )
+                if (
+                    any(owner != assistant_setup_id for owner in owners)
+                    or self._model_uid_to_replica_info.get(model_uid)
+                    is not replica_info
+                    or list(self._iter_active_replica_model_uids(model_uid)) != replicas
+                ):
+                    return False
             SupervisorActor._check_manual_replica_drain_idle(self, model_uid)
             if self._initial_model_launches.get(model_uid) is not operation:
                 raise ValueError(f"Model launch ownership changed, uid: {model_uid}")
@@ -6400,7 +6500,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 # Do not await an actor RPC cancellation: a hung engine cannot
                 # acknowledge it. Worker termination forcibly removes the pool.
                 task.cancel()
-            return await self._terminate_model(model_uid, suppress_exception)
+            result = await self._terminate_model(model_uid, suppress_exception)
+            return True if assistant_setup_id is not None else result
 
     async def _terminate_model(self, model_uid: str, suppress_exception=False):
         async def _terminate_one_model(_replica_model_uid):

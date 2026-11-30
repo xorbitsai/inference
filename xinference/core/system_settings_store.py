@@ -23,9 +23,12 @@ import os
 import sys
 import tempfile
 import threading
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Dict, Mapping, MutableMapping, Optional
+from typing import Any, Dict, Iterator, Mapping, MutableMapping, Optional
+
+from filelock import FileLock
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +64,15 @@ def get_system_settings_file_lock(path: Path) -> threading.RLock:
             lock = threading.RLock()
             _file_locks[key] = lock
         return lock
+
+
+@contextmanager
+def lock_system_settings_document(path: Path) -> Iterator[None]:
+    """Serialize read-modify-write operations across the API host and workers."""
+    path = path.resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with FileLock(str(path.with_name(path.name + ".lock"))):
+        yield
 
 
 def load_system_settings_document(path: Path) -> Dict[str, Any]:
@@ -432,7 +444,7 @@ class SystemSettingsStore:
         if not isinstance(incoming_token, str):
             raise ValueError("hf_token must be a string")
 
-        with self._lock:
+        with self._lock, lock_system_settings_document(self._path):
             actual_token = (
                 self._current.hf_token if "*" in incoming_token else incoming_token
             )
@@ -446,7 +458,7 @@ class SystemSettingsStore:
 
     def reset(self) -> Dict[str, Any]:
         """Remove the snapshot and restore the page state to the startup baseline."""
-        with self._lock:
+        with self._lock, lock_system_settings_document(self._path):
             try:
                 payload = load_system_settings_document(self._path)
             except (OSError, ValueError, TypeError, json.JSONDecodeError):

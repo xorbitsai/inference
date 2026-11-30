@@ -6171,6 +6171,7 @@ class RESTfulAPI(CancelMixin):
         reservations: AsyncExitStack,
         *,
         resolve_model: Optional[Callable[[str], Awaitable[str]]] = None,
+        minimum_context_window: Optional[int] = None,
     ) -> Response:
         raw_body = await _read_llm_request_body(request)
         routing_key = raw_body.pop("routing_key", None)
@@ -6281,6 +6282,10 @@ class RESTfulAPI(CancelMixin):
                 model_uid
             )
         if token_router_runtime is not None:
+            if minimum_context_window is not None:
+                raise HTTPException(
+                    503, "The selected model's runtime context size is unavailable."
+                )
             if not token_router_runtime.get("available"):
                 return JSONResponse(
                     content={
@@ -6358,6 +6363,18 @@ class RESTfulAPI(CancelMixin):
             model = await require_model(
                 self._get_supervisor_ref, model_uid, self._report_error_event
             )
+        if minimum_context_window is not None:
+            from ..core.assistant_settings import assistant_context_issue
+
+            try:
+                context = await xo.wait_for(
+                    model.get_runtime_context_length(), timeout=3
+                )
+            except Exception:
+                context = None
+            issue = assistant_context_issue(context, minimum_context_window)
+            if issue:
+                raise HTTPException(503, issue)
         is_vllm_backend = await model.is_vllm_backend()
         if cache_session is not None:
             tag = self._cache_session_tag(request, cache_session)

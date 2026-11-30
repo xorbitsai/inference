@@ -1408,6 +1408,71 @@ def test_assistant_does_not_publish_a_ready_reply_without_launch_proof(
     assert json.loads(state.read_text()) == {"pending_model": pending}
 
 
+@pytest.mark.parametrize("capacity", [32768, None])
+def test_assistant_rejects_an_incompatible_reused_context_before_provisioning(
+    monkeypatch, tmp_path, capacity
+):
+    from unittest.mock import Mock
+
+    import httpx
+
+    from .. import assistant_stack
+
+    settings = assistant_stack.AssistantSettings(context_window=65536)
+    launch = settings.launch()
+    saved = {"launch": {**launch, "n_ctx": 32768}, "agent_id": 7}
+    state = tmp_path / "setup.json"
+    binding = tmp_path / "binding.json"
+    previous = {
+        "ready": True,
+        "agent_id": 7,
+        "model_uid": launch["model_uid"],
+        "context_window": 32768,
+    }
+    assistant_stack._write(state, saved)
+    assistant_stack._write(binding, previous)
+    monkeypatch.setattr(assistant_stack, "_wait", lambda *args: None)
+    monkeypatch.setattr(assistant_stack, "_xinference_login", lambda *args: {})
+    ensure_model = Mock()
+    ensure_agent = Mock()
+    monkeypatch.setattr(assistant_stack, "_ensure_model", ensure_model)
+    monkeypatch.setattr(assistant_stack, "_ensure_xagent", ensure_agent)
+
+    def respond(request):
+        if request.url.path == "/v1/assistant":
+            return httpx.Response(200, json={"reuses_model": True})
+        if request.url.path == "/v1/assistant/settings":
+            return httpx.Response(200, json={"reuse_model_uid": "shared#qwen"})
+        assert request.url.raw_path == b"/v1/models/shared%23qwen/runtime"
+        return httpx.Response(200, json={"runtime_context_length": capacity})
+
+    with (
+        httpx.Client(
+            transport=httpx.MockTransport(respond), base_url="http://xinference"
+        ) as xinf,
+        pytest.raises(
+            assistant_stack.AssistantReuseContextError, match="context_window"
+        ),
+    ):
+        assistant_stack._provision_assistant(
+            xinf,
+            settings=settings,
+            launch=launch,
+            saved=saved,
+            state_path=state,
+            binding=binding,
+            xagent_url="http://xagent",
+            xinference_url="http://xinference",
+            widget_probe_url="http://xagent",
+            managed=True,
+            processes=[],
+        )
+    assert json.loads(binding.read_text()) == previous
+    assert json.loads(state.read_text())["launch"]["n_ctx"] == 32768
+    ensure_model.assert_not_called()
+    ensure_agent.assert_not_called()
+
+
 def test_assistant_bootstrap_reuses_generated_admin_credentials(monkeypatch, tmp_path):
     from types import SimpleNamespace
 
