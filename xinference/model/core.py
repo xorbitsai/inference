@@ -38,6 +38,7 @@ def create_model_instance(
     from .image.core import create_image_model_instance
     from .llm.core import create_llm_model_instance
     from .rerank.core import create_rerank_model_instance
+    from .three_d.core import create_three_d_model_instance
     from .utils import resolve_download_hub
     from .video.core import create_video_model_instance
     from .world.core import create_world_model_instance
@@ -135,6 +136,18 @@ def create_model_instance(
             resolved_download_hub,
             model_path,
             model_engine=model_engine,
+            **kwargs,
+        )
+    elif model_type == "3d":
+        if quantization not in (None, "none"):
+            raise ValueError("3D models do not currently support quantization")
+        return create_three_d_model_instance(
+            model_uid,
+            model_name,
+            resolved_download_hub,
+            model_path,
+            model_engine=model_engine,
+            model_format=model_format,
             **kwargs,
         )
     elif model_type == "flexible":

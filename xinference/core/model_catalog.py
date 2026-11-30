@@ -29,7 +29,12 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import requests
 from filelock import FileLock
 
-from .._model_catalog import MODEL_KINDS, model_filename, validate_model_file
+from .._model_catalog import (
+    MODEL_KINDS,
+    model_filename,
+    model_package_name,
+    validate_model_file,
+)
 
 _GITHUB_API = "https://api.github.com/repos/xorbitsai/inference"
 _GITHUB_RAW = "https://raw.githubusercontent.com/xorbitsai/inference"
@@ -77,7 +82,7 @@ def download_github_catalog(
     commit = read_json(f"{_GITHUB_API}/commits/main")["sha"]
     if not isinstance(commit, str) or not _COMMIT_SHA.fullmatch(commit):
         raise ValueError("Invalid GitHub catalog commit")
-    directory = f"xinference/model/{model_type}/models"
+    directory = f"xinference/model/{model_package_name(model_type)}/models"
 
     def read_model(filename: str) -> List[Dict[str, Any]]:
         data = read_json(f"{_GITHUB_RAW}/{commit}/{directory}/{filename}")
@@ -246,7 +251,7 @@ def _valid_catalog(data: Any) -> bool:
 
 def _validate_runtime_catalog(source: Any, model_type: str) -> None:
     """Use the real loaders and family schemas without publishing registries."""
-    module = import_module(f"xinference.model.{model_type.lower()}")
+    module = import_module(f"xinference.model.{model_package_name(model_type.lower())}")
     if isinstance(source, Path):
         source = str(source)
     else:

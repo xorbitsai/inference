@@ -79,6 +79,7 @@ test('skips malformed registration lists and entries', () => {
 
 test('builds a launch deep link for a built-in model type', () => {
   assert.equal(getLaunchModelHref('LLM', 'qwen 2.5', true), '/launch-model/llm');
+  assert.equal(getLaunchModelHref('3d', 'example-3d', true), '/launch-model/3d');
 });
 
 test('routes flexible models through the custom model tab', () => {

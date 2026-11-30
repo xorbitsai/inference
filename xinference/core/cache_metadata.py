@@ -30,6 +30,7 @@ def get_model_version_infos() -> Dict[str, List[Dict]]:
     from ..model.image import get_image_model_descriptions
     from ..model.llm import get_llm_version_infos
     from ..model.rerank import get_rerank_model_descriptions
+    from ..model.three_d import get_three_d_model_descriptions
     from ..model.video import get_video_model_descriptions
     from ..model.world import get_world_model_descriptions
 
@@ -42,6 +43,7 @@ def get_model_version_infos() -> Dict[str, List[Dict]]:
         ("audio", get_audio_model_descriptions),
         ("video", get_video_model_descriptions),
         ("world", get_world_model_descriptions),
+        ("3d", get_three_d_model_descriptions),
         ("flexible", get_flexible_model_descriptions),
     ):
         result.update(tag_model_type(get_versions(), model_type))
@@ -148,6 +150,15 @@ def get_cached_model_engines(
                     # ControlNet versions share the base model's engine.
                     matches = model_version == model_name or model_version.startswith(
                         f"{model_name}--"
+                    )
+            elif model_type == "3d":
+                from ..model.three_d.core import BUILTIN_THREE_D_MODELS, REGISTRY_LOCK
+
+                with REGISTRY_LOCK:
+                    matches = any(
+                        family.cache_name == model_version
+                        and family.model_engine == engine
+                        for family in BUILTIN_THREE_D_MODELS.get(model_name, [])
                     )
             else:
                 matches = model_version == model_name

@@ -2827,7 +2827,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         )
         for result in results:
             ret.extend(result)
-        if model_type.lower() in ("audio", "image", "world"):
+        if model_type.lower() in ("audio", "image", "world", "3d"):
             ret = _merge_model_registrations(ret, detailed)
 
         ret.sort(key=sort_helper)
@@ -2944,6 +2944,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             "rerank",
             "audio",
             "world",
+            "3d",
         ):
             worker_results = await asyncio.gather(
                 *[
@@ -3236,6 +3237,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             if not quantization:
                 kwargs["controlnet"] = parse_results[1]
 
+        if model_type == "3d":
+            kwargs["download_hub"] = parse_results[1]
         if autoscaling is not None:
             kwargs["autoscaling"] = autoscaling
         return await self.launch_builtin_model(
@@ -3803,6 +3806,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             from ..model.world.core import resolve_world_model_engine
 
             model_engine = resolve_world_model_engine(model_name, model_engine)
+        elif (model_type or "").lower() == "3d":
+            from ..model.three_d.core import resolve_three_d_model_engine
+
+            model_engine = resolve_three_d_model_engine(model_name, model_engine)
 
         if self.is_local_deployment() and n_worker > 1:  # type: ignore
             # ignore n_worker > 1 if local deployment

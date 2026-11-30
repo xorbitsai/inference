@@ -43,12 +43,15 @@ def model_record(kind):
             "image": "text2image",
             "video": "text2video",
             "world": "image2world",
+            "3d": "image_to_mesh",
         }
         record["model_ability"] = [abilities[kind]]
         if kind == "audio":
             record["multilingual"] = True
         elif kind == "video":
             record.update(engine="diffusers", model_format="diffusers")
+        elif kind == "3d":
+            record.update(version=1, model_format="pytorch")
         elif kind == "world":
             record.update(
                 version=1,
@@ -68,7 +71,29 @@ def validate(tmp_path, kind, records):
 
 @pytest.mark.parametrize("kind", catalog.MODEL_KINDS)
 def test_all_builtin_catalogs_match_schema(kind):
-    catalog.validate_model_catalog(MODEL_ROOT / kind / "models", kind)
+    catalog.validate_model_catalog(
+        MODEL_ROOT / catalog.model_package_name(kind) / "models",
+        kind,
+        allow_empty=kind == "3d",
+    )
+
+
+def test_3d_schema_uses_common_cache_config_and_allows_other_formats(tmp_path):
+    record = model_record("3d")
+    record["model_format"] = "diffusers"
+    validate(tmp_path, "3d", [record])
+    record["cache_config"] = {"allow_patterns": ["weights/model.safetensors"]}
+    validate(tmp_path, "3d", [record])
+
+
+def test_3d_bundled_catalog_can_be_absent_but_available_files_are_validated(tmp_path):
+    directory = tmp_path / "models"
+    catalog.validate_model_catalog(directory, "3d", allow_empty=True)
+    directory.mkdir()
+    catalog.validate_model_catalog(directory, "3d", allow_empty=True)
+    (directory / "demo.json").write_text("[]", encoding="utf-8")
+    with pytest.raises(ValueError, match="Empty model catalog"):
+        catalog.validate_model_catalog(directory, "3d", allow_empty=True)
 
 
 @pytest.mark.parametrize("source_level", [False, True])

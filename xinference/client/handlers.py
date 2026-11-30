@@ -14,6 +14,9 @@ from .restful.async_restful_client import (  # noqa: F401
     AsyncRESTfulImageModelHandle as AsyncImageModelHandle,
 )
 from .restful.async_restful_client import (  # noqa: F401
+    AsyncRESTfulMeshModelHandle as AsyncMeshModelHandle,
+)
+from .restful.async_restful_client import (  # noqa: F401
     AsyncRESTfulVideoModelHandle as AsyncVideoModelHandle,
 )
 from .restful.async_restful_client import (  # noqa: F401
@@ -33,6 +36,9 @@ from .restful.restful_client import (  # noqa: F401
 )
 from .restful.restful_client import (  # noqa: F401
     RESTfulImageModelHandle as ImageModelHandle,
+)
+from .restful.restful_client import (  # noqa: F401
+    RESTfulMeshModelHandle as MeshModelHandle,
 )
 from .restful.restful_client import (  # noqa: F401
     RESTfulVideoModelHandle as VideoModelHandle,

@@ -3750,7 +3750,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         """Validate and install the GitHub catalog resolved by the Supervisor."""
         from importlib import import_module
 
-        from .._model_catalog import MODEL_KINDS
+        from .._model_catalog import MODEL_KINDS, model_package_name
         from .exceptions import ModelCatalogUpdateError
         from .model_catalog import github_catalog_path, store_model_catalog
 
@@ -3758,7 +3758,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         if model_type not in MODEL_KINDS:
             raise ValueError(f"Unsupported catalog type: {model_type}")
 
-        module = import_module(f"xinference.model.{model_type}")
+        module = import_module(f"xinference.model.{model_package_name(model_type)}")
         try:
             # Reload publishes process-global registries on the actor loop.
             # Keeping it with the file transaction also lets us restore the
@@ -4084,6 +4084,46 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
             ret.sort(key=sort_helper)
             return ret
+        elif model_type == "3d":
+            from ..model.three_d.core import BUILTIN_THREE_D_MODELS, REGISTRY_LOCK
+            from ..model.three_d.engine import create_three_d_cache_manager
+
+            with REGISTRY_LOCK:
+                three_d_models = [
+                    (model_name, list(families))
+                    for model_name, families in BUILTIN_THREE_D_MODELS.items()
+                ]
+            for model_name, families in three_d_models:
+                if not families:
+                    continue
+                if detailed:
+                    model_specs = []
+                    download_hubs = []
+                    for family in families:
+                        if family.model_hub not in download_hubs:
+                            download_hubs.append(family.model_hub)
+                        three_d_cache_manager = create_three_d_cache_manager(family)
+                        model_specs.append(
+                            {
+                                "model_format": family.model_format,
+                                "model_hub": family.model_hub,
+                                "model_id": family.model_id,
+                                "cache_status": three_d_cache_manager.get_cache_status(),
+                            }
+                        )
+                    ret.append(
+                        {
+                            **families[0].dict(),
+                            "model_specs": model_specs,
+                            "is_builtin": True,
+                            "download_hubs": download_hubs,
+                        }
+                    )
+                else:
+                    ret.append({"model_name": model_name, "is_builtin": True})
+
+            ret.sort(key=sort_helper)
+            return ret
         elif model_type == "rerank":
             from ..model.rerank import BUILTIN_RERANK_MODELS
             from ..model.rerank.cache_manager import RerankCacheManager
@@ -4224,6 +4264,19 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 if f.model_hub == "huggingface":
                     return f
             return None
+        elif model_type == "3d":
+            from ..model.three_d.core import BUILTIN_THREE_D_MODELS, REGISTRY_LOCK
+
+            with REGISTRY_LOCK:
+                three_d_families = BUILTIN_THREE_D_MODELS.get(model_name, [])
+                return next(
+                    (
+                        family
+                        for family in three_d_families
+                        if family.model_hub == "huggingface"
+                    ),
+                    three_d_families[0] if three_d_families else None,
+                )
         elif model_type == "world":
             from ..model.world import BUILTIN_WORLD_MODELS
 
@@ -4425,7 +4478,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         }
         if model_type in ability_map:
             return ability_map[model_type]
-        if model_type in {"image", "audio", "video", "world"}:
+        if model_type in {"image", "audio", "video", "world", "3d"}:
             return model.model_ability
         assert model_type == "LLM"
         assert isinstance(model, LLM)
@@ -5654,6 +5707,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             from ..model.world.core import resolve_world_model_engine
 
             model_engine = resolve_world_model_engine(model_name, model_engine)
+        elif model_type.lower() == "3d":
+            from ..model.three_d.core import resolve_three_d_model_engine
+
+            model_engine = resolve_three_d_model_engine(model_name, model_engine)
 
         if model_path is not None and not os.path.exists(model_path):
             raise ValueError(
@@ -5827,6 +5884,21 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 download_hub=download_hub,
                 enable_virtual_env=enable_virtual_env,
             )
+        elif model_type.lower() == "3d":
+            from ..model.three_d.core import prepare_three_d_model_launch
+
+            model_engine, request_limits = prepare_three_d_model_launch(
+                model_name,
+                model_engine,
+                download_hub,
+                n_worker=n_worker,
+                n_gpu=n_gpu,
+                gpu_idx=gpu_idx,
+                device=kwargs.get("device"),
+                request_limits=request_limits,
+            )
+            launch_args["model_engine"] = model_engine
+            launch_args["request_limits"] = request_limits
         envs = _inject_jina_v3_allocator_env(model_type, model_name, envs, launch_args)
 
         try:
@@ -6824,6 +6896,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             from ..model.world.core import match_world_model
 
             spec = match_world_model(model_name, download_hub)
+        elif model_type == "3d":
+            from ..model.three_d.core import match_three_d_model
+
+            spec = match_three_d_model(model_name, download_hub)
         elif model_type == "flexible":
             return []
         else:
@@ -7981,6 +8057,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 "audio",
                 "video",
                 "world",
+                "3d",
             ):
                 key = (model_name, model_type)
                 if key not in engine_metadata:

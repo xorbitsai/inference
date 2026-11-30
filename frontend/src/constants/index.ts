@@ -41,6 +41,7 @@ export enum ModelType {
   Audio = 'audio',
   Video = 'video',
   World = 'world',
+  ThreeD = '3d',
   Custom = 'custom',
   Flexible = 'flexible',
 }
@@ -76,6 +77,7 @@ export enum ModelAbility {
   Text2world = 'text2world',
   Image2world = 'image2world',
   Video2world = 'video2world',
+  ImageToMesh = 'image_to_mesh',
   Ocr = 'ocr',
   Firstlastframe2video = 'firstlastframe2video',
   Text2audioVoiceCloning = 'text2audio_voice_cloning',

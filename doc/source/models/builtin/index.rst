@@ -14,3 +14,4 @@ Builtin Models
    rerank/index
    video/index
    world/index
+   3d/index

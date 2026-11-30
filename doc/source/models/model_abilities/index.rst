@@ -16,4 +16,5 @@ Model Abilities
    audio
    video
    world
+   3d
    flexible

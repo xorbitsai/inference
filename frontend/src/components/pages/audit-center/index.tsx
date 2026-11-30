@@ -169,7 +169,7 @@ const statusValues = [
   'user_disabled',
   'no_credentials',
 ];
-const modelTypeValues = ['LLM', 'embedding', 'rerank', 'image', 'video', 'world', 'audio'];
+const modelTypeValues = ['LLM', 'embedding', 'rerank', 'image', 'video', 'world', '3d', 'audio'];
 
 const toDash = (value: unknown) => {
   if (value === undefined || value === null || value === '') return '-';

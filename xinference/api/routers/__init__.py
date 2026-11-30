@@ -17,6 +17,7 @@ from . import (
     images,
     launch_history,
     llm,
+    meshes,
     model_favorites,
     models,
     observability_settings,
@@ -50,6 +51,7 @@ def register_all_routes(api: RESTfulAPI) -> None:
     realtime.register_routes(api)
     images.register_routes(api)
     videos.register_routes(api)
+    meshes.register_routes(api)
     worlds.register_routes(api)
     launch_history.register_routes(api)
     from ...constants import XINFERENCE_TOKEN_ROUTER_ENABLED

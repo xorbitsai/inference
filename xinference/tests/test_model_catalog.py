@@ -1,3 +1,4 @@
+# CI: linux
 import importlib.util
 import json
 import subprocess
@@ -154,6 +155,7 @@ def workflow():
     [
         ("xinference/model/audio/models/voice.json", True),
         ("xinference/model/world/models/Astra.json", True),
+        ("xinference/model/three_d/models/shape.json", True),
         ("xinference/model/audio/models/run.py", False),
         ("xinference/model/audio/models/sub/voice.json", False),
         ("xinference/model/audio/models/../voice.json", False),
@@ -164,19 +166,26 @@ def test_workflow_only_accepts_catalog_data(workflow, path, allowed):
     assert workflow.is_model_spec_file(path) is allowed
 
 
-def test_workflow_copy_includes_deletions_and_validates(workflow, tmp_path):
+@pytest.mark.parametrize("include_three_d", [False, True])
+def test_workflow_copy_includes_deletions_and_validates(
+    workflow, tmp_path, include_three_d
+):
     source = tmp_path / "source"
     target = tmp_path / "target"
+    three_d_catalog = "xinference/model/three_d/models"
     for relative in workflow.MODEL_SPEC_DIRS:
-        directory = source / relative
-        directory.mkdir(parents=True)
-        write_json(directory / "voice.json", [{"model_name": "voice"}])
+        if include_three_d or relative != three_d_catalog:
+            directory = source / relative
+            directory.mkdir(parents=True)
+            write_json(directory / "voice.json", [{"model_name": "voice"}])
         old = target / relative
         old.mkdir(parents=True)
         write_json(old / "stale.json", [])
+    assert workflow.validate_model_names(source) == 0
     workflow.copy_catalogs(source, target)
     assert workflow.validate_model_names(target) == 0
     assert not list(target.rglob("stale.json"))
+    assert (target / three_d_catalog / "voice.json").is_file() is include_three_d
 
 
 def test_workflow_rejects_symlinked_parent(workflow, tmp_path):

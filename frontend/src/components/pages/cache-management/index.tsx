@@ -76,6 +76,7 @@ const MODEL_REGISTRATION_TYPES = [
   ModelType.Audio,
   ModelType.Video,
   ModelType.World,
+  ModelType.ThreeD,
   ModelType.Flexible,
 ] as const;
 type PendingAction =

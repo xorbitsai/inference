@@ -31,6 +31,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 import requests
 
+from xinference._model_catalog import model_package_name
 from xinference.core import model_catalog
 from xinference.core.exceptions import (
     ModelCatalogUnavailableError,
@@ -44,7 +45,20 @@ COMMIT = "a" * 40
 
 
 def catalog_record(model_type, name):
-    directory = Path(__file__).parents[2] / "model" / model_type / "models"
+    if model_type == "3d":
+        return {
+            "version": 1,
+            "model_name": name,
+            "model_family": "example-3d",
+            "model_format": "pytorch",
+            "model_ability": ["image_to_mesh"],
+            "model_src": {
+                "huggingface": {"model_id": f"example/{name}", "model_revision": "main"}
+            },
+        }
+    directory = (
+        Path(__file__).parents[2] / "model" / model_package_name(model_type) / "models"
+    )
     source = (
         directory / "LingBot-World-V2.json"
         if model_type == "world"
@@ -207,7 +221,7 @@ async def test_worker_stores_and_reloads_github_catalog(
     tmp_path, monkeypatch, model_type
 ):
     monkeypatch.setattr("xinference.constants.XINFERENCE_MODEL_DIR", str(tmp_path))
-    module = import_module(f"xinference.model.{model_type}")
+    module = import_module(f"xinference.model.{model_package_name(model_type)}")
     reload = Mock()
     monkeypatch.setattr(module, "register_builtin_model", reload)
     path = model_catalog.github_catalog_path(model_type)
@@ -272,7 +286,8 @@ async def test_worker_rejects_invalid_family_before_publication(
     monkeypatch.setattr("xinference.constants.XINFERENCE_MODEL_DIR", str(tmp_path))
     path = model_catalog.github_catalog_path(model_type)
     reload = Mock()
-    monkeypatch.setattr(f"xinference.model.{model_type}.register_builtin_model", reload)
+    module = import_module(f"xinference.model.{model_package_name(model_type)}")
+    monkeypatch.setattr(module, "register_builtin_model", reload)
     store_model_catalog(
         path, [catalog_record(model_type, "keep")], github_commit=COMMIT
     )
@@ -524,12 +539,17 @@ def test_windows_busy_reader_retries_replacement_without_truncating(
     assert not list(tmp_path.glob(".catalog-*"))
 
 
-def test_github_category_pins_directory_and_files_to_one_commit(monkeypatch):
+@pytest.mark.parametrize(
+    ("model_type", "package"), [("image", "image"), ("3d", "three_d")]
+)
+def test_github_category_pins_directory_and_files_to_one_commit(
+    monkeypatch, model_type, package
+):
     def get(url, *, timeout, params=None):
         assert timeout == 30
         if url.endswith("/commits/main"):
             payload = {"sha": COMMIT}
-        elif url.endswith("/contents/xinference/model/image/models"):
+        elif url.endswith(f"/contents/xinference/model/{package}/models"):
             assert params == {"ref": COMMIT}
             payload = [
                 {"name": "Zebra.json", "type": "file"},
@@ -537,13 +557,13 @@ def test_github_category_pins_directory_and_files_to_one_commit(monkeypatch):
                 {"name": "README.md", "type": "file"},
             ]
         else:
-            assert f"/{COMMIT}/xinference/model/image/models/" in url
+            assert f"/{COMMIT}/xinference/model/{package}/models/" in url
             payload = [{"model_name": Path(url).stem}]
         return SimpleNamespace(raise_for_status=Mock(), json=lambda: payload)
 
     mock = Mock(side_effect=get)
     monkeypatch.setattr(requests, "get", mock)
-    assert model_catalog.download_github_catalog("image") == (
+    assert model_catalog.download_github_catalog(model_type) == (
         COMMIT,
         None,
         [{"model_name": "alpha"}, {"model_name": "Zebra"}],

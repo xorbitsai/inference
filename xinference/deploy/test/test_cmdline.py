@@ -805,16 +805,18 @@ def test_cached_columns_align_for_mixed_worker_metadata(monkeypatch, legacy_firs
     assert by_name["legacy"]["model_engine"] == "-"
 
 
-def test_list_shows_running_flexible_models(monkeypatch):
+@pytest.mark.parametrize("model_type", ["flexible", "3d"])
+def test_list_shows_running_flexible_and_3d_models(monkeypatch, model_type):
     class DummyRESTfulClient:
         def __init__(self, base_url, api_key=None):
             pass
 
         def list_models(self):
             return {
-                "my-flexible": {
-                    "model_type": "flexible",
-                    "model_name": "my-flexible-model",
+                "test-model-uid": {
+                    "model_type": model_type,
+                    "model_name": "test-model-name",
+                    "model_engine": "native",
                 }
             }
 
@@ -824,8 +826,9 @@ def test_list_shows_running_flexible_models(monkeypatch):
     )
 
     assert result.exit_code == 0, result.output
-    assert "my-flexible" in result.output
-    assert "my-flexible-model" in result.output
+    assert "test-model-uid" in result.output
+    assert "test-model-name" in result.output
+    assert model_type in result.output
 
 
 @pytest.mark.parametrize(
