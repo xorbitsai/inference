@@ -19,6 +19,13 @@ Object.assign(globalThis, {
   sessionStorage: dom.window.sessionStorage,
   IS_REACT_ACT_ENVIRONMENT: true,
 });
+// Cross-tab lease behavior is covered in auth-refresh.integration.test.ts.
+// Keep these UI/timeout tests independent of IndexedDB task scheduling.
+require('@/lib/auth-refresh-lock');
+require.cache[require.resolve('@/lib/auth-refresh-lock')]!.exports = {
+  withAuthRefreshLock: (action: (held: () => Promise<boolean>) => Promise<unknown>) =>
+    action(async () => true),
+};
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: dom.window.navigator });
 
 let responseHeaders: Record<string, string>;

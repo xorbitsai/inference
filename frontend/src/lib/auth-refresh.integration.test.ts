@@ -1,0 +1,286 @@
+/* eslint-disable @typescript-eslint/no-require-imports -- Isolate module realms. */
+import assert from 'node:assert/strict';
+import { afterEach, beforeEach, it } from 'node:test';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { runInNewContext } from 'node:vm';
+import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios';
+import { IDBFactory } from 'fake-indexeddb';
+import { transformSync } from 'next/dist/build/swc';
+// @ts-expect-error -- jsdom has no declarations in this dependency tree.
+import { JSDOM } from 'jsdom';
+
+let db: IDBFactory;
+let tabs: ReturnType<typeof realm>[];
+let adapter: typeof axios.defaults.adapter;
+function realm(uncoordinated = false) {
+  const dom = new JSDOM('', { url: 'http://cluster.example' });
+  if (tabs.length)
+    Object.defineProperty(dom.window, 'localStorage', { value: tabs[0].window.localStorage });
+  Object.defineProperty(dom.window, 'indexedDB', { value: db });
+  const events: string[] = [];
+  const cache = new Map<string, unknown>();
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Execute isolated module exports.
+  const load = (name: string): any => {
+    if (cache.has(name)) return cache.get(name);
+    const mocks: Record<string, unknown> = {
+      axios: require('axios'),
+      '@/constants': {
+        NO_AUTH: 'no_auth',
+        RequestEvents: { UNAUTHORIZED: '401', SERVER_ERROR: '500' },
+      },
+      '@/lib/utils': { getApiUrl: () => 'http://cluster.example', decodeJwtPayload: () => null },
+      '@/lib/event-bus': { eventBus: { emit: (event: string) => events.push(event) } },
+      '@/lib/request-manager': { requestManager: { canHandle401: () => true } },
+      '@/lib/request-extension-types': { validateRequestErrorExtensions: () => [] },
+      '@/lib/request-extensions': { requestErrorExtensions: [] },
+    };
+    if (uncoordinated && name === '@/lib/auth-refresh-lock') {
+      return {
+        withAuthRefreshLock: (fn: (held: () => Promise<boolean>) => unknown) =>
+          fn(async () => true),
+      };
+    }
+    if (name in mocks) return mocks[name];
+    const filename = resolve(__dirname, name.replace('@/lib/', '') + '.ts');
+    const { code } = transformSync(readFileSync(filename, 'utf8'), {
+      filename,
+      jsc: { parser: { syntax: 'typescript' }, target: 'es2022' },
+      module: { type: 'commonjs' },
+    });
+    const loadedModule = { exports: {} };
+    cache.set(name, loadedModule.exports);
+    runInNewContext(code, {
+      module: loadedModule,
+      exports: loadedModule.exports,
+      require: load,
+      window: dom.window,
+      Event: dom.window.Event,
+      setTimeout,
+      clearTimeout,
+      console,
+    });
+    cache.set(name, loadedModule.exports);
+    return loadedModule.exports;
+  };
+  return { window: dom.window, load, events, close: () => dom.window.close() };
+}
+function defer<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+}
+function unauthorized(config: InternalAxiosRequestConfig) {
+  return new AxiosError('Unauthorized', 'ERR_BAD_RESPONSE', config, undefined, {
+    config,
+    data: {},
+    status: 401,
+    statusText: 'Unauthorized',
+    headers: {},
+  });
+}
+function response(config: InternalAxiosRequestConfig, data: unknown) {
+  return { config, data, status: 200, statusText: 'OK', headers: {} };
+}
+async function until(predicate: () => boolean) {
+  const deadline = Date.now() + 2000;
+  while (!predicate()) {
+    assert.ok(Date.now() < deadline, 'timed out waiting for request');
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+}
+beforeEach(() => {
+  db = new IDBFactory();
+  tabs = [];
+  adapter = axios.defaults.adapter;
+  tabs.push(realm());
+  tabs.push(realm());
+  const auth = tabs[0].load('@/lib/auth-storage');
+  auth.setAccessToken('old-access');
+  auth.setRefreshToken('R');
+});
+afterEach(() => {
+  axios.defaults.adapter = adapter;
+  tabs.forEach((tab) => tab.close());
+});
+
+it('serializes two independent tab realms around one-use refresh rotation on HTTP', async () => {
+  const gate = defer<void>();
+  let refreshes = 0;
+  axios.defaults.adapter = async (config) => {
+    if (config.url?.endsWith('/v1/auth/refresh')) {
+      refreshes++;
+      assert.equal(JSON.parse(config.data).refresh_token, 'R');
+      assert.equal(refreshes, 1, 'a one-use token must be submitted only once');
+      await gate.promise;
+      return response(config, { access_token: 'new-access', refresh_token: 'R1' });
+    }
+    if (config.headers.Authorization !== 'Bearer new-access') throw unauthorized(config);
+    return response(config, { ok: true });
+  };
+  const a = tabs[0].load('@/lib/request').default.get('/protected');
+  const b = tabs[1].load('@/lib/request').default.get('/protected');
+  await until(() => refreshes === 1);
+  gate.resolve();
+  assert.deepEqual(await Promise.all([a, b]), [{ ok: true }, { ok: true }]);
+  assert.equal(refreshes, 1);
+  assert.equal(tabs[1].window.localStorage.getItem('refresh_token'), 'R1');
+  assert.deepEqual(
+    tabs.flatMap((tab) => tab.events),
+    []
+  );
+});
+it('a delayed losing refresh failure cannot clear the winning generation', async () => {
+  // Model an older/uncoordinated client already in flight before this version.
+  tabs.forEach((tab) => tab.close());
+  tabs = [];
+  tabs.push(realm(true));
+  tabs.push(realm(true));
+  const auth = tabs[0].load('@/lib/auth-storage');
+  auth.setAccessToken('old-access');
+  auth.setRefreshToken('R');
+  const winner = defer<void>();
+  const loser = defer<void>();
+  let refreshes = 0;
+  axios.defaults.adapter = async (config) => {
+    if (config.url?.endsWith('/v1/auth/refresh')) {
+      const n = ++refreshes;
+      await (n === 1 ? winner.promise : loser.promise);
+      if (n === 2) throw unauthorized(config);
+      return response(config, { access_token: 'new-access', refresh_token: 'R1' });
+    }
+    if (config.headers.Authorization !== 'Bearer new-access') throw unauthorized(config);
+    return response(config, { ok: true });
+  };
+  const a = tabs[0].load('@/lib/request').default.get('/protected');
+  const b = tabs[1].load('@/lib/request').default.get('/protected');
+  await until(() => refreshes === 2);
+  winner.resolve();
+  await a;
+  loser.resolve();
+  await b;
+  assert.equal(auth.getAccessToken(), 'new-access');
+  assert.equal(auth.getRefreshToken(), 'R1');
+  assert.deepEqual(
+    tabs.flatMap((tab) => tab.events),
+    []
+  );
+});
+for (const action of ['logout', 'replace-account']) {
+  it('discards a refresh response delivered after ' + action, async () => {
+    const gate = defer<void>();
+    let rotated = false;
+    axios.defaults.adapter = async (config) => {
+      if (config.url?.endsWith('/v1/auth/refresh')) {
+        rotated = true;
+        await gate.promise;
+        return response(config, { access_token: 'resurrected', refresh_token: 'R1' });
+      }
+      throw unauthorized(config);
+    };
+    const pending = tabs[0].load('@/lib/request').default.get('/protected');
+    const rejected = assert.rejects(pending, (error: unknown) => axios.isCancel(error));
+    await until(() => rotated);
+    const auth = tabs[1].load('@/lib/auth-storage');
+    auth.removeAuthTokens();
+    if (action === 'replace-account') {
+      auth.setAccessToken('other-access');
+      auth.setRefreshToken('other-refresh');
+    }
+    gate.resolve();
+    await rejected;
+    assert.equal(auth.getAccessToken(), action === 'logout' ? undefined : 'other-access');
+    assert.equal(auth.getRefreshToken(), action === 'logout' ? undefined : 'other-refresh');
+    assert.deepEqual(
+      tabs.flatMap((tab) => tab.events),
+      []
+    );
+  });
+}
+it('keeps a replacement login when an old protected request returns 401', async () => {
+  const gate = defer<void>();
+  let started = false;
+  axios.defaults.adapter = async (config) => {
+    started = true;
+    await gate.promise;
+    throw unauthorized(config);
+  };
+  const pending = tabs[0]
+    .load('@/lib/request')
+    .default.get('/protected', { skipAuthRefresh: true });
+  const rejected = assert.rejects(
+    pending,
+    (error: unknown) => axios.isAxiosError(error) && error.response?.status === 401
+  );
+  await until(() => started);
+  const auth = tabs[1].load('@/lib/auth-storage');
+  auth.setAccessToken('other-access');
+  gate.resolve();
+  await rejected;
+  assert.equal(auth.getAccessToken(), 'other-access');
+  assert.deepEqual(tabs[0].events, []);
+});
+
+it('preserves login when the cross-tab coordinator is unavailable', async () => {
+  db.open = () => {
+    throw new Error('IndexedDB unavailable');
+  };
+  axios.defaults.adapter = async (config) => {
+    throw unauthorized(config);
+  };
+  await assert.rejects(tabs[0].load('@/lib/request').default.get('/protected'), (error: unknown) =>
+    axios.isCancel(error)
+  );
+  const auth = tabs[0].load('@/lib/auth-storage');
+  assert.equal(auth.getAccessToken(), 'old-access');
+  assert.equal(auth.getRefreshToken(), 'R');
+  assert.deepEqual(tabs[0].events, []);
+});
+for (const fails of [false, true]) {
+  it(
+    'discards a late refresh ' + (fails ? 'failure' : 'success') + ' after its lease is replaced',
+    async () => {
+      const gate = defer<void>();
+      let started = false;
+      axios.defaults.adapter = async (config) => {
+        if (config.url?.endsWith('/v1/auth/refresh')) {
+          started = true;
+          await gate.promise;
+          if (fails) throw unauthorized(config);
+          return response(config, { access_token: 'stale', refresh_token: 'stale-refresh' });
+        }
+        throw unauthorized(config);
+      };
+      const pending = tabs[0].load('@/lib/request').default.get('/protected');
+      const rejected = assert.rejects(pending, (error: unknown) => axios.isCancel(error));
+      await until(() => started);
+      const connection = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = db.open('xinference-auth-locks', 1);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      await new Promise<void>((resolve, reject) => {
+        const tx = connection.transaction('locks', 'readwrite');
+        tx.objectStore('locks').put({ owner: 'successor', expires: Date.now() + 15000 }, 'refresh');
+        tx.oncomplete = () => resolve();
+        tx.onabort = () => reject(tx.error);
+      });
+      gate.resolve();
+      await rejected;
+      const auth = tabs[0].load('@/lib/auth-storage');
+      assert.equal(auth.getAccessToken(), 'old-access');
+      assert.equal(auth.getRefreshToken(), 'R');
+      const owner = await new Promise<string>((resolve) => {
+        const request = connection.transaction('locks').objectStore('locks').get('refresh');
+        request.onsuccess = () => resolve(request.result.owner);
+      });
+      assert.equal(owner, 'successor');
+      assert.deepEqual(tabs[0].events, []);
+      connection.close();
+    }
+  );
+}

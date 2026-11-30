@@ -227,10 +227,12 @@ async def oidc_callback(request: Request) -> Response:
     refresh_token = auth.create_refresh_token(user["id"])
 
     # Return HTML that stores tokens and redirects to main page
+    session_id = secrets.token_urlsafe(24)
     html = f"""
     <html><body><script>
-    sessionStorage.setItem('token', '{access_token}');
-    sessionStorage.setItem('refresh_token', '{refresh_token}');
+    localStorage.setItem('xinference_auth_session', '{session_id}');
+    localStorage.setItem('token', '{access_token}');
+    localStorage.setItem('refresh_token', '{refresh_token}');
     document.cookie = 'token={access_token}; path=/';
     window.location.href = '/';
     </script></body></html>

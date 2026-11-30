@@ -1,5 +1,8 @@
 /* eslint-disable @typescript-eslint/no-require-imports -- Load UI after jsdom. */
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { runInNewContext } from 'node:vm';
 import { afterEach, beforeEach, it } from 'node:test';
 import React, { act } from 'react';
 // @ts-expect-error -- jsdom has no declarations in this dependency tree.
@@ -121,5 +124,31 @@ it('removes login check listeners when unmounted', async () => {
   clearCredentials();
   window.dispatchEvent(new Event('focus'));
   document.dispatchEvent(new Event('visibilitychange'));
+  assert.deepEqual(redirects, []);
+});
+
+it('hands the real OIDC callback credentials to console initialization from empty localStorage', async () => {
+  window.localStorage.clear();
+  const candidates = [
+    resolve(__dirname, '../../../xinference/api/oauth2/advanced/oidc.py'),
+    resolve(__dirname, '../../../../third_party/xinference/xinference/api/oauth2/advanced/oidc.py'),
+  ];
+  const source = readFileSync(candidates.find((path) => existsSync(path))!, 'utf8');
+  const html = source.split('    html = f"""')[1].split('"""')[0];
+  const script = html
+    .split('<script>')[1]
+    .split('</script>')[0]
+    .replaceAll('{access_token}', 'oidc-access')
+    .replaceAll('{refresh_token}', 'oidc-refresh')
+    .replaceAll('{session_id}', 'oidc-session');
+  const location = { href: '/api/oidc/callback' };
+  runInNewContext(script, { localStorage: window.localStorage, document, window: { location } });
+  assert.equal(location.href, '/');
+  assert.equal(window.localStorage.getItem('token'), 'oidc-access');
+  assert.equal(window.localStorage.getItem('refresh_token'), 'oidc-refresh');
+  assert.equal(window.sessionStorage.getItem('token'), null);
+  await act(async () => root.render(<AppInit />));
+  assert.deepEqual(redirects, []);
+  await act(async () => window.dispatchEvent(new Event('focus')));
   assert.deepEqual(redirects, []);
 });

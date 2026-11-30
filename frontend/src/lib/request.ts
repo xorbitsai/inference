@@ -9,15 +9,19 @@ import { decodeJwtPayload, getApiUrl } from '@/lib/utils';
 import {
   getAccessToken,
   getRefreshToken,
-  setAccessToken,
-  setRefreshToken,
+  getAuthSnapshot,
+  isCurrentAuth,
+  publishRefreshedTokens,
+  type AuthSnapshot,
 } from '@/lib/auth-storage';
+import { withAuthRefreshLock } from '@/lib/auth-refresh-lock';
 
 declare module 'axios' {
   export interface AxiosRequestConfig {
     noTimeout?: boolean;
     skipAuthRefresh?: boolean;
     _retry?: boolean;
+    _auth?: AuthSnapshot;
     errorMessages?: Record<number, string>;
     suppressGlobalError?: boolean;
   }
@@ -51,8 +55,6 @@ const requestInstance = axios.create({
   timeout: 60000,
 });
 
-let refreshTokenPromise: Promise<string> | null = null;
-
 function shouldRefreshToken(status: number, config?: AxiosRequestConfig): boolean {
   if (status !== 401 || !config || config._retry || config.skipAuthRefresh) {
     return false;
@@ -66,37 +68,70 @@ function shouldRefreshToken(status: number, config?: AxiosRequestConfig): boolea
   return Boolean(getRefreshToken());
 }
 
-async function refreshAccessToken(): Promise<string> {
-  if (!refreshTokenPromise) {
-    refreshTokenPromise = (async () => {
-      const refreshToken = getRefreshToken();
-      if (!refreshToken) {
-        throw new Error('Missing refresh token');
-      }
-
-      const response = await axios.post<TokenResponse>(
-        `${getApiUrl()}/v1/auth/refresh`,
-        { refresh_token: refreshToken },
-        { timeout: 10_000 }
-      );
-      const accessToken = response.data?.access_token;
-
-      if (!accessToken) {
-        throw new Error('Missing access token');
-      }
-
-      setAccessToken(accessToken);
-      if (response.data?.refresh_token) {
-        setRefreshToken(response.data.refresh_token);
-      }
-
-      return accessToken;
-    })().finally(() => {
-      refreshTokenPromise = null;
-    });
+function replacementAccessToken(expected: AuthSnapshot): string {
+  const current = getAuthSnapshot();
+  if (
+    current.session === expected.session &&
+    current.accessToken &&
+    current.accessToken !== NO_AUTH
+  ) {
+    return current.accessToken;
   }
+  throw new axios.CanceledError('Login changed while refreshing credentials');
+}
+async function performRefresh(expected: AuthSnapshot): Promise<string> {
+  let entered = false;
+  try {
+    return await withAuthRefreshLock(async (ownsLock) => {
+      entered = true;
+      if (!isCurrentAuth(expected)) return replacementAccessToken(expected);
+      if (!expected.refreshToken) throw new axios.CanceledError('Missing refresh token');
+      try {
+        const response = await axios.post<TokenResponse>(
+          getApiUrl() + '/v1/auth/refresh',
+          { refresh_token: expected.refreshToken },
+          { timeout: 10_000 }
+        );
+        if (!isCurrentAuth(expected)) return replacementAccessToken(expected);
+        if (!(await ownsLock())) throw new axios.CanceledError('Refresh lease expired');
+        const accessToken = response.data?.access_token;
+        if (!accessToken) throw new Error('Missing access token');
+        if (!publishRefreshedTokens(expected, accessToken, response.data?.refresh_token)) {
+          return replacementAccessToken(expected);
+        }
+        return accessToken;
+      } catch (error) {
+        if (!isCurrentAuth(expected)) return replacementAccessToken(expected);
+        if (!(await ownsLock().catch(() => false))) {
+          throw new axios.CanceledError('Refresh lease lost');
+        }
+        throw error;
+      }
+    });
+  } catch (error) {
+    // Failure to coordinate is not proof that the shared login is invalid.
+    if (!entered) throw new axios.CanceledError('Auth refresh lock unavailable');
+    throw error;
+  }
+}
 
-  return refreshTokenPromise;
+let refreshFlight: { expected: AuthSnapshot; promise: Promise<string> } | undefined;
+async function refreshAccessToken(expected = getAuthSnapshot()): Promise<string> {
+  const pending = refreshFlight?.expected;
+  if (
+    !pending ||
+    pending.session !== expected.session ||
+    pending.accessToken !== expected.accessToken ||
+    pending.refreshToken !== expected.refreshToken
+  ) {
+    const flight = { expected, promise: performRefresh(expected) };
+    flight.promise = flight.promise.finally(() => {
+      if (refreshFlight === flight) refreshFlight = undefined;
+    });
+    refreshFlight = flight;
+  }
+  await refreshFlight!.promise;
+  return replacementAccessToken(expected);
 }
 
 export async function refreshAccessTokenIfExpiring(withinMs: number) {
@@ -116,7 +151,8 @@ requestInstance.interceptors.request.use(
     if (config.noTimeout) {
       config.timeout = 0;
     }
-    const token = getAccessToken();
+    config._auth = getAuthSnapshot();
+    const token = config._auth.accessToken;
     if (!token || token === NO_AUTH) {
       return config;
     }
@@ -148,15 +184,19 @@ requestInstance.interceptors.response.use(
 
     if (shouldRefreshToken(status, originalRequest)) {
       try {
-        const token = await refreshAccessToken();
+        const token = await refreshAccessToken(originalRequest?._auth);
         if (originalRequest) {
           originalRequest._retry = true;
           originalRequest.headers = originalRequest.headers || {};
           originalRequest.headers.Authorization = 'Bearer ' + token;
           return requestInstance(originalRequest);
         }
-      } catch {
-        // Keep the existing 401/403/default handling below when refresh fails.
+      } catch (refreshError) {
+        if (axios.isCancel(refreshError)) return Promise.reject(refreshError);
+        // A late failure must not invalidate a replacement login/rotation.
+        if (originalRequest?._auth && !isCurrentAuth(originalRequest._auth)) {
+          return Promise.reject(error);
+        }
       }
     }
 
@@ -209,6 +249,9 @@ requestInstance.interceptors.response.use(
 
     switch (status) {
       case 401: {
+        if (originalRequest?._auth && !isCurrentAuth(originalRequest._auth)) {
+          return Promise.reject(error);
+        }
         /** trigger only once */
         if (requestManager.canHandle401()) {
           eventBus.emit(RequestEvents.UNAUTHORIZED, errorMessage);
