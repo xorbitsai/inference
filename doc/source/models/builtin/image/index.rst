@@ -97,6 +97,10 @@ The following is a list of built-in image models in Xinference:
 
    navidc-ocr
 
+   ocria-1
+
+   ocria-nano-1
+
    ovisocr2
 
    ovisocr3

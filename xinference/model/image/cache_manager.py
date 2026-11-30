@@ -28,10 +28,7 @@ class ImageCacheManager(CacheManager):
             suffix_parts.append(quantization)
         if suffix_parts:
             suffix = "-".join(suffix_parts)
-            self._cache_dir = os.path.join(
-                self._v2_cache_dir_prefix,
-                f"{self._model_family.model_name.replace('.', '_')}-{suffix}",
-            )
+            self._cache_dir = f"{self._cache_dir}-{suffix}"
 
     def get_cache_status(self):
         if self._checkpoint_files:

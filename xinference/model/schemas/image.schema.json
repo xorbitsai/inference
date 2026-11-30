@@ -16,7 +16,8 @@
           "enum": [
             "pytorch",
             "mlx",
-            "ggufv2"
+            "ggufv2",
+            "onnx"
           ]
         },
         "model_src": {
@@ -67,6 +68,9 @@
         }
       ],
       "properties": {
+        "cache_name": {
+          "$ref": "common.schema.json#/$defs/name"
+        },
         "lightning_model_id": {
           "type": "string",
           "minLength": 1

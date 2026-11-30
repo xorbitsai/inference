@@ -411,7 +411,9 @@ def create_image_model_instance(
     model_spec = match_diffusion(model_name, download_hub, quantization=quantization)
     if model_spec.model_ability and "ocr" in model_spec.model_ability:
         ocr_gguf = _is_ocr_gguf(model_format, gguf_quantization, gguf_model_path)
-        ocr_engine = model_engine or ("llama.cpp" if ocr_gguf else "transformers")
+        ocr_engine = model_engine or (
+            "llama.cpp" if ocr_gguf else _default_ocr_engine(model_name)
+        )
         model_spec = _select_ocr_model_family(
             model_name,
             ocr_engine,

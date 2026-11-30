@@ -1,0 +1,32 @@
+[
+  {
+    "version": 2,
+    "model_name": "OCRia-1",
+    "model_family": "ocr",
+    "model_ability": ["ocr"],
+    "virtualenv": {
+      "packages": [
+        "transformers>=5.3.0,<6",
+        "accelerate>=1.1.0,<2",
+        "#system_torch#",
+        "#system_torchvision#"
+      ]
+    },
+    "model_specs": [
+      {
+        "model_format": "pytorch",
+        "model_src": {
+          "huggingface": {
+            "model_id": "llamaindex/OCRia-1",
+            "model_revision": "main"
+          },
+          "modelscope": {
+            "model_id": "llamaindex/OCRia-1",
+            "model_revision": "master",
+            "cache_name": "OCRia-1-modelscope"
+          }
+        }
+      }
+    ]
+  }
+]
