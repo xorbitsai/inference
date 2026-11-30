@@ -59,6 +59,11 @@ ARG TORCH_INDEX=https://download.pytorch.org/whl/cu130
 
 ENV DEBIAN_FRONTEND=noninteractive
 
+# Install the shared runtime in the system interpreter so model venvs created
+# with --system-site-packages can import its CUDA stack. Build-time only.
+ARG PIP_BREAK_SYSTEM_PACKAGES=1
+ARG UV_BREAK_SYSTEM_PACKAGES=true
+
 # System packages:
 #   * python3.12 — Ubuntu 24.04 ships the project runtime, which
 #     is 3.12; python3.12-dev provides Python.h for sdist builds in venvs.
@@ -76,11 +81,11 @@ RUN apt-get update && \
       python3.12 python3.12-dev python3.12-venv \
       build-essential ninja-build git procps \
       ffmpeg libsndfile1 libgl1 libglib2.0-0t64 && \
-    python3.12 -m venv /opt/xinference-runtime && \
+    ln -sf /usr/bin/python3.12 /usr/local/bin/python3 && \
+    ln -sf /usr/bin/python3.12 /usr/local/bin/python && \
+    curl -fsS https://bootstrap.pypa.io/get-pip.py -o /tmp/get-pip.py && \
+    python3 /tmp/get-pip.py && rm /tmp/get-pip.py && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
-
-ENV VIRTUAL_ENV=/opt/xinference-runtime
-ENV PATH="/opt/xinference-runtime/bin:${PATH}"
 
 # Shared CUDA torch stack (see header). requirements-runtime.txt is also
 # consumed by the offline pypiserver build, so parent-version constraints can
@@ -120,7 +125,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     touch README.md && \
     pip install -i "$PIP_INDEX" uv && \
     XINFERENCE_SKIP_MODEL_SPEC_VALIDATION=1 NO_WEB_UI=1 \
-      uv pip install --python "$VIRTUAL_ENV/bin/python" --index-url "$PIP_INDEX" \
+      uv pip install --system --index-url "$PIP_INDEX" \
       --extra-index-url "$TORCH_INDEX" --index-strategy unsafe-best-match \
       --constraint /opt/requirements-runtime.txt \
       ".[otel]" transformers accelerate
@@ -128,7 +133,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 COPY . /opt/inference
 COPY --from=web-builder /opt/inference/xinference/ui/web/dist /opt/inference/xinference/ui/web/dist
 RUN --mount=type=cache,target=/root/.cache/uv \
-    NO_WEB_UI=1 uv pip install --python "$VIRTUAL_ENV/bin/python" --no-deps --reinstall "."
+    NO_WEB_UI=1 uv pip install --system --no-deps --reinstall "."
 
 # Parity with previous images: no entrypoint, plain shell by default; deploy
 # commands (xinference-local / supervisor / worker) are passed explicitly.
