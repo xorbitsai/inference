@@ -30,7 +30,7 @@
 #
 # This single Dockerfile builds both linux/amd64 and linux/arm64 (the CI
 # aarch64 job builds it on an arm64 runner): the CUDA base image, the
-# deadsnakes Python packages, and every pinned wheel in
+# Ubuntu Python packages, and every pinned wheel in
 # requirements-runtime.txt ship both architectures. Keep any additions
 # multi-arch, or gate them on TARGETARCH (declare `ARG TARGETARCH` inside
 # the stage first — undeclared it expands to an empty string).
@@ -52,7 +52,7 @@ RUN npm run build
 # ---------------------------------------------------------------------------
 # Stage 2: runtime image
 # ---------------------------------------------------------------------------
-FROM nvidia/cuda:13.0.2-devel-ubuntu22.04
+FROM nvidia/cuda:13.0.2-devel-ubuntu24.04
 
 ARG PIP_INDEX=https://pypi.org/simple
 ARG TORCH_INDEX=https://download.pytorch.org/whl/cu130
@@ -60,7 +60,7 @@ ARG TORCH_INDEX=https://download.pytorch.org/whl/cu130
 ENV DEBIAN_FRONTEND=noninteractive
 
 # System packages:
-#   * python3.12 (deadsnakes) — Ubuntu 22.04 ships 3.10, the project runtime
+#   * python3.12 — Ubuntu 24.04 ships the project runtime, which
 #     is 3.12; python3.12-dev provides Python.h for sdist builds in venvs.
 #   * build-essential / ninja-build — host compiler and build driver for
 #     nvcc runtime JIT (vLLM engine startup shells out to ninja) and for
@@ -71,20 +71,16 @@ ENV DEBIAN_FRONTEND=noninteractive
 #   * libgl1 / libglib2.0-0 — required by non-headless opencv variants that
 #     model venvs may pull in.
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends ca-certificates curl gnupg && \
-    curl -fsSL "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0xF23C5A6CF475977595C89F51BA6932366A755776" \
-      | gpg --dearmor -o /usr/share/keyrings/deadsnakes.gpg && \
-    echo "deb [signed-by=/usr/share/keyrings/deadsnakes.gpg] https://ppa.launchpadcontent.net/deadsnakes/ppa/ubuntu jammy main" \
-      > /etc/apt/sources.list.d/deadsnakes.list && \
-    apt-get update && \
     apt-get install -y --no-install-recommends \
+      ca-certificates curl \
       python3.12 python3.12-dev python3.12-venv \
       build-essential ninja-build git procps \
-      ffmpeg libsndfile1 libgl1 libglib2.0-0 && \
-    ln -sf /usr/bin/python3.12 /usr/local/bin/python3 && \
-    ln -sf /usr/bin/python3.12 /usr/local/bin/python && \
-    curl -sS https://bootstrap.pypa.io/get-pip.py | python3 && \
+      ffmpeg libsndfile1 libgl1 libglib2.0-0t64 && \
+    python3.12 -m venv /opt/xinference-runtime && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
+
+ENV VIRTUAL_ENV=/opt/xinference-runtime
+ENV PATH="/opt/xinference-runtime/bin:${PATH}"
 
 # Shared CUDA torch stack (see header). requirements-runtime.txt is also
 # consumed by the offline pypiserver build, so parent-version constraints can
@@ -124,7 +120,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     touch README.md && \
     pip install -i "$PIP_INDEX" uv && \
     XINFERENCE_SKIP_MODEL_SPEC_VALIDATION=1 NO_WEB_UI=1 \
-      uv pip install --system --index-url "$PIP_INDEX" \
+      uv pip install --python "$VIRTUAL_ENV/bin/python" --index-url "$PIP_INDEX" \
       --extra-index-url "$TORCH_INDEX" --index-strategy unsafe-best-match \
       --constraint /opt/requirements-runtime.txt \
       ".[otel]" transformers accelerate
@@ -132,7 +128,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 COPY . /opt/inference
 COPY --from=web-builder /opt/inference/xinference/ui/web/dist /opt/inference/xinference/ui/web/dist
 RUN --mount=type=cache,target=/root/.cache/uv \
-    NO_WEB_UI=1 uv pip install --system --no-deps --reinstall "."
+    NO_WEB_UI=1 uv pip install --python "$VIRTUAL_ENV/bin/python" --no-deps --reinstall "."
 
 # Parity with previous images: no entrypoint, plain shell by default; deploy
 # commands (xinference-local / supervisor / worker) are passed explicitly.
