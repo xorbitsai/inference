@@ -24,6 +24,7 @@ from .autostart import (
     DEFAULT_MAX_RETRIES,
     DEFAULT_PRIORITY,
     DEFAULT_RETRY_INTERVAL_SECONDS,
+    assistant_autostart_owner,
 )
 
 logger = logging.getLogger(__name__)
@@ -552,8 +553,31 @@ class LaunchHistoryStore:
                 )
 
     def remove_autostart(self, model_uid: str) -> bool:
+        return self._remove_autostart(model_uid)
+
+    def release_assistant_autostart(self, model_uid: str, owner: str) -> bool:
+        return self._remove_autostart(model_uid, assistant_owner=owner)
+
+    def _remove_autostart(
+        self, model_uid: str, assistant_owner: Optional[str] = None
+    ) -> bool:
         with self._lock:
             with self._get_conn() as conn:
+                if assistant_owner is not None:
+                    conn.execute("BEGIN IMMEDIATE")
+                    row = conn.execute(
+                        "SELECT data, autostart_setup_id FROM launch_history "
+                        "WHERE model_uid = ? AND autostart_enabled = 1",
+                        (model_uid,),
+                    ).fetchone()
+                    if (
+                        row is None
+                        or assistant_autostart_owner(
+                            json.loads(row["data"]), row["autostart_setup_id"]
+                        )
+                        != assistant_owner
+                    ):
+                        return False
                 cursor = conn.execute(
                     "UPDATE launch_history SET autostart_enabled = 0, "
                     "updated_at = CURRENT_TIMESTAMP "

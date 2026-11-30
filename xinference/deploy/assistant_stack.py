@@ -41,7 +41,11 @@ from filelock import FileLock, Timeout
 
 from .._compat import BaseModel, Field
 from ..constants import XINFERENCE_AUTH_DB_PATH, XINFERENCE_HOME, is_auth_advanced
-from ..core.autostart import normalize_launch_payload
+from ..core.autostart import (
+    ASSISTANT_AUTOSTART_HOLD_ENV,
+    assistant_autostart_owner,
+    normalize_launch_payload,
+)
 
 _RESOURCE = "xinference-assistant"
 _AGENT_NAME = "Xinference Assistant"
@@ -409,8 +413,18 @@ def _ensure_model(
     _wait(progress, timeout, processes, "the assistant model")
     if updating:
         if old_launch and not owned:
-            old_uid = quote(old_launch["model_uid"], safe="")
-            _request(xinf, "DELETE", f"/v1/autostart/models/{old_uid}", headers=admin)
+            _request(
+                xinf,
+                "POST",
+                "/v1/autostart/models/assistant-release",
+                headers=admin,
+                json={
+                    "model_uid": old_launch["model_uid"],
+                    "owner": assistant_autostart_owner(
+                        normalize_launch_payload(old_launch), saved.get("setup_id")
+                    ),
+                },
+            )
         saved.pop("pending_model", None)
         saved.update(launch=launch, model_key=key, setup_id=setup_id)
         _write(state_path, saved)
@@ -875,13 +889,18 @@ def run_assistant_stack(
 
             environment = _child_environment()
             environment.pop("XINFERENCE_ASSISTANT_AGENT_ID", None)
-            environment.pop("_XINFERENCE_ASSISTANT_REPLACE_AUTOSTART_UID", None)
+            environment.pop(ASSISTANT_AUTOSTART_HOLD_ENV, None)
             old_launch = saved.get("launch")
             if old_launch and old_launch != launch:
                 # Hold the old entry until its autostart configuration is updated.
-                environment["_XINFERENCE_ASSISTANT_REPLACE_AUTOSTART_UID"] = old_launch[
-                    "model_uid"
-                ]
+                environment[ASSISTANT_AUTOSTART_HOLD_ENV] = json.dumps(
+                    [
+                        old_launch["model_uid"],
+                        assistant_autostart_owner(
+                            normalize_launch_payload(old_launch), saved.get("setup_id")
+                        ),
+                    ]
+                )
             environment.update(
                 XINFERENCE_HOME=str(home.parent),
                 XINFERENCE_ASSISTANT_XAGENT_URL=widget_url,

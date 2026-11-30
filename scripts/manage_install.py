@@ -131,6 +131,7 @@ class Installer:
         self.created_service = False
         self.assistant_config = None
         self.assistant_candidate = None
+        self.assistant_candidate_runtime = None
 
     def saved_settings(self):
         path = self.environment / ".xinference-install-options.json"
@@ -355,6 +356,7 @@ class Installer:
 
     def prepare_assistant(self, supports_assistant):
         self.assistant_candidate = None
+        self.assistant_candidate_runtime = None
         registered_command = (self.config or {}).get("command", [])
         if not supports_assistant and "--assistant-config" in registered_command:
             raise RuntimeError(
@@ -396,7 +398,7 @@ class Installer:
                 return
         runtimes = root / "runtimes"
         runtimes.mkdir(parents=True, exist_ok=True)
-        runtime = Path(tempfile.mkdtemp(dir=runtimes))
+        runtime = Path(tempfile.mkdtemp(prefix="candidate-", dir=runtimes))
         # A uv entry point refers to its own environment by absolute path.
         env = dict(
             self.env, UV_TOOL_DIR=str(runtime / "tools"), UV_TOOL_BIN_DIR=str(runtime / "bin")
@@ -416,6 +418,29 @@ class Installer:
         self.assistant_candidate = json.dumps(
             {"bootstrap": True, "xagent_executable": str(runtime / "bin" / command_name)}
         ) + "\n"
+        self.assistant_candidate_runtime = runtime.name
+
+    def discard_assistant_candidate(self, name: str | None) -> None:
+        if not name or not name.startswith("candidate-") or Path(name).name != name:
+            return
+        root = self.root / ".xinference-assistant-tools"
+        runtime = root / "runtimes" / name
+        selection = root / "assistant.json"
+        try:
+            if selection.is_file():
+                executable = json.loads(selection.read_text(encoding="utf-8"))[
+                    "xagent_executable"
+                ]
+                if Path(executable).parent.parent.resolve() == runtime.resolve():
+                    return
+            shutil.rmtree(runtime)
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            print(
+                f"Could not clean up the unused Xagent runtime {runtime}: {error}",
+                flush=True,
+            )
 
     def set_assistant_selection(self, contents):
         path = self.root / ".xinference-assistant-tools/assistant.json"
@@ -525,6 +550,7 @@ class Installer:
                 flush=True,
             )
         self.journal.unlink()
+        self.discard_assistant_candidate(transaction.get("assistant_candidate_runtime"))
         shutil.rmtree(backup.parent)
         if transaction["service_before"] and not self.config:
             print(
@@ -579,6 +605,7 @@ class Installer:
                 flush=True,
             )
         temporary = Path(tempfile.mkdtemp(prefix=".xinference-update-", dir=self.root))
+        retain_candidate = False
         try:
             staged_env = dict(
                 self.env,
@@ -672,6 +699,9 @@ class Installer:
                 }
                 if self.assistant_candidate is not None:
                     transaction["assistant_before"] = assistant_before
+                    transaction["assistant_candidate_runtime"] = (
+                        self.assistant_candidate_runtime
+                    )
                 journal = self.journal.with_suffix(".tmp")
                 journal.write_text(json.dumps(transaction) + "\n")
                 journal.replace(self.journal)
@@ -711,15 +741,19 @@ class Installer:
                             f"Recovery files were preserved at {transaction['backup']}."
                         ) from failure
                 else:
+                    retain_candidate = True
                     if self.assistant_candidate is not None:
                         self.set_assistant_selection(assistant_before)
                     self.remove_created_service(failure)
+                    retain_candidate = False
                 raise
             if transaction:
                 self.journal.unlink()
             print(f"Installed Xinference {candidate['version']}.", flush=True)
         finally:
             if not self.journal.exists():
+                if not retain_candidate:
+                    self.discard_assistant_candidate(self.assistant_candidate_runtime)
                 shutil.rmtree(temporary, ignore_errors=True)
 
     def execute(self):

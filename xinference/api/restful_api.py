@@ -2681,6 +2681,21 @@ class RESTfulAPI(CancelMixin):
             logger.error(str(e), exc_info=True)
             raise HTTPException(status_code=500, detail=str(e))
 
+    async def release_assistant_autostart_model(self, request: Request) -> JSONResponse:
+        try:
+            payload = await request.json()
+            owner = payload.get("owner") if isinstance(payload, dict) else None
+            if not isinstance(owner, str) or not re.fullmatch(
+                r"(?:setup:[a-f0-9]{32}|launch:[a-f0-9]{64})", owner
+            ):
+                raise ValueError("Invalid assistant autostart owner.")
+            config = await (await self._get_supervisor_ref()).remove_autostart_model(
+                payload.get("model_uid"), assistant_owner=owner
+            )
+            return JSONResponse(content=config)
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve)) from ve
+
     async def remove_autostart_model(self, model_uid: str) -> JSONResponse:
         try:
             config = await (await self._get_supervisor_ref()).remove_autostart_model(

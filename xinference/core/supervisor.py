@@ -82,6 +82,7 @@ from ..model.utils import (
     get_engine_params_by_name_with_virtual_env,
 )
 from ..types import PeftModelConfig
+from .autostart import ASSISTANT_AUTOSTART_HOLD_ENV, assistant_autostart_owner
 from .cache_metadata import get_model_version_infos, tag_model_type
 from .download_task_store import (
     ACTIVE_DOWNLOAD_STATUSES,
@@ -507,9 +508,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         self._autostart_store_lock = asyncio.Lock()
         self._autostart_wakeup_event = asyncio.Event()
         self._autostart_model_states: Dict[str, Dict[str, Any]] = {}
-        self._assistant_autostart_replacement = os.environ.get(
-            "_XINFERENCE_ASSISTANT_REPLACE_AUTOSTART_UID"
-        )
+        self._assistant_autostart_replacement: Optional[Tuple[str, str]] = None
+        if hold := os.environ.get(ASSISTANT_AUTOSTART_HOLD_ENV):
+            uid, owner = json.loads(hold)
+            self._assistant_autostart_replacement = (uid, owner)
         from .launch_history_store import create_launch_history_store
 
         self._launch_history_store = create_launch_history_store(
@@ -1732,10 +1734,17 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         for raw_entry in raw_entries:
             try:
                 entry = normalize_autostart_model_entry(raw_entry, allow_internal=True)
-                if entry["launch"]["model_uid"] != replacement:
-                    if for_launch and raw_entry.get("_assistant_setup_id") is not None:
-                        entry["_assistant_setup_id"] = raw_entry["_assistant_setup_id"]
-                    entries.append(entry)
+                setup_id = raw_entry.get("_assistant_setup_id")
+                launch = entry["launch"]
+                if (
+                    replacement is not None
+                    and launch["model_uid"] == replacement[0]
+                    and assistant_autostart_owner(launch, setup_id) == replacement[1]
+                ):
+                    continue
+                if for_launch and setup_id is not None:
+                    entry["_assistant_setup_id"] = setup_id
+                entries.append(entry)
             except ValueError:
                 logger.exception("Skip invalid autostart entry: %s", raw_entry)
         return entries
@@ -2042,13 +2051,16 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     previous_launch,
                     previous_setup_id,
                 )
-            if self._assistant_autostart_replacement == model_uid:
+            hold = self._assistant_autostart_replacement
+            if hold is not None and hold[0] == model_uid:
                 self._assistant_autostart_replacement = None
             self._autostart_model_states.pop(model_uid, None)
         self._schedule_autostart()
         return await self.get_autostart_config(username)
 
-    async def remove_autostart_model(self, model_uid: str) -> Dict[str, Any]:
+    async def remove_autostart_model(
+        self, model_uid: str, *, assistant_owner: Optional[str] = None
+    ) -> Dict[str, Any]:
         if not isinstance(model_uid, str) or not is_valid_model_uid(model_uid):
             raise ValueError(
                 "The model UID is invalid. Please specify the model UID by "
@@ -2057,12 +2069,33 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             )
 
         async with self._autostart_store_lock:
-            await self._run_in_executor(
-                self._launch_history_store.remove_autostart, model_uid
+            if assistant_owner is None:
+                removed = await self._run_in_executor(
+                    self._launch_history_store.remove_autostart, model_uid
+                )
+            else:
+                release = getattr(
+                    self._launch_history_store, "release_assistant_autostart", None
+                )
+                if release is None:
+                    raise ValueError(
+                        "This launch history store does not support assistant autostart release."
+                    )
+                removed = await self._run_in_executor(
+                    release, model_uid, assistant_owner
+                )
+            hold = self._assistant_autostart_replacement
+            released_hold = (
+                hold is not None
+                and hold[0] == model_uid
+                and (assistant_owner is None or hold[1] == assistant_owner)
             )
-            if self._assistant_autostart_replacement == model_uid:
+            if released_hold:
                 self._assistant_autostart_replacement = None
-            self._autostart_model_states.pop(model_uid, None)
+            if assistant_owner is None or removed:
+                self._autostart_model_states.pop(model_uid, None)
+        if released_hold and assistant_owner is not None:
+            self._schedule_autostart()
         return await self.get_autostart_model_summary()
 
     @typing.no_type_check

@@ -1229,7 +1229,8 @@ def test_assistant_rejects_conflicting_model_uid(
 
 
 @pytest.mark.parametrize(
-    "interrupted_at", ["claim", "cleanup", "same_uid", "legacy_same_uid"]
+    "interrupted_at",
+    ["claim", "cleanup", "cleanup_replaced", "same_uid", "legacy_same_uid"],
 )
 def test_assistant_recovers_a_committed_model_claim(
     monkeypatch, tmp_path, interrupted_at
@@ -1247,10 +1248,11 @@ def test_assistant_recovers_a_committed_model_claim(
     uid = launch["model_uid"]
     saved = {}
     same_uid = interrupted_at in {"same_uid", "legacy_same_uid"}
-    if interrupted_at == "cleanup" or same_uid:
+    cleanup = interrupted_at in {"cleanup", "cleanup_replaced"}
+    if cleanup or same_uid:
         old_launch = (
             {**launch, "model_uid": "old#assistant?backup"}
-            if interrupted_at == "cleanup"
+            if cleanup
             else {**launch, "n_ctx": 32768}
         )
         saved.update(launch=old_launch, model_key="old-key", setup_id="a" * 32)
@@ -1318,12 +1320,19 @@ def test_assistant_recovers_a_committed_model_claim(
                 interrupted = True
                 raise httpx.ReadTimeout("response lost", request=request)
             return httpx.Response(200, json={})
-        assert endpoint == ("DELETE", "/v1/autostart/models/old#assistant?backup")
-        assert request.url.raw_path.endswith(b"/old%23assistant%3Fbackup")
+        assert endpoint == ("POST", "/v1/autostart/models/assistant-release")
+        assert json.loads(request.content) == {
+            "model_uid": "old#assistant?backup",
+            "owner": "setup:" + "a" * 32,
+        }
         if not interrupted:
             interrupted = True
+            if interrupted_at == "cleanup_replaced":
+                store.upsert_autostart({"launch": old_launch}, "other")
             return httpx.Response(503, json={})
-        store.remove_autostart("old#assistant?backup")
+        assert store.release_assistant_autostart(
+            "old#assistant?backup", "setup:" + "a" * 32
+        ) is (interrupted_at == "cleanup")
         return httpx.Response(200, json={})
 
     with httpx.Client(
@@ -1344,7 +1353,11 @@ def test_assistant_recovers_a_committed_model_claim(
         "model_key": model_key,
         "setup_id": serving_setup_id,
     }
-    assert [entry["launch"] for entry in store.list_autostart()] == [launch]
+    assert {entry["launch"]["model_uid"] for entry in store.list_autostart()} == (
+        {uid, old_launch["model_uid"]}
+        if interrupted_at == "cleanup_replaced"
+        else {uid}
+    )
 
 
 def test_assistant_does_not_publish_a_ready_reply_without_launch_proof(

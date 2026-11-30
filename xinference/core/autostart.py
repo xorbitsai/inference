@@ -13,13 +13,16 @@
 # limitations under the License.
 
 import copy
-from typing import Any, Dict, List
+import hashlib
+import json
+from typing import Any, Dict, List, Optional
 
 from .utils import is_valid_model_uid
 
 DEFAULT_PRIORITY = 100
 DEFAULT_MAX_RETRIES = 3
 DEFAULT_RETRY_INTERVAL_SECONDS = 30
+ASSISTANT_AUTOSTART_HOLD_ENV = "_XINFERENCE_ASSISTANT_AUTOSTART_HOLD"
 REDACTED_VALUE = "******"
 SENSITIVE_KEYWORDS = (
     "token",
@@ -32,6 +35,18 @@ SENSITIVE_KEYWORDS = (
     "access_key",
     "credential",
 )
+
+
+def assistant_autostart_owner(launch: Dict[str, Any], setup_id: Optional[str]) -> str:
+    if setup_id is not None:
+        return f"setup:{setup_id}"
+    # Legacy assistant setups saved only the launch. Keep its contents out of
+    # the child process environment and exclude the separately stored runtime.
+    config = {
+        key: value for key, value in launch.items() if key != "model_python_executable"
+    }
+    encoded = json.dumps(config, sort_keys=True, separators=(",", ":")).encode()
+    return f"launch:{hashlib.sha256(encoded).hexdigest()}"
 
 
 def normalize_launch_payload(

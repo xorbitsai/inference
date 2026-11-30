@@ -24,7 +24,10 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from xinference.api.routers import launch_history
-from xinference.core.autostart import normalize_autostart_model_entry
+from xinference.core.autostart import (
+    assistant_autostart_owner,
+    normalize_autostart_model_entry,
+)
 from xinference.core.launch_history_store import LaunchHistoryStore
 
 
@@ -807,6 +810,50 @@ def _runtime_api(store):
         _get_supervisor_ref=AsyncMock(return_value=supervisor),
     )
     return api, supervisor
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setup_id", ["a" * 32, None])
+@pytest.mark.parametrize("replaced", [False, True])
+async def test_assistant_release_and_startup_hold_use_current_owner(
+    store, setup_id, replaced
+):
+    from xinference.api.restful_api import RESTfulAPI
+
+    uid = "old/assistant#prod?backup"
+    launch = {"model_name": "assistant", "model_uid": uid, "model_type": "LLM"}
+    if setup_id:
+        store.claim_assistant_autostart({"launch": launch}, "admin", setup_id, False)
+    else:
+        store.upsert_autostart({"launch": launch}, "admin")
+        store.update_autostart_launch_config(
+            uid, {"model_python_executable": "/env/python"}
+        )
+
+    api, supervisor = _runtime_api(store)
+    owner = assistant_autostart_owner(launch, setup_id)
+    supervisor._assistant_autostart_replacement = (uid, owner)
+    assert await supervisor._load_autostart_entries(for_launch=True) == []
+    assert await supervisor._load_autostart_entries()
+
+    if replaced:
+        # A modern ownership change must be detected even for identical settings.
+        replacement = launch if setup_id else {**launch, "model_name": "other"}
+        LaunchHistoryStore(store._db_path).upsert_autostart(
+            {"launch": replacement}, "other"
+        )
+        entries = await supervisor._load_autostart_entries(for_launch=True)
+        assert [entry["launch"]["model_name"] for entry in entries] == [
+            replacement["model_name"]
+        ]
+
+    request = MagicMock(json=AsyncMock(return_value={"model_uid": uid, "owner": owner}))
+    result = await RESTfulAPI.release_assistant_autostart_model(api, request)
+    assert _json_body(result)["models"] == (
+        [{"model_uid": uid, "enabled": True}] if replaced else []
+    )
+    assert supervisor._assistant_autostart_replacement is None
+    assert bool(await supervisor._load_autostart_entries(for_launch=True)) is replaced
 
 
 def _save_runtime(store, username="alice"):
