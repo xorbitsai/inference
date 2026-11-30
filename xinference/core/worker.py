@@ -5643,9 +5643,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             if upload_progress_task is not None:
                 await upload_progress_task
 
-        model.model_family.multimodal_projector = model_kwargs.get(
-            "multimodal_projector", None
-        )
+        projector = model_kwargs.get("multimodal_projector")
+        if projector is not None:
+            model.model_family.multimodal_projector = projector
         await self.update_cache_status(model_name, model.model_family.to_version_info())
         logger.debug(
             "Model files prepared: request_id=%s, operation_uid=%s",

@@ -24,7 +24,7 @@ from .mlx import MLXDeepSeekOCRModel
 from .monkeyocr import MonkeyOCRModel
 from .navidc_ocr import NaviDCOCRModel
 from .ocr_family import SUPPORTED_ENGINES
-from .ocria import OCRiaModel
+from .ocria import LlamaCppOCRiaModel, OCRiaModel
 from .ocria_nano import OCRiaNanoModel
 from .ovisocr2 import OvisOCR2Model
 from .ovisocr3 import OvisOCR3Model
@@ -62,6 +62,7 @@ __all__ = [
     "MonkeyOCRModel",
     "NaviDCOCRModel",
     "OCRiaModel",
+    "LlamaCppOCRiaModel",
     "OCRiaNanoModel",
     "OvisOCR2Model",
     "OvisOCR3Model",
@@ -105,7 +106,11 @@ def register_builtin_ocr_engines() -> None:
         VLLMTeleOCRModel,
         VLLMUnlimitedOCR2Model,
     ]
-    SUPPORTED_ENGINES["llama.cpp"] = [LlamaCppTeleOCRModel, LlamaCppMiniCPMOCRModel]
+    SUPPORTED_ENGINES["llama.cpp"] = [
+        LlamaCppTeleOCRModel,
+        LlamaCppMiniCPMOCRModel,
+        LlamaCppOCRiaModel,
+    ]
     SUPPORTED_ENGINES["sglang"] = [
         SGLangOvisOCR3Model,
         SGLangMiniCPMOCRModel,

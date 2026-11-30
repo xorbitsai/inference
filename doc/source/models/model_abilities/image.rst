@@ -527,7 +527,21 @@ to use the configured default hub::
    xinference launch --model-name OCRia-1 --model-type image --model-engine transformers --download_hub modelscope
    xinference launch --model-name OCRia-nano-1 --model-type image --model-engine onnxruntime --n-gpu none --download_hub modelscope
 
-To run OCRia-1 on CPU, use ``--n-gpu none`` and keep its default FP32 dtype.
+To run OCRia-1 with Transformers on CPU, use ``--n-gpu none`` and keep its
+default FP32 dtype.
+
+OCRia-1 also runs on llama.cpp with the official ``Q8_0`` and ``BF16``
+GGUF checkpoints. ``Q8_0`` is the default when you select llama.cpp.
+Xinference caches the selected checkpoint, the shared vision projector,
+and the official ``prompt.txt``. The GGUF path accepts the same image and PDF
+requests and returns Markdown, HTML tables, and formulas::
+
+   xinference launch --model-name OCRia-1 --model-type image --model-engine llama.cpp --model-format ggufv2 --quantization Q8_0 --n-gpu none
+
+Add ``--download_hub modelscope`` to select the ModelScope GGUF repository.
+When model virtual environments are disabled, install
+``xllamacpp==2026.11.12815`` for the llama.cpp engine. For a local checkpoint,
+keep the official vision projector and ``prompt.txt`` alongside the GGUF file.
 
 When model virtual environments are disabled, install ``transformers>=5.3,<6``
 and a matching PyTorch and Torchvision for OCRia-1, or ``liteparse==2.21.4``
