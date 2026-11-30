@@ -94,6 +94,19 @@ def alive(pid):
         return False
 
 
+def test_local_launcher_import_defers_cluster_actors():
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; import xinference.deploy.local; "
+            "assert 'xinference.core.supervisor' not in sys.modules; "
+            "assert 'xinference.core.worker' not in sys.modules",
+        ],
+        check=True,
+    )
+
+
 def test_alive_tolerates_exit_between_existence_and_status_checks(monkeypatch):
     monkeypatch.setattr(psutil, "pid_exists", lambda pid: True)
     process = MagicMock()

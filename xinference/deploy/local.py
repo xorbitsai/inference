@@ -26,9 +26,7 @@ import xoscar as xo
 from xoscar.utils import get_next_port
 
 from ..constants import XINFERENCE_HEALTH_CHECK_TIMEOUT
-from ..core.supervisor import SupervisorActor
 from .utils import health_check  # noqa: F401 - preserve existing imports
-from .worker import start_worker_components
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +43,9 @@ async def _start_local_cluster(
     conn: Optional[Connection] = None,
     worker_address: Optional[str] = None,
 ):
+    from ..core.supervisor import SupervisorActor
     from .utils import create_worker_actor_pool, update_all_formatter_addresses
+    from .worker import start_worker_components
 
     if logging_conf:
         logging.config.dictConfig(logging_conf)  # type: ignore

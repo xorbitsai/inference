@@ -98,7 +98,6 @@ class LocalHost(APIHost):
             XINFERENCE_HEALTH_CHECK_FAILURE_THRESHOLD,
             XINFERENCE_HEALTH_CHECK_INTERVAL,
         )
-        from ..core.supervisor import SupervisorActor
         from .local import LOCAL_SUPERVISOR_UID
         from .utils import health_check
 
@@ -140,6 +139,9 @@ class LocalHost(APIHost):
             _wait_process(self.cluster, diagnostics)
         )
         deadline = time.monotonic() + STARTUP_TIMEOUT
+        # Load the actor implementation while the child initializes its cluster.
+        from ..core.supervisor import SupervisorActor
+
         while self.cluster.pid not in self.owner.workers:
             if (exit_code := self.cluster.poll()) is not None:
                 raise RuntimeError(
