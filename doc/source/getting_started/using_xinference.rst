@@ -413,6 +413,67 @@ When you no longer need a model that is currently running, you can remove it in 
     client = RESTfulClient("http://127.0.0.1:9997")
     client.terminate_model(model_uid="qwen2.5-instruct")
 
+Start with the Local Assistant
+------------------------------
+
+Install an assistant-compatible Xagent build with its bundled web UI and make the
+``xagent`` executable available on ``PATH``. The following command starts both services.
+
+.. code-block:: bash
+
+   xinference-local --with-assistant
+
+On first use, enter the Xinference administrator credentials in the terminal. For
+unattended setup, set ``XINFERENCE_ASSISTANT_ADMIN_USERNAME`` and
+``XINFERENCE_ASSISTANT_ADMIN_PASSWORD``. The launcher loads the assistant model and
+configures the Xagent Agent. Open the assistant from the Xinference console when it is
+ready. Restarting reuses the saved resources.
+
+Use ``--assistant-config`` with a YAML file to override the ``model`` launch parameters,
+``xagent_executable``, or ``xagent_port``.
+
+.. code-block:: yaml
+
+   xagent_port: 18081
+   model:
+     model_name: qwen3.5
+     model_engine: llama.cpp
+     model_format: ggufv2
+     model_size_in_billions: "0_8"
+     quantization: Q4_K_M
+     n_ctx: 65536
+
+To provision an existing Xagent, set ``xagent_url`` in the YAML file. Configure
+its ``XAGENT_XINFERENCE_WIDGET_BINDING_FILE`` to read ``assistant/binding.json``
+in ``XINFERENCE_HOME``, and set ``XAGENT_XINFERENCE_WIDGET_MCP_URL`` to the
+Xinference ``/v1/assistant/mcp`` URL. Set the same secret in
+``XAGENT_XINFERENCE_WIDGET_SHARED_SECRET`` on Xagent and
+``XINFERENCE_ASSISTANT_SHARED_SECRET`` on Xinference. If Xinference uses a private
+address, allow its origin and IP in Xagent's model and MCP private endpoint settings.
+
+Set Up the Assistant on Existing Services
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For an existing local or distributed Xinference cluster and Xagent deployment,
+initialize both administrator accounts first. Configure the Xinference API and
+Xagent with the same secret as described in :doc:`environments`. Set
+``XINFERENCE_ASSISTANT_BINDING_FILE`` and ``XAGENT_XINFERENCE_WIDGET_BINDING_FILE``
+on the respective services. Both services must be able to read the binding file
+written by the setup command. Share its directory when using separate containers
+or hosts.
+
+.. code-block:: bash
+
+   xinference assistant setup --endpoint http://xinference:9997 \
+       --xagent-url http://xagent:8000 --binding-file /run/xinference-assistant/binding.json
+
+The command configures the model, Agent, and Widget binding and then exits.
+Use ``--config`` to provide the same model settings as the local launcher.
+Set ``model.worker_ip`` to select a Worker, ``xinference_url`` for the address
+Xagent uses to reach Xinference, and ``xagent_widget_url`` when the Widget has
+its own public address. Run setup again with the same binding file and endpoints
+to reuse the resources.
+
 .. _distributed_getting_started:
 
 Deploy Xinference In a Cluster

@@ -507,3 +507,35 @@ def test_windows_foreground_waits_and_propagates_exit_code(installer, monkeypatc
         installer.execute()
     assert result.value.code == 17
     assert calls[0][:4] == [str(installer.python), "-I", "-u", "-c"]
+
+
+def test_installer_prepares_an_isolated_xagent_before_stopping_xinference(
+    installer, monkeypatch
+):
+    installed_tool = installer.install_tool
+    root = installer.root / ".xinference-assistant-tools"
+    executable = root / "bin" / ("xagent.exe" if module.os.name == "nt" else "xagent")
+    installer.env["XINFERENCE_XAGENT_PACKAGE"] = "xagent-ai==9.8.7"
+
+    def run(args, env=None, check=True):
+        return subprocess.CompletedProcess(args, 0, "True\n", "")
+
+    def install(spec, python, backend, env, *extra):
+        if not spec.startswith("xagent-ai"):
+            return installed_tool(spec, python, backend, env, *extra)
+        assert Path(env["UV_TOOL_DIR"]) == root / "tools"
+        assert Path(env["UV_TOOL_BIN_DIR"]) == root / "bin"
+        installer.calls.append(("xagent", spec, python, backend))
+        executable.parent.mkdir(parents=True)
+        executable.touch()
+
+    monkeypatch.setattr(module, "run", run)
+    monkeypatch.setattr(installer, "install_tool", install)
+    installer.update()
+    assert [call[0] for call in installer.calls][:3] == ["prepare", "xagent", "stop"]
+    assert json.loads(installer.assistant_config.read_text()) == {
+        "bootstrap": True,
+        "xagent_executable": str(executable),
+    }
+    installer.prepare_assistant(True)
+    assert sum(call[0] == "xagent" for call in installer.calls) == 1

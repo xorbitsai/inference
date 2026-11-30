@@ -440,7 +440,24 @@ def test_cli_uses_shared_manager(manager, monkeypatch):
         module.service, ["install", "--port", "12345", "--start"]
     )
     assert result.exit_code == 0, result.output
-    assert calls == [("127.0.0.1", 12345, None, None), 120]
+    assert calls == [("127.0.0.1", 12345, None, None, None), 120]
+
+
+def test_registered_service_runs_the_assistant_config(manager, tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        module,
+        "_run",
+        lambda args, check=True: subprocess.CompletedProcess(args, 0, "", ""),
+    )
+    config = tmp_path / "assistant settings.yaml"
+    config.write_text("bootstrap: true\n")
+    args = ("127.0.0.1", 9997, str(tmp_path / "data"), None, str(config))
+    manager.install(*args)
+    assert manager.load()["command"][-2:] == [
+        "--assistant-config",
+        str(config.resolve()),
+    ]
+    manager.install(*args)
     from ..cmdline import cli
 
     assert CliRunner().invoke(cli, ["service", "--help"]).exit_code == 0

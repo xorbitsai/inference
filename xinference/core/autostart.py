@@ -42,7 +42,11 @@ def normalize_launch_payload(
 
     if not allow_internal and "model_python_executable" in payload:
         raise ValueError("model_python_executable is reserved for internal recovery")
-    launch = {key: value for key, value in payload.items() if value is not None}
+    launch = {
+        key: value
+        for key, value in payload.items()
+        if value is not None or key == "n_gpu"
+    }
     model_name = launch.get("model_name")
     if not isinstance(model_name, str) or not model_name.strip():
         raise ValueError("Autostart launch config requires a non-empty model_name.")

@@ -24,6 +24,16 @@ Prerequisites
 
 Quick Start (GPU)
 =================
+For a new deployment, use the recommended Compose configuration with Xagent and the AI Assistant::
+
+   docker compose -f docker-compose.yml -f docker-compose.assistant.yml up -d --build
+
+For CPU, add ``-f docker-compose.cpu.yml`` before ``-f docker-compose.assistant.yml``. This configuration uses an assistant-compatible Xinference image and builds Xagent from its published wheel. Both services keep their data in persistent volumes, and Xinference provisions the default Qwen3.5 0.8B model and the Agent. On first startup, read the generated Xinference login locally::
+
+   docker compose -f docker-compose.yml -f docker-compose.assistant.yml exec xinference cat /root/.xinference/assistant/admin.json
+
+Sign in at ``http://127.0.0.1:9997``. Xagent listens on ``127.0.0.1:8000`` by default. For remote access, set ``XINFERENCE_ASSISTANT_XAGENT_URL`` to the public HTTPS URL of Xagent and route it through your reverse proxy. Use ``XAGENT_PORT`` to change the local port, ``XAGENT_BIND_HOST`` to change its bind address, and ``XINFERENCE_ASSISTANT_SUBNET`` if the assistant network overlaps an existing network. ``XINFERENCE_XAGENT_PACKAGE`` selects the Xagent version or a wheel URL for the image build.
+
 Start Xinference with all GPUs of the host:
 
 .. code-block:: bash

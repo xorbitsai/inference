@@ -127,6 +127,7 @@ class Installer:
             raise RuntimeError("XINFERENCE_PORT must be between 1 and 65535.")
         self.config = None
         self.created_service = False
+        self.assistant_config = None
 
     def saved_settings(self):
         path = self.environment / ".xinference-install-options.json"
@@ -347,6 +348,54 @@ class Installer:
             command.extend(["--torch-backend", backend])
         subprocess.run([*command, *extra, spec], env=env, check=True)
 
+    def prepare_assistant(self, supports_assistant):
+        registered_command = (self.config or {}).get("command", [])
+        if not supports_assistant and "--assistant-config" in registered_command:
+            raise RuntimeError(
+                "The requested Xinference version cannot run the installed assistant service."
+            )
+        if not supports_assistant or self.env.get("XINFERENCE_INSTALL_XAGENT") == "0":
+            return
+
+        root = self.root / ".xinference-assistant-tools"
+        tools = root / "tools"
+        bin_dir = root / "bin"
+        environment = tools / "xagent-ai"
+        python = python_path(environment)
+        executable = bin_dir / ("xagent.exe" if os.name == "nt" else "xagent")
+        probe = [
+            str(python),
+            "-I",
+            "-c",
+            "import importlib.util; from pathlib import Path; "
+            "spec = importlib.util.find_spec('xagent.web.xinference_integration'); "
+            "assert spec and (Path(spec.origin).parent / 'frontend_dist/index.html').is_file()",
+        ]
+        spec = self.env.get("XINFERENCE_XAGENT_PACKAGE", "xagent-ai")
+        config = root / "assistant.json"
+        package_file = root / "package.txt"
+        if not (
+            executable.is_file()
+            and package_file.is_file()
+            and package_file.read_text().strip() == spec
+            and run(probe, self.env, check=False).returncode == 0
+        ):
+            env = dict(self.env, UV_TOOL_DIR=str(tools), UV_TOOL_BIN_DIR=str(bin_dir))
+            print(f"Preparing {spec} for the Xinference Assistant...", flush=True)
+            self.install_tool(spec, "3.12", "cpu", env, "--upgrade")
+            if not executable.is_file() or run(probe, self.env, check=False).returncode:
+                raise RuntimeError(
+                    "Install an assistant-compatible Xagent wheel with its bundled Web UI "
+                    "using XINFERENCE_XAGENT_PACKAGE."
+                )
+            package_file.write_text(spec + "\n", encoding="utf-8")
+        config.write_text(
+            json.dumps({"bootstrap": True, "xagent_executable": str(executable)})
+            + "\n",
+            encoding="utf-8",
+        )
+        self.assistant_config = config
+
     def configure(self):
         if self.mode == "none":
             return
@@ -362,6 +411,13 @@ class Installer:
             home = config.get("home", self.env.get("XINFERENCE_HOME"))
             if home:
                 args.extend(["--home", str(Path(home).expanduser().absolute())])
+            previous_command = config.get("command", [])
+            if "--assistant-config" in previous_command:
+                args.extend(
+                    previous_command[previous_command.index("--assistant-config") :][:2]
+                )
+            elif self.assistant_config and not self.config:
+                args.extend(["--assistant-config", str(self.assistant_config)])
             if self.mode == "system" and os.name != "nt":
                 import getpass
 
@@ -479,7 +535,9 @@ class Installer:
                     "; from xinference.deploy import service"
                     "; assert getattr(service, 'INSTALLER_API_VERSION', None) == 1, 'Incompatible service installer API'"
                 )
-            run([str(candidate_python), "-I", "-c", code], self.env)
+            code += "; print(any(parameter.name == 'assistant_config' for parameter in local.params))"
+            validation = run([str(candidate_python), "-I", "-c", code], self.env)
+            self.prepare_assistant(validation.stdout.strip().endswith("True"))
             unchanged = (
                 old
                 and old["version"] == candidate["version"]
@@ -601,6 +659,11 @@ class Installer:
             )
             host = self.env.get("XINFERENCE_HOST", "127.0.0.1")
             port = self.env.get("XINFERENCE_PORT", "9997")
+            assistant_args = (
+                ["--assistant-config", str(self.assistant_config)]
+                if self.assistant_config
+                else []
+            )
             if self.start:
                 print(
                     f"Starting Xinference on {host}:{port} (Ctrl+C to stop)...",
@@ -616,11 +679,21 @@ class Installer:
                     host,
                     "--port",
                     port,
+                    *assistant_args,
                 ]
                 if platform.system() == "Windows":
                     raise SystemExit(subprocess.run(args, env=self.env).returncode)
                 os.execve(str(self.python), args, self.env)
-            print(f"Start the server: {server} --host {host} --port {port}", flush=True)
+            print(
+                f'Start the server: "{server}" --host {host} --port {port}',
+                end="",
+                flush=True,
+            )
+            if self.assistant_config:
+                print(
+                    f' --assistant-config "{self.assistant_config}"', end="", flush=True
+                )
+            print(flush=True)
 
 
 if __name__ == "__main__":

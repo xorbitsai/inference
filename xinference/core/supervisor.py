@@ -506,6 +506,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         self._autostart_store_lock = asyncio.Lock()
         self._autostart_wakeup_event = asyncio.Event()
         self._autostart_model_states: Dict[str, Dict[str, Any]] = {}
+        self._assistant_autostart_replacement = os.environ.get(
+            "_XINFERENCE_ASSISTANT_REPLACE_AUTOSTART_UID"
+        )
         from .launch_history_store import create_launch_history_store
 
         self._launch_history_store = create_launch_history_store(
@@ -1683,7 +1686,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     async def _run_autostart_once(self) -> Optional[float]:
         async with self._autostart_lock:
             try:
-                entries = await self._load_autostart_entries()
+                entries = await self._load_autostart_entries(for_launch=True)
             except Exception:
                 logger.exception("Failed to load autostart entries.")
                 return None
@@ -1715,7 +1718,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             return min(retry_delays) if retry_delays else None
 
     async def _load_autostart_entries(
-        self, username: Optional[str] = None
+        self, username: Optional[str] = None, *, for_launch: bool = False
     ) -> List[Dict[str, Any]]:
         from .autostart import normalize_autostart_model_entry
 
@@ -1723,12 +1726,13 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             raw_entries = await self._run_in_executor(
                 self._launch_history_store.list_autostart, username
             )
+            replacement = self._assistant_autostart_replacement if for_launch else None
         entries = []
         for raw_entry in raw_entries:
             try:
-                entries.append(
-                    normalize_autostart_model_entry(raw_entry, allow_internal=True)
-                )
+                entry = normalize_autostart_model_entry(raw_entry, allow_internal=True)
+                if entry["launch"]["model_uid"] != replacement:
+                    entries.append(entry)
             except ValueError:
                 logger.exception("Skip invalid autostart entry: %s", raw_entry)
         return entries
@@ -1999,6 +2003,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 normalized_entry,
                 username,
             )
+            if self._assistant_autostart_replacement == model_uid:
+                self._assistant_autostart_replacement = None
             self._autostart_model_states.pop(model_uid, None)
         self._schedule_autostart()
         return await self.get_autostart_config(username)
@@ -2015,6 +2021,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             await self._run_in_executor(
                 self._launch_history_store.remove_autostart, model_uid
             )
+            if self._assistant_autostart_replacement == model_uid:
+                self._assistant_autostart_replacement = None
             self._autostart_model_states.pop(model_uid, None)
         return await self.get_autostart_model_summary()
 

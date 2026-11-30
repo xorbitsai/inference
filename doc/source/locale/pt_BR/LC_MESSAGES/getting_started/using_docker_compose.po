@@ -468,3 +468,15 @@ msgstr ""
 " dos atores permanecem sem autenticação. Use imagens com Xoscar 0.12.0 ou "
 "posterior e siga :ref:`actor_transport_authentication` antes de ativar ou "
 "trocar a chave."
+
+#: ../../getting_started/using_docker_compose.rst:27
+msgid "For a new deployment, use the recommended Compose configuration with Xagent and the AI Assistant::"
+msgstr "Em uma nova implantação, use a configuração Compose recomendada com Xagent e o assistente de IA::"
+
+#: ../../getting_started/using_docker_compose.rst:31
+msgid "For CPU, add ``-f docker-compose.cpu.yml`` before ``-f docker-compose.assistant.yml``. This configuration uses an assistant-compatible Xinference image and builds Xagent from its published wheel. Both services keep their data in persistent volumes, and Xinference provisions the default Qwen3.5 0.8B model and the Agent. On first startup, read the generated Xinference login locally::"
+msgstr "Para CPU, adicione ``-f docker-compose.cpu.yml`` antes de ``-f docker-compose.assistant.yml``. Use uma imagem compatível do Xinference. O Xagent é construído com o wheel publicado. Ambos os serviços persistem os dados. O Xinference configura o Qwen3.5 0.8B e o agente. No primeiro início, consulte localmente as credenciais geradas::"
+
+#: ../../getting_started/using_docker_compose.rst:35
+msgid "Sign in at ``http://127.0.0.1:9997``. Xagent listens on ``127.0.0.1:8000`` by default. For remote access, set ``XINFERENCE_ASSISTANT_XAGENT_URL`` to the public HTTPS URL of Xagent and route it through your reverse proxy. Use ``XAGENT_PORT`` to change the local port, ``XAGENT_BIND_HOST`` to change its bind address, and ``XINFERENCE_ASSISTANT_SUBNET`` if the assistant network overlaps an existing network. ``XINFERENCE_XAGENT_PACKAGE`` selects the Xagent version or a wheel URL for the image build."
+msgstr "Entre em ``http://127.0.0.1:9997``. O Xagent escuta em ``127.0.0.1:8000`` por padrão. Para acesso remoto, defina ``XINFERENCE_ASSISTANT_XAGENT_URL`` como a URL HTTPS pública por trás do proxy reverso. Use ``XAGENT_PORT``, ``XAGENT_BIND_HOST`` e ``XINFERENCE_ASSISTANT_SUBNET`` para ajustar porta, endereço e sub-rede. ``XINFERENCE_XAGENT_PACKAGE`` aceita uma versão ou a URL de um wheel."

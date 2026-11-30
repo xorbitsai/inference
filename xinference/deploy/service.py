@@ -295,7 +295,12 @@ class ServiceManager:
         return ET.tostring(root, encoding="utf-8", xml_declaration=True)
 
     def install(
-        self, host: str, port: int, home: Optional[str], user: Optional[str]
+        self,
+        host: str,
+        port: int,
+        home: Optional[str],
+        user: Optional[str],
+        assistant_config: Optional[str] = None,
     ) -> None:
         self._permission()
         # A service must outlive uv cache cleanup.
@@ -347,6 +352,13 @@ class ServiceManager:
             "--port",
             str(port),
         ]
+        if assistant_config:
+            config_path = str(Path(assistant_config).resolve())
+            if any(character in config_path for character in ("\n", "\r")):
+                raise click.ClickException(
+                    "The assistant config path cannot contain line breaks."
+                )
+            command.extend(["--assistant-config", config_path])
         config = {
             "managed_by": "xinference",
             "platform": self.platform,
@@ -605,6 +617,7 @@ def service(ctx: click.Context, system: bool) -> None:
     help="Persistent Xinference data directory.",
 )
 @click.option("--user", help="Account for a Linux/macOS system service.")
+@click.option("--assistant-config", type=click.Path(exists=True, dir_okay=False))
 @click.option("--start", is_flag=True, help="Start the service and wait for readiness.")
 @click.option(
     "--timeout",
@@ -621,8 +634,9 @@ def install(
     user: Optional[str],
     start: bool,
     timeout: float,
+    assistant_config: Optional[str],
 ) -> None:
-    manager.install(host, port, home, user)
+    manager.install(host, port, home, user, assistant_config)
     if start:
         manager.start(timeout)
 

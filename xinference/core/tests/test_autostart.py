@@ -23,9 +23,11 @@ from xinference.core.supervisor import ReplicaInfo, SupervisorActor, WorkerStatu
 
 class _DummySupervisor:
     _load_autostart_entries = SupervisorActor._load_autostart_entries
+    upsert_autostart_model = SupervisorActor.upsert_autostart_model
 
     def __init__(self, entries):
         self._autostart_store_lock = asyncio.Lock()
+        self._assistant_autostart_replacement = None
         self._launch_history_store = MagicMock()
         self._launch_history_store.list_autostart.return_value = entries
 
@@ -101,6 +103,33 @@ async def test_load_autostart_entries_reads_sqlite_store_and_normalizes():
         }
     ]
     supervisor._launch_history_store.list_autostart.assert_called_once_with(None)
+
+
+@pytest.mark.asyncio
+async def test_replacing_assistant_autostart_waits_for_new_launch_config():
+    old = {"launch": {"model_name": "llama", "model_uid": "assistant", "n_ctx": 32768}}
+    other = {"launch": {"model_name": "llama", "model_uid": "other"}}
+    supervisor = _DummySupervisor([old, other])
+    supervisor._assistant_autostart_replacement = "assistant"
+    supervisor._autostart_model_states = {}
+    supervisor._schedule_autostart = MagicMock()
+    supervisor.get_autostart_config = AsyncMock()
+
+    assert len(await supervisor._load_autostart_entries()) == 2
+    before = await supervisor._load_autostart_entries(for_launch=True)
+    assert [entry["launch"]["model_uid"] for entry in before] == ["other"]
+
+    updated = {"launch": {**old["launch"], "n_ctx": 24576}}
+
+    def persist(entry, username):
+        supervisor._launch_history_store.list_autostart.return_value = [entry, other]
+
+    supervisor._launch_history_store.upsert_autostart.side_effect = persist
+    await supervisor.upsert_autostart_model(updated)
+
+    after = await supervisor._load_autostart_entries(for_launch=True)
+    assert after[0]["launch"]["n_ctx"] == 24576
+    supervisor._schedule_autostart.assert_called_once()
 
 
 @pytest.mark.asyncio
