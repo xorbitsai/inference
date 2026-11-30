@@ -89,6 +89,7 @@ class AssistantSettings(BaseModel):
                 quantization="Q4_K_M",
                 n_gpu=None,
                 n_gpu_layers=-1 if sys.platform == "darwin" else 0,
+                enable_thinking=False,
                 n_parallel=1,
             )
             if self.model.get("context_length") is None:

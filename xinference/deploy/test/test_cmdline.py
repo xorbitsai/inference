@@ -1077,7 +1077,15 @@ def test_assistant_default_launch_preserves_explicit_cpu_placement():
     assert config["model_name"] == "qwen3.5"
     assert config["model_size_in_billions"] == "0_8"
     assert config["n_ctx"] == 65536 and config["n_parallel"] == 1
+    assert config["enable_thinking"] is False
     assert "n_gpu" in config and config["n_gpu"] is None
+
+
+def test_assistant_thinking_can_be_explicitly_enabled():
+    from ..assistant_stack import AssistantSettings
+
+    config = AssistantSettings(model={"enable_thinking": True}).launch()
+    assert config["enable_thinking"] is True
 
 
 def test_pending_or_failed_assistant_retains_the_widget_binding(monkeypatch, tmp_path):

@@ -445,6 +445,7 @@ Use ``--assistant-config`` with a YAML file to override the ``model`` launch par
      model_format: ggufv2
      model_size_in_billions: "0_8"
      quantization: Q4_K_M
+     enable_thinking: false
      n_ctx: 65536
 
 To provision an existing Xagent, set ``xagent_url`` in the YAML file. Configure
