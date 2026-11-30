@@ -2,3 +2,8 @@
 
 3D Models
 =========
+
+.. toctree::
+   :maxdepth: 1
+
+   hunyuan3d-2.1

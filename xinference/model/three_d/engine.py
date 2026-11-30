@@ -25,6 +25,7 @@ from typing import (
 )
 
 from ..cache_manager import CacheManager
+from .hunyuan3d_engine import Hunyuan3DNativeEngine
 
 if TYPE_CHECKING:
     from .core import ThreeDModelFamilyV1
@@ -43,7 +44,9 @@ class ThreeDEngine(Protocol):
     def model_class(cls) -> Callable[[str, str, "ThreeDModelFamilyV1"], Any]: ...
 
 
-SUPPORTED_ENGINES: Dict[str, List[Type[ThreeDEngine]]] = {}
+SUPPORTED_ENGINES: Dict[str, List[Type[ThreeDEngine]]] = {
+    "native": [Hunyuan3DNativeEngine],
+}
 
 
 def get_supported_engines_for_model(
