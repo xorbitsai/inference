@@ -26,6 +26,7 @@ Tests cover:
 - _snapshot_replica_gpu_children: GPU-owning child / no PID visibility /
   failed device query
 - _terminate_model: waits for a reparented child that still owns VRAM
+- _gpus_held_only_by / recover_sub_pool: a GPU shared with other models
 """
 
 from unittest.mock import MagicMock, patch
@@ -561,3 +562,156 @@ async def test_terminate_waits_for_reparented_gpu_child(
         assert replica.poll() is not None
     finally:
         _stop_replica_with_child(replica, child)
+
+
+def test_gpus_held_only_by():
+    import os
+
+    from xinference.core.worker import _gpus_held_only_by
+
+    other, other_child = _spawn_replica_with_child()
+    try:
+        with patch("xinference.core.worker._query_gpu_occupying_pids") as query:
+            # Another model, its engine child and this process are known.
+            query.return_value = ({other.pid, other_child.pid, os.getpid()}, True)
+            assert _gpus_held_only_by([0], {other.pid}) is True
+            # One process that nobody accounts for is enough to say no.
+            query.return_value = ({other_child.pid, 4242}, True)
+            assert _gpus_held_only_by([0], {other.pid}) is False
+            # A child is not attributed to a model that does not own it.
+            query.return_value = ({other_child.pid}, True)
+            assert _gpus_held_only_by([0], {4242}) is False
+            # A failed device query or no PID visibility settles nothing.
+            query.return_value = ({other.pid}, False)
+            assert _gpus_held_only_by([0, 1], {other.pid}) is False
+            query.return_value = (set(), True)
+            assert _gpus_held_only_by([0], {other.pid}) is False
+    finally:
+        _stop_replica_with_child(other, other_child)
+
+
+class _RecoverOnSharedGpuWorker:
+    """Worker stand-in whose crashed replica shares its GPUs with a model
+    that is still running."""
+
+    def __init__(self, other_pid, dead_replica_pids=None):
+        from xinference.core.worker import WorkerActor
+
+        self._recover_sub_pool = lambda address: WorkerActor._recover_sub_pool(
+            self, address
+        )
+        self.recovered = False
+        self._main_pool = MagicMock()
+        self._main_pool.remove_sub_pool = _async_noop
+        self._model_uid_to_addr = {"model-x-0": "addr-1", "other-0": "addr-2"}
+        self._model_uid_to_launch_args = {
+            "model-x-0": {"model_uid": "model-x-0", "model_name": "m"},
+        }
+        self._model_uid_to_recover_count = {"model-x-0": None}
+        self._model_uid_to_subpool_pids = {"other-0": {other_pid}}
+        if dead_replica_pids is not None:
+            # terminate_model() failed and left the dead replica registered.
+            self._model_uid_to_subpool_pids["model-x-0"] = set(dead_replica_pids)
+        self._model_uid_to_subpool_addresses = {
+            "model-x-0": {"addr-1"},
+            "other-0": {"addr-2"},
+        }
+        self._model_uid_to_model: dict = {}
+        self._event_collector_ref = None
+
+    async def get_supervisor_ref(self, add_worker: bool = False):
+        return None
+
+    async def terminate_model(self, model_uid, is_model_die: bool = False):
+        return None
+
+    async def recover_model(self, launch_args):
+        self.recovered = True
+
+
+async def _async_noop(*args, **kwargs):
+    return None
+
+
+def _patch_recover_gpu_views(monkeypatch, gpu_pids, ratio):
+    import xinference.core.worker as worker_module
+
+    async def _no_orphans(*args, **kwargs):
+        return []
+
+    monkeypatch.setattr(worker_module, "check_control_session", _async_noop)
+    monkeypatch.setattr(worker_module, "_strip_test_envs", lambda args: (args, set()))
+    monkeypatch.setattr(worker_module, "_parse_gpu_indices", lambda gpu_idx: [0, 1])
+    monkeypatch.setattr(worker_module, "_kill_orphan_gpu_pids", _no_orphans)
+    monkeypatch.setattr(worker_module, "_snapshot_gpu_free_ratio", ratio)
+    monkeypatch.setattr(
+        worker_module, "_query_gpu_occupying_pids", lambda devices: (gpu_pids(), True)
+    )
+
+
+@pytest.mark.asyncio
+async def test_recover_does_not_wait_for_vram_of_other_models(monkeypatch):
+    """The GPUs stay below the ready ratio only because another model uses
+    them. Its processes are all that is left there, so the crashed replica
+    is recovered without running into the reclaim timeout."""
+    import time
+
+    from xinference.core.worker import WorkerActor
+
+    other, other_child = _spawn_replica_with_child()
+    polls = []
+
+    def _ratio(devices):
+        polls.append(time.monotonic())
+        return 0.6
+
+    _patch_recover_gpu_views(monkeypatch, lambda: {other.pid, other_child.pid}, _ratio)
+    worker = _RecoverOnSharedGpuWorker(other.pid)
+    try:
+        await WorkerActor.recover_sub_pool(worker, "addr-1")
+    finally:
+        _stop_replica_with_child(other, other_child)
+
+    assert worker.recovered
+    # One reading before the orphan scan and one in the wait loop.
+    assert len(polls) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("registered", [False, True], ids=["dropped", "registered"])
+async def test_recover_waits_for_leftover_of_dead_replica(monkeypatch, registered):
+    """A process of the dead replica is still on the GPU next to another
+    model. The recovery keeps waiting until it is gone, whether or not the
+    dead replica is still registered."""
+    from xinference.core.worker import WorkerActor
+
+    other, other_child = _spawn_replica_with_child()
+    leftover = _spawn_sleeper()
+    polls = []
+
+    def _ratio(devices):
+        polls.append(leftover.poll() is None)
+        if len(polls) == 3:
+            _stop(leftover)
+        return 0.6
+
+    def _gpu_pids():
+        pids = {other.pid, other_child.pid}
+        if leftover.poll() is None:
+            pids.add(leftover.pid)
+        return pids
+
+    _patch_recover_gpu_views(monkeypatch, _gpu_pids, _ratio)
+    worker = _RecoverOnSharedGpuWorker(
+        other.pid, dead_replica_pids={leftover.pid} if registered else None
+    )
+    try:
+        await WorkerActor.recover_sub_pool(worker, "addr-1")
+    finally:
+        _stop(leftover)
+        _stop_replica_with_child(other, other_child)
+
+    assert worker.recovered
+    # It was still there at the second reading, so the wait went on, and the
+    # recovery started on the reading that saw it gone.
+    assert polls == [True, True, True]
