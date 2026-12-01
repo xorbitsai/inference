@@ -16,6 +16,7 @@ from typing import Any, List, Optional, Tuple, Union
 
 import torch
 
+from ....core.exceptions import InvalidModelRequestError
 from ....utils import dependency_import_guard
 from ...utils import allow_trust_remote_code
 from ..core import RerankModelFamilyV2, RerankSpecV1
@@ -87,7 +88,7 @@ class NemotronTransformersRerankModel(SentenceTransformerRerankModel):
         )
         max_tokens = self.model_family.max_tokens or 32768
         if inputs["input_ids"].shape[-1] > max_tokens:
-            raise ValueError(
+            raise InvalidModelRequestError(
                 f"Nemotron reranker input exceeds {max_tokens} tokens; shorten the text or resize the image"
             )
         return inputs

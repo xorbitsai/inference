@@ -184,7 +184,7 @@ def test_native_context_limit_and_empty_input():
         apply_chat_template=Mock(return_value=processor_inputs(32769))
     )
     model._model = Mock()
-    with pytest.raises(ValueError, match="exceeds 32768"):
+    with pytest.raises(InvalidModelRequestError, match="exceeds 32768"):
         model._rerank_nemotron(["doc"], ["q"], True)
     model._model.assert_not_called()
     assert model._rerank_nemotron([], [], False) == []
@@ -213,7 +213,7 @@ async def test_native_context_limit_failure_isolated_in_shared_batch():
         return_exceptions=True,
     )
 
-    assert isinstance(failed, ValueError)
+    assert isinstance(failed, InvalidModelRequestError)
     assert "exceeds 32768" in str(failed)
     assert valid["results"] == [
         {"index": 0, "relevance_score": -1.0, "document": {"text": "short document"}}
@@ -281,6 +281,16 @@ def install_fake_vllm(monkeypatch, **attributes):
         from_base=lambda output: output
     )
     monkeypatch.setitem(sys.modules, "vllm.outputs", output_module)
+    exceptions_module = ModuleType("vllm.exceptions")
+    exceptions_module.VLLMValidationError = FakeVLLMValidationError
+    monkeypatch.setitem(sys.modules, "vllm.exceptions", exceptions_module)
+
+
+class FakeVLLMValidationError(Exception):
+    def __init__(self, message, *, parameter=None, value=None):
+        super().__init__(message)
+        self.parameter = parameter
+        self.value = value
 
 
 @pytest.mark.parametrize("load_reporting", [False, True])
@@ -400,7 +410,7 @@ async def test_vllm_context_limit_failure_isolated_in_shared_batch(
         return_exceptions=True,
     )
 
-    assert isinstance(rejected, ValueError)
+    assert isinstance(rejected, InvalidModelRequestError)
     assert short["results"][0]["relevance_score"] == -1.0
     assert short["meta"]["tokens"]["input_tokens"] == 1
     assert at_limit["results"][0]["document"]["text"] == boundary
@@ -411,6 +421,102 @@ async def test_vllm_context_limit_failure_isolated_in_shared_batch(
         "short",
         "three tokens here",
     ]
+
+
+def renderer_rejecting_long_text(max_model_len, parameter):
+    # vLLM's renderer raises its own length error during tokenization.
+    def render_cmpl(prompts, *, skip_mm_cache):
+        rendered = []
+        for prompt in prompts:
+            count = len(prompt["prompt"].split())
+            if count > max_model_len:
+                raise FakeVLLMValidationError(
+                    f"This model's maximum context length is {max_model_len} "
+                    f"tokens. However, your prompt contains {count} input tokens",
+                    parameter=parameter,
+                    value=count,
+                )
+            rendered.append({"prompt_token_ids": [1] * count})
+        return rendered
+
+    return render_cmpl
+
+
+@pytest.mark.parametrize("parameter", ["input_text", "input_tokens"])
+async def test_vllm_renderer_length_error_isolated_in_shared_batch(
+    monkeypatch, parameter
+):
+    install_fake_vllm(monkeypatch)
+    model = make_model(VLLMRerankModel)
+    model.batch_size = 4
+    model.batch_interval = 0
+    max_model_len = 3
+
+    def encode(prompts, **kwargs):
+        return [
+            SimpleNamespace(
+                outputs=SimpleNamespace(score=-1.0),
+                prompt_token_ids=[1] * len(prompt["prompt"].split()),
+            )
+            for prompt in prompts
+        ]
+
+    model._model = SimpleNamespace(
+        model_config=SimpleNamespace(max_model_len=max_model_len),
+        renderer=SimpleNamespace(
+            render_cmpl=Mock(
+                side_effect=renderer_rejecting_long_text(max_model_len, parameter)
+            )
+        ),
+        encode=Mock(side_effect=encode),
+    )
+    model._tokenizer = SimpleNamespace(
+        apply_chat_template=lambda messages, **kwargs: messages[1]["content"][0]["text"]
+    )
+
+    rejected, short, at_limit = await asyncio.gather(
+        model.rerank(
+            ["discard this", "one two three four"], "bad", None, None, True, True
+        ),
+        model.rerank(["short"], "good", None, None, True, True),
+        model.rerank(["three tokens here"], "boundary", None, None, True, True),
+        return_exceptions=True,
+    )
+
+    assert isinstance(rejected, InvalidModelRequestError)
+    assert isinstance(rejected.__cause__, FakeVLLMValidationError)
+    assert "maximum context length is 3" in str(rejected)
+    assert short["meta"]["tokens"]["input_tokens"] == 1
+    assert at_limit["meta"]["tokens"]["input_tokens"] == max_model_len
+    model._model.encode.assert_called_once()
+    assert [p["prompt"] for p in model._model.encode.call_args.args[0]] == [
+        "short",
+        "three tokens here",
+    ]
+
+
+async def test_vllm_renderer_other_validation_error_is_not_a_length_error(
+    monkeypatch,
+):
+    install_fake_vllm(monkeypatch)
+    model = make_model(VLLMRerankModel)
+    error = FakeVLLMValidationError(
+        "Cannot pad tokens for embedding inputs", parameter="pad_prompt_tokens"
+    )
+    model._model = SimpleNamespace(
+        model_config=SimpleNamespace(max_model_len=8),
+        renderer=SimpleNamespace(render_cmpl=Mock(side_effect=error)),
+        encode=Mock(),
+    )
+    model._tokenizer = SimpleNamespace(
+        apply_chat_template=lambda messages, **kwargs: messages[1]["content"][0]["text"]
+    )
+
+    with pytest.raises(FakeVLLMValidationError) as exc:
+        await model.rerank(["doc"], "q", None, None, True, True)
+
+    assert exc.value is error
+    model._model.encode.assert_not_called()
 
 
 @pytest.mark.parametrize(
