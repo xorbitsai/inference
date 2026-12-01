@@ -687,3 +687,37 @@ msgstr ""
 "``>=1.4.0rc3,<1.5`` 도 허용합니다. P/D를 포함한 1.3 통합은 실험적이며 GPU에서 검증되지 않았습니다. 검증된"
 " 기준은 여전히 1.2.1입니다. 요청 우선순위에는 네이티브 우선순위 API가 필요하며 이전 버전은 명시적인 ``priority``"
 " 를 거부합니다. :doc:`client_api` 를 참조하세요."
+
+#: ../../source/user_guide/backends.rst:192
+msgid "LMCache MP with tensor parallelism"
+msgstr "텐서 병렬 처리에서 LMCache MP 사용"
+
+#: ../../source/user_guide/backends.rst:194
+msgid ""
+"Install compatible builds of vLLM and LMCache in the model environment. "
+"Start the LMCache MP server on the GPU worker and configure its memory "
+"and disk tiers there."
+msgstr ""
+"모델 환경에 호환되는 vLLM과 LMCache를 설치합니다. GPU 워커에서 LMCache MP 서버를 시작하고 해당 서버에서 "
+"메모리 및 디스크 계층을 구성합니다."
+
+#: ../../source/user_guide/backends.rst:203
+msgid ""
+"Launch a single vLLM replica with ``kv_transfer_config`` and Xavier "
+"disabled. The module path selects the connector shipped by LMCache. Use "
+"the model-specific flags and cache settings in the `LMCache recipes "
+"<https://docs.lmcache.ai/recipes/index.html>`_ for hybrid models."
+msgstr ""
+"Xavier를 비활성화하고 ``kv_transfer_config``를 지정하여 vLLM 복제본 하나를 시작합니다. 모듈 경로는 "
+"LMCache가 제공하는 커넥터를 선택합니다. 하이브리드 모델에는 `LMCache 구성 예제 "
+"<https://docs.lmcache.ai/recipes/index.html>`_의 모델별 옵션과 캐시 설정을 사용합니다."
+
+#: ../../source/user_guide/backends.rst:235
+msgid ""
+"The ``native_mp`` executor in this example requires vLLM 0.28 or newer. "
+"Pass ``kv_transfer_config`` as an object in the Python client or REST "
+"API, or as a JSON string using ``--kv_transfer_config`` on the CLI."
+msgstr ""
+"이 예제의 ``native_mp`` 실행기에는 vLLM 0.28 이상이 필요합니다. Python 클라이언트나 REST API에는 "
+"``kv_transfer_config``를 객체로 전달하고, CLI에서는 ``--kv_transfer_config``에 JSON "
+"문자열을 전달합니다."

@@ -745,3 +745,41 @@ msgstr ""
 "1.2.1 rimane la base validata. La priorità delle richieste richiede "
 "un’API nativa; le versioni precedenti rifiutano ``priority`` esplicito. "
 "Vedere :doc:`client_api`."
+
+#: ../../source/user_guide/backends.rst:192
+msgid "LMCache MP with tensor parallelism"
+msgstr "LMCache MP con parallelismo tensoriale"
+
+#: ../../source/user_guide/backends.rst:194
+msgid ""
+"Install compatible builds of vLLM and LMCache in the model environment. "
+"Start the LMCache MP server on the GPU worker and configure its memory "
+"and disk tiers there."
+msgstr ""
+"Installa versioni compatibili di vLLM e LMCache nell’ambiente del "
+"modello. Avvia il server LMCache MP sul worker GPU e configura lì i "
+"livelli di memoria e di archiviazione su disco."
+
+#: ../../source/user_guide/backends.rst:203
+msgid ""
+"Launch a single vLLM replica with ``kv_transfer_config`` and Xavier "
+"disabled. The module path selects the connector shipped by LMCache. Use "
+"the model-specific flags and cache settings in the `LMCache recipes "
+"<https://docs.lmcache.ai/recipes/index.html>`_ for hybrid models."
+msgstr ""
+"Avvia una singola replica vLLM con ``kv_transfer_config`` e Xavier "
+"disattivato. Il percorso del modulo seleziona il connettore fornito da "
+"LMCache. Per i modelli ibridi, usa le opzioni e le impostazioni della "
+"cache specifiche del modello riportate nelle `guide di LMCache "
+"<https://docs.lmcache.ai/recipes/index.html>`_."
+
+#: ../../source/user_guide/backends.rst:235
+msgid ""
+"The ``native_mp`` executor in this example requires vLLM 0.28 or newer. "
+"Pass ``kv_transfer_config`` as an object in the Python client or REST "
+"API, or as a JSON string using ``--kv_transfer_config`` on the CLI."
+msgstr ""
+"L’esecutore ``native_mp`` di questo esempio richiede vLLM 0.28 o "
+"successivo. Passa ``kv_transfer_config`` come oggetto nel client Python o"
+" nell’API REST, oppure come stringa JSON tramite ``--kv_transfer_config``"
+" nella CLI."

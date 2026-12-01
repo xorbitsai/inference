@@ -119,6 +119,7 @@ _PYTORCH_QUANTIZATION_UNSUPPORTED_REASON = (
 )
 
 if TYPE_CHECKING:
+    from vllm.config import KVTransferConfig
     from vllm.executor.executor_base import ExecutorBase
     from vllm.outputs import RequestOutput
 
@@ -152,6 +153,7 @@ class VLLMModelConfig(TypedDict, total=False):
     min_pixels: NotRequired[int]
     max_pixels: NotRequired[int]
     enable_expert_parallel: bool
+    kv_transfer_config: Optional[Union[str, Dict[str, Any], "KVTransferConfig"]]
     speculative_config: Optional[Dict[str, Any]]
     rope_scaling: Optional[Dict[str, Any]]
     hf_overrides: Optional[Dict[str, Any]]
@@ -2189,6 +2191,29 @@ class VLLMModel(WeightCachedModel, LLM):
                 return
         target["rope_parameters"] = parameters
 
+    def _configure_kv_transfer(self, model_config: VLLMModelConfig) -> None:
+        transfer = model_config.get("kv_transfer_config")
+        if transfer is None:
+            return
+
+        from vllm.config import KVTransferConfig
+
+        if isinstance(transfer, str):
+            try:
+                transfer = json.loads(transfer)
+            except json.JSONDecodeError as exc:
+                raise ValueError("kv_transfer_config must be a JSON object") from exc
+        if isinstance(transfer, dict):
+            transfer = KVTransferConfig(**transfer)
+        if not isinstance(transfer, KVTransferConfig):
+            raise ValueError("kv_transfer_config must be a JSON object")
+        if (
+            transfer.kv_connector == "LMCacheMPConnector"
+            and self._xavier_config is not None
+        ):
+            raise ValueError("LMCacheMPConnector cannot be combined with Xavier")
+        model_config["kv_transfer_config"] = transfer
+
     def _sanitize_model_config(
         self, model_config: Optional[VLLMModelConfig]
     ) -> VLLMModelConfig:
@@ -2289,6 +2314,7 @@ class VLLMModel(WeightCachedModel, LLM):
             model_config["speculative_config"] = self.parse_str_field_to_dict(
                 model_config.get("speculative_config", {}), "speculative_config"
             )
+        self._configure_kv_transfer(model_config)
         self._apply_draft_model(model_config)
         if "rope_scaling" in model_config:
             rope_scaling = self.parse_str_field_to_dict(

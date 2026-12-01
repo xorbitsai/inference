@@ -188,6 +188,54 @@ vLLM can also serve as the engine for some text-to-image models
 of the same major.minor version, e.g.
 ``pip install 'vllm-omni==0.28.*' 'vllm==0.28.*'``.
 
+LMCache MP with tensor parallelism
+----------------------------------
+
+Install compatible builds of vLLM and LMCache in the model environment. Start
+the LMCache MP server on the GPU worker and configure its memory and disk
+tiers there.
+
+.. code-block:: bash
+
+   python -m lmcache.v1.multiprocess.server --transport grpc \
+       --host 127.0.0.1 --port 5555 --l1-size-gb 8
+
+Launch a single vLLM replica with ``kv_transfer_config`` and Xavier disabled.
+The module path selects the connector shipped by LMCache.
+Use the model-specific flags and cache settings in the
+`LMCache recipes <https://docs.lmcache.ai/recipes/index.html>`_ for hybrid models.
+
+.. code-block:: python
+
+   from xinference.client import Client
+
+   client = Client("http://127.0.0.1:9997")
+   client.launch_model(
+       model_name="qwen3",
+       model_size_in_billions="0_6",
+       model_engine="vLLM",
+       model_format="pytorch",
+       quantization="none",
+       replica=1,
+       n_gpu=2,
+       tensor_parallel_size=2,
+       xinference_vllm_executor_backend="native_mp",
+       enable_virtual_env=False,
+       kv_transfer_config={
+           "kv_connector": "LMCacheMPConnector",
+           "kv_connector_module_path": "lmcache.integration.vllm.lmcache_mp_connector",
+           "kv_role": "kv_both",
+           "kv_connector_extra_config": {
+               "lmcache.mp.host": "grpc://127.0.0.1",
+               "lmcache.mp.port": 5555,
+           },
+       },
+   )
+
+The ``native_mp`` executor in this example requires vLLM 0.28 or newer.
+Pass ``kv_transfer_config`` as an object in the Python client or REST API, or
+as a JSON string using ``--kv_transfer_config`` on the CLI.
+
 .. _sglang_backend:
 
 SGLang
