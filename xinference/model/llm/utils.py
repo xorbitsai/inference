@@ -367,7 +367,7 @@ def _stamp_usage(
         # Engines also report usage on the finish_reason chunk, which is kept
         # when the client did not ask for usage (the actor's token metrics
         # read the last chunk).
-        chunk["usage"] = None
+        cast(Dict[str, Any], chunk)["usage"] = None
     return chunk
 
 
