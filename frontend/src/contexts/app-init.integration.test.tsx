@@ -18,7 +18,11 @@ Object.assign(globalThis, {
 const { createRoot } = require('react-dom/client') as typeof import('react-dom/client');
 let pathname = '/launch-model';
 const redirects: string[] = [];
-const router = { replace: (path: string) => redirects.push(path), push() {} };
+const pushed: string[] = [];
+const router = {
+  replace: (path: string) => redirects.push(path),
+  push: (path: string) => pushed.push(path),
+};
 require('next/navigation');
 require.cache[require.resolve('next/navigation')]!.exports = {
   useRouter: () => router,
@@ -44,6 +48,8 @@ let requests = 0;
 let root: ReturnType<typeof createRoot>;
 let host: HTMLDivElement;
 beforeEach(() => {
+  dom.reconfigure({ url: 'http://localhost' });
+  pushed.length = 0;
   pathname = '/launch-model';
   auth = true;
   ready = true;
@@ -187,3 +193,20 @@ it('finishes no-auth startup when the IndexedDB coordinator fails', async (conte
   assert.equal(window.localStorage.getItem('refresh_token'), null);
   assert.deepEqual(redirects, []);
 });
+
+for (const replaced of [false, true]) {
+  it(
+    'scopes committed-password sign-in recovery to its originating login: replacement=' + replaced,
+    async () => {
+      pathname = '/login';
+      dom.reconfigure({ url: 'http://localhost/login?reauthenticate=session-A' });
+      window.localStorage.setItem('xinference_auth_session', replaced ? 'session-B' : 'session-A');
+      await act(async () => root.render(<AppInit />));
+      assert.deepEqual(pushed, replaced ? ['/'] : []);
+      assert.deepEqual(redirects, []);
+      assert.equal(globalLoads, replaced ? 1 : 0);
+      assert.equal(window.localStorage.getItem('token'), 'access');
+      assert.equal(window.localStorage.getItem('refresh_token'), 'refresh');
+    }
+  );
+}

@@ -167,7 +167,7 @@ requestInstance.interceptors.request.use(
       config.timeout = 0;
     }
     const current = getAuthSnapshot();
-    // Self-service operations must never target a previous account with a new bearer.
+    // Account-dependent operations must use the actor captured by their caller.
     if (
       config.expectedUserId !== undefined &&
       (!Number.isFinite(config.expectedUserId) ||

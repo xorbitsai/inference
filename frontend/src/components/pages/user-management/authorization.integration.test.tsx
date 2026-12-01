@@ -2,6 +2,11 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
 import React, { act } from 'react';
+import axios, { type AxiosAdapter } from 'axios';
+let transport: AxiosAdapter = async () => {
+  throw new Error('Unexpected HTTP request');
+};
+axios.defaults.adapter = (config) => transport(config);
 import type { UserAuthorizationConfig, UserAuthorizationContext } from './authorization';
 // @ts-expect-error -- jsdom has no declarations in this dependency tree.
 import { JSDOM } from 'jsdom';
@@ -420,4 +425,93 @@ for (const identity of ['known', 'invalid', 'missing-id'] as const) {
       }
     }
   );
+}
+
+for (const timing of ['before-click', 'storage-event', 'before-dispatch'] as const) {
+  it('binds user enabled toggles to the current shared actor: ' + timing, async (context) => {
+    const token = (id: number) =>
+      'header.' + Buffer.from(JSON.stringify({ user_id: id })).toString('base64url') + '.signature';
+    const publish = (id: number) => {
+      window.localStorage.setItem('token', token(id));
+      window.localStorage.setItem('refresh_token', 'refresh-' + id);
+      window.localStorage.setItem('xinference_auth_session', 'session-' + id);
+    };
+    window.localStorage.clear();
+    publish(3);
+    context.mock.method(request, 'get', async <T,>() => users as T);
+    const originalTransport = transport;
+    const sent: { url?: string; bearer: unknown; session?: string; actor?: number }[] = [];
+    transport = async (config) => {
+      sent.push({
+        url: config.url,
+        bearer: config.headers.Authorization,
+        session: config._auth?.session,
+        actor: config.expectedUserId,
+      });
+      return { config, data: {}, status: 200, statusText: 'OK', headers: {} };
+    };
+    const view = await mount(<UserManagement />);
+    const row = (id: number) =>
+      [...view.host.querySelectorAll('tr')].find((item) =>
+        item.textContent?.includes('user-' + id)
+      )!;
+    try {
+      await act(async () => window.dispatchEvent(new Event('focus')));
+      if (timing === 'before-dispatch') {
+        const put = request.put;
+        context.mock.method(request, 'put', (...args: Parameters<typeof put>) => {
+          publish(2);
+          return put(...args);
+        });
+      } else {
+        publish(2);
+      }
+      if (timing === 'storage-event') {
+        await act(async () =>
+          window.dispatchEvent(
+            new dom.window.StorageEvent('storage', {
+              key: 'token',
+              storageArea: window.localStorage,
+            })
+          )
+        );
+        assert.equal(row(2).querySelector('[role="switch"]') === null, true);
+      }
+      const target = row(timing === 'storage-event' ? 3 : 2).querySelector<HTMLButtonElement>(
+        '[role="switch"]'
+      );
+      assert.ok(target);
+      await act(async () => target.click());
+      assert.deepEqual(
+        sent,
+        timing === 'storage-event'
+          ? [
+              {
+                url: '/v1/admin/users/3',
+                bearer: 'Bearer ' + token(2),
+                session: 'session-2',
+                actor: 2,
+              },
+            ]
+          : []
+      );
+      if (timing === 'storage-event') {
+        assert.equal(
+          row(3).querySelector('[role="switch"]')?.getAttribute('aria-checked'),
+          'false'
+        );
+      }
+      if (timing === 'before-click') {
+        assert.equal(
+          row(2).querySelector('[role="switch"]') === null,
+          true,
+          'self toggle is reconciled before dispatch'
+        );
+      }
+    } finally {
+      await view.dispose();
+      transport = originalTransport;
+      window.localStorage.clear();
+    }
+  });
 }

@@ -5,7 +5,12 @@ import { useRouter, usePathname } from 'next/navigation';
 import { toast } from 'sonner';
 import { NO_AUTH, LOGIN_PATH, SETUP_PATH } from '@/constants';
 import { useGlobal } from '@/contexts/global-context';
-import { getAccessToken, getRefreshToken, setNoAuthToken } from '@/lib/auth-storage';
+import {
+  getAccessToken,
+  getAuthSnapshot,
+  getRefreshToken,
+  setNoAuthToken,
+} from '@/lib/auth-storage';
 import { getApiUrl } from '@/lib/utils';
 import type { ClusterAuth } from '@/types/services';
 
@@ -78,6 +83,15 @@ export default function AppInit() {
       const refreshToken = getRefreshToken();
       // If auth is true && already logged in -> request global APIs directly
       if ((token && token !== NO_AUTH) || refreshToken) {
+        // A committed password change may leave revoked strings if cleanup fails.
+        // Only the originating login may stay here; a newer login proceeds normally.
+        const recovery = new URLSearchParams(window.location.search);
+        if (
+          pathname === LOGIN_PATH &&
+          recovery.has('reauthenticate') &&
+          recovery.get('reauthenticate') === (getAuthSnapshot().session ?? '')
+        )
+          return;
         if (pathname === LOGIN_PATH || pathname === SETUP_PATH) router.push('/');
         fetchGlobalAfterAuth();
         return;

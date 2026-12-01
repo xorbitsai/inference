@@ -43,10 +43,11 @@ export function ChangePasswordDialog({
 }: ChangePasswordDialogProps) {
   const { t } = useI18n();
   const [form] = useForm();
-  const [loading, setLoading] = useState(false);
+  const [loadingOwner, setLoadingOwner] = useState<DialogOwner | null>(null);
   const [passwordMinLength, setPasswordMinLength] = useState(8);
 
   const ownerRef = useRef<DialogOwner | null>(null);
+  const loading = loadingOwner !== null && loadingOwner === ownerRef.current;
   const onCancelRef = useRef(onCancel);
   onCancelRef.current = onCancel;
   const ownsSession = useCallback((owner: DialogOwner) => {
@@ -62,6 +63,7 @@ export function ChangePasswordDialog({
       // An old response must not close or reset a newly opened form.
       if (ownerRef.current !== owner) return;
       ownerRef.current = null;
+      setLoadingOwner((current) => (current === owner ? null : current));
       form.resetFields();
       onCancelRef.current?.();
     },
@@ -70,9 +72,11 @@ export function ChangePasswordDialog({
   useEffect(() => {
     if (!open) {
       ownerRef.current = null;
+      setLoadingOwner(null);
       return;
     }
     const owner = (ownerRef.current ??= { session: getAuthSnapshot().session, userId });
+    setLoadingOwner((current) => (current === owner ? current : null));
     const reconcile = () => {
       if (owner.userId !== userId || !ownsSession(owner)) dismiss(owner);
     };
@@ -123,7 +127,7 @@ export function ChangePasswordDialog({
       return;
     }
 
-    setLoading(true);
+    setLoadingOwner(owner);
     try {
       await request.put(
         `/v1/admin/users/${userId}/password`,
@@ -154,7 +158,7 @@ export function ChangePasswordDialog({
       const detail = isAxiosError(error) ? error.response?.data?.detail : undefined;
       toast.error(typeof detail === 'string' ? detail : String(error));
     } finally {
-      setLoading(false);
+      setLoadingOwner((current) => (current === owner ? null : current));
     }
   };
   return (

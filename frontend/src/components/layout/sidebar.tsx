@@ -28,7 +28,7 @@ import {
   Database,
   ArrowUpCircle,
 } from 'lucide-react';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 
 import { useI18n } from '@/contexts/i18n-context';
 import { useGlobal } from '@/contexts/global-context';
@@ -153,6 +153,7 @@ const NavGroupSection: FC<NavGroup & { collapsed: boolean; showDivider: boolean 
 };
 
 export function Sidebar() {
+  const router = useRouter();
   const { t, locale } = useI18n();
   const [collapsed, setCollapsed] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
@@ -562,7 +563,15 @@ export function Sidebar() {
           forced={false}
           onCancel={() => setPasswordOpen(false)}
           onChanged={async (session) => {
-            if (!(await removeAuthTokens({ session }, 'session'))) return;
+            try {
+              if (!(await removeAuthTokens({ session }, 'session'))) return;
+            } catch {
+              // Cleanup can fail after the server commits. Recover only this login.
+              if (getAuthSnapshot().session === session) {
+                router.replace('/login?reauthenticate=' + encodeURIComponent(session ?? ''));
+              }
+              return;
+            }
             window.location.assign('/login');
           }}
         />

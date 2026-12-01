@@ -564,6 +564,7 @@ for (const entry of ['sidebar', 'forced-login']) {
     'rotation',
     'queued-cleanup',
     'cleanup-failure',
+    'cleanup-replacement',
   ]) {
     it(
       'owns password-change completion by login session: ' + entry + ' / ' + outcome,
@@ -574,6 +575,8 @@ for (const entry of ['sidebar', 'forced-login']) {
         const originalFetch = globalThis.fetch;
         const originalAdapter = transport;
         const gate = deferred();
+        const replacementGate = deferred();
+        let replacementRequests = 0;
         const cleanupGate = deferred();
         let passwordRequests = 0,
           refreshes = 0,
@@ -595,14 +598,14 @@ for (const entry of ['sidebar', 'forced-login']) {
           coordinator,
           'withAuthMutation',
           async (action: (lease: { owner: string; expires: number }) => unknown) => {
-            if (failCleanup) {
-              failCleanup = false;
-              throw new Error('IndexedDB read failed');
-            }
             if (pauseCleanup) {
               pauseCleanup = false;
               cleanupQueued = true;
               await cleanupGate.promise;
+            }
+            if (failCleanup) {
+              failCleanup = false;
+              throw new Error('IndexedDB read failed');
             }
             return action({ owner: 'test', expires: Date.now() + 15000 });
           }
@@ -639,6 +642,18 @@ for (const entry of ['sidebar', 'forced-login']) {
               statusText: 'OK',
               headers: {},
             };
+          if (config.url === '/v1/admin/users/22/password') {
+            replacementRequests++;
+            assert.equal(config.headers.Authorization, 'Bearer ' + accountToken(22, 'bob'));
+            await replacementGate.promise;
+            throw new axios.AxiosError('policy', 'ERR_BAD_RESPONSE', config, undefined, {
+              config,
+              data: { detail: 'Test password policy' },
+              status: 400,
+              statusText: 'Bad Request',
+              headers: {},
+            });
+          }
           assert.equal(config.url, '/v1/admin/users/11/password');
           passwordRequests++;
           if (outcome === 'rotation' && passwordRequests === 1) {
@@ -696,6 +711,13 @@ for (const entry of ['sidebar', 'forced-login']) {
                 loginRefresh = 'refresh-B';
                 await submitForm(host.querySelector('form')!);
               }
+              const submit = document.querySelector<HTMLButtonElement>(
+                '[role="dialog"] button[type="submit"]'
+              )!;
+              assert.equal(submit.disabled, false, 'B must not inherit A loading');
+              await submitPassword();
+              assert.equal(replacementRequests, 1, 'B submits before A completes');
+              assert.equal(submit.disabled, true);
               const draft = document.querySelector<HTMLInputElement>('[role="dialog"] input')!;
               assert.ok(draft);
               await act(async () => {
@@ -718,15 +740,23 @@ for (const entry of ['sidebar', 'forced-login']) {
               'password dialog must close'
             );
           }
-          if (outcome === 'queued-cleanup') pauseCleanup = true;
+          if (outcome === 'queued-cleanup' || outcome === 'cleanup-replacement')
+            pauseCleanup = true;
           if (outcome === 'cleanup-failure') failCleanup = true;
           await act(async () => gate.resolve());
-          if (outcome === 'queued-cleanup') {
+          if (outcome === 'queued-cleanup' || outcome === 'cleanup-replacement') {
             assert.equal(cleanupQueued, true);
             await act(async () => auth.setAuthTokens(accountToken(22, 'bob'), 'refresh-B'));
+            if (outcome === 'cleanup-replacement') failCleanup = true;
             await act(async () => cleanupGate.resolve());
           }
           if (outcome === 'replacement') {
+            const submit = document.querySelector<HTMLButtonElement>(
+              '[role="dialog"] button[type="submit"]'
+            )!;
+            assert.equal(submit.disabled, true, 'A finally must not unlock pending B');
+            await act(async () => replacementGate.resolve());
+            assert.equal(submit.disabled, false, 'B unlocks only after its own response');
             assert.equal(
               document.querySelector<HTMLInputElement>('[role="dialog"] input')?.value,
               'KeepThisNewDraft'
@@ -744,6 +774,11 @@ for (const entry of ['sidebar', 'forced-login']) {
             assert.equal(auth.getAccessToken(), access);
             assert.equal(auth.getRefreshToken(), 'R');
             assert.equal(auth.getAuthSnapshot().session, originatingSession);
+            if (entry === 'sidebar') {
+              assert.deepEqual(redirects, [
+                '/login?reauthenticate=' + encodeURIComponent(originatingSession ?? ''),
+              ]);
+            }
             if (entry === 'forced-login') {
               const loginForm = host.querySelector('form')!;
               assert.ok(loginForm);
@@ -767,6 +802,7 @@ for (const entry of ['sidebar', 'forced-login']) {
           }
         } finally {
           gate.resolve();
+          replacementGate.resolve();
           cleanupGate.resolve();
           globalThis.fetch = originalFetch;
           transport = originalAdapter;
