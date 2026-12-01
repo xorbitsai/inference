@@ -2195,6 +2195,8 @@ class VLLMModel(WeightCachedModel, LLM):
         transfer = model_config.get("kv_transfer_config")
         if transfer is None:
             return
+        if self._xavier_config is not None:
+            raise ValueError("Xavier manages kv_transfer_config. Omit it.")
 
         from vllm.config import KVTransferConfig
 
@@ -2207,11 +2209,6 @@ class VLLMModel(WeightCachedModel, LLM):
             transfer = KVTransferConfig(**transfer)
         if not isinstance(transfer, KVTransferConfig):
             raise ValueError("kv_transfer_config must be a JSON object")
-        if (
-            transfer.kv_connector == "LMCacheMPConnector"
-            and self._xavier_config is not None
-        ):
-            raise ValueError("LMCacheMPConnector cannot be combined with Xavier")
         model_config["kv_transfer_config"] = transfer
 
     def _sanitize_model_config(

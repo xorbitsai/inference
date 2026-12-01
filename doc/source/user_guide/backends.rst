@@ -200,7 +200,9 @@ tiers there.
    python -m lmcache.v1.multiprocess.server --transport grpc \
        --host 127.0.0.1 --port 5555 --l1-size-gb 8
 
-Launch a single vLLM replica with ``kv_transfer_config`` and Xavier disabled.
+Launch a single vLLM replica with ``kv_transfer_config`` and set
+``enable_xavier=False``. An active Xavier deployment manages its own
+connector and rejects explicit ``kv_transfer_config``.
 The module path selects the connector shipped by LMCache.
 Use the model-specific flags and cache settings in the
 `LMCache recipes <https://docs.lmcache.ai/recipes/index.html>`_ for hybrid models.
@@ -220,6 +222,7 @@ Use the model-specific flags and cache settings in the
        n_gpu=2,
        tensor_parallel_size=2,
        xinference_vllm_executor_backend="native_mp",
+       enable_xavier=False,
        enable_virtual_env=False,
        kv_transfer_config={
            "kv_connector": "LMCacheMPConnector",

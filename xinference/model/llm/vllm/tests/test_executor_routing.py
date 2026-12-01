@@ -361,15 +361,26 @@ def test_invalid_kv_transfer_config_is_rejected(kv_transfer_config_cls, transfer
         _model()._configure_kv_transfer({"kv_transfer_config": transfer})
 
 
-def test_native_lmcache_cannot_be_overwritten_by_xavier(kv_transfer_config_cls):
-    with pytest.raises(
-        ValueError, match="LMCacheMPConnector cannot be combined with Xavier"
-    ):
-        _model(xavier=True)._configure_kv_transfer(
+@pytest.mark.parametrize(
+    "transfer",
+    [
+        {"kv_connector": "LMCacheMPConnector", "kv_role": "kv_both"},
+        {"kv_connector": "OffloadingConnector", "kv_role": "kv_both"},
+        json.dumps(
             {
-                "kv_transfer_config": {
-                    "kv_connector": "LMCacheMPConnector",
-                    "kv_role": "kv_both",
-                }
+                "kv_connector": "CustomConnector",
+                "kv_role": "kv_both",
+                "kv_connector_module_path": "plugin.connector",
             }
-        )
+        ),
+    ],
+)
+def test_explicit_kv_transfer_is_rejected_with_xavier(kv_transfer_config_cls, transfer):
+    with pytest.raises(ValueError, match="Xavier manages kv_transfer_config"):
+        _model(xavier=True)._configure_kv_transfer({"kv_transfer_config": transfer})
+
+
+def test_xavier_allows_an_unset_kv_transfer_config():
+    config = {"kv_transfer_config": None}
+    _model(xavier=True)._configure_kv_transfer(config)
+    assert config["kv_transfer_config"] is None

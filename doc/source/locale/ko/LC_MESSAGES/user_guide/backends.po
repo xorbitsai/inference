@@ -703,16 +703,19 @@ msgstr ""
 
 #: ../../source/user_guide/backends.rst:203
 msgid ""
-"Launch a single vLLM replica with ``kv_transfer_config`` and Xavier "
-"disabled. The module path selects the connector shipped by LMCache. Use "
-"the model-specific flags and cache settings in the `LMCache recipes "
+"Launch a single vLLM replica with ``kv_transfer_config`` and set "
+"``enable_xavier=False``. An active Xavier deployment manages its own "
+"connector and rejects explicit ``kv_transfer_config``. The module path "
+"selects the connector shipped by LMCache. Use the model-specific flags "
+"and cache settings in the `LMCache recipes "
 "<https://docs.lmcache.ai/recipes/index.html>`_ for hybrid models."
 msgstr ""
-"Xavier를 비활성화하고 ``kv_transfer_config``를 지정하여 vLLM 복제본 하나를 시작합니다. 모듈 경로는 "
-"LMCache가 제공하는 커넥터를 선택합니다. 하이브리드 모델에는 `LMCache 구성 예제 "
+"``kv_transfer_config``를 지정하여 vLLM 복제본 하나를 시작하고 ``enable_xavier=False``를 "
+"설정합니다. Xavier가 활성화된 배포는 자체 커넥터를 관리하며 명시적으로 지정한 ``kv_transfer_config``를 "
+"거부합니다. 모듈 경로는 LMCache가 제공하는 커넥터를 선택합니다. 하이브리드 모델에는 `LMCache 구성 예제 "
 "<https://docs.lmcache.ai/recipes/index.html>`_의 모델별 옵션과 캐시 설정을 사용합니다."
 
-#: ../../source/user_guide/backends.rst:235
+#: ../../source/user_guide/backends.rst:238
 msgid ""
 "The ``native_mp`` executor in this example requires vLLM 0.28 or newer. "
 "Pass ``kv_transfer_config`` as an object in the Python client or REST "
