@@ -4,7 +4,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from . import register_tool_parser
-from .abstract_tool_parser import ToolParser
+from .abstract_tool_parser import ToolParser, find_block_start
 from .argument_stream import ArgumentStart, dsml_argument_start
 from .invoke_scan import (
     detect_dsml,
@@ -143,7 +143,11 @@ class DeepseekV3_2ToolParser(ToolParser):
 
         content_start = 0
         position = 0
-        while (block := model_output.find(wrapper_start, position)) != -1:
+        while (
+            block := find_block_start(
+                model_output, wrapper_start, position, self._call_start(dsml)
+            )
+        ) != -1:
             body = block + len(wrapper_start)
             close = self.block_end(
                 model_output,

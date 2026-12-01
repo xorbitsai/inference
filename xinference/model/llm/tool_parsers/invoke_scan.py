@@ -38,7 +38,9 @@ def detect_dsml(text: str, dsml_wrapper: str, plain_wrapper: str) -> bool:
     The tags of the other format may appear anywhere: in the prose around a
     block or in an argument of a call. A tag opens a block only when an invoke
     follows it (or may still follow, at the end of the text), so the first
-    such tag decides, and a later text cannot change it. Without one, the
+    such tag decides. Once a block tag is followed by its invoke the format is
+    settled; a tag that ends the text may still be overruled by the next text,
+    which shows it was not a block. Without one, the
     format is DSML when its tag is in the text.
 
     ``dsml_wrapper`` and ``plain_wrapper`` are the tags that open the tool

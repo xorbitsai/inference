@@ -537,8 +537,12 @@ def find_outside_json_string(
 # literal, or punctuation.
 _JSON_TOKEN = re.compile(
     r'\s*(?:("(?:[^"\\]|\\.)*(?:"|\\?\Z))'
-    r"|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d*)?|true|false|null)|([{}\[\],:]))"
+    r"|(-?\d+(?:\.\d*)?(?:[eE][+-]?\d*)?|true|false|null)|([{}\[\],:]))"
 )
+
+
+# The end of a text cut inside a literal or after a minus sign
+_JSON_PARTIAL_END = re.compile(r"-|t(?:ru?)?|f(?:a(?:ls?)?)?|n(?:ul?)?")
 
 
 def _is_json_prefix(text: str) -> bool:
@@ -551,7 +555,10 @@ def _is_json_prefix(text: str) -> bool:
     while position < len(text):
         token = _JSON_TOKEN.match(text, position)
         if token is None:
-            return not text[position:].strip()
+            rest = text[position:].strip()
+            return not rest or (
+                not after_value and _JSON_PARTIAL_END.fullmatch(rest) is not None
+            )
         position = token.end()
         if token[3] is None:
             if after_value:

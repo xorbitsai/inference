@@ -750,12 +750,12 @@ def _stream_through_chat(parser_name, chunks, tools=None, finish="stop"):
     model.tool_parser = PARSERS[parser_name][0]()
     history, state = [""], {}
     content, calls = "", {}
-    for text, finish in [(chunk, None) for chunk in chunks] + [("", finish)]:
+    for text, reason in [(chunk, None) for chunk in chunks] + [("", finish)]:
         chunk = {
             "id": "fixture",
             "model": "fixture",
             "choices": [
-                {"index": 0, "delta": {"content": text}, "finish_reason": finish}
+                {"index": 0, "delta": {"content": text}, "finish_reason": reason}
             ],
         }
         out = model._post_process_completion_chunk(
@@ -913,19 +913,27 @@ def test_identical_streams_on_one_parser_both_release_the_held_text(
     assert contents == ["before  after"] * 2
 
 
-def _call_cut_after_a_json_string(parser_name, value):
+# What the output may end with after the closed string: nothing, or a cut inside
+# a number or a literal that continues the array
+CUTS_AFTER_THE_STRING = ("", ", 1.", ", -", ", tr", ", nul", ", 12e")
+
+
+def _call_cut_after_a_json_string(parser_name, value, tail=""):
     """
     The start of a call whose argument is the complete JSON string ``value``,
-    and nothing after it: the closing tags never arrive.
+    and nothing after it but ``tail``: the closing tags never arrive. With a
+    ``tail`` the string is the first item of an array that ``tail`` continues.
     """
+    encoded = json.dumps(value, ensure_ascii=False)
+    encoded = "[" + encoded + tail if tail else encoded
     if parser_name == "deepseek-v3.1":
         return (
             "<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>get_weather<｜tool▁sep｜>"
-            '{"location": ' + json.dumps(value, ensure_ascii=False)
+            '{"location": ' + encoded
         )
     tool_call = PARSERS[parser_name][1]
     head = tool_call.split('string="true">')[0]
-    return head + 'string="false">' + json.dumps(value, ensure_ascii=False)
+    return head + 'string="false">' + encoded
 
 
 def _literal_end_markers(parser_name):
@@ -941,12 +949,13 @@ def _literal_end_markers(parser_name):
 @pytest.mark.parametrize("size", (1, 17, None))
 @pytest.mark.parametrize("finish_chunk", (True, False))
 @pytest.mark.parametrize("use_tools", (False, True))
+@pytest.mark.parametrize("tail", CUTS_AFTER_THE_STRING)
 def test_end_markers_in_a_closed_json_string_stay_out_of_content_at_the_limit(
-    parser_name, size, finish_chunk, use_tools
+    parser_name, size, finish_chunk, use_tools, tail
 ):
     tools = [{"type": "function", "function": {"name": "get_weather"}}]
     value = "escaped fixture " + _literal_end_markers(parser_name)
-    text = "A " + _call_cut_after_a_json_string(parser_name, value)
+    text = "A " + _call_cut_after_a_json_string(parser_name, value, tail)
     chunks = [text] if size is None else _chunks_of(text, size)
     if not finish_chunk:
         chunks, last = chunks[:-1], chunks[-1]
@@ -1018,3 +1027,20 @@ def test_the_format_of_the_tool_block_is_kept_when_text_names_the_other_one(
         # ... and the same call is read from the complete output
         parser = PARSERS[parser_name][0]()
         assert _calls_of(parser, text) == [("get_weather", {"location": location})]
+
+
+@pytest.mark.parametrize("parser_name", BOTH_FORMATS)
+@pytest.mark.parametrize("size", (1, 17, None))
+def test_a_tag_with_no_call_after_it_is_text_when_streamed_and_extracted(
+    parser_name, size
+):
+    own = "<function_calls>" if "v3.2" in parser_name else "<tool_calls>"
+    if not parser_name.endswith("-plain"):
+        own = own.replace("<", "<｜DSML｜")
+    text = "Use " + own + " tags. " + PARSERS[parser_name][1] + " B"
+    chunks = [text] if size is None else _chunks_of(text, size)
+    streamed, calls = _stream_through_chat(parser_name, chunks)
+    extracted = PARSERS[parser_name][0]().extract_tool_calls(text)
+    contents = "".join(content or "" for content, name, _ in extracted if not name)
+    assert streamed == contents == "Use " + own + " tags.  B"
+    assert _valid_calls(calls) == [("get_weather", {"location": "Beijing"})]
