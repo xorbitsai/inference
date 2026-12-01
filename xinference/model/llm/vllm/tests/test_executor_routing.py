@@ -12,7 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
+import sys
+from dataclasses import dataclass
 from types import SimpleNamespace
+from typing import Optional
 
 import pytest
 from packaging import version
@@ -301,3 +305,82 @@ def test_auto_cache_selects_executor_before_rank_pools(monkeypatch, available):
     assert model.need_create_pools is not available
     assert model._enable_weight_cache is available
     assert model._weight_cache is None
+
+
+@pytest.fixture
+def kv_transfer_config_cls(monkeypatch):
+    @dataclass
+    class KVTransferConfig:
+        kv_connector: str
+        kv_role: str
+        kv_connector_module_path: Optional[str] = None
+        kv_connector_extra_config: Optional[dict] = None
+
+    monkeypatch.setitem(
+        sys.modules, "vllm.config", SimpleNamespace(KVTransferConfig=KVTransferConfig)
+    )
+    return KVTransferConfig
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_lmcache_uses_the_configured_native_connector(kv_transfer_config_cls, as_json):
+    transfer = {
+        "kv_connector": "LMCacheMPConnector",
+        "kv_role": "kv_both",
+        "kv_connector_module_path": "lmcache.integration.vllm.lmcache_mp_connector",
+        "kv_connector_extra_config": {"lmcache.mp.port": 5555},
+    }
+    config = {
+        "kv_transfer_config": json.dumps(transfer) if as_json else transfer,
+        "tensor_parallel_size": 2,
+    }
+    model = _model(
+        architecture="DeepseekV41ForCausalLM", gpu_count=2, backend="native_mp"
+    )
+    model.model_family.architectures = ["DeepseekV41ForCausalLM"]
+    model.model_spec = SimpleNamespace(model_format="pytorch")
+    result = model._sanitize_model_config(config)
+
+    assert result["kv_transfer_config"] == kv_transfer_config_cls(**transfer)
+    assert result["tensor_parallel_size"] == 2
+    assert "block_size" not in result
+
+
+def test_kv_transfer_config_preserves_existing_connector(kv_transfer_config_cls):
+    transfer = kv_transfer_config_cls(
+        kv_connector="LMCacheMPConnector", kv_role="kv_both"
+    )
+    config = {"kv_transfer_config": transfer}
+    _model()._configure_kv_transfer(config)
+    assert config["kv_transfer_config"] is transfer
+
+
+@pytest.mark.parametrize("transfer", ["{", "[]", ["LMCacheMPConnector"]])
+def test_invalid_kv_transfer_config_is_rejected(kv_transfer_config_cls, transfer):
+    with pytest.raises(ValueError, match="kv_transfer_config must be a JSON object"):
+        _model()._configure_kv_transfer({"kv_transfer_config": transfer})
+
+
+@pytest.mark.parametrize(
+    "transfer",
+    [
+        {"kv_connector": "LMCacheMPConnector", "kv_role": "kv_both"},
+        {"kv_connector": "OffloadingConnector", "kv_role": "kv_both"},
+        json.dumps(
+            {
+                "kv_connector": "CustomConnector",
+                "kv_role": "kv_both",
+                "kv_connector_module_path": "plugin.connector",
+            }
+        ),
+    ],
+)
+def test_explicit_kv_transfer_is_rejected_with_xavier(kv_transfer_config_cls, transfer):
+    with pytest.raises(ValueError, match="Xavier manages kv_transfer_config"):
+        _model(xavier=True)._configure_kv_transfer({"kv_transfer_config": transfer})
+
+
+def test_xavier_allows_an_unset_kv_transfer_config():
+    config = {"kv_transfer_config": None}
+    _model(xavier=True)._configure_kv_transfer(config)
+    assert config["kv_transfer_config"] is None

@@ -22,17 +22,18 @@ Object.assign(globalThis, {
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: dom.window.navigator });
 
 let responseHeaders: Record<string, string>;
+let responseBlob: Blob | undefined;
 let detail: unknown;
 let responseStatus = 429;
 axios.defaults.adapter = async (config) => {
   throw new AxiosError(
-    'Request failed with status code 429',
+    `Request failed with status code ${responseStatus}`,
     'ERR_BAD_RESPONSE',
     config,
     undefined,
     {
       config,
-      data: { detail },
+      data: responseBlob ?? { detail },
       status: responseStatus,
       statusText: 'Too Many Requests',
       headers: responseHeaders,
@@ -75,6 +76,7 @@ beforeEach((context) => {
   extensions.length = 0;
   received = null;
   responseStatus = 429;
+  responseBlob = undefined;
   requestManager.reset401();
   requestManager.reset403();
   responseHeaders = { 'x-xinference-error-code': 'ip_banned', 'retry-after': '120' };
@@ -153,6 +155,48 @@ it('honors suppressed and request-specific error handling', async () => {
   assert.equal(notifications.length, 0);
   await assert.rejects(request.get('/v1/models', { errorMessages: { 429: 'Custom message' } }));
   assert.equal(notifications[0].message, 'Server error: 429 - Custom message');
+});
+
+it('reports the API detail when a mesh request receives a JSON error as a Blob', async () => {
+  await render();
+  responseStatus = 400;
+  responseHeaders = { 'content-type': 'application/json' };
+  detail = 'Invalid mesh reference image';
+  responseBlob = new Blob([JSON.stringify({ detail })], { type: 'application/json' });
+
+  await assert.rejects(
+    request.post('/v1/meshes/generations', undefined, { responseType: 'blob' }),
+    (error) =>
+      axios.isAxiosError(error) &&
+      error.response?.status === 400 &&
+      error.response.data?.detail === detail
+  );
+
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].message, `Server error: 400 - ${detail}`);
+});
+
+it('keeps the original HTTP error when a Blob does not contain valid JSON', async () => {
+  await render();
+  responseStatus = 502;
+  responseHeaders = {};
+  for (const [body, type] of [
+    ['{', 'application/json'],
+    ['{"detail":"Not a JSON response"}', 'text/plain'],
+  ]) {
+    responseBlob = new Blob([body], { type });
+    await assert.rejects(
+      request.get('/v1/models', { responseType: 'blob' }),
+      (error) => axios.isAxiosError(error) && error.response?.data === responseBlob
+    );
+  }
+  assert.deepEqual(
+    notifications.map(({ message }) => message),
+    [
+      'Server error: 502 - Request failed with status code 502',
+      'Server error: 502 - Request failed with status code 502',
+    ]
+  );
 });
 
 for (const [locale, expected] of [

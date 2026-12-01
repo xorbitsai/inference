@@ -67,7 +67,8 @@ const LaunchDialog = launchDialogModule.default;
 const { getNGpuOptions } = launchDialogModule;
 const { recommendationRequest, recommendationUnavailable, recommendationPatch } =
   require('./recommendation') as typeof import('./recommendation');
-const { transformFormToFetch } = require('../utils') as typeof import('../utils');
+const { transformFormToFetch, transformFetchToForm } =
+  require('../utils') as typeof import('../utils');
 
 const engines = {
   'llama.cpp': [{ model_format: 'ggufv2', model_size_in_billions: 7, quantizations: ['Q4_K_M'] }],
@@ -601,6 +602,12 @@ it('exposes GPU device choices only when detected and preserves existing model-t
     assert.deepEqual(getNGpuOptions(modelType, 0, false), ['CPU']);
     assert.deepEqual(getNGpuOptions(modelType, -1, false), ['CPU']);
   }
+});
+
+it('defaults 3D placement to auto and restores it from launch history', () => {
+  assert.deepEqual(getNGpuOptions(ModelType.ThreeD, 2, false), ['auto', 'GPU', 'CPU']);
+  assert.deepEqual(getNGpuOptions(ModelType.ThreeD, 0, false), ['auto', 'CPU']);
+  assert.equal(transformFetchToForm({ model_type: ModelType.ThreeD, n_gpu: 'auto' }).n_gpu, 'auto');
 });
 
 it('shows the audio GPU index field only after selecting GPU', async () => {

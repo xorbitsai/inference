@@ -15,5 +15,7 @@ Model Abilities
    image
    audio
    video
+   decision
+   3d
    world
    flexible

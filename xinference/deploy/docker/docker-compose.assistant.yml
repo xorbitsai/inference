@@ -1,0 +1,56 @@
+services:
+  xinference:
+    command:
+      - xinference-local
+      - --host=0.0.0.0
+      - --port=9997
+      - --log-level=${XINFERENCE_LOG_LEVEL:-info}
+      - --assistant-config=/etc/xinference/assistant.yaml
+    environment:
+      XINFERENCE_ASSISTANT_XAGENT_URL: ${XINFERENCE_ASSISTANT_XAGENT_URL:-http://127.0.0.1:${XAGENT_PORT:-8000}}
+    volumes:
+      - ./assistant.yaml:/etc/xinference/assistant.yaml:ro
+      - assistant_binding:/run/xinference-assistant
+    networks: [default, assistant]
+
+  xagent:
+    image: ${XAGENT_IMAGE:-xinference-xagent:local}
+    build:
+      context: .
+      dockerfile: Dockerfile.xagent
+      args:
+        XAGENT_PACKAGE: ${XINFERENCE_XAGENT_PACKAGE:-xagent-ai}
+    restart: unless-stopped
+    ports:
+      - "${XAGENT_BIND_HOST:-127.0.0.1}:${XAGENT_PORT:-8000}:8000"
+    environment:
+      DATABASE_URL: sqlite:////data/xagent.db
+      XAGENT_STORAGE_ROOT: /data
+      XAGENT_UPLOADS_DIR: /data/uploads
+      XAGENT_CELERY_ENABLED: "false"
+      XAGENT_XINFERENCE_WIDGET_BINDING_FILE: /run/xinference-assistant/binding.json
+      XAGENT_XINFERENCE_WIDGET_MCP_URL: http://xinference:9997/v1/assistant/mcp
+      XAGENT_MCP_PRIVATE_ENDPOINTS: http://xinference:9997
+      XAGENT_MCP_PRIVATE_CIDRS: ${XINFERENCE_ASSISTANT_SUBNET:-172.29.75.0/24}
+      XAGENT_MODEL_PRIVATE_ENDPOINTS: http://xinference:9997
+      XAGENT_MODEL_PRIVATE_CIDRS: ${XINFERENCE_ASSISTANT_SUBNET:-172.29.75.0/24}
+    volumes:
+      - assistant_binding:/run/xinference-assistant:ro
+      - xagent_data:/data
+    networks: [assistant]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+networks:
+  assistant:
+    ipam:
+      config:
+        - subnet: ${XINFERENCE_ASSISTANT_SUBNET:-172.29.75.0/24}
+
+volumes:
+  assistant_binding:
+  xagent_data:

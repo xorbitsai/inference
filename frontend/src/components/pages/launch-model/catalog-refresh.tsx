@@ -29,6 +29,10 @@ interface CatalogRefreshProps {
 
 function RefreshControls({ modelType, onModelTypeChange, onRefreshed }: CatalogRefreshProps) {
   const { t } = useI18n();
+  const updateOptions = LAUNCH_MODEL_UPDATE_OPTIONS.map(({ labelKey, ...option }) => ({
+    ...option,
+    label: labelKey ? t(labelKey) : option.label,
+  }));
   const inputId = useId();
   const [open, setOpen] = useState(false);
   const [name, setName] = useState('');
@@ -79,7 +83,7 @@ function RefreshControls({ modelType, onModelTypeChange, onRefreshed }: CatalogR
         <Select
           value={modelType}
           onChange={(value) => onModelTypeChange(value as RequestModelType)}
-          options={LAUNCH_MODEL_UPDATE_OPTIONS}
+          options={updateOptions}
           allowClear={false}
           disabled={pending}
           className="w-32 rounded-r-none"
@@ -111,7 +115,7 @@ function RefreshControls({ modelType, onModelTypeChange, onRefreshed }: CatalogR
           >
             <p className="text-sm">
               {t('launchModel.modelType')}:{' '}
-              {LAUNCH_MODEL_UPDATE_OPTIONS.find((option) => option.value === modelType)?.label}
+              {updateOptions.find((option) => option.value === modelType)?.label}
             </p>
             <div className="space-y-2">
               <label htmlFor={inputId} className="text-sm font-medium">

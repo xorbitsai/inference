@@ -161,8 +161,11 @@ def _configured_agent_id(binding: str | None) -> int | None:
     value = os.environ.get("XINFERENCE_ASSISTANT_AGENT_ID", "")
     if not value and binding:
         try:
-            value = str(json.loads(Path(binding).read_text())["agent_id"])
-        except (OSError, ValueError, KeyError, TypeError):
+            data = json.loads(Path(binding).read_text())
+            if data.get("ready") is False or data.get("failed") is True:
+                return None
+            value = str(data["agent_id"])
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return None
     if re.fullmatch(r"[1-9][0-9]{0,9}", value) and int(value) < 2**31:
         return int(value)

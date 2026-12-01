@@ -4,10 +4,12 @@ export const LAUNCH_MODEL_ROUTE_TABS = [
   { key: ModelType.LLM, path: 'llm', labelKey: 'model.languageModels' },
   { key: ModelType.Embedding, path: 'embedding', labelKey: 'model.embeddingModels' },
   { key: ModelType.Rerank, path: 'rerank', labelKey: 'model.rerankModels' },
+  { key: ModelType.Decision, path: 'decision', labelKey: 'model.decisionModels' },
   { key: ModelType.Image, path: 'image', labelKey: 'model.imageModels' },
   { key: ModelType.Audio, path: 'audio', labelKey: 'model.audioModels' },
   { key: ModelType.Video, path: 'video', labelKey: 'model.videoModels' },
   { key: ModelType.World, path: 'world', labelKey: 'model.worldModels' },
+  { key: ModelType.ThreeD, path: '3d', labelKey: 'model.threeDModels' },
   { key: ModelType.Custom, path: 'custom', labelKey: 'model.customModels' },
 ] as const;
 
@@ -15,10 +17,12 @@ export const LAUNCH_MODEL_UPDATE_OPTIONS = [
   { label: 'LLM', value: ModelType.LLM },
   { label: 'Embedding', value: ModelType.Embedding },
   { label: 'Rerank', value: ModelType.Rerank },
+  { label: 'Decision', value: ModelType.Decision, labelKey: 'model.decisionModels' },
   { label: 'Image', value: ModelType.Image },
   { label: 'Audio', value: ModelType.Audio },
   { label: 'Video', value: ModelType.Video },
   { label: 'World', value: ModelType.World },
+  { label: '3D Models', value: ModelType.ThreeD, labelKey: 'model.threeDModels' },
 ];
 
 export const COLLECTION_STORAGE_KEY = 'collectionArr';

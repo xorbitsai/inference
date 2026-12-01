@@ -1,0 +1,364 @@
+# Copyright 2022-2026 Xinference Holdings Pte. Ltd
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+from __future__ import annotations
+
+import base64
+import hashlib
+import io
+import socket
+import subprocess
+import sys
+import threading
+import time
+from contextlib import ExitStack
+from pathlib import Path
+from secrets import token_urlsafe
+from types import ModuleType
+from typing import Any, Dict, Optional
+
+import httpx
+
+from ...core.exceptions import InvalidModelRequestError
+from .core import DecisionSpec, decision_engine_error
+
+_CLEF_REFERENCE_SHA256 = (
+    "0e304cf7c6500e8bb59bef7e2afd2c6373f82596dfb3b57d1aa93c175e2dc3a3"
+)
+
+
+class DecisionModel:
+    def __init__(
+        self,
+        model_uid: str,
+        model_path: str,
+        model_family: DecisionSpec,
+        *,
+        max_model_len: int = 16384,
+        device: Optional[str] = None,
+        **kwargs,
+    ):
+        self.model_uid = model_uid
+        self.model_path = Path(model_path)
+        self.model_family = model_family
+        self.max_model_len = max_model_len
+        self.device = device
+        if (
+            isinstance(max_model_len, bool)
+            or not isinstance(max_model_len, int)
+            or not 1 <= max_model_len <= 16384
+        ):
+            raise ValueError(
+                "Clef Flash max_model_len must be an integer from 1 to 16384."
+            )
+
+    def load(self) -> None:
+        raise NotImplementedError
+
+    def decide(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        raise NotImplementedError
+
+    def check_runtime(self) -> None:
+        assert self.model_family.model_engine is not None
+        error = decision_engine_error(
+            self.model_family.model_engine, check_package=True
+        )
+        if error:
+            raise RuntimeError(error)
+
+
+class HTTPDecisionModel(DecisionModel):
+    """Manage the upstream serving engine inside a normal Xinference replica."""
+
+    def __init__(self, *args, mem_fraction_static: float = 0.88, **kwargs):
+        super().__init__(*args, **kwargs)
+        if self.model_family.model_engine == "SGLang" and (
+            isinstance(mem_fraction_static, bool)
+            or not isinstance(mem_fraction_static, (int, float))
+            or not 0 < mem_fraction_static < 1
+        ):
+            raise ValueError("SGLang mem_fraction_static must be between 0 and 1.")
+        self._mem_fraction_static = mem_fraction_static
+        self._process: Optional[subprocess.Popen] = None
+        self._client: Optional[httpx.Client] = None
+
+    def _command(self, port: int, api_key: str) -> list[str]:
+        engine = self.model_family.model_engine
+        if engine == "vLLM":
+            command = [
+                sys.executable,
+                "-m",
+                "vllm.entrypoints.cli.main",
+                "serve",
+                str(self.model_path),
+                "--max-model-len",
+                str(self.max_model_len),
+            ]
+        else:
+            command = [
+                sys.executable,
+                "-m",
+                "sglang.launch_server",
+                "--model-path",
+                str(self.model_path),
+                "--context-length",
+                str(self.max_model_len),
+                "--mem-fraction-static",
+                str(self._mem_fraction_static),
+            ]
+        return [
+            *command,
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+            "--api-key",
+            api_key,
+            "--served-model-name",
+            self.model_uid,
+        ]
+
+    def load(self) -> None:
+        self.check_runtime()
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+
+        api_key = token_urlsafe(32)
+        url = f"http://127.0.0.1:{port}"
+        headers = {"Authorization": f"Bearer {api_key}"}
+        self._process = subprocess.Popen(
+            self._command(port, api_key), stdin=subprocess.DEVNULL
+        )
+        try:
+            deadline = time.monotonic() + 900
+            with httpx.Client(headers=headers, trust_env=False, timeout=2) as client:
+                while time.monotonic() < deadline:
+                    code = self._process.poll()
+                    if code is not None:
+                        raise RuntimeError(
+                            f"{self.model_family.model_engine} exited during startup ({code})."
+                        )
+                    try:
+                        response = client.get(f"{url}/v1/models")
+                        if response.is_success and any(
+                            row["id"] == self.model_uid
+                            for row in response.json()["data"]
+                        ):
+                            self._client = httpx.Client(
+                                base_url=url,
+                                headers=headers,
+                                trust_env=False,
+                                timeout=300,
+                            )
+                            return
+                    except (httpx.TransportError, ValueError, KeyError, TypeError):
+                        pass
+                    time.sleep(0.25)
+            raise TimeoutError(
+                f"{self.model_family.model_engine} did not become ready."
+            )
+        except BaseException:
+            self.stop()
+            raise
+
+    def decide(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        assert self._client is not None
+        reply = self._client.post(
+            "/v1/systemone", json={**payload, "model": self.model_uid}
+        )
+        if reply.status_code in (400, 413, 422):
+            raise InvalidModelRequestError(_error_message(reply.json()))
+        reply.raise_for_status()
+        return {**reply.json(), "model": payload["model"]}
+
+    def stop(self) -> None:
+        if self._client is not None:
+            self._client.close()
+            self._client = None
+        process, self._process = self._process, None
+        if process is None:
+            return
+        # Keep the engine in the actor's process tree for forced replica cleanup.
+        import psutil
+
+        try:
+            children = psutil.Process(process.pid).children(recursive=True)
+        except psutil.NoSuchProcess:
+            children = []
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        for child in children:
+            try:
+                child.kill()
+            except psutil.NoSuchProcess:
+                pass
+
+
+def _error_message(body: Dict[str, Any]) -> str:
+    error = body.get("error", body.get("detail"))
+    if isinstance(error, dict):
+        error = error.get("message")
+    return error if isinstance(error, str) else "Invalid decision request."
+
+
+def _open_images(payload, stack):
+    from PIL import Image
+
+    try:
+        return [
+            stack.enter_context(
+                Image.open(io.BytesIO(base64.b64decode(url.partition(",")[2])))
+            )
+            for url in payload.get("images", [])
+        ]
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+        raise InvalidModelRequestError("Invalid decision image.") from exc
+
+
+class GGUFDecisionModel(DecisionModel):
+    def load(self) -> None:
+        self.check_runtime()
+        from xllamacpp import CommonParams, Server
+
+        from .._llamacpp import configure_gpu_layers
+
+        params = CommonParams()
+        path = self.model_path
+        if path.is_dir():
+            path = path / str(self.model_family.model_file)
+        if not path.is_file():
+            raise ValueError(f"Clef Flash GGUF file is missing: {path.name}")
+        projector = path.parent / str(self.model_family.projector_file)
+        media_paths = [str(projector)] if projector.is_file() else []
+        self._supports_images = bool(media_paths)
+        params.model.path = str(path)
+        if media_paths:
+            params.mmproj.path = media_paths[0]
+        params.port = 0
+        params.api_keys = [token_urlsafe(32)]
+        params.n_ctx = self.max_model_len
+        params.n_batch = self.max_model_len
+        params.n_ubatch = min(self.max_model_len, 4096)
+        params.n_parallel = 1
+        if self.device == "cpu":
+            params.n_gpu_layers = 0
+        else:
+            configure_gpu_layers(params, str(path), media_paths)
+        self._server = Server(params)
+
+    def decide(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        if payload.get("images") and not self._supports_images:
+            raise InvalidModelRequestError(
+                "Clef Flash requires the GGUF vision projector for images."
+            )
+        result = self._server.handle_systemone(payload)
+        if "error" in result:
+            error = result["error"]
+            message = _error_message(result)
+            if error.get("code") in (400, 413, 422):
+                raise InvalidModelRequestError(message)
+            raise RuntimeError(message)
+        return {**result, "model": payload["model"]}
+
+    def stop(self) -> None:
+        self._server = None
+
+
+class TransformersDecisionModel(DecisionModel):
+    def load(self) -> None:
+        self.check_runtime()
+        import torch
+
+        from ...device_utils import get_available_device
+
+        reference = self.model_path / "joint_schema_model.py"
+        source = reference.read_bytes()
+        if hashlib.sha256(source).hexdigest() != _CLEF_REFERENCE_SHA256:
+            raise ValueError(
+                "The model directory must contain the pinned Cloudflare Clef Flash reference implementation."
+            )
+        module = ModuleType("_xinference_clef_reference")
+        module.__file__ = str(reference)
+        sys.modules[module.__name__] = module
+        try:
+            exec(compile(source, str(reference), "exec"), module.__dict__)
+        except BaseException:
+            sys.modules.pop(module.__name__, None)
+            raise
+
+        device = self.device or get_available_device()
+        dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
+        self._model, self._processor = module.load_release_model(
+            self.model_path, device=device, dtype=dtype
+        )
+        self._predict = module.systemone
+        self._lock = threading.Lock()
+
+    def decide(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        with self._lock, ExitStack() as stack:
+            images = _open_images(payload, stack)
+            if images:
+                payload = {**payload, "images": images}
+            try:
+                return self._predict(
+                    self._model, self._processor, payload, max_length=self.max_model_len
+                )
+            except ValueError as exc:
+                raise InvalidModelRequestError(str(exc)) from exc
+
+
+class MLXDecisionModel(DecisionModel):
+    def load(self) -> None:
+        self.check_runtime()
+        from mlx_vlm import load, predict
+
+        self._model, self._processor = load(str(self.model_path))
+        if not getattr(self._model, "decision_types", ()):
+            raise ValueError("The MLX checkpoint has no Clef decision head.")
+        self._predict = predict
+        self._lock = threading.Lock()
+
+    def decide(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        with self._lock, ExitStack() as stack:
+            images = _open_images(payload, stack)
+            options = {"images": images} if images else {}
+            try:
+                result = self._predict(
+                    self._model,
+                    self._processor,
+                    payload["state"],
+                    payload["questions"],
+                    max_length=self.max_model_len,
+                    **options,
+                )
+            except ValueError as exc:
+                raise InvalidModelRequestError(str(exc)) from exc
+        answers = {}
+        for name, answer in result["answers"].items():
+            kind = payload["questions"][name]["type"]
+            if kind == "noul":
+                answers[name] = {"type": kind, "noul": answer["probability"]}
+            else:
+                answers[name] = {
+                    "type": kind,
+                    kind: answer["value"],
+                    "probabilities": answer["probabilities"],
+                    **answer["metadata"],
+                }
+        return {**result, "answers": answers, "model": payload["model"]}

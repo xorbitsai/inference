@@ -346,6 +346,8 @@ exclude = [
     "*.conftest*",
     "*.tests.*",
     "*.tests",
+    "xinference.thirdparty.hunyuan3d_2_1",
+    "xinference.thirdparty.hunyuan3d_2_1.*",
 ]
 
 [tool.setuptools_scm]

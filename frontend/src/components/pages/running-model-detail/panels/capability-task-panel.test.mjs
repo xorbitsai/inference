@@ -4,7 +4,6 @@ import { createRequire } from 'node:module';
 import test from 'node:test';
 import { runInThisContext } from 'node:vm';
 import React, { act } from 'react';
-import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { JSDOM } from 'jsdom';
 import ts from 'typescript';
@@ -157,17 +156,32 @@ test('Try API applies video variant defaults to Python payloads', (t) => {
 });
 
 function mountTestDom(t) {
-  const dom = new JSDOM('<div id="root"></div>');
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', {
+    url: 'http://localhost',
+    pretendToBeVisual: true,
+  });
   const previous = {};
   for (const [key, value] of Object.entries({
     window: dom.window,
     document: dom.window.document,
+    navigator: dom.window.navigator,
+    sessionStorage: dom.window.sessionStorage,
+    Element: dom.window.Element,
+    HTMLElement: dom.window.HTMLElement,
     Event: dom.window.Event,
+    getComputedStyle: dom.window.getComputedStyle,
+    requestAnimationFrame: dom.window.requestAnimationFrame,
+    cancelAnimationFrame: dom.window.cancelAnimationFrame,
+    ResizeObserver: class {
+      observe() {}
+      unobserve() {}
+    },
     IS_REACT_ACT_ENVIRONMENT: true,
   })) {
     previous[key] = Object.getOwnPropertyDescriptor(globalThis, key);
     Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
   }
+  const { createRoot } = require('react-dom/client');
   const root = createRoot(document.getElementById('root'));
   t.after(async () => {
     await act(async () => root.unmount());
@@ -283,6 +297,349 @@ test('video forms apply variant defaults and omit fixed sampling controls', asyn
       }
     }
   }
+});
+
+test('running 3D model detail previews the mesh below the Results header and download menu', async (t) => {
+  const { dom, root } = mountTestDom(t);
+  dom.window.customElements.define('model-viewer', class extends dom.window.HTMLElement {});
+  const previousCssLoader = require.extensions['.css'];
+  require.extensions['.css'] = () => {};
+  t.after(() => {
+    if (previousCssLoader) require.extensions['.css'] = previousCssLoader;
+    else delete require.extensions['.css'];
+  });
+  const { AppRouterContext } = require('next/dist/shared/lib/app-router-context.shared-runtime');
+  const { GlobalProvider } = require('@/contexts/global-context');
+  const { I18nProvider } = require('@/contexts/i18n-context');
+  const RunningModelDetail = require('../index.tsx').default;
+  const request = require('@/lib/request').default;
+  const get = t.mock.method(request, 'get', async () => ({
+    model_name: 'example-3d',
+    model_type: '3d',
+    model_ability: ['image_to_mesh'],
+    supports_mesh_texture: true,
+  }));
+  const glb = new Blob(['glTF'], { type: 'model/gltf-binary' });
+  const post = t.mock.method(request, 'post', async () => glb);
+  const createUrl = t.mock.method(URL, 'createObjectURL');
+  const revokeUrl = t.mock.method(URL, 'revokeObjectURL');
+  await act(async () => {
+    root.render(
+      React.createElement(
+        AppRouterContext.Provider,
+        { value: {} },
+        React.createElement(
+          GlobalProvider,
+          { initClusterAuth: { auth: false } },
+          React.createElement(
+            I18nProvider,
+            null,
+            React.createElement(RunningModelDetail, { modelUid: 'mesh-uid' })
+          )
+        )
+      )
+    );
+  });
+  assert.equal(get.mock.calls[0].arguments[0], '/v1/models/mesh-uid');
+  assert.doesNotMatch(document.body.textContent, /No supported interactive capability/);
+  assert.match(document.body.textContent, /Image to 3D Mesh/);
+  const [whiteMesh, texturedMesh] = document.querySelectorAll('[role="radiogroup"] [role="radio"]');
+  assert.equal(whiteMesh.textContent, 'White mesh');
+  assert.equal(whiteMesh.getAttribute('aria-checked'), 'true');
+  assert.equal(texturedMesh.textContent, 'Textured mesh');
+  assert.equal(texturedMesh.getAttribute('aria-checked'), 'false');
+  assert.equal(document.querySelector('model-viewer'), null);
+  assert.equal(document.querySelector('a[download="mesh.glb"]'), null);
+  const upload = document.querySelector('input[type="file"]');
+  assert.equal(upload.getAttribute('accept'), 'image/*');
+  await act(async () => {
+    Object.defineProperty(upload, 'files', {
+      value: [new File(['reference'], 'reference.png', { type: 'image/png' })],
+    });
+    upload.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+  });
+  const setValue = Object.getOwnPropertyDescriptor(
+    dom.window.HTMLInputElement.prototype,
+    'value'
+  ).set;
+  await act(async () => {
+    for (const [selector, value] of [
+      ['input[type="number"][min="-1"]', '0'],
+      ['input[type="number"][max="50"]', '12'],
+    ]) {
+      const input = document.querySelector(selector);
+      setValue.call(input, value);
+      input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    }
+  });
+  const submit = () =>
+    act(async () => {
+      document
+        .querySelector('form')
+        .dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    });
+  await submit();
+
+  assert.equal(post.mock.callCount(), 1);
+  const [endpoint, body, options] = post.mock.calls[0].arguments;
+  assert.equal(endpoint, '/v1/meshes/generations');
+  assert.equal(body.get('model'), 'mesh-uid');
+  assert.equal(await body.get('image').text(), 'reference');
+  assert.equal(body.get('seed'), '0');
+  assert.equal(body.get('num_inference_steps'), '12');
+  assert.equal(body.has('textured'), false);
+  assert.match(body.get('request_id'), /^request-/);
+  assert.equal(options.responseType, 'blob');
+  const resultTitle = [...document.querySelectorAll('h3')].find(
+    (heading) => heading.textContent === 'Results'
+  );
+  assert.ok(resultTitle);
+  const resultHeader = resultTitle.closest('header');
+  const resultSection = resultTitle.closest('section');
+  const buttons = resultHeader.querySelectorAll('button');
+  assert.equal(buttons.length, 1);
+  const [downloadButton] = buttons;
+  assert.equal(downloadButton.textContent, 'Download');
+  assert.equal(downloadButton.getAttribute('aria-haspopup'), 'menu');
+  assert.equal(resultHeader.querySelector('a[download]'), null);
+  const glbUrls = createUrl.mock.calls.filter(({ arguments: args }) => args[0] === glb);
+  assert.equal(glbUrls.length, 1);
+  const previewUrl = glbUrls[0].result;
+  assert.match(previewUrl, /^blob:/);
+
+  const preview = document.querySelector('model-viewer');
+  assert.ok(resultSection.contains(preview), 'Results section contains the preview');
+  assert.equal(resultHeader.contains(preview), false);
+  assert.equal(preview.getAttribute('src'), previewUrl);
+  assert.equal(preview.getAttribute('alt'), 'Generated 3D mesh');
+  assert.ok(preview.hasAttribute('camera-controls'));
+  assert.match(document.querySelector('[role="status"]').textContent, /Loading/);
+  await act(async () => preview.dispatchEvent(new dom.window.Event('load')));
+  assert.equal(document.querySelector('[role="status"]'), null);
+
+  await act(async () => preview.dispatchEvent(new dom.window.Event('error')));
+  assert.equal(document.querySelector('model-viewer'), null);
+  assert.match(document.querySelector('[role="status"]').textContent, /3D preview unavailable/);
+  assert.equal(resultHeader.querySelector('button'), downloadButton);
+  assert.equal(
+    revokeUrl.mock.calls.some(({ arguments: args }) => args[0] === previewUrl),
+    false
+  );
+  await act(async () => texturedMesh.click());
+  assert.equal(texturedMesh.getAttribute('aria-checked'), 'true');
+  await submit();
+  assert.equal(post.mock.callCount(), 2);
+  assert.equal(post.mock.calls[1].arguments[1].get('textured'), 'true');
+
+  await act(async () => whiteMesh.click());
+  assert.equal(whiteMesh.getAttribute('aria-checked'), 'true');
+  await submit();
+  assert.equal(post.mock.callCount(), 3);
+  assert.equal(post.mock.calls[2].arguments[1].has('textured'), false);
+
+  await act(async () => root.render(null));
+  assert.equal(
+    revokeUrl.mock.calls.filter(({ arguments: args }) => args[0] === previewUrl).length,
+    1
+  );
+});
+
+test('mesh models without texture support hide the choice and omit the multipart field', async (t) => {
+  const { root } = mountTestDom(t);
+  const previousCssLoader = require.extensions['.css'];
+  require.extensions['.css'] = () => {};
+  t.after(() => {
+    if (previousCssLoader) require.extensions['.css'] = previousCssLoader;
+    else delete require.extensions['.css'];
+  });
+  const { Form } = require('@/components/ui/form');
+  const { I18nProvider } = require('@/contexts/i18n-context');
+  const { createForm } = require('@/hooks/use-form');
+  const { CAPABILITY_CONFIGS } = require('../capability-config.tsx');
+  const {
+    formPanel: ImageToMeshPanel,
+    initialValues,
+    transformValues,
+  } = CAPABILITY_CONFIGS.image_to_mesh;
+  const form = createForm();
+  for (const supports_mesh_texture of [false, undefined]) {
+    const model = { model_name: 'example-3d', supports_mesh_texture };
+    await act(async () => {
+      root.render(
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(
+            Form,
+            { form, initialValues },
+            React.createElement(ImageToMeshPanel, { form, model, modelUid: 'mesh-uid' })
+          )
+        )
+      );
+    });
+    assert.equal(document.querySelector('[role="radiogroup"]'), null);
+    assert.equal(
+      transformValues({ model, modelUid: 'mesh-uid', values: { textured: 'true' } }).has(
+        'textured'
+      ),
+      false
+    );
+  }
+});
+
+test('keeps GLB and other downloads available without WebGL2 and discards stale exports', async (t) => {
+  const { dom, root } = mountTestDom(t);
+  const getContext = t.mock.method(
+    dom.window.HTMLCanvasElement.prototype,
+    'getContext',
+    () => null
+  );
+  const { I18nProvider } = require('@/contexts/i18n-context');
+  const { toast } = require('sonner');
+  const exportPath = require.resolve('./mesh-export');
+  const menuPath = require.resolve('@/components/ui/dropdown-menu');
+  const panelPath = require.resolve('./mesh-result-panel.tsx');
+  const previousModules = [exportPath, menuPath, panelPath].map((path) => [
+    path,
+    require.cache[path],
+  ]);
+  t.after(() => {
+    for (const [path, module] of previousModules) {
+      if (module) require.cache[path] = module;
+      else delete require.cache[path];
+    }
+  });
+  const passThrough = ({ children }) => children;
+  require.cache[menuPath] = {
+    filename: menuPath,
+    loaded: true,
+    exports: {
+      DropdownMenu: passThrough,
+      DropdownMenuTrigger: passThrough,
+      DropdownMenuContent: passThrough,
+      DropdownMenuItem: ({ children, disabled, onSelect }) =>
+        React.createElement(
+          'button',
+          { type: 'button', role: 'menuitem', disabled, onClick: onSelect },
+          children
+        ),
+    },
+  };
+  const exports = [];
+  require.cache[exportPath] = {
+    filename: exportPath,
+    loaded: true,
+    exports: {
+      exportMesh: (blob, format) =>
+        new Promise((resolve, reject) => exports.push({ blob, format, resolve, reject })),
+    },
+  };
+  delete require.cache[panelPath];
+  const { MeshResultPanel } = require(panelPath);
+  const errors = t.mock.method(toast, 'error', () => {});
+  const download = t.mock.method(dom.window.HTMLAnchorElement.prototype, 'click', function () {
+    assert.equal(this.isConnected, true);
+  });
+  const createUrl = t.mock.method(URL, 'createObjectURL');
+  const revokeUrl = t.mock.method(URL, 'revokeObjectURL');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  const trigger = () => document.querySelector('header button:not([role="menuitem"])');
+  const menuItems = () => [...document.querySelectorAll('[role="menuitem"]')];
+  const blobUrl = (blob) => createUrl.mock.calls.find((call) => call.arguments[0] === blob).result;
+  const renderHeader = (action) => React.createElement('header', null, action);
+  const render = (blob) =>
+    act(async () =>
+      root.render(
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(MeshResultPanel, { blob, renderHeader })
+        )
+      )
+    );
+  async function choose(format) {
+    await act(async () =>
+      menuItems()
+        .find((entry) => entry.textContent === format)
+        .click()
+    );
+  }
+
+  const original = new Blob(['glTF'], { type: 'model/gltf-binary' });
+  await render(original);
+  assert.equal(getContext.mock.calls[0].arguments[0], 'webgl2');
+  assert.equal(document.querySelector('model-viewer'), null);
+  assert.match(document.querySelector('[role="status"]').textContent, /3D preview unavailable/);
+  assert.equal(trigger().textContent, 'Download');
+  assert.deepEqual(
+    menuItems().map((entry) => entry.textContent),
+    ['GLB', 'OBJ', 'FBX', 'STL']
+  );
+  const glbUrl = blobUrl(original);
+  assert.match(glbUrl, /^blob:/);
+
+  await choose('OBJ');
+  assert.equal(trigger().getAttribute('aria-busy'), 'true');
+  assert.deepEqual(
+    menuItems().map((item) => item.disabled),
+    [false, true, true, true]
+  );
+  assert.match(document.querySelector('header [role="status"]').textContent, /Preparing download/);
+  assert.equal(exports[0].blob, original);
+  assert.equal(exports[0].format, 'obj');
+
+  await choose('GLB');
+  assert.equal(download.mock.callCount(), 1);
+  assert.equal(download.mock.calls[0].this.download, 'mesh.glb');
+  assert.equal(download.mock.calls[0].this.href, glbUrl);
+  assert.equal(createUrl.mock.callCount(), 1);
+  assert.equal(exports.length, 1);
+
+  await act(async () =>
+    exports[0].resolve({ blob: new Blob(['OBJ ZIP']), filename: 'mesh-obj.zip' })
+  );
+  assert.equal(download.mock.callCount(), 2);
+  const exported = download.mock.calls[1].this;
+  assert.equal(exported.download, 'mesh-obj.zip');
+  assert.equal(exported.isConnected, false);
+  assert.equal(trigger().getAttribute('aria-busy'), 'false');
+  await act(async () => t.mock.timers.tick(1000));
+  assert.ok(revokeUrl.mock.calls.some(({ arguments: args }) => args[0] === exported.href));
+  assert.equal(
+    revokeUrl.mock.calls.some(({ arguments: args }) => args[0] === glbUrl),
+    false
+  );
+
+  await choose('FBX');
+  assert.equal(exports[1].blob, original);
+  assert.equal(exports[1].format, 'fbx');
+  assert.equal(trigger().getAttribute('aria-busy'), 'true');
+  await act(async () => exports[1].reject(new Error('Invalid mesh')));
+  assert.equal(errors.mock.calls[0].arguments[0], 'Could not export FBX.');
+  assert.equal(trigger().getAttribute('aria-busy'), 'false');
+
+  await choose('FBX');
+  const replacement = new Blob(['new GLB'], { type: 'model/gltf-binary' });
+  await render(replacement);
+  await act(async () => exports[2].resolve({ blob: new Blob(['stale']), filename: 'mesh.fbx' }));
+  assert.notEqual(blobUrl(replacement), glbUrl);
+  assert.ok(revokeUrl.mock.calls.some(({ arguments: args }) => args[0] === glbUrl));
+  assert.equal(trigger().getAttribute('aria-busy'), 'false');
+  assert.equal(download.mock.callCount(), 2);
+  assert.equal(errors.mock.callCount(), 1);
+
+  await choose('FBX');
+  assert.equal(exports[3].blob, replacement);
+  assert.equal(exports[3].format, 'fbx');
+  await act(async () => exports[3].resolve({ blob: new Blob(['FBX']), filename: 'mesh.fbx' }));
+  assert.equal(download.mock.calls[2].this.download, 'mesh.fbx');
+
+  await choose('STL');
+  assert.equal(exports[4].format, 'stl');
+  await act(async () => exports[4].resolve({ blob: new Blob(['STL']), filename: 'mesh.stl' }));
+  assert.equal(download.mock.calls[3].this.download, 'mesh.stl');
+  await act(async () => t.mock.timers.tick(1000));
 });
 
 function enablePcmPlayback(

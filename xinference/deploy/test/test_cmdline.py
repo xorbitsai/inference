@@ -16,6 +16,7 @@ import os
 import tempfile
 
 import pytest
+from click import ClickException
 from click.testing import CliRunner
 
 from ...client import Client
@@ -804,16 +805,18 @@ def test_cached_columns_align_for_mixed_worker_metadata(monkeypatch, legacy_firs
     assert by_name["legacy"]["model_engine"] == "-"
 
 
-def test_list_shows_running_flexible_models(monkeypatch):
+@pytest.mark.parametrize("model_type", ["flexible", "3d"])
+def test_list_shows_running_flexible_and_3d_models(monkeypatch, model_type):
     class DummyRESTfulClient:
         def __init__(self, base_url, api_key=None):
             pass
 
         def list_models(self):
             return {
-                "my-flexible": {
-                    "model_type": "flexible",
-                    "model_name": "my-flexible-model",
+                "test-model-uid": {
+                    "model_type": model_type,
+                    "model_name": "test-model-name",
+                    "model_engine": "native",
                 }
             }
 
@@ -823,8 +826,9 @@ def test_list_shows_running_flexible_models(monkeypatch):
     )
 
     assert result.exit_code == 0, result.output
-    assert "my-flexible" in result.output
-    assert "my-flexible-model" in result.output
+    assert "test-model-uid" in result.output
+    assert "test-model-name" in result.output
+    assert model_type in result.output
 
 
 @pytest.mark.parametrize(
@@ -953,3 +957,484 @@ def test_launch_cross_engine_prefix_sharing_requires_xavier(monkeypatch):
     )
     assert result.exit_code != 0
     assert "launch_kwargs" not in calls
+
+
+def test_local_assistant_flag_selects_the_stack(monkeypatch, tmp_path):
+    from unittest.mock import Mock
+
+    from .. import assistant_stack
+
+    plain = Mock()
+    stack = Mock()
+    monkeypatch.setattr(cmdline_module, "start_local_cluster", plain)
+    monkeypatch.setattr(assistant_stack, "run_assistant_stack", stack)
+    config = tmp_path / "assistant.yaml"
+    config.write_text("xagent_port: 8080\n")
+    runner = CliRunner()
+    assert runner.invoke(cmdline_module.local, []).exit_code == 0
+    plain.assert_called_once()
+    stack.assert_not_called()
+
+    result = runner.invoke(
+        cmdline_module.local,
+        [
+            "--with-assistant",
+            "--assistant-config",
+            str(config),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "19997",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    stack.assert_called_once_with(
+        "127.0.0.1", 19997, "INFO", "127.0.0.1", None, str(config)
+    )
+    plain.assert_called_once()
+
+
+def test_assistant_setup_command_targets_existing_services(monkeypatch, tmp_path):
+    from unittest.mock import Mock
+
+    from .. import assistant_stack
+
+    setup = Mock()
+    monkeypatch.setattr(assistant_stack, "setup_assistant", setup)
+    config = tmp_path / "assistant.yaml"
+    config.write_text("startup_timeout: 30\n")
+    binding = tmp_path / "shared" / "binding.json"
+    result = CliRunner().invoke(
+        cmdline_module.cli,
+        [
+            "assistant",
+            "setup",
+            "--endpoint",
+            "http://xinference:9997",
+            "--xagent-url",
+            "http://xagent:8000",
+            "--config",
+            str(config),
+            "--binding-file",
+            str(binding),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    setup.assert_called_once_with(
+        "http://xinference:9997", "http://xagent:8000", str(config), binding
+    )
+
+
+def test_assistant_setup_reuses_the_binding_only_for_the_same_services(
+    monkeypatch, tmp_path
+):
+    import httpx
+
+    from .. import assistant_stack
+
+    endpoint = "http://xinference:9997"
+    xagent_url = "http://xagent:8000"
+    binding = tmp_path / "shared" / "binding.json"
+    home = tmp_path / "home"
+    monkeypatch.setattr(assistant_stack, "XINFERENCE_HOME", str(home))
+    client_type = httpx.Client
+
+    def respond(request):
+        if request.url.path == "/v1/admin/setup/status":
+            return httpx.Response(200, json={"needs_setup": False})
+        assert request.method == "POST" and request.url.path == "/v1/assistant/mcp"
+        return httpx.Response(200, json={"result": {"tools": []}})
+
+    monkeypatch.setattr(
+        assistant_stack.httpx,
+        "Client",
+        lambda **kwargs: client_type(transport=httpx.MockTransport(respond), **kwargs),
+    )
+    resources = []
+
+    def provision(xinf, *, saved, state_path, binding, managed, processes, **kwargs):
+        assert str(xinf.base_url).rstrip("/") == endpoint
+        assert not managed and processes == []
+        assert kwargs["xagent_url"] == xagent_url
+        assert kwargs["xinference_url"] == endpoint
+        assert state_path.is_relative_to(home)
+        resources.append(saved["xagent_resource"])
+        saved["agent_id"] = 7
+        assistant_stack._write(state_path, saved)
+        assistant_stack._write(binding, {"agent_id": 7})
+
+    monkeypatch.setattr(assistant_stack, "_provision_assistant", provision)
+    for _ in range(2):
+        assistant_stack.setup_assistant(endpoint, xagent_url, None, binding)
+    assert len(resources) == 2 and resources[0] == resources[1]
+    assert json.loads(binding.read_text()) == {"agent_id": 7}
+    with pytest.raises(ClickException, match="different service endpoints"):
+        assistant_stack.setup_assistant("http://other:9997", xagent_url, None, binding)
+    assert json.loads(binding.read_text()) == {"agent_id": 7}
+
+
+def test_assistant_default_launch_preserves_explicit_cpu_placement():
+    from ..assistant_stack import AssistantSettings
+
+    config = AssistantSettings().launch()
+    assert config["model_name"] == "qwen3.5"
+    assert config["model_size_in_billions"] == "0_8"
+    assert config["n_ctx"] == 65536 and config["n_parallel"] == 1
+    assert config["enable_thinking"] is False
+    assert "n_gpu" in config and config["n_gpu"] is None
+
+
+def test_assistant_thinking_can_be_explicitly_enabled():
+    from ..assistant_stack import AssistantSettings
+
+    config = AssistantSettings(model={"enable_thinking": True}).launch()
+    assert config["enable_thinking"] is True
+
+
+def test_pending_or_failed_assistant_retains_the_widget_binding(monkeypatch, tmp_path):
+    from ...api.routers.assistant import _configured_agent_id
+    from ..assistant_stack import _update_binding
+
+    monkeypatch.delenv("XINFERENCE_ASSISTANT_AGENT_ID", raising=False)
+    binding = tmp_path / "binding.json"
+    identity = {"agent_id": 7, "shared_secret": "a" * 32}
+    _update_binding(binding, **identity)
+    assert _configured_agent_id(str(binding)) == 7
+    for failed in (False, True):
+        _update_binding(binding, ready=False, failed=failed)
+        assert _configured_agent_id(str(binding)) is None
+        assert json.loads(binding.read_text()) == {
+            **identity,
+            "ready": False,
+            "failed": failed,
+        }
+    _update_binding(binding, ready=True, failed=False)
+    assert _configured_agent_id(str(binding)) == 7
+
+
+def test_assistant_unified_context_replaces_only_the_injected_default():
+    from ...model.llm.context_length import map_context_length
+    from ..assistant_stack import AssistantSettings
+
+    settings = AssistantSettings(model={"context_length": 16384, "n_parallel": 2})
+    launch = settings.launch()
+    assert "n_ctx" not in launch
+    assert map_context_length("llama.cpp", launch)["n_ctx"] == 32768
+
+    settings.model["n_ctx"] = 65536
+    with pytest.raises(ValueError, match="context_length conflicts with n_ctx"):
+        map_context_length("llama.cpp", settings.launch())
+
+
+def test_assistant_provision_sets_identity_on_creation(monkeypatch, tmp_path):
+    import httpx
+
+    from .. import assistant_stack
+
+    monkeypatch.delenv("XAGENT_ASSISTANT_ADMIN_PASSWORD", raising=False)
+    resource = "xinference-assistant"
+    xinference_url = "http://xinference"
+    state = {"xagent_password": "example", "xagent_key": "personal-key"}
+    state_file = tmp_path / "assistant.json"
+    binding = tmp_path / "binding.json"
+    responses = {
+        ("GET", "/api/auth/setup-status"): {"needs_setup": False},
+        ("POST", "/api/auth/login"): {"access_token": "owner-token"},
+        ("GET", "/v1/models"): [
+            {"id": 3, "model_id": resource, "model_provider": "xinference"}
+        ],
+        ("PUT", f"/api/models/{resource}"): {},
+        ("GET", "/v1/mcp-servers"): [
+            {"id": 5, "name": resource, "url": f"{xinference_url}/v1/assistant/mcp"}
+        ],
+        ("PUT", "/v1/agents/7/connectors"): {},
+        ("PUT", "/api/agents/7"): {},
+        ("POST", "/api/agents/7/publish"): {},
+    }
+    agents = []
+
+    def respond(request):
+        key = (request.method, request.url.path)
+        if key == ("GET", "/v1/agents"):
+            return httpx.Response(200, json=agents)
+        if key == ("POST", "/v1/agents"):
+            assert not agents
+            body = json.loads(request.content)
+            instructions = body["instructions"]
+            assert body["name"] == "Xinference Assistant"
+            assert instructions.startswith("You are the Xinference Assistant")
+            assert "我是 Xinference 助手" in instructions
+            assert "I am the Xinference Assistant" in instructions
+            agents.append({**body, "id": 7, "widget_enabled": False})
+            return httpx.Response(201, json={"agent": agents[0]})
+        if key == ("PATCH", "/v1/agents/7"):
+            assert json.loads(request.content) == {"models": {"general": 3}}
+            return httpx.Response(200, json={})
+        if key == ("PUT", f"/api/models/{resource}"):
+            assert json.loads(request.content)["context_window"] == 32768
+        if key in {("PUT", "/api/agents/7"), ("POST", "/api/agents/7/publish")}:
+            assert json.loads(binding.read_text()) == {"agent_id": 7, "ready": False}
+        return httpx.Response(200, json=responses[key])
+
+    with httpx.Client(
+        transport=httpx.MockTransport(respond), base_url="http://xagent"
+    ) as xagent:
+        for _ in range(2):
+            assert (
+                assistant_stack._ensure_xagent(
+                    xagent,
+                    True,
+                    state,
+                    state_file,
+                    "xinference-assistant",
+                    "model-key",
+                    xinference_url,
+                    32768,
+                    lambda agent_id: assistant_stack._update_binding(
+                        binding, agent_id=agent_id, ready=False
+                    ),
+                )
+                == 7
+            )
+    assert json.loads(state_file.read_text())["agent_id"] == 7
+
+
+@pytest.mark.parametrize(
+    "owned,configured", [(True, True), (False, True), (False, False)]
+)
+def test_assistant_rejects_conflicting_model_uid(
+    monkeypatch, tmp_path, owned, configured
+):
+    import httpx
+
+    from .. import assistant_stack
+
+    launch = assistant_stack.AssistantSettings().launch()
+    uid = launch["model_uid"]
+    saved = {"launch": {**launch, "n_ctx": 32768}, "model_key": "key"} if owned else {}
+    state = tmp_path / "assistant.json"
+    monkeypatch.setattr(assistant_stack, "_xinference_login", lambda *args: {})
+
+    def respond(request):
+        assert request.method == "GET"
+        if request.url.path == "/v1/autostart/models/summary":
+            entries = [{"model_uid": uid, "enabled": True}] if configured else []
+            return httpx.Response(200, json={"models": entries})
+        assert request.url.path == f"/v1/models/{uid}/progress"
+        return httpx.Response(200, json={"replicas": [{"status": "READY"}]})
+
+    with httpx.Client(
+        transport=httpx.MockTransport(respond), base_url="http://xinference"
+    ) as client:
+        with pytest.raises(ClickException, match="already"):
+            assistant_stack._ensure_model(client, launch, saved, state, 1, [])
+    assert not state.exists()
+
+
+@pytest.mark.parametrize(
+    "interrupted_at",
+    ["claim", "cleanup", "cleanup_replaced", "same_uid", "legacy_same_uid"],
+)
+def test_assistant_recovers_a_committed_model_claim(
+    monkeypatch, tmp_path, interrupted_at
+):
+    import httpx
+
+    from ...core.launch_history_store import LaunchHistoryStore
+    from .. import assistant_stack
+
+    store = LaunchHistoryStore(str(tmp_path / "launches.db"))
+    state_path = tmp_path / "setup.json"
+    launch = assistant_stack.AssistantSettings(
+        model={"model_uid": "assistant#prod?ready/blue"}
+    ).launch()
+    uid = launch["model_uid"]
+    saved = {}
+    same_uid = interrupted_at in {"same_uid", "legacy_same_uid"}
+    cleanup = interrupted_at in {"cleanup", "cleanup_replaced"}
+    if cleanup or same_uid:
+        old_launch = (
+            {**launch, "model_uid": "old#assistant?backup"}
+            if cleanup
+            else {**launch, "n_ctx": 32768}
+        )
+        saved.update(launch=old_launch, model_key="old-key", setup_id="a" * 32)
+        store.claim_assistant_autostart(
+            {"launch": old_launch}, "admin", "a" * 32, False
+        )
+        if interrupted_at == "legacy_same_uid":
+            saved.pop("setup_id")
+    monkeypatch.setattr(assistant_stack, "_xinference_login", lambda *args: {})
+    interrupted = False
+    keys_created = 0
+    serving_setup_id = None
+    model_key = "old-key" if same_uid else "new-key"
+
+    def respond(request):
+        nonlocal interrupted, keys_created, serving_setup_id
+        endpoint = (request.method, request.url.path)
+        entries = store.list_autostart()
+        active = serving_setup_id is not None
+        if endpoint == ("GET", "/v1/autostart/models/summary"):
+            return httpx.Response(
+                200,
+                json={
+                    "models": [
+                        {"model_uid": entry["launch"]["model_uid"], "enabled": True}
+                        for entry in entries
+                    ],
+                },
+            )
+        if endpoint == ("GET", f"/v1/models/{uid}/progress"):
+            assert b"/assistant%23prod%3Fready%2Fblue/" in request.url.raw_path
+            replicas = [{"status": "READY"}] if active else []
+            if active:
+                assert (
+                    request.headers["X-Xinference-Assistant-Setup"] == serving_setup_id
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "replicas": replicas,
+                    "stage": "ready",
+                    "progress": 1,
+                    "assistant_setup_verified": active,
+                },
+            )
+        if endpoint == ("POST", "/v1/admin/keys"):
+            keys_created += 1
+            return httpx.Response(200, json={"key": "new-key"})
+        if endpoint == ("POST", "/v1/autostart/models/assistant-claim"):
+            entry = json.loads(request.content)
+            setup_id = entry.pop("setup_id")
+            previous_launch = entry.pop("previous_launch")
+            previous_setup_id = entry.pop("previous_setup_id")
+            pending = json.loads(state_path.read_text())["pending_model"]
+            assert pending == {
+                "setup_id": setup_id,
+                "launch": launch,
+                "model_key": model_key,
+            }
+            store.claim_assistant_autostart(
+                entry, "admin", setup_id, active, previous_launch, previous_setup_id
+            )
+            serving_setup_id = setup_id
+            if (interrupted_at == "claim" or same_uid) and not interrupted:
+                interrupted = True
+                raise httpx.ReadTimeout("response lost", request=request)
+            return httpx.Response(200, json={})
+        assert endpoint == ("POST", "/v1/autostart/models/assistant-release")
+        assert json.loads(request.content) == {
+            "model_uid": "old#assistant?backup",
+            "owner": "setup:" + "a" * 32,
+        }
+        if not interrupted:
+            interrupted = True
+            if interrupted_at == "cleanup_replaced":
+                store.upsert_autostart({"launch": old_launch}, "other")
+            return httpx.Response(503, json={})
+        assert store.release_assistant_autostart(
+            "old#assistant?backup", "setup:" + "a" * 32
+        ) is (interrupted_at == "cleanup")
+        return httpx.Response(200, json={})
+
+    with httpx.Client(
+        transport=httpx.MockTransport(respond), base_url="http://xinference"
+    ) as client:
+        with pytest.raises((httpx.ReadTimeout, ClickException)):
+            assistant_stack._ensure_model(client, launch, saved, state_path, 1, [])
+        saved = json.loads(state_path.read_text())
+        assert saved["pending_model"]["launch"] == launch
+        assert (
+            assistant_stack._ensure_model(client, launch, saved, state_path, 1, [])
+            == model_key
+        )
+
+    assert keys_created == (0 if same_uid else 1)
+    assert json.loads(state_path.read_text()) == {
+        "launch": launch,
+        "model_key": model_key,
+        "setup_id": serving_setup_id,
+    }
+    assert {entry["launch"]["model_uid"] for entry in store.list_autostart()} == (
+        {uid, old_launch["model_uid"]}
+        if interrupted_at == "cleanup_replaced"
+        else {uid}
+    )
+
+
+def test_assistant_does_not_publish_a_ready_reply_without_launch_proof(
+    monkeypatch, tmp_path
+):
+    import httpx
+
+    from .. import assistant_stack
+
+    launch = assistant_stack.AssistantSettings().launch()
+    pending = {"launch": launch, "model_key": "key", "setup_id": "a" * 32}
+    saved = {"pending_model": pending}
+    state = tmp_path / "setup.json"
+    assistant_stack._write(state, saved)
+    monkeypatch.setattr(assistant_stack, "_xinference_login", lambda *args: {})
+
+    def respond(request):
+        if request.method == "POST":
+            assert request.url.path == "/v1/autostart/models/assistant-claim"
+            return httpx.Response(200, json={})
+        assert request.headers["X-Xinference-Assistant-Setup"] == pending["setup_id"]
+        return httpx.Response(
+            200,
+            json={
+                "replicas": [{"status": "READY"}],
+                "stage": "completed",
+                "progress": 1,
+            },
+        )
+
+    with (
+        httpx.Client(
+            base_url="http://xinference", transport=httpx.MockTransport(respond)
+        ) as client,
+        pytest.raises(ClickException, match="did not verify"),
+    ):
+        assistant_stack._ensure_model(client, launch, saved, state, 1, [])
+    assert json.loads(state.read_text()) == {"pending_model": pending}
+
+
+def test_assistant_bootstrap_reuses_generated_admin_credentials(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from ...api.oauth2.advanced import auth_store
+    from .. import assistant_stack
+
+    monkeypatch.delenv("XINFERENCE_ASSISTANT_ADMIN_PASSWORD", raising=False)
+    monkeypatch.delenv("XINFERENCE_ASSISTANT_ADMIN_USERNAME", raising=False)
+    monkeypatch.setattr(
+        auth_store,
+        "create_auth_store",
+        lambda _: SimpleNamespace(get_or_create_setup_token=lambda: "setup-token"),
+    )
+    admin_file = tmp_path / "admin.json"
+    credentials = {}
+
+    def request(_client, _method, path, **kwargs):
+        if path == "/v1/admin/setup/status":
+            return {"needs_setup": not credentials}
+        if path == "/v1/admin/setup":
+            assert not credentials
+            body = dict(kwargs["json"])
+            assert body.pop("setup_token") == "setup-token"
+            credentials.update(body)
+            return {}
+        assert path == "/token"
+        assert kwargs["json"] == credentials
+        return {"access_token": "admin-token"}
+
+    monkeypatch.setattr(assistant_stack, "_request", request)
+    for _ in range(2):
+        assert assistant_stack._xinference_login(None, admin_file) == {
+            "Authorization": "Bearer admin-token"
+        }
+    assert json.loads(admin_file.read_text()) == credentials
+    assert credentials["username"] == "admin"
+    assert len(credentials["password"]) > 32

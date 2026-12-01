@@ -14,7 +14,7 @@ export type BaseFormListValueItem = { key: string; value: string };
 
 export type RegisterModelType = Exclude<
   ModelType,
-  ModelType.Video | ModelType.World | ModelType.Custom
+  ModelType.Video | ModelType.World | ModelType.ThreeD | ModelType.Decision | ModelType.Custom
 >;
 
 export interface FileUploadValue {

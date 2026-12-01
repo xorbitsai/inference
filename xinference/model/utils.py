@@ -2373,6 +2373,34 @@ def _get_engine_params_by_name(
         _apply_engine_host_checks(engine_params, supported_world_engines)
         return engine_params
 
+    if model_type == "decision":
+        from .decision.core import get_decision_engines
+
+        return get_decision_engines(model_name, bool(enable_virtual_env))
+
+    if model_type == "3d":
+        from .three_d.core import BUILTIN_THREE_D_MODELS, REGISTRY_LOCK
+        from .three_d.engine import THREE_D_ENGINES, get_supported_engines_for_model
+
+        with REGISTRY_LOCK:
+            if model_name not in THREE_D_ENGINES:
+                return None
+            available_engines = deepcopy(THREE_D_ENGINES[model_name])
+            three_d_families = list(BUILTIN_THREE_D_MODELS.get(model_name, []))
+        for engine, params in available_engines.items():
+            _append_available_engine(engine, params, "three_d_class")
+        supported_three_d_engines = get_supported_engines_for_model(three_d_families)
+        _validate_available_image_engines(
+            three_d_families,
+            supported_three_d_engines,
+            "3d",
+        )
+        _collect_supported_image_engines(
+            three_d_families, supported_three_d_engines, "3d"
+        )
+        _apply_engine_host_checks(engine_params, supported_three_d_engines)
+        return engine_params
+
     return None
 
 
@@ -3020,9 +3048,48 @@ def _get_engine_params_by_name_with_virtual_env(
         _apply_engine_host_checks(engine_params, supported_world_engines)
         return engine_params
 
+    elif model_type == "decision":
+        from .decision.core import get_decision_engines
+
+        return get_decision_engines(model_name, bool(enable_virtual_env))
+
+    elif model_type == "3d":
+        from .three_d.core import BUILTIN_THREE_D_MODELS, REGISTRY_LOCK
+        from .three_d.engine import THREE_D_ENGINES, get_supported_engines_for_model
+
+        with REGISTRY_LOCK:
+            if model_name not in THREE_D_ENGINES:
+                return None
+            available_engines = deepcopy(THREE_D_ENGINES[model_name])
+            three_d_families = list(BUILTIN_THREE_D_MODELS.get(model_name, []))
+        for engine, params in available_engines.items():
+            _append_available_engine(engine, params, "three_d_class")
+        supported_three_d_engines = get_supported_engines_for_model(three_d_families)
+        three_d_engine_markers: Set[str] = set()
+        for family in three_d_families:
+            three_d_engine_markers |= _collect_virtualenv_engine_markers(family)
+        _validate_available_image_engines(
+            three_d_families,
+            supported_three_d_engines,
+            "3d",
+            three_d_engine_markers,
+            enable_virtual_env,
+        )
+        _collect_supported_image_engines(
+            three_d_families, supported_three_d_engines, "3d"
+        )
+        _apply_virtualenv_engine_overrides(
+            engine_params,
+            supported_three_d_engines,
+            three_d_engine_markers,
+            enable_virtual_env,
+        )
+        _apply_engine_host_checks(engine_params, supported_three_d_engines)
+        return engine_params
+
     raise ValueError(
         "Cannot support model_engine for "
-        f"{model_type}, only available for LLM, embedding, rerank, image, audio, video, world"
+        f"{model_type}, only available for LLM, embedding, rerank, image, audio, video, world, 3d, decision"
     )
 
 
