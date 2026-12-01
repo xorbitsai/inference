@@ -49,6 +49,11 @@ class DecisionModelRegistry(ModelRegistry):
         with self.lock:
             return list(self.families.values())
 
+    def restore_custom_models(self, models):
+        with self.lock:
+            self.families.clear()
+            self.families.update((model.model_name, model) for model in models)
+
     def register(
         self, model_spec: Union[CacheableModelSpec, DecisionFamily], persist: bool
     ):
@@ -75,6 +80,8 @@ class DecisionModelRegistry(ModelRegistry):
             if name in BUILTIN_DECISION_MODELS or name in self.families:
                 raise ValueError(f"Model name conflicts with existing model {name}")
             model_spec.is_builtin = False
+            for spec in model_spec.model_specs:
+                spec.custom_registration = True
             if persist:
                 directory = _registration_directory()
                 directory.mkdir(parents=True, exist_ok=True)

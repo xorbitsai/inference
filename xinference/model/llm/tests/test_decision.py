@@ -402,3 +402,65 @@ def test_worker_publishes_decision_only_after_actor_is_ready(engine_supports_dec
             guard.update_instance_info.assert_not_awaited()
 
     asyncio.run(exercise())
+
+
+@pytest.mark.asyncio
+async def test_systemone_returns_501_for_pd_actor_reference(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    import xoscar as xo
+    from starlette.requests import Request
+
+    from xinference.api import restful_api
+    from xinference.core.pd_model import PDModelActor
+    from xinference.core.supervisor import SupervisorActor
+    from xinference.core.utils import build_replica_model_uid
+
+    pool = await xo.create_actor_pool("127.0.0.1", n_process=0)
+    async with pool:
+        ref = await xo.create_actor(
+            PDModelActor, "qwen-pd", address=pool.external_address
+        )
+        physical_abilities = ["chat", "decision"]
+        worker = SimpleNamespace(
+            describe_model=AsyncMock(
+                return_value={"model_type": "LLM", "model_ability": physical_abilities}
+            )
+        )
+        supervisor = SimpleNamespace(
+            _pd_model_mapping={"qwen-pd": ref},
+            _model_uid_to_replica_info={
+                "qwen-pd": SimpleNamespace(active_replica_ids=[0], replica=1)
+            },
+            _replica_model_uid_to_worker={
+                build_replica_model_uid("qwen-pd", 0): worker
+            },
+        )
+        description = await SupervisorActor.describe_model(supervisor, "qwen-pd")
+        assert description["model_ability"] == ["chat"]
+        assert physical_abilities == ["chat", "decision"]
+
+        monkeypatch.setattr(restful_api, "require_model", AsyncMock(return_value=ref))
+        api = object.__new__(restful_api.RESTfulAPI)
+        api._set_trace_model_type = Mock()
+        api._check_model_access = Mock()
+        api._apply_cache_salt = Mock()
+
+        async def receive():
+            await asyncio.Future()
+
+        request = Request({"type": "http"}, receive=receive)
+        with pytest.raises(restful_api.HTTPException) as error:
+            await api._create_llm_systemone(
+                request,
+                "qwen-pd",
+                {
+                    "model": "qwen-pd",
+                    "state": "",
+                    "questions": {
+                        "urgent": {"type": "noul", "instructions": "Is it urgent?"}
+                    },
+                },
+            )
+        assert error.value.status_code == 501
+        assert "prefill/decode" in error.value.detail

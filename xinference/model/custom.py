@@ -46,6 +46,10 @@ class ModelRegistry:
         with self.lock:
             return self.models.copy()
 
+    def restore_custom_models(self, models):
+        with self.lock:
+            self.models[:] = models
+
     def check_model_uri(self, model_spec: "CacheableModelSpec"):
         from .utils import is_valid_model_uri
 

@@ -11,6 +11,8 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import hashlib
+import json
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from platform import machine, system
@@ -40,6 +42,7 @@ class DecisionSpec(CacheableModelSpec, ModelInstanceInfoMixin):
     quantization: str
     engines: List[str]
     model_engine: Optional[str] = None
+    custom_registration: bool = False
     model_file: Optional[str] = None
     projector_file: Optional[str] = None
     virtualenv: Optional[VirtualEnvSettings] = None
@@ -50,6 +53,20 @@ class DecisionSpec(CacheableModelSpec, ModelInstanceInfoMixin):
     @property
     def cache_name(self) -> str:
         cache_name = f"{self.model_name}--{self.model_format}--{self.quantization}"
+        if self.custom_registration:
+            source = (
+                self.model_hub,
+                self.model_id,
+                self.model_revision,
+                getattr(self, "model_uri", None),
+                self.model_file,
+                self.projector_file,
+                self.cache_config,
+            )
+            digest = hashlib.sha256(
+                json.dumps(source, sort_keys=True).encode()
+            ).hexdigest()
+            return f"{cache_name}--{digest[:24]}"
         if self.model_hub == "modelscope":
             return f"{cache_name}--modelscope"
         return cache_name

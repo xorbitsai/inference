@@ -10,15 +10,8 @@ from xinference.model.decision.custom import CustomDecisionFamily, registry
 from xinference.model.llm.decision import DecisionRequest
 
 
-@pytest.mark.asyncio
-async def test_custom_decision_registration_and_lookup(monkeypatch, tmp_path):
-    import json
-
-    monkeypatch.setattr(registry, "families", {})
-    monkeypatch.setattr(
-        "xinference.model.decision.custom._registration_directory", lambda: tmp_path
-    )
-    row = {
+def _custom_decision_row():
+    return {
         "version": 1,
         "model_name": "dedicated",
         "model_description": "Test model",
@@ -36,6 +29,17 @@ async def test_custom_decision_registration_and_lookup(monkeypatch, tmp_path):
             }
         ],
     }
+
+
+@pytest.mark.asyncio
+async def test_custom_decision_registration_and_lookup(monkeypatch, tmp_path):
+    import json
+
+    monkeypatch.setattr(registry, "families", {})
+    monkeypatch.setattr(
+        "xinference.model.decision.custom._registration_directory", lambda: tmp_path
+    )
+    row = _custom_decision_row()
     family = CustomDecisionFamily.parse_raw(json.dumps(row))
     assert RegistryManager.get_registry("decision") is registry
     registry.register(family, persist=True)
@@ -104,3 +108,67 @@ def test_decision_cleanup_uses_snapshot_after_unregister():
         "_download_repositories": repositories,
     }
     assert WorkerActor._resolve_model_download_repositories(payload) == repositories
+
+
+def test_custom_decision_cache_identity_after_reregistration(monkeypatch, tmp_path):
+    import json
+
+    from xinference.model.cache_manager import CacheManager
+
+    monkeypatch.setattr(registry, "families", {})
+    monkeypatch.setattr("xinference.constants.XINFERENCE_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(
+        "xinference.model.decision.custom._registration_directory", lambda: tmp_path
+    )
+    row = _custom_decision_row()
+    registry.register(CustomDecisionFamily.parse_raw(json.dumps(row)), persist=True)
+    old = CacheManager(
+        match_decision_spec("dedicated", "vLLM", download_hub="huggingface")
+    )
+    from pathlib import Path
+
+    Path(old.get_cache_dir()).mkdir(parents=True)
+    assert old.get_cache_status()
+    registry.unregister("dedicated")
+    row["model_specs"][0]["model_src"]["huggingface"]["model_id"] = "owner/new-model"
+    registry.register(CustomDecisionFamily.parse_raw(json.dumps(row)), persist=True)
+    spec = match_decision_spec("dedicated", "vLLM", download_hub="huggingface")
+    assert spec.model_id == "owner/new-model"
+    assert not CacheManager(spec).get_cache_status()
+
+
+@pytest.mark.asyncio
+async def test_non_persisted_decision_handoff_and_rollback(monkeypatch):
+    import json
+
+    from xinference.core.worker_handoff import CustomModelState
+
+    monkeypatch.setattr(registry, "families", {})
+    worker = SimpleNamespace(
+        _custom_register_type_to_cls={
+            "decision": (
+                CustomDecisionFamily,
+                registry.register,
+                registry.unregister,
+                None,
+            )
+        }
+    )
+    registry.register(
+        CustomDecisionFamily.parse_raw(json.dumps(_custom_decision_row())), False
+    )
+    snapshot = CustomModelState.capture(worker)
+    registry.unregister("dedicated", remove_file=False)
+    CustomModelState.restore(worker, snapshot)
+    assert await WorkerActor.get_model_registration(worker, "decision", "dedicated")
+    rows = await WorkerActor.list_model_registrations(worker, "decision", False)
+    assert {"model_name": "dedicated", "is_builtin": False} in rows
+    assert match_decision_spec("dedicated", "vLLM").model_id == "owner/model"
+
+    invalid = json.loads(snapshot["decision"]["dedicated"])
+    invalid["model_specs"][0]["engines"] = ["unsupported"]
+    with pytest.raises(ValueError, match="Invalid Decision model specification"):
+        CustomModelState.restore(
+            worker, {"decision": {"dedicated": json.dumps(invalid)}}, replace=True
+        )
+    assert CustomModelState.capture(worker) == snapshot
