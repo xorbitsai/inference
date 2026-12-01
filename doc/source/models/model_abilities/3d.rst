@@ -114,6 +114,12 @@ and the additional dependencies listed in the
 in the same Python environment as the worker. Build or install NATTEN for the
 worker's PyTorch, CUDA, GPU architecture, and Python versions.
 
+With the Xinference model virtual environment enabled, the catalog supplies
+the common Python dependencies and matches the worker's PyTorch, torchvision,
+and NumPy versions. Make the ABI-matched CUDA extensions, MoGe, and the
+compatible ``utils3d`` package available to the model process before launching.
+The command below uses the prepared worker environment directly.
+
 Check out `Pixal3D <https://github.com/TencentARC/Pixal3D/tree/f7cf38429b0bd264f1995f0f8743a88b1c728b94>`_
 and `NAF <https://github.com/valeoai/NAF/tree/37f2dfc180f2de53d98bd601109c0da0dd6b0f43>`_
 from their official repositories into sibling directories named ``Pixal3D`` and

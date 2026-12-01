@@ -119,6 +119,11 @@ def test_pixal3d_native_registration(hub, revision, tmp_path):
     family = match_three_d_model("Pixal3D", hub)
     assert (family.model_id, family.model_revision) == ("TencentARC/Pixal3D", revision)
     assert family.cache_name == f"Pixal3D--{hub}"
+    assert family.virtualenv is not None
+    packages = family.virtualenv.packages
+    assert {"#system_torch#", "#system_torchvision#", "safetensors"}.issubset(packages)
+    assert any(package.startswith("accelerate>=") for package in packages)
+    assert all("#engine#" not in package for package in packages)
     description = family.to_description()
     assert description["model_type"] == "3d"
     assert description["model_ability"] == ["image_to_mesh"]
