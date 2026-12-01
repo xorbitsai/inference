@@ -246,8 +246,8 @@ msgstr ""
 "Apprenez à utiliser Xinference pour inférer des modèles d'apprentissage "
 "automatique traditionnels."
 
-msgid "``decision``"
-msgstr "``decision``"
+msgid "decision"
+msgstr "decision"
 
 msgid "Models that answer yes-or-no, choice, and scoring questions."
 msgstr "Modèles qui répondent à des questions oui/non, de sélection et de notation."
@@ -258,8 +258,8 @@ msgstr "Modèles de décision"
 msgid "Use text or images to answer yes-or-no questions, choose an option, or return a score."
 msgstr "À partir de texte ou d’images, répondez à des questions oui/non, sélectionnez une option ou attribuez un score."
 
-msgid "``3d``"
-msgstr "``3d``"
+msgid "3d"
+msgstr "3d"
 
 msgid "Image-to-mesh models."
 msgstr "Modèles qui génèrent des maillages à partir d’images."

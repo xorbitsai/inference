@@ -240,8 +240,8 @@ msgstr ""
 "Entenda como usar o Xinference para inferir modelos tradicionais de "
 "aprendizado de máquina."
 
-msgid "``decision``"
-msgstr "``decision``"
+msgid "decision"
+msgstr "decision"
 
 msgid "Models that answer yes-or-no, choice, and scoring questions."
 msgstr "Modelos que respondem a perguntas de sim ou não, de escolha e de pontuação."
@@ -252,8 +252,8 @@ msgstr "Modelos de decisão"
 msgid "Use text or images to answer yes-or-no questions, choose an option, or return a score."
 msgstr "Use texto ou imagens para responder a perguntas de sim ou não, escolher uma opção ou atribuir uma pontuação."
 
-msgid "``3d``"
-msgstr "``3d``"
+msgid "3d"
+msgstr "3d"
 
 msgid "Image-to-mesh models."
 msgstr "Modelos que geram malhas a partir de imagens."
