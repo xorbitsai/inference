@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
+import requests
 from fastapi import APIRouter, FastAPI
 from xoscar.serialization import deserialize, serialize
 
@@ -195,6 +196,85 @@ async def test_single_model_name_cannot_be_omitted(api):
     )
     assert result.status_code == 400
     runtime._get_supervisor_ref.assert_not_awaited()
+
+
+@pytest.fixture
+def catalog_get(api, monkeypatch):
+    from xinference.core import model_catalog
+    from xinference.core.supervisor import SupervisorActor
+
+    supervisor = SupervisorActor()
+    supervisor._worker_address_to_worker["worker"] = SimpleNamespace(
+        update_model_type=AsyncMock()
+    )
+    api._get_supervisor_ref.return_value = supervisor
+
+    def get(url, **kwargs):
+        if url.endswith("/commits/main"):
+            payload = {"sha": "a" * 40}
+        elif url.endswith("/contents/xinference/model/llm/models"):
+            payload = [{"name": "wanted.json", "type": "file"}]
+        elif url.endswith("/llm/models/wanted.json"):
+            payload = [{"model_name": "wanted"}]
+        else:
+            response = requests.Response()
+            response.status_code = 404
+            response.url = url
+            return response
+        return SimpleNamespace(raise_for_status=Mock(), json=lambda: payload)
+
+    mock_get = Mock(side_effect=get)
+    monkeypatch.setattr(model_catalog.requests, "get", mock_get)
+    return mock_get
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("single", [False, True], ids=["category", "spec"])
+async def test_invalid_catalog_type_is_400_before_rpc(api, catalog_get, single):
+    headers = bearer(api, ["models:register"])
+    selector = {"model_name": "wanted"} if single else {}
+    control = await update(
+        api, headers, single=single, json={"model_type": "LLM", **selector}
+    )
+    assert control.status_code == 200
+    assert control.json()["data"]["model_type"] == "LLM"
+    assert catalog_get.called
+    api._get_supervisor_ref.reset_mock()
+    catalog_get.reset_mock()
+
+    for model_type in ("unknown-kind", " llm "):
+        result = await update(
+            api, headers, single=single, json={"model_type": model_type, **selector}
+        )
+        assert result.status_code == 400, result.text
+        assert result.json() == {"detail": "Invalid request body"}
+    api._get_supervisor_ref.assert_not_awaited()
+    catalog_get.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_unsafe_catalog_filename_is_400_before_rpc(api, catalog_get):
+    headers = bearer(api, ["models:register"])
+    control = await update(
+        api, headers, single=True, json={"model_type": "llm", "model_name": "x.json"}
+    )
+    assert control.status_code == 502
+    assert control.json() == {"detail": "Failed to update model catalog"}
+    assert catalog_get.call_count == 2
+    assert catalog_get.call_args.args[0].endswith("/llm/models/x.json.json")
+    api._get_supervisor_ref.reset_mock()
+    catalog_get.reset_mock()
+
+    result = await update(
+        api,
+        headers,
+        single=True,
+        json={"model_type": "llm", "model_name": "nested/name"},
+    )
+    assert result.status_code == 400
+    assert result.json() == {"detail": "Invalid request body"}
+    api._get_supervisor_ref.assert_not_awaited()
+    catalog_get.assert_not_called()
 
 
 @pytest.mark.asyncio
