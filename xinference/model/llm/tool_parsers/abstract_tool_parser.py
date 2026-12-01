@@ -25,6 +25,15 @@ request_tools_var: ContextVar[Optional[List[Dict[str, Any]]]] = ContextVar(
 )
 
 
+# State of the request whose output is being parsed (the dict the chat helpers
+# keep for the request), or None when the caller keeps none. What a stream owes
+# its request, such as the text that was held back, lives there: the progress a
+# parser caches under the text can be dropped or evicted by other streams.
+request_state_var: ContextVar[Optional[Dict[str, Any]]] = ContextVar(
+    "request_state", default=None
+)
+
+
 class ToolArgumentsDelta(NamedTuple):
     """An already serialized fragment of OpenAI function arguments."""
 
@@ -319,13 +328,15 @@ class ToolParser:
         ``call_close`` is the text every call ends with: while it is not in the
         text after a call's start, that call is still open and is not read.
 
-        The stream remembers how far its text was released as content. A block
-        that is still open holds back the text after it, and when it closes
-        late, that text is released from the mark and not from the start of
-        the chunk. With ``final`` the text is complete (``call_end`` reads it
-        so), no piece is held back as a possible marker, and the stream's
-        progress is read and left as it was, not saved again: the text after the mark that is
-        outside the blocks is the rest of the content.
+        The request remembers how far its text was released as content (in
+        ``request_state_var``; the stream's saved progress holds it when there
+        is no request state). A block that is still open holds back the text
+        after it, and when it closes late, that text is released from the mark
+        and not from the start of the chunk. With ``final`` the text is
+        complete (``call_end`` reads it so), no piece is held back as a
+        possible marker, and the progress is read and left as it was, not saved
+        again: the text after the mark that is outside the blocks is the rest
+        of the content.
         """
         markers = tuple(held_markers or (start,))
         previous_length = len(current_text) - len(delta_text)
@@ -340,6 +351,13 @@ class ToolParser:
         prefix = progress.prefix(current_text, previous_length)
         saved = progress.take(kind, prefix)
         position, open_body, resume, released = saved or (0, -1, -1, floor)
+        # The position up to which the request got content is kept with the
+        # request: the saved progress is only a cache and may be gone, and then
+        # the text that a block held back would count as released
+        state = request_state_var.get()
+        marks = None if state is None else state.setdefault("content_released", {})
+        if marks is not None and kind in marks:
+            released = marks[kind]
         if final:
             position, open_body, resume = 0, -1, -1
         parts = []
@@ -357,6 +375,8 @@ class ToolParser:
             )
             if body_end == -1:
                 if not final:
+                    if marks is not None:
+                        marks[kind] = released
                     progress.save(
                         kind, prefix, current_text, (position, body, resume, released)
                     )
@@ -368,6 +388,8 @@ class ToolParser:
         parts.append(current_text[max(position, released) : content_end])
         if not final:
             released = max(released, content_end)
+            if marks is not None:
+                marks[kind] = released
             progress.save(kind, prefix, current_text, (position, -1, -1, released))
         return "".join(parts) or None
 

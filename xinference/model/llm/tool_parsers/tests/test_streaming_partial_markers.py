@@ -857,36 +857,60 @@ def test_text_between_blocks_is_released_with_the_tools_of_the_request(parser_na
     assert _valid_calls(calls)[-1] == ("get_weather", {"location": "Paris"})
 
 
+def _send(model, request, delta, finish=None, tools=None):
+    """Send one chunk of a request through ``model`` and return its content."""
+    history, state = request
+    chunk = {
+        "id": "fixture",
+        "model": "fixture",
+        "choices": [{"index": 0, "delta": {"content": delta}, "finish_reason": finish}],
+    }
+    out = model._post_process_completion_chunk(
+        None,
+        "fixture",
+        chunk,
+        previous_texts=history,
+        tool_call_state=state,
+        tools=tools,
+    )
+    choices = out["choices"] if out else ()
+    return "".join(choice["delta"].get("content") or "" for choice in choices)
+
+
 @pytest.mark.parametrize("parser_name", FORMATS)
 @pytest.mark.parametrize("size", (1, 17))
-def test_identical_streams_on_one_parser_both_release_the_held_text(parser_name, size):
+@pytest.mark.parametrize("staggered", (False, True))
+def test_identical_streams_on_one_parser_both_release_the_held_text(
+    parser_name, size, staggered
+):
+    tools = [{"type": "function", "function": {"name": "get_weather"}}]
     cut, _ = _cut_short_call(parser_name)
     # The block stays open until the end of the stream, so only the flush of
     # each stream can release the text after it
     text = "before " + cut + " after"
     parser = PARSERS[parser_name][0]()
-    streams = []
-    for _ in range(2):
+    models = []
+    for _ in range(3):
         model = ChatModelMixin()
         model.tool_parser = parser
-        streams.append((model, [""], {}, []))
-    chunks = _chunks_of(text, size) + [""]
-    for index, delta in enumerate(chunks):
-        finish = "stop" if index == len(chunks) - 1 else None
-        for model, history, state, contents in streams:
-            chunk = {
-                "id": "fixture",
-                "model": "fixture",
-                "choices": [
-                    {"index": 0, "delta": {"content": delta}, "finish_reason": finish}
-                ],
-            }
-            out = model._post_process_completion_chunk(
-                None, "fixture", chunk, previous_texts=history, tool_call_state=state
-            )
-            for choice in out["choices"] if out else ():
-                contents.append(choice["delta"].get("content") or "")
-    assert ["".join(c) for *_, c in streams] == ["before  after"] * 2
+        models.append(model)
+    requests = [([""], {}) for _ in models]
+    contents = ["", ""]
+    for delta in _chunks_of(text, size):
+        for index in range(2):
+            contents[index] += _send(models[index], requests[index], delta, None, tools)
+    if staggered:
+        # The first request finishes, and a third one then streams a valid
+        # call and more deltas than the parser keeps progress for
+        contents[0] += _send(models[0], requests[0], "", "stop", tools)
+        other = PARSERS[parser_name][1].replace("Beijing", "Paris") + "x" * 80
+        for delta in _chunks_of(other, 1):
+            _send(models[2], requests[2], delta, None, tools)
+        contents[1] += _send(models[1], requests[1], "", "stop", tools)
+    else:
+        for index in range(2):
+            contents[index] += _send(models[index], requests[index], "", "stop", tools)
+    assert contents == ["before  after"] * 2
 
 
 def _call_cut_after_a_json_string(parser_name, value):
