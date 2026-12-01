@@ -3307,4 +3307,5 @@ class ModelGenerationActor(ModelActor):
             model_engine=snapshot.get("model_engine", snapshot["engine"]),
             request_limits=snapshot["request_limits"],
             model_python_executable=snapshot.get("model_python_executable"),
+            assistant_setup_id=snapshot.get("assistant_setup_id"),
         )

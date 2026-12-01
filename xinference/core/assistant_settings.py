@@ -26,6 +26,19 @@ def assistant_enabled(path: Path) -> bool:
     return assistant_preferences(path).get("enabled") is not False
 
 
+def assistant_default_reservations(
+    preferences: dict[str, Any],
+) -> tuple[tuple[str | None, str | None], tuple[str | None, str | None]]:
+    uid = preferences.get("dedicated_model_uid")
+    return (
+        (uid, preferences.get("dedicated_setup_id")),
+        (
+            preferences.get("pending_dedicated_model_uid") or uid,
+            preferences.get("pending_dedicated_setup_id"),
+        ),
+    )
+
+
 def assistant_context_issue(context: Any, minimum: int) -> str | dict[str, Any] | None:
     if type(context) is not int or context <= 0:
         return "The selected model's runtime context size is unavailable."

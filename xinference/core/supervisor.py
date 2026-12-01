@@ -1725,7 +1725,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     async def _load_autostart_entries(
         self, username: Optional[str] = None, *, for_launch: bool = False
     ) -> List[Dict[str, Any]]:
-        from .assistant_settings import assistant_preferences
+        from .assistant_settings import (
+            assistant_default_reservations,
+            assistant_preferences,
+        )
         from .autostart import normalize_autostart_model_entry
 
         async with self._autostart_store_lock:
@@ -1739,9 +1742,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 else {}
             )
         suspended = (
-            preferences.get("dedicated_model_uid")
+            assistant_default_reservations(preferences)
             if preferences.get("reuse_model_uid")
-            else None
+            else ()
         )
         entries = []
         for raw_entry in raw_entries:
@@ -1750,13 +1753,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 setup_id = raw_entry.get("_assistant_setup_id")
                 launch = entry["launch"]
                 if (
-                    launch["model_uid"] == suspended
-                    and setup_id is not None
-                    and setup_id
-                    in (
-                        preferences.get("dedicated_setup_id"),
-                        preferences.get("pending_dedicated_setup_id"),
-                    )
+                    setup_id is not None
+                    and (launch["model_uid"], setup_id) in suspended
                 ) or (
                     replacement is not None
                     and launch["model_uid"] == replacement[0]
@@ -2078,6 +2076,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         self, model_uid: str, reuse_uid: Optional[str], setup_id: Optional[str]
     ) -> None:
         from .assistant_settings import (
+            assistant_default_reservations,
             assistant_preferences,
             update_assistant_preferences,
         )
@@ -2086,11 +2085,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         async with self._autostart_lock:
             async with self._autostart_store_lock:
                 preferences = assistant_preferences(path)
-                if (
-                    reuse_uid
-                    and preferences.get("reuse_model_uid")
-                    and preferences.get("dedicated_model_uid") == model_uid
-                    and preferences.get("dedicated_setup_id") not in (None, setup_id)
+                current, pending = assistant_default_reservations(preferences)
+                if preferences.get("reuse_model_uid") and (
+                    current != (model_uid, setup_id) or pending[1] is not None
                 ):
                     raise ValueError(
                         "Assistant setup changed. Refresh its settings and try again."
@@ -2100,6 +2097,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     path,
                     dedicated_model_uid=model_uid,
                     dedicated_setup_id=setup_id,
+                    pending_dedicated_model_uid=None,
                     pending_dedicated_setup_id=None,
                     reuse_model_uid=reuse_uid,
                 )
@@ -2115,6 +2113,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         self, entry: Dict[str, Any], username: str = ""
     ) -> Dict[str, Any]:
         from .assistant_settings import (
+            assistant_default_reservations,
             assistant_preferences,
             update_assistant_preferences,
         )
@@ -2147,27 +2146,45 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     )
                 previous_launch = entry.get("_assistant_previous_launch")
                 previous_setup_id = entry.get("_assistant_previous_setup_id")
+                previous_uid = model_uid
                 if previous_launch is not None:
                     previous_launch = normalize_launch_payload(previous_launch)
-                    if previous_launch["model_uid"] != model_uid:
-                        raise ValueError(
-                            "Previous assistant configuration has a different model UID."
-                        )
+                    previous_uid = previous_launch["model_uid"]
+                    if previous_uid != model_uid:
+                        # The prior reservation identifies the source of a
+                        # pause, not an entry this claim may replace.
+                        previous_launch = None
                 path = Path(XINFERENCE_SYSTEM_SETTINGS_PATH)
                 preferences = assistant_preferences(path)
+                current, pending = assistant_default_reservations(preferences)
+                source = (previous_uid, previous_setup_id)
+                target = (model_uid, setup_id)
+                reused_uid = preferences.get("reuse_model_uid")
+                keep_paused = entry.get("_assistant_keep_paused")
+                paused = bool(reused_uid and current in (source, target))
+                if keep_paused is not None and keep_paused is not paused:
+                    raise AssistantAutostartConflict(
+                        "The assistant selection changed during setup. Run setup again."
+                    )
                 advance_pause = (
                     previous_setup_id is not None
-                    and previous_setup_id != setup_id
-                    and preferences.get("reuse_model_uid")
-                    and preferences.get("dedicated_model_uid") == model_uid
-                    and preferences.get("dedicated_setup_id") == previous_setup_id
+                    and source != target
+                    and paused
+                    and current == source
                 )
                 if advance_pause:
+                    if model_uid == reused_uid or (
+                        pending[1] is not None and pending != target
+                    ):
+                        raise AssistantAutostartConflict(
+                            "The assistant model conflicts with the current selection or pending setup."
+                        )
                     # Keep both generations paused if the registry commit
                     # succeeds before the preference update or HTTP response.
                     await asyncio.to_thread(
                         update_assistant_preferences,
                         path,
+                        pending_dedicated_model_uid=model_uid,
                         pending_dedicated_setup_id=setup_id,
                     )
                 try:
@@ -2185,14 +2202,18 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         await asyncio.to_thread(
                             update_assistant_preferences,
                             path,
+                            pending_dedicated_model_uid=None,
                             pending_dedicated_setup_id=None,
                         )
                     raise
-                if advance_pause:
+                # With a new UID, both reservations stay paused until the
+                # provisioning client releases the previous one.
+                if advance_pause and previous_uid == model_uid:
                     await asyncio.to_thread(
                         update_assistant_preferences,
                         path,
                         dedicated_setup_id=setup_id,
+                        pending_dedicated_model_uid=None,
                         pending_dedicated_setup_id=None,
                     )
             hold = self._assistant_autostart_replacement
@@ -2205,6 +2226,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     async def remove_autostart_model(
         self, model_uid: str, *, assistant_owner: Optional[str] = None
     ) -> Dict[str, Any]:
+        from .assistant_settings import (
+            assistant_default_reservations,
+            assistant_preferences,
+            update_assistant_preferences,
+        )
+
         if not isinstance(model_uid, str) or not is_valid_model_uid(model_uid):
             raise ValueError(
                 "The model UID is invalid. Please specify the model UID by "
@@ -2225,9 +2252,41 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     raise ValueError(
                         "This launch history store does not support assistant autostart release."
                     )
+                path = Path(XINFERENCE_SYSTEM_SETTINGS_PATH)
+                preferences = assistant_preferences(path)
+                current, pending = assistant_default_reservations(preferences)
+                transfer_pause = (
+                    preferences.get("reuse_model_uid")
+                    and current[0] == model_uid
+                    and current[1] is not None
+                    and assistant_owner == f"setup:{current[1]}"
+                    and pending[0] != model_uid
+                    and pending[1] is not None
+                )
+                if transfer_pause:
+                    entries = await self._run_in_executor(
+                        self._launch_history_store.list_autostart, None
+                    )
+                    if not any(
+                        (entry["launch"]["model_uid"], entry.get("_assistant_setup_id"))
+                        == pending
+                        for entry in entries
+                    ):
+                        raise ValueError(
+                            "The replacement assistant reservation changed."
+                        )
                 removed = await self._run_in_executor(
                     release, model_uid, assistant_owner
                 )
+                if transfer_pause:
+                    await asyncio.to_thread(
+                        update_assistant_preferences,
+                        path,
+                        dedicated_model_uid=pending[0],
+                        dedicated_setup_id=pending[1],
+                        pending_dedicated_model_uid=None,
+                        pending_dedicated_setup_id=None,
+                    )
             hold = self._assistant_autostart_replacement
             released_hold = (
                 hold is not None

@@ -284,11 +284,9 @@ def register_routes(api: RESTfulAPI) -> None:
     async def get_assistant_config() -> JSONResponse:
         provisioned = active and _configured_agent_id(binding) is not None
         preferences = assistant_preferences(settings_path)
-        dedicated_uid = _bound_model_uid(binding)
         reuse = (
             active
-            and dedicated_uid is not None
-            and dedicated_uid == preferences.get("dedicated_model_uid")
+            and _bound_model_uid(binding) is not None
             and bool(preferences.get("reuse_model_uid"))
         )
         if active and not assistant_enabled(settings_path):

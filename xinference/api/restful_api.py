@@ -2922,6 +2922,7 @@ class RESTfulAPI(CancelMixin):
                     entry["_assistant_previous_setup_id"] = entry.get(
                         "previous_setup_id"
                     )
+                    entry["_assistant_keep_paused"] = entry.get("keep_paused")
                 else:
                     entry.pop("_assistant_setup_id", None)
             config = await (await self._get_supervisor_ref()).upsert_autostart_model(

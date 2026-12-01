@@ -384,8 +384,9 @@ def _ensure_model(
                 json={
                     **entry,
                     "setup_id": pending["setup_id"],
-                    "previous_launch": old_launch if owned else None,
-                    "previous_setup_id": setup_id,
+                    "previous_launch": old_launch,
+                    "previous_setup_id": saved.get("setup_id"),
+                    "keep_paused": not wait_ready,
                 },
             )
             if response.status_code == 409:
@@ -717,7 +718,7 @@ def _provision_assistant(
         )
         runtime_context = None
         verify_default_context = False
-        if status.get("reuses_model") and previous.get("model_uid") == uid:
+        if status.get("reuses_model") and previous.get("model_uid"):
             runtime_context = previous.get("context_window")
             launch_changed = (
                 saved.get("launch") != launch
