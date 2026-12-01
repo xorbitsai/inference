@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-require-imports -- Load hooks after jsdom. */
 import assert from 'node:assert/strict';
+import { indexedDB } from 'fake-indexeddb';
 import { beforeEach, afterEach, it } from 'node:test';
 import React, { act } from 'react';
 import type { Root } from 'react-dom/client';
@@ -14,6 +15,7 @@ Object.assign(globalThis, {
   Event: dom.window.Event,
   IS_REACT_ACT_ENVIRONMENT: true,
 });
+Object.defineProperty(window, 'indexedDB', { configurable: true, value: indexedDB });
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: dom.window.navigator });
 const { createRoot } = require('react-dom/client') as typeof import('react-dom/client');
 let authenticated: boolean | undefined;
@@ -46,11 +48,11 @@ function token(user: number) {
     'header.' + Buffer.from(JSON.stringify({ user_id: user })).toString('base64url') + '.signature'
   );
 }
-beforeEach(() => {
+beforeEach(async () => {
   authenticated = true;
   sessionStorage.clear();
   window.localStorage.clear();
-  setAccessToken(token(1));
+  await setAccessToken(token(1));
   gets = 0;
   writes = [];
   read = async () => [];
@@ -275,7 +277,7 @@ it('stops browser import after switching accounts without removing the source', 
 
 it('supports the shared anonymous collection without importing old data automatically', async () => {
   authenticated = false;
-  removeAuthTokens();
+  await removeAuthTokens();
   window.localStorage.setItem('collectionArr', JSON.stringify(['old']));
   read = async () => ['shared'];
   await render();

@@ -1,59 +1,54 @@
 import { NO_AUTH } from '@/constants';
-
+import { withAuthMutation } from '@/lib/auth-refresh-lock';
 const ACCESS_TOKEN_KEY = 'token';
 const REFRESH_TOKEN_KEY = 'refresh_token';
 const SESSION_KEY = 'xinference_auth_session';
-
 function getStoredValue(key: string): string | undefined {
-  if (typeof window === 'undefined') {
-    return undefined;
-  }
-
-  return window.localStorage.getItem(key) || undefined;
+  return typeof window === 'undefined' ? undefined : window.localStorage.getItem(key) || undefined;
 }
-
 export function getAccessToken(): string | undefined {
   return getStoredValue(ACCESS_TOKEN_KEY);
 }
-
-export function setAccessToken(token: string): void {
-  if (typeof window === 'undefined') {
-    return;
-  }
-
-  window.localStorage.setItem(SESSION_KEY, Date.now() + ':' + Math.random());
-  window.localStorage.removeItem(REFRESH_TOKEN_KEY);
-  window.localStorage.setItem(ACCESS_TOKEN_KEY, token);
-  window.dispatchEvent(new Event('xinference-auth-change'));
-}
-
 export function getRefreshToken(): string | undefined {
   return getStoredValue(REFRESH_TOKEN_KEY);
 }
-
-export function setRefreshToken(token: string): void {
-  if (typeof window === 'undefined') {
-    return;
-  }
-
-  window.localStorage.setItem(REFRESH_TOKEN_KEY, token);
-}
-
-export function setNoAuthToken(): void {
-  setAccessToken(NO_AUTH);
-}
-
-export function removeAuthTokens(): void {
-  if (typeof window === 'undefined') {
-    return;
-  }
-
-  window.localStorage.setItem(SESSION_KEY, Date.now() + ':' + Math.random());
+function clearCredentials(): void {
+  window.localStorage.removeItem(SESSION_KEY);
   window.localStorage.removeItem(ACCESS_TOKEN_KEY);
   window.localStorage.removeItem(REFRESH_TOKEN_KEY);
+}
+function notifyAuthChange(): void {
   window.dispatchEvent(new Event('xinference-auth-change'));
 }
-
+export async function setAuthTokens(access: string, refresh?: string): Promise<void> {
+  if (typeof window === 'undefined') return;
+  try {
+    await withAuthMutation(() => {
+      clearCredentials();
+      try {
+        window.localStorage.setItem(ACCESS_TOKEN_KEY, access);
+        if (refresh) window.localStorage.setItem(REFRESH_TOKEN_KEY, refresh);
+        window.localStorage.setItem(SESSION_KEY, Date.now() + ':' + Math.random());
+      } catch (error) {
+        clearCredentials();
+        throw error;
+      }
+    });
+  } finally {
+    notifyAuthChange();
+  }
+}
+export function setAccessToken(token: string): Promise<void> {
+  return setAuthTokens(token);
+}
+export async function setRefreshToken(token: string): Promise<void> {
+  if (typeof window !== 'undefined') {
+    await withAuthMutation(() => window.localStorage.setItem(REFRESH_TOKEN_KEY, token));
+  }
+}
+export function setNoAuthToken(): Promise<void> {
+  return setAuthTokens(NO_AUTH);
+}
 export interface AuthSnapshot {
   accessToken?: string;
   refreshToken?: string;
@@ -74,16 +69,38 @@ export function isCurrentAuth(expected: AuthSnapshot): boolean {
     current.refreshToken === expected.refreshToken
   );
 }
-// Refresh keeps the login session identity; login/logout replace it. A delayed
-// response must never republish credentials belonging to a previous login.
-export function publishRefreshedTokens(
+// Deletion allocates no storage. Conditional 401 cleanup validates ownership
+// inside the same transaction as logout, login and refresh publication.
+export async function removeAuthTokens(expected?: AuthSnapshot): Promise<AuthSnapshot | undefined> {
+  if (typeof window === 'undefined') return;
+  const removed = await withAuthMutation(() => {
+    if (expected && !isCurrentAuth(expected)) return undefined;
+    const previous = getAuthSnapshot();
+    clearCredentials();
+    return previous;
+  });
+  if (removed) notifyAuthChange();
+  return removed;
+}
+export async function publishRefreshedTokens(
   expected: AuthSnapshot,
   access: string,
-  refresh?: string
-): boolean {
-  if (!isCurrentAuth(expected)) return false;
-  if (refresh) window.localStorage.setItem(REFRESH_TOKEN_KEY, refresh);
-  window.localStorage.setItem(ACCESS_TOKEN_KEY, access);
-  window.dispatchEvent(new Event('xinference-auth-change'));
-  return true;
+  refresh: string | undefined,
+  owner: string
+): Promise<boolean> {
+  return withAuthMutation((lease) => {
+    if (!lease || lease.owner !== owner || lease.expires <= Date.now() || !isCurrentAuth(expected))
+      return false;
+    try {
+      if (refresh) window.localStorage.setItem(REFRESH_TOKEN_KEY, refresh);
+      window.localStorage.setItem(ACCESS_TOKEN_KEY, access);
+    } catch (error) {
+      clearCredentials();
+      throw error;
+    }
+    return true;
+  }).then((published) => {
+    if (published) notifyAuthChange();
+    return published;
+  });
 }

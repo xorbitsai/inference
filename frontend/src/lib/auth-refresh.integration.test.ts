@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-require-imports -- Isolate module realms. */
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, it } from 'node:test';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios';
@@ -35,12 +35,6 @@ function realm(uncoordinated = false) {
       '@/lib/request-extension-types': { validateRequestErrorExtensions: () => [] },
       '@/lib/request-extensions': { requestErrorExtensions: [] },
     };
-    if (uncoordinated && name === '@/lib/auth-refresh-lock') {
-      return {
-        withAuthRefreshLock: (fn: (held: () => Promise<boolean>) => unknown) =>
-          fn(async () => true),
-      };
-    }
     if (name in mocks) return mocks[name];
     const filename = resolve(__dirname, name.replace('@/lib/', '') + '.ts');
     const { code } = transformSync(readFileSync(filename, 'utf8'), {
@@ -60,6 +54,16 @@ function realm(uncoordinated = false) {
       clearTimeout,
       console,
     });
+    if (uncoordinated && name === '@/lib/auth-refresh-lock') {
+      const actual = loadedModule.exports as typeof import('./auth-refresh-lock');
+      loadedModule.exports = {
+        ...actual,
+        withAuthRefreshLock: (fn: (held: unknown) => unknown) =>
+          fn(Object.assign(async () => true, { owner: 'legacy' })),
+        withAuthMutation: (action: (lease: unknown) => unknown) =>
+          actual.withAuthMutation(() => action({ owner: 'legacy', expires: Date.now() + 15000 })),
+      };
+    }
     cache.set(name, loadedModule.exports);
     return loadedModule.exports;
   };
@@ -93,15 +97,15 @@ async function until(predicate: () => boolean) {
     await new Promise((resolve) => setTimeout(resolve, 1));
   }
 }
-beforeEach(() => {
+beforeEach(async () => {
   db = new IDBFactory();
   tabs = [];
   adapter = axios.defaults.adapter;
   tabs.push(realm());
   tabs.push(realm());
   const auth = tabs[0].load('@/lib/auth-storage');
-  auth.setAccessToken('old-access');
-  auth.setRefreshToken('R');
+  await auth.setAccessToken('old-access');
+  await auth.setRefreshToken('R');
 });
 afterEach(() => {
   axios.defaults.adapter = adapter;
@@ -141,8 +145,8 @@ it('a delayed losing refresh failure cannot clear the winning generation', async
   tabs.push(realm(true));
   tabs.push(realm(true));
   const auth = tabs[0].load('@/lib/auth-storage');
-  auth.setAccessToken('old-access');
-  auth.setRefreshToken('R');
+  await auth.setAccessToken('old-access');
+  await auth.setRefreshToken('R');
   const winner = defer<void>();
   const loser = defer<void>();
   let refreshes = 0;
@@ -186,10 +190,10 @@ for (const action of ['logout', 'replace-account']) {
     const rejected = assert.rejects(pending, (error: unknown) => axios.isCancel(error));
     await until(() => rotated);
     const auth = tabs[1].load('@/lib/auth-storage');
-    auth.removeAuthTokens();
+    await auth.removeAuthTokens();
     if (action === 'replace-account') {
-      auth.setAccessToken('other-access');
-      auth.setRefreshToken('other-refresh');
+      await auth.setAccessToken('other-access');
+      await auth.setRefreshToken('other-refresh');
     }
     gate.resolve();
     await rejected;
@@ -218,7 +222,7 @@ it('keeps a replacement login when an old protected request returns 401', async 
   );
   await until(() => started);
   const auth = tabs[1].load('@/lib/auth-storage');
-  auth.setAccessToken('other-access');
+  await auth.setAccessToken('other-access');
   gate.resolve();
   await rejected;
   assert.equal(auth.getAccessToken(), 'other-access');
@@ -284,3 +288,93 @@ for (const fails of [false, true]) {
     }
   );
 }
+
+async function oidcLogin(tab: ReturnType<typeof realm>) {
+  const candidates = [
+    resolve(__dirname, '../../../xinference/api/oauth2/advanced/oidc.py'),
+    resolve(__dirname, '../../../../third_party/xinference/xinference/api/oauth2/advanced/oidc.py'),
+  ];
+  const source = readFileSync(candidates.find((path) => existsSync(path))!, 'utf8');
+  const script = source
+    .split('    html = f"""')[1]
+    .split('"""')[0]
+    .split('<script>')[1]
+    .split('</script>')[0]
+    .replaceAll('{access_token}', 'oidc-access')
+    .replaceAll('{refresh_token}', 'oidc-refresh')
+    .replaceAll('{session_id}', 'oidc-session')
+    .replaceAll('{{', '{')
+    .replaceAll('}}', '}');
+  const location = { href: '/callback' };
+  runInNewContext(script, {
+    indexedDB: db,
+    localStorage: tab.window.localStorage,
+    document: tab.window.document,
+    window: { location },
+  });
+  await until(() => location.href === '/');
+}
+for (const action of ['logout', 'password-login', 'oidc-login']) {
+  it(
+    'serializes ' + action + ' started after refresh validation but before its first write',
+    async () => {
+      axios.defaults.adapter = async (config) => {
+        if (config.url?.endsWith('/v1/auth/refresh'))
+          return response(config, { access_token: 'new-access', refresh_token: 'R1' });
+        if (config.headers.Authorization === 'Bearer old-access') throw unauthorized(config);
+        return response(config, { ok: true });
+      };
+      const prototype = Object.getPrototypeOf(tabs[0].window.localStorage);
+      const original = prototype.setItem;
+      let competing: Promise<unknown> | undefined;
+      prototype.setItem = function (this: Storage, key: string, value: string) {
+        if (key === 'refresh_token' && value === 'R1' && !competing) {
+          const auth = tabs[1].load('@/lib/auth-storage');
+          competing =
+            action === 'logout'
+              ? auth.removeAuthTokens()
+              : action === 'password-login'
+                ? auth.setAuthTokens('other-access', 'other-refresh')
+                : oidcLogin(tabs[1]);
+        }
+        return original.call(this, key, value);
+      };
+      try {
+        const pending = tabs[0]
+          .load('@/lib/request')
+          .default.get('/protected')
+          .catch(() => undefined);
+        await until(() => Boolean(competing));
+        await competing;
+        await pending;
+        const auth = tabs[0].load('@/lib/auth-storage');
+        assert.equal(
+          auth.getAccessToken(),
+          action === 'logout'
+            ? undefined
+            : action === 'password-login'
+              ? 'other-access'
+              : 'oidc-access'
+        );
+        assert.equal(
+          auth.getRefreshToken(),
+          action === 'logout'
+            ? undefined
+            : action === 'password-login'
+              ? 'other-refresh'
+              : 'oidc-refresh'
+        );
+      } finally {
+        prototype.setItem = original;
+      }
+    }
+  );
+}
+it('validates a queued 401 cleanup inside the same mutation boundary as a new login', async () => {
+  const auth = tabs[0].load('@/lib/auth-storage');
+  const expected = auth.getAuthSnapshot();
+  await tabs[1].load('@/lib/auth-storage').setAuthTokens('other-access', 'other-refresh');
+  assert.equal(await auth.removeAuthTokens(expected), undefined);
+  assert.equal(auth.getAccessToken(), 'other-access');
+  assert.equal(auth.getRefreshToken(), 'other-refresh');
+});

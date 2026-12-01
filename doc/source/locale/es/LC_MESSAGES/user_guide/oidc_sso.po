@@ -210,3 +210,7 @@ msgstr ""
 "sesión con contraseña local y el cambio de contraseña no se aplican a "
 "ellos."
 
+
+#: ../../source/user_guide/oidc_sso.rst
+msgid "OIDC login follows the shared-tab sign-out and upgrade behavior described in :ref:`browser_login_sessions`."
+msgstr "El acceso con OIDC sigue el comportamiento de cierre de sesión entre pestañas y actualización descrito en :ref:`browser_login_sessions`."

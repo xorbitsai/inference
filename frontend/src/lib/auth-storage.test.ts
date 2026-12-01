@@ -1,24 +1,27 @@
 /* eslint-disable @typescript-eslint/no-require-imports -- Load storage after jsdom. */
 import assert from 'node:assert/strict';
+import { indexedDB } from 'fake-indexeddb';
 import { it } from 'node:test';
 // @ts-expect-error -- jsdom has no declarations in this dependency tree.
 import { JSDOM } from 'jsdom';
 const dom = new JSDOM('', { url: 'http://localhost' });
 Object.assign(globalThis, { window: dom.window, Event: dom.window.Event });
+Object.defineProperty(window, 'indexedDB', { configurable: true, value: indexedDB });
 const { getAccessToken, getRefreshToken, setAccessToken, setRefreshToken, removeAuthTokens } =
   require('./auth-storage') as typeof import('./auth-storage');
 
-it('shares access and refresh credentials with a new tab that has an empty session', () => {
-  setAccessToken('access');
-  setRefreshToken('refresh');
+it('shares access and refresh credentials with a new tab that has an empty session', async () => {
+  await setAccessToken('access');
+  await setRefreshToken('refresh');
   const secondTab = new JSDOM('', { url: 'http://localhost' });
+  Object.defineProperty(secondTab.window, 'indexedDB', { value: indexedDB });
   Object.defineProperty(secondTab.window, 'localStorage', { value: dom.window.localStorage });
   Object.assign(globalThis, { window: secondTab.window });
   try {
     assert.equal(secondTab.window.sessionStorage.length, 0);
     assert.equal(getAccessToken(), 'access');
     assert.equal(getRefreshToken(), 'refresh');
-    removeAuthTokens();
+    await removeAuthTokens();
     assert.equal(dom.window.localStorage.getItem('token'), null);
     assert.equal(dom.window.localStorage.getItem('refresh_token'), null);
   } finally {
@@ -27,11 +30,41 @@ it('shares access and refresh credentials with a new tab that has an empty sessi
   }
 });
 
-it('does not resurrect an old tab session after shared logout', () => {
+it('does not resurrect an old tab session after shared logout', async () => {
   window.sessionStorage.setItem('token', 'old-access');
   window.sessionStorage.setItem('refresh_token', 'old-refresh');
-  removeAuthTokens();
+  await removeAuthTokens();
   assert.equal(getAccessToken(), undefined);
   assert.equal(getRefreshToken(), undefined);
   window.sessionStorage.clear();
+});
+
+it('deletes credentials and completes logout when marker writes would exceed storage quota', async (context) => {
+  await setAccessToken('valid-access');
+  await setRefreshToken('valid-refresh');
+  const prototype = Object.getPrototypeOf(window.localStorage);
+  const original = prototype.setItem;
+  const writes = context.mock.method(
+    prototype,
+    'setItem',
+    function (this: Storage, key: string, value: string) {
+      if (key === 'xinference_auth_session')
+        throw new dom.window.DOMException('Storage full', 'QuotaExceededError');
+      return original.call(this, key, value);
+    }
+  );
+  let changes = 0;
+  const changed = () => changes++;
+  window.addEventListener('xinference-auth-change', changed);
+  try {
+    const removed = await removeAuthTokens();
+    assert.equal(removed?.refreshToken, 'valid-refresh');
+    assert.equal(getAccessToken(), undefined);
+    assert.equal(getRefreshToken(), undefined);
+    assert.equal(window.localStorage.getItem('xinference_auth_session'), null);
+    assert.equal(changes, 1);
+    assert.equal(writes.mock.callCount(), 0);
+  } finally {
+    window.removeEventListener('xinference-auth-change', changed);
+  }
 });

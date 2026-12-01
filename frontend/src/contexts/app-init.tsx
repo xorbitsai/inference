@@ -68,7 +68,7 @@ export default function AppInit() {
       setClusterAuth(clusterAuth);
       // no_auth (login not required)
       if (clusterAuth?.auth === false) {
-        setNoAuthToken();
+        await setNoAuthToken();
         if (pathname === LOGIN_PATH || pathname === SETUP_PATH) router.push('/');
         fetchGlobalAfterAuth();
         return;

@@ -11,7 +11,7 @@ import { Form } from '@/components/ui/form';
 import { useForm } from '@/hooks/use-form';
 import request from '@/lib/request';
 import { decodeJwtPayload, getApiUrl } from '@/lib/utils';
-import { removeAuthTokens, setAccessToken, setRefreshToken } from '@/lib/auth-storage';
+import { removeAuthTokens, setAuthTokens } from '@/lib/auth-storage';
 import { getBrandingFromEnv } from '@/lib/branding';
 import { useI18n } from '@/contexts/i18n-context';
 import { useGlobal } from '@/contexts/global-context';
@@ -69,13 +69,8 @@ export default function LoginPage() {
     try {
       const res = await request.post<TokenResponse>('/token', values);
       if (res?.access_token) {
+        await setAuthTokens(res.access_token, res.refresh_token);
         toast.success(t('common.loginSuccess'));
-
-        setAccessToken(res.access_token);
-
-        if (res.refresh_token) {
-          setRefreshToken(res.refresh_token);
-        }
 
         if (res.must_change_password) {
           const payload = decodeJwtPayload(res.access_token);
@@ -96,11 +91,11 @@ export default function LoginPage() {
     }
   };
 
-  const handlePasswordChanged = () => {
+  const handlePasswordChanged = async () => {
     setChangePasswordOpen(false);
     setChangePasswordUserId(null);
     // Password changes revoke both access and refresh tokens. Log in again.
-    removeAuthTokens();
+    await removeAuthTokens();
     form.resetFields();
   };
 

@@ -33,7 +33,9 @@ Object.assign(globalThis, {
 require('@/lib/auth-refresh-lock');
 require.cache[require.resolve('@/lib/auth-refresh-lock')]!.exports = {
   withAuthRefreshLock: (action: (held: () => Promise<boolean>) => Promise<unknown>) =>
-    action(async () => true),
+    action(Object.assign(async () => true, { owner: 'test' })),
+  withAuthMutation: (action: (lease: { owner: string; expires: number }) => unknown) =>
+    Promise.resolve(action({ owner: 'test', expires: Date.now() + 15000 })),
 };
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: dom.window.navigator });
 let compactMode = false;

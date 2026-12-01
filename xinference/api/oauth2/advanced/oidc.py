@@ -230,11 +230,35 @@ async def oidc_callback(request: Request) -> Response:
     session_id = secrets.token_urlsafe(24)
     html = f"""
     <html><body><script>
-    localStorage.setItem('xinference_auth_session', '{session_id}');
-    localStorage.setItem('token', '{access_token}');
-    localStorage.setItem('refresh_token', '{refresh_token}');
-    document.cookie = 'token={access_token}; path=/';
-    window.location.href = '/';
+    // Same database/store and short mutation boundary as auth-storage.ts.
+    const opening = indexedDB.open('xinference-auth-locks', 1);
+    opening.onupgradeneeded = () => opening.result.createObjectStore('locks');
+    opening.onsuccess = () => {{
+      const db = opening.result;
+      const tx = db.transaction('locks', 'readwrite');
+      tx.objectStore('locks').get('refresh').onsuccess = () => {{
+        try {{
+          localStorage.removeItem('xinference_auth_session');
+          localStorage.removeItem('token');
+          localStorage.removeItem('refresh_token');
+          localStorage.setItem('token', '{access_token}');
+          localStorage.setItem('refresh_token', '{refresh_token}');
+          localStorage.setItem('xinference_auth_session', '{session_id}');
+        }} catch (error) {{
+          localStorage.removeItem('xinference_auth_session');
+          localStorage.removeItem('token');
+          localStorage.removeItem('refresh_token');
+          tx.abort();
+        }}
+      }};
+      tx.oncomplete = () => {{
+        db.close();
+        document.cookie = 'token={access_token}; path=/';
+        window.location.href = '/';
+      }};
+      tx.onabort = () => {{ db.close(); window.location.href = '/'; }};
+    }};
+    opening.onerror = () => {{ window.location.href = '/'; }};
     </script></body></html>
     """
     return HTMLResponse(content=html)

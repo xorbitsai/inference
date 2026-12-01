@@ -65,6 +65,9 @@ Login flow
   verifies the ID token signature against the provider's published JWKS,
   issues its own access and refresh tokens, and redirects to the web UI.
 
+OIDC login follows the shared-tab sign-out and upgrade behavior described in
+:ref:`browser_login_sessions`.
+
 User provisioning and permissions
 ==================================
 

@@ -36,6 +36,11 @@ interface TokenResponse {
   refresh_token?: string;
 }
 
+export interface UnauthorizedNotification {
+  message?: string;
+  auth?: AuthSnapshot;
+}
+
 export interface AuthBanNotification {
   kind: 'ip' | 'key';
   remainingSeconds?: number;
@@ -96,8 +101,16 @@ async function performRefresh(expected: AuthSnapshot): Promise<string> {
         if (!(await ownsLock())) throw new axios.CanceledError('Refresh lease expired');
         const accessToken = response.data?.access_token;
         if (!accessToken) throw new Error('Missing access token');
-        if (!publishRefreshedTokens(expected, accessToken, response.data?.refresh_token)) {
-          return replacementAccessToken(expected);
+        if (
+          !(await publishRefreshedTokens(
+            expected,
+            accessToken,
+            response.data?.refresh_token,
+            ownsLock.owner
+          ))
+        ) {
+          if (!isCurrentAuth(expected)) return replacementAccessToken(expected);
+          throw new axios.CanceledError('Refresh ownership lost');
         }
         return accessToken;
       } catch (error) {
@@ -151,7 +164,11 @@ requestInstance.interceptors.request.use(
     if (config.noTimeout) {
       config.timeout = 0;
     }
-    config._auth = getAuthSnapshot();
+    const current = getAuthSnapshot();
+    if (config._retry && config._auth?.session !== current.session) {
+      throw new axios.CanceledError('Login changed before request retry');
+    }
+    config._auth = current;
     const token = config._auth.accessToken;
     if (!token || token === NO_AUTH) {
       return config;
@@ -254,7 +271,10 @@ requestInstance.interceptors.response.use(
         }
         /** trigger only once */
         if (requestManager.canHandle401()) {
-          eventBus.emit(RequestEvents.UNAUTHORIZED, errorMessage);
+          eventBus.emit<UnauthorizedNotification>(RequestEvents.UNAUTHORIZED, {
+            message: errorMessage,
+            auth: originalRequest?._auth,
+          });
         }
         break;
       }

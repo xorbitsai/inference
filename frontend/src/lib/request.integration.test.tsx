@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-require-imports -- Initialize browser globals before UI modules. */
 import assert from 'node:assert/strict';
+import { indexedDB } from 'fake-indexeddb';
 import { afterEach, beforeEach, it, mock } from 'node:test';
 import React, { act } from 'react';
 import axios, { AxiosError } from 'axios';
@@ -24,8 +25,11 @@ Object.assign(globalThis, {
 require('@/lib/auth-refresh-lock');
 require.cache[require.resolve('@/lib/auth-refresh-lock')]!.exports = {
   withAuthRefreshLock: (action: (held: () => Promise<boolean>) => Promise<unknown>) =>
-    action(async () => true),
+    action(Object.assign(async () => true, { owner: 'test' })),
+  withAuthMutation: (action: (lease: { owner: string; expires: number }) => unknown) =>
+    Promise.resolve(action({ owner: 'test', expires: Date.now() + 15000 })),
 };
+Object.defineProperty(window, 'indexedDB', { configurable: true, value: indexedDB });
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: dom.window.navigator });
 
 let responseHeaders: Record<string, string>;

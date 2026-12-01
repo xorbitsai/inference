@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-require-imports -- Load UI after jsdom. */
 import assert from 'node:assert/strict';
+import { indexedDB } from 'fake-indexeddb';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
@@ -140,9 +141,25 @@ it('hands the real OIDC callback credentials to console initialization from empt
     .split('</script>')[0]
     .replaceAll('{access_token}', 'oidc-access')
     .replaceAll('{refresh_token}', 'oidc-refresh')
-    .replaceAll('{session_id}', 'oidc-session');
+    .replaceAll('{session_id}', 'oidc-session')
+    .replaceAll('{{', '{')
+    .replaceAll('}}', '}');
   const location = { href: '/api/oidc/callback' };
-  runInNewContext(script, { localStorage: window.localStorage, document, window: { location } });
+  runInNewContext(script, {
+    indexedDB,
+    localStorage: window.localStorage,
+    document,
+    window: { location },
+  });
+  await new Promise<void>((resolve, reject) => {
+    const deadline = Date.now() + 2000;
+    const check = () => {
+      if (location.href === '/') resolve();
+      else if (Date.now() > deadline) reject(new Error('OIDC handoff timed out'));
+      else setTimeout(check, 1);
+    };
+    check();
+  });
   assert.equal(location.href, '/');
   assert.equal(window.localStorage.getItem('token'), 'oidc-access');
   assert.equal(window.localStorage.getItem('refresh_token'), 'oidc-refresh');
