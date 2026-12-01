@@ -15,6 +15,7 @@ import {
 import { Loader2, Sparkles, X } from 'lucide-react';
 import { isAxiosError } from 'axios';
 import { Button } from '@/components/ui/button';
+import { ASSISTANT_SETTINGS_CHANGED_EVENT } from '@/constants';
 import { useI18n } from '@/contexts/i18n-context';
 import request, { refreshAccessTokenIfExpiring } from '@/lib/request';
 import { cn } from '@/lib/utils';
@@ -94,41 +95,56 @@ export function AssistantWidget({
   const widgetUrl = widget?.url;
   const sessionId = widget?.sessionId;
 
+  const resetWidget = useCallback(() => {
+    sessionRequest.current?.abort();
+    sessionRequest.current = null;
+    setOpen(false);
+    setWidget(undefined);
+    setExpanded(false);
+    setChromeReady(false);
+    setError(false);
+    setSessionExpired(false);
+  }, []);
+
   useEffect(() => {
     if (!eligible) {
       setEnabled(false);
-      setOpen(false);
-      setWidget(undefined);
-      setExpanded(false);
-      setChromeReady(false);
-      setError(false);
-      setSessionExpired(false);
+      resetWidget();
       return;
     }
 
-    const availabilityRequest = new AbortController();
+    let availabilityRequest: AbortController | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
     async function checkAvailability() {
+      availabilityRequest?.abort();
+      clearTimeout(retry);
+      const current = new AbortController();
+      availabilityRequest = current;
       try {
         const status = await request.get<{ enabled: boolean; initializing?: boolean }>(
           '/v1/assistant',
-          { signal: availabilityRequest.signal, suppressGlobalError: true }
+          { signal: current.signal, suppressGlobalError: true }
         );
-        if (availabilityRequest.signal.aborted) return;
+        if (current.signal.aborted) return;
         setEnabled(status.enabled);
+        if (!status.enabled) resetWidget();
         if (status.initializing) retry = setTimeout(checkAvailability, 2000);
       } catch {
         // Older servers can serve this static bundle without the assistant API.
       }
     }
     void checkAvailability();
+    window.addEventListener(ASSISTANT_SETTINGS_CHANGED_EVENT, checkAvailability);
+    window.addEventListener('focus', checkAvailability);
     return () => {
-      availabilityRequest.abort();
+      availabilityRequest?.abort();
       clearTimeout(retry);
+      window.removeEventListener(ASSISTANT_SETTINGS_CHANGED_EVENT, checkAvailability);
+      window.removeEventListener('focus', checkAvailability);
       sessionRequest.current?.abort();
       sessionRequest.current = null;
     };
-  }, [eligible]);
+  }, [eligible, resetWidget]);
 
   async function openWidget() {
     if (sessionRequest.current) return;
@@ -156,15 +172,9 @@ export function AssistantWidget({
   }
 
   const closeWidget = useCallback(() => {
-    sessionRequest.current?.abort();
-    sessionRequest.current = null;
-    setOpen(false);
-    setWidget(undefined);
-    setExpanded(false);
-    setChromeReady(false);
-    setSessionExpired(false);
+    resetWidget();
     requestAnimationFrame(() => triggerRef.current?.focus());
-  }, []);
+  }, [resetWidget]);
 
   useEffect(() => {
     if (!visible || !sessionId) return;

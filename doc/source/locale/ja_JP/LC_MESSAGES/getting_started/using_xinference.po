@@ -70,3 +70,15 @@ msgstr ""
 "にはローカル起動と同じモデル設定を渡せます。ワーカーの選択には ``model.worker_ip``、Xagent が Xinference "
 "に接続するアドレスには ``xinference_url``、ウィジェットに専用の公開アドレスがある場合は ``xagent_widget_url`` "
 "を設定します。同じバインディングファイルとエンドポイントを指定して setup を再実行すると、リソースを再利用できます。"
+
+#: getting_started/using_xinference.rst:477
+msgid "After setup, open **System Settings > AI Assistant** as an administrator. The default model is Qwen3.5 0.8B (Q4_K_M). You can also select a running language model that supports tool calling. After Xinference switches to that instance, Xinference stops the dedicated model and pauses its autostart. Switch back to the default to start the dedicated model again. If a reused instance is no longer running, the assistant reports it as unavailable."
+msgstr "セットアップ後、管理者として **システム設定 > AI アシスタント** を開きます。既定のモデルは Qwen3.5 0.8B（Q4_K_M）です。ツール呼び出しに対応する実行中の言語モデルも選択できます。Xinference がそのインスタンスに切り替わると、Xinference は専用モデルを停止し、自動起動を一時停止します。既定の設定に戻すと、専用モデルが再び起動します。再利用中のインスタンスが停止すると、アシスタントは利用できないことを表示します。"
+
+#: ../../getting_started/using_xinference.rst:484
+msgid "Xagent uses the same model endpoint when Xinference switches instances. Set ``model_alias`` in the assistant YAML to change its model ID. ``context_window`` sets the context exposed to Xagent and defaults to the dedicated model's runtime context. A reused instance must support that context per request."
+msgstr "Xinference がインスタンスを切り替えても、Xagent は同じモデルエンドポイントを使用します。アシスタントの YAML で ``model_alias`` を設定するとモデル ID を変更できます。``context_window`` は Xagent に公開するコンテキスト長で、既定では専用モデルの実行時コンテキスト長を使用します。再利用するインスタンスは、この長さをリクエストごとにサポートする必要があります。"
+
+#: getting_started/using_xinference.rst:498
+msgid "If model selection reports an older serving process after a zero-downtime upgrade, relaunch that model with the current Xinference version."
+msgstr "無停止アップグレード後、モデル選択時に古いモデルプロセスが報告された場合は、現在のバージョンの Xinference でそのモデルを起動し直してください。"

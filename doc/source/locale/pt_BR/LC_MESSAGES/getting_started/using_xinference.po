@@ -740,3 +740,15 @@ msgstr ""
 "Xinference e ``xagent_widget_url`` se o Widget tiver um endereço público "
 "próprio. Execute setup novamente com o mesmo arquivo de vinculação e os "
 "mesmos endpoints para reutilizar os recursos."
+
+#: getting_started/using_xinference.rst:477
+msgid "After setup, open **System Settings > AI Assistant** as an administrator. The default model is Qwen3.5 0.8B (Q4_K_M). You can also select a running language model that supports tool calling. After Xinference switches to that instance, Xinference stops the dedicated model and pauses its autostart. Switch back to the default to start the dedicated model again. If a reused instance is no longer running, the assistant reports it as unavailable."
+msgstr "Após a configuração, abra **Configurações do sistema > Assistente de IA** como administrador. O modelo padrão é Qwen3.5 0.8B (Q4_K_M). Você também pode selecionar um modelo de linguagem em execução que aceite chamadas de ferramentas. Depois que o Xinference muda para essa instância, o Xinference interrompe o modelo dedicado e pausa sua inicialização automática. Volte ao modelo padrão para iniciar o dedicado novamente. Se a instância reutilizada parar, o assistente a indica como indisponível."
+
+#: ../../getting_started/using_xinference.rst:484
+msgid "Xagent uses the same model endpoint when Xinference switches instances. Set ``model_alias`` in the assistant YAML to change its model ID. ``context_window`` sets the context exposed to Xagent and defaults to the dedicated model's runtime context. A reused instance must support that context per request."
+msgstr "O Xagent usa o mesmo endpoint de modelo quando o Xinference troca de instância. Defina ``model_alias`` no YAML do assistente para alterar o ID do modelo. ``context_window`` define o contexto exposto ao Xagent e, por padrão, usa o contexto em tempo de execução do modelo dedicado. A instância reutilizada deve aceitar esse contexto por solicitação."
+
+#: getting_started/using_xinference.rst:498
+msgid "If model selection reports an older serving process after a zero-downtime upgrade, relaunch that model with the current Xinference version."
+msgstr "Se a seleção de modelos indicar um processo de modelo de uma versão anterior após uma atualização sem interrupção, reinicie esse modelo com a versão atual do Xinference."

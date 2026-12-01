@@ -677,3 +677,15 @@ msgstr ""
 "``model.worker_ip`` 选择 Worker，通过 ``xinference_url`` 指定 Xagent 访问 Xinference "
 "的地址。Widget 有独立的公开地址时，设置 ``xagent_widget_url``。使用同一个绑定文件和相同的端点再次运行 "
 "setup，即可复用已有资源。"
+
+#: getting_started/using_xinference.rst:477
+msgid "After setup, open **System Settings > AI Assistant** as an administrator. The default model is Qwen3.5 0.8B (Q4_K_M). You can also select a running language model that supports tool calling. After Xinference switches to that instance, Xinference stops the dedicated model and pauses its autostart. Switch back to the default to start the dedicated model again. If a reused instance is no longer running, the assistant reports it as unavailable."
+msgstr "完成配置后，以管理员身份打开 **系统设置 > AI 助手**。默认模型为 Qwen3.5 0.8B（Q4_K_M）。也可以选择已在运行且支持工具调用的语言模型。切换到所选实例后，Xinference 会停止专用模型并暂停其自动启动。切回默认选项会重新启动专用模型。如果复用的实例停止运行，助手会显示它不可用。"
+
+#: ../../getting_started/using_xinference.rst:484
+msgid "Xagent uses the same model endpoint when Xinference switches instances. Set ``model_alias`` in the assistant YAML to change its model ID. ``context_window`` sets the context exposed to Xagent and defaults to the dedicated model's runtime context. A reused instance must support that context per request."
+msgstr "Xinference 切换实例时，Xagent 始终使用同一个模型端点。在助手 YAML 中设置 ``model_alias`` 可以修改模型 ID。``context_window`` 设置提供给 Xagent 的上下文长度，默认使用专用模型实际运行时的上下文长度。复用的实例每次请求必须支持该长度。"
+
+#: getting_started/using_xinference.rst:498
+msgid "If model selection reports an older serving process after a zero-downtime upgrade, relaunch that model with the current Xinference version."
+msgstr "如果零停机升级后选择模型时提示模型进程仍在运行旧版本，请用当前版本的 Xinference 重新启动该模型。"

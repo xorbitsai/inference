@@ -98,6 +98,7 @@ from ..constants import (
 )
 from ..core.event import Event, EventCollectorActor, EventType
 from ..core.exceptions import (
+    AssistantModelUnavailableError,
     InvalidAudioInputError,
     InvalidModelRequestError,
     ModelNotReadyError,
@@ -2921,6 +2922,7 @@ class RESTfulAPI(CancelMixin):
                     entry["_assistant_previous_setup_id"] = entry.get(
                         "previous_setup_id"
                     )
+                    entry["_assistant_keep_paused"] = entry.get("keep_paused")
                 else:
                     entry.pop("_assistant_setup_id", None)
             config = await (await self._get_supervisor_ref()).upsert_autostart_model(
@@ -6196,7 +6198,13 @@ class RESTfulAPI(CancelMixin):
             return await self._create_chat_completion(request, reservations)
 
     async def _create_chat_completion(
-        self, request: Request, reservations: AsyncExitStack
+        self,
+        request: Request,
+        reservations: AsyncExitStack,
+        *,
+        resolve_model: Optional[Callable[[str], Awaitable[str]]] = None,
+        minimum_context_window: Optional[int] = None,
+        expected_assistant_setup_id: Optional[str] = None,
     ) -> Response:
         raw_body = await _read_llm_request_body(request)
         routing_key = raw_body.pop("routing_key", None)
@@ -6270,9 +6278,12 @@ class RESTfulAPI(CancelMixin):
 
         has_tool_message = messages[-1].get("role") == "tool"
         model_uid = body.model
+        if resolve_model is not None:
+            model_uid = await resolve_model(model_uid)
         self._set_trace_model(model_uid)
         self._set_trace_model_type("llm")
-        self._check_model_access(request, model_uid, "LLM")
+        if resolve_model is None:
+            self._check_model_access(request, model_uid, "LLM")
         try:
             expanded_messages = await expand_chat_pdfs(messages)
         except ValueError as exc:
@@ -6304,6 +6315,13 @@ class RESTfulAPI(CancelMixin):
                 model_uid
             )
         if token_router_runtime is not None:
+            if (
+                minimum_context_window is not None
+                or expected_assistant_setup_id is not None
+            ):
+                raise HTTPException(
+                    503, "The selected model's runtime context size is unavailable."
+                )
             if not token_router_runtime.get("available"):
                 return JSONResponse(
                     content={
@@ -6404,6 +6422,12 @@ class RESTfulAPI(CancelMixin):
             {"_chat_reservation_id": reservation_id} if reserved else {}
         )
         model_call_kwargs.update(reservation_options)
+        if minimum_context_window is not None:
+            model_call_kwargs["_minimum_context_window"] = minimum_context_window
+        if expected_assistant_setup_id is not None:
+            model_call_kwargs["_expected_assistant_setup_id"] = (
+                expected_assistant_setup_id
+            )
         if is_vllm_backend:
             kwargs.pop("request_id", None)
             raw_kwargs.pop("request_id", None)
@@ -6696,6 +6720,12 @@ class RESTfulAPI(CancelMixin):
                     report_stream_failure(request, ex, FailureOrigin.MODEL_GENERATOR)
                     yield dict(data=json.dumps({"error": ex.client_message}))
                     return
+                except AssistantModelUnavailableError as ex:
+                    if iterator is None:
+                        abort_controller.mark_completed()
+                    report_stream_failure(request, ex, FailureOrigin.MODEL_GENERATOR)
+                    yield dict(data=json.dumps({"error": ex.detail}))
+                    return
                 # Note that asyncio.CancelledError does not inherit from Exception.
                 # When the user uses ctrl+c to cancel the streaming chat, asyncio.CancelledError would be triggered.
                 # See https://github.com/sysid/sse-starlette/blob/main/examples/example.py#L48
@@ -6776,6 +6806,8 @@ class RESTfulAPI(CancelMixin):
                 raise InferenceRequestRejected(
                     409, e.client_message, reason="request_id_conflict"
                 ) from e
+            except AssistantModelUnavailableError as e:
+                raise HTTPException(503, e.detail) from e
             except Exception as e:
                 e = await self._get_model_last_error(model.uid, e)
                 logger.error(e, exc_info=True)
