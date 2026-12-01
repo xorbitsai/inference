@@ -12,10 +12,10 @@ Model Abilities
    multimodal
    embed
    rerank
-   decision
    image
    audio
    video
-   world
+   decision
    3d
+   world
    flexible
