@@ -110,6 +110,28 @@ def test_shape_engine_requires_pytorch_format():
         )
 
 
+@pytest.mark.parametrize(
+    ("hub", "revision"), [("huggingface", "main"), ("modelscope", "master")]
+)
+def test_pixal3d_native_registration(hub, revision, tmp_path):
+    from xinference.model.three_d.pixal3d import Pixal3DModel
+
+    family = match_three_d_model("Pixal3D", hub)
+    assert (family.model_id, family.model_revision) == ("TencentARC/Pixal3D", revision)
+    assert family.cache_name == f"Pixal3D--{hub}"
+    description = family.to_description()
+    assert description["model_type"] == "3d"
+    assert description["model_ability"] == ["image_to_mesh"]
+    assert description["supports_mesh_texture"] is True
+    assert resolve_three_d_model_engine("Pixal3D", "NATIVE") == "native"
+
+    model = create_three_d_model_instance(
+        "pixal-test", "Pixal3D", download_hub=hub, model_path=str(tmp_path)
+    )
+    assert isinstance(model, Pixal3DModel)
+    assert model.model_family.to_description() == description
+
+
 def test_three_d_uses_default_cache_manager_for_another_matching_engine(monkeypatch):
     family = match_three_d_model(MODEL_NAME, "modelscope").copy(
         update={"model_family": "Other3D", "model_engine": "other"}

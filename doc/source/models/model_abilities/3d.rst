@@ -14,6 +14,10 @@ untextured GLB mesh (white mesh) from one reference image. This model is subject
 to the `Tencent Hunyuan 3D 2.1 Community License Agreement
 <https://huggingface.co/tencent/Hunyuan3D-2.1/blob/main/LICENSE>`_.
 
+The :ref:`Pixal3D <models_builtin_pixal3d>` adapter uses the TRELLIS.2-based
+single-image pipeline. It removes the background from opaque images, estimates
+the camera with MoGe-2, and exports either a white mesh or a PBR-textured GLB.
+
 Launch
 ------
 
@@ -100,6 +104,40 @@ the gated `DINOv3 <https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd168
 and `RMBG-2.0 <https://huggingface.co/briaai/RMBG-2.0>`_ repositories. Check the
 RMBG-2.0 terms for your intended use with either hub.
 
+Launch Pixal3D
+--------------
+
+Install the CUDA extensions from the official
+`TRELLIS.2 setup instructions <https://github.com/microsoft/TRELLIS.2#installation>`_
+and the additional dependencies listed in the
+`Pixal3D installation instructions <https://github.com/TencentARC/Pixal3D#installation>`_
+in the same Python environment as the worker. Build or install NATTEN for the
+worker's PyTorch, CUDA, GPU architecture, and Python versions.
+
+Check out `Pixal3D <https://github.com/TencentARC/Pixal3D/tree/f7cf38429b0bd264f1995f0f8743a88b1c728b94>`_
+and `NAF <https://github.com/valeoai/NAF/tree/37f2dfc180f2de53d98bd601109c0da0dd6b0f43>`_
+from their official repositories into sibling directories named ``Pixal3D`` and
+``NAF``. Set ``XINFERENCE_PIXAL3D_RUNTIME_ROOT`` to the absolute path of the
+Pixal3D checkout before starting each worker. To use the upstream low-VRAM
+1024 cascade with stage-by-stage CPU offloading, set
+``XINFERENCE_PIXAL3D_LOW_VRAM=1``. The standard mode uses the 1536 cascade.
+
+.. code-block:: bash
+
+   xinference launch \
+     --model-name Pixal3D \
+     --model-type 3d \
+     --model-engine native \
+     --model-uid pixal3d \
+     --download_hub modelscope \
+     --disable-virtual-env
+
+The cache reads the single-image ``pipeline.json`` to select the main
+checkpoints. DINOv3, RMBG-2.0, and MoGe-2 use ModelScope when their required
+files are available there and fall back to Hugging Face when files are missing.
+NAF uses its official release checkpoint. The cache records the selected
+sources in ``pixal3d-sources.json``.
+
 Generate a mesh
 ---------------
 
@@ -108,7 +146,8 @@ model UID) and ``image`` (one PNG or JPEG up to 16 MiB and 4096 pixels per
 side). The bounding box of nontransparent pixels must be at least 3 pixels
 wide and 3 pixels high. Optional fields are
 ``request_id``, ``seed`` (-1 for random or an integer from 0 to 2147483647),
-and ``num_inference_steps`` (1 to 50, with 50 as the Hunyuan3D-2.1 default).
+and ``num_inference_steps`` (1 to 50, with a default of 50 for Hunyuan3D-2.1
+and 12 for Pixal3D).
 The Hunyuan3D-2.1 adapter uses an octree resolution of 256 for mesh extraction.
 The response body contains GLB bytes with media type ``model/gltf-binary``.
 If authentication is enabled, include a bearer token with ``models:read``.
@@ -143,7 +182,8 @@ cancel it. The corresponding client methods are ``get_progress`` and
 Texture generation
 ------------------
 
-Hunyuan3D-2.1 supports white meshes only. Omit ``textured`` when calling it.
+Hunyuan3D-2.1 supports white meshes. Pixal3D also supports embedded base-color
+and metallic-roughness textures with UV coordinates.
 
 If the running model description reports ``supports_mesh_texture: true``,
 add the optional multipart field ``textured=true`` or pass ``textured=True``
