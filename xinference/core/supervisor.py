@@ -228,6 +228,15 @@ def callback_for_async_launch(
     logger.debug(f"Model uid: {model_uid} async launch completes.")
 
 
+class CacheOperationNotFound(KeyError):
+    """Raised when a cache/download ``cache_uid`` is unknown to the supervisor.
+
+    Subclasses ``KeyError`` so existing callers that map lookup misses to a
+    404 keep working, while letting the REST layer tell a missing operation
+    apart from the ``RuntimeError``s that mean "conflict" (409).
+    """
+
+
 class WorkerNotRegisteredError(Exception):
     """Raised when a worker reports status but is absent from the supervisor
     registry (``_worker_address_to_worker``). Most commonly happens after a
@@ -5749,7 +5758,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     async def pause_cache_builtin_model(self, cache_uid: str) -> Dict[str, Any]:
         task = self._download_task_store.get(cache_uid)
         if task is None:
-            raise RuntimeError(f"Cache operation {cache_uid} does not exist")
+            raise CacheOperationNotFound(cache_uid)
         if task.get("status") not in ACTIVE_DOWNLOAD_STATUSES:
             raise RuntimeError(
                 f"Cache operation {cache_uid} cannot be paused from "
@@ -5806,7 +5815,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     async def resume_cache_builtin_model(self, cache_uid: str) -> Dict[str, Any]:
         task = self._download_task_store.get(cache_uid)
         if task is None:
-            raise RuntimeError(f"Cache operation {cache_uid} does not exist")
+            raise CacheOperationNotFound(cache_uid)
         if task.get("status") not in RESUMABLE_DOWNLOAD_STATUSES:
             raise RuntimeError(
                 f"Cache operation {cache_uid} cannot be resumed from "
@@ -5886,7 +5895,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 return
             if self._download_task_store.delete(cache_uid):
                 return
-            raise RuntimeError(f"Cache operation {cache_uid} is not running")
+            raise CacheOperationNotFound(cache_uid)
         self._cache_cancel_requested.add(cache_uid)
         try:
             await worker_ref.cancel_cache_model(cache_uid)
@@ -5898,7 +5907,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         """Stop a cache task and remove its task-owned Hub artifacts."""
         task = self._download_task_store.get(cache_uid)
         if task is None:
-            raise RuntimeError(f"Cache operation {cache_uid} does not exist")
+            raise CacheOperationNotFound(cache_uid)
 
         worker_ref = self._cache_uid_to_worker.get(cache_uid)
         if task.get("status") in ACTIVE_DOWNLOAD_STATUSES:

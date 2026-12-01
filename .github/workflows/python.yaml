@@ -667,6 +667,7 @@ jobs:
             xinference/api/tests/test_realtime_api.py
             xinference/client/tests
             xinference/core/tests/test_download_task_store.py
+            xinference/core/tests/test_download_management.py
             xinference/core/tests/test_monitor_config_store.py
             xinference/core/tests/test_router_assignment_store.py
             xinference/core/tests/test_router_config_store.py

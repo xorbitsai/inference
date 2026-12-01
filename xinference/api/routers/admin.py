@@ -167,6 +167,12 @@ async def _relaunch_service(
         raise HTTPException(status_code=409, detail=str(error))
 
 
+def _operation_not_found(kind: str, operation_id: str) -> HTTPException:
+    return HTTPException(
+        status_code=404, detail=f"{kind} operation {operation_id} not found"
+    )
+
+
 async def _get_service_relaunch(operation_id: str, command: str) -> JSONResponse:
     from ...deploy.api_host import host_request
 
@@ -174,8 +180,15 @@ async def _get_service_relaunch(operation_id: str, command: str) -> JSONResponse
         return JSONResponse(
             content=await host_request(command, operation_id=operation_id)
         )
-    except KeyError as error:
-        raise HTTPException(status_code=404, detail=str(error))
+    except KeyError:
+        raise _operation_not_found(
+            (
+                "Supervisor relaunch"
+                if command.startswith("supervisor")
+                else "API relaunch"
+            ),
+            operation_id,
+        )
     except RuntimeError as error:
         raise HTTPException(status_code=409, detail=str(error))
 
@@ -321,8 +334,8 @@ async def get_worker_relaunch(
         return JSONResponse(content=await supervisor.get_worker_relaunch(operation_id))
     except WorkerJournalError as error:
         raise HTTPException(status_code=503, detail=str(error))
-    except KeyError as error:
-        raise HTTPException(status_code=404, detail=str(error))
+    except KeyError:
+        raise _operation_not_found("Worker relaunch", operation_id)
 
 
 async def list_worker_relaunches(api: "RESTfulAPI" = Depends(get_api)) -> JSONResponse:
@@ -506,10 +519,14 @@ async def cancel_cache_model(
     cache_uid: str,
     api: "RESTfulAPI" = Depends(get_api),
 ) -> JSONResponse:
+    from ...core.supervisor import CacheOperationNotFound
+
     try:
         supervisor_ref = await api._get_supervisor_ref()
         await supervisor_ref.cancel_cache_builtin_model(cache_uid)
         return JSONResponse(content=None)
+    except CacheOperationNotFound:
+        raise _operation_not_found("Cache", cache_uid)
     except RuntimeError as e:
         raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
@@ -521,10 +538,14 @@ async def delete_cache_download(
     cache_uid: str,
     api: "RESTfulAPI" = Depends(get_api),
 ) -> JSONResponse:
+    from ...core.supervisor import CacheOperationNotFound
+
     try:
         supervisor_ref = await api._get_supervisor_ref()
         result = await supervisor_ref.delete_cache_builtin_model(cache_uid)
         return JSONResponse(content=result)
+    except CacheOperationNotFound:
+        raise _operation_not_found("Cache", cache_uid)
     except RuntimeError as e:
         raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
@@ -538,10 +559,14 @@ async def pause_cache_model(
     cache_uid: str,
     api: "RESTfulAPI" = Depends(get_api),
 ) -> JSONResponse:
+    from ...core.supervisor import CacheOperationNotFound
+
     try:
         supervisor_ref = await api._get_supervisor_ref()
         result = await supervisor_ref.pause_cache_builtin_model(cache_uid)
         return JSONResponse(content=result)
+    except CacheOperationNotFound:
+        raise _operation_not_found("Cache", cache_uid)
     except RuntimeError as e:
         raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
@@ -553,10 +578,14 @@ async def resume_cache_model(
     cache_uid: str,
     api: "RESTfulAPI" = Depends(get_api),
 ) -> JSONResponse:
+    from ...core.supervisor import CacheOperationNotFound
+
     try:
         supervisor_ref = await api._get_supervisor_ref()
         result = await supervisor_ref.resume_cache_builtin_model(cache_uid)
         return JSONResponse(content=result)
+    except CacheOperationNotFound:
+        raise _operation_not_found("Cache", cache_uid)
     except RuntimeError as e:
         raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
@@ -702,8 +731,8 @@ async def get_progress(
             _rpc_operation_request_id=request_id,
         )
         return JSONResponse(content=result)
-    except KeyError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    except KeyError:
+        raise _operation_not_found("Request", request_id)
     except Exception as e:
         logger.error(e, exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))

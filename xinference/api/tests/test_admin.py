@@ -523,13 +523,57 @@ async def test_get_progress_returns_progress(mock_api, mock_supervisor):
 
 
 @pytest.mark.asyncio
-async def test_get_progress_raises_400_on_key_error(mock_api, mock_supervisor):
+async def test_get_progress_returns_404_for_unknown_request(mock_api, mock_supervisor):
     mock_supervisor.get_progress_snapshot.side_effect = KeyError("req-missing")
     with pytest.raises(HTTPException) as exc_info:
         await admin.get_progress(
             request=_request(), request_id="req-missing", api=mock_api
         )
-    assert exc_info.value.status_code == 400
+    assert exc_info.value.status_code == 404
+    assert exc_info.value.detail == "Request operation req-missing not found"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "handler,method_name",
+    [
+        ("cancel_cache_model", "cancel_cache_builtin_model"),
+        ("delete_cache_download", "delete_cache_builtin_model"),
+        ("pause_cache_model", "pause_cache_builtin_model"),
+        ("resume_cache_model", "resume_cache_builtin_model"),
+    ],
+)
+async def test_cache_operations_return_404_for_unknown_uid(
+    mock_api, mock_supervisor, handler, method_name
+):
+    from xinference.core.supervisor import CacheOperationNotFound
+
+    getattr(mock_supervisor, method_name).side_effect = CacheOperationNotFound(
+        "cache-missing"
+    )
+    with pytest.raises(HTTPException) as exc_info:
+        await getattr(admin, handler)(cache_uid="cache-missing", api=mock_api)
+    assert exc_info.value.status_code == 404
+    assert exc_info.value.detail == "Cache operation cache-missing not found"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "command,kind",
+    [
+        ("get", "API relaunch"),
+        ("supervisor-get", "Supervisor relaunch"),
+    ],
+)
+async def test_get_service_relaunch_404_hides_key_error_repr(command, kind):
+    with patch(
+        "xinference.deploy.api_host.host_request",
+        new=AsyncMock(side_effect=KeyError("missing")),
+    ):
+        with pytest.raises(HTTPException) as exc_info:
+            await admin._get_service_relaunch("missing", command)
+    assert exc_info.value.status_code == 404
+    assert exc_info.value.detail == f"{kind} operation missing not found"
 
 
 @pytest.mark.asyncio

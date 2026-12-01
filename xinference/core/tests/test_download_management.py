@@ -18,7 +18,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from ..supervisor import SupervisorActor
+from ..supervisor import CacheOperationNotFound, SupervisorActor
 
 
 @pytest.mark.asyncio
@@ -326,6 +326,32 @@ async def test_cancel_worker_failure_keeps_task_and_clears_request_flag():
 
     supervisor._download_task_store.delete.assert_not_called()
     assert "cache-qwen" not in supervisor._cache_cancel_requested
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["pause", "resume", "delete"])
+async def test_unknown_cache_operation_raises_not_found(method):
+    supervisor = SupervisorActor.__new__(SupervisorActor)
+    supervisor._download_task_store = MagicMock()
+    supervisor._download_task_store.get.return_value = None
+    supervisor._cache_uid_to_worker = {}
+
+    with pytest.raises(CacheOperationNotFound, match="cache-missing"):
+        await getattr(SupervisorActor, f"{method}_cache_builtin_model")(
+            supervisor, "cache-missing"
+        )
+
+
+@pytest.mark.asyncio
+async def test_cancel_unknown_cache_operation_raises_not_found():
+    supervisor = SupervisorActor.__new__(SupervisorActor)
+    supervisor._download_task_store = MagicMock()
+    supervisor._download_task_store.delete.return_value = False
+    supervisor._cache_uid_to_worker = {}
+    supervisor._cache_uid_to_task = {}
+
+    with pytest.raises(CacheOperationNotFound, match="cache-missing"):
+        await SupervisorActor.cancel_cache_builtin_model(supervisor, "cache-missing")
 
 
 @pytest.mark.asyncio
