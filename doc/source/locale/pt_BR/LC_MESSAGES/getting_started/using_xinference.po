@@ -750,5 +750,5 @@ msgid "Xagent uses the same model endpoint when Xinference switches instances. S
 msgstr "O Xagent usa o mesmo endpoint de modelo quando o Xinference troca de instância. Defina ``model_alias`` no YAML do assistente para alterar o ID do modelo. ``context_window`` define o contexto exposto ao Xagent e, por padrão, usa o contexto em tempo de execução do modelo dedicado. A instância reutilizada deve aceitar esse contexto por solicitação."
 
 #: getting_started/using_xinference.rst:498
-msgid "If model selection reports an older serving process after a zero-downtime upgrade, relaunch that model with the current Xinference version."
-msgstr "Se a seleção de modelos indicar um processo de modelo de uma versão anterior após uma atualização sem interrupção, reinicie esse modelo com a versão atual do Xinference."
+msgid "If assistant setup or model selection reports an older serving process after a zero-downtime upgrade, relaunch that model with the current Xinference version."
+msgstr "Se a configuração do assistente ou a seleção de modelos indicar um processo de modelo de uma versão anterior após uma atualização sem interrupção, reinicie esse modelo com a versão atual do Xinference."

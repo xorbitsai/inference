@@ -96,6 +96,10 @@ from ..constants import (
     is_auth_advanced,
     is_metrics_disabled,
 )
+from ..core.assistant_settings import (
+    ASSISTANT_ADMISSION_HEADER,
+    ASSISTANT_RELAUNCH_MODEL,
+)
 from ..core.event import Event, EventCollectorActor, EventType
 from ..core.exceptions import (
     AssistantModelUnavailableError,
@@ -107,6 +111,7 @@ from ..core.exceptions import (
     RequestQueueFullError,
 )
 from ..core.http_protocol import create_hardened_http_protocol
+from ..core.model_runtime import check_assistant_chat_admission
 from ..core.replica_config import ReplicaConfig
 from ..core.rpc_context import actor_call, correlate_model_ref
 from ..core.supervisor import (
@@ -2494,12 +2499,23 @@ class RESTfulAPI(CancelMixin):
             logger.error(e, exc_info=True)
             raise HTTPException(status_code=500, detail=str(e))
 
-    async def get_model_runtime_info(self, model_uid: str) -> JSONResponse:
+    async def get_model_runtime_info(
+        self,
+        model_uid: str,
+        require_assistant_admission: Annotated[
+            bool, Header(alias=ASSISTANT_ADMISSION_HEADER, include_in_schema=False)
+        ] = False,
+    ) -> JSONResponse:
         """Xinference metadata; compatibility model and generation schemas stay unchanged."""
         try:
-            data = await (await self._get_supervisor_ref()).get_model_runtime_info(
-                model_uid
-            )
+            supervisor = await self._get_supervisor_ref()
+            if require_assistant_admission:
+                data = await supervisor.get_model_runtime_info(
+                    model_uid, require_assistant_admission=True
+                )
+            else:
+                # The unadorned call also works with a retained Supervisor.
+                data = await supervisor.get_model_runtime_info(model_uid)
             return JSONResponse(content=data)
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
@@ -6401,6 +6417,23 @@ class RESTfulAPI(CancelMixin):
             model = await require_model(
                 self._get_supervisor_ref, model_uid, self._report_error_event
             )
+        if (
+            minimum_context_window is not None
+            or expected_assistant_setup_id is not None
+        ):
+            try:
+                # The serving actor checks context again after chat admission
+                # pins the generation that will actually handle the request.
+                await xo.wait_for(
+                    check_assistant_chat_admission(model, model_uid), timeout=3
+                )
+            except AttributeError as admission_error:
+                raise HTTPException(503, ASSISTANT_RELAUNCH_MODEL) from admission_error
+            except Exception as admission_error:
+                logger.debug("Assistant chat admission check failed", exc_info=True)
+                raise HTTPException(
+                    503, "The selected assistant model is not ready."
+                ) from admission_error
         is_vllm_backend = await model.is_vllm_backend()
         if cache_session is not None:
             tag = self._cache_session_tag(request, cache_session)
