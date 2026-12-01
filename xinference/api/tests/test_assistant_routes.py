@@ -425,6 +425,24 @@ async def test_assistant_settings_are_admin_only_and_disable_existing_sessions(
         assert too_small.json()["detail"]["code"] == "assistant_model_context_too_small"
         supervisor.reconcile_assistant_default.assert_not_awaited()
         supervisor.get_model_runtime_info.return_value = {
+            "runtime_context_length": None,
+            "assistant_admission_unsupported": True,
+        }
+        retained = await client.put(
+            "/v1/assistant/settings",
+            headers=headers["admin"],
+            json={"reuse_model_uid": "shared-qwen"},
+        )
+        assert retained.status_code == 409
+        assert "Relaunch" in retained.json()["detail"]
+        supervisor.get_model_runtime_info.assert_awaited_with(
+            "shared-qwen", require_assistant_admission=True
+        )
+        supervisor.reconcile_assistant_default.assert_not_awaited()
+        assert not assistant.assistant_preferences(system_settings_path).get(
+            "reuse_model_uid"
+        )
+        supervisor.get_model_runtime_info.return_value = {
             "runtime_context_length": 32768
         }
 

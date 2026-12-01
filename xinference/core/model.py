@@ -1136,6 +1136,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             return None
         return await asyncio.to_thread(self._model.get_runtime_context_length)
 
+    async def get_assistant_runtime_context_length(self) -> Optional[int]:
+        """Report the live limit from an actor that enforces it in assistant chat."""
+        return await self.get_runtime_context_length()
+
     def get_audio_capabilities(self) -> Dict[str, Any]:
         """Describe the loaded adapter, rather than inferring from its UID."""
         self._require_ready()

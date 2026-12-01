@@ -426,6 +426,56 @@ async def test_moving_the_dedicated_uid_keeps_reuse_and_both_reservations_paused
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("owned", [True, False])
+async def test_selecting_default_rearms_only_its_exhausted_autostart(
+    tmp_path, monkeypatch, owned
+):
+    from xinference.core.assistant_settings import update_assistant_preferences
+    from xinference.core.launch_history_store import LaunchHistoryStore
+
+    path = tmp_path / "system-settings.json"
+    monkeypatch.setattr(
+        "xinference.core.supervisor.XINFERENCE_SYSTEM_SETTINGS_PATH", str(path)
+    )
+    model_uid, setup_id = "uid-1", "a" * 32
+    entry = {
+        "launch": {"model_name": "qwen3.5", "model_uid": model_uid},
+        "max_retries": 2,
+    }
+    store = LaunchHistoryStore(str(tmp_path / "launch-history.db"))
+    if owned:
+        store.claim_assistant_autostart(entry, "owner", setup_id, False)
+    else:
+        store.upsert_autostart(entry, "owner")
+
+    supervisor = _DummyAutostartRunner(model_status=None, attempts=2)
+    supervisor._autostart_lock = asyncio.Lock()
+    supervisor._autostart_store_lock = asyncio.Lock()
+    supervisor._launch_history_store = store
+    supervisor._run_in_executor = asyncio.to_thread
+    supervisor._initial_model_launches = {}
+    supervisor._schedule_autostart = MagicMock()
+    supervisor.terminate_model = AsyncMock(return_value=False)
+    supervisor._autostart_model_states["unrelated"] = {"attempts": 2}
+    update_assistant_preferences(
+        path, dedicated_model_uid=model_uid, dedicated_setup_id=setup_id
+    )
+
+    await SupervisorActor.reconcile_assistant_default(
+        supervisor, model_uid, "shared", setup_id
+    )
+    await SupervisorActor.reconcile_assistant_default(
+        supervisor, model_uid, None, setup_id
+    )
+    await supervisor._autostart_one_model(store.list_autostart()[0])
+
+    assert [item["model_uid"] for item in supervisor.launched] == (
+        [model_uid] if owned else []
+    )
+    assert supervisor._autostart_model_states["unrelated"] == {"attempts": 2}
+
+
+@pytest.mark.asyncio
 async def test_autostart_ready_model_resets_retry_attempts():
     supervisor = _DummyAutostartRunner(model_status="READY", attempts=3)
     entry = {

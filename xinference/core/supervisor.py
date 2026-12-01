@@ -2080,6 +2080,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             assistant_preferences,
             update_assistant_preferences,
         )
+        from .autostart import DEFAULT_MAX_RETRIES
 
         path = Path(XINFERENCE_SYSTEM_SETTINGS_PATH)
         async with self._autostart_lock:
@@ -2092,6 +2093,22 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     raise ValueError(
                         "Assistant setup changed. Refresh its settings and try again."
                     )
+                rearm_default = False
+                if reuse_uid is None and setup_id is not None:
+                    state = self._autostart_model_states.get(model_uid, {})
+                    attempts = state.get("attempts", 0)
+                    if attempts:
+                        entries = await self._run_in_executor(
+                            self._launch_history_store.list_autostart, None
+                        )
+                        # An ordinary autostart entry may have taken over this UID.
+                        rearm_default = any(
+                            entry.get("_assistant_setup_id") == setup_id
+                            and entry["launch"]["model_uid"] == model_uid
+                            and attempts
+                            >= entry.get("max_retries", DEFAULT_MAX_RETRIES)
+                            for entry in entries
+                        )
                 await asyncio.to_thread(
                     update_assistant_preferences,
                     path,
@@ -2101,6 +2118,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     pending_dedicated_setup_id=None,
                     reuse_model_uid=reuse_uid,
                 )
+                if rearm_default:
+                    self._autostart_model_states.pop(model_uid, None)
             if (
                 reuse_uid
                 and setup_id
@@ -10013,10 +10032,14 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             result[virtual_model_uid] = self._build_token_router_model_info(config)
         return result
 
-    async def get_model_runtime_info(self, model_uid: str) -> Dict[str, Any]:
+    async def get_model_runtime_info(
+        self, model_uid: str, *, require_assistant_admission: bool = False
+    ) -> Dict[str, Any]:
         from .model_runtime import get_model_runtime_info
 
-        return await get_model_runtime_info(self, model_uid)
+        return await get_model_runtime_info(
+            self, model_uid, require_assistant_admission=require_assistant_admission
+        )
 
     @log_async(logger=logger)
     async def describe_running_model(self, model_uid: str) -> Dict[str, Any]:

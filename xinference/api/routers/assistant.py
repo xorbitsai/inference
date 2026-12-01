@@ -262,12 +262,21 @@ def register_routes(api: RESTfulAPI) -> None:
         supervisor = await api._get_supervisor_ref()
         return await supervisor.list_assistant_reusable_models(dedicated_uid)
 
-    async def runtime_context_issue(model_uid: str, minimum: int) -> str | dict | None:
+    async def runtime_context_issue(
+        model_uid: str, minimum: int, *, require_assistant_admission: bool = False
+    ) -> str | dict | None:
         supervisor = await api._get_supervisor_ref()
         try:
-            runtime = await supervisor.get_model_runtime_info(model_uid)
+            runtime = await supervisor.get_model_runtime_info(
+                model_uid, require_assistant_admission=require_assistant_admission
+            )
         except (ValueError, ModelNotReadyError):
             runtime = {}
+        if runtime.get("assistant_admission_unsupported"):
+            return (
+                "The selected model has an older serving process. "
+                "Relaunch it with the current Xinference version before using it for the assistant."
+            )
         return assistant_context_issue(runtime.get("runtime_context_length"), minimum)
 
     async def default_model_issue(configured_model: dict) -> str | dict | None:
@@ -347,7 +356,7 @@ def register_routes(api: RESTfulAPI) -> None:
                     "context_window", ASSISTANT_MIN_CONTEXT
                 )
                 usable = reused and not await runtime_context_issue(
-                    reuse_model_uid, context_window
+                    reuse_model_uid, context_window, require_assistant_admission=True
                 )
                 model = {
                     **(reused or {"model_uid": reuse_model_uid}),
@@ -446,7 +455,9 @@ def register_routes(api: RESTfulAPI) -> None:
                         409, "Select a running language model with tool calling."
                     )
                 minimum = configured_model.get("context_window", ASSISTANT_MIN_CONTEXT)
-                issue = await runtime_context_issue(reuse_uid, minimum)
+                issue = await runtime_context_issue(
+                    reuse_uid, minimum, require_assistant_admission=True
+                )
                 if issue:
                     raise HTTPException(409, issue)
 
@@ -506,7 +517,9 @@ def register_routes(api: RESTfulAPI) -> None:
         target = assistant_model_target(model_uid, configured_model, reuse_uid)
         if reuse_uid:
             minimum = configured_model.get("context_window", ASSISTANT_MIN_CONTEXT)
-            issue = await runtime_context_issue(reuse_uid, minimum)
+            issue = await runtime_context_issue(
+                reuse_uid, minimum, require_assistant_admission=True
+            )
         else:
             issue = await default_model_issue(configured_model)
         if issue:
@@ -580,7 +593,9 @@ def register_routes(api: RESTfulAPI) -> None:
                     503, f"The selected assistant model {reuse_model_uid} is not ready."
                 )
             minimum = configured_model.get("context_window", ASSISTANT_MIN_CONTEXT)
-            issue = await runtime_context_issue(reuse_model_uid, minimum)
+            issue = await runtime_context_issue(
+                reuse_model_uid, minimum, require_assistant_admission=True
+            )
         else:
             issue = await default_model_issue(configured_model)
         if issue:

@@ -495,6 +495,9 @@ Xagent uses the same model endpoint when Xinference switches instances. Set
 sets the context exposed to Xagent and defaults to the dedicated model's
 runtime context. A reused instance must support that context per request.
 
+If model selection reports an older serving process after a zero-downtime upgrade,
+relaunch that model with the current Xinference version.
+
 .. _distributed_getting_started:
 
 Deploy Xinference In a Cluster
