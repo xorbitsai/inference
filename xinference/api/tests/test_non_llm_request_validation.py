@@ -382,6 +382,82 @@ async def test_nemotron_vllm_rerank_rejects_renderer_length_error(
 
 
 @pytest.mark.asyncio
+async def test_qwen3_vl_vllm_rerank_rejects_only_the_unsupported_request(api_client):
+    from ...model.rerank import _install
+    from ...model.rerank.rerank_family import BUILTIN_RERANK_MODELS
+    from ...model.rerank.vllm.core import VLLMRerankModel
+
+    _install()
+    family = BUILTIN_RERANK_MODELS["Qwen3-VL-Reranker-2B"][0]
+    model = VLLMRerankModel("test", "unused", family, "none", batch_size=4)
+    model.batch_interval = 0.2
+    model._qwen3_vl_reranker_template = "template"
+    score = model._model = Mock()
+    score.score.return_value = [
+        SimpleNamespace(outputs=SimpleNamespace(score=0.5), prompt_token_ids=[1])
+    ]
+    actor = ModelActor("test:123", "test:345", model, "test-rep0")  # type: ignore
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
+    api_client.model.rerank.side_effect = actor.rerank
+    image = "https://example.com/page.png"
+
+    async with api_client.client as client:
+        invalid, valid = await asyncio.gather(
+            client.post(
+                "/v1/rerank",
+                json={
+                    "model": "test",
+                    "query": "q",
+                    "documents": [{"text": "page", "image": image}],
+                },
+            ),
+            client.post(
+                "/v1/rerank",
+                json={"model": "test", "query": "q", "documents": [{"image": image}]},
+            ),
+        )
+        both_media = await client.post(
+            "/v1/rerank",
+            json={
+                "model": "test",
+                "query": {"image": image},
+                "documents": [{"image": image}],
+            },
+        )
+        null_values = [
+            (
+                await client.post(
+                    "/v1/rerank",
+                    json={"model": "test", "query": "q", "documents": [document]},
+                ),
+                f"Qwen3-VL reranker {content_type} input must be a string",
+            )
+            for document, content_type in (
+                ({"text": None}, "text"),
+                ({"image": None}, "image_url"),
+                ({"content": [{"type": "video_url", "video_url": {}}]}, "video_url"),
+            )
+        ]
+
+    assert invalid.status_code == 400, invalid.text
+    assert invalid.json() == {
+        "detail": "Qwen3-VL reranker with vLLM supports one content item per input"
+    }
+    assert valid.status_code == 200, valid.text
+    assert valid.json()["results"] == [
+        {"index": 0, "relevance_score": 0.5, "document": None}
+    ]
+    assert both_media.status_code == 400, both_media.text
+    assert "media in both query and document" in both_media.json()["detail"]
+    for document, detail in null_values:
+        assert document.status_code == 400, document.text
+        assert document.json() == {"detail": detail}
+    score.score.assert_called_once()
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_nemotron_rerank_reports_only_backend_failure(
     api_client, nemotron_rerank_predict
 ):
