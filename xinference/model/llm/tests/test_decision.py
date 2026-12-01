@@ -52,6 +52,7 @@ def test_decision_uses_first_token_logprobs(chat_template, scores):
 
     request = DecisionRequest(
         model="qwen",
+        state="",
         cache_salt="test",
         questions={
             "team": {
@@ -74,9 +75,32 @@ def test_decision_uses_first_token_logprobs(chat_template, scores):
     answer = result["answers"]["team"]
     assert answer["choice"] == "shipping"
     assert sum(answer["probabilities"].values()) == pytest.approx(1)
-    assert answer["confidence"] == pytest.approx(0.13533528)
+    assert answer["confidence"] == answer["probabilities"]["shipping"]
     assert not result["diagnostics"]["team"]["argmax_is_label"]
     assert result["usage"] == {"input_tokens": 1, "output_tokens": 1}
+
+
+@pytest.mark.parametrize("logprobs", (None, [], [None], [{}]))
+def test_decision_rejects_missing_logprobs(logprobs):
+    class Tokenizer:
+        def apply_chat_template(self, *args, **kwargs):
+            return "prompt"
+
+        def encode(self, text, **kwargs):
+            return {"prompt": [1], "promptyes": [1, 2], "promptno": [1, 3]}[text]
+
+    async def generate(prompt, label_ids):
+        yield SimpleNamespace(
+            outputs=[SimpleNamespace(token_ids=[2], logprobs=logprobs)]
+        )
+
+    request = DecisionRequest(
+        model="qwen",
+        state="",
+        questions={"urgent": {"type": "noul", "instructions": "Is it urgent?"}},
+    )
+    with pytest.raises(DecisionScoringError, match="probabilities"):
+        asyncio.run(run_decision(request, Tokenizer(), "decision-test", generate))
 
 
 def test_decision_checks_context_before_encoding_labels():
@@ -98,6 +122,7 @@ def test_decision_checks_context_before_encoding_labels():
 
     request = DecisionRequest(
         model="qwen",
+        state="",
         questions={"urgent": {"type": "noul", "instructions": "Is it urgent?"}},
     )
     with pytest.raises(ContextLengthExceeded) as error:
@@ -148,6 +173,7 @@ def test_decision_cancellation_stops_remaining_label_encodes(monkeypatch, autosc
         monkeypatch.setattr(decision, "_encode_decision_prompt", observe_worker)
         request = DecisionRequest(
             model="qwen",
+            state="",
             questions={"urgent": {"type": "noul", "instructions": "Is it urgent?"}},
         )
         args = (request, Tokenizer(), "decision-test", generate)
@@ -221,7 +247,7 @@ def test_systemone_http_route(monkeypatch):
     llm.register_routes(api)
 
     with TestClient(api._router) as client:
-        request = {"model": "loaded-qwen", "questions": {}}
+        request = {"model": "loaded-qwen", "state": "", "questions": {}}
         assert client.post("/v1/systemone", json=request).status_code == 400
         request["questions"] = {
             "urgent": {"type": "noul", "instructions": "Is it urgent?"}
@@ -270,6 +296,7 @@ def test_systemone_disconnect_aborts_the_decision_request(monkeypatch):
         body = json.dumps(
             {
                 "model": "loaded-qwen",
+                "state": "",
                 "questions": {
                     "urgent": {"type": "noul", "instructions": "Is it urgent?"}
                 },

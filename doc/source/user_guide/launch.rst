@@ -775,3 +775,20 @@ Use a vLLM 0.34.x model environment for Clef or Decision 3.0 checkpoints. Regist
             "billing": {"type": "noul", "instructions": "Is this about billing?"}
         },
     )
+
+
+LLM decisions
+-------------
+
+Text-only requests can use the same System One endpoint with a running LLM that
+advertises the ``decision`` capability. The LLM path requires a vLLM engine with
+``logprob_token_ids`` support and returns HTTP 501 when decision inference is
+unavailable. Choice questions accept 2 to 26 options as a list of labels or a
+mapping from labels to descriptions.
+
+LLM probabilities are normalized over the allowed answer labels, and
+``confidence`` is the highest of those probabilities. For score questions,
+``score`` is the probability-weighted mean of the zero-based level indices.
+``diagnostics.label_mass`` reports the total model probability assigned to the
+allowed labels before normalization. Use it with ``argmax_is_label`` to interpret
+cases where the model favored a token outside the allowed answers.

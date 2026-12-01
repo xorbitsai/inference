@@ -27,12 +27,20 @@ class DecisionQuestion(BaseModel):
 
     @model_validator(mode="after")
     def validate_criteria(self) -> DecisionQuestion:
+        if self.type == "choice" and isinstance(self.criteria, list):
+            if len(set(self.criteria)) != len(self.criteria):
+                raise ValueError("choice labels must be unique")
+            self.criteria = dict.fromkeys(self.criteria)
         if self.type == "choice" and not (
-            isinstance(self.criteria, dict) and 1 <= len(self.criteria) <= 255
+            isinstance(self.criteria, dict) and 2 <= len(self.criteria) <= 26
         ):
-            raise ValueError("choice requires 1 to 255 named options")
+            raise ValueError("choice requires 2 to 26 options")
+        if self.type == "choice" and self.criteria and not all(self.criteria):
+            raise ValueError("choice labels must be nonempty strings")
         if self.type == "score" and not (
-            isinstance(self.criteria, list) and 2 <= len(self.criteria) <= 10
+            isinstance(self.criteria, list)
+            and 2 <= len(self.criteria) <= 10
+            and all(self.criteria)
         ):
             raise ValueError("score requires 2 to 10 levels")
         if (
@@ -66,35 +74,18 @@ class DecisionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     model: str = Field(min_length=1)
-    state: Any = None
+    state: str | dict[str, Any] | list[Any]
     questions: dict[str, DecisionQuestion] = Field(min_length=1, max_length=64)
     instructions: str = ""
     chat_template_kwargs: dict[Literal["enable_thinking"], Literal[False]] = Field(
         default_factory=dict
     )
     cache_salt: str | None = None
-    images: list[str] | None = Field(default=None, max_length=8)
-    audio: list[str] | None = Field(default=None, max_length=8)
-    videos: list[str] | None = Field(default=None, max_length=8)
 
     @model_validator(mode="after")
     def validate_question_ids(self) -> DecisionRequest:
-        if "" in self.questions:
-            raise ValueError("question IDs must be non-empty")
-        for kind, items in (
-            ("image", self.images),
-            ("audio", self.audio),
-            ("video", self.videos),
-        ):
-            for item in items or ():
-                metadata, separator, data = item.partition(",")
-                if (
-                    not metadata.startswith(f"data:{kind}/")
-                    or not metadata.endswith(";base64")
-                    or not separator
-                    or not data
-                ):
-                    raise ValueError(f"{kind} inputs must be inline base64 data URLs")
+        if any(not 1 <= len(name) <= 100 for name in self.questions):
+            raise ValueError("question names must contain 1 to 100 characters")
         return self
 
 
@@ -135,7 +126,9 @@ def _encode_decision_prompt(
             raise asyncio.CancelledError
         full_ids = tokenizer.encode(rendered + label, add_special_tokens=False)
         if full_ids[:-1] != prompt_ids:
-            raise ValueError(f"Label {label!r} is not a single continuation token")
+            raise DecisionScoringError(
+                f"Label {label!r} is not a single continuation token"
+            )
         label_ids.append(full_ids[-1])
     return prompt_ids, label_ids
 
@@ -149,20 +142,9 @@ async def run_decision(
     chat_template: str | None = None,
     context_length: int | None = None,
 ) -> dict:
-    if request.images or request.audio or request.videos:
-        raise ValueError(
-            "Media inputs require a dedicated decision model on this endpoint"
-        )
-    if any(
-        question.type == "choice"
-        and isinstance(question.criteria, dict)
-        and len(question.criteria) > len(string.ascii_uppercase)
-        for question in request.questions.values()
-    ):
-        raise ValueError("LLM choice requires 1 to 26 named options")
     state = request.state
     if not isinstance(state, str):
-        state = "" if state is None else json.dumps(state, ensure_ascii=False)
+        state = json.dumps(state, ensure_ascii=False)
     answers, diagnostics = {}, {}
     input_tokens = 0
     for name, question in request.questions.items():
@@ -195,10 +177,16 @@ async def run_decision(
         result = None
         async for result in generate(prompt, label_ids):
             pass
-        if result is None:
-            raise RuntimeError("vLLM returned no decision token")
+        if result is None or not result.outputs:
+            raise DecisionScoringError("vLLM returned no decision token")
         output = result.outputs[0]
+        if not output.token_ids or not output.logprobs:
+            raise DecisionScoringError("vLLM returned no decision token probabilities")
         logprobs = output.logprobs[0]
+        if logprobs is None or any(
+            logprobs.get(token_id) is None for token_id in label_ids
+        ):
+            raise DecisionScoringError("vLLM omitted decision label probabilities")
         scores = [logprobs[token_id].logprob for token_id in label_ids]
         peak = max(scores)
         if not math.isfinite(peak) or any(math.isnan(score) for score in scores):
@@ -212,7 +200,7 @@ async def run_decision(
         answer: dict[str, str | float | dict[str, float] | dict[str, str | None]] = {
             "type": question.type,
             "probabilities": probabilities,
-            "confidence": math.exp(peak),
+            "confidence": weights[winner] / total,
         }
         if question.type == "choice":
             answer["choice"] = list(options)[winner]
@@ -223,7 +211,7 @@ async def run_decision(
             answer["legend"] = options
         answers[name] = answer
         diagnostics[name] = {
-            "label_mass": math.exp(peak) * total,
+            "label_mass": min(1.0, math.exp(peak) * total),
             "argmax_is_label": output.token_ids[0] in label_ids,
         }
         input_tokens += len(prompt_ids)

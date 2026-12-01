@@ -1,5 +1,4 @@
 # CI: linux
-import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -8,7 +7,7 @@ from xinference.core.worker import WorkerActor
 from xinference.model.custom import RegistryManager
 from xinference.model.decision.core import match_decision_spec
 from xinference.model.decision.custom import CustomDecisionFamily, registry
-from xinference.model.llm.decision import DecisionRequest, run_decision
+from xinference.model.llm.decision import DecisionRequest
 
 
 @pytest.mark.asyncio
@@ -62,40 +61,35 @@ async def test_custom_decision_registration_and_lookup(monkeypatch, tmp_path):
         match_decision_spec("dedicated")
 
 
-def test_decision_media_must_be_inline():
-    with pytest.raises(ValueError, match="inline base64 data URLs"):
-        DecisionRequest(
-            model="dedicated",
-            questions={
-                "document": {"type": "noul", "instructions": "Is it a receipt?"}
-            },
-            images=["https://example.com/photo.jpg"],
-        )
-
-
-def test_choice_limit_depends_on_decision_backend():
-    criteria = {f"option-{i}": None for i in range(255)}
-    questions = {
-        "team": {
-            "type": "choice",
-            "instructions": "Choose a team",
-            "criteria": criteria,
-        }
+def test_llm_decision_request_contract():
+    question = {"type": "choice", "instructions": "Choose a team"}
+    payload = {
+        "model": "qwen",
+        "state": {},
+        "questions": {"team": {**question, "criteria": ["billing", "shipping"]}},
     }
-    request = DecisionRequest(model="d3", questions=questions)
-    assert request.model_dump()["questions"]["team"]["criteria"] == criteria
-    with pytest.raises(ValueError, match="LLM choice requires 1 to 26"):
-        asyncio.run(
-            run_decision(
-                request,
-                None,
-                "decision-test",
-                lambda *_: pytest.fail("Unexpected inference"),
+    assert DecisionRequest(**payload).questions["team"].criteria == {
+        "billing": None,
+        "shipping": None,
+    }
+    with pytest.raises(ValueError, match="Extra inputs"):
+        DecisionRequest(**payload, images=["data:image/png;base64,AAAA"])
+    for count in (1, 27):
+        with pytest.raises(ValueError, match="2 to 26 options"):
+            DecisionRequest(
+                model="qwen",
+                state={},
+                questions={
+                    "team": {**question, "criteria": list(map(str, range(count)))}
+                },
             )
+
+
+def test_modelscope_rejects_huggingface_only_format():
+    with pytest.raises(ValueError, match="no matching engine"):
+        match_decision_spec(
+            "clef-flash", model_format="gguf", download_hub="modelscope"
         )
-    criteria["too-many"] = None
-    with pytest.raises(ValueError, match="1 to 255"):
-        DecisionRequest(model="d3", questions=questions)
 
 
 def test_decision_cleanup_uses_snapshot_after_unregister():

@@ -34,7 +34,8 @@
             "model_revision": "22b75507981345858dd152fbd9a6f8c0c4068b0a"
           },
           "modelscope": {
-            "model_id": "Cloudflare/clef-flash"
+            "model_id": "Cloudflare/clef-flash",
+            "model_revision": "b1694c80d0e1a819b669b5649c75f1a13c7adfd2"
           }
         }
       },

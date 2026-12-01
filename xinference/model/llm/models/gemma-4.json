@@ -8,7 +8,6 @@
       "zh"
     ],
     "model_ability": [
-      "decision",
       "generate",
       "chat",
       "reasoning",

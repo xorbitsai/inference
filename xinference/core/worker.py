@@ -5764,7 +5764,15 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             from ..model.decision.core import match_decision_spec
 
             model_engine = match_decision_spec(
-                model_name, model_engine, model_format, quantization
+                model_name,
+                model_engine,
+                model_format,
+                quantization,
+                download_hub=(
+                    resolve_model_download_hub(download_hub)
+                    if model_path is None
+                    else None
+                ),
             ).model_engine
         elif model_type.lower() == "3d":
             from ..model.three_d.core import resolve_three_d_model_engine
@@ -5947,7 +5955,15 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             from ..model.decision.core import decision_engine_error, match_decision_spec
 
             decision_spec = match_decision_spec(
-                model_name, model_engine, model_format, quantization
+                model_name,
+                model_engine,
+                model_format,
+                quantization,
+                download_hub=(
+                    resolve_model_download_hub(download_hub)
+                    if model_path is None
+                    else None
+                ),
             )
             model_engine = decision_spec.model_engine
             assert model_engine is not None
