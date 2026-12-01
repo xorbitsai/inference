@@ -69,6 +69,7 @@ from ..utils import (
     ChatModelMixin,
     continuous_usage_requested,
     generate_completion_chunk,
+    include_usage_requested,
     with_continuous_usage,
 )
 from ..weight_cache import WeightCachedModel
@@ -1401,6 +1402,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
     ) -> Union[ChatCompletion, AsyncGenerator[ChatCompletionChunk, None]]:
         config = dict(generate_config or {})
         continuous_usage = continuous_usage_requested(config)
+        include_usage = include_usage_requested(config)
         anthropic = config.get("_anthropic_request", False)
         self._apply_thinking_budget(config)
         if anthropic and is_forced_tool_choice(config):
@@ -1428,7 +1430,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         )
         if config.get("stream"):
             assert isinstance(completion, AsyncGenerator)
-            stream_ctx = with_continuous_usage(context, continuous_usage)
+            stream_ctx = with_continuous_usage(context, continuous_usage, include_usage)
             if tools:
                 chunks = self._async_to_tool_completion_chunks(
                     completion, stream_ctx, tools
