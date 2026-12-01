@@ -705,6 +705,45 @@ def test_launch_context_rejects_invalid_integer(monkeypatch, value):
     assert "launch_kwargs" not in calls
 
 
+@pytest.mark.parametrize(
+    "engine, engine_args",
+    [
+        ("transformers", ["--download_hub", "modelscope"]),
+        ("llama.cpp", ["--model-format", "ggufv2", "--quantization", "Q8_0"]),
+    ],
+)
+def test_launch_ocria_passes_explicit_cpu_to_client(monkeypatch, engine, engine_args):
+    from unittest.mock import Mock
+
+    client = Mock()
+    client.launch_model.return_value = "ocria"
+    client.get_instance_info.return_value = [{"status": "READY"}]
+    monkeypatch.setattr(cmdline_module, "RESTfulClient", Mock(return_value=client))
+
+    result = CliRunner().invoke(
+        model_launch,
+        [
+            "--api-key",
+            "test-key",
+            "--model-name",
+            "OCRia-1",
+            "--model-type",
+            "image",
+            "--model-engine",
+            engine,
+            *engine_args,
+            "--n-gpu",
+            "none",
+            "--device",
+            "cpu",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert client.launch_model.call_args.kwargs["n_gpu"] is None
+    assert client.launch_model.call_args.kwargs["device"] == "cpu"
+
+
 def _invoke_launch_with_instance_info(monkeypatch, instance_info):
     class DummyRESTfulClient:
         def __init__(self, base_url, api_key=None):

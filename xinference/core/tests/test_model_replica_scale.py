@@ -1343,6 +1343,41 @@ async def test_scale_up_auto_selection_skips_worker_without_gpu_capacity():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("pin_worker", [False, True])
+async def test_ocria_nano_scale_up_uses_cpu_with_legacy_auto_placement(pin_worker):
+    launch_args = {
+        "model_type": "image",
+        "model_name": "OCRia-nano-1",
+        "n_gpu": "auto",
+        "gpu_idx": [0],
+        "n_worker": 1,
+    }
+    worker = _FakeScaleWorker(
+        "worker-0:9978", launch_args, models={0: ["existing"]}, allow_share=False
+    )
+    supervisor = _make_supervisor([worker], launch_args)
+    replica_config = (
+        ReplicaConfig(devices=[DeviceConfig(worker_ip=worker.address)])
+        if pin_worker
+        else None
+    )
+
+    with pytest.raises(ValueError, match="OCRia-nano-1 is CPU-only"):
+        await supervisor.add_model_replica(
+            "demo",
+            ReplicaConfig(
+                devices=[DeviceConfig(worker_ip=worker.address, gpu_idx=[0])]
+            ),
+        )
+    assert worker.launches == []
+
+    await supervisor.add_model_replica("demo", replica_config)
+
+    assert worker.launches[0]["n_gpu"] is None
+    assert worker.launches[0]["gpu_idx"] is None
+
+
+@pytest.mark.asyncio
 async def test_scale_up_preserves_gpu_count_from_legacy_explicit_gpu_idx():
     launch_args = {"n_gpu": "auto", "gpu_idx": [0, 1], "n_worker": 1}
     full_worker = _FakeScaleWorker(

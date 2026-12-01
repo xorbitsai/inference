@@ -146,6 +146,7 @@ from .utils import (
     find_direct_reference_packages,
     find_remote_direct_reference_packages,
     get_path_size,
+    is_cpu_only_model,
     log_async,
     log_sync,
     merge_virtual_env_packages,
@@ -155,6 +156,7 @@ from .utils import (
     parse_replica_model_uid,
     purge_dir,
     rewrite_direct_url_packages_for_index,
+    validate_cpu_only_placement,
 )
 from .virtual_env_manager import VirtualEnvConflictError
 from .virtual_env_manager import VirtualEnvManager as XinferenceVirtualEnvManager
@@ -704,6 +706,14 @@ def _strip_test_envs(launch_args: dict) -> Tuple[dict, Set[str]]:
     except Exception as e:
         logger.error("_strip_test_envs unexpected error: %s", e, exc_info=True)
         return dict(launch_args), set()
+
+
+def _normalize_recovered_placement(launch_args: Dict[str, Any]) -> None:
+    if is_cpu_only_model(
+        launch_args.get("model_type"), launch_args.get("model_name", "")
+    ):
+        # Older launches could record otherwise unused GPU reservations.
+        launch_args.update(n_gpu=None, gpu_idx=None)
 
 
 def _query_gpu_occupying_pids(device_indices: list) -> Tuple[set, bool]:
@@ -3137,6 +3147,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 launch_args.pop("launch_ts", None)
                 # Strip test-injected envs from persisted launch_args
                 launch_args, _stripped = _strip_test_envs(launch_args)
+                _normalize_recovered_placement(launch_args)
                 if _stripped:
                     logger.warning(
                         "Stripped test envs on startup recovery for %s: %s",
@@ -4534,7 +4545,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         is_image = isinstance(version_info, list)
         versions = version_info if is_image else [version_info]
         for version in versions:
-            if is_image and version.get("quantization") and not version["cache_status"]:
+            if (
+                is_image
+                and (version.get("quantization") or version.get("model_hub"))
+                and not version["cache_status"]
+            ):
                 continue
             await self._cache_tracker_ref.update_cache_status(
                 self.address,
@@ -5679,9 +5694,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             if upload_progress_task is not None:
                 await upload_progress_task
 
-        model.model_family.multimodal_projector = model_kwargs.get(
-            "multimodal_projector", None
-        )
+        projector = model_kwargs.get("multimodal_projector")
+        if projector is not None:
+            model.model_family.multimodal_projector = projector
         await self.update_cache_status(model_name, model.model_family.to_version_info())
         logger.debug(
             "Model files prepared: request_id=%s, operation_uid=%s",
@@ -5872,6 +5887,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         launch_args.pop("kwargs")
         launch_args.update(kwargs)
         launch_args["launch_ts"] = int(time.time())
+        if is_cpu_only_model(model_type, model_name):
+            validate_cpu_only_placement(
+                model_name, n_gpu, gpu_idx, kwargs.get("device")
+            )
+            n_gpu = launch_args["n_gpu"] = None
+            gpu_idx = launch_args["gpu_idx"] = None
         # Keep provenance in the persisted replica launch without sending it to the engine.
         assistant_setup_id = kwargs.pop("_assistant_setup_id", None)
         autoscaling = kwargs.pop(
@@ -8189,6 +8210,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 "quantization": item.get("quantization"),
                 "model_version": item.get("model_version"),
             }
+            if "model_hub" in item:
+                cached_model["model_hub"] = item["model_hub"]
             path = item.get("model_file_location")
             cached_model["path"] = path
             real_path = get_real_path(path)
@@ -8859,6 +8882,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         # `self._model_uid_to_launch_args` keeps its `launch_ts` (used as created_ts).
         launch_args = dict(launch_args)
         launch_args.pop("launch_ts", None)
+        _normalize_recovered_placement(launch_args)
         rep_model_uid = launch_args.get("model_uid")
         origin_uid, _ = parse_replica_model_uid(rep_model_uid)
         xavier_config: Optional[Dict[str, Any]] = launch_args.get("xavier_config", None)

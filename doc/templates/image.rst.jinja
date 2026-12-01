@@ -24,7 +24,7 @@ Specifications
 
 Execute the following command to launch the model::
 
-   xinference launch --model-name {{ model_name }} --model-type image
+   xinference launch --model-name {{ model_name }} --model-type image{% if model_name == 'OCRia-nano-1' %} --n-gpu none{% endif %}
 
 {% if checkpoint_quantizations %}
 Select a checkpoint with ``--quantization``. Available values:

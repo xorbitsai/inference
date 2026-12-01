@@ -1,0 +1,56 @@
+[
+  {
+    "version": 2,
+    "model_name": "OCRia-1",
+    "model_family": "ocr",
+    "model_ability": ["ocr"],
+    "model_specs": [
+      {
+        "model_format": "pytorch",
+        "virtualenv": {
+          "packages": [
+            "transformers>=5.3.0,<6",
+            "accelerate>=1.1.0,<2",
+            "#system_torch#",
+            "#system_torchvision#"
+          ]
+        },
+        "model_src": {
+          "huggingface": {
+            "model_id": "llamaindex/OCRia-1",
+            "model_revision": "main"
+          },
+          "modelscope": {
+            "model_id": "llamaindex/OCRia-1",
+            "model_revision": "master",
+            "cache_name": "OCRia-1-modelscope"
+          }
+        }
+      },
+      {
+        "model_format": "ggufv2",
+        "model_file_name_template": "OCRia-1-{quantization}.gguf",
+        "multimodal_projector": "mmproj-OCRia-1-f16.gguf",
+        "ocr_prompt_file": "prompt.txt",
+        "virtualenv": {
+          "packages": [
+            "xllamacpp==2026.11.12815 ; #engine# == \"llama.cpp\""
+          ]
+        },
+        "model_src": {
+          "huggingface": {
+            "model_id": "llamaindex/OCRia-1-GGUF",
+            "model_revision": "main",
+            "quantizations": ["Q8_0", "BF16"]
+          },
+          "modelscope": {
+            "model_id": "llamaindex/OCRia-1-GGUF",
+            "model_revision": "master",
+            "cache_name": "OCRia-1-modelscope",
+            "quantizations": ["Q8_0", "BF16"]
+          }
+        }
+      }
+    ]
+  }
+]
