@@ -35,7 +35,10 @@ APPROVAL_STEP = next(
     step for step in JOBS["lint"]["steps"] if step.get("id") == "approval"
 )
 MATRIX_STEP = next(step for step in JOBS["lint"]["steps"] if step.get("id") == "matrix")
-MAINTAINERS = ("OWNER", "MEMBER", "COLLABORATOR")
+REVIEWER_STEP = next(
+    step for step in JOBS["changes"]["steps"] if step.get("id") == "reviewer"
+)
+APPROVAL_SCRIPT = Path(".github/scripts/python_ci_approval.py")
 TEST_STEP = next(
     step
     for step in JOBS["build_test_job"]["steps"]
@@ -144,11 +147,14 @@ class TestPythonWorkflow(unittest.TestCase):
     PYTHON_WORKFLOW_PATH = ".github/workflows/python.yaml"
 
     def run_gh_step(self, step, responses, **env):
-        if not shutil.which("jq"):
+        if "--jq" in step["run"] and not shutil.which("jq"):
             self.skipTest("the fake GitHub CLI uses jq")
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             (work / "fixtures.json").write_text(json.dumps(responses))
+            script = work / APPROVAL_SCRIPT
+            script.parent.mkdir(parents=True)
+            shutil.copyfile(ROOT / APPROVAL_SCRIPT, script)
             fake_gh = work / "gh"
             fake_gh.write_text(
                 f"#!{sys.executable}\n"
@@ -165,6 +171,12 @@ class TestPythonWorkflow(unittest.TestCase):
                 "data = fixtures[endpoint]\n"
                 "if data is None:\n"
                 "    sys.exit(1)\n"
+                "if endpoint.startswith('pulls/') and not {'--paginate', '--slurp'}.issubset(args):\n"
+                "    Path('unexpected').touch()\n"
+                "    sys.exit(1)\n"
+                "if '--jq' not in args:\n"
+                "    print(json.dumps(data))\n"
+                "    sys.exit(0)\n"
                 "sys.exit(subprocess.run(['jq', '-r', args[args.index('--jq') + 1]], "
                 "input=json.dumps(data), text=True).returncode)\n"
             )
@@ -192,48 +204,93 @@ class TestPythonWorkflow(unittest.TestCase):
             self.assertFalse((work / "unexpected").exists(), result.stderr)
             return output.read_text().strip()
 
-    def approval(self, event, reviews=()):
-        listed = None
-        if reviews is not None:
-            listed = [
-                {
-                    "user": {"login": login},
-                    "state": state,
-                    "author_association": role,
-                    "commit_id": sha,
-                }
-                for login, state, role, sha in reviews
-            ]
-        responses = (
-            {"pulls/1/reviews?per_page=100": listed}
-            if event in ("pull_request", "pull_request_review")
-            else {}
-        )
+    def approval(self, event, reviews=(), permissions=None):
+        responses = {}
+        if event in ("pull_request", "pull_request_review"):
+            pages = (
+                None
+                if reviews is None
+                else [
+                    [
+                        {
+                            "user": {"login": login},
+                            "state": state,
+                            "author_association": association,
+                            "commit_id": sha,
+                        }
+                    ]
+                    for login, state, association, sha in reviews
+                ]
+            )
+            responses["pulls/1/reviews?per_page=100"] = pages
+            for login, permission in (permissions or {}).items():
+                responses[f"collaborators/{login}/permission"] = (
+                    None if permission is None else {"permission": permission}
+                )
         return self.run_gh_step(APPROVAL_STEP, responses, EVENT_NAME=event)
 
-    def test_both_events_use_the_current_maintainer_verdict(self):
-        approval = ("yes", "APPROVED", "MEMBER", self.HEAD)
-        retained = ("yes", "APPROVED", "OWNER", "a" * 40)
-        veto = ("no", "CHANGES_REQUESTED", "COLLABORATOR", self.HEAD)
+    def test_both_events_use_current_repository_permissions(self):
+        approval = ("yes", "APPROVED", "CONTRIBUTOR", self.HEAD)
+        retained = ("yes", "APPROVED", "CONTRIBUTOR", "a" * 40)
+        veto = ("no", "CHANGES_REQUESTED", "CONTRIBUTOR", self.HEAD)
+        read_only = ("outside", "APPROVED", "MEMBER", self.HEAD)
+        reader_veto = ("outside", "CHANGES_REQUESTED", "COLLABORATOR", self.HEAD)
         cases = [
             ((), False),
             (None, False),
-            ((("outside", "APPROVED", "CONTRIBUTOR", self.HEAD),), False),
+            ((read_only,), False),
             ((approval,), True),
             ((retained,), True),
             ((retained, veto), False),
             ((approval, veto), False),
-            ((approval, veto, ("no", "DISMISSED", "COLLABORATOR", self.HEAD)), True),
+            ((approval, reader_veto), True),
+            ((approval, veto, ("no", "DISMISSED", "CONTRIBUTOR", self.HEAD)), True),
             ((approval, ("yes", "COMMENTED", "MEMBER", self.HEAD)), True),
             ((approval, ("yes", "DISMISSED", "MEMBER", self.HEAD)), False),
         ]
+        permissions = {"yes": "admin", "no": "write", "outside": "read"}
         for event in ("pull_request", "pull_request_review"):
             for reviews, approved in cases:
                 with self.subTest(event=event, reviews=reviews):
                     self.assertEqual(
-                        self.approval(event, reviews),
+                        self.approval(event, reviews, permissions),
                         f"approved={str(approved).lower()}",
                     )
+
+    def test_unreadable_permissions_do_not_override_a_possible_veto(self):
+        reviews = (
+            ("yes", "APPROVED", "CONTRIBUTOR", self.HEAD),
+            ("no", "CHANGES_REQUESTED", "CONTRIBUTOR", self.HEAD),
+        )
+        for event in ("pull_request", "pull_request_review"):
+            with self.subTest(event=event):
+                self.assertEqual(
+                    self.approval(event, reviews, {"yes": "write", "no": None}),
+                    "approved=false",
+                )
+
+    def test_submitting_reviewer_must_have_write_permission_to_start_lint(self):
+        for permission, allowed in (
+            ("admin", True),
+            ("write", True),
+            ("read", False),
+            ("none", False),
+            (None, False),
+        ):
+            response = (
+                None
+                if permission is None
+                else {"permission": permission, "role_name": "custom"}
+            )
+            with self.subTest(permission=permission):
+                self.assertEqual(
+                    self.run_gh_step(
+                        REVIEWER_STEP,
+                        {"collaborators/reviewer/permission": response},
+                        REVIEWER="reviewer",
+                    ),
+                    f"approved={str(allowed).lower()}",
+                )
 
     def test_main_and_manual_runs_test_every_python(self):
         for event in ("push", "workflow_dispatch"):
@@ -324,27 +381,31 @@ class TestPythonWorkflow(unittest.TestCase):
             with self.subTest(failure=failure):
                 self.assertEqual(self.matrix(api_failure=failure), "")
 
-    def test_only_a_maintainer_approval_starts_a_review_run(self):
+    def test_only_approved_reviews_enter_the_repository_permission_check(self):
         self.assertEqual(
             WORKFLOW[True]["pull_request_review"], {"types": ["submitted"]}
         )
         condition = " ".join(JOBS["changes"]["if"].split())
         self.assertIn(
             "(github.event_name != 'pull_request_review' ||"
-            " (github.event.review.state == 'approved' &&"
-            ' contains(fromJSON(\'["OWNER", "MEMBER", "COLLABORATOR"]\'),'
-            " github.event.review.author_association)))",
+            " github.event.review.state == 'approved')",
             condition,
         )
-        # Only qualifying approvals of the same head share a group.
+        self.assertNotIn("author_association", condition)
         self.assertEqual(
+            REVIEWER_STEP["if"], "${{ github.event_name == 'pull_request_review' }}"
+        )
+        self.assertEqual(
+            REVIEWER_STEP["env"]["REVIEWER"],
+            "${{ github.event.review.user.login || github.actor }}",
+        )
+        self.assertEqual(
+            JOBS["changes"]["outputs"]["reviewer_can_write"],
+            "${{ steps.reviewer.outputs.approved }}",
+        )
+        self.assertIn(
+            "github.event_name == 'pull_request_review' && github.run_id",
             WORKFLOW["concurrency"]["group"],
-            "${{ github.workflow }}-${{ github.event_name }}-${{"
-            " github.event_name == 'pull_request_review' &&"
-            " (github.event.review.state == 'approved' &&"
-            ' contains(fromJSON(\'["OWNER", "MEMBER", "COLLABORATOR"]\'),'
-            " github.event.review.author_association) && github.event.pull_request.head.sha"
-            " || github.run_id) || '' }}-${{ github.ref }}",
         )
         self.assertEqual(
             WORKFLOW["concurrency"]["cancel-in-progress"],
@@ -378,8 +439,10 @@ class TestPythonWorkflow(unittest.TestCase):
         self.assertIs(concurrency["cancel-in-progress"], False)
         self.assertEqual(concurrency["queue"], "max")
         self.assertEqual(
-            lint["if"],
-            "${{ github.event_name != 'pull_request_review' || needs.changes.outputs.docs_only != 'true' }}",
+            " ".join(lint["if"].split()),
+            "${{ github.event_name != 'pull_request_review' ||"
+            " (needs.changes.outputs.reviewer_can_write == 'true' &&"
+            " needs.changes.outputs.docs_only != 'true') }}",
         )
         self.assertEqual(
             lint["outputs"]["full_matrix"], "${{ steps.reserve.outputs.full_matrix }}"
