@@ -112,6 +112,7 @@ _MODEL_INFERENCE_PATHS = frozenset(
         "/v1/embeddings",
         "/v1/convert_ids_to_tokens",
         "/v1/rerank",
+        "/v1/systemone",
         "/v1/audio/embeddings",
         "/v1/audio/transcriptions",
         "/v1/audio/translations",
@@ -423,6 +424,8 @@ def _model_type_for_path(path: str) -> str:
         return "world"
     if path in ("/v1/embeddings", "/v1/convert_ids_to_tokens"):
         return "embedding"
+    if path == "/v1/systemone":
+        return "decision"
     if path == "/v1/rerank":
         return "rerank"
     if path == "/v1/flexible/infers":

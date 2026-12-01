@@ -2827,7 +2827,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         )
         for result in results:
             ret.extend(result)
-        if model_type.lower() in ("audio", "image", "world", "3d"):
+        if model_type.lower() in ("audio", "image", "world", "3d", "decision"):
             ret = _merge_model_registrations(ret, detailed)
 
         ret.sort(key=sort_helper)
@@ -2945,6 +2945,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             "audio",
             "world",
             "3d",
+            "decision",
         ):
             worker_results = await asyncio.gather(
                 *[
@@ -3239,6 +3240,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
         if model_type == "3d":
             kwargs["download_hub"] = parse_results[1]
+        if model_type == "decision":
+            quantization = parse_results[2]
         if autoscaling is not None:
             kwargs["autoscaling"] = autoscaling
         return await self.launch_builtin_model(
@@ -3246,7 +3249,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             model_name=model_name,
             model_engine=model_engine,
             model_size_in_billions=parse_results[1] if model_type == "LLM" else None,
-            model_format=parse_results[2] if model_type == "LLM" else None,
+            model_format=(
+                parse_results[2]
+                if model_type == "LLM"
+                else parse_results[1] if model_type == "decision" else None
+            ),
             quantization=quantization,
             model_type=model_type,
             replica=replica,

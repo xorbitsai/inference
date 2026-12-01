@@ -1,7 +1,10 @@
 .. _3d:
+.. _d-model-generation:
 
-3D Model Generation
-===================
+3D Model Generation (Experimental)
+==================================
+
+.. versionadded:: v5.0.0
 
 Models with the ``image_to_mesh`` ability take a reference image and return a
 GLB mesh. Launch them with the ``3d`` model type.

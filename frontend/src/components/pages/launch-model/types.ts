@@ -46,6 +46,7 @@ export type RouteModelType =
   | ModelType.LLM
   | ModelType.Embedding
   | ModelType.Rerank
+  | ModelType.Decision
   | ModelType.Image
   | ModelType.Audio
   | ModelType.Video
@@ -56,6 +57,7 @@ export type RequestModelType =
   | ModelType.LLM
   | ModelType.Embedding
   | ModelType.Rerank
+  | ModelType.Decision
   | ModelType.Image
   | ModelType.Audio
   | ModelType.Video

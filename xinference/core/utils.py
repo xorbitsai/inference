@@ -479,6 +479,10 @@ def parse_model_version(model_version: str, model_type: str) -> Tuple:
     elif model_type == "world":
         assert len(results) > 0, "World model_version parses failed!"
         return (results[0],)
+    elif model_type == "decision":
+        if len(results) != 3:
+            raise ValueError(f"Invalid decision model version: {model_version}")
+        return tuple(results)
     elif model_type == "3d":
         if len(results) != 2 or results[1] not in ("huggingface", "modelscope"):
             raise ValueError(f"Invalid 3D model version: {model_version}")

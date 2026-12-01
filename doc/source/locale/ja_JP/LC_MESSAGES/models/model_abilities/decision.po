@@ -1,0 +1,66 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-01 00:00+0000\n"
+"PO-Revision-Date: 2026-12-01 00:00+0000\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: ja_JP\n"
+"Language: ja_JP\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "Decision Models (Experimental)"
+msgstr "意思決定モデル（実験的）"
+
+msgid "A decision model answers several named questions about the same input. Clef Flash accepts a string, a JSON object or array, and one optional PNG, JPEG, or WebP image as a base64 data URL. It returns a yes/no probability, a choice with option probabilities, or a score over ordered levels."
+msgstr "意思決定モデルは、同じ入力について複数の名前付き質問に答えます。Clef Flash は文字列、JSON オブジェクトまたは配列と、任意で Base64 データ URL の PNG、JPEG、WebP 画像を 1 枚受け取ります。真偽の確率、選択肢ごとの確率、順序付き段階のスコアを返します。"
+
+msgid "Launch the model"
+msgstr "モデルを起動する"
+
+msgid "Clef Flash supports the following engines. Xinference can install their dependencies in the model's virtual environment."
+msgstr "Clef Flash は次のエンジンに対応しています。Xinference はモデルの仮想環境に依存関係をインストールできます。"
+
+msgid "Engine"
+msgstr "エンジン"
+
+msgid "Checkpoint"
+msgstr "チェックポイント"
+
+msgid "Runtime"
+msgstr "ランタイム"
+
+msgid "vLLM 0.34.0 or newer on Linux with one GPU"
+msgstr "Linux で GPU 1 台、vLLM 0.34.0 以降"
+
+msgid "SGLang 0.5.23 or newer on Linux with one GPU"
+msgstr "Linux で GPU 1 台、SGLang 0.5.23 以降"
+
+msgid "BF16 weights"
+msgstr "BF16 の重み"
+
+msgid "Transformers 5.10.2 and PyTorch 2.11 or newer"
+msgstr "Transformers 5.10.2 と PyTorch 2.11 以降"
+
+msgid "xllamacpp 2026.11.12815 or newer"
+msgstr "xllamacpp 2026.11.12815 以降"
+
+msgid "8-bit MLX"
+msgstr "8 ビット MLX"
+
+msgid "mlx-vlm 0.8.1 or newer on Apple Silicon"
+msgstr "Apple Silicon 上の mlx-vlm 0.8.1 以降"
+
+msgid "For SGLang, the static GPU memory fraction for weights and caches defaults to 0.88. Set ``--mem_fraction_static`` at launch to tune this budget."
+msgstr "SGLang では、重みとキャッシュに割り当てる GPU メモリの割合は既定で 0.88 です。この割合を変更するには、起動時に ``--mem_fraction_static`` を指定してください。"
+
+msgid "The GGUF vision projector is required for images. The built-in GGUF registration downloads it with the weights. For a local GGUF path, place the projector next to the weights."
+msgstr "画像には GGUF のビジョンプロジェクターが必要です。組み込みの GGUF 登録では重みと一緒にダウンロードします。ローカルの GGUF を使う場合は重みと同じ場所に置いてください。"
+
+msgid "Ask a decision question"
+msgstr "意思決定の質問を送る"
+
+msgid "For the Python client, use ``client.get_model(\"clef-flash\").decide(state, questions)``. The API returns an ``answers`` object keyed by question name and includes token usage. Each engine's confidence values reflect its decision implementation."
+msgstr "Python クライアントでは ``client.get_model(\"clef-flash\").decide(state, questions)`` を使います。API は質問名をキーにした ``answers`` オブジェクトとトークン使用量を返します。信頼度は各エンジンの実装に従います。"
