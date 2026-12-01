@@ -77,7 +77,6 @@ const MODEL_REGISTRATION_TYPES = [
   ModelType.Audio,
   ModelType.Video,
   ModelType.World,
-  ModelType.Decision,
   ModelType.ThreeD,
   ModelType.Flexible,
 ] as const;
