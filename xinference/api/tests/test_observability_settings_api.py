@@ -15,6 +15,7 @@
 # CI: linux
 
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -27,6 +28,7 @@ from fastapi.testclient import TestClient
 from xinference.api.routers import observability_settings, system_settings
 from xinference.core.observability_settings_store import ObservabilitySettingsStore
 from xinference.core.system_settings_store import SystemSettingsStore
+from xinference.deploy import api_host
 
 
 @pytest.fixture
@@ -42,8 +44,9 @@ def stores(tmp_path):
 
 
 @pytest.fixture
-def scoped_client(stores):
+def scoped_client(stores, monkeypatch):
     download_store, observability_store = stores
+    monkeypatch.delenv(api_host.API_HOST_ENV, raising=False)
     token_scopes = {
         "reader": {"settings:read"},
         "writer": {"settings:write"},
@@ -75,7 +78,7 @@ def scoped_client(stores):
     system_settings.register_routes(api)
     observability_settings.register_routes(api)
     app.include_router(router)
-    return TestClient(app)
+    return TestClient(app, raise_server_exceptions=False)
 
 
 def _auth_headers(token):
@@ -85,8 +88,6 @@ def _auth_headers(token):
 def test_old_service_host_keeps_settings_available_without_restart(
     scoped_client, monkeypatch
 ):
-    from xinference.deploy import api_host
-
     monkeypatch.setenv(api_host.API_HOST_ENV, "older-host")
     monkeypatch.setattr(
         api_host,
@@ -203,3 +204,146 @@ def test_observability_reset_does_not_reset_download(scoped_client, stores):
     document = json.loads(Path(download_store.path).read_text(encoding="utf-8"))
     assert document["settings"]["download_source"] == "modelscope"
     assert "observability" not in document
+
+
+def test_observability_rejects_oversized_integer_without_changing_settings(
+    scoped_client: TestClient,
+    stores: tuple[SystemSettingsStore, ObservabilitySettingsStore],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, store = stores
+    applied = SimpleNamespace()
+    monkeypatch.setitem(sys.modules, "xinference.constants", applied)
+    path = "/v1/cluster/observability_settings"
+    settings_file = Path(store.path)
+    writer = _auth_headers("writer")
+    reader = _auth_headers("reader")
+    fields = (
+        "otel_batch_export_schedule_delay",
+        "otel_max_queue_size",
+        "otel_max_export_batch_size",
+        "otel_metric_export_interval",
+        "otel_batch_export_timeout",
+        "otel_metric_export_timeout",
+    )
+    limit = 2**64 - 1
+    payload = store.get_public()
+    payload["opentelemetry"].update(dict.fromkeys(fields, limit))
+    saved = scoped_client.put(path, headers=writer, json=payload)
+    assert saved.status_code == 200
+    for name in fields:
+        assert saved.json()["opentelemetry"][name] == limit
+    assert scoped_client.get(path, headers=reader).json() == saved.json()
+    disk = settings_file.read_bytes()
+    current, runtime = store.get(), store.get_runtime()
+    applied_before = vars(applied).copy()
+    assert ObservabilitySettingsStore(store.path, environ={}).get() == current
+
+    payload["opentelemetry"].update(dict.fromkeys(fields, limit + 1))
+    rejected = scoped_client.put(path, headers=writer, json=payload)
+
+    assert rejected.status_code == 422, rejected.text
+    assert {tuple(error["loc"]) for error in rejected.json()["detail"]} == {
+        ("body", "opentelemetry", name) for name in fields
+    }
+    assert settings_file.read_bytes() == disk
+    assert store.get() == current
+    assert store.get_runtime() == runtime
+    assert vars(applied) == applied_before
+    readback = scoped_client.get(path, headers=reader)
+    assert readback.status_code == 200
+    assert readback.json() == saved.json()
+
+    schemas = scoped_client.get("/openapi.json").json()["components"]["schemas"]
+    properties = schemas["OpenTelemetrySettingsPayload"]["properties"]
+    for name in fields:
+        assert properties[name]["minimum"] == 1
+        assert str(limit) in properties[name]["description"]
+        assert properties[name].get("maximum", limit) == limit
+
+
+@pytest.mark.parametrize("flat", [False, True], ids=["nested", "legacy-flat"])
+def test_observability_get_recovers_from_oversized_saved_settings(
+    scoped_client: TestClient,
+    stores: tuple[SystemSettingsStore, ObservabilitySettingsStore],
+    flat: bool,
+) -> None:
+    _, store = stores
+    settings_file = Path(store.path)
+    path = "/v1/cluster/observability_settings"
+    reader = _auth_headers("reader")
+    field = "otel_batch_export_schedule_delay"
+    saved: dict[str, object] = {field: 2**64}
+    section = saved if flat else {"opentelemetry": saved}
+    document = {"version": 1, "settings": {}, "observability": section}
+    startup = {"XINFERENCE_OTEL_BATCH_EXPORT_SCHEDULE_DELAY": "7000"}
+    settings_file.write_text(json.dumps(document), encoding="utf-8")
+    disk = settings_file.read_bytes()
+    restarted = ObservabilitySettingsStore(str(settings_file), environ=startup)
+    scoped_client.app.state.observability_settings_store = restarted
+    response = scoped_client.get(path, headers=reader)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["opentelemetry"][field] == 7000
+    assert (
+        restarted.get_runtime().opentelemetry.otel_batch_export_schedule_delay == 7000
+    )
+    assert settings_file.read_bytes() == disk
+
+
+def test_hosted_observability_get_recovers_from_oversized_legacy_saved_settings(
+    scoped_client: TestClient,
+    legacy_observability_host,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    startup = {
+        "XINFERENCE_ENABLE_OTEL": "false",
+        "XINFERENCE_OTEL_BATCH_EXPORT_SCHEDULE_DELAY": "7000",
+        "XINFERENCE_OTLP_BASE_ENDPOINT": "http://startup:4317",
+        "XINFERENCE_OTLP_API_KEY": "base-secret-1234",
+        "XINFERENCE_OTEL_EXPORTER_OTLP_PROTOCOL": "grpc",
+    }
+    with legacy_observability_host(startup) as host:
+        store = host.observability_store
+        field = "otel_batch_export_schedule_delay"
+        payload = store.get_public()
+        payload["opentelemetry"].update(
+            {
+                field: 2**64,
+                "otlp_base_endpoint": "http://saved:4318",
+                "otlp_api_key": "save-secret-9876",
+                "otel_exporter_otlp_protocol": "http/protobuf",
+            }
+        )
+        with monkeypatch.context() as host_environment:
+            host_environment.setitem(
+                sys.modules, "xinference.constants", SimpleNamespace()
+            )
+            host.observability_settings("save", payload)
+        disk = Path(store.path).read_bytes()
+        current, runtime = store.get(), store.get_runtime()
+        assert current.opentelemetry.otel_batch_export_schedule_delay == 2**64
+
+        restarted = ObservabilitySettingsStore(store.path, environ=startup)
+        scoped_client.app.state.observability_settings_store = restarted
+        path = "/v1/cluster/observability_settings"
+        reader = _auth_headers("reader")
+        response = scoped_client.get(path, headers=reader)
+
+        assert response.status_code == 200, response.text
+        assert response.json()["opentelemetry"][field] == 7000
+        assert response.json() == {
+            **host.observability_settings("get"),
+            **store.public_dict(store.get_startup()),
+        }
+        assert Path(store.path).read_bytes() == disk
+        assert store.get() == current
+
+        rejected = scoped_client.put(
+            path, headers=_auth_headers("writer"), json=payload
+        )
+        assert rejected.status_code == 422, rejected.text
+        assert rejected.json()["detail"][0]["loc"] == ["body", "opentelemetry", field]
+        assert Path(store.path).read_bytes() == disk
+        assert store.get() == current
+        assert store.get_runtime() == runtime
