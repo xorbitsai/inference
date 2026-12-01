@@ -260,6 +260,8 @@ class VLLMRerankModel(RerankModel, BatchMixin):
     def _prepare_nemotron_batch_documents(
         self, documents: List[Any], query: Any
     ) -> List[_PreparedNemotronPrompt]:
+        from vllm.exceptions import VLLMValidationError
+
         if not documents:
             nemotron_content(query, query=True)
         prepared = []
@@ -268,7 +270,16 @@ class VLLMRerankModel(RerankModel, BatchMixin):
             # Use encode()'s renderer and tokenization defaults. Rendering
             # expands image placeholders. Use the separate processor-only
             # cache since these inputs aren't sent to the engine.
-            (rendered,) = self._model.renderer.render_cmpl([prompt], skip_mm_cache=True)
+            try:
+                (rendered,) = self._model.renderer.render_cmpl(
+                    [prompt], skip_mm_cache=True
+                )
+            except VLLMValidationError as exc:
+                # The renderer rejects text or token lists over the limit
+                # itself, before the token count below is available.
+                if getattr(exc, "parameter", None) in ("input_text", "input_tokens"):
+                    raise InvalidModelRequestError(str(exc)) from exc
+                raise
             token_count = len(rendered["prompt_token_ids"])
             max_model_len = self._model.model_config.max_model_len
             if token_count > max_model_len:

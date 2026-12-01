@@ -329,6 +329,59 @@ async def test_nemotron_rerank_rejects_input_over_the_token_limit(api_client):
 
 
 @pytest.mark.asyncio
+async def test_nemotron_vllm_rerank_rejects_renderer_length_error(
+    api_client, monkeypatch
+):
+    from ...model.rerank import _install
+    from ...model.rerank.nemotron import NEMOTRON_RERANK_MODEL_NAME
+    from ...model.rerank.rerank_family import BUILTIN_RERANK_MODELS
+    from ...model.rerank.tests.test_nemotron_rerank import (
+        install_fake_vllm,
+        renderer_rejecting_long_text,
+    )
+    from ...model.rerank.vllm.core import VLLMRerankModel
+
+    install_fake_vllm(monkeypatch)
+    _install()
+    family = BUILTIN_RERANK_MODELS[NEMOTRON_RERANK_MODEL_NAME][0]
+    model = VLLMRerankModel("test", "unused", family, "none", device="cpu")
+    model._model = SimpleNamespace(
+        model_config=SimpleNamespace(max_model_len=3),
+        renderer=SimpleNamespace(
+            render_cmpl=Mock(side_effect=renderer_rejecting_long_text(3, "input_text"))
+        ),
+        encode=Mock(
+            return_value=[
+                SimpleNamespace(
+                    outputs=SimpleNamespace(score=-1.0), prompt_token_ids=[1, 1, 1]
+                )
+            ]
+        ),
+    )
+    model._tokenizer = SimpleNamespace(
+        apply_chat_template=lambda messages, **kwargs: messages[1]["content"][0]["text"]
+    )
+    actor = ModelActor("test:123", "test:345", model, "test-rep0")  # type: ignore
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
+    api_client.model.rerank.side_effect = actor.rerank
+    async with api_client.client as client:
+        rejected = await client.post(
+            "/v1/rerank",
+            json={"model": "test", "query": "q", "documents": ["one two three four"]},
+        )
+        at_limit = await client.post(
+            "/v1/rerank",
+            json={"model": "test", "query": "q", "documents": ["one two three"]},
+        )
+    assert rejected.status_code == 400, rejected.text
+    assert "maximum context length is 3" in rejected.json()["detail"]
+    assert at_limit.status_code == 200, at_limit.text
+    model._model.encode.assert_called_once()
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_nemotron_rerank_reports_only_backend_failure(
     api_client, nemotron_rerank_predict
 ):
