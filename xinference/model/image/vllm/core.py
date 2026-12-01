@@ -17,7 +17,6 @@ import concurrent.futures
 import dataclasses
 import logging
 import random
-import re
 import threading
 import time
 import uuid
@@ -27,7 +26,12 @@ from ....core.replica_load import EngineLoad
 from ....types import LoRA
 from ....utils import dependency_import_guard
 from ...lightning import resolve_request_lightning
-from ..utils import MAX_IMAGE_SEED, handle_image_result, resolve_image_seed_list
+from ..utils import (
+    MAX_IMAGE_SEED,
+    handle_image_result,
+    parse_image_size,
+    resolve_image_seed_list,
+)
 
 if TYPE_CHECKING:
     from ..core import ImageModelFamilyV2
@@ -591,7 +595,7 @@ class VLLMDiffusionModel:
     ):
         self._raise_if_unavailable()
         assert self._model is not None
-        width, height = map(int, re.split(r"[^\d]+", size))
+        width, height = parse_image_size(size)
         generate_config: Dict[str, Any] = (
             self._model_spec.default_generate_config or {}  # type: ignore
         ).copy()

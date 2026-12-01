@@ -25,6 +25,7 @@ from ._compat import LANCZOS
 logger = logging.getLogger(__name__)
 import os
 import random
+import re
 import threading
 import time
 import uuid
@@ -32,9 +33,10 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from io import BytesIO
 from numbers import Integral
-from typing import TYPE_CHECKING, Any, List, Optional
+from typing import TYPE_CHECKING, Any, List, Optional, Tuple
 
 from ...constants import XINFERENCE_IMAGE_DIR
+from ...core.exceptions import InvalidModelRequestError
 from ...types import Image, ImageList
 
 if TYPE_CHECKING:
@@ -42,6 +44,15 @@ if TYPE_CHECKING:
 
 
 MAX_IMAGE_SEED = 2**31 - 1
+
+
+def parse_image_size(size: str) -> Tuple[int, int]:
+    """Parse a request ``size`` such as ``"1024*1024"`` or ``"1024x768"``."""
+    try:
+        width, height = map(int, re.split(r"[^\d]+", size))
+    except ValueError:
+        raise InvalidModelRequestError(f"Invalid image size: {size!r}") from None
+    return width, height
 
 
 def resolve_image_seed_list(seed: Any, n: int) -> Optional[List[int]]:

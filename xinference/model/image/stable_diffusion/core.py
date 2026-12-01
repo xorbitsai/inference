@@ -57,7 +57,7 @@ from ...lightning import resolve_request_lightning
 from ..constants import DOWNSAMPLE_FACTOR, LATENT_CHANNELS
 from ..rng import ImageRNG
 from ..sdapi import SDAPIDiffusionModelMixin
-from ..utils import handle_image_result, resolve_image_seed_list
+from ..utils import handle_image_result, parse_image_size, resolve_image_seed_list
 
 if TYPE_CHECKING:
     from ....core.progress_tracker import Progressor
@@ -1129,7 +1129,7 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
         response_format: str = "url",
         **kwargs,
     ):
-        width, height = map(int, re.split(r"[^\d]+", size))
+        width, height = parse_image_size(size)
         generate_kwargs = self._model_spec.default_generate_config.copy()  # type: ignore
         generate_kwargs.update({k: v for k, v in kwargs.items() if v is not None})
         generate_kwargs["width"], generate_kwargs["height"] = width, height
@@ -1287,7 +1287,7 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
                 image = self.pad_to_multiple(image, multiple=multiple)
 
         if size:
-            width, height = map(int, re.split(r"[^\d]+", size))
+            width, height = parse_image_size(size)
             if padding_image_to_multiple:
                 if isinstance(image, list):
                     width, height = image[0].size
@@ -1371,7 +1371,7 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
 
         if "width" not in kwargs:
             if size:
-                kwargs["width"], kwargs["height"] = map(int, re.split(r"[^\d]+", size))
+                kwargs["width"], kwargs["height"] = parse_image_size(size)
             else:
                 # /v1/images/edits sends an empty size to keep the input's size.
                 kwargs["width"], kwargs["height"] = image.size

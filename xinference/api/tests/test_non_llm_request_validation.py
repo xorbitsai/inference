@@ -612,6 +612,64 @@ async def test_modular_image_request_validation(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "operation,uploads",
+    [
+        ("generations", None),
+        ("variations", ("image",)),
+        ("inpainting", ("image", "mask_image")),
+        ("edits", ("image",)),
+    ],
+)
+async def test_diffusers_image_size_validation(api_client, operation, uploads):
+    import contextlib
+
+    from ...model.image.stable_diffusion.core import DiffusionModel
+
+    families: dict = {}
+    load_model_family_from_json("models/FLUX.1-schnell.json", families)
+    model = DiffusionModel("test", model_spec=families["FLUX.1-schnell"][0])
+    model._model = Mock()
+    model._get_model = Mock(return_value=model._model)
+    model._get_latents = Mock(return_value=None)
+    model._patch_prepare_latents = Mock(return_value=contextlib.nullcontext())
+    call_model = model._call_model = Mock(
+        return_value={"created": 0, "data": [{"b64_json": "x"}]}
+    )
+    actor = ModelActor("test:123", "test:345", model, "test-rep0")  # type: ignore
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
+    actor._get_progress_tracker_ref = AsyncMock()
+    for method in ("text_to_image", "image_to_image", "inpainting"):
+        getattr(api_client.model, method).side_effect = getattr(actor, method)
+    supervisor = api_client.api._get_supervisor_ref.return_value
+    supervisor.describe_model.return_value = {"model_name": "FLUX.1-schnell"}
+    path = f"/v1/images/{operation}"
+
+    async def post(client, size):
+        body = {"model": "test", "prompt": "a fox", "size": size}
+        if uploads is None:
+            return await client.post(path, json=body)
+        return await client.post(path, data=body, files=_uploads(uploads))
+
+    async with api_client.client as client:
+        success = await post(client, "512x768")
+        assert success.status_code == 200, success.text
+        kwargs = call_model.call_args.kwargs
+        assert (kwargs["width"], kwargs["height"]) == (512, 768)
+
+        call_model.reset_mock()
+        for size in ("abc", "1024", "512x512x2", "-512x512"):
+            response = await post(client, size)
+            assert response.status_code == 400, response.text
+            expected = size.replace("x", "*") if operation == "edits" else size
+            assert response.json() == {"detail": f"Invalid image size: {expected!r}"}
+
+    call_model.assert_not_called()
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("path,handler,payload,required", JSON_KWARGS_ENDPOINTS)
 @pytest.mark.parametrize("kwargs", [None, "{}", '{"seed": 7}'])
 async def test_valid_json_kwargs(api_client, path, handler, payload, required, kwargs):
