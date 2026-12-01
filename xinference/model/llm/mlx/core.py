@@ -79,7 +79,6 @@ from ..utils import (
     continuous_usage_requested,
     generate_completion_chunk,
     get_context_length_from_config,
-    include_usage_requested,
     normalize_response_format,
     with_continuous_usage,
 )
@@ -2461,9 +2460,6 @@ class MLXChatModel(MLXModel, ChatModelMixin):
         continuous_usage = continuous_usage_requested(
             cast(Optional[Dict[str, Any]], generate_config)
         )
-        include_usage = include_usage_requested(
-            cast(Optional[Dict[str, Any]], generate_config)
-        )
         parallel, generate_config = self._prepare_chat_controls(generate_config)
         if is_forced_tool_choice(generate_config):
             messages, config = prepare_forced_tools(
@@ -2588,9 +2584,7 @@ class MLXChatModel(MLXModel, ChatModelMixin):
                     full_text,
                 )
 
-            stream_ctx = with_continuous_usage(
-                chat_template_kwargs, continuous_usage, include_usage
-            )
+            stream_ctx = with_continuous_usage(chat_template_kwargs, continuous_usage)
             if tools:
                 result_chunks = self._async_to_tool_completion_chunks(
                     _log_streaming_chunks(), stream_ctx, tools
@@ -3419,9 +3413,6 @@ class MLXVisionModel(MLXModel, ChatModelMixin):
         continuous_usage = continuous_usage_requested(
             cast(Optional[Dict[str, Any]], generate_config)
         )
-        include_usage = include_usage_requested(
-            cast(Optional[Dict[str, Any]], generate_config)
-        )
         parallel, generate_config = self._prepare_chat_controls(generate_config)
         if is_forced_tool_choice(generate_config):
             messages, config = prepare_forced_tools(
@@ -3483,9 +3474,7 @@ class MLXVisionModel(MLXModel, ChatModelMixin):
                     full_text,
                 )
 
-            stream_ctx = with_continuous_usage(
-                chat_template_kwargs, continuous_usage, include_usage
-            )
+            stream_ctx = with_continuous_usage(chat_template_kwargs, continuous_usage)
             if tools:
                 result_chunks = self._to_tool_completion_chunks(
                     _log_streaming_chunks(), stream_ctx, tools

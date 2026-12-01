@@ -212,8 +212,7 @@ def iter_forced_completion(
             **metadata,
             "object": "chat.completion.chunk",
             "choices": choices,
-            # With include_usage only the usage-only chunk carries the totals.
-            "usage": None if include_usage else completion.get("usage"),
+            "usage": completion.get("usage"),
         },
     )
     if include_usage:

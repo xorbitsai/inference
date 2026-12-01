@@ -128,6 +128,7 @@ from .model_request_logging import (
     note_inference_request_identity,
     schema_error_fields,
 )
+from .openai_stream_usage import null_choice_usage, nulls_choice_usage
 from .pdf_ocr import (
     DEFAULT_PDF_OCR_DPI,
     PDF_MAGIC,
@@ -6632,6 +6633,7 @@ class RESTfulAPI(CancelMixin):
             abort_controller = _SSERequestAbortController(
                 model, request_id, request, "chat"
             )
+            null_usage = nulls_choice_usage(raw_body)
 
             async def release_stream_reservation() -> None:
                 await stream_reservations.aclose()
@@ -6656,7 +6658,7 @@ class RESTfulAPI(CancelMixin):
                         failure_origin=FailureOrigin.MODEL_GENERATOR,
                     )
                     async for item in observed_iterator:
-                        yield item
+                        yield null_choice_usage(item) if null_usage else item
                     completed = True
                     abort_controller.mark_completed()
                     yield "[DONE]"

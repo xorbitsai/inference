@@ -104,7 +104,6 @@ from ..utils import (
     ChatModelMixin,
     continuous_usage_requested,
     generate_completion_chunk,
-    include_usage_requested,
     with_continuous_usage,
 )
 from ..weight_cache import WeightCachedModel
@@ -3588,7 +3587,6 @@ class VLLMChatModel(VLLMModel, ChatModelMixin):
     ) -> Union[ChatCompletion, AsyncGenerator[ChatCompletionChunk, None]]:
         generate_config = dict(generate_config or {})
         continuous_usage = continuous_usage_requested(generate_config)
-        include_usage = include_usage_requested(generate_config)
         anthropic = generate_config.pop("_anthropic_request", False)
         if (anthropic and is_forced_tool_choice(generate_config)) or (
             self._deepseek_v41_forces_tools(generate_config)
@@ -3636,9 +3634,7 @@ class VLLMChatModel(VLLMModel, ChatModelMixin):
                 full_prompt, generate_config, tools, request_id=request_id
             )
             assert isinstance(agen, AsyncGenerator)
-            stream_ctx = with_continuous_usage(
-                chat_template_kwargs, continuous_usage, include_usage
-            )
+            stream_ctx = with_continuous_usage(chat_template_kwargs, continuous_usage)
             if parse_harmony:
                 from ..harmony import async_stream_harmony_chat_completion_chunks
 
@@ -4204,7 +4200,6 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
     ) -> Union[ChatCompletion, AsyncGenerator[ChatCompletionChunk, None]]:
         generate_config = dict(generate_config or {})
         continuous_usage = continuous_usage_requested(generate_config)
-        include_usage = include_usage_requested(generate_config)
         anthropic = generate_config.pop("_anthropic_request", False)
         if (anthropic and is_forced_tool_choice(generate_config)) or (
             self._deepseek_v41_forces_tools(generate_config)
@@ -4242,9 +4237,7 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                 request_id=request_id,
             )
             assert isinstance(agen, AsyncGenerator)
-            stream_ctx = with_continuous_usage(
-                chat_template_kwargs, continuous_usage, include_usage
-            )
+            stream_ctx = with_continuous_usage(chat_template_kwargs, continuous_usage)
             if tools:
                 result_stream = self._async_to_tool_completion_chunks(
                     agen, stream_ctx, tools

@@ -270,18 +270,6 @@ QWEN_TOOL_CALL_SYMBOLS = ["<tool_call>", "</tool_call>"]
 # Chat-context key an engine sets when a stream asked for
 # ``stream_options.continuous_usage_stats``.
 CONTINUOUS_USAGE_CONTEXT_KEY = "_continuous_usage"
-# Chat-context key an engine sets when a stream asked for
-# ``stream_options.include_usage``.
-INCLUDE_USAGE_CONTEXT_KEY = "_include_usage"
-
-
-def include_usage_requested(generate_config: Optional[Dict[str, Any]]) -> bool:
-    """Whether a stream asked for a final usage-only chunk.
-
-    Read it before generation, since engines consume ``include_usage``.
-    """
-    options = (generate_config or {}).get("stream_options")
-    return isinstance(options, dict) and options.get("include_usage") is True
 
 
 def continuous_usage_requested(generate_config: Optional[Dict[str, Any]]) -> bool:
@@ -350,42 +338,20 @@ class _UsageTracker:
 
 
 def _stamp_usage(
-    tracker: Optional[_UsageTracker],
-    chunk: ChatCompletionChunk,
-    ctx: Optional[Dict[str, Any]] = None,
+    tracker: Optional[_UsageTracker], chunk: ChatCompletionChunk
 ) -> ChatCompletionChunk:
-    if tracker is not None:
-        return tracker.stamp(chunk)
-    if (
-        ctx
-        and ctx.get(INCLUDE_USAGE_CONTEXT_KEY)
-        and not ctx.get("_anthropic_request")
-        and chunk.get("choices")
-    ):
-        # As in OpenAI's API: with ``include_usage``, chunks with choices carry
-        # ``usage: null`` and only the final usage-only chunk has the totals.
-        # Engines also report usage on the finish_reason chunk, which is kept
-        # when the client did not ask for usage (the actor's token metrics
-        # read the last chunk).
-        cast(Dict[str, Any], chunk)["usage"] = None
-    return chunk
+    return chunk if tracker is None else tracker.stamp(chunk)
 
 
 def with_continuous_usage(
-    ctx: Optional[Dict[str, Any]], requested: bool, include_usage: bool = False
+    ctx: Optional[Dict[str, Any]], requested: bool
 ) -> Dict[str, Any]:
-    """Mark a chat context with the stream's usage options.
+    """Mark a chat context so its stream conversion attaches running usage.
 
-    ``requested`` makes the conversion attach running usage to every chunk;
-    ``include_usage`` keeps usage on the final usage-only chunk alone. Both
-    keys are always written, so a client-supplied ``chat_template_kwargs``
-    entry of the same name can never set them.
+    The key is always written, so a client-supplied ``chat_template_kwargs``
+    entry of the same name can never enable it.
     """
-    return {
-        **(ctx or {}),
-        CONTINUOUS_USAGE_CONTEXT_KEY: requested,
-        INCLUDE_USAGE_CONTEXT_KEY: include_usage,
-    }
+    return {**(ctx or {}), CONTINUOUS_USAGE_CONTEXT_KEY: requested}
 
 
 class ChatModelMixin:
@@ -1217,7 +1183,7 @@ class ChatModelMixin:
             finally:
                 if token is not None:
                     chat_context_var.reset(token)
-            yield _stamp_usage(tracker, r, ctx)
+            yield _stamp_usage(tracker, r)
 
     @classmethod
     def _tools_to_messages_for_deepseek(
@@ -1301,7 +1267,7 @@ class ChatModelMixin:
                             chat_chunk["usage"] = first_usage
                     fallback_chunk = chunk
                     is_first_chunk = False
-                yield _stamp_usage(tracker, chat_chunk, ctx)
+                yield _stamp_usage(tracker, chat_chunk)
             logger.debug("Chat finished, output: %s", full_text)
         finally:
             # async for does not close its iterator when this conversion
@@ -1926,7 +1892,7 @@ class ChatModelMixin:
             choice_chunk_idx += 1
             reasoning_chunk, tool_chunk = self._split_reasoning_tool_chunk(chat_chunk)
             if reasoning_chunk is not None:
-                yield _stamp_usage(tracker, reasoning_chunk, ctx)
+                yield _stamp_usage(tracker, reasoning_chunk)
             if tool_chunk is None:
                 continue
             processed_chunk = self._post_process_completion_chunk(
@@ -1938,7 +1904,7 @@ class ChatModelMixin:
                 tools=tools,
             )
             if processed_chunk:
-                yield _stamp_usage(tracker, processed_chunk, ctx)
+                yield _stamp_usage(tracker, processed_chunk)
 
     async def _async_to_tool_completion_chunks(
         self,
@@ -1995,7 +1961,7 @@ class ChatModelMixin:
                     chat_chunk
                 )
                 if reasoning_chunk is not None:
-                    yield _stamp_usage(tracker, reasoning_chunk, ctx)
+                    yield _stamp_usage(tracker, reasoning_chunk)
                 if tool_chunk is None:
                     continue
                 processed_chunk = self._post_process_completion_chunk(
@@ -2007,7 +1973,7 @@ class ChatModelMixin:
                     tools=tools,
                 )
                 if processed_chunk:
-                    yield _stamp_usage(tracker, processed_chunk, ctx)
+                    yield _stamp_usage(tracker, processed_chunk)
             logger.debug("Chat finished, output: %s", full_text)
         finally:
             # Keep request cleanup deterministic when the converted tool stream
