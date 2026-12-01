@@ -46,8 +46,15 @@ export async function setRefreshToken(token: string): Promise<void> {
     await withAuthMutation(() => window.localStorage.setItem(REFRESH_TOKEN_KEY, token));
   }
 }
-export function setNoAuthToken(): Promise<void> {
-  return setAuthTokens(NO_AUTH);
+export async function setNoAuthToken(): Promise<void> {
+  try {
+    await setAuthTokens(NO_AUTH);
+  } catch {
+    // No-auth mode needs no credential. Do not let an auxiliary DB failure
+    // block startup, or install a new session outside the mutation boundary.
+    clearCredentials();
+    notifyAuthChange();
+  }
 }
 export interface AuthSnapshot {
   accessToken?: string;
@@ -73,12 +80,21 @@ export function isCurrentAuth(expected: AuthSnapshot): boolean {
 // inside the same transaction as logout, login and refresh publication.
 export async function removeAuthTokens(expected?: AuthSnapshot): Promise<AuthSnapshot | undefined> {
   if (typeof window === 'undefined') return;
-  const removed = await withAuthMutation(() => {
+  const remove = () => {
     if (expected && !isCurrentAuth(expected)) return undefined;
     const previous = getAuthSnapshot();
     clearCredentials();
     return previous;
-  });
+  };
+  let removed: AuthSnapshot | undefined;
+  try {
+    removed = await withAuthMutation(remove);
+  } catch (error) {
+    // Only explicit sign-out may fall back to deletion. Conditional 401
+    // cleanup must keep its serialized ownership check.
+    if (expected) throw error;
+    removed = remove();
+  }
   if (removed) notifyAuthChange();
   return removed;
 }
@@ -89,11 +105,19 @@ export async function publishRefreshedTokens(
   owner: string
 ): Promise<boolean> {
   return withAuthMutation((lease) => {
-    if (!lease || lease.owner !== owner || lease.expires <= Date.now() || !isCurrentAuth(expected))
+    // An expired but unreplaced owner may finish publication after suspension.
+    // A successor owner or a changed login must still reject this response.
+    if (!lease || lease.owner !== owner || !expected.session || !isCurrentAuth(expected))
       return false;
     try {
       if (refresh) window.localStorage.setItem(REFRESH_TOKEN_KEY, refresh);
       window.localStorage.setItem(ACCESS_TOKEN_KEY, access);
+      // Emergency sign-out can delete the session without IndexedDB. Refresh
+      // never recreates it: also check after writes to fence that deletion.
+      if (getStoredValue(SESSION_KEY) !== expected.session) {
+        clearCredentials();
+        return false;
+      }
     } catch (error) {
       clearCredentials();
       throw error;

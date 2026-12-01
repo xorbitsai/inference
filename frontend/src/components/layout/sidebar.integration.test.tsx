@@ -2,7 +2,11 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, it } from 'node:test';
 import React, { act } from 'react';
-import axios from 'axios';
+import axios, { type AxiosAdapter } from 'axios';
+let transport: AxiosAdapter = async () => {
+  throw new Error('Unexpected HTTP request');
+};
+axios.defaults.adapter = (config) => transport(config);
 // @ts-expect-error -- jsdom has no declarations in this dependency tree.
 import { JSDOM } from 'jsdom';
 import type { Root } from 'react-dom/client';
@@ -17,6 +21,7 @@ Object.assign(globalThis, {
   window: dom.window,
   document: dom.window.document,
   Event: dom.window.Event,
+  CustomEvent: dom.window.CustomEvent,
   localStorage: dom.window.localStorage,
   sessionStorage: dom.window.sessionStorage,
   IS_REACT_ACT_ENVIRONMENT: true,
@@ -49,10 +54,16 @@ for (const key of Reflect.ownKeys(dom.window)) {
 }
 const { createRoot } = require('react-dom/client') as typeof import('react-dom/client');
 let pathname: string;
+const redirects: string[] = [];
 require('next/navigation');
 require.cache[require.resolve('next/navigation')]!.exports = {
   usePathname: () => pathname,
-  useRouter: () => ({ push() {}, replace() {} }),
+  useRouter: () => ({
+    push() {},
+    replace(path: string) {
+      redirects.push(path);
+    },
+  }),
 };
 require('next/link');
 require.cache[require.resolve('next/link')]!.exports = {
@@ -86,6 +97,7 @@ require.cache[require.resolve('@/hooks/use-menu-auth')]!.exports = {
     isAdmin,
     hasModelsList,
     permissionsReady: true,
+    canChangePassword: true,
     hasPageAccess: (path: string) => !hidden.has(path),
   }),
 };
@@ -100,6 +112,7 @@ const { default: request } = require('@/lib/request') as typeof import('@/lib/re
 let host: HTMLDivElement, root: Root;
 beforeEach(() => {
   pathname = '/custom-job';
+  redirects.length = 0;
   locale = 'zh';
   isAdmin = true;
   hasModelsList = true;
@@ -268,6 +281,7 @@ for (const closeDuringRefresh of [false, true]) {
       ).toString('base64url');
       window.localStorage.setItem('token', `header.${payload}.signature`);
       window.localStorage.setItem('refresh_token', 'refresh-token');
+      window.localStorage.setItem('xinference_auth_session', 'test-session');
       let finishRefresh!: () => void;
       const refreshGate = new Promise<void>((resolve) => {
         finishRefresh = resolve;
@@ -319,6 +333,7 @@ it('keeps one-minute assistant access valid in a hidden tab', async (context) =>
   }
   window.localStorage.setItem('token', accessToken());
   window.localStorage.setItem('refresh_token', 'refresh-token');
+  window.localStorage.setItem('xinference_auth_session', 'test-session');
   context.mock.method(axios, 'post', async () => {
     tokenExpiresAt = Date.now() + delegationLifetime;
     return { data: { access_token: accessToken() } };
@@ -433,5 +448,105 @@ it('shows the assistant only when model list access and the integration are avai
     assert.equal(host.querySelector('main header [aria-expanded]'), null);
   } finally {
     request.get = get;
+  }
+});
+
+function accountToken(id: number, name: string) {
+  return (
+    'e30.' +
+    Buffer.from(JSON.stringify({ user_id: id, sub: name, scopes: ['admin'] })).toString(
+      'base64url'
+    ) +
+    '.signature'
+  );
+}
+async function openPassword() {
+  const button = host.querySelector<HTMLButtonElement>(
+    '[aria-label="userManagement.changePassword"]'
+  );
+  assert.ok(button);
+  await act(async () => button.click());
+  assert.ok(document.querySelector('[role="dialog"]'));
+}
+async function submitPassword() {
+  const dialog = document.querySelector('[role="dialog"]')!;
+  await act(async () => {
+    for (const input of dialog.querySelectorAll<HTMLInputElement>('input')) {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(
+        input,
+        'Password123!'
+      );
+      input.dispatchEvent(new window.Event('input', { bubbles: true }));
+    }
+  });
+  await act(async () =>
+    dialog
+      .querySelector('form')!
+      .dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
+  );
+}
+it('updates the password target after a cross-tab account switch and rejects a stale form bearer', async () => {
+  const auth = require('@/lib/auth-storage') as typeof import('@/lib/auth-storage');
+  const originalFetch = globalThis.fetch;
+  const originalAdapter = transport;
+  globalThis.fetch = async () => new Response('{}');
+  const sent: { url?: string; bearer: unknown }[] = [];
+  transport = async (config) => {
+    sent.push({ url: config.url, bearer: config.headers.Authorization });
+    throw new axios.CanceledError('Test completed');
+  };
+  try {
+    await auth.setAuthTokens(accountToken(11, 'alice'), 'refresh-A');
+    await render();
+    await openPassword();
+    // Another realm writes the shared store without emitting this window's event.
+    window.localStorage.setItem('token', accountToken(22, 'bob'));
+    window.localStorage.setItem('refresh_token', 'refresh-B');
+    window.localStorage.setItem('xinference_auth_session', 'session-B');
+    await act(async () => window.dispatchEvent(new Event('focus')));
+    assert.equal(document.querySelector('[role="dialog"]'), null);
+    assert.ok(host.querySelector('[title="bob"]'));
+    assert.equal(host.querySelector('[title="alice"]'), null);
+    await openPassword();
+    await submitPassword();
+    assert.deepEqual(sent, [
+      { url: '/v1/admin/users/22/password', bearer: 'Bearer ' + accountToken(22, 'bob') },
+    ]);
+    // No focus event: even an already-open B form cannot act on B with C's token.
+    window.localStorage.setItem('token', accountToken(33, 'carol'));
+    window.localStorage.setItem('xinference_auth_session', 'session-C');
+    await submitPassword();
+    assert.equal(sent.length, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    transport = originalAdapter;
+  }
+});
+it('finishes explicit logout and server revocation when the coordinator fails', async (context) => {
+  const auth = require('@/lib/auth-storage') as typeof import('@/lib/auth-storage');
+  await auth.setAuthTokens(accountToken(11, 'alice'), 'refresh-A');
+  await render();
+  const coordinator =
+    require('@/lib/auth-refresh-lock') as typeof import('@/lib/auth-refresh-lock');
+  context.mock.method(coordinator, 'withAuthMutation', async () => {
+    throw new Error('IndexedDB I/O failure');
+  });
+  const originalAdapter = transport;
+  const revoked: unknown[] = [];
+  transport = async (config) => {
+    assert.equal(config.url, '/v1/auth/logout');
+    revoked.push(JSON.parse(config.data));
+    return { config, data: { ok: true }, status: 200, statusText: 'OK', headers: {} };
+  };
+  try {
+    const button = host.querySelector<HTMLButtonElement>('[aria-label="common.loginOut"]');
+    assert.ok(button);
+    await act(async () => button.click());
+    assert.deepEqual(revoked, [{ refresh_token: 'refresh-A' }]);
+    assert.deepEqual(redirects, ['/login']);
+    assert.equal(auth.getAccessToken(), undefined);
+    assert.equal(auth.getRefreshToken(), undefined);
+  } finally {
+    transport = originalAdapter;
   }
 });

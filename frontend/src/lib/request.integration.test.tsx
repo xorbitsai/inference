@@ -239,6 +239,7 @@ it('bounds a shared token refresh and permits another attempt after timeout', as
   );
   window.localStorage.setItem('token', `header.${payload}.signature`);
   window.localStorage.setItem('refresh_token', 'refresh-token');
+  window.localStorage.setItem('xinference_auth_session', 'test-session');
   let attempts = 0;
   const refresh = context.mock.method(
     axios,

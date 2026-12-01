@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-require-imports -- Load storage after jsdom. */
 import assert from 'node:assert/strict';
-import { indexedDB } from 'fake-indexeddb';
+import { indexedDB, IDBObjectStore } from 'fake-indexeddb';
 import { it } from 'node:test';
 // @ts-expect-error -- jsdom has no declarations in this dependency tree.
 import { JSDOM } from 'jsdom';
@@ -68,3 +68,26 @@ it('deletes credentials and completes logout when marker writes would exceed sto
     window.removeEventListener('xinference-auth-change', changed);
   }
 });
+
+for (const failure of ['open', 'read']) {
+  it(
+    'completes explicit logout but keeps conditional cleanup fenced on DB ' + failure + ' failure',
+    async (context) => {
+      const auth = require('./auth-storage') as typeof import('./auth-storage');
+      await auth.setAuthTokens('access', 'refresh');
+      const expected = auth.getAuthSnapshot();
+      const fail = () => {
+        throw new Error('IndexedDB I/O failure');
+      };
+      if (failure === 'open') context.mock.method(indexedDB, 'open', fail);
+      else context.mock.method(IDBObjectStore.prototype, 'get', fail);
+      await assert.rejects(auth.removeAuthTokens(expected), /I\/O failure/);
+      assert.equal(auth.getAccessToken(), 'access');
+      const removed = await auth.removeAuthTokens();
+      assert.equal(removed?.refreshToken, 'refresh');
+      assert.equal(auth.getAccessToken(), undefined);
+      assert.equal(auth.getRefreshToken(), undefined);
+      assert.equal(window.localStorage.getItem('xinference_auth_session'), null);
+    }
+  );
+}

@@ -16,13 +16,16 @@ export async function withAuthRefreshLock<T>(
   // Resolve only after the transaction commits, never after just the read.
   const lease = (operation: 'acquire' | 'check' | 'release') =>
     new Promise<boolean>((resolve, reject) => {
-      const tx = db.transaction('locks', operation === 'check' ? 'readonly' : 'readwrite');
+      const tx = db.transaction('locks', 'readwrite');
       const store = tx.objectStore('locks');
       const request = store.get('refresh');
       let owned = false;
       request.onsuccess = () => {
         const current = request.result as Lease | undefined;
-        owned = current?.owner === owner && current.expires > Date.now();
+        owned = current?.owner === owner;
+        if (operation === 'check' && owned) {
+          store.put({ owner, expires: Date.now() + LEASE_MS }, 'refresh');
+        }
         if (operation === 'acquire' && (!current || current.expires <= Date.now())) {
           store.put({ owner, expires: Date.now() + LEASE_MS }, 'refresh');
           owned = true;

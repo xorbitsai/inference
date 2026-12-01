@@ -32,7 +32,7 @@ import { usePathname } from 'next/navigation';
 
 import { useI18n } from '@/contexts/i18n-context';
 import { useGlobal } from '@/contexts/global-context';
-import { getAccessToken, removeAuthTokens } from '@/lib/auth-storage';
+import { getAuthSnapshot, removeAuthTokens } from '@/lib/auth-storage';
 import { ChangePasswordDialog } from '@/components/pages/login/change-password-dialog';
 import { navigationExtensions, navigationGroupExtensions } from '@/lib/ui-extensions';
 import { cn, decodeJwtPayload } from '@/lib/utils';
@@ -203,7 +203,27 @@ export function Sidebar() {
   }, [showLoginOut, token]);
 
   useEffect(() => {
-    setToken(getAccessToken());
+    let session = getAuthSnapshot().session;
+    const syncIdentity = () => {
+      const current = getAuthSnapshot();
+      if (current.session !== session) {
+        session = current.session;
+        setPasswordOpen(false);
+      }
+      setToken(current.accessToken);
+    };
+    const syncVisibleIdentity = () => {
+      if (document.visibilityState === 'visible') syncIdentity();
+    };
+    syncIdentity();
+    window.addEventListener('focus', syncIdentity);
+    window.addEventListener('xinference-auth-change', syncIdentity);
+    document.addEventListener('visibilitychange', syncVisibleIdentity);
+    return () => {
+      window.removeEventListener('focus', syncIdentity);
+      window.removeEventListener('xinference-auth-change', syncIdentity);
+      document.removeEventListener('visibilitychange', syncVisibleIdentity);
+    };
   }, []);
 
   const navGroups = useMemo<NavGroup[]>(() => {

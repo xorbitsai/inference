@@ -26,13 +26,16 @@ require.cache[require.resolve('next/navigation')]!.exports = {
 };
 let auth: boolean | null = true;
 let ready = true;
+let globalLoads = 0;
 require('./global-context');
 require.cache[require.resolve('./global-context')]!.exports = {
   useGlobal: () => ({
     clusterAuth: auth === null ? null : { auth },
     globalReady: ready,
     setClusterAuth() {},
-    fetchGlobalAfterAuth() {},
+    fetchGlobalAfterAuth() {
+      globalLoads++;
+    },
   }),
 };
 const AppInit = require('./app-init').default as typeof import('./app-init').default;
@@ -46,6 +49,7 @@ beforeEach(() => {
   ready = true;
   redirects.length = 0;
   requests = 0;
+  globalLoads = 0;
   window.localStorage.clear();
   window.localStorage.setItem('token', 'access');
   window.localStorage.setItem('refresh_token', 'refresh');
@@ -167,5 +171,19 @@ it('hands the real OIDC callback credentials to console initialization from empt
   await act(async () => root.render(<AppInit />));
   assert.deepEqual(redirects, []);
   await act(async () => window.dispatchEvent(new Event('focus')));
+  assert.deepEqual(redirects, []);
+});
+
+it('finishes no-auth startup when the IndexedDB coordinator fails', async (context) => {
+  auth = false;
+  Object.defineProperty(window, 'indexedDB', { configurable: true, value: indexedDB });
+  context.mock.method(indexedDB, 'open', () => {
+    throw new Error('IndexedDB I/O failure');
+  });
+  globalThis.fetch = async () => new Response(JSON.stringify({ auth: false }));
+  await act(async () => root.render(<AppInit />));
+  assert.equal(globalLoads, 1);
+  assert.equal(window.localStorage.getItem('token'), null);
+  assert.equal(window.localStorage.getItem('refresh_token'), null);
   assert.deepEqual(redirects, []);
 });

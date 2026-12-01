@@ -75,7 +75,7 @@ export function ChangePasswordDialog({
           new_password: values.new_password,
           current_password: values.current_password,
         },
-        { suppressGlobalError: true }
+        { suppressGlobalError: true, expectedUserId: userId }
       );
       toast.success(t('userManagement.passwordChanged'));
       onChanged();

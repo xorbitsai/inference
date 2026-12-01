@@ -20,6 +20,7 @@ declare module 'axios' {
   export interface AxiosRequestConfig {
     noTimeout?: boolean;
     skipAuthRefresh?: boolean;
+    expectedUserId?: number;
     _retry?: boolean;
     _auth?: AuthSnapshot;
     errorMessages?: Record<number, string>;
@@ -91,6 +92,7 @@ async function performRefresh(expected: AuthSnapshot): Promise<string> {
       entered = true;
       if (!isCurrentAuth(expected)) return replacementAccessToken(expected);
       if (!expected.refreshToken) throw new axios.CanceledError('Missing refresh token');
+      if (!expected.session) throw new Error('Missing auth session');
       try {
         const response = await axios.post<TokenResponse>(
           getApiUrl() + '/v1/auth/refresh',
@@ -165,6 +167,14 @@ requestInstance.interceptors.request.use(
       config.timeout = 0;
     }
     const current = getAuthSnapshot();
+    // Self-service operations must never target a previous account with a new bearer.
+    if (
+      config.expectedUserId !== undefined &&
+      (!Number.isFinite(config.expectedUserId) ||
+        Number(decodeJwtPayload(current.accessToken)?.user_id) !== config.expectedUserId)
+    ) {
+      throw new axios.CanceledError('Account changed before self-service request');
+    }
     if (config._retry && config._auth?.session !== current.session) {
       throw new axios.CanceledError('Login changed before request retry');
     }

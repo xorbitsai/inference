@@ -67,7 +67,14 @@ function realm(uncoordinated = false) {
     cache.set(name, loadedModule.exports);
     return loadedModule.exports;
   };
-  return { window: dom.window, load, events, close: () => dom.window.close() };
+  return {
+    window: dom.window,
+    load,
+    events,
+    replace: (name: string, overrides: Record<string, unknown>) =>
+      cache.set(name, { ...load(name), ...overrides }),
+    close: () => dom.window.close(),
+  };
 }
 function defer<T>() {
   let resolve!: (value: T) => void;
@@ -377,4 +384,111 @@ it('validates a queued 401 cleanup inside the same mutation boundary as a new lo
   assert.equal(await auth.removeAuthTokens(expected), undefined);
   assert.equal(auth.getAccessToken(), 'other-access');
   assert.equal(auth.getRefreshToken(), 'other-refresh');
+});
+
+async function changeLease(
+  change: (lease: { owner: string; expires: number }) => { owner: string; expires: number }
+) {
+  const connection = await new Promise<IDBDatabase>((resolve, reject) => {
+    const opening = db.open('xinference-auth-locks', 1);
+    opening.onsuccess = () => resolve(opening.result);
+    opening.onerror = () => reject(opening.error);
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = connection.transaction('locks', 'readwrite');
+      const store = tx.objectStore('locks');
+      const request = store.get('refresh');
+      request.onsuccess = () => store.put(change(request.result), 'refresh');
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error);
+    });
+  } finally {
+    connection.close();
+  }
+}
+for (const successor of [false, true]) {
+  it(
+    'recovers a suspended refresh only while its owner remains unchanged: successor=' + successor,
+    async () => {
+      const auth = tabs[0].load('@/lib/auth-storage');
+      const publish = auth.publishRefreshedTokens;
+      tabs[0].replace('@/lib/auth-storage', {
+        publishRefreshedTokens: async (...args: unknown[]) => {
+          // Suspend a second time between the preliminary renewal and final publication.
+          await changeLease((lease) => ({
+            owner: successor ? 'successor' : lease.owner,
+            expires: 0,
+          }));
+          return publish(...args);
+        },
+      });
+      let refreshes = 0;
+      axios.defaults.adapter = async (config) => {
+        if (config.url?.endsWith('/v1/auth/refresh')) {
+          refreshes++;
+          // The server consumed R; suspend before the first ownership check.
+          await changeLease((lease) => ({ ...lease, expires: 0 }));
+          return response(config, { access_token: 'new-access', refresh_token: 'R1' });
+        }
+        if (config.headers.Authorization !== 'Bearer new-access') throw unauthorized(config);
+        return response(config, { ok: true });
+      };
+      const pending = tabs[0].load('@/lib/request').default.get('/protected');
+      if (successor) await assert.rejects(pending, axios.isCancel);
+      else assert.deepEqual(await pending, { ok: true });
+      assert.equal(refreshes, 1);
+      assert.equal(auth.getRefreshToken(), successor ? 'R' : 'R1');
+      assert.deepEqual(tabs[0].events, []);
+    }
+  );
+}
+
+for (const keyAtLogout of ['refresh_token', 'token']) {
+  it(
+    'fences emergency deletion between refresh validation and its ' + keyAtLogout + ' write',
+    async () => {
+      const auth = tabs[0].load('@/lib/auth-storage');
+      const expected = auth.getAuthSnapshot();
+      const lock = tabs[0].load('@/lib/auth-refresh-lock');
+      const prototype = Object.getPrototypeOf(tabs[0].window.localStorage);
+      const original = prototype.setItem;
+      let deleted = false;
+      prototype.setItem = function (this: Storage, key: string, value: string) {
+        if (key === keyAtLogout && (value === 'R1' || value === 'new-access')) {
+          // Synchronous deletion represents a different realm's emergency logout
+          // interleaving while this realm holds the healthy DB transaction.
+          deleted = true;
+          tabs[1].window.localStorage.removeItem('xinference_auth_session');
+          tabs[1].window.localStorage.removeItem('token');
+          tabs[1].window.localStorage.removeItem('refresh_token');
+        }
+        return original.call(this, key, value);
+      };
+      try {
+        const published = await lock.withAuthRefreshLock(async (owns: { owner: string }) =>
+          auth.publishRefreshedTokens(expected, 'new-access', 'R1', owns.owner)
+        );
+        assert.equal(deleted, true);
+        assert.equal(published, false);
+        assert.equal(auth.getAccessToken(), undefined);
+        assert.equal(auth.getRefreshToken(), undefined);
+        assert.equal(auth.getAuthSnapshot().session, undefined);
+      } finally {
+        prototype.setItem = original;
+      }
+    }
+  );
+}
+
+it('rejects an orphaned credential pair before consuming its refresh token', async () => {
+  tabs[0].window.localStorage.removeItem('xinference_auth_session');
+  let refreshes = 0;
+  axios.defaults.adapter = async (config) => {
+    if (config.url?.endsWith('/v1/auth/refresh')) refreshes++;
+    throw unauthorized(config);
+  };
+  await assert.rejects(tabs[0].load('@/lib/request').default.get('/protected'));
+  assert.equal(refreshes, 0);
+  assert.deepEqual(tabs[0].events, ['401']);
 });
