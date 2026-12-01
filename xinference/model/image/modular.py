@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, List, Optional, Tuple, Union
 
 from PIL import Image
 
+from ...core.exceptions import InvalidModelRequestError
 from ...utils import dependency_import_message
 from .sdapi import SDAPIDiffusionModelMixin
 from .utils import MAX_IMAGE_SEED, handle_image_result, resolve_image_seed_list
@@ -211,7 +212,7 @@ class ModularDiffusionModel(SDAPIDiffusionModelMixin):
         if not isinstance(prompt, str):
             raise ValueError(f"{self._display_name} requires a string prompt")
         if isinstance(n, bool) or not isinstance(n, int) or n < 1:
-            raise ValueError("n must be a positive integer")
+            raise InvalidModelRequestError("n must be a positive integer")
         config = (self._model_spec.default_generate_config or {}).copy()
         config.update(
             {key: value for key, value in kwargs.items() if value is not None}
@@ -221,7 +222,7 @@ class ModularDiffusionModel(SDAPIDiffusionModelMixin):
             if dimensions is None or any(
                 int(value) <= 0 for value in dimensions.groups()
             ):
-                raise ValueError(f"Invalid image size: {size!r}")
+                raise InvalidModelRequestError(f"Invalid image size: {size!r}")
             config["width"], config["height"] = map(int, dimensions.groups())
 
         seed = config.pop("seed", None)

@@ -688,3 +688,41 @@ msgstr ""
 "``>=1.4.0rc3,<1.5`` にも対応します。P/D を含む 1.3 統合は実験的で GPU 未検証です。検証済みの基準は引き続き "
 "1.2.1 です。要求の優先度にはネイティブの優先度 API が必要で、旧版は明示的な ``priority`` "
 "を拒否します。:doc:`client_api` を参照してください。"
+
+#: ../../source/user_guide/backends.rst:192
+msgid "LMCache MP with tensor parallelism"
+msgstr "テンソル並列での LMCache MP"
+
+#: ../../source/user_guide/backends.rst:194
+msgid ""
+"Install compatible builds of vLLM and LMCache in the model environment. "
+"Start the LMCache MP server on the GPU worker and configure its memory "
+"and disk tiers there."
+msgstr ""
+"モデル環境に互換性のある vLLM と LMCache をインストールします。GPU ワーカーで LMCache MP "
+"サーバーを起動し、そのサーバーでメモリとディスクの階層を設定します。"
+
+#: ../../source/user_guide/backends.rst:203
+msgid ""
+"Launch a single vLLM replica with ``kv_transfer_config`` and set "
+"``enable_xavier=False``. An active Xavier deployment manages its own "
+"connector and rejects explicit ``kv_transfer_config``. The module path "
+"selects the connector shipped by LMCache. Use the model-specific flags "
+"and cache settings in the `LMCache recipes "
+"<https://docs.lmcache.ai/recipes/index.html>`_ for hybrid models."
+msgstr ""
+"``kv_transfer_config`` を指定して vLLM レプリカを 1 つ起動し、``enable_xavier=False`` "
+"を設定します。Xavier が有効なデプロイメントでは独自のコネクタが管理され、明示的な ``kv_transfer_config`` "
+"は拒否されます。モジュールパスは LMCache が提供するコネクタを選択します。ハイブリッドモデルでは、`LMCache の設定例 "
+"<https://docs.lmcache.ai/recipes/index.html>`_ "
+"にあるモデル固有のオプションとキャッシュ設定を使用してください。"
+
+#: ../../source/user_guide/backends.rst:238
+msgid ""
+"The ``native_mp`` executor in this example requires vLLM 0.28 or newer. "
+"Pass ``kv_transfer_config`` as an object in the Python client or REST "
+"API, or as a JSON string using ``--kv_transfer_config`` on the CLI."
+msgstr ""
+"この例の ``native_mp`` エグゼキューターには vLLM 0.28 以降が必要です。Python クライアントや REST API "
+"では ``kv_transfer_config`` をオブジェクトとして渡し、CLI では ``--kv_transfer_config`` に "
+"JSON 文字列を指定します。"

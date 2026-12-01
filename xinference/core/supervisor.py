@@ -18,6 +18,7 @@ import inspect
 import itertools
 import json
 import os
+import re
 import signal
 import time
 import typing
@@ -81,6 +82,7 @@ from ..model.utils import (
     get_engine_params_by_name_with_virtual_env,
 )
 from ..types import PeftModelConfig
+from .autostart import ASSISTANT_AUTOSTART_HOLD_ENV, assistant_autostart_owner
 from .cache_metadata import get_model_version_infos, tag_model_type
 from .download_task_store import (
     ACTIVE_DOWNLOAD_STATUSES,
@@ -506,6 +508,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         self._autostart_store_lock = asyncio.Lock()
         self._autostart_wakeup_event = asyncio.Event()
         self._autostart_model_states: Dict[str, Dict[str, Any]] = {}
+        self._assistant_autostart_replacement: Optional[Tuple[str, str]] = None
+        if hold := os.environ.get(ASSISTANT_AUTOSTART_HOLD_ENV):
+            uid, owner = json.loads(hold)
+            self._assistant_autostart_replacement = (uid, owner)
         from .launch_history_store import create_launch_history_store
 
         self._launch_history_store = create_launch_history_store(
@@ -1695,7 +1701,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     async def _run_autostart_once(self) -> Optional[float]:
         async with self._autostart_lock:
             try:
-                entries = await self._load_autostart_entries()
+                entries = await self._load_autostart_entries(for_launch=True)
             except Exception:
                 logger.exception("Failed to load autostart entries.")
                 return None
@@ -1727,7 +1733,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             return min(retry_delays) if retry_delays else None
 
     async def _load_autostart_entries(
-        self, username: Optional[str] = None
+        self, username: Optional[str] = None, *, for_launch: bool = False
     ) -> List[Dict[str, Any]]:
         from .autostart import normalize_autostart_model_entry
 
@@ -1735,12 +1741,22 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             raw_entries = await self._run_in_executor(
                 self._launch_history_store.list_autostart, username
             )
+            replacement = self._assistant_autostart_replacement if for_launch else None
         entries = []
         for raw_entry in raw_entries:
             try:
-                entries.append(
-                    normalize_autostart_model_entry(raw_entry, allow_internal=True)
-                )
+                entry = normalize_autostart_model_entry(raw_entry, allow_internal=True)
+                setup_id = raw_entry.get("_assistant_setup_id")
+                launch = entry["launch"]
+                if (
+                    replacement is not None
+                    and launch["model_uid"] == replacement[0]
+                    and assistant_autostart_owner(launch, setup_id) == replacement[1]
+                ):
+                    continue
+                if for_launch and setup_id is not None:
+                    entry["_assistant_setup_id"] = setup_id
+                entries.append(entry)
             except ValueError:
                 logger.exception("Skip invalid autostart entry: %s", raw_entry)
         return entries
@@ -1931,6 +1947,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             }
         )
         try:
+            setup_id = entry.get("_assistant_setup_id")
+            if setup_id is not None:
+                launch = {**launch, "_assistant_setup_id": setup_id}
             launched_uid = await self._launch_autostart_model(launch)
             state.update(
                 {
@@ -2001,21 +2020,59 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     async def upsert_autostart_model(
         self, entry: Dict[str, Any], username: str = ""
     ) -> Dict[str, Any]:
-        from .autostart import normalize_autostart_model_entry
+        from .autostart import normalize_autostart_model_entry, normalize_launch_payload
 
         normalized_entry = normalize_autostart_model_entry(entry)
         model_uid = normalized_entry["launch"]["model_uid"]
+        setup_id = entry.get("_assistant_setup_id")
         async with self._autostart_store_lock:
-            await self._run_in_executor(
-                self._launch_history_store.upsert_autostart,
-                normalized_entry,
-                username,
-            )
+            if setup_id is None:
+                await self._run_in_executor(
+                    self._launch_history_store.upsert_autostart,
+                    normalized_entry,
+                    username,
+                )
+            else:
+                if (
+                    not isinstance(setup_id, str)
+                    or not re.fullmatch(r"[a-f0-9]{32}", setup_id)
+                    or not normalized_entry["enabled"]
+                ):
+                    raise ValueError("Invalid assistant autostart reservation.")
+                claim = getattr(
+                    self._launch_history_store, "claim_assistant_autostart", None
+                )
+                if claim is None:
+                    raise ValueError(
+                        "This launch history store does not support assistant autostart reservation."
+                    )
+                previous_launch = entry.get("_assistant_previous_launch")
+                previous_setup_id = entry.get("_assistant_previous_setup_id")
+                if previous_launch is not None:
+                    previous_launch = normalize_launch_payload(previous_launch)
+                    if previous_launch["model_uid"] != model_uid:
+                        raise ValueError(
+                            "Previous assistant configuration has a different model UID."
+                        )
+                await self._run_in_executor(
+                    claim,
+                    normalized_entry,
+                    username,
+                    setup_id,
+                    await self._autostart_model_is_active(model_uid),
+                    previous_launch,
+                    previous_setup_id,
+                )
+            hold = self._assistant_autostart_replacement
+            if hold is not None and hold[0] == model_uid:
+                self._assistant_autostart_replacement = None
             self._autostart_model_states.pop(model_uid, None)
         self._schedule_autostart()
         return await self.get_autostart_config(username)
 
-    async def remove_autostart_model(self, model_uid: str) -> Dict[str, Any]:
+    async def remove_autostart_model(
+        self, model_uid: str, *, assistant_owner: Optional[str] = None
+    ) -> Dict[str, Any]:
         if not isinstance(model_uid, str) or not is_valid_model_uid(model_uid):
             raise ValueError(
                 "The model UID is invalid. Please specify the model UID by "
@@ -2024,10 +2081,33 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             )
 
         async with self._autostart_store_lock:
-            await self._run_in_executor(
-                self._launch_history_store.remove_autostart, model_uid
+            if assistant_owner is None:
+                removed = await self._run_in_executor(
+                    self._launch_history_store.remove_autostart, model_uid
+                )
+            else:
+                release = getattr(
+                    self._launch_history_store, "release_assistant_autostart", None
+                )
+                if release is None:
+                    raise ValueError(
+                        "This launch history store does not support assistant autostart release."
+                    )
+                removed = await self._run_in_executor(
+                    release, model_uid, assistant_owner
+                )
+            hold = self._assistant_autostart_replacement
+            released_hold = (
+                hold is not None
+                and hold[0] == model_uid
+                and (assistant_owner is None or hold[1] == assistant_owner)
             )
-            self._autostart_model_states.pop(model_uid, None)
+            if released_hold:
+                self._assistant_autostart_replacement = None
+            if assistant_owner is None or removed:
+                self._autostart_model_states.pop(model_uid, None)
+        if released_hold and assistant_owner is not None:
+            self._schedule_autostart()
         return await self.get_autostart_model_summary()
 
     @typing.no_type_check
@@ -2759,7 +2839,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         )
         for result in results:
             ret.extend(result)
-        if model_type.lower() in ("audio", "image", "world", "decision"):
+        if model_type.lower() in ("audio", "image", "world", "3d", "decision"):
             ret = _merge_model_registrations(ret, detailed)
 
         ret.sort(key=sort_helper)
@@ -2876,6 +2956,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             "rerank",
             "audio",
             "world",
+            "3d",
+            "decision",
         ):
             worker_results = await asyncio.gather(
                 *[
@@ -3168,6 +3250,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             if not quantization:
                 kwargs["controlnet"] = parse_results[1]
 
+        if model_type == "3d":
+            kwargs["download_hub"] = parse_results[1]
+        if model_type == "decision":
+            quantization = parse_results[2]
         if autoscaling is not None:
             kwargs["autoscaling"] = autoscaling
         return await self.launch_builtin_model(
@@ -3175,7 +3261,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             model_name=model_name,
             model_engine=model_engine,
             model_size_in_billions=parse_results[1] if model_type == "LLM" else None,
-            model_format=parse_results[2] if model_type == "LLM" else None,
+            model_format=(
+                parse_results[2]
+                if model_type == "LLM"
+                else parse_results[1] if model_type == "decision" else None
+            ),
             quantization=quantization,
             model_type=model_type,
             replica=replica,
@@ -3737,11 +3827,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             from ..model.world.core import resolve_world_model_engine
 
             model_engine = resolve_world_model_engine(model_name, model_engine)
+        elif (model_type or "").lower() == "3d":
+            from ..model.three_d.core import resolve_three_d_model_engine
 
-        elif (model_type or "").lower() == "decision":
-            from ..model.decision.core import resolve_decision_engine
-
-            model_engine = resolve_decision_engine(model_engine)
+            model_engine = resolve_three_d_model_engine(model_name, model_engine)
 
         if self.is_local_deployment() and n_worker > 1:  # type: ignore
             # ignore n_worker > 1 if local deployment
@@ -4972,6 +5061,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             raise ValueError(
                 "model_python_executable is reserved for internal recovery"
             )
+        if "_assistant_setup_id" in kwargs:
+            raise ValueError(
+                "_assistant_setup_id is reserved for assistant provisioning"
+            )
         model_uid = await self._launch_builtin_model(*args, **kwargs)
         # Public launch admits a new instance, unlike trusted autostart replay
         # or history/policy edits of the current instance.
@@ -5293,11 +5386,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         }
 
     async def get_launch_builtin_model_progress_details(
-        self, model_uid: str
+        self, model_uid: str, assistant_setup_id: Optional[str] = None
     ) -> Dict[str, Any]:
         """Return launch progress plus current per-file download activity."""
         try:
-            self._model_uid_to_replica_info[model_uid]
+            replica_info = self._model_uid_to_replica_info[model_uid]
         except KeyError:
             return {
                 "progress": 0.0,
@@ -5338,9 +5431,38 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     },
                 )
             )
-        return await self._get_operation_progress_details(
+        progress = await self._get_operation_progress_details(
             targets, target_key="replicas", default_stage="launching"
         )
+        if assistant_setup_id is not None:
+            from .launch_history_store import AssistantAutostartConflict
+            from .worker_registry import call_worker_route
+
+            for replica in progress["replicas"]:
+                if replica.get("status") != LaunchStatus.READY.name:
+                    continue
+                uid = replica["replica_model_uid"]
+                worker = self._replica_model_uid_to_worker.get(uid)
+                if isinstance(worker, (tuple, list)):
+                    worker = worker[0] if worker else None
+                args = (
+                    await call_worker_route(
+                        self, uid, worker, "get_launch_args", model_uid=uid
+                    )
+                    if worker is not None
+                    else None
+                )
+                if (
+                    not args
+                    or args.get("_assistant_setup_id") != assistant_setup_id
+                    or self._model_uid_to_replica_info.get(model_uid)
+                    is not replica_info
+                ):
+                    raise AssistantAutostartConflict(
+                        f"Running model {model_uid} does not belong to this assistant setup."
+                    )
+                progress["assistant_setup_verified"] = True
+        return progress
 
     async def get_cache_builtin_model_progress_details(
         self, cache_uid: str
@@ -8410,6 +8532,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 )
             replica_model_uid = selected_replica_uid
         else:
+            selected_replica_uid = None
             # Use the first live replica to avoid consuming the scheduler.
             replica_model_uid = build_replica_model_uid(
                 model_uid, replica_info.active_replica_ids[0]
@@ -8425,7 +8548,18 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         assert not isinstance(
             worker_ref, (list, tuple)
         ), "worker_ref must be a single worker"
-        info = await worker_ref.describe_model(model_uid=replica_model_uid)
+        try:
+            info = await worker_ref.describe_model(model_uid=replica_model_uid)
+        except ValueError as exc:
+            # A Worker can remove the description before we remove its route.
+            # Match the original RPC arguments, which exclude xoscar's prefix.
+            if selected_replica_uid is not None and exc.args == (
+                f"Model not found in the model list, uid: {replica_model_uid}",
+            ):
+                raise ModelNotReadyError(
+                    f"Model {model_uid}'s selected replica is no longer ready"
+                ) from exc
+            raise
         info["replica"] = replica_info.replica
         return info
 

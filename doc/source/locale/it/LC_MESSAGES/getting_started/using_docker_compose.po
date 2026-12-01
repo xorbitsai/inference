@@ -476,3 +476,15 @@ msgstr ""
 "contenenti Xoscar 0.12.0 o successivo e seguire "
 ":ref:`actor_transport_authentication` prima di abilitare o ruotare la "
 "chiave."
+
+#: ../../getting_started/using_docker_compose.rst:27
+msgid "For a new deployment, use the recommended Compose configuration with Xagent and the AI Assistant::"
+msgstr "Per una nuova distribuzione, usa la configurazione Compose consigliata con Xagent e l’assistente IA::"
+
+#: ../../getting_started/using_docker_compose.rst:31
+msgid "For CPU, add ``-f docker-compose.cpu.yml`` before ``-f docker-compose.assistant.yml``. This configuration uses an assistant-compatible Xinference image and builds Xagent from its published wheel. Both services keep their data in persistent volumes, and Xinference provisions the default Qwen3.5 0.8B model and the Agent. On first startup, read the generated Xinference login locally::"
+msgstr "Per CPU aggiungi ``-f docker-compose.cpu.yml`` prima di ``-f docker-compose.assistant.yml``. Usa un’immagine Xinference compatibile. Compose costruisce Xagent dal wheel pubblicato. I servizi mantengono i dati nei volumi. Xinference configura Qwen3.5 0.8B e l’agente. Al primo avvio, consulta localmente le credenziali generate::"
+
+#: ../../getting_started/using_docker_compose.rst:35
+msgid "Sign in at ``http://127.0.0.1:9997``. Xagent listens on ``127.0.0.1:8000`` by default. For remote access, set ``XINFERENCE_ASSISTANT_XAGENT_URL`` to the public HTTPS URL of Xagent and route it through your reverse proxy. Use ``XAGENT_PORT`` to change the local port, ``XAGENT_BIND_HOST`` to change its bind address, and ``XINFERENCE_ASSISTANT_SUBNET`` if the assistant network overlaps an existing network. ``XINFERENCE_XAGENT_PACKAGE`` selects the Xagent version or a wheel URL for the image build."
+msgstr "Accedi a ``http://127.0.0.1:9997``. Xagent ascolta su ``127.0.0.1:8000``. Per l’accesso remoto, imposta ``XINFERENCE_ASSISTANT_XAGENT_URL`` sull’URL HTTPS pubblico tramite il proxy inverso. ``XAGENT_PORT``, ``XAGENT_BIND_HOST`` e ``XINFERENCE_ASSISTANT_SUBNET`` controllano porta, indirizzo e sottorete. ``XINFERENCE_XAGENT_PACKAGE`` accetta una versione o un URL di wheel."

@@ -1,84 +1,66 @@
-"""Run dedicated checkpoints through the native vLLM decision handler."""
+# Copyright 2022-2026 Xinference Holdings Pte. Ltd
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
+from platform import machine, system
+from typing import Dict, List, Literal, Optional
 
-import asyncio
-import hashlib
-import json
-from contextlib import AsyncExitStack
-from copy import deepcopy
+from packaging.version import InvalidVersion, Version
 
-from packaging.version import Version
-
+from ..._compat import BaseModel
+from ...device_utils import gpu_count
 from ..cache_manager import CacheManager
 from ..core import CacheableModelSpec, VirtualEnvSettings
 from ..utils import ModelInstanceInfoMixin
 
+BUILTIN_DECISION_MODELS: Dict[str, List["DecisionFamily"]] = {}
+# Engine availability is evaluated on the worker that will run the model.
+_ENGINE_REQUIREMENTS = {
+    "vLLM": (("vllm", "0.34.0"),),
+    "SGLang": (("sglang", "0.5.23"),),
+    "llama.cpp": (("xllamacpp", "2026.11.12815"),),
+    "MLX": (("mlx-vlm", "0.8.1"),),
+    "Transformers": (("transformers", "5.10.2"), ("torch", "2.11.0")),
+}
 
-class DecisionModelSpec(CacheableModelSpec, ModelInstanceInfoMixin):
+
+class DecisionSpec(CacheableModelSpec, ModelInstanceInfoMixin):
+    model_format: Literal["pytorch", "gguf", "mlx"]
+    quantization: str
+    engines: List[str]
+    model_engine: Optional[str] = None
+    model_file: Optional[str] = None
+    projector_file: Optional[str] = None
+    virtualenv: Optional[VirtualEnvSettings] = None
+
     class Config:
-        extra = "forbid"
-
-    model_revision: str | None = None
-    cache_config: dict | None = None
-    model_description: str | None = None
-    model_uri: str | None = None
-    model_src: dict[str, dict[str, str]] | None = None
-    model_size_in_billions: float | None = None
-    license: str | None = None
-    input_modalities: list[str] | None = None
-    architectures: list[str] | None = None
-    inference_task: str | None = None
-    context_length: int | None = None
-    address: str | None = None
-
-    def for_download_hub(self, hub: str | None):
-        spec = deepcopy(self)
-        if hub is None or hub == "auto":
-            hub = self.model_hub
-        sources = self.model_src or {}
-        if hub not in {"huggingface", "modelscope"} or (sources and hub not in sources):
-            raise ValueError(f"Unsupported download hub for {self.model_name}: {hub}")
-        if hub in sources:
-            spec.model_id = sources[hub]["model_id"]
-            spec.model_revision = sources[hub].get(
-                "model_revision", self.model_revision if hub == self.model_hub else None
-            )
-        spec.model_hub = hub
-        return spec
-
-    accelerators: list[int | str] | None = None
-    virtualenv: VirtualEnvSettings = VirtualEnvSettings(packages=["vllm>=0.34,<0.35"])
-
-    def download_identity(self, model_path: str | None = None) -> dict[str, str]:
-        if model_path:
-            return {"model_path": model_path}
-        if self.model_uri:
-            return {"model_uri": self.model_uri}
-        return {
-            "model_hub": self.model_hub,
-            "model_id": self.model_id,
-            "model_revision": self.model_revision or "",
-        }
+        extra = "allow"
 
     @property
     def cache_name(self) -> str:
-        identity = json.dumps(
-            [self.model_hub, self.model_id, self.model_revision, self.model_uri]
-        ).encode("utf-8")
-        digest = hashlib.sha256(identity).hexdigest()[:24]
-        return f"decision-{self.model_name}-{digest}"
+        return f"{self.model_name}--{self.model_format}--{self.quantization}"
 
     def to_description(self) -> dict:
         return {
             "model_type": "decision",
             "model_name": self.model_name,
-            "model_description": self.model_description,
-            "model_engine": "vLLM",
-            "architectures": self.architectures,
-            "context_length": self.context_length,
-            "inference_task": self.inference_task,
-            "model_size_in_billions": self.model_size_in_billions,
-            "input_modalities": self.input_modalities,
-            "model_ability": ["decision"],
+            "model_engine": self.model_engine,
+            "model_format": self.model_format,
+            "quantization": self.quantization,
+            "model_hub": self.model_hub,
+            "model_revision": self.model_revision,
+            "model_ability": ["decision", "vision"],
             "address": getattr(self, "address", None),
             "accelerators": getattr(self, "accelerators", None),
         }
@@ -87,187 +69,152 @@ class DecisionModelSpec(CacheableModelSpec, ModelInstanceInfoMixin):
         cache = CacheManager(self)
         return {
             "model_version": self.cache_name,
-            "model_type": "decision",
-            "cache_status": cache.get_cache_status(),
             "model_file_location": cache.get_cache_dir(),
+            "cache_status": cache.get_cache_status(),
+            "model_format": self.model_format,
+            "quantization": self.quantization,
         }
 
 
-class NativeDecisionError(RuntimeError):
-    def __init__(self, status_code: int, message: str):
-        super().__init__(status_code, message)
-        self.status_code = status_code
-        self.message = message
+class DecisionFamily(BaseModel):
+    version: Literal[1]
+    model_name: str
+    model_description: str
+    model_family: str = "Clef"
+    model_ability: List[str]
+    model_size_in_billions: float
+    model_specs: List[DecisionSpec]
+    is_builtin: bool = False
 
-    def __str__(self) -> str:
-        return self.message
+    def registration(self) -> dict:
+        return {
+            **self.dict(exclude={"model_specs"}),
+            "is_builtin": self.is_builtin,
+            "download_hubs": ["huggingface"],
+            "model_specs": [
+                {**spec.dict(), "cache_status": CacheManager(spec).get_cache_status()}
+                for spec in self.model_specs
+            ],
+        }
 
 
-def resolve_decision_engine(engine: str | None) -> str:
-    if engine is not None and engine.lower() != "vllm":
-        raise ValueError("Dedicated decision models require the vLLM engine")
-    return "vLLM"
+def decision_engine_error(engine: str, *, check_package: bool) -> Optional[str]:
+    if engine == "MLX" and (system() != "Darwin" or machine() != "arm64"):
+        return "The MLX decision backend requires Apple Silicon."
+    if engine in {"vLLM", "SGLang"}:
+        if system() != "Linux":
+            return f"The {engine} decision backend requires Linux."
+        if not gpu_count():
+            return f"The {engine} decision backend requires a visible GPU."
+    if check_package:
+        for package, minimum in _ENGINE_REQUIREMENTS[engine]:
+            try:
+                if Version(version(package)) >= Version(minimum):
+                    continue
+            except (PackageNotFoundError, InvalidVersion):
+                pass
+            return f"The {engine} decision backend requires {package}>={minimum}."
+    return None
+
+
+def match_decision_spec(
+    model_name: str,
+    model_engine: Optional[str] = None,
+    model_format: Optional[str] = None,
+    quantization: Optional[str] = None,
+) -> DecisionSpec:
+    families = BUILTIN_DECISION_MODELS.get(model_name)
+    if not families:
+        raise ValueError(f"Decision model {model_name!r} is not registered.")
+
+    candidates = [
+        (engine, spec)
+        for spec in families[0].model_specs
+        for engine in spec.engines
+        if (model_format is None or model_format == spec.model_format)
+        and (quantization is None or quantization.lower() == spec.quantization.lower())
+    ]
+    for engine, spec in sorted(
+        candidates, key=lambda item: tuple(_ENGINE_REQUIREMENTS).index(item[0])
+    ):
+        if model_engine is not None and engine.lower() == model_engine.lower():
+            return spec.copy(update={"model_engine": engine})
+        if (
+            model_engine is None
+            and decision_engine_error(engine, check_package=False) is None
+        ):
+            return spec.copy(update={"model_engine": engine})
+    raise ValueError(
+        f"Decision model {model_name!r} has no matching engine, format and quantization."
+    )
+
+
+def get_decision_engines(
+    model_name: str, enable_virtual_env: bool
+) -> Optional[Dict[str, object]]:
+    families = BUILTIN_DECISION_MODELS.get(model_name)
+    if not families:
+        return None
+    result: Dict[str, object] = {}
+    family = families[0]
+    for spec in family.model_specs:
+        for engine in spec.engines:
+            error = decision_engine_error(engine, check_package=not enable_virtual_env)
+            if error is not None:
+                result[engine] = error
+                continue
+            entries = result.setdefault(engine, [])
+            assert isinstance(entries, list)
+            entries.append(
+                {
+                    "model_name": model_name,
+                    "model_format": spec.model_format,
+                    "model_size_in_billions": family.model_size_in_billions,
+                    "quantization": spec.quantization,
+                    "quantizations": [spec.quantization],
+                }
+            )
+    return {
+        engine: result[engine] for engine in _ENGINE_REQUIREMENTS if engine in result
+    }
 
 
 def create_decision_model_instance(
     model_uid: str,
     model_name: str,
-    model_path: str | None,
-    model_engine: str | None,
-    download_hub: str | None = None,
-    *,
-    _decision_download_repositories: list[dict[str, str]] | None = None,
+    model_engine: Optional[str],
+    model_format: Optional[str],
+    quantization: Optional[str],
+    model_path: Optional[str],
+    download_hub: Optional[str],
     **kwargs,
 ):
-    from . import match_decision_model
-
-    resolve_decision_engine(model_engine)
-    registration = match_decision_model(model_name)
-    if registration is None:
-        raise ValueError(f"Decision model {model_name} not found")
-    spec = registration.for_download_hub(None if model_path else download_hub)
-    if _decision_download_repositories is not None:
-        identity = spec.download_identity(model_path)
-        current = [identity]
-        if not _decision_download_repositories or all(
-            set(item) == {"model_hub", "model_id"}
-            for item in _decision_download_repositories
-        ):
-            # Historical tasks recorded only Hub repositories.
-            current = (
-                [{"model_hub": identity["model_hub"], "model_id": identity["model_id"]}]
-                if "model_hub" in identity
-                else []
-            )
-        if current != _decision_download_repositories:
-            raise ValueError(
-                f"Download checkpoint for {model_name} changed after the task was "
-                "created. Start a new task for the current registration."
-            )
-    return NativeDecisionModel(
-        model_uid, spec, model_path or CacheManager(spec).cache(), **kwargs
+    from .runtime import (
+        DecisionModel,
+        GGUFDecisionModel,
+        HTTPDecisionModel,
+        MLXDecisionModel,
+        TransformersDecisionModel,
     )
 
-
-class NativeDecisionModel:
-    _cancel_async_request_on_abort = True
-
-    def __init__(
-        self,
-        model_uid: str,
-        model_family: DecisionModelSpec,
-        model_path: str,
-        *,
-        max_model_len: int | None = None,
-        tensor_parallel_size: int = 1,
-        gpu_memory_utilization: float = 0.9,
-        enforce_eager: bool = False,
-        **kwargs,
-    ):
-        self.model_uid = model_uid
-        self.model_family = model_family
-        self.model_path = model_path
-        self._engine_options = [
-            "--worker-extension-cls",
-            "xinference.model.decision.worker.DecisionWorkerExtension",
-            "--tensor-parallel-size",
-            str(tensor_parallel_size),
-            "--gpu-memory-utilization",
-            str(gpu_memory_utilization),
-        ]
-        if max_model_len is None:
-            max_model_len = model_family.context_length
-        if max_model_len is not None:
-            self._engine_options.extend(["--max-model-len", str(max_model_len)])
-        if enforce_eager:
-            self._engine_options.append("--enforce-eager")
-        self._loop = None
-        self._startup = None
-        self._resources = None
-        self._client = None
-
-    def set_loop(self, loop):
-        self._loop = loop
-
-    def load(self):
-        assert self._loop is not None
-        self._startup = asyncio.run_coroutine_threadsafe(self._start(), self._loop)
-        self._startup.result()
-
-    async def _start(self):
-        import httpx
-        import vllm
-
-        if not Version("0.34") <= Version(vllm.__version__) < Version("0.35"):
-            raise RuntimeError("Dedicated decision models require vLLM 0.34.x")
-
-        from vllm.entrypoints.common.cli_args import make_arg_parser
-        from vllm.entrypoints.launchers.api_server.app_state import init_app_state
-        from vllm.entrypoints.launchers.api_server.entry import (
-            build_async_engine_client,
-        )
-        from vllm.entrypoints.launchers.app import build_app
-        from vllm.utils.argparse_utils import FlexibleArgumentParser
-
-        args = make_arg_parser(FlexibleArgumentParser()).parse_args(
-            ["--model", self.model_path, "--served-model-name", self.model_uid]
-            + self._engine_options
-        )
-        async with AsyncExitStack() as stack:
-            engine = await stack.enter_async_context(build_async_engine_client(args))
-            tasks = await engine.get_supported_tasks()
-            if not {"classify", "token_classify"}.intersection(tasks):
-                raise ValueError(
-                    "The checkpoint does not expose a native decision head"
-                )
-            app = build_app(args, tasks, engine.model_config)
-            await init_app_state(engine, app.state, args, tasks)
-            if getattr(app.state, "serving_structured_decisions", None) is None:
-                raise RuntimeError("vLLM did not register its native decision endpoint")
-            client = await stack.enter_async_context(
-                httpx.AsyncClient(
-                    transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
-                    base_url="http://vllm",
-                )
+    spec = match_decision_spec(model_name, model_engine, model_format, quantization)
+    if model_path is None:
+        if download_hub not in (None, "huggingface"):
+            raise ValueError(
+                "Clef Flash decision weights are available from Hugging Face."
             )
-            self._resources = stack.pop_all()
-            self._client = client
-
-    def stop(self):
-        if self._loop is not None and self._loop.is_running():
-            asyncio.run_coroutine_threadsafe(self._stop(), self._loop).result()
-
-    async def _stop(self):
-        if self._startup is not None and not self._startup.done():
-            try:
-                await asyncio.wrap_future(self._startup)
-            except (Exception, asyncio.CancelledError):
-                pass
-        self._client = None
-        resources, self._resources = self._resources, None
-        if resources is not None:
-            await resources.aclose()
-
-    async def async_decision(self, payload: dict, request_id: str) -> dict:
-        if self._client is None:
-            raise RuntimeError("Dedicated decision engine is not ready")
-
-        model = payload["model"]
-        upstream = {key: value for key, value in payload.items() if value is not None}
-        for key in ("instructions", "chat_template_kwargs"):
-            if not upstream.get(key):
-                upstream.pop(key, None)
-        upstream.update(
-            model=self.model_uid, state=payload.get("state"), request_id=request_id
-        )
-        response = await self._client.post("/v1/systemone", json=upstream)
-        if response.is_error:
-            if response.status_code in (400, 413, 422, 429, 501):
-                body = response.json()
-                error = body.get("error") or body
-                message = error.get("message") or "Native decision request was rejected"
-                raise NativeDecisionError(response.status_code, message)
-            raise NativeDecisionError(502, "Native decision engine failed")
-        result = response.json()
-        result.update(id=request_id, model=model)
-        return result
+        model_path = CacheManager(spec).cache()
+    if not Path(model_path).exists():
+        raise ValueError("The decision model path does not exist.")
+    adapters: Dict[str, type] = {
+        "vLLM": HTTPDecisionModel,
+        "SGLang": HTTPDecisionModel,
+        "llama.cpp": GGUFDecisionModel,
+        "Transformers": TransformersDecisionModel,
+        "MLX": MLXDecisionModel,
+    }
+    assert spec.model_engine is not None
+    model: DecisionModel = adapters[spec.model_engine](
+        model_uid, model_path, spec, **kwargs
+    )
+    return model

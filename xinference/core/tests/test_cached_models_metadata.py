@@ -15,11 +15,13 @@
 # CI: linux
 
 from copy import deepcopy
+from importlib import import_module
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from ..._model_catalog import model_package_name
 from .. import worker as worker_module
 from ..worker import WorkerActor
 
@@ -212,14 +214,16 @@ def model_version_catalog(monkeypatch):
         "llm": "get_llm_version_infos",
         "embedding": "get_embedding_model_descriptions",
         "rerank": "get_rerank_model_descriptions",
+        "decision": "get_decision_model_descriptions",
         "image": "get_image_model_descriptions",
         "audio": "get_audio_model_descriptions",
         "video": "get_video_model_descriptions",
         "world": "get_world_model_descriptions",
+        "3d": "get_three_d_model_descriptions",
         "flexible": "get_flexible_model_descriptions",
     }
     for category, getter in categories.items():
-        module = __import__(f"xinference.model.{category}", fromlist=[category])
+        module = import_module(f"xinference.model.{model_package_name(category)}")
         monkeypatch.setattr(
             module,
             getter,

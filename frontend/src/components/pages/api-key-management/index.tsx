@@ -27,6 +27,7 @@ import request from '@/lib/request';
 import { cn, copyToClipboard } from '@/lib/utils';
 import { ApiKeyDialog } from './api-key-dialog';
 import {
+  MODEL_TYPE_OPTIONS,
   getApiKeyDisplayName,
   getBannedCount,
   getPermissionLabel,
@@ -47,15 +48,7 @@ const toDash = (value: unknown) => {
 
 const padDatePart = (value: number) => String(value).padStart(2, '0');
 
-const permissionTypeValues = new Set([
-  'LLM',
-  'embedding',
-  'rerank',
-  'image',
-  'video',
-  'world',
-  'audio',
-]);
+const permissionTypeValues = new Set(MODEL_TYPE_OPTIONS.map(({ value }) => value));
 
 export default function ApiKeyManagement() {
   const { t } = useI18n();

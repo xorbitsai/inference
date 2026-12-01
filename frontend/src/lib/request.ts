@@ -5,7 +5,7 @@ import { eventBus } from '@/lib/event-bus';
 import { requestManager } from '@/lib/request-manager';
 import { validateRequestErrorExtensions } from '@/lib/request-extension-types';
 import { requestErrorExtensions } from '@/lib/request-extensions';
-import { getApiUrl } from '@/lib/utils';
+import { decodeJwtPayload, getApiUrl } from '@/lib/utils';
 import {
   getAccessToken,
   getRefreshToken,
@@ -74,9 +74,11 @@ async function refreshAccessToken(): Promise<string> {
         throw new Error('Missing refresh token');
       }
 
-      const response = await axios.post<TokenResponse>(`${getApiUrl()}/v1/auth/refresh`, {
-        refresh_token: refreshToken,
-      });
+      const response = await axios.post<TokenResponse>(
+        `${getApiUrl()}/v1/auth/refresh`,
+        { refresh_token: refreshToken },
+        { timeout: 10_000 }
+      );
       const accessToken = response.data?.access_token;
 
       if (!accessToken) {
@@ -95,6 +97,17 @@ async function refreshAccessToken(): Promise<string> {
   }
 
   return refreshTokenPromise;
+}
+
+export async function refreshAccessTokenIfExpiring(withinMs: number) {
+  const expiresAt = decodeJwtPayload(getAccessToken())?.exp;
+  if (
+    typeof expiresAt === 'number' &&
+    expiresAt * 1000 - Date.now() <= withinMs &&
+    getRefreshToken()
+  ) {
+    await refreshAccessToken();
+  }
 }
 
 /** Request Interception */
@@ -144,6 +157,19 @@ requestInstance.interceptors.response.use(
         }
       } catch {
         // Keep the existing 401/403/default handling below when refresh fails.
+      }
+    }
+
+    const body = response.data;
+    if (typeof Blob !== 'undefined' && body instanceof Blob) {
+      const contentType = response.headers?.['content-type'] || body.type;
+      if (/^application\/(?:json|[\w.+-]+\+json)(?:\s*;|$)/i.test(contentType)) {
+        try {
+          const data: unknown = JSON.parse(await body.text());
+          if (data && typeof data === 'object') response.data = data;
+        } catch {
+          // Keep the original response and HTTP error for unreadable error bodies.
+        }
       }
     }
 

@@ -20,6 +20,7 @@ import {
   AudioToTextPanel,
   DocumentParsingPanel,
   FirstLastFrameVideoPanel,
+  ImageToMeshPanel,
   ImageToWorldPanel,
   ImageToImagePanel,
   ImageToVideoPanel,
@@ -780,6 +781,31 @@ export const CAPABILITY_CONFIGS: Partial<Record<ModelAbility, CapabilityConfig>>
       appendCommonVideoFormData(formData, context);
       if (firstFrame) formData.append('first_frame', firstFrame.file);
       if (lastFrame) formData.append('last_frame', lastFrame.file);
+      return formData;
+    },
+  },
+  [ModelAbility.ImageToMesh]: {
+    ability: ModelAbility.ImageToMesh,
+    label: 'Image to 3D Mesh',
+    labelKey: 'launchModel.image_to_mesh',
+    icon: ImageUp,
+    requestApi: '/v1/meshes/generations',
+    initialValues: { image: [], textured: 'false' },
+    showProgress: true,
+    responseType: 'blob',
+    formPanel: ImageToMeshPanel,
+    resultPanel: ResultPanels.Universal,
+    transformValues: ({ model, modelUid, values, requestId }) => {
+      const image = firstUpload(values, 'image');
+      const formData = new FormData();
+      formData.append('model', modelUid);
+      if (image) formData.append('image', image.file);
+      if (model.supports_mesh_texture === true && values.textured === 'true') {
+        formData.append('textured', 'true');
+      }
+      appendIfPresent(formData, 'request_id', requestId);
+      appendIfPresent(formData, 'seed', parseScalarSeed(values.seed));
+      appendIfPresent(formData, 'num_inference_steps', values.num_inference_steps);
       return formData;
     },
   },

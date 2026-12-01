@@ -395,6 +395,8 @@ Default value is 67108864 (64 MiB).
 Xinference Assistant
 ~~~~~~~~~~~~~~~~~~~~
 
+.. versionadded:: v5.0.0
+
 Enable advanced authentication (``XINFERENCE_AUTH_ADVANCED``) and deploy Xagent
 with the Xinference Widget integration. Configure the same Widget-enabled agent
 on both services. Set ``XAGENT_XINFERENCE_WIDGET_AGENT_ID`` on Xagent and point

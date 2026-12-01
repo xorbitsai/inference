@@ -102,10 +102,20 @@ class _Upstream:
             self.closed = True
 
 
+class _Qwen3Family(SimpleNamespace):
+    @property
+    def chat_tool_parser_group(self):
+        from ..utils import get_tool_parser_group
+
+        return get_tool_parser_group(self.tool_parser)
+
+
 def _qwen3_family():
     family = json.loads((Path(__file__).parents[1] / "models/qwen3.json").read_text())
-    return SimpleNamespace(
-        **family[0], model_family=None, has_architecture=lambda _: False
+    return _Qwen3Family(
+        **family[0],
+        model_family=None,
+        has_architecture=lambda _: False,
     )
 
 

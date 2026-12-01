@@ -285,7 +285,7 @@ describe('Web UI structured parameter submission', () => {
     serverHistory = [];
     globalThis.setInterval = (() => {
       intervals += 1;
-      return 1 as unknown as ReturnType<typeof setInterval>;
+      return 1;
     }) as unknown as typeof setInterval;
     globalThis.clearInterval = (() => {}) as typeof clearInterval;
     toast.error = ((message: unknown) => {

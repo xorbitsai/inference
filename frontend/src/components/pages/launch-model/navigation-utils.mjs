@@ -2,11 +2,13 @@ const LAUNCH_MODEL_PATHS = new Set([
   'llm',
   'embedding',
   'rerank',
+  'decision',
   'image',
   'audio',
   'video',
   'world',
   'decision',
+  '3d',
 ]);
 const CUSTOM_MODEL_TYPES = new Set(['llm', 'embedding', 'rerank', 'image', 'audio', 'flexible']);
 let pendingLaunchModelTarget = null;

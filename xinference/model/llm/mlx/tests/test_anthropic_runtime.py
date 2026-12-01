@@ -709,6 +709,7 @@ def control_model(cls=core.MLXChatModel):
         model_name="qwen3",
         model_family="qwen3",
         chat_template="template",
+        chat_tool_parser_group="qwen",
         model_ability=["chat", "vision"],
         stop=None,
         stop_token_ids=None,

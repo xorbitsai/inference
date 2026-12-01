@@ -398,8 +398,12 @@ const LaunchModel = ({ routeType, initialCustomType }: LaunchModelProps) => {
 
   return (
     <PageContainer title={t('menu.launchModel')}>
-      <Tabs value={routeType} onValueChange={onTabChange} className="w-full gap-6">
-        <div className="flex flex-col gap-3 border-b border-border/80 xl:flex-row xl:items-end xl:justify-between xl:gap-4">
+      <Tabs
+        value={routeType}
+        onValueChange={onTabChange}
+        className="w-full gap-6 [container-type:inline-size]"
+      >
+        <div className="flex flex-col gap-3 border-b border-border/80 [@container_(min-width:60rem)]:flex-row [@container_(min-width:60rem)]:items-end [@container_(min-width:60rem)]:justify-between [@container_(min-width:60rem)]:gap-4">
           <TabsList className="min-w-0 flex-1 justify-start bg-transparent p-0 h-auto rounded-none overflow-x-auto">
             <div className="flex space-x-4">
               {LAUNCH_MODEL_ROUTE_TABS.map((item) => (
@@ -440,8 +444,8 @@ const LaunchModel = ({ routeType, initialCustomType }: LaunchModelProps) => {
             </div>
           )}
 
-          <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-            <div className="relative w-full md:max-w-sm">
+          <div className="flex flex-col gap-3 [@container_(min-width:32rem)]:flex-row [@container_(min-width:32rem)]:items-center [@container_(min-width:32rem)]:justify-between">
+            <div className="relative w-full min-w-0 [@container_(min-width:32rem)]:max-w-sm">
               <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input
                 value={query}
@@ -450,7 +454,7 @@ const LaunchModel = ({ routeType, initialCustomType }: LaunchModelProps) => {
                 className="h-10 pl-9"
               />
             </div>
-            <div className="flex gap-3">
+            <div className="flex flex-wrap gap-3">
               {hasBrowserFavorites && (
                 <Button
                   variant="outline"
@@ -497,7 +501,7 @@ const LaunchModel = ({ routeType, initialCustomType }: LaunchModelProps) => {
               {t('runningModels.loadingModels')}
             </div>
           ) : visibleModels.length ? (
-            <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+            <div className="grid gap-5 [@container_(min-width:32rem)]:grid-cols-2 [@container_(min-width:57rem)]:grid-cols-3 [@container_(min-width:74rem)]:grid-cols-4">
               {visibleModels.map(renderModelCard)}
             </div>
           ) : (

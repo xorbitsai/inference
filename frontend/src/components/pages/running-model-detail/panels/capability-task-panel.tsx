@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  type ReactNode,
   useMemo,
   useRef,
   useState,
@@ -35,6 +36,7 @@ import { AudioStreamSession, isAudioStreamResult, pcmAudioToWav } from '../audio
 import { getSpeechOptions } from '../speech-options';
 import type { CapabilityConfig } from '../types';
 import { booleanValue, createId, stringValue } from '../utils';
+import { MeshResultPanel } from './mesh-result-panel';
 
 interface CapabilityTaskPanelProps {
   config: CapabilityConfig;
@@ -341,7 +343,7 @@ const CapabilityTaskPanel = forwardRef<CapabilityTaskPanelMethod, CapabilityTask
             return;
           }
 
-          if (response instanceof Blob) {
+          if (response instanceof Blob && config.ability !== ModelAbility.ImageToMesh) {
             const blob = speechOptions?.pcmSampleRate
               ? pcmAudioToWav(response, speechOptions.pcmSampleRate)
               : response;
@@ -444,6 +446,33 @@ const CapabilityTaskPanel = forwardRef<CapabilityTaskPanelMethod, CapabilityTask
       </div>
     );
 
+    const hasMeshResult = config.ability === ModelAbility.ImageToMesh && result instanceof Blob;
+    const renderResultHeader = (action?: ReactNode) => (
+      <header className="flex shrink-0 items-center justify-between gap-2 border-b bg-card/80 p-4">
+        <div className="flex min-w-0 items-center gap-3">
+          <h3 className="text-base font-semibold">{t('runningModels.detail.results')}</h3>
+          {latencyMs !== undefined && !loading && (
+            <span className="text-xs font-medium text-muted-foreground">
+              {t('runningModels.detail.latency')} {formatLatency(latencyMs)}
+            </span>
+          )}
+        </div>
+        {action ??
+          (showCopyResult && copyResultValue && !loading && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="size-8 rounded-full text-muted-foreground"
+              aria-label={t('runningModels.detail.copyResult')}
+              onClick={() => copyToClipboard(copyResultValue)}
+            >
+              <Copy className="size-4" />
+            </Button>
+          ))}
+      </header>
+    );
+
     return (
       <div className="grid min-h-[calc(100vh-216px)] grid-cols-1 gap-5 xl:grid-cols-[400px_minmax(0,1fr)]">
         <section className="rounded-xl border bg-card shadow-sm flex flex-col">
@@ -488,48 +517,34 @@ const CapabilityTaskPanel = forwardRef<CapabilityTaskPanelMethod, CapabilityTask
         <section
           className={cn(
             'relative min-w-0 overflow-hidden rounded-xl border bg-background shadow-sm',
-            config.ability === ModelAbility.Embed && 'flex h-[calc(100dvh-216px)] min-h-0 flex-col'
+            config.ability === ModelAbility.Embed && 'flex h-[calc(100dvh-216px)] min-h-0 flex-col',
+            hasMeshResult && 'flex flex-col'
           )}
         >
-          <div className="flex shrink-0 items-center justify-between border-b bg-card/80 p-4">
-            <div className="flex items-center gap-3">
-              <h3 className="text-base font-semibold">{t('runningModels.detail.results')}</h3>
-              {latencyMs !== undefined && !loading && (
-                <span className="text-xs font-medium text-muted-foreground">
-                  {t('runningModels.detail.latency')} {formatLatency(latencyMs)}
-                </span>
-              )}
-            </div>
-            {showCopyResult && copyResultValue && !loading && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className="size-8 rounded-full text-muted-foreground"
-                aria-label={t('runningModels.detail.copyResult')}
-                onClick={() => copyToClipboard(copyResultValue)}
+          {hasMeshResult ? (
+            <MeshResultPanel blob={result} renderHeader={renderResultHeader} />
+          ) : (
+            <>
+              {renderResultHeader()}
+              <div
+                className={cn(
+                  'min-w-0 p-4',
+                  config.ability === ModelAbility.Embed &&
+                    'min-h-0 flex-1 overflow-auto overscroll-contain'
+                )}
+                tabIndex={config.ability === ModelAbility.Embed ? 0 : undefined}
               >
-                <Copy className="size-4" />
-              </Button>
-            )}
-          </div>
-          <div
-            className={cn(
-              'min-w-0 p-4',
-              config.ability === ModelAbility.Embed &&
-                'min-h-0 flex-1 overflow-auto overscroll-contain'
-            )}
-            tabIndex={config.ability === ModelAbility.Embed ? 0 : undefined}
-          >
-            <ResultPanel
-              result={result}
-              values={resultValues}
-              loading={loading}
-              progress={progress}
-              progressTiming={progressTiming}
-              ability={config.ability}
-            />
-          </div>
+                <ResultPanel
+                  result={result}
+                  values={resultValues}
+                  loading={loading}
+                  progress={progress}
+                  progressTiming={progressTiming}
+                  ability={config.ability}
+                />
+              </div>
+            </>
+          )}
         </section>
       </div>
     );

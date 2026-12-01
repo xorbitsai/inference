@@ -1,51 +1,66 @@
-"""Registration for dedicated decision models."""
-
-import logging
+# Copyright 2022-2026 Xinference Holdings Pte. Ltd
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
 from pathlib import Path
+from typing import Dict, List, Union
 
-from ..._model_catalog import load_model_catalog
-from ...constants import XINFERENCE_MODEL_DIR
-from ..custom import ModelRegistry
-from .core import DecisionModelSpec
+from ..._model_catalog import read_model_records
+from ..utils import flatten_model_src, install_models_with_merge
+from .core import BUILTIN_DECISION_MODELS, DecisionFamily
 
-logger = logging.getLogger(__name__)
-
-
-class DecisionModelRegistry(ModelRegistry):
-    model_type = "decision"
+_BUNDLED_MODELS = Path(__file__).resolve().parent / "models"
 
 
-registry = DecisionModelRegistry()
-BUILTIN_DECISION_MODELS: dict[str, DecisionModelSpec] = {}
+def load_model_family_from_json(
+    catalog_path: Union[str, List[dict]], target: Dict[str, List[DecisionFamily]]
+) -> None:
+    for row in read_model_records(catalog_path, __file__):
+        family = DecisionFamily(
+            **{
+                **row,
+                "model_specs": [
+                    source
+                    for spec in row["model_specs"]
+                    for source in flatten_model_src(
+                        {**spec, "model_name": row["model_name"]}
+                    )
+                ],
+            }
+        )
+        target.setdefault(family.model_name, []).append(family)
 
 
-def register_decision(model_spec: DecisionModelSpec, persist: bool):
-    registry.register(model_spec, persist)
+def _has_downloaded_models() -> bool:
+    from ...constants import XINFERENCE_MODEL_DIR
+
+    return (
+        Path(XINFERENCE_MODEL_DIR) / "v2/builtin/decision/decision_models.json"
+    ).is_file()
 
 
-def unregister_decision(model_name: str, raise_error: bool = True):
-    registry.unregister(model_name, raise_error)
+def register_builtin_model() -> None:
+    install_models_with_merge(
+        BUILTIN_DECISION_MODELS,
+        str(_BUNDLED_MODELS),
+        "decision",
+        "decision_models.json",
+        _has_downloaded_models,
+        load_model_family_from_json,
+    )
 
 
-def match_decision_model(model_name: str) -> DecisionModelSpec | None:
-    return BUILTIN_DECISION_MODELS.get(model_name) or registry.find_model(model_name)
-
-
-def _install():
-    for record in load_model_catalog(Path(__file__).resolve().parent / "models"):
-        spec = DecisionModelSpec.parse_obj(record)
-        BUILTIN_DECISION_MODELS[spec.model_name] = spec
-    registry.builtin_models = list(BUILTIN_DECISION_MODELS)
-    directory = Path(XINFERENCE_MODEL_DIR) / "v2" / "decision"
-    for path in sorted(directory.glob("*.json")):
-        try:
-            spec = DecisionModelSpec.parse_raw(path.read_text(encoding="utf-8"))
-            register_decision(spec, persist=False)
-        except Exception:
-            logger.warning(
-                "Failed to read decision registration %s", path, exc_info=True
-            )
-
-
-def generate_decision_description(spec: DecisionModelSpec) -> dict:
-    return {spec.model_name: [spec.to_version_info()]}
+def get_decision_model_descriptions() -> Dict[str, List[dict]]:
+    return {
+        model_name: [spec.to_version_info() for spec in families[0].model_specs]
+        for model_name, families in BUILTIN_DECISION_MODELS.items()
+    }

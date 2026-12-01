@@ -92,14 +92,6 @@ def checker():
         ),
         (
             "pkg",
-            "pkg-1.0-cp312-cp312-manylinux_2_35_aarch64.whl",
-            "aarch64",
-            None,
-            False,
-            False,
-        ),
-        (
-            "pkg",
             "pkg-1.0-cp312-cp312-manylinux1_x86_64.whl",
             "x86_64",
             None,
@@ -161,6 +153,18 @@ def test_published_candidates(
             },
             machine,
             "3.12.0",
+        )
+        is expected
+    )
+
+
+@pytest.mark.parametrize("machine", ["x86_64", "aarch64"])
+@pytest.mark.parametrize("glibc_minor,expected", [(35, True), (36, False)])
+def test_manylinux_glibc_limit(checker, machine, glibc_minor, expected):
+    filename = f"pkg-1.0-cp312-cp312-manylinux_2_{glibc_minor}_{machine}.whl"
+    assert (
+        checker.matching_file(
+            Requirement("pkg"), {"filename": filename}, machine, "3.12.0"
         )
         is expected
     )

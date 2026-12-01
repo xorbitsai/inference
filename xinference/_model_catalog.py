@@ -27,8 +27,14 @@ MODEL_KINDS = (
     "audio",
     "video",
     "world",
+    "3d",
     "decision",
 )
+
+
+def model_package_name(model_type: str) -> str:
+    """Map a catalog type to its bundled Python package."""
+    return "three_d" if model_type == "3d" else model_type
 
 
 def _read_json(path: Path):
@@ -149,10 +155,15 @@ def _catalog_validator(model_type: str):
     return Draft202012Validator({"$ref": schema_uri}, registry=registry)
 
 
-def validate_model_catalog(path: Union[str, Path], model_type: str) -> None:
+def validate_model_catalog(
+    path: Union[str, Path], model_type: str, *, allow_empty: bool = False
+) -> None:
     """Validate raw built-in records, including their nested source metadata."""
     validator = _catalog_validator(model_type)
     path = Path(path)
+    if allow_empty and not path.is_symlink():
+        if not path.exists() or (path.is_dir() and not any(path.glob("*.json"))):
+            return
     # Keep the existing name/path rules in one place. Schema errors below also
     # retain the originating filename, rather than an aggregate record index.
     records = load_model_catalog(path)
@@ -201,8 +212,12 @@ def main():
             if args.all:
                 for kind in MODEL_KINDS:
                     validate_model_catalog(
-                        Path(__file__).resolve().parent / "model" / kind / "models",
+                        Path(__file__).resolve().parent
+                        / "model"
+                        / model_package_name(kind)
+                        / "models",
                         kind,
+                        allow_empty=kind == "3d",
                     )
             elif args.model_type:
                 validate_model_catalog(args.source, args.model_type)

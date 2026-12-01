@@ -602,3 +602,57 @@ msgstr ""
 "に同じ ``XOSCAR_AUTH_KEY`` を設定してください。HTTP API 認証は actor "
 "ポートを保護せず、キーが未設定または空の場合、actor 通信は未認証のままです。デプロイ環境のネットワーク制御で actor "
 "ポートへのアクセスを信頼済みクラスターノードに制限してください。"
+
+#: ../../getting_started/using_xinference.rst:418
+msgid "Start with the Local Assistant"
+msgstr "ローカルアシスタントを有効にして起動する"
+
+#: ../../getting_started/using_xinference.rst:418
+msgid "Install an assistant-compatible Xagent build with its bundled web UI and make the ``xagent`` executable available on ``PATH``. The following command starts both services."
+msgstr "Web UI を同梱したアシスタント対応版の Xagent をインストールし、``PATH`` から ``xagent`` を実行できるようにします。次のコマンドで両方のサービスを起動します。"
+
+#: ../../getting_started/using_xinference.rst:418
+msgid "On first use, enter the Xinference administrator credentials in the terminal. For unattended setup, set ``XINFERENCE_ASSISTANT_ADMIN_USERNAME`` and ``XINFERENCE_ASSISTANT_ADMIN_PASSWORD``. The launcher loads the assistant model and configures the Xagent Agent. Open the assistant from the Xinference console when it is ready. Restarting reuses the saved resources."
+msgstr "初回は、ターミナルで Xinference の管理者認証情報を入力します。無人でセットアップするには、``XINFERENCE_ASSISTANT_ADMIN_USERNAME`` と ``XINFERENCE_ASSISTANT_ADMIN_PASSWORD`` を設定します。起動処理はアシスタントのモデルを読み込み、Xagent のエージェントを設定します。準備が完了したら Xinference コンソールからアシスタントを開きます。再起動時には保存済みのリソースが再利用されます。"
+
+#: ../../getting_started/using_xinference.rst:418
+msgid "Use ``--assistant-config`` with a YAML file to override the ``model`` launch parameters, ``xagent_executable``, or ``xagent_port``."
+msgstr "``--assistant-config`` に YAML ファイルを指定すると、``model`` の起動パラメーター、``xagent_executable``、``xagent_port`` を変更できます。"
+
+#: ../../getting_started/using_xinference.rst:448
+msgid "To provision an existing Xagent, set ``xagent_url`` in the YAML file. Configure its ``XAGENT_XINFERENCE_WIDGET_BINDING_FILE`` to read ``assistant/binding.json`` in ``XINFERENCE_HOME``, and set ``XAGENT_XINFERENCE_WIDGET_MCP_URL`` to the Xinference ``/v1/assistant/mcp`` URL. Set the same secret in ``XAGENT_XINFERENCE_WIDGET_SHARED_SECRET`` on Xagent and ``XINFERENCE_ASSISTANT_SHARED_SECRET`` on Xinference. If Xinference uses a private address, allow its origin and IP in Xagent's model and MCP private endpoint settings."
+msgstr "既存の Xagent を構成するには、YAML ファイルに ``xagent_url`` を設定します。Xagent の ``XAGENT_XINFERENCE_WIDGET_BINDING_FILE`` に ``XINFERENCE_HOME`` 内の ``assistant/binding.json`` を指定し、``XAGENT_XINFERENCE_WIDGET_MCP_URL`` に Xinference の ``/v1/assistant/mcp`` URL を設定します。Xagent の ``XAGENT_XINFERENCE_WIDGET_SHARED_SECRET`` と Xinference の ``XINFERENCE_ASSISTANT_SHARED_SECRET`` には同じシークレットを設定します。Xinference がプライベートアドレスを使用する場合は、そのオリジンと IP アドレスを Xagent のモデルおよび MCP のプライベートエンドポイント設定で許可します。"
+
+#: ../../source/getting_started/using_xinference.rst:455
+msgid "Set Up the Assistant on Existing Services"
+msgstr "既存サービスにアシスタントを設定する"
+
+#: ../../source/getting_started/using_xinference.rst:457
+msgid ""
+"For an existing local or distributed Xinference cluster and Xagent "
+"deployment, initialize both administrator accounts first. Configure the "
+"Xinference API and Xagent with the same secret as described in "
+":doc:`environments`. Set ``XINFERENCE_ASSISTANT_BINDING_FILE`` and "
+"``XAGENT_XINFERENCE_WIDGET_BINDING_FILE`` on the respective services. Both "
+"services must be able to read the binding file written by the setup command. "
+"Share its directory when using separate containers or hosts."
+msgstr ""
+"既存のローカルまたは分散 Xinference クラスターと Xagent デプロイメントを利用する場合は、まず両方の管理者アカウントを初期化します。 "
+":doc:`environments` の説明に従い、Xinference API と Xagent に同じシークレットを設定します。それぞれのサービスに"
+" ``XINFERENCE_ASSISTANT_BINDING_FILE`` と "
+"``XAGENT_XINFERENCE_WIDGET_BINDING_FILE`` "
+"を設定します。両方のサービスから、セットアップコマンドが書き込むバインディングファイルを読み取れる必要があります。異なるコンテナやホストを使う場合は、そのディレクトリを共有してください。"
+
+#: ../../source/getting_started/using_xinference.rst:470
+msgid ""
+"The command configures the model, Agent, and Widget binding and then exits. "
+"Use ``--config`` to provide the same model settings as the local launcher. "
+"Set ``model.worker_ip`` to select a Worker, ``xinference_url`` for the "
+"address Xagent uses to reach Xinference, and ``xagent_widget_url`` when the "
+"Widget has its own public address. Run setup again with the same binding file"
+" and endpoints to reuse the resources."
+msgstr ""
+"このコマンドはモデル、エージェント、ウィジェットのバインディングを設定して終了します。``--config`` "
+"にはローカル起動と同じモデル設定を渡せます。ワーカーの選択には ``model.worker_ip``、Xagent が Xinference "
+"に接続するアドレスには ``xinference_url``、ウィジェットに専用の公開アドレスがある場合は ``xagent_widget_url`` "
+"を設定します。同じバインディングファイルとエンドポイントを指定して setup を再実行すると、リソースを再利用できます。"

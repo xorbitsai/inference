@@ -288,6 +288,7 @@ _CORRELATED_MODEL_METHODS = frozenset(
         "text_to_video",
         "image_to_video",
         "flf_to_video",
+        "image_to_mesh",
         "world_generate",
         "abort_request",
         "controlnet_module_list",
