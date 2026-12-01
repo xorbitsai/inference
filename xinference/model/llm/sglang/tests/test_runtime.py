@@ -63,3 +63,15 @@ def test_runtime_default_jit_cache_is_expanded(monkeypatch, configured):
         monkeypatch.setenv("SGLANG_JIT_CACHE_DIR", configured)
     expected = str((Path.home() / ".cache" / "sglang" / "jit").resolve())
     assert create_runtime(lambda: os.environ.get("SGLANG_JIT_CACHE_DIR")) == expected
+
+
+@pytest.mark.parametrize("managed_config", ["_xavier_cache_config", "_nixl_config"])
+def test_native_lmcache_rejects_managed_cache_before_runtime_import(managed_config):
+    from ..core import SGLANGModel
+
+    model = object.__new__(SGLANGModel)
+    model._model_config = {"enable_lmcache": True, managed_config: {}}
+    with pytest.raises(
+        ValueError, match="native LMCache requires a replica without Xavier or P/D"
+    ):
+        model.load()
