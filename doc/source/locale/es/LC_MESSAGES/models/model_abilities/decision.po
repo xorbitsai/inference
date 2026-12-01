@@ -11,8 +11,8 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
-msgid "Decision Models"
-msgstr "Modelos de decisión"
+msgid "Decision Models (Experimental)"
+msgstr "Modelos de decisión (experimentales)"
 
 msgid "A decision model answers several named questions about the same input. Clef Flash accepts a string, a JSON object or array, and one optional PNG, JPEG, or WebP image as a base64 data URL. It returns a yes/no probability, a choice with option probabilities, or a score over ordered levels."
 msgstr "Un modelo de decisión responde varias preguntas con nombre sobre la misma entrada. Clef Flash acepta texto, un objeto o una matriz JSON y una imagen PNG, JPEG o WebP opcional como URL de datos Base64. Devuelve una probabilidad de sí o no, una opción con sus probabilidades o una puntuación en una escala ordenada."

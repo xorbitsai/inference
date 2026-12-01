@@ -1,7 +1,9 @@
 .. _decision_models:
 
-Decision Models
-===============
+Decision Models (Experimental)
+==============================
+
+.. versionadded:: v5.0.0
 
 A decision model answers several named questions about the same input. Clef Flash accepts a string, a JSON object or array, and one optional PNG, JPEG, or WebP image as a base64 data URL. It returns a yes/no probability, a choice with option probabilities, or a score over ordered levels.
 

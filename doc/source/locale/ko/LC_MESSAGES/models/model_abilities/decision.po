@@ -11,8 +11,8 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
-msgid "Decision Models"
-msgstr "의사 결정 모델"
+msgid "Decision Models (Experimental)"
+msgstr "의사 결정 모델 (실험적 기능)"
 
 msgid "A decision model answers several named questions about the same input. Clef Flash accepts a string, a JSON object or array, and one optional PNG, JPEG, or WebP image as a base64 data URL. It returns a yes/no probability, a choice with option probabilities, or a score over ordered levels."
 msgstr "의사 결정 모델은 같은 입력에 대한 여러 이름 있는 질문에 답합니다. Clef Flash는 문자열, JSON 객체나 배열과 선택적으로 Base64 데이터 URL 형식의 PNG, JPEG, WebP 이미지 한 장을 받습니다. 예/아니요 확률, 선택지별 확률 또는 순서가 있는 척도의 점수를 반환합니다."

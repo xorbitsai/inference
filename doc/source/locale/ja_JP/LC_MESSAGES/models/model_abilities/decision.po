@@ -11,8 +11,8 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
-msgid "Decision Models"
-msgstr "意思決定モデル"
+msgid "Decision Models (Experimental)"
+msgstr "意思決定モデル（実験的）"
 
 msgid "A decision model answers several named questions about the same input. Clef Flash accepts a string, a JSON object or array, and one optional PNG, JPEG, or WebP image as a base64 data URL. It returns a yes/no probability, a choice with option probabilities, or a score over ordered levels."
 msgstr "意思決定モデルは、同じ入力について複数の名前付き質問に答えます。Clef Flash は文字列、JSON オブジェクトまたは配列と、任意で Base64 データ URL の PNG、JPEG、WebP 画像を 1 枚受け取ります。真偽の確率、選択肢ごとの確率、順序付き段階のスコアを返します。"
