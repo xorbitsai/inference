@@ -561,8 +561,8 @@ export function Sidebar() {
           userId={Number(decodeJwtPayload(token ?? '')?.user_id)}
           forced={false}
           onCancel={() => setPasswordOpen(false)}
-          onChanged={async () => {
-            await removeAuthTokens();
+          onChanged={async (session) => {
+            if (!(await removeAuthTokens({ session }, 'session'))) return;
             window.location.assign('/login');
           }}
         />

@@ -468,10 +468,9 @@ async function openPassword() {
   await act(async () => button.click());
   assert.ok(document.querySelector('[role="dialog"]'));
 }
-async function submitPassword() {
-  const dialog = document.querySelector('[role="dialog"]')!;
+async function submitForm(form: HTMLFormElement) {
   await act(async () => {
-    for (const input of dialog.querySelectorAll<HTMLInputElement>('input')) {
+    for (const input of form.querySelectorAll<HTMLInputElement>('input')) {
       Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(
         input,
         'Password123!'
@@ -480,10 +479,11 @@ async function submitPassword() {
     }
   });
   await act(async () =>
-    dialog
-      .querySelector('form')!
-      .dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
+    form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
   );
+}
+async function submitPassword() {
+  await submitForm(document.querySelector('[role="dialog"] form')!);
 }
 it('updates the password target after a cross-tab account switch and rejects a stale form bearer', async () => {
   const auth = require('@/lib/auth-storage') as typeof import('@/lib/auth-storage');
@@ -550,3 +550,167 @@ it('finishes explicit logout and server revocation when the coordinator fails', 
     transport = originalAdapter;
   }
 });
+
+for (const entry of ['sidebar', 'forced-login']) {
+  for (const outcome of ['replacement', 'rotation', 'queued-cleanup']) {
+    it(
+      'owns password-change completion by login session: ' + entry + ' / ' + outcome,
+      async (context) => {
+        const auth = require('@/lib/auth-storage') as typeof import('@/lib/auth-storage');
+        const coordinator =
+          require('@/lib/auth-refresh-lock') as typeof import('@/lib/auth-refresh-lock');
+        const originalFetch = globalThis.fetch;
+        const originalAdapter = transport;
+        const gate = deferred();
+        const cleanupGate = deferred();
+        let passwordRequests = 0,
+          refreshes = 0,
+          cleanupQueued = false,
+          pauseCleanup = false,
+          navigations = 0;
+        globalThis.fetch = async () => new Response('{}');
+        const emit = dom.virtualConsole.emit;
+        context.mock.method(dom.virtualConsole, 'emit', (event: string, ...args: unknown[]) => {
+          if (event === 'jsdomError' && String(args[0]).includes('Not implemented: navigation')) {
+            navigations++;
+            return true;
+          }
+          return emit.call(dom.virtualConsole, event, ...args);
+        });
+        context.mock.method(
+          coordinator,
+          'withAuthMutation',
+          async (action: (lease: { owner: string; expires: number }) => unknown) => {
+            if (pauseCleanup) {
+              pauseCleanup = false;
+              cleanupQueued = true;
+              await cleanupGate.promise;
+            }
+            return action({ owner: 'test', expires: Date.now() + 15000 });
+          }
+        );
+        const access = accountToken(11, 'alice');
+        transport = async (config) => {
+          if (config.url === '/v1/cluster/ui_config')
+            return {
+              config,
+              data: { auth_advanced: true },
+              status: 200,
+              statusText: 'OK',
+              headers: {},
+            };
+          if (config.url === '/token')
+            return {
+              config,
+              data: { access_token: access, refresh_token: 'R', must_change_password: true },
+              status: 200,
+              statusText: 'OK',
+              headers: {},
+            };
+          if (config.url === '/v1/sso/providers')
+            return {
+              config,
+              data: { data: [] },
+              status: 200,
+              statusText: 'OK',
+              headers: {},
+            };
+          assert.equal(config.url, '/v1/admin/users/11/password');
+          passwordRequests++;
+          if (outcome === 'rotation' && passwordRequests === 1) {
+            throw new axios.AxiosError('expired', 'ERR_BAD_RESPONSE', config, undefined, {
+              config,
+              data: {},
+              status: 401,
+              statusText: 'Unauthorized',
+              headers: {},
+            });
+          }
+          assert.equal(
+            config.headers.Authorization,
+            'Bearer ' + (outcome === 'rotation' ? accountToken(11, 'alice-rotated') : access)
+          );
+          await gate.promise;
+          return { config, data: { ok: true }, status: 200, statusText: 'OK', headers: {} };
+        };
+        context.mock.method(axios, 'post', async () => {
+          refreshes++;
+          return { data: { access_token: accountToken(11, 'alice-rotated'), refresh_token: 'R1' } };
+        });
+        try {
+          if (entry === 'sidebar') {
+            await auth.setAuthTokens(access, 'R');
+            await render();
+            await openPassword();
+          } else {
+            const Login = require('@/components/pages/login').default as React.ComponentType;
+            await act(async () => root.render(<Login />));
+            await submitForm(host.querySelector('form')!);
+            assert.ok(document.querySelector('[role="dialog"]'));
+          }
+          const originatingSession = auth.getAuthSnapshot().session;
+          await submitPassword();
+          assert.equal(passwordRequests, outcome === 'rotation' ? 2 : 1);
+          assert.equal(refreshes, outcome === 'rotation' ? 1 : 0);
+          if (outcome === 'replacement') {
+            await act(async () => root.render(null));
+            await auth.setAuthTokens(accountToken(22, 'bob'), 'refresh-B');
+          }
+          if (outcome === 'queued-cleanup') pauseCleanup = true;
+          await act(async () => gate.resolve());
+          if (outcome === 'queued-cleanup') {
+            assert.equal(cleanupQueued, true);
+            await act(async () => auth.setAuthTokens(accountToken(22, 'bob'), 'refresh-B'));
+            await act(async () => cleanupGate.resolve());
+          }
+          if (outcome === 'rotation') {
+            assert.equal(auth.getAccessToken(), undefined);
+            assert.equal(auth.getRefreshToken(), undefined);
+            assert.equal(navigations, entry === 'sidebar' ? 1 : 0);
+          } else {
+            assert.equal(auth.getAccessToken(), accountToken(22, 'bob'));
+            assert.equal(auth.getRefreshToken(), 'refresh-B');
+            assert.notEqual(auth.getAuthSnapshot().session, originatingSession);
+            assert.equal(navigations, 0);
+            assert.deepEqual(redirects, []);
+          }
+        } finally {
+          gate.resolve();
+          cleanupGate.resolve();
+          globalThis.fetch = originalFetch;
+          transport = originalAdapter;
+        }
+      }
+    );
+  }
+}
+it('rejects self-service dispatch after same-user re-login before the axios interceptor runs', async (context) => {
+  const notifications: unknown[][] = [];
+  const bus = require('@/lib/event-bus').eventBus as typeof import('@/lib/event-bus').eventBus;
+  context.mock.method(bus, 'emit', (...args: unknown[]) => {
+    notifications.push(args);
+  });
+  const auth = require('@/lib/auth-storage') as typeof import('@/lib/auth-storage');
+  const token = accountToken(11, 'alice');
+  await auth.setAuthTokens(token, 'R');
+  const original = auth.getAuthSnapshot();
+  const pending = request.put(
+    '/v1/admin/users/11/password',
+    {},
+    { expectedUserId: 11, _auth: original }
+  );
+  const rejected = assert.rejects(pending, axios.isCancel);
+  await auth.setAuthTokens(token, 'R');
+  await rejected;
+  assert.notEqual(auth.getAuthSnapshot().session, original.session);
+  assert.equal(auth.getAccessToken(), token);
+  assert.deepEqual(notifications, []);
+});
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}

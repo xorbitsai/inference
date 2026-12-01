@@ -82,6 +82,10 @@ for (const failure of ['open', 'read']) {
       if (failure === 'open') context.mock.method(indexedDB, 'open', fail);
       else context.mock.method(IDBObjectStore.prototype, 'get', fail);
       await assert.rejects(auth.removeAuthTokens(expected), /I\/O failure/);
+      await assert.rejects(
+        auth.removeAuthTokens({ session: expected.session }, 'session'),
+        /I\/O failure/
+      );
       assert.equal(auth.getAccessToken(), 'access');
       const removed = await auth.removeAuthTokens();
       assert.equal(removed?.refreshToken, 'refresh');
@@ -91,3 +95,26 @@ for (const failure of ['open', 'read']) {
     }
   );
 }
+
+it('cleans a password-change login after rotation without relaxing ordinary 401 cleanup', async () => {
+  const auth = require('./auth-storage') as typeof import('./auth-storage');
+  await auth.setAuthTokens('access-A', 'refresh-A');
+  const before = auth.getAuthSnapshot();
+  window.localStorage.setItem('token', 'rotated-access-A');
+  window.localStorage.setItem('refresh_token', 'rotated-refresh-A');
+  assert.equal(await auth.removeAuthTokens(before), undefined);
+  assert.equal(auth.getAccessToken(), 'rotated-access-A');
+  assert.ok(await auth.removeAuthTokens({ session: before.session }, 'session'));
+  assert.equal(auth.getAccessToken(), undefined);
+  assert.equal(auth.getRefreshToken(), undefined);
+});
+it('rejects password completion after a fresh login even when token values are identical', async () => {
+  const auth = require('./auth-storage') as typeof import('./auth-storage');
+  await auth.setAuthTokens('access', 'refresh');
+  const before = auth.getAuthSnapshot();
+  await auth.setAuthTokens('access', 'refresh');
+  const current = auth.getAuthSnapshot();
+  assert.notEqual(current.session, before.session);
+  assert.equal(await auth.removeAuthTokens({ session: before.session }, 'session'), undefined);
+  assert.deepEqual(auth.getAuthSnapshot(), current);
+});

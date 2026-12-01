@@ -91,11 +91,11 @@ export default function LoginPage() {
     }
   };
 
-  const handlePasswordChanged = async () => {
+  const handlePasswordChanged = async (session: string | undefined) => {
+    if (!(await removeAuthTokens({ session }, 'session'))) return;
     setChangePasswordOpen(false);
     setChangePasswordUserId(null);
     // Password changes revoke both access and refresh tokens. Log in again.
-    await removeAuthTokens();
     form.resetFields();
   };
 

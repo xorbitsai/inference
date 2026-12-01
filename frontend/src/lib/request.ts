@@ -175,8 +175,8 @@ requestInstance.interceptors.request.use(
     ) {
       throw new axios.CanceledError('Account changed before self-service request');
     }
-    if (config._retry && config._auth?.session !== current.session) {
-      throw new axios.CanceledError('Login changed before request retry');
+    if (config._auth && config._auth.session !== current.session) {
+      throw new axios.CanceledError('Login changed before request dispatch');
     }
     config._auth = current;
     const token = config._auth.accessToken;
@@ -198,6 +198,7 @@ requestInstance.interceptors.response.use(
     return response.data;
   },
   async (error) => {
+    if (axios.isCancel(error)) return Promise.reject(error);
     const response = error.response;
     const originalRequest = error.config as AxiosRequestConfig | undefined;
     if (!response) {

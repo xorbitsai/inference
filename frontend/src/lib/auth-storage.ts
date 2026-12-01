@@ -78,10 +78,21 @@ export function isCurrentAuth(expected: AuthSnapshot): boolean {
 }
 // Deletion allocates no storage. Conditional 401 cleanup validates ownership
 // inside the same transaction as logout, login and refresh publication.
-export async function removeAuthTokens(expected?: AuthSnapshot): Promise<AuthSnapshot | undefined> {
+export async function removeAuthTokens(
+  expected?: AuthSnapshot,
+  match: 'credentials' | 'session' = 'credentials'
+): Promise<AuthSnapshot | undefined> {
   if (typeof window === 'undefined') return;
   const remove = () => {
-    if (expected && !isCurrentAuth(expected)) return undefined;
+    // Password-change completion owns a login, including any token rotations
+    // within it. A 401 still owns only the exact credential snapshot it used.
+    if (
+      expected &&
+      (match === 'session'
+        ? getStoredValue(SESSION_KEY) !== expected.session
+        : !isCurrentAuth(expected))
+    )
+      return undefined;
     const previous = getAuthSnapshot();
     clearCredentials();
     return previous;

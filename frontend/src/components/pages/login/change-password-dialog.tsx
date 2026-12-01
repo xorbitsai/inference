@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
-import { isAxiosError } from 'axios';
+import { isAxiosError, isCancel } from 'axios';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -18,12 +18,13 @@ import { Input } from '@/components/ui/input';
 import { useI18n } from '@/contexts/i18n-context';
 import { useForm } from '@/hooks/use-form';
 import request from '@/lib/request';
+import { getAuthSnapshot } from '@/lib/auth-storage';
 import { getApiUrl } from '@/lib/utils';
 
 interface ChangePasswordDialogProps {
   open: boolean;
   userId: number | null;
-  onChanged: () => void;
+  onChanged: (session: string | undefined) => void | Promise<void>;
   forced?: boolean;
   onCancel?: () => void;
 }
@@ -66,6 +67,7 @@ export function ChangePasswordDialog({
 
   const handleChangePassword = async (values: Record<string, unknown>) => {
     if (userId == null) return;
+    const auth = getAuthSnapshot();
 
     setLoading(true);
     try {
@@ -75,11 +77,14 @@ export function ChangePasswordDialog({
           new_password: values.new_password,
           current_password: values.current_password,
         },
-        { suppressGlobalError: true, expectedUserId: userId }
+        { suppressGlobalError: true, expectedUserId: userId, _auth: auth }
       );
+      // Closing/unmounting the form does not cancel a response already in flight.
+      if (getAuthSnapshot().session !== auth.session) return;
       toast.success(t('userManagement.passwordChanged'));
-      onChanged();
+      await onChanged(auth.session);
     } catch (error) {
+      if (isCancel(error)) return;
       const detail = isAxiosError(error) ? error.response?.data?.detail : undefined;
       toast.error(typeof detail === 'string' ? detail : String(error));
     } finally {
