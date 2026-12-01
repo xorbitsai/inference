@@ -1,11 +1,13 @@
 # CI: linux
 
 from pathlib import Path
-from unittest.mock import Mock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from ..... import constants
+from .....core.supervisor import SupervisorActor
 from .... import utils
 from ...cache_manager import ImageCacheManager
 from ...core import (
@@ -145,3 +147,60 @@ def test_ocria_gguf_cache_fetches_missing_prompt(monkeypatch, tmp_path):
     download.assert_called_once_with(
         "llamaindex/OCRia-1-GGUF", filename="prompt.txt", revision="main"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "version, engine, hub, model_format, quantization",
+    [
+        ("OCRia-1", None, None, None, None),
+        ("OCRia-1--modelscope--pytorch", "transformers", "modelscope", "pytorch", None),
+        (
+            "OCRia-1--huggingface--ggufv2--BF16",
+            "llama.cpp",
+            "huggingface",
+            "ggufv2",
+            "BF16",
+        ),
+        ("OCRia-nano-1--modelscope--onnx", "onnxruntime", "modelscope", "onnx", None),
+    ],
+)
+async def test_launch_ocria_by_cache_version(
+    version, engine, hub, model_format, quantization
+):
+    supervisor = SimpleNamespace(launch_builtin_model=AsyncMock(return_value="ocria"))
+    assert (
+        await SupervisorActor.launch_model_by_version(
+            supervisor, "ocria", "image", None, version, n_gpu=None
+        )
+        == "ocria"
+    )
+    launch = supervisor.launch_builtin_model.call_args.kwargs
+    assert launch["model_name"] == version.split("--", 1)[0]
+    assert launch["model_version"] == version
+    assert launch["model_engine"] == engine
+    assert launch.get("download_hub") == hub
+    assert launch["model_format"] == model_format
+    assert launch["quantization"] == quantization
+    assert "controlnet" not in launch
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "version, engine, message",
+    [
+        ("OCRia-1--huggingface--ggufv2--Q4_K_M", None, "Invalid OCRia model version"),
+        (
+            "OCRia-1--huggingface--ggufv2--Q8_0",
+            "transformers",
+            "requires the llama.cpp engine",
+        ),
+    ],
+)
+async def test_launch_ocria_by_cache_version_rejects_mismatch(version, engine, message):
+    supervisor = SimpleNamespace(launch_builtin_model=AsyncMock())
+    with pytest.raises(ValueError, match=message):
+        await SupervisorActor.launch_model_by_version(
+            supervisor, "ocria", "image", engine, version
+        )
+    supervisor.launch_builtin_model.assert_not_awaited()

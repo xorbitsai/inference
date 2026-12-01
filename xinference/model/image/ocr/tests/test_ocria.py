@@ -10,7 +10,15 @@ import pytest
 import torch
 from PIL import Image
 
+from .. import ocria
 from ..ocria import LlamaCppOCRiaModel, OCRiaModel
+
+
+@pytest.fixture
+def available_mps_device(monkeypatch):
+    get_available_device = Mock(return_value="mps")
+    monkeypatch.setattr(ocria, "get_available_device", get_available_device)
+    return get_available_device
 
 
 @pytest.fixture
@@ -32,7 +40,11 @@ def transformers_runtime(monkeypatch):
     ],
 )
 def test_ocria_uses_local_prompt_and_preserves_markdown(
-    transformers_runtime, tmp_path, generation_args, max_new_tokens
+    transformers_runtime,
+    available_mps_device,
+    tmp_path,
+    generation_args,
+    max_new_tokens,
 ):
     system_prompt = "Transcribe this page exactly.\n"
     (tmp_path / "prompt.txt").write_text(system_prompt, encoding="utf-8")
@@ -83,6 +95,7 @@ def test_ocria_uses_local_prompt_and_preserves_markdown(
     transformers_runtime.AutoModelForImageTextToText.from_pretrained.assert_called_once_with(
         str(tmp_path), local_files_only=True, dtype=torch.float32
     )
+    available_mps_device.assert_not_called()
     model.to.assert_called_once_with(torch.device("cpu"))
     model.eval.assert_called_once_with()
     template_call = processor.apply_chat_template.call_args
@@ -162,7 +175,7 @@ def gguf_checkpoint(tmp_path):
 
 @pytest.mark.parametrize("use_directory", [False, True])
 def test_ocria_gguf_uses_only_local_system_prompt_and_image(
-    llamacpp_runtime, gguf_checkpoint, use_directory
+    llamacpp_runtime, available_mps_device, gguf_checkpoint, use_directory
 ):
     file_path = gguf_checkpoint.model
     model_spec = SimpleNamespace(
@@ -215,6 +228,7 @@ def test_ocria_gguf_uses_only_local_system_prompt_and_image(
         )
 
     params = llamacpp_runtime.Server.call_args.args[0]
+    available_mps_device.assert_not_called()
     assert params.model.path == str(file_path)
     assert params.mmproj.path == str(gguf_checkpoint.projector)
     assert params.use_jinja is True

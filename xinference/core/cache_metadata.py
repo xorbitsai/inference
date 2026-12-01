@@ -140,11 +140,23 @@ def get_cached_model_engines(
                     MINIMAX_H3_IMAGE_NAME,
                     MINIMAX_H3_IMAGE_VLLM_CACHE,
                 )
+                from ..model.image.utils import OCRIA_MODEL_NAMES
 
                 if model_name == MINIMAX_H3_IMAGE_NAME:
                     matches = (model_version, engine.lower()) in (
                         (MINIMAX_H3_IMAGE_NAME, "diffusers"),
                         (MINIMAX_H3_IMAGE_VLLM_CACHE, "vllm"),
+                    )
+                elif model_name in OCRIA_MODEL_NAMES and model_version != model_name:
+                    from .utils import parse_model_version
+
+                    _, _, model_format, *quantizations = parse_model_version(
+                        model_version, model_type
+                    )
+                    quantization = quantizations[0] if quantizations else None
+                    matches = (
+                        param.get("model_format") == model_format
+                        and param.get("quantization") == quantization
                     )
                 else:
                     # ControlNet versions share the base model's engine.

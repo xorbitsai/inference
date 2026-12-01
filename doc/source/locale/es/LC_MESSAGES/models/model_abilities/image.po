@@ -638,3 +638,35 @@ msgstr ""
 
 msgid "By default, Xinference installs the engine dependencies in a per-model virtual environment. For manual installs of Qwen-Image-2.1 or Qwen-Image-2.1-Turbo, use ``pip install 'sglang[diffusion]>=0.5.21,<0.6'`` for SGLang or ``pip install 'vllm-omni==0.32.*' 'vllm==0.32.*'`` for vLLM. Select the engine at launch with ``--model-engine``."
 msgstr "De forma predeterminada, Xinference instala las dependencias del motor en un entorno virtual por modelo. Para instalar manualmente Qwen-Image-2.1 o Qwen-Image-2.1-Turbo, use ``pip install 'sglang[diffusion]>=0.5.21,<0.6'`` para SGLang o ``pip install 'vllm-omni==0.32.*' 'vllm==0.32.*'`` para vLLM. Seleccione el motor al iniciar con ``--model-engine``."
+
+#: ../../source/models/model_abilities/image.rst:517
+msgid "OCRia-1 and OCRia-nano-1"
+msgstr "OCRia-1 y OCRia-nano-1"
+
+#: ../../source/models/model_abilities/image.rst:519
+msgid ":ref:`OCRia-1 <models_builtin_ocria-1>` runs on Transformers 5.3 or later. It uses the checkpoint's official system prompt and returns Markdown with HTML tables and LaTeX formulas. :ref:`OCRia-nano-1 <models_builtin_ocria-nano-1>` uses LiteParse with ONNX Runtime on CPU and returns Markdown with structured tables."
+msgstr ":ref:`OCRia-1 <models_builtin_ocria-1>` funciona con Transformers 5.3 o posterior. Utiliza el prompt de sistema oficial del punto de control y devuelve Markdown con tablas HTML y fórmulas LaTeX. :ref:`OCRia-nano-1 <models_builtin_ocria-nano-1>` utiliza LiteParse con ONNX Runtime en la CPU y devuelve Markdown con tablas estructuradas."
+
+#: ../../source/models/model_abilities/image.rst:524
+msgid "Launch either model from ModelScope, or omit ``--download_hub modelscope`` to use the configured default hub::"
+msgstr "Inicia cualquiera de los dos modelos desde ModelScope u omite ``--download_hub modelscope`` para utilizar el repositorio predeterminado de la configuración::"
+
+#: ../../source/models/model_abilities/image.rst:530
+msgid "To run OCRia-1 with Transformers on CPU, set ``--device cpu`` and keep its default FP32 dtype::"
+msgstr "Para ejecutar OCRia-1 con Transformers en la CPU, especifica ``--device cpu`` y conserva el tipo de datos FP32 predeterminado::"
+
+#: ../../source/models/model_abilities/image.rst:535
+msgid "OCRia-1 also runs on llama.cpp with the official ``Q8_0`` and ``BF16`` GGUF checkpoints. ``Q8_0`` is the default when you select llama.cpp. Xinference caches the selected checkpoint, the shared vision projector, and the official ``prompt.txt``. The GGUF path accepts the same image and PDF requests and returns Markdown, HTML tables, and formulas. To run it on CPU, set ``--device cpu``::"
+msgstr "OCRia-1 también funciona con llama.cpp mediante los puntos de control GGUF oficiales ``Q8_0`` y ``BF16``. Al seleccionar llama.cpp, ``Q8_0`` es la opción predeterminada. Xinference guarda en caché el punto de control seleccionado, el proyector visual compartido y el archivo oficial ``prompt.txt``. La variante GGUF acepta las mismas solicitudes de imágenes y PDF y devuelve Markdown, tablas HTML y fórmulas. Para ejecutarla en la CPU, especifica ``--device cpu``::"
+
+#: ../../source/models/model_abilities/image.rst:544
+msgid "Add ``--download_hub modelscope`` to select the ModelScope GGUF repository. When model virtual environments are disabled, install ``xllamacpp==2026.11.12815`` for the llama.cpp engine. For a local checkpoint, keep the official vision projector and ``prompt.txt`` alongside the GGUF file."
+msgstr "Añade ``--download_hub modelscope`` para seleccionar el repositorio GGUF de ModelScope. Si los entornos virtuales de los modelos están desactivados, instala ``xllamacpp==2026.11.12815`` para el motor llama.cpp. Para un punto de control local, coloca el proyector visual oficial y ``prompt.txt`` junto al archivo GGUF."
+
+#: ../../source/models/model_abilities/image.rst:549
+msgid "When model virtual environments are disabled, install ``transformers>=5.3,<6`` and a matching PyTorch and Torchvision for OCRia-1, or ``liteparse==2.21.4`` and ``onnxruntime>=1.24.3,<2`` for OCRia-nano-1 on Python 3.11 or later. On Python 3.10 or a platform without a compatible wheel, install LiteParse and set ``ORT_DYLIB_PATH`` to the official CPU ONNX Runtime shared library (1.24.3 or later), including when using a model virtual environment."
+msgstr "Si los entornos virtuales de los modelos están desactivados, instala ``transformers>=5.3,<6`` y versiones compatibles de PyTorch y Torchvision para OCRia-1, o ``liteparse==2.21.4`` y ``onnxruntime>=1.24.3,<2`` para OCRia-nano-1 en Python 3.11 o posterior. En Python 3.10 o en una plataforma sin un paquete wheel compatible, instala LiteParse y configura ``ORT_DYLIB_PATH`` con la ruta a la biblioteca compartida oficial de ONNX Runtime para CPU (1.24.3 o posterior). Esto también se aplica si utilizas un entorno virtual para el modelo."
+
+#: ../../source/models/model_abilities/image.rst:556
+msgid "Xinference downloads and caches the checkpoint from the selected hub. Both models accept images and scanned PDFs at ``/v1/images/ocr``. Xinference sends each PDF page to the model as a separate image and joins the results in page order. Install ``pypdfium2`` in the API server environment for PDF uploads."
+msgstr "Xinference descarga el punto de control del repositorio seleccionado y lo guarda en caché. Ambos modelos aceptan imágenes y PDF escaneados en ``/v1/images/ocr``. Xinference envía cada página del PDF al modelo como una imagen independiente y combina los resultados en el orden de las páginas. Para subir PDF, instala ``pypdfium2`` en el entorno del servidor de la API."

@@ -11,6 +11,7 @@ import pytest
 from ..replica_config import DeviceConfig, ReplicaConfig
 from ..status_guard import InstanceInfo, StatusGuardActor
 from ..supervisor import InitialModelLaunch, InitialModelLaunchStopping, SupervisorActor
+from ..worker import WorkerActor
 
 
 class _Worker:
@@ -108,6 +109,93 @@ def runtime():
         ],
     )
     return supervisor, guard, workers, kwargs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pin_worker", [False, True])
+async def test_ocria_nano_launches_when_all_gpus_are_occupied(
+    runtime, monkeypatch, pin_worker
+):
+    supervisor, _, workers, kwargs = runtime
+    worker = workers[0]
+    supervisor._worker_address_to_worker = {worker.address: worker}
+    supervisor._resolve_replica_config = (
+        SupervisorActor._resolve_replica_config.__get__(supervisor)
+    )
+    worker.get_model_count = AsyncMock(return_value=1)
+    worker.get_gpu_allocation_status = AsyncMock(
+        return_value={
+            "total": [0],
+            "models": {0: ["existing"]},
+            "user_specified": {},
+            "allow_multi_replica_per_gpu": False,
+        }
+    )
+    allocator = WorkerActor.__new__(WorkerActor)
+    allocator._total_gpu_devices = [0]
+    allocator._gpu_to_model_uids = {0: {"existing"}}
+    allocator._user_specified_gpu_to_model_uids = {}
+    allocator._allow_multi_replica_per_gpu = False
+    monkeypatch.setattr("xinference.core.worker.gpu_count", lambda: 1)
+    monkeypatch.setattr(
+        "xinference.core.worker.get_available_device_env_name",
+        lambda: "CUDA_VISIBLE_DEVICES",
+    )
+    launch = worker.launch_builtin_model
+
+    async def launch_on_worker(model_uid, **options):
+        env, devices = await allocator._allocate_subpool_devices(
+            model_uid, n_gpu=options["n_gpu"], gpu_idx=options["gpu_idx"]
+        )
+        assert options["n_gpu"] is None
+        assert env["CUDA_VISIBLE_DEVICES"] == "-1"
+        assert devices == []
+        return await launch(model_uid, **options)
+
+    worker.launch_builtin_model = launch_on_worker
+    kwargs.update(
+        model_name="OCRia-nano-1",
+        model_type="image",
+        model_engine=None,
+        model_format=None,
+        model_size_in_billions=None,
+        replica=1,
+        replica_config=(
+            [ReplicaConfig(devices=[DeviceConfig(worker_ip=worker.address)])]
+            if pin_worker
+            else None
+        ),
+    )
+
+    assert await supervisor.launch_builtin_model(**kwargs) == "demo"
+    assert worker.models == {"demo-rep0"}
+    worker.get_gpu_allocation_status.assert_not_awaited()
+    assert allocator._gpu_to_model_uids == {0: {"existing"}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "placement",
+    [{"n_gpu": 1}, {"gpu_idx": 0}, {"device": "cuda"}],
+)
+async def test_ocria_nano_rejects_gpu_placement_before_worker_selection(
+    runtime, placement
+):
+    supervisor, _, workers, kwargs = runtime
+    kwargs.update(
+        model_name="OCRia-nano-1",
+        model_type="image",
+        replica_config=None,
+        **placement,
+    )
+    for worker in workers:
+        worker.get_model_count = AsyncMock()
+
+    with pytest.raises(ValueError, match="OCRia-nano-1 is CPU-only"):
+        await supervisor.launch_builtin_model(**kwargs)
+
+    for worker in workers:
+        worker.get_model_count.assert_not_awaited()
 
 
 @pytest.mark.asyncio

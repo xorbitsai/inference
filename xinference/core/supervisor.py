@@ -105,6 +105,7 @@ from .utils import (
     assign_replica_gpu,
     build_replica_model_uid,
     gen_random_string,
+    is_cpu_only_model,
     is_valid_model_uid,
     iter_replica_model_uid,
     log_async,
@@ -112,6 +113,7 @@ from .utils import (
     normalize_n_worker,
     parse_model_version,
     parse_replica_model_uid,
+    validate_cpu_only_placement,
 )
 from .virtual_env_manager import VirtualEnvConflictError
 from .worker_registry import (
@@ -3222,8 +3224,27 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
         model_name = parse_results[0]
         quantization = parse_results[3] if model_type == "LLM" else None
+        model_format = parse_results[2] if model_type == "LLM" else None
         kwargs: Dict[str, Any] = {}
-        if model_type == "image" and len(parse_results) == 2:
+        if model_type == "image" and len(parse_results) >= 3:
+            from ..model.image.core import resolve_image_model_engine
+
+            kwargs["download_hub"], model_format = parse_results[1:3]
+            if len(parse_results) == 4:
+                quantization = parse_results[3]
+            expected_engine = resolve_image_model_engine(
+                model_name, model_format=model_format
+            )
+            assert expected_engine is not None
+            if (
+                model_engine is not None
+                and model_engine.lower() != expected_engine.lower()
+            ):
+                raise ValueError(
+                    f"{model_version} requires the {expected_engine} engine"
+                )
+            model_engine = expected_engine
+        elif model_type == "image" and len(parse_results) == 2:
             versions = await self.get_model_versions(model_type, model_name)
             quantization = next(
                 (
@@ -3246,7 +3267,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             model_name=model_name,
             model_engine=model_engine,
             model_size_in_billions=parse_results[1] if model_type == "LLM" else None,
-            model_format=parse_results[2] if model_type == "LLM" else None,
+            model_format=model_format,
             quantization=quantization,
             model_type=model_type,
             replica=replica,
@@ -3333,12 +3354,14 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         model_uid: str,
         replica: int,
         replica_config: List[ReplicaConfig],
+        *,
+        cpu_only_model: Optional[str] = None,
     ) -> Tuple[
         List[
             Tuple[
                 xo.ActorRefType["WorkerActor"],
                 Optional[List[int]],
-                Union[int, str],
+                Optional[Union[int, str]],
             ]
         ],
         Dict[int, Optional[str]],
@@ -3357,6 +3380,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         """
         # Structural validation + default replica_uid fill.
         configs = normalize_replica_configs(model_uid, replica, replica_config)
+        if cpu_only_model is not None:
+            for config in configs:
+                device = config.devices[0]
+                validate_cpu_only_placement(
+                    cpu_only_model, device.n_gpu, device.gpu_idx
+                )
 
         is_local = self.is_local_deployment()
         registered = list(self._worker_address_to_worker.keys())
@@ -3390,7 +3419,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             assert ref is not None
             distinct[ref.address] = ref
         alloc_results: Dict[str, Any] = {}
-        if distinct:
+        if distinct and cpu_only_model is None:
             addrs = list(distinct.keys())
             snapshots = await asyncio.gather(
                 *[distinct[a].get_gpu_allocation_status() for a in addrs],
@@ -3410,7 +3439,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             Tuple[
                 xo.ActorRefType["WorkerActor"],
                 Optional[List[int]],
-                Union[int, str],
+                Optional[Union[int, str]],
             ]
         ] = []
         replica_uid_map: Dict[int, Optional[str]] = {}
@@ -3462,7 +3491,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             target_n_gpu = (
                 len(gpu_idx) if gpu_idx and device.n_gpu == "auto" else device.n_gpu
             )
-            resolved_targets.append((worker_ref, gpu_idx, target_n_gpu))
+            resolved_targets.append(
+                (worker_ref, gpu_idx, None if cpu_only_model else target_n_gpu)
+            )
             replica_uid_map[idx] = cfg.replica_uid
 
         return resolved_targets, replica_uid_map
@@ -3761,6 +3792,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 "Internal autoscaling settings are reserved for replica recovery"
             )
         n_worker = normalize_n_worker(n_worker)
+        cpu_only = is_cpu_only_model(model_type, model_name)
+        if cpu_only:
+            validate_cpu_only_placement(
+                model_name, n_gpu, gpu_idx, kwargs.get("device")
+            )
         policy = None
         if autoscaling is not None:
             provider = resolve_replica_policy_provider()
@@ -3771,7 +3807,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 autoscaling,
                 model_type=model_type,
                 n_worker=n_worker,
-                n_gpu=n_gpu,
+                n_gpu=None if cpu_only and replica_config is None else n_gpu,
                 worker_ip=worker_ip,
                 gpu_idx=gpu_idx,
                 replica_config=replica_config,
@@ -3840,6 +3876,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     "replica_config cannot be used together with the legacy "
                     "worker_ip / n_gpu / gpu_idx parameters."
                 )
+        if cpu_only:
+            n_gpu = None
+            gpu_idx = None
 
         if model_uid is not None:
             # Old allocations must be released before placement validates GPUs.
@@ -3961,7 +4000,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 Tuple[
                     xo.ActorRefType["WorkerActor"],
                     Optional[List[int]],
-                    Union[int, str],
+                    Optional[Union[int, str]],
                 ]
             ]
         ] = None
@@ -3970,7 +4009,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             (
                 resolved_targets,
                 replica_uid_map,
-            ) = await self._resolve_replica_config(model_uid, replica, replica_config)
+            ) = await self._resolve_replica_config(
+                model_uid,
+                replica,
+                replica_config,
+                cpu_only_model=model_name if cpu_only else None,
+            )
 
         pd_enabled = validate_pd_replica_configs(
             replica_config,
@@ -4735,9 +4779,13 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         return_exceptions=True,
                     )
                     # Fetch per-worker GPU allocation snapshots for visibility/scheduling.
-                    allocations = await asyncio.gather(
-                        *[w.get_gpu_allocation_status() for w in workers],
-                        return_exceptions=True,
+                    allocations = (
+                        [None] * len(workers)
+                        if cpu_only
+                        else await asyncio.gather(
+                            *[w.get_gpu_allocation_status() for w in workers],
+                            return_exceptions=True,
+                        )
                     )
 
                     for w_ref, count, alloc in zip(workers, counts, allocations):
@@ -6641,6 +6689,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             )
 
         # ---- 6. Resolve target worker / GPU --------------------------------------
+        model_name = launch_args.get("model_name", "")
+        cpu_only = is_cpu_only_model(launch_args.get("model_type"), model_name)
+        if cpu_only:
+            validate_cpu_only_placement(
+                model_name, n_gpu, None, launch_args.get("device")
+            )
         default_replica_uid = f"{model_uid}-{new_replica_id}"
         target_n_gpu: Optional[Union[int, str]]
         if replica_config is not None:
@@ -6652,7 +6706,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     update={"replica_uid": default_replica_uid}
                 )
             _resolved_targets, _replica_uid_map = await self._resolve_replica_config(
-                model_uid, replica=1, replica_config=[scale_config]
+                model_uid,
+                replica=1,
+                replica_config=[scale_config],
+                cpu_only_model=model_name if cpu_only else None,
             )
             target_worker_ref, target_gpu_idx, target_n_gpu = _resolved_targets[0]
             replica_uid_label = _replica_uid_map.get(0)
@@ -6661,6 +6718,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             target_n_gpu = (
                 n_gpu if n_gpu is not None else launch_args.get("n_gpu", "auto")
             )
+            if cpu_only:
+                target_n_gpu = None
             cached_gpu_idx = launch_args.get("gpu_idx")
             if (
                 target_n_gpu == "auto"
