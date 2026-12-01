@@ -37,6 +37,8 @@ from ...model.audio.vllm import VLLMQwen3ASRModel
 from ...model.audio.vllm_omni import VLLMOmniTTSModel
 from ...model.batch import BatchMixin
 from ...model.embedding.core import EmbeddingModel
+from ...model.image import load_model_family_from_json
+from ...model.image.engine import Flux3ImageModel, MiniMaxH3DiffusersImageModel
 from ...model.video.diffusers import DiffusersVideoModel
 from ...model.video.tests.test_ltx2 import (
     DISTILLED_SIGMAS,
@@ -135,6 +137,7 @@ def api_client(monkeypatch):
         (path, handler) for path, handler, *_ in JSON_ENDPOINTS + FORM_ENDPOINTS
     }:
         app.add_api_route(path, getattr(api, handler), methods=["POST"])
+    app.add_api_route("/v1/images/edits", api.create_image_edits, methods=["POST"])
     client = httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
         base_url="http://test",
@@ -526,6 +529,86 @@ async def test_form_backend_value_errors_remain_500(api_client, path, handler, f
         )
     assert response.status_code == 500
     assert response.json() == {"detail": "backend failure"}
+
+
+@pytest.fixture(
+    params=[
+        ("MiniMax-H3-Image", MiniMaxH3DiffusersImageModel),
+        ("flux-3-image-klein", Flux3ImageModel),
+    ],
+    ids=["minimax-h3", "flux-3"],
+)
+def modular_image_pipeline(api_client, request):
+    model_name, model_cls = request.param
+    families = {}
+    load_model_family_from_json(f"models/{model_name}.json", families)
+    model = model_cls("test", "unused", families[model_name][0], device="cpu")
+    pipeline = model._model = Mock(
+        blocks=SimpleNamespace(
+            input_names={"prompt", "image", "width", "height", "num_inference_steps"}
+        ),
+        return_value=[Image.new("RGB", (1, 1))],
+    )
+    actor = ModelActor("test:123", "test:345", model, "test-rep0")  # type: ignore
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
+    actor._get_progress_tracker_ref = AsyncMock()
+    api_client.model.text_to_image.side_effect = actor.text_to_image
+    api_client.model.image_to_image.side_effect = actor.image_to_image
+    supervisor = api_client.api._get_supervisor_ref.return_value
+    supervisor.describe_model.return_value = {"model_name": model_name}
+    return pipeline
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "operation,upload",
+    [("generations", None), ("variations", "image"), ("edits", "images")],
+)
+async def test_modular_image_request_validation(
+    api_client, modular_image_pipeline, operation, upload
+):
+    pipeline = modular_image_pipeline
+    path = f"/v1/images/{operation}"
+
+    async def post(client, **options):
+        body = {"model": "test", "prompt": "a fox", "response_format": "b64_json"}
+        body.update(options)
+        if upload is None:
+            return await client.post(path, json=body)
+        return await client.post(path, data=body, files=_uploads([upload]))
+
+    report_error = api_client.api._report_error_event
+    async with api_client.client as client:
+        success = await post(client)
+        assert success.status_code == 200, success.text
+        [image] = success.json()["data"]
+        assert image["b64_json"]
+        pipeline.assert_called_once()
+
+        pipeline.reset_mock()
+        pipeline.side_effect = ValueError("modular pipeline failed")
+        failed = await post(client, size="768X512", n=2)
+        assert failed.status_code == 500, failed.text
+        assert failed.json() == {"detail": "modular pipeline failed"}
+        pipeline.assert_called_once()
+        report_error.assert_awaited_once_with("test", "modular pipeline failed")
+
+        pipeline.reset_mock(side_effect=True)
+        report_error.reset_mock()
+        zero_size = "0*0" if operation == "edits" else "0x0"
+        count = -1 if operation == "edits" else 0
+        for options, detail in (
+            ({"size": "abc"}, "Invalid image size: 'abc'"),
+            ({"size": "0x0"}, f"Invalid image size: {zero_size!r}"),
+            ({"n": count}, "n must be a positive integer"),
+        ):
+            response = await post(client, **options)
+            assert response.status_code == 400, response.text
+            assert response.json() == {"detail": detail}
+
+    pipeline.assert_not_called()
+    report_error.assert_not_awaited()
 
 
 @pytest.mark.asyncio

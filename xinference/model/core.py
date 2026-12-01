@@ -33,6 +33,7 @@ def create_model_instance(
     **kwargs,
 ) -> Any:
     from .audio.core import create_audio_model_instance
+    from .decision.core import create_decision_model_instance
     from .embedding.core import create_embedding_model_instance
     from .flexible.core import create_flexible_model_instance
     from .image.core import create_image_model_instance
@@ -136,6 +137,17 @@ def create_model_instance(
             resolved_download_hub,
             model_path,
             model_engine=model_engine,
+            **kwargs,
+        )
+    elif model_type == "decision":
+        return create_decision_model_instance(
+            model_uid,
+            model_name,
+            model_engine,
+            model_format,
+            quantization,
+            model_path,
+            resolved_download_hub,
             **kwargs,
         )
     elif model_type == "3d":

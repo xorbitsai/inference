@@ -1,0 +1,66 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-01 00:00+0000\n"
+"PO-Revision-Date: 2026-12-01 00:00+0000\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: zh_CN\n"
+"Language: zh_CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "Decision Models (Experimental)"
+msgstr "决策模型（实验性）"
+
+msgid "A decision model answers several named questions about the same input. Clef Flash accepts a string, a JSON object or array, and one optional PNG, JPEG, or WebP image as a base64 data URL. It returns a yes/no probability, a choice with option probabilities, or a score over ordered levels."
+msgstr "决策模型可以针对同一份输入回答多个具名问题。Clef Flash 接受字符串、JSON 对象或数组，也可接受一张以 Base64 数据 URL 表示的 PNG、JPEG 或 WebP 图片。它返回是非概率、带候选项概率的选项，或有序等级的评分。"
+
+msgid "Launch the model"
+msgstr "启动模型"
+
+msgid "Clef Flash supports the following engines. Xinference can install their dependencies in the model's virtual environment."
+msgstr "Clef Flash 支持以下引擎。Xinference 可以在模型的虚拟环境中安装所需依赖。"
+
+msgid "Engine"
+msgstr "引擎"
+
+msgid "Checkpoint"
+msgstr "检查点"
+
+msgid "Runtime"
+msgstr "运行环境"
+
+msgid "vLLM 0.34.0 or newer on Linux with one GPU"
+msgstr "Linux 单 GPU，vLLM 0.34.0 或更新版本"
+
+msgid "SGLang 0.5.23 or newer on Linux with one GPU"
+msgstr "Linux 单 GPU，SGLang 0.5.23 或更新版本"
+
+msgid "BF16 weights"
+msgstr "BF16 权重"
+
+msgid "Transformers 5.10.2 and PyTorch 2.11 or newer"
+msgstr "Transformers 5.10.2 和 PyTorch 2.11 或更新版本"
+
+msgid "xllamacpp 2026.11.12815 or newer"
+msgstr "xllamacpp 2026.11.12815 或更新版本"
+
+msgid "8-bit MLX"
+msgstr "8 位 MLX"
+
+msgid "mlx-vlm 0.8.1 or newer on Apple Silicon"
+msgstr "Apple Silicon，mlx-vlm 0.8.1 或更新版本"
+
+msgid "For SGLang, the static GPU memory fraction for weights and caches defaults to 0.88. Set ``--mem_fraction_static`` at launch to tune this budget."
+msgstr "SGLang 默认将 0.88 作为权重和缓存的静态显存比例。启动模型时可通过 ``--mem_fraction_static`` 调整这一比例。"
+
+msgid "The GGUF vision projector is required for images. The built-in GGUF registration downloads it with the weights. For a local GGUF path, place the projector next to the weights."
+msgstr "处理图片需要 GGUF 视觉投影器。内置 GGUF 注册会随权重下载该文件。使用本地 GGUF 路径时，请将投影器放在权重的同一目录。"
+
+msgid "Ask a decision question"
+msgstr "提出决策问题"
+
+msgid "For the Python client, use ``client.get_model(\"clef-flash\").decide(state, questions)``. The API returns an ``answers`` object keyed by question name and includes token usage. Each engine's confidence values reflect its decision implementation."
+msgstr "使用 Python 客户端时，调用 ``client.get_model(\"clef-flash\").decide(state, questions)``。API 返回以问题名为键的 ``answers`` 对象和 token 用量。置信度取决于各引擎的决策实现。"

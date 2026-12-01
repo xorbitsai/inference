@@ -17,6 +17,7 @@ import os
 
 def _install():
     from .audio import _install as audio_install
+    from .decision import register_builtin_model as decision_install
     from .embedding import _install as embedding_install
     from .flexible import _install as flexible_install
     from .image import _install as image_install
@@ -35,6 +36,7 @@ def _install():
     video_install()
     world_install()
     three_d_install()
+    decision_install()
 
 
 # The worker resolves the engine and serializes the selected adapter into the

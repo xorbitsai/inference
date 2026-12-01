@@ -1043,6 +1043,26 @@ async def test_inference_fallback_retries_loading_result_after_worker_registrati
 
 
 @pytest.mark.asyncio
+async def test_assistant_stop_checks_the_current_launch_under_the_model_lock():
+    worker = _FakeScaleWorker("worker-0:9978", {})
+    supervisor = _make_supervisor([worker], worker.launch_args)
+    setup_id = "a" * 32
+    get_launch_args = worker.get_launch_args
+
+    async def inspect_launch(model_uid):
+        assert supervisor._get_model_replica_lock("demo").locked()
+        return await get_launch_args(model_uid)
+
+    worker.get_launch_args = inspect_launch
+    supervisor._terminate_model = AsyncMock()
+    assert not await supervisor.terminate_model("demo", assistant_setup_id=setup_id)
+    supervisor._terminate_model.assert_not_awaited()
+    worker.launch_args["_assistant_setup_id"] = setup_id
+    assert await supervisor.terminate_model("demo", assistant_setup_id=setup_id)
+    supervisor._terminate_model.assert_awaited_once_with("demo", False)
+
+
+@pytest.mark.asyncio
 async def test_progress_includes_unrouted_replica_until_real_load_completion():
     worker = _FakeScaleWorker("worker-0:9978", {"n_gpu": None})
     supervisor = _make_supervisor([worker], worker.launch_args)

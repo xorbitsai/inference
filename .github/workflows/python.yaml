@@ -15,11 +15,9 @@ on:
 
 concurrency:
   # Main pushes must not cancel manual full-suite checks.
-  # Maintainer approvals of the same PR head share a group. Approvals of
-  # a newer head need not wait for the previous head's tests.
-  # Every other review gets a group of its own, so its run, which does
-  # nothing, cancels nothing either.
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request_review' && (github.event.review.state == 'approved' && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.review.author_association) && github.event.pull_request.head.sha || github.run_id) || '' }}-${{ github.ref }}
+  # Review runs keep separate groups so a reviewer without write access
+  # cannot replace a valid approval queued before the permission check.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request_review' && github.run_id || '' }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name != 'pull_request_review' }}
 
 jobs:
@@ -27,7 +25,11 @@ jobs:
     name: lint (${{ matrix.os }}, ${{ matrix.python-version }})
     needs: [changes]
     # A qualifying approval runs lint for the older matrix.
-    if: ${{ github.event_name != 'pull_request_review' || needs.changes.outputs.docs_only != 'true' }}
+    if: >-
+      ${{
+        github.event_name != 'pull_request_review' ||
+        (needs.changes.outputs.reviewer_can_write == 'true' && needs.changes.outputs.docs_only != 'true')
+      }}
     concurrency:
       # Serialize reservations for the same PR head without dropping the
       # queued push lint when several approvals arrive.
@@ -184,27 +186,11 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          approved=true
           if [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "pull_request_review" ]; then
-            approved=false
-            # GitHub lists reviews oldest first. Comments do not replace verdicts.
-            if gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/reviews?per_page=100" \
-                --jq '.[] | select(.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR") | select(.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED") | [.user.login, .state] | @tsv' \
-                > reviews.tsv; then
-              approved=$(awk -F '\t' '
-                { verdict[$1] = $2 }
-                END {
-                  for (login in verdict) {
-                    if (verdict[login] == "APPROVED") approved = 1
-                    if (verdict[login] == "CHANGES_REQUESTED") blocked = 1
-                  }
-                  print (approved && !blocked ? "true" : "false")
-                }' reviews.tsv)
-            else
-              echo "::warning::could not read the reviews; skipping the older Python versions"
-            fi
+            python .github/scripts/python_ci_approval.py "$REPO" --pull-request "$PR_NUMBER"
+          else
+            echo "approved=true" >> "$GITHUB_OUTPUT"
           fi
-          echo "approved=$approved" >> "$GITHUB_OUTPUT"
       - name: Check for an older Python matrix reservation
         id: matrix
         if: ${{ steps.approval.outputs.approved == 'true' }}
@@ -258,18 +244,18 @@ jobs:
 
 
   changes:
-    # A review starts this workflow only when a maintainer approves.
+    # Non-approval reviews do not need a runner. Approval permissions are
+    # checked against the repository before starting lint.
     if: >-
       ${{
         (github.event_name != 'pull_request' || github.event.pull_request.draft == false) &&
-        (github.event_name != 'pull_request_review' ||
-          (github.event.review.state == 'approved' &&
-            contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.review.author_association)))
+        (github.event_name != 'pull_request_review' || github.event.review.state == 'approved')
       }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
     outputs:
+      reviewer_can_write: ${{ steps.reviewer.outputs.approved }}
       gpu: ${{ steps.gpu.outputs.gpu }}
       groups: ${{ steps.gpu.outputs.groups }}
       platform: ${{ steps.platform.outputs.platform }}
@@ -283,6 +269,15 @@ jobs:
         with:
           fetch-depth: 0
           submodules: recursive
+
+      - name: Check approving reviewer's repository permissions
+        id: reviewer
+        if: ${{ github.event_name == 'pull_request_review' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REVIEWER: ${{ github.event.review.user.login || github.actor }}
+        run: python3 .github/scripts/python_ci_approval.py "$REPO" --reviewer "$REVIEWER"
 
       - name: Detect GPU CI changes
         id: gpu
@@ -697,6 +692,7 @@ jobs:
             xinference/model/tests/test_oci_utils.py
             xinference/model/tests/test_utils.py
             xinference/model/three_d/tests/test_registry.py
+            xinference/model/decision/tests
             xinference/tests/test_build_backend.py
             xinference/tests/test_logging_filters.py
             xinference/tests/test_persisted_secret.py

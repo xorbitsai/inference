@@ -14,13 +14,14 @@
 # limitations under the License.
 
 import json
+from contextlib import AsyncExitStack
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 import xoscar as xo
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 
 from ...core.pd_model import PDModelActor
 from .. import restful_api
@@ -34,6 +35,79 @@ ROUTES = {
         '{"model": "m", "messages": [{"role": "user", "content": "hi"}]',
     ),
 }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("capacity,owned", [(4096, True), (None, True), (8192, False)])
+async def test_assistant_chat_rejects_incompatible_admitted_model(
+    monkeypatch, capacity, owned
+):
+    from ...core.tests.test_request_tracking import _streaming_actor
+
+    actor, _, _ = _streaming_actor("chat", native=True)
+    expected_setup_id = "a" * 32
+    actor._assistant_setup_id = expected_setup_id if owned else None
+    actor._model.async_chat = AsyncMock()
+
+    async def read_context():
+        # A probe before chat admission would let a reload replace the engine.
+        assert actor._serve_count == 1
+        return capacity
+
+    actor.get_runtime_context_length = AsyncMock(side_effect=read_context)
+    model = SimpleNamespace(
+        uid=b"m-rep0",
+        chat=actor.chat,
+        is_vllm_backend=AsyncMock(return_value=False),
+    )
+    api = _new_api()
+    api._get_supervisor_ref = AsyncMock(
+        return_value=SimpleNamespace(
+            describe_model=AsyncMock(
+                return_value={"model_name": "m", "model_engine": "llama.cpp"}
+            )
+        )
+    )
+    monkeypatch.setattr(restful_api, "require_model", AsyncMock(return_value=model))
+    monkeypatch.setattr(restful_api, "XINFERENCE_TOKEN_ROUTER_ENABLED", False)
+
+    async def resolve_model(_alias):
+        return "m"
+
+    async def handler(request: Request):
+        async with AsyncExitStack() as reservations:
+            return await api._create_chat_completion(
+                request,
+                reservations,
+                resolve_model=resolve_model,
+                minimum_context_window=8192,
+                expected_assistant_setup_id=expected_setup_id,
+            )
+
+    path = "/v1/assistant/inference/v1/chat/completions"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=_app(path, handler)), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            path,
+            json={
+                "model": "assistant",
+                "messages": [{"role": "user", "content": "hi"}],
+            },
+        )
+
+    assert response.status_code == 503
+    if not owned:
+        assert "does not belong" in response.json()["detail"]
+        actor.get_runtime_context_length.assert_not_awaited()
+    elif capacity is None:
+        assert "unavailable" in response.json()["detail"]
+        actor.get_runtime_context_length.assert_awaited_once()
+    else:
+        assert response.json()["detail"]["context_window"] == capacity
+        actor.get_runtime_context_length.assert_awaited_once()
+    actor._model.async_chat.assert_not_awaited()
+    assert actor._serve_count == 0
 
 
 @pytest.mark.asyncio

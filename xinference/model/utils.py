@@ -2373,6 +2373,11 @@ def _get_engine_params_by_name(
         _apply_engine_host_checks(engine_params, supported_world_engines)
         return engine_params
 
+    if model_type == "decision":
+        from .decision.core import get_decision_engines
+
+        return get_decision_engines(model_name, bool(enable_virtual_env))
+
     if model_type == "3d":
         from .three_d.core import BUILTIN_THREE_D_MODELS, REGISTRY_LOCK
         from .three_d.engine import THREE_D_ENGINES, get_supported_engines_for_model
@@ -3043,6 +3048,11 @@ def _get_engine_params_by_name_with_virtual_env(
         _apply_engine_host_checks(engine_params, supported_world_engines)
         return engine_params
 
+    elif model_type == "decision":
+        from .decision.core import get_decision_engines
+
+        return get_decision_engines(model_name, bool(enable_virtual_env))
+
     elif model_type == "3d":
         from .three_d.core import BUILTIN_THREE_D_MODELS, REGISTRY_LOCK
         from .three_d.engine import THREE_D_ENGINES, get_supported_engines_for_model
@@ -3079,7 +3089,7 @@ def _get_engine_params_by_name_with_virtual_env(
 
     raise ValueError(
         "Cannot support model_engine for "
-        f"{model_type}, only available for LLM, embedding, rerank, image, audio, video, world, 3d"
+        f"{model_type}, only available for LLM, embedding, rerank, image, audio, video, world, 3d, decision"
     )
 
 

@@ -659,7 +659,7 @@ def list_model_registrations(
             ),
             file=sys.stderr,
         )
-    elif model_type in ("video", "world", "3d"):
+    elif model_type in ("video", "world", "3d", "decision"):
         for registration in registrations:
             model_name = registration["model_name"]
             model_family = client.get_model_registration(model_type, model_name)
@@ -1347,7 +1347,7 @@ def model_list(endpoint: Optional[str], api_key: Optional[str]):
             audio_table.append(
                 [model_uid, model_spec["model_type"], model_spec["model_name"]]
             )
-        elif model_spec["model_type"] in ("video", "world", "3d"):
+        elif model_spec["model_type"] in ("video", "world", "3d", "decision"):
             media_table.append(
                 [
                     model_uid,

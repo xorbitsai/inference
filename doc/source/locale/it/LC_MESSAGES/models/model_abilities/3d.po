@@ -18,8 +18,8 @@ msgstr ""
 "Generated-By: Babel 2.19.0\n"
 
 #: models/model_abilities/3d.rst:4
-msgid "3D Model Generation"
-msgstr "Generazione di modelli 3D"
+msgid "3D Model Generation (Experimental)"
+msgstr "Generazione di modelli 3D (sperimentale)"
 
 #: models/model_abilities/3d.rst:6
 msgid ""

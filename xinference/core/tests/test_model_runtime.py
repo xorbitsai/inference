@@ -25,6 +25,15 @@ class RuntimeGeneration(ServingGeneration):
         return self.length
 
 
+class AssistantRuntimeGeneration(RuntimeGeneration):
+    async def get_runtime_context_length(self):
+        return self.length
+
+    get_assistant_runtime_context_length = (
+        ModelActor.get_assistant_runtime_context_length
+    )
+
+
 @pytest.mark.asyncio
 async def test_runtime_metadata_follows_generation_cutover_over_actor_transport():
     async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
@@ -83,6 +92,35 @@ async def test_aggregate_uses_smallest_confirmed_limit(lengths, expected):
     assert result["runtime_context_length"] == expected
     assert len(result["replicas"]) == len(lengths)
     assert result["model_uid"] == "demo"
+
+
+@pytest.mark.asyncio
+async def test_assistant_runtime_check_rejects_a_retained_replica():
+    supervisor = make_supervisor([None, None])
+    workers = supervisor._replica_model_uid_to_worker
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        for index, cls in enumerate((AssistantRuntimeGeneration, RuntimeGeneration)):
+            uid = f"demo-{index}"
+            workers[uid].get_model.return_value = await xo.create_actor(
+                cls, uid, 65536, uid=uid, address=pool.external_address
+            )
+
+        regular = await get_model_runtime_info(supervisor, "demo")
+        assert regular["runtime_context_length"] == 65536
+        assert "assistant_admission_unsupported" not in regular
+
+        assistant = await get_model_runtime_info(
+            supervisor, "demo", require_assistant_admission=True
+        )
+        assert assistant["runtime_context_length"] is None
+        assert assistant["assistant_admission_unsupported"] is True
+
+        del workers["demo-1"]
+        assistant = await get_model_runtime_info(
+            supervisor, "demo", require_assistant_admission=True
+        )
+        assert assistant["runtime_context_length"] == 65536
+        assert "assistant_admission_unsupported" not in assistant
 
 
 @pytest.mark.asyncio

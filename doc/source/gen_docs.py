@@ -699,6 +699,16 @@ def main():
 
     generate_three_d_docs(env)
 
+    decision_models = load_model_catalog('../../xinference/model/decision/models')
+    decision_dir = './models/builtin/decision'
+    os.makedirs(decision_dir, exist_ok=True)
+    decision_template = env.get_template('decision.rst.jinja')
+    for model in decision_models:
+        with open(os.path.join(decision_dir, f"{model['model_name']}.rst"), 'w', encoding='utf-8') as file:
+            file.write(decision_template.render(model).rstrip() + '\n')
+    with open(os.path.join(decision_dir, 'index.rst'), 'w', encoding='utf-8') as file:
+        file.write(env.get_template('decision_index.rst.jinja').render(models=decision_models).rstrip() + '\n')
+
     if VLLM_INSTALLED:
         architecture_to_models = build_architecture_to_models(llm_sorted_models)
         supported_architectures = []

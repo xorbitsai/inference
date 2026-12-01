@@ -25,6 +25,7 @@ def tag_model_type(
 
 def get_model_version_infos() -> Dict[str, List[Dict]]:
     from ..model.audio import get_audio_model_descriptions
+    from ..model.decision import get_decision_model_descriptions
     from ..model.embedding import get_embedding_model_descriptions
     from ..model.flexible import get_flexible_model_descriptions
     from ..model.image import get_image_model_descriptions
@@ -39,6 +40,7 @@ def get_model_version_infos() -> Dict[str, List[Dict]]:
         ("LLM", get_llm_version_infos),
         ("embedding", get_embedding_model_descriptions),
         ("rerank", get_rerank_model_descriptions),
+        ("decision", get_decision_model_descriptions),
         ("image", get_image_model_descriptions),
         ("audio", get_audio_model_descriptions),
         ("video", get_video_model_descriptions),
@@ -163,6 +165,11 @@ def get_cached_model_engines(
                     matches = model_version == model_name or model_version.startswith(
                         f"{model_name}--"
                     )
+            elif model_type == "decision":
+                matches = (
+                    model_version
+                    == f"{model_name}--{param['model_format']}--{param['quantization']}"
+                )
             elif model_type == "3d":
                 from ..model.three_d.core import BUILTIN_THREE_D_MODELS, REGISTRY_LOCK
 

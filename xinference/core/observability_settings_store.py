@@ -32,6 +32,7 @@ from .system_settings_store import (
     get_system_settings_file_lock,
     load_system_settings_document,
     load_system_settings_document_for_update,
+    lock_system_settings_document,
     write_or_remove_system_settings_document,
     write_system_settings_document,
 )
@@ -501,7 +502,7 @@ class ObservabilitySettingsStore:
         if not isinstance(incoming_key, str):
             raise ValueError("otlp_api_key must be a string")
 
-        with self._lock:
+        with self._lock, lock_system_settings_document(self._path):
             full_opentelemetry = dict(incoming_opentelemetry)
             full_opentelemetry["otlp_api_key"] = (
                 self._current.opentelemetry.otlp_api_key
@@ -517,7 +518,7 @@ class ObservabilitySettingsStore:
             return self.public_dict(settings)
 
     def reset(self) -> Dict[str, Any]:
-        with self._lock:
+        with self._lock, lock_system_settings_document(self._path):
             try:
                 payload = load_system_settings_document(self._path)
             except (OSError, ValueError, TypeError, json.JSONDecodeError):

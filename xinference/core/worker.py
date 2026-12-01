@@ -3407,6 +3407,25 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             if process is not None and process.pid is not None
         } | {pid for pids in self._model_uid_to_subpool_pids.values() for pid in pids}
 
+    async def _create_rank_pools(
+        self,
+        rank_count: int,
+        env: Dict[str, str],
+        start_python: Optional[str],
+        model_uid: str,
+        rollback_addresses: List[str],
+    ) -> List[str]:
+        first_rank = len(rollback_addresses)
+        # Pool creation already takes a worker-wide lock. Record each returned
+        # address before another await can fail or cancel the launch.
+        for _ in range(rank_count):
+            address = await self._append_sub_pool_protected(
+                env=env.copy(), start_python=start_python, model_uid=model_uid
+            )
+            rollback_addresses.append(address)
+        await self._ensure_subpool_monitor()
+        return rollback_addresses[first_rank:]
+
     async def _append_sub_pool_protected(
         self,
         env: Optional[Dict[str, str]] = None,
@@ -4095,6 +4114,17 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
             ret.sort(key=sort_helper)
             return ret
+        elif model_type == "decision":
+            from ..model.decision.core import BUILTIN_DECISION_MODELS
+
+            return [
+                (
+                    families[0].registration()
+                    if detailed
+                    else {"model_name": name, "is_builtin": families[0].is_builtin}
+                )
+                for name, families in sorted(BUILTIN_DECISION_MODELS.items())
+            ]
         elif model_type == "3d":
             from ..model.three_d.core import BUILTIN_THREE_D_MODELS, REGISTRY_LOCK
             from ..model.three_d.engine import create_three_d_cache_manager
@@ -4275,6 +4305,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 if f.model_hub == "huggingface":
                     return f
             return None
+        elif model_type == "decision":
+            from ..model.decision.core import BUILTIN_DECISION_MODELS
+
+            families = BUILTIN_DECISION_MODELS.get(model_name, [])
+            return families[0] if families else None
         elif model_type == "3d":
             from ..model.three_d.core import BUILTIN_THREE_D_MODELS, REGISTRY_LOCK
 
@@ -4486,6 +4521,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 *model_ability,
             ],
             "flexible": ["flexible"],
+            "decision": ["decision", "vision"],
         }
         if model_type in ability_map:
             return ability_map[model_type]
@@ -5722,6 +5758,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             from ..model.world.core import resolve_world_model_engine
 
             model_engine = resolve_world_model_engine(model_name, model_engine)
+        elif model_type.lower() == "decision":
+            from ..model.decision.core import match_decision_spec
+
+            model_engine = match_decision_spec(
+                model_name, model_engine, model_format, quantization
+            ).model_engine
         elif model_type.lower() == "3d":
             from ..model.three_d.core import resolve_three_d_model_engine
 
@@ -5852,7 +5894,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             n_gpu = launch_args["n_gpu"] = None
             gpu_idx = launch_args["gpu_idx"] = None
         # Keep provenance in the persisted replica launch without sending it to the engine.
-        kwargs.pop("_assistant_setup_id", None)
+        assistant_setup_id = kwargs.pop("_assistant_setup_id", None)
         autoscaling = kwargs.pop(
             "_replica_autoscaling", kwargs.pop("_embedding_autoscaling", None)
         )
@@ -5905,6 +5947,49 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 download_hub=download_hub,
                 enable_virtual_env=enable_virtual_env,
             )
+        elif model_type.lower() == "decision":
+            from ..model.decision.core import decision_engine_error, match_decision_spec
+
+            decision_spec = match_decision_spec(
+                model_name, model_engine, model_format, quantization
+            )
+            model_engine = decision_spec.model_engine
+            assert model_engine is not None
+            error = decision_engine_error(
+                model_engine,
+                check_package=not (
+                    XINFERENCE_ENABLE_VIRTUAL_ENV
+                    if enable_virtual_env is None
+                    else enable_virtual_env
+                )
+                and kwargs.get("model_python_executable") is None,
+            )
+            if error is not None:
+                raise ValueError(error)
+            if n_worker != 1:
+                raise ValueError("Decision replicas require one worker.")
+            if model_engine in {"vLLM", "SGLang"} and (
+                (n_gpu is None and gpu_idx is None)
+                or (isinstance(n_gpu, int) and n_gpu != 1 and gpu_idx is None)
+                or (isinstance(gpu_idx, list) and len(gpu_idx) != 1)
+            ):
+                raise ValueError(
+                    f"Clef Flash on {model_engine} requires one GPU per replica."
+                )
+            # The engines run each joint-schema forward pass on one GPU.
+            if (
+                model_engine in {"vLLM", "SGLang"}
+                and n_gpu == "auto"
+                and gpu_idx is None
+            ):
+                n_gpu = 1
+            if (
+                n_gpu is None
+                and gpu_idx is None
+                and model_engine in {"llama.cpp", "Transformers"}
+            ):
+                kwargs.setdefault("device", "cpu")
+            launch_args.update(model_engine=model_engine, n_gpu=n_gpu)
         elif model_type.lower() == "3d":
             from ..model.three_d.core import prepare_three_d_model_launch
 
@@ -6511,6 +6596,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                             model_python_executable=model_python_executable,
                             replica_admission=autoscaling,
                             **(
+                                {"assistant_setup_id": assistant_setup_id}
+                                if assistant_setup_id is not None
+                                else {}
+                            ),
+                            **(
                                 {"worker_status_token": status_token}
                                 if status_token is not None
                                 else {}
@@ -6519,7 +6609,6 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                         if await model_ref.need_create_pools() and (
                             len(devices) > 1 or n_worker > 1  # type: ignore
                         ):
-                            coros = []
                             env_name = (
                                 get_available_device_env_name()
                                 or "CUDA_VISIBLE_DEVICES"
@@ -6528,17 +6617,13 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                             rank_env = {env_name: env_value}
                             if context_env:
                                 rank_env[context_env] = subpool_alloc_env[context_env]
-                            for device in devices:
-                                coros.append(
-                                    self._append_sub_pool_protected(
-                                        env=rank_env.copy(),
-                                        start_python=subpool_python_path,
-                                        model_uid=model_uid,
-                                    )
-                                )
-                            pool_addresses = await asyncio.gather(*coros)
-                            await self._ensure_subpool_monitor()
-                            all_subpool_addresses.extend(pool_addresses)
+                            pool_addresses = await self._create_rank_pools(
+                                len(devices),
+                                rank_env,
+                                subpool_python_path,
+                                model_uid,
+                                all_subpool_addresses,
+                            )
                             await model_ref.set_pool_addresses(pool_addresses)
 
                         # check before loading
@@ -6917,6 +7002,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             from ..model.world.core import match_world_model
 
             spec = match_world_model(model_name, download_hub)
+        elif model_type == "decision":
+            from ..model.decision.core import match_decision_spec
+
+            spec = match_decision_spec(
+                model_name, model_engine, model_format, quantization
+            )
         elif model_type == "3d":
             from ..model.three_d.core import match_three_d_model
 
@@ -8079,6 +8170,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 "video",
                 "world",
                 "3d",
+                "decision",
             ):
                 key = (model_name, model_type)
                 if key not in engine_metadata:

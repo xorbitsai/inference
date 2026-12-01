@@ -37,6 +37,7 @@ export enum ModelType {
   LLM = 'LLM',
   Embedding = 'embedding',
   Rerank = 'rerank',
+  Decision = 'decision',
   Image = 'image',
   Audio = 'audio',
   Video = 'video',
@@ -95,3 +96,4 @@ export const CUSTOM_MODEL_OPTIONS = [
   { value: ModelType.Audio, labelKey: 'model.audioModels' },
   { value: ModelType.Flexible, labelKey: 'model.flexibleModels' },
 ];
+export const ASSISTANT_SETTINGS_CHANGED_EVENT = 'xinference-assistant-settings-change';

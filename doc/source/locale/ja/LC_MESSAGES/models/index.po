@@ -225,3 +225,27 @@ msgstr "Xinferenceを使用して動画を生成する方法を学びます。"
 #: ../../source/models/index.rst:244
 msgid "Learn how to inference traditional ML models with Xinference."
 msgstr "Xinference を使用して従来の機械学習モデルを推論する方法を理解する。"
+
+msgid "decision"
+msgstr "decision"
+
+msgid "Models that answer yes-or-no, choice, and scoring questions."
+msgstr "はい・いいえ、選択式、採点式の質問に答えるモデルです。"
+
+msgid "Decision Models"
+msgstr "意思決定モデル"
+
+msgid "Use text or images to answer yes-or-no questions, choose an option, or return a score."
+msgstr "テキストや画像を使って、はい・いいえの質問に答えたり、選択肢を選んだり、スコアを返したりできます。"
+
+msgid "3d"
+msgstr "3d"
+
+msgid "Image-to-mesh models."
+msgstr "画像からメッシュを生成するモデルです。"
+
+msgid "3D Model Generation"
+msgstr "3D モデル生成"
+
+msgid "Generate a GLB mesh from a reference image."
+msgstr "参照画像から GLB メッシュを生成します。"
