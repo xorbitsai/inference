@@ -367,7 +367,7 @@ class SupervisorControlPort:
     def restore_settings(self, payload):
         from .system_settings_store import SystemSettings, apply_system_settings
 
-        parsed = SystemSettings.from_dict(payload)
+        parsed = SystemSettings.from_legacy_dict(payload)
         self._owner._system_settings = parsed.to_dict()
         apply_system_settings(parsed)
 

@@ -3,15 +3,30 @@
 from __future__ import annotations
 
 import os
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 
 from fastapi import Body, HTTPException, Request, Security
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, WithJsonSchema
 
+from ...core.system_settings_store import MAX_SETTINGS_INT, has_oversized_system_ints
 from ..responses import JSONResponse
 
 if TYPE_CHECKING:
     from ..restful_api import RESTfulAPI
+
+
+# FastAPI encodes OpenAPI bounds as floats. Describe this exact limit in text.
+SystemSettingInt = Annotated[
+    int,
+    Field(ge=1, le=MAX_SETTINGS_INT),
+    WithJsonSchema(
+        {
+            "type": "integer",
+            "minimum": 1,
+            "description": f"Must be at most {MAX_SETTINGS_INT}.",
+        }
+    ),
+]
 
 
 class SystemSettingsPayload(BaseModel):
@@ -24,9 +39,9 @@ class SystemSettingsPayload(BaseModel):
     hf_endpoint: str
     hf_token: str
     pip_index_url: str
-    download_max_attempts: int = Field(ge=1)
+    download_max_attempts: SystemSettingInt
     hub_detect_timeout: float = Field(gt=0)
-    model_download_workers: int = Field(ge=1)
+    model_download_workers: SystemSettingInt
 
 
 async def get_system_settings(request: Request) -> JSONResponse:
@@ -49,7 +64,11 @@ async def _settings_operation(request: Request, operation: str, data=None):
     if os.environ.get(API_HOST_ENV):
         # The stable host owns both the startup baseline and mutable settings,
         # including updates that finish on an old generation during drain.
-        return await host_request("settings", operation=operation, data=data)
+        settings = await host_request("settings", operation=operation, data=data)
+        if has_oversized_system_ints(settings):
+            store = request.app.state.system_settings_store
+            return store.public_dict(store.get_startup())
+        return settings
     store = request.app.state.system_settings_store
     if operation == "get":
         return store.get_public()

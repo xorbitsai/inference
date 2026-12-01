@@ -9766,7 +9766,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         """Apply settings locally and fan them out to registered workers."""
         from .system_settings_store import SystemSettings, apply_system_settings
 
-        parsed = SystemSettings.from_dict(settings)
+        parsed = SystemSettings.from_legacy_dict(settings)
         self._system_settings = parsed.to_dict()
         apply_system_settings(parsed)
 
