@@ -111,6 +111,7 @@ from ..core.exceptions import (
     RequestQueueFullError,
 )
 from ..core.http_protocol import create_hardened_http_protocol
+from ..core.model_runtime import check_assistant_chat_admission
 from ..core.replica_config import ReplicaConfig
 from ..core.rpc_context import actor_call, correlate_model_ref
 from ..core.supervisor import (
@@ -6417,15 +6418,19 @@ class RESTfulAPI(CancelMixin):
             minimum_context_window is not None
             or expected_assistant_setup_id is not None
         ):
-            # Use the selected replica. Older actors expose ordinary context
-            # metadata even when they cannot accept the assistant chat arguments.
             try:
                 await xo.wait_for(
-                    model.get_assistant_runtime_context_length(), timeout=3
+                    check_assistant_chat_admission(model, model_uid), timeout=3
                 )
             except AttributeError as admission_error:
                 raise HTTPException(503, ASSISTANT_RELAUNCH_MODEL) from admission_error
-            except (ModelNotReadyError, asyncio.TimeoutError) as admission_error:
+            except (
+                ModelNotReadyError,
+                asyncio.TimeoutError,
+                ConnectionError,
+                xo.ActorNotExist,
+                xo.ServerClosed,
+            ) as admission_error:
                 raise HTTPException(
                     503, "The selected assistant model is not ready."
                 ) from admission_error

@@ -8,7 +8,41 @@ from typing import Any, Dict
 import xoscar as xo
 
 from ..model.llm.context_length import normalize_runtime_positive_int
+from .exceptions import ModelNotReadyError
 from .worker_registry import call_worker_route
+
+
+async def check_assistant_chat_admission(model: Any, model_uid: str) -> None:
+    """Verify the serving actors behind the chat reference."""
+    from .pd_model import PDModelActor
+
+    if model.uid != f"{model_uid}-{PDModelActor.default_uid()}".encode():
+        await model.get_assistant_runtime_context_length()
+        return
+
+    async def routed_replicas() -> tuple:
+        uids = await model.get_all_replica_uids()
+        if not uids["prefill"] or not uids["decode"]:
+            raise ModelNotReadyError(
+                "Both prefill and decode replicas must be available"
+            )
+        return tuple(
+            await asyncio.gather(
+                *(model.get_prefill_actor(uid) for uid in uids["prefill"]),
+                *(model.get_decode_actor(uid) for uid in uids["decode"]),
+            )
+        )
+
+    # These lookup RPCs also exist on retained P/D routers. Probe the actual
+    # ModelActor references the router will use, across both stages.
+    replicas = await routed_replicas()
+    if any(replica is None for replica in replicas):
+        raise ModelNotReadyError("A P/D replica is no longer available")
+    await asyncio.gather(
+        *(replica.get_assistant_runtime_context_length() for replica in replicas)
+    )
+    if replicas != await routed_replicas():
+        raise ModelNotReadyError("The P/D replicas changed during the admission check")
 
 
 async def get_model_runtime_info(
