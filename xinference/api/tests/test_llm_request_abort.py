@@ -1881,3 +1881,56 @@ async def test_late_sse_disconnect_does_not_abort_replacement(
         for t in blocks:
             t.cancel()
         await asyncio.gather(*blocks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body, status, block_duration",
+    [
+        (b"", 200, 30),
+        (b" \n", 200, 30),
+        (b'{"block_duration": 0}', 200, 0),
+        (b"{", 400, None),
+        (b"[]", 400, None),
+        (b"null", 400, None),
+        (b'{"block_duration": 1.5}', 200, 1.5),
+        (b'{"block_duration": "30"}', 400, None),
+        (b'{"block_duration": null}', 400, None),
+        (b'{"block_duration": [30]}', 400, None),
+    ],
+)
+async def test_abort_route_body_is_optional(body, status, block_duration):
+    import httpx
+    from fastapi import FastAPI
+
+    from ...core.utils import CancelMixin
+
+    abort = AsyncMock(return_value={"msg": "NO_OP"})
+    api = _new_api()
+    CancelMixin.__init__(api)
+    api._get_supervisor_ref = AsyncMock(
+        return_value=SimpleNamespace(abort_request=abort)
+    )
+    app = FastAPI()
+    app.add_api_route(
+        "/v1/models/{model_uid}/requests/{request_id}/abort",
+        api.abort_request,
+        methods=["POST"],
+    )
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            result = await client.post("/v1/models/m/requests/r/abort", content=body)
+        assert result.status_code == status, result.text
+        if status == 200:
+            assert result.json() == {"msg": "NO_OP"}
+            assert abort.await_args.args == ("m", "r", block_duration)
+            assert ("r" in api._running_tasks) == (block_duration > 0)
+        else:
+            abort.assert_not_awaited()
+    finally:
+        blocks = list(api._running_tasks.values())
+        for task in blocks:
+            task.cancel()
+        await asyncio.gather(*blocks, return_exceptions=True)

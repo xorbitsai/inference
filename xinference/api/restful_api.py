@@ -7229,9 +7229,27 @@ class RESTfulAPI(CancelMixin):
     ) -> JSONResponse:
         try:
             payload = await request.json()
-            block_duration = payload.get(
-                "block_duration", XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION
+        except ValueError as exc:
+            # The body is optional; without one, block_duration keeps its default.
+            if (await request.body()).strip():
+                raise HTTPException(
+                    status_code=400, detail="Request body must be valid JSON"
+                ) from exc
+            payload = {}
+        if not isinstance(payload, dict):
+            raise HTTPException(
+                status_code=400, detail="Request body must be a JSON object"
             )
+        block_duration = payload.get(
+            "block_duration", XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION
+        )
+        # Checked before the abort is forwarded: the model compares it with 0
+        # after cancelling the running task, so a non-number failed part-way.
+        if not isinstance(block_duration, (int, float)):
+            raise HTTPException(
+                status_code=400, detail="block_duration must be a number"
+            )
+        try:
             logger.info(
                 "Abort request with model uid: %s, request id: %s, block duration: %s",
                 model_uid,
