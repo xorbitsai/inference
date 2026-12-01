@@ -1443,6 +1443,15 @@ def test_assistant_does_not_publish_a_ready_reply_without_launch_proof(
         ({"n_ctx": 65536, "n_parallel": 2}, 32768),
         ({"context_length": 32768, "n_parallel": 2}, 32768),
         ({"context_length": 131072, "n_parallel": 1}, 65536),
+        (
+            {
+                "model_name": "custom-llm",
+                "model_engine": "llama.cpp",
+                "worker_ip": "worker",
+                "n_ctx": 32768,
+            },
+            8192,
+        ),
     ],
 )
 def test_assistant_caps_its_budget_before_restarting_a_paused_default(

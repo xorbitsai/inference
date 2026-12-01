@@ -652,9 +652,13 @@ def _deferred_context_window(launch: dict[str, Any], published: int | None) -> i
             launch.get(CONTEXT_LENGTH_KEYS.get(engine, ""))
         )
         if engine == "llama.cpp" and requested is not None:
-            # The implicit llama.cpp slot count on the worker is at most eight.
-            slots = normalize_runtime_positive_int(launch.get("n_parallel")) or 8
-            requested //= slots
+            slots = normalize_runtime_positive_int(launch.get("n_parallel"))
+            if slots is not None:
+                requested //= slots
+            elif requested >= ASSISTANT_MIN_CONTEXT:
+                # Unknown slot count. Keep the minimum budget if the
+                # eight-slot estimate is lower and verify it at runtime.
+                requested = max(ASSISTANT_MIN_CONTEXT, requested // 8)
     # This cap can reduce the registered budget while the model is paused.
     # Live capacity is still verified before serving with the default model.
     return min(

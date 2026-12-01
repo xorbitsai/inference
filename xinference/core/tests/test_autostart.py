@@ -276,6 +276,75 @@ async def test_reusing_a_model_pauses_only_the_dedicated_autostart(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("target_uid", ["dedicated", "new-dedicated"])
+async def test_entering_reuse_rejects_a_stale_default_binding(
+    tmp_path, monkeypatch, target_uid
+):
+    from xinference.core import assistant_settings
+    from xinference.core import supervisor as supervisor_module
+    from xinference.core.launch_history_store import LaunchHistoryStore
+
+    path = tmp_path / "system-settings.json"
+    monkeypatch.setattr(supervisor_module, "XINFERENCE_SYSTEM_SETTINGS_PATH", str(path))
+    old, new = "a" * 32, "b" * 32
+    launch = {"model_name": "qwen3.5", "model_uid": "dedicated", "model_type": "LLM"}
+    store = LaunchHistoryStore(str(tmp_path / "launch-history.db"))
+    store.claim_assistant_autostart({"launch": launch}, "owner", old, False)
+    supervisor = _DummySupervisor([])
+    supervisor._launch_history_store = store
+    supervisor._autostart_lock = asyncio.Lock()
+    supervisor._autostart_model_states = {}
+    supervisor._autostart_model_is_active = AsyncMock(return_value=False)
+    supervisor.get_autostart_config = AsyncMock()
+    supervisor._schedule_autostart = MagicMock()
+    supervisor.terminate_model = AsyncMock(return_value=True)
+    claim = {
+        "launch": {**launch, "model_uid": target_uid, "n_ctx": 32768},
+        "_assistant_setup_id": new,
+        "_assistant_previous_setup_id": old,
+        "_assistant_previous_launch": launch,
+        "_assistant_keep_paused": False,
+    }
+    update = assistant_settings.update_assistant_preferences
+
+    def interrupt_promotion(path, **changes):
+        if changes.get("dedicated_setup_id") == new:
+            raise OSError("interrupted after claim")
+        update(path, **changes)
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(
+            assistant_settings, "update_assistant_preferences", interrupt_promotion
+        )
+        with pytest.raises(OSError, match="interrupted after claim"):
+            await supervisor.upsert_autostart_model(claim, "owner")
+        assert new in [
+            entry.get("_assistant_setup_id") for entry in store.list_autostart()
+        ]
+        with pytest.raises(ValueError, match="Assistant setup changed"):
+            await SupervisorActor.reconcile_assistant_default(
+                supervisor, "dedicated", "shared", old
+            )
+
+    await supervisor.upsert_autostart_model(claim, "owner")
+    with pytest.raises(ValueError, match="Assistant setup changed"):
+        await SupervisorActor.reconcile_assistant_default(
+            supervisor, "dedicated", "shared", old
+        )
+    supervisor.terminate_model.assert_not_awaited()
+    assert assistant_settings.assistant_preferences(path).get("reuse_model_uid") is None
+
+    await SupervisorActor.reconcile_assistant_default(
+        supervisor, target_uid, "shared", new
+    )
+    supervisor.terminate_model.assert_awaited_once_with(
+        target_uid, assistant_setup_id=new
+    )
+    await SupervisorActor.reconcile_assistant_default(supervisor, target_uid, None, new)
+    assert assistant_settings.assistant_preferences(path)["reuse_model_uid"] is None
+
+
+@pytest.mark.asyncio
 async def test_moving_the_dedicated_uid_keeps_reuse_and_both_reservations_paused(
     tmp_path, monkeypatch
 ):

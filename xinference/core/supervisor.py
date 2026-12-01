@@ -2086,8 +2086,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             async with self._autostart_store_lock:
                 preferences = assistant_preferences(path)
                 current, pending = assistant_default_reservations(preferences)
-                if preferences.get("reuse_model_uid") and (
-                    current != (model_uid, setup_id) or pending[1] is not None
+                if pending[1] is not None or (
+                    current[1] is not None and current != (model_uid, setup_id)
                 ):
                     raise ValueError(
                         "Assistant setup changed. Refresh its settings and try again."
@@ -2166,20 +2166,20 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     raise AssistantAutostartConflict(
                         "The assistant selection changed during setup. Run setup again."
                     )
-                advance_pause = (
+                advance_reservation = (
                     previous_setup_id is not None
                     and source != target
-                    and paused
-                    and current == source
+                    and current != target
+                    and (not reused_uid or paused)
                 )
-                if advance_pause:
+                if advance_reservation:
                     if model_uid == reused_uid or (
                         pending[1] is not None and pending != target
                     ):
                         raise AssistantAutostartConflict(
                             "The assistant model conflicts with the current selection or pending setup."
                         )
-                    # Keep both generations paused if the registry commit
+                    # Fence settings changes even if the registry commit
                     # succeeds before the preference update or HTTP response.
                     await asyncio.to_thread(
                         update_assistant_preferences,
@@ -2198,7 +2198,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         previous_setup_id,
                     )
                 except AssistantAutostartConflict:
-                    if advance_pause:
+                    if advance_reservation:
                         await asyncio.to_thread(
                             update_assistant_preferences,
                             path,
@@ -2206,12 +2206,13 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                             pending_dedicated_setup_id=None,
                         )
                     raise
-                # With a new UID, both reservations stay paused until the
-                # provisioning client releases the previous one.
-                if advance_pause and previous_uid == model_uid:
+                # When reusing a model, a UID change keeps both reservations
+                # paused until the provisioning client releases the old one.
+                if advance_reservation and (not paused or previous_uid == model_uid):
                     await asyncio.to_thread(
                         update_assistant_preferences,
                         path,
+                        dedicated_model_uid=model_uid,
                         dedicated_setup_id=setup_id,
                         pending_dedicated_model_uid=None,
                         pending_dedicated_setup_id=None,
