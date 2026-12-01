@@ -20,6 +20,9 @@
           "huggingface": {
             "model_id": "Cloudflare/clef-omni",
             "model_revision": "main"
+          },
+          "modelscope": {
+            "model_id": "Cloudflare/clef-omni"
           }
         },
         "virtualenv": {

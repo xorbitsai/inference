@@ -49,7 +49,10 @@ class DecisionSpec(CacheableModelSpec, ModelInstanceInfoMixin):
 
     @property
     def cache_name(self) -> str:
-        return f"{self.model_name}--{self.model_format}--{self.quantization}"
+        cache_name = f"{self.model_name}--{self.model_format}--{self.quantization}"
+        if self.model_hub == "modelscope":
+            return f"{cache_name}--modelscope"
+        return cache_name
 
     def to_description(self) -> dict:
         return {
@@ -90,7 +93,9 @@ class DecisionFamily(BaseModel):
         return {
             **self.dict(exclude={"model_specs"}),
             "is_builtin": self.is_builtin,
-            "download_hubs": ["huggingface"],
+            "download_hubs": list(
+                dict.fromkeys(spec.model_hub for spec in self.model_specs)
+            ),
             "model_specs": [
                 {**spec.dict(), "cache_status": CacheManager(spec).get_cache_status()}
                 for spec in self.model_specs
@@ -122,6 +127,7 @@ def match_decision_spec(
     model_engine: Optional[str] = None,
     model_format: Optional[str] = None,
     quantization: Optional[str] = None,
+    download_hub: Optional[str] = None,
 ) -> DecisionSpec:
     families = BUILTIN_DECISION_MODELS.get(model_name)
     if not families:
@@ -131,7 +137,8 @@ def match_decision_spec(
         (engine, spec)
         for spec in families[0].model_specs
         for engine in spec.engines
-        if (model_format is None or model_format == spec.model_format)
+        if (download_hub is None or download_hub == spec.model_hub)
+        and (model_format is None or model_format == spec.model_format)
         and (quantization is None or quantization.lower() == spec.quantization.lower())
     ]
     for engine, spec in sorted(
@@ -145,7 +152,7 @@ def match_decision_spec(
         ):
             return spec.copy(update={"model_engine": engine})
     raise ValueError(
-        f"Decision model {model_name!r} has no matching engine, format and quantization."
+        f"Decision model {model_name!r} has no matching engine, format, quantization and download source."
     )
 
 
@@ -157,8 +164,13 @@ def get_decision_engines(
         return None
     result: Dict[str, object] = {}
     family = families[0]
+    seen = set()
     for spec in family.model_specs:
         for engine in spec.engines:
+            key = (engine, spec.model_format, spec.quantization)
+            if key in seen:
+                continue
+            seen.add(key)
             error = decision_engine_error(engine, check_package=not enable_virtual_env)
             if error is not None:
                 result[engine] = error
@@ -197,12 +209,14 @@ def create_decision_model_instance(
         TransformersDecisionModel,
     )
 
-    spec = match_decision_spec(model_name, model_engine, model_format, quantization)
+    spec = match_decision_spec(
+        model_name,
+        model_engine,
+        model_format,
+        quantization,
+        download_hub=download_hub if model_path is None else None,
+    )
     if model_path is None:
-        if download_hub not in (None, "huggingface"):
-            raise ValueError(
-                "Clef Flash decision weights are available from Hugging Face."
-            )
         model_path = CacheManager(spec).cache()
     if not Path(model_path).exists():
         raise ValueError("The decision model path does not exist.")

@@ -20,6 +20,9 @@
           "huggingface": {
             "model_id": "vllm-sr/d3-flash",
             "model_revision": "main"
+          },
+          "modelscope": {
+            "model_id": "vllm-sr/d3-flash"
           }
         },
         "virtualenv": {

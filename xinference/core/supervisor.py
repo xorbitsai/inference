@@ -1443,12 +1443,6 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             register_audio,
             unregister_audio,
         )
-        from ..model.decision import (
-            DecisionModelSpec,
-            generate_decision_description,
-            register_decision,
-            unregister_decision,
-        )
         from ..model.embedding import (
             CustomEmbeddingModelFamilyV2,
             generate_embedding_description,
@@ -1510,12 +1504,6 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 register_audio,
                 unregister_audio,
                 generate_audio_description,
-            ),
-            "decision": (
-                DecisionModelSpec,
-                register_decision,
-                unregister_decision,
-                generate_decision_description,
             ),
             "flexible": (
                 FlexibleModelSpec,

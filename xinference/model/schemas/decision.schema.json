@@ -77,6 +77,10 @@
             "model_src": {
               "type": "object",
               "properties": {
+                "modelscope": {
+                  "$ref": "common.schema.json#/$defs/source",
+                  "unevaluatedProperties": false
+                },
                 "huggingface": {
                   "allOf": [
                     {

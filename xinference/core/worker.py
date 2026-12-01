@@ -6980,7 +6980,13 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             from ..model.decision.core import match_decision_spec
 
             spec = match_decision_spec(
-                model_name, model_engine, model_format, quantization
+                model_name,
+                model_engine,
+                model_format,
+                quantization,
+                download_hub=(
+                    download_hub if download_hub not in ("auto", "none") else None
+                ),
             )
         elif model_type == "3d":
             from ..model.three_d.core import match_three_d_model

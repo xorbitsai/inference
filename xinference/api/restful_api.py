@@ -4894,11 +4894,21 @@ class RESTfulAPI(CancelMixin):
         from .schemas.decisions import SystemOneRequest
 
         payload = await _read_llm_request_body(request)
+        model_uid = payload.get("model")
+        if not isinstance(model_uid, str) or not model_uid.strip():
+            raise HTTPException(
+                status_code=400, detail="model must be a non-empty string"
+            )
+        self._set_trace_model(model_uid)
+        description = await self.describe_model(model_uid)
+        model_type = json.loads(description.body).get("model_type")
+        if isinstance(model_type, str) and model_type.lower() == "llm":
+            return await self._create_llm_systemone(request, model_uid, payload)
+
         try:
             body = SystemOneRequest.parse_obj(payload)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        self._set_trace_model(body.model)
         self._set_trace_model_type("decision")
         self._check_model_access(request, body.model, "decision")
         model = await require_model(
@@ -4919,6 +4929,50 @@ class RESTfulAPI(CancelMixin):
             raise HTTPException(
                 status_code=500, detail="Decision inference failed."
             ) from exc
+
+    async def _create_llm_systemone(
+        self, request: Request, model_uid: str, payload: Dict[str, Any]
+    ) -> Response:
+        from ..model.llm.decision import DecisionRequest, DecisionScoringError
+
+        self._set_trace_model_type("LLM")
+        self._check_model_access(request, model_uid, "LLM")
+        try:
+            self._apply_cache_salt(request, payload)
+            body = DecisionRequest.model_validate(payload)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        model = await require_model(
+            self._get_supervisor_ref, model_uid, self._report_error_event
+        )
+        request_id = f"decision-{uuid.uuid4().hex}"
+        try:
+            return await _run_non_streaming_request(
+                request,
+                model,
+                request_id,
+                "decision",
+                model.decision(body.model_dump(), request_id=request_id),
+            )
+        except HTTPException:
+            raise
+        except RequestIdConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except NotImplementedError as exc:
+            raise HTTPException(status_code=501, detail=str(exc)) from exc
+        except DecisionScoringError as exc:
+            raise HTTPException(
+                status_code=500,
+                detail="Model returned no usable decision probabilities",
+            ) from exc
+        except ValueError as exc:
+            self.handle_request_limit_error(exc, sanitize=True)
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            self.handle_request_limit_error(exc, sanitize=True)
+            await self._report_error_event(model_uid, str(exc))
+            raise
 
     async def rerank(self, request: Request) -> Response:
         try:
