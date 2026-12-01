@@ -687,5 +687,5 @@ msgid "Xagent uses the same model endpoint when Xinference switches instances. S
 msgstr "Xinference 切换实例时，Xagent 始终使用同一个模型端点。在助手 YAML 中设置 ``model_alias`` 可以修改模型 ID。``context_window`` 设置提供给 Xagent 的上下文长度，默认使用专用模型实际运行时的上下文长度。复用的实例每次请求必须支持该长度。"
 
 #: getting_started/using_xinference.rst:498
-msgid "If model selection reports an older serving process after a zero-downtime upgrade, relaunch that model with the current Xinference version."
-msgstr "如果零停机升级后选择模型时提示模型进程仍在运行旧版本，请用当前版本的 Xinference 重新启动该模型。"
+msgid "If assistant setup or model selection reports an older serving process after a zero-downtime upgrade, relaunch that model with the current Xinference version."
+msgstr "如果零停机升级后设置助手或选择模型时提示模型进程仍在运行旧版本，请用当前版本的 Xinference 重新启动该模型。"

@@ -38,9 +38,17 @@ ROUTES = {
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("capacity,owned", [(4096, True), (None, True), (8192, False)])
+@pytest.mark.parametrize(
+    "capacity,owned,legacy",
+    [
+        (4096, True, False),
+        (None, True, False),
+        (8192, False, False),
+        (8192, True, True),
+    ],
+)
 async def test_assistant_chat_rejects_incompatible_admitted_model(
-    monkeypatch, capacity, owned
+    monkeypatch, capacity, owned, legacy
 ):
     from ...core.tests.test_request_tracking import _streaming_actor
 
@@ -57,9 +65,11 @@ async def test_assistant_chat_rejects_incompatible_admitted_model(
     actor.get_runtime_context_length = AsyncMock(side_effect=read_context)
     model = SimpleNamespace(
         uid=b"m-rep0",
-        chat=actor.chat,
+        chat=AsyncMock() if legacy else actor.chat,
         is_vllm_backend=AsyncMock(return_value=False),
     )
+    if not legacy:
+        model.get_assistant_runtime_context_length = AsyncMock(return_value=capacity)
     api = _new_api()
     api._get_supervisor_ref = AsyncMock(
         return_value=SimpleNamespace(
@@ -97,7 +107,11 @@ async def test_assistant_chat_rejects_incompatible_admitted_model(
         )
 
     assert response.status_code == 503
-    if not owned:
+    if legacy:
+        assert "Relaunch" in response.json()["detail"]
+        model.chat.assert_not_awaited()
+        actor.get_runtime_context_length.assert_not_awaited()
+    elif not owned:
         assert "does not belong" in response.json()["detail"]
         actor.get_runtime_context_length.assert_not_awaited()
     elif capacity is None:

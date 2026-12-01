@@ -47,8 +47,10 @@ from ..constants import (
     is_auth_advanced,
 )
 from ..core.assistant_settings import (
+    ASSISTANT_ADMISSION_HEADER,
     ASSISTANT_INFERENCE_PATH,
     ASSISTANT_MIN_CONTEXT,
+    ASSISTANT_RELAUNCH_MODEL,
     assistant_preferences,
 )
 from ..core.autostart import (
@@ -799,24 +801,31 @@ def _provision_assistant(
                 admin_file=admin_file,
             )
             runtime_path = f"/v1/models/{quote(uid, safe='')}/runtime"
+            runtime_headers = {**_bearer(model_key), ASSISTANT_ADMISSION_HEADER: "true"}
+            needs_runtime_context = (
+                str(launch.get("model_engine", "")).lower() == "llama.cpp"
+            )
 
             def read_context() -> bool:
                 nonlocal runtime_context
-                runtime = _request(
-                    xinf, "GET", runtime_path, headers=_bearer(model_key)
-                )
+                runtime = _request(xinf, "GET", runtime_path, headers=runtime_headers)
+                if runtime.get("assistant_admission_unsupported"):
+                    raise click.ClickException(ASSISTANT_RELAUNCH_MODEL)
+                if "assistant_admission_verified" not in runtime:
+                    raise click.ClickException(
+                        "Upgrade the target Xinference API to support assistant model compatibility checks."
+                    )
                 runtime_context = runtime.get("runtime_context_length")
-                return runtime_context is not None
-
-            if str(launch.get("model_engine", "")).lower() == "llama.cpp":
-                _wait(
-                    read_context,
-                    settings.startup_timeout,
-                    processes,
-                    "the assistant model's serving context",
+                return runtime["assistant_admission_verified"] is True and (
+                    not needs_runtime_context or runtime_context is not None
                 )
-            else:
-                read_context()
+
+            _wait(
+                read_context,
+                settings.startup_timeout,
+                processes,
+                "the assistant model's serving context",
+            )
             verify_default_context = runtime_context is not None
             if (
                 settings.context_window is not None

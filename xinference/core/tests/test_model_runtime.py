@@ -114,6 +114,7 @@ async def test_assistant_runtime_check_rejects_a_retained_replica():
         )
         assert assistant["runtime_context_length"] is None
         assert assistant["assistant_admission_unsupported"] is True
+        assert assistant["assistant_admission_verified"] is False
 
         del workers["demo-1"]
         assistant = await get_model_runtime_info(
@@ -121,6 +122,7 @@ async def test_assistant_runtime_check_rejects_a_retained_replica():
         )
         assert assistant["runtime_context_length"] == 65536
         assert "assistant_admission_unsupported" not in assistant
+        assert assistant["assistant_admission_verified"] is True
 
 
 @pytest.mark.asyncio

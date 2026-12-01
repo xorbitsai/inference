@@ -96,6 +96,10 @@ from ..constants import (
     is_auth_advanced,
     is_metrics_disabled,
 )
+from ..core.assistant_settings import (
+    ASSISTANT_ADMISSION_HEADER,
+    ASSISTANT_RELAUNCH_MODEL,
+)
 from ..core.event import Event, EventCollectorActor, EventType
 from ..core.exceptions import (
     AssistantModelUnavailableError,
@@ -2492,12 +2496,22 @@ class RESTfulAPI(CancelMixin):
             logger.error(e, exc_info=True)
             raise HTTPException(status_code=500, detail=str(e))
 
-    async def get_model_runtime_info(self, model_uid: str) -> JSONResponse:
+    async def get_model_runtime_info(
+        self,
+        model_uid: str,
+        require_assistant_admission: Annotated[
+            bool, Header(alias=ASSISTANT_ADMISSION_HEADER, include_in_schema=False)
+        ] = False,
+    ) -> JSONResponse:
         """Xinference metadata; compatibility model and generation schemas stay unchanged."""
         try:
-            data = await (await self._get_supervisor_ref()).get_model_runtime_info(
-                model_uid
-            )
+            supervisor = await self._get_supervisor_ref()
+            if require_assistant_admission:
+                data = await supervisor.get_model_runtime_info(
+                    model_uid, require_assistant_admission=True
+                )
+            else:
+                data = await supervisor.get_model_runtime_info(model_uid)
             return JSONResponse(content=data)
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
@@ -6399,6 +6413,22 @@ class RESTfulAPI(CancelMixin):
             model = await require_model(
                 self._get_supervisor_ref, model_uid, self._report_error_event
             )
+        if (
+            minimum_context_window is not None
+            or expected_assistant_setup_id is not None
+        ):
+            # Use the selected replica. Older actors expose ordinary context
+            # metadata even when they cannot accept the assistant chat arguments.
+            try:
+                await xo.wait_for(
+                    model.get_assistant_runtime_context_length(), timeout=3
+                )
+            except AttributeError as admission_error:
+                raise HTTPException(503, ASSISTANT_RELAUNCH_MODEL) from admission_error
+            except (ModelNotReadyError, asyncio.TimeoutError) as admission_error:
+                raise HTTPException(
+                    503, "The selected assistant model is not ready."
+                ) from admission_error
         is_vllm_backend = await model.is_vllm_backend()
         if cache_session is not None:
             tag = self._cache_session_tag(request, cache_session)
