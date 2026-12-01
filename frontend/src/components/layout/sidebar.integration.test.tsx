@@ -87,6 +87,7 @@ require('@/contexts/global-context');
 require.cache[require.resolve('@/contexts/global-context')]!.exports = {
   useGlobal: () => ({
     globalReady: true,
+    fetchGlobalAfterAuth() {},
     clusterAuth: { auth: true },
     clusterUIConfig: { auth_advanced: true },
   }),
@@ -504,7 +505,11 @@ it('updates the password target after a cross-tab account switch and rejects a s
     window.localStorage.setItem('refresh_token', 'refresh-B');
     window.localStorage.setItem('xinference_auth_session', 'session-B');
     await act(async () => window.dispatchEvent(new Event('focus')));
-    assert.equal(document.querySelector('[role="dialog"]'), null);
+    assert.equal(
+      document.querySelector('[role="dialog"]') === null,
+      true,
+      'password dialog must close'
+    );
     assert.ok(host.querySelector('[title="bob"]'));
     assert.equal(host.querySelector('[title="alice"]'), null);
     await openPassword();
@@ -552,7 +557,14 @@ it('finishes explicit logout and server revocation when the coordinator fails', 
 });
 
 for (const entry of ['sidebar', 'forced-login']) {
-  for (const outcome of ['replacement', 'rotation', 'queued-cleanup']) {
+  for (const outcome of [
+    'replacement',
+    'logout',
+    'late-replacement',
+    'rotation',
+    'queued-cleanup',
+    'cleanup-failure',
+  ]) {
     it(
       'owns password-change completion by login session: ' + entry + ' / ' + outcome,
       async (context) => {
@@ -567,7 +579,9 @@ for (const entry of ['sidebar', 'forced-login']) {
           refreshes = 0,
           cleanupQueued = false,
           pauseCleanup = false,
-          navigations = 0;
+          navigations = 0,
+          failCleanup = false,
+          passwordCommitted = false;
         globalThis.fetch = async () => new Response('{}');
         const emit = dom.virtualConsole.emit;
         context.mock.method(dom.virtualConsole, 'emit', (event: string, ...args: unknown[]) => {
@@ -581,6 +595,10 @@ for (const entry of ['sidebar', 'forced-login']) {
           coordinator,
           'withAuthMutation',
           async (action: (lease: { owner: string; expires: number }) => unknown) => {
+            if (failCleanup) {
+              failCleanup = false;
+              throw new Error('IndexedDB read failed');
+            }
             if (pauseCleanup) {
               pauseCleanup = false;
               cleanupQueued = true;
@@ -590,6 +608,8 @@ for (const entry of ['sidebar', 'forced-login']) {
           }
         );
         const access = accountToken(11, 'alice');
+        let loginAccess = access,
+          loginRefresh = 'R';
         transport = async (config) => {
           if (config.url === '/v1/cluster/ui_config')
             return {
@@ -602,7 +622,11 @@ for (const entry of ['sidebar', 'forced-login']) {
           if (config.url === '/token')
             return {
               config,
-              data: { access_token: access, refresh_token: 'R', must_change_password: true },
+              data: {
+                access_token: loginAccess,
+                refresh_token: loginRefresh,
+                must_change_password: !passwordCommitted,
+              },
               status: 200,
               statusText: 'OK',
               headers: {},
@@ -631,6 +655,7 @@ for (const entry of ['sidebar', 'forced-login']) {
             'Bearer ' + (outcome === 'rotation' ? accountToken(11, 'alice-rotated') : access)
           );
           await gate.promise;
+          passwordCommitted = true;
           return { config, data: { ok: true }, status: 200, statusText: 'OK', headers: {} };
         };
         context.mock.method(axios, 'post', async () => {
@@ -652,21 +677,87 @@ for (const entry of ['sidebar', 'forced-login']) {
           await submitPassword();
           assert.equal(passwordRequests, outcome === 'rotation' ? 2 : 1);
           assert.equal(refreshes, outcome === 'rotation' ? 1 : 0);
-          if (outcome === 'replacement') {
-            await act(async () => root.render(null));
-            await auth.setAuthTokens(accountToken(22, 'bob'), 'refresh-B');
+          if (outcome === 'replacement' || outcome === 'late-replacement') {
+            // Keep the real page mounted. Another tab emits no local auth event.
+            window.localStorage.setItem('token', accountToken(22, 'bob'));
+            window.localStorage.setItem('refresh_token', 'refresh-B');
+            window.localStorage.setItem('xinference_auth_session', 'session-B');
+            if (outcome === 'replacement') {
+              await act(async () => window.dispatchEvent(new Event('focus')));
+              assert.equal(
+                document.querySelector('[role="dialog"]') === null,
+                true,
+                'password dialog must close'
+              );
+              if (entry === 'sidebar') {
+                await openPassword();
+              } else {
+                loginAccess = accountToken(22, 'bob');
+                loginRefresh = 'refresh-B';
+                await submitForm(host.querySelector('form')!);
+              }
+              const draft = document.querySelector<HTMLInputElement>('[role="dialog"] input')!;
+              assert.ok(draft);
+              await act(async () => {
+                Object.getOwnPropertyDescriptor(
+                  window.HTMLInputElement.prototype,
+                  'value'
+                )!.set!.call(draft, 'KeepThisNewDraft');
+                draft.dispatchEvent(new Event('input', { bubbles: true }));
+              });
+            }
+          }
+          if (outcome === 'logout') {
+            window.localStorage.removeItem('token');
+            window.localStorage.removeItem('refresh_token');
+            window.localStorage.removeItem('xinference_auth_session');
+            await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+            assert.equal(
+              document.querySelector('[role="dialog"]') === null,
+              true,
+              'password dialog must close'
+            );
           }
           if (outcome === 'queued-cleanup') pauseCleanup = true;
+          if (outcome === 'cleanup-failure') failCleanup = true;
           await act(async () => gate.resolve());
           if (outcome === 'queued-cleanup') {
             assert.equal(cleanupQueued, true);
             await act(async () => auth.setAuthTokens(accountToken(22, 'bob'), 'refresh-B'));
             await act(async () => cleanupGate.resolve());
           }
-          if (outcome === 'rotation') {
+          if (outcome === 'replacement') {
+            assert.equal(
+              document.querySelector<HTMLInputElement>('[role="dialog"] input')?.value,
+              'KeepThisNewDraft'
+            );
+          } else {
+            assert.equal(
+              document.querySelector('[role="dialog"]') === null,
+              true,
+              'password dialog must close'
+            );
+          }
+          if (outcome === 'cleanup-failure') {
+            assert.equal(passwordCommitted, true);
+            assert.equal(passwordRequests, 1);
+            assert.equal(auth.getAccessToken(), access);
+            assert.equal(auth.getRefreshToken(), 'R');
+            assert.equal(auth.getAuthSnapshot().session, originatingSession);
+            if (entry === 'forced-login') {
+              const loginForm = host.querySelector('form')!;
+              assert.ok(loginForm);
+              assert.ok(
+                [...loginForm.querySelectorAll('input')].every((input) => input.value === '')
+              );
+              await submitForm(loginForm);
+              assert.notEqual(auth.getAuthSnapshot().session, originatingSession);
+              assert.equal(passwordRequests, 1);
+            }
+          } else if (outcome === 'rotation' || outcome === 'logout') {
             assert.equal(auth.getAccessToken(), undefined);
             assert.equal(auth.getRefreshToken(), undefined);
-            assert.equal(navigations, entry === 'sidebar' ? 1 : 0);
+            assert.equal(navigations, outcome === 'rotation' && entry === 'sidebar' ? 1 : 0);
           } else {
             assert.equal(auth.getAccessToken(), accountToken(22, 'bob'));
             assert.equal(auth.getRefreshToken(), 'refresh-B');

@@ -434,6 +434,7 @@ it('reports each wrong-current-password response without the generic 403 notific
   document.body.append(host);
   const root = createRoot(host);
   try {
+    await setAccessToken(tokenFor(1));
     await act(async () => {
       root.render(
         <ChangePasswordDialog
@@ -498,6 +499,7 @@ for (const minLength of [8, 12]) {
     document.body.append(host);
     const root = createRoot(host);
     try {
+      await setAccessToken(tokenFor(1));
       await act(async () => {
         root.render(
           <ChangePasswordDialog

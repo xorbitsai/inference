@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { isAxiosError, isCancel } from 'axios';
 import { Button } from '@/components/ui/button';
@@ -19,7 +19,12 @@ import { useI18n } from '@/contexts/i18n-context';
 import { useForm } from '@/hooks/use-form';
 import request from '@/lib/request';
 import { getAuthSnapshot } from '@/lib/auth-storage';
-import { getApiUrl } from '@/lib/utils';
+import { decodeJwtPayload, getApiUrl } from '@/lib/utils';
+
+interface DialogOwner {
+  session?: string;
+  userId: number | null;
+}
 
 interface ChangePasswordDialogProps {
   open: boolean;
@@ -41,11 +46,56 @@ export function ChangePasswordDialog({
   const [loading, setLoading] = useState(false);
   const [passwordMinLength, setPasswordMinLength] = useState(8);
 
+  const ownerRef = useRef<DialogOwner | null>(null);
+  const onCancelRef = useRef(onCancel);
+  onCancelRef.current = onCancel;
+  const ownsSession = useCallback((owner: DialogOwner) => {
+    const auth = getAuthSnapshot();
+    return (
+      Boolean(auth.accessToken) &&
+      auth.session === owner.session &&
+      Number(decodeJwtPayload(auth.accessToken)?.user_id) === owner.userId
+    );
+  }, []);
+  const dismiss = useCallback(
+    (owner: DialogOwner) => {
+      // An old response must not close or reset a newly opened form.
+      if (ownerRef.current !== owner) return;
+      ownerRef.current = null;
+      form.resetFields();
+      onCancelRef.current?.();
+    },
+    [form]
+  );
+  useEffect(() => {
+    if (!open) {
+      ownerRef.current = null;
+      return;
+    }
+    const owner = (ownerRef.current ??= { session: getAuthSnapshot().session, userId });
+    const reconcile = () => {
+      if (owner.userId !== userId || !ownsSession(owner)) dismiss(owner);
+    };
+    const reconcileVisible = () => {
+      if (document.visibilityState === 'visible') reconcile();
+    };
+    reconcile();
+    window.addEventListener('focus', reconcile);
+    window.addEventListener('xinference-auth-change', reconcile);
+    document.addEventListener('visibilitychange', reconcileVisible);
+    return () => {
+      if (ownerRef.current === owner) ownerRef.current = null;
+      window.removeEventListener('focus', reconcile);
+      window.removeEventListener('xinference-auth-change', reconcile);
+      document.removeEventListener('visibilitychange', reconcileVisible);
+    };
+  }, [open, userId, ownsSession, dismiss]);
+
   useEffect(() => {
     if (open) {
       form.resetFields();
     }
-  }, [form, open]);
+  }, [form, open, userId]);
 
   useEffect(() => {
     if (!open) return;
@@ -66,8 +116,12 @@ export function ChangePasswordDialog({
   }, [open]);
 
   const handleChangePassword = async (values: Record<string, unknown>) => {
-    if (userId == null) return;
-    const auth = getAuthSnapshot();
+    const owner = ownerRef.current;
+    if (userId == null || !owner) return;
+    if (owner.userId !== userId || !ownsSession(owner)) {
+      dismiss(owner);
+      return;
+    }
 
     setLoading(true);
     try {
@@ -77,13 +131,25 @@ export function ChangePasswordDialog({
           new_password: values.new_password,
           current_password: values.current_password,
         },
-        { suppressGlobalError: true, expectedUserId: userId, _auth: auth }
+        { suppressGlobalError: true, expectedUserId: userId, _auth: { session: owner.session } }
       );
-      // Closing/unmounting the form does not cancel a response already in flight.
-      if (getAuthSnapshot().session !== auth.session) return;
+      if (!ownsSession(owner)) {
+        dismiss(owner);
+        return;
+      }
       toast.success(t('userManagement.passwordChanged'));
-      await onChanged(auth.session);
+      try {
+        await onChanged(owner.session);
+      } catch {
+        // The server already changed the password. Keep conditional cleanup
+        // fail-closed and return to sign-in instead of submitting it again.
+      }
+      dismiss(owner);
     } catch (error) {
+      if (!ownsSession(owner)) {
+        dismiss(owner);
+        return;
+      }
       if (isCancel(error)) return;
       const detail = isAxiosError(error) ? error.response?.data?.detail : undefined;
       toast.error(typeof detail === 'string' ? detail : String(error));
@@ -95,7 +161,7 @@ export function ChangePasswordDialog({
     <Dialog
       open={open}
       onOpenChange={(value) => {
-        if (!value && !forced) onCancel?.();
+        if (!value && !forced && ownerRef.current) dismiss(ownerRef.current);
       }}
     >
       <DialogContent

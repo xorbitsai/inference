@@ -92,10 +92,11 @@ export default function LoginPage() {
   };
 
   const handlePasswordChanged = async (session: string | undefined) => {
-    if (!(await removeAuthTokens({ session }, 'session'))) return;
+    await removeAuthTokens({ session }, 'session');
+  };
+  const closePasswordDialog = () => {
     setChangePasswordOpen(false);
     setChangePasswordUserId(null);
-    // Password changes revoke both access and refresh tokens. Log in again.
     form.resetFields();
   };
 
@@ -173,6 +174,7 @@ export default function LoginPage() {
         open={changePasswordOpen}
         userId={changePasswordUserId}
         onChanged={handlePasswordChanged}
+        onCancel={closePasswordDialog}
       />
     </div>
   );
