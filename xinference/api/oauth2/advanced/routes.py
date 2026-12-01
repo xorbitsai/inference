@@ -29,6 +29,7 @@ from ..advanced.auth_service import (
 from ..advanced.cache import parse_expires_at
 from ..advanced.crypto import get_password_hash, verify_password
 from ..advanced.database import ApiKeyNameConflictError, ApiKeyNameRequiredError
+from ..advanced.security_routes import register_security_routes
 from ..scope_aliases import _normalize_scopes
 
 if TYPE_CHECKING:
@@ -843,9 +844,4 @@ def register_advanced_auth_routes(api: "RESTfulAPI") -> None:
     )
 
     # Register security/rate-limit admin routes
-    try:
-        from .security_routes import register_security_routes
-
-        register_security_routes(api)
-    except ImportError:
-        pass
+    register_security_routes(api)

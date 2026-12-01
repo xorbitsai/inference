@@ -2196,11 +2196,9 @@ class RESTfulAPI(CancelMixin):
         if self._advanced_auth_service:
             from .oauth2.advanced.routes import register_advanced_auth_routes
 
+            # Security/rate-limit admin routes are registered by
+            # register_advanced_auth_routes; do not register them twice.
             register_advanced_auth_routes(self)
-
-            from .oauth2.advanced.security_routes import register_security_routes
-
-            register_security_routes(self)
 
             from ..constants import XINFERENCE_OIDC_ENABLED
 
