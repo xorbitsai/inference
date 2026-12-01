@@ -108,11 +108,9 @@ async def test_shared_download_helper_owns_cache_dispatch(monkeypatch, model_typ
     worker.update_cache_status = AsyncMock()
     model_stub = _ModelStub()
     if model_type == "decision":
-        from xinference.model.decision import DecisionModelSpec
+        from xinference.model.decision.core import match_decision_spec
 
-        model_stub.model_family = DecisionModelSpec(
-            model_name="d3-edge", model_id="vllm-sr/d3-edge"
-        )
+        model_stub.model_family = match_decision_spec("d3-edge", "vLLM")
     create_model_instance = MagicMock(return_value=model_stub)
     monkeypatch.setattr(
         "xinference.core.worker.create_model_instance", create_model_instance

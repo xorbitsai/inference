@@ -736,7 +736,26 @@ Use a vLLM 0.34.x model environment for Clef or Decision 3.0 checkpoints. Regist
     xinference launch --model-type decision --model-name d3-lite --model-engine vLLM --model-uid d3-lite --enable-virtual-env
 
     cat > custom-clef.json <<'JSON'
-    {"model_name":"custom-clef","model_id":"Cloudflare/clef-flash"}
+    {
+      "version": 1,
+      "model_name": "custom-clef",
+      "model_description": "Custom Clef Flash registration",
+      "model_ability": ["decision", "vision"],
+      "model_size_in_billions": 9,
+      "model_specs": [
+        {
+          "model_format": "pytorch",
+          "quantization": "none",
+          "engines": ["vLLM"],
+          "model_src": {
+            "huggingface": {
+              "model_id": "Cloudflare/clef-flash",
+              "model_revision": "22b75507981345858dd152fbd9a6f8c0c4068b0a"
+            }
+          }
+        }
+      ]
+    }
     JSON
     xinference register --model-type decision --file custom-clef.json --persist
 

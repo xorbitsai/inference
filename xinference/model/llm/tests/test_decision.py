@@ -213,6 +213,11 @@ def test_systemone_http_route(monkeypatch):
     api._set_trace_model = lambda *args: None
     api._set_trace_model_type = lambda *args: None
     api._check_model_access = lambda *args: None
+    from unittest.mock import AsyncMock
+
+    api.describe_model = AsyncMock(
+        return_value=restful_api.JSONResponse({"model_type": "LLM"})
+    )
     llm.register_routes(api)
 
     with TestClient(api._router) as client:
@@ -297,10 +302,15 @@ def test_systemone_disconnect_aborts_the_decision_request(monkeypatch):
         api._set_trace_model_type = lambda *args: None
         api._check_model_access = lambda *args: None
         api._apply_cache_salt = lambda *args: None
+        from unittest.mock import AsyncMock
+
+        api.describe_model = AsyncMock(
+            return_value=restful_api.JSONResponse({"model_type": "LLM"})
+        )
         request = Request(
             {"type": "http", "method": "POST", "path": "/v1/systemone"}, receive
         )
-        response = await asyncio.wait_for(api.systemone(request), timeout=2)
+        response = await asyncio.wait_for(api.create_systemone(request), timeout=2)
         assert response.status_code == 499
         assert aborted == admitted
         assert len(aborted) == 1
@@ -337,7 +347,7 @@ def test_worker_publishes_decision_only_after_actor_is_ready(engine_supports_dec
         actor._require_ready = lambda: ModelActor._require_ready(actor)
         actor.supports_decision = lambda: ModelActor.supports_decision(actor)
         ref = SimpleNamespace(wait_for_load=lambda: ModelActor.wait_for_load(actor))
-        description = {"model_ability": ["chat"]}
+        description = {"model_type": "LLM", "model_ability": ["chat"]}
         guard = SimpleNamespace(update_instance_info=AsyncMock())
         worker = SimpleNamespace(
             _model_uid_to_model={"gemma-4": ref},

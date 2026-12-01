@@ -831,7 +831,7 @@ class RESTfulMeshModelHandle(RESTfulModelHandle):
             return destination
 
 
-class RESTfulDecisionModelHandle(RESTfulModelHandle):
+class _RESTfulDecisionMixin(RESTfulModelHandle):
     def decide(
         self,
         state: Union[str, dict, list],
@@ -860,6 +860,10 @@ class RESTfulDecisionModelHandle(RESTfulModelHandle):
 
     def decision(self, state, questions: dict, **kwargs) -> dict:
         return self.decide(state, questions, **kwargs)
+
+
+class RESTfulDecisionModelHandle(_RESTfulDecisionMixin):
+    pass
 
 
 class RESTfulWorldModelHandle(RESTfulModelHandle):
@@ -903,7 +907,7 @@ class RESTfulWorldModelHandle(RESTfulModelHandle):
         return response.json()
 
 
-class RESTfulGenerateModelHandle(RESTfulModelHandle):
+class RESTfulGenerateModelHandle(_RESTfulDecisionMixin):
     def generate(
         self,
         prompt: str,

@@ -122,6 +122,13 @@ def decision_engine_error(engine: str, *, check_package: bool) -> Optional[str]:
     return None
 
 
+def get_decision_family(model_name: str) -> Optional[DecisionFamily]:
+    from .custom import registry
+
+    families = BUILTIN_DECISION_MODELS.get(model_name)
+    return families[0] if families else registry.find_model(model_name)
+
+
 def match_decision_spec(
     model_name: str,
     model_engine: Optional[str] = None,
@@ -129,13 +136,13 @@ def match_decision_spec(
     quantization: Optional[str] = None,
     download_hub: Optional[str] = None,
 ) -> DecisionSpec:
-    families = BUILTIN_DECISION_MODELS.get(model_name)
-    if not families:
+    family = get_decision_family(model_name)
+    if family is None:
         raise ValueError(f"Decision model {model_name!r} is not registered.")
 
     candidates = [
         (engine, spec)
-        for spec in families[0].model_specs
+        for spec in family.model_specs
         for engine in spec.engines
         if (download_hub is None or download_hub == spec.model_hub)
         and (model_format is None or model_format == spec.model_format)
@@ -159,11 +166,10 @@ def match_decision_spec(
 def get_decision_engines(
     model_name: str, enable_virtual_env: bool
 ) -> Optional[Dict[str, object]]:
-    families = BUILTIN_DECISION_MODELS.get(model_name)
-    if not families:
+    family = get_decision_family(model_name)
+    if family is None:
         return None
     result: Dict[str, object] = {}
-    family = families[0]
     seen = set()
     for spec in family.model_specs:
         for engine in spec.engines:

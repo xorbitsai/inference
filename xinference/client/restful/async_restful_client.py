@@ -952,7 +952,7 @@ class AsyncRESTfulMeshModelHandle(AsyncRESTfulModelHandle):
             return destination
 
 
-class AsyncRESTfulDecisionModelHandle(AsyncRESTfulModelHandle):
+class _AsyncRESTfulDecisionMixin(AsyncRESTfulModelHandle):
     async def decide(
         self,
         state: Union[str, dict, list],
@@ -981,6 +981,10 @@ class AsyncRESTfulDecisionModelHandle(AsyncRESTfulModelHandle):
 
     async def decision(self, state, questions: dict, **kwargs) -> dict:
         return await self.decide(state, questions, **kwargs)
+
+
+class AsyncRESTfulDecisionModelHandle(_AsyncRESTfulDecisionMixin):
+    pass
 
 
 class AsyncRESTfulWorldModelHandle(AsyncRESTfulModelHandle):
@@ -1029,7 +1033,7 @@ class AsyncRESTfulWorldModelHandle(AsyncRESTfulModelHandle):
         return response_data
 
 
-class AsyncRESTfulGenerateModelHandle(AsyncRESTfulModelHandle):
+class AsyncRESTfulGenerateModelHandle(_AsyncRESTfulDecisionMixin):
     async def generate(
         self,
         prompt: str,
