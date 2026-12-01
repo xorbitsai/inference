@@ -961,3 +961,60 @@ def test_end_markers_in_a_closed_json_string_stay_out_of_content_at_the_limit(
     assert content == "A "
     assert "HELLO" not in content
     assert _valid_calls(calls) == []
+
+
+BOTH_FORMATS = (
+    "deepseek-v3.2",
+    "deepseek-v4",
+    "deepseek-v3.2-plain",
+    "deepseek-v4-plain",
+)
+
+
+def _other_start_tag(parser_name):
+    """The tag that opens a tool calls block in the other format."""
+    wrapper = "function_calls" if "v3.2" in parser_name else "tool_calls"
+    return (
+        f"<{wrapper}>" if not parser_name.endswith("-plain") else f"<｜DSML｜{wrapper}>"
+    )
+
+
+@pytest.mark.parametrize("parser_name", BOTH_FORMATS)
+@pytest.mark.parametrize("size", (1, 17, None))
+@pytest.mark.parametrize("use_tools", (False, True))
+def test_the_format_of_the_tool_block_is_kept_when_text_names_the_other_one(
+    parser_name, size, use_tools
+):
+    tools = [{"type": "function", "function": {"name": "get_weather"}}]
+    other = _other_start_tag(parser_name)
+    call = PARSERS[parser_name][1]
+    cases = {
+        # the other format's tag in the text after the block
+        "prose": (
+            "A " + call + " B " + other + " is the other format",
+            "A  B " + other + " is the other format",
+            "Beijing",
+        ),
+        # ... and in an argument of the call
+        "argument": (
+            "A " + _json_call(parser_name, "x " + other + " y") + " B",
+            "A  B",
+            "x " + other + " y",
+        ),
+        # ... and in text before the block
+        "before": (
+            "Use " + other + " tags. " + call + " B",
+            "Use " + other + " tags.  B",
+            "Beijing",
+        ),
+    }
+    for case, (text, content, location) in cases.items():
+        chunks = [text] if size is None else _chunks_of(text, size)
+        got, calls = _stream_through_chat(
+            parser_name, chunks, tools if use_tools else None
+        )
+        assert got == content, case
+        assert _valid_calls(calls) == [("get_weather", {"location": location})], case
+        # ... and the same call is read from the complete output
+        parser = PARSERS[parser_name][0]()
+        assert _calls_of(parser, text) == [("get_weather", {"location": location})]

@@ -6,7 +6,13 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from . import register_tool_parser
 from .abstract_tool_parser import ToolParser
 from .argument_stream import ArgumentStart, dsml_argument_start
-from .invoke_scan import invoke_close_tag, invoke_end, iter_invokes, iter_parameters
+from .invoke_scan import (
+    detect_dsml,
+    invoke_close_tag,
+    invoke_end,
+    iter_invokes,
+    iter_parameters,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -92,8 +98,12 @@ class DeepseekV3_2ToolParser(ToolParser):
         return param_dict
 
     def _detect_format(self, text: str) -> bool:
-        """Return True when DSML-prefixed format is detected, False for plain."""
-        return f"{self._DSML}function_calls>" in text
+        """
+        Return True when the tool calls block is written with DSML-prefixed
+        tags, False for plain ones. The format of the first block decides: the
+        other format's tags may be written in the text or in an argument.
+        """
+        return detect_dsml(text, f"{self._DSML}function_calls>", "<function_calls>")
 
     def _wrapper_tags(self, dsml: bool) -> Tuple[str, str]:
         """Return the tags that open and close the tool calls block."""
@@ -232,6 +242,7 @@ class DeepseekV3_2ToolParser(ToolParser):
                 call_start=self._call_start(dsml),
                 call_end=end_of,
                 call_close=invoke_close_tag(dsml),
+                block_follows=self._call_start(dsml),
             )
             results: List[ToolCall] = [(content, None, None)] if content else []
             # New invokes are counted, not located: an invoke that a cut short
@@ -294,6 +305,7 @@ class DeepseekV3_2ToolParser(ToolParser):
             call_end=lambda text, index: invoke_end(text, index, dsml, True),
             call_close=invoke_close_tag(dsml),
             final=True,
+            block_follows=self._call_start(dsml),
         )
         if content:
             results.append((content, None, None))

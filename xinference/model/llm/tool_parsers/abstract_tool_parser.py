@@ -307,6 +307,7 @@ class ToolParser:
         call_end: Optional[Callable[[str, int], int]] = None,
         call_close: Optional[str] = None,
         final: bool = False,
+        block_follows: Optional[str] = None,
     ) -> Optional[str]:
         """
         Return the plain text this chunk adds outside ``start``...``end``
@@ -325,6 +326,8 @@ class ToolParser:
         a ``call_start`` and returns the index just past the end of that call,
         or -1 while it is still open. It reads the arguments by their syntax,
         so a literal end marker inside an argument does not end the call.
+        ``block_follows`` is the text a call of a block starts with: a ``start``
+        tag that no call follows is text (see ``find_block_start``).
         ``call_close`` is the text every call ends with: while it is not in the
         text after a call's start, that call is still open and is not read.
 
@@ -355,13 +358,14 @@ class ToolParser:
         # request: the saved progress is only a cache and may be gone, and then
         # the text that a block held back would count as released
         state = request_state_var.get()
-        marks = None if state is None else state.setdefault("content_released", {})
-        if marks is not None and kind in marks:
-            released = marks[kind]
+        if state is not None and "content_released" in state:
+            released = state["content_released"]
         if final:
             position, open_body, resume = 0, -1, -1
         parts = []
-        while (block := current_text.find(start, position)) != -1:
+        while (
+            block := find_block_start(current_text, start, position, block_follows)
+        ) != -1:
             parts.append(current_text[max(position, released) : block])
             released = max(released, block)
             body = block + len(start)
@@ -375,8 +379,8 @@ class ToolParser:
             )
             if body_end == -1:
                 if not final:
-                    if marks is not None:
-                        marks[kind] = released
+                    if state is not None:
+                        state["content_released"] = released
                     progress.save(
                         kind, prefix, current_text, (position, body, resume, released)
                     )
@@ -388,8 +392,8 @@ class ToolParser:
         parts.append(current_text[max(position, released) : content_end])
         if not final:
             released = max(released, content_end)
-            if marks is not None:
-                marks[kind] = released
+            if state is not None:
+                state["content_released"] = released
             progress.save(kind, prefix, current_text, (position, -1, -1, released))
         return "".join(parts) or None
 
@@ -437,6 +441,28 @@ class ToolParser:
         ``_text_outside_blocks``), so ``end`` is never looked for inside it.
         """
         return ToolParser._scan_block(text, position, end, call_start, call_end)[0]
+
+
+def find_block_start(
+    text: str, start: str, position: int = 0, follows: Optional[str] = None
+) -> int:
+    """
+    Return the index of the first ``start`` tag at or after ``position``, or -1.
+
+    With ``follows`` (the text a call of the block starts with), a tag opens a
+    block only when a call follows it, or may still follow because the text
+    ends first. The same tag in the prose around a block or in an argument is
+    text.
+    """
+    found = text.find(start, position)
+    while follows and found != -1:
+        after = found + len(start)
+        while after < len(text) and text[after].isspace():
+            after += 1
+        if text.startswith(follows, after) or follows.startswith(text[after:]):
+            break
+        found = text.find(start, found + 1)
+    return found
 
 
 # The body of a JSON string up to and including its closing quote, read from

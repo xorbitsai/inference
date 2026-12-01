@@ -4,7 +4,7 @@ import json
 import re
 from typing import Callable, Iterator, Optional, Tuple
 
-from .abstract_tool_parser import find_outside_json_string
+from .abstract_tool_parser import find_block_start, find_outside_json_string
 
 _DSML = "<｜DSML｜"
 
@@ -28,6 +28,30 @@ def _tags(dsml: bool) -> Tuple[re.Pattern, re.Pattern, str, str, str]:
 
 
 _TAGS = {dsml: _tags(dsml) for dsml in (True, False)}
+
+
+def detect_dsml(text: str, dsml_wrapper: str, plain_wrapper: str) -> bool:
+    """
+    Return True when the first tool calls block of ``text`` is written with
+    DSML tags, False when it is written with plain ones.
+
+    The tags of the other format may appear anywhere: in the prose around a
+    block or in an argument of a call. A tag opens a block only when an invoke
+    follows it (or may still follow, at the end of the text), so the first
+    such tag decides, and a later text cannot change it. Without one, the
+    format is DSML when its tag is in the text.
+
+    ``dsml_wrapper`` and ``plain_wrapper`` are the tags that open the tool
+    calls block of each format.
+    """
+    first = {}
+    for dsml, wrapper in ((True, dsml_wrapper), (False, plain_wrapper)):
+        position = find_block_start(text, wrapper, 0, _TAGS[dsml][4])
+        if position != -1:
+            first[dsml] = position
+    if first:
+        return min(first, key=first.__getitem__)
+    return dsml_wrapper in text
 
 
 def invoke_close_tag(dsml: bool) -> str:
