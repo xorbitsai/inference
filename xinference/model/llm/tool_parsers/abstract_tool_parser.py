@@ -50,9 +50,9 @@ class _Prefix:
 
     __slots__ = ("length", "hasher")
 
-    def __init__(self, text: str, length: int) -> None:
+    def __init__(self, text: str, length: int, hasher: Any = None) -> None:
         self.length = length
-        self.hasher = hashlib.sha256(_encode(text[:length]))
+        self.hasher = hasher or hashlib.sha256(_encode(text[:length]))
 
     def key(self) -> _Key:
         return self.length, self.hasher.digest()
@@ -61,7 +61,16 @@ class _Prefix:
         """Return the key of ``text``, whose first characters are this prefix."""
         hasher = self.hasher.copy()
         hasher.update(_encode(text[self.length :]))
+        self._chain(text, hasher)
         return len(text), hasher.digest()
+
+    @staticmethod
+    def _chain(text: str, hasher: Any) -> None:
+        # The request keeps the digest state of the text it streamed so far, so
+        # the next delta does not hash that text again
+        state = request_state_var.get()
+        if state is not None:
+            state["prefix_chain"] = (text, hasher)
 
 
 def _encode(text: str) -> bytes:
@@ -86,9 +95,10 @@ class _StreamProgress:
     equal texts (a collision would take 2**128 work, so another stream, or text
     that was not appended to, cannot be mistaken for it), and no progress of
     another stream is ever used. The caller reads from the start instead, and
-    the entry stays for the stream it belongs to. The text before a delta is
-    hashed once for each delta (not carried from one delta to the next), so the
-    hashing grows with the length of the text read so far.
+    the entry stays for the stream it belongs to. The request keeps the digest
+    state of the text it read (``request_state_var``), so a delta hashes only
+    its own text; a caller that keeps no request state hashes the text before
+    each delta again.
 
     A stream keeps one entry, which it replaces on each delta. The entry it
     used is kept a little longer, for a stream whose text is the same (two
@@ -114,7 +124,15 @@ class _StreamProgress:
         last = self._last
         if last is not None and last[0] is text and last[1].length == length:
             return last[1]
-        prefix = _Prefix(text, length)
+        chain = None
+        state = request_state_var.get()
+        if state is not None:
+            chain = state.get("prefix_chain")
+        if chain is not None and len(chain[0]) == length and text.startswith(chain[0]):
+            # The text before this delta is the one the request hashed last
+            prefix = _Prefix(text, length, chain[1])
+        else:
+            prefix = _Prefix(text, length)
         self._last = (text, prefix)
         return prefix
 

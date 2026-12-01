@@ -1044,3 +1044,23 @@ def test_a_tag_with_no_call_after_it_is_text_when_streamed_and_extracted(
     contents = "".join(content or "" for content, name, _ in extracted if not name)
     assert streamed == contents == "Use " + own + " tags.  B"
     assert _valid_calls(calls) == [("get_weather", {"location": "Beijing"})]
+
+
+@pytest.mark.parametrize("parser_name", ["deepseek-v3.1", "deepseek-v4"])
+def test_a_request_does_not_hash_the_text_it_streamed_again_on_every_delta(
+    parser_name, monkeypatch
+):
+    tools = [{"type": "function", "function": {"name": "get_weather"}}]
+    hashed = []
+    encode = abstract_tool_parser._encode
+    monkeypatch.setattr(
+        abstract_tool_parser,
+        "_encode",
+        lambda text: hashed.append(len(text)) or encode(text),
+    )
+    text = _json_call(parser_name, "x" * 20000)
+    content, calls = _stream_through_chat(parser_name, _chunks_of(text, 16), tools)
+    assert _valid_calls(calls) == [("get_weather", {"location": "x" * 20000})]
+    # Each character is hashed a few times (once for each reader), not once for
+    # every delta that follows it
+    assert sum(hashed) < 8 * len(text)
