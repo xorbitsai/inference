@@ -703,3 +703,40 @@ msgstr ""
 "``>=1.3.0rc24,<1.4``；普通 Xavier 副本还接受 ``>=1.4.0rc3,<1.5``。包括 P/D 在内的 1.3 "
 "集成属于实验性功能，尚未经过 GPU 验证；1.2.1 仍是已验证的基线。请求优先级要求原生优先级 API；旧版本拒绝显式传入的 "
 "``priority``。参见 :doc:`client_api`。"
+
+#: ../../source/user_guide/backends.rst:192
+msgid "LMCache MP with tensor parallelism"
+msgstr "在张量并行中使用 LMCache MP"
+
+#: ../../source/user_guide/backends.rst:194
+msgid ""
+"Install compatible builds of vLLM and LMCache in the model environment. "
+"Start the LMCache MP server on the GPU worker and configure its memory "
+"and disk tiers there."
+msgstr ""
+"在模型环境中安装兼容的 vLLM 和 LMCache 版本。在 GPU Worker 上启动 LMCache MP "
+"服务，并在服务端配置内存和磁盘存储层。"
+
+#: ../../source/user_guide/backends.rst:203
+msgid ""
+"Launch a single vLLM replica with ``kv_transfer_config`` and set "
+"``enable_xavier=False``. An active Xavier deployment manages its own "
+"connector and rejects explicit ``kv_transfer_config``. The module path "
+"selects the connector shipped by LMCache. Use the model-specific flags "
+"and cache settings in the `LMCache recipes "
+"<https://docs.lmcache.ai/recipes/index.html>`_ for hybrid models."
+msgstr ""
+"通过 ``kv_transfer_config`` 启动一个 vLLM 副本，并设置 ``enable_xavier=False``。启用 "
+"Xavier 的部署会管理自己的连接器，并拒绝显式传入的 ``kv_transfer_config``。模块路径用于选择 LMCache "
+"自带的连接器。对于 hybrid 模型，请使用 `LMCache 模型配置指南 "
+"<https://docs.lmcache.ai/recipes/index.html>`_ 中对应模型的参数和缓存设置。"
+
+#: ../../source/user_guide/backends.rst:238
+msgid ""
+"The ``native_mp`` executor in this example requires vLLM 0.28 or newer. "
+"Pass ``kv_transfer_config`` as an object in the Python client or REST "
+"API, or as a JSON string using ``--kv_transfer_config`` on the CLI."
+msgstr ""
+"本例中的 ``native_mp`` 执行器要求 vLLM 0.28 或更新版本。通过 Python 客户端或 REST API 将 "
+"``kv_transfer_config`` 作为对象传入，也可以通过 CLI 的 ``--kv_transfer_config`` 传入 "
+"JSON 字符串。"
