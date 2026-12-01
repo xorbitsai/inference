@@ -19,7 +19,6 @@ import threading
 from _thread import LockType
 from contextlib import contextmanager
 from importlib import import_module
-from io import BytesIO
 from pathlib import Path
 from stat import S_ISREG
 from types import ModuleType
@@ -33,10 +32,9 @@ from ..scheduler.core import AbortRequestMessage
 from ..utils import resolve_media_seed
 from . import MAX_MESH_IMAGE_BYTES, MAX_MESH_INFERENCE_STEPS
 from .hunyuan3d_runtime import SHAPE_RUNTIME_ROOT_ENV, resolve_shape_runtime
+from .utils import decode_mesh_reference
 
 if TYPE_CHECKING:
-    from PIL.Image import Image
-
     from ...core.progress_tracker import Progressor
     from .core import ThreeDModelFamilyV1
 
@@ -45,7 +43,6 @@ _CHECKPOINT_FILE = "hunyuan3d-dit-v2-1/model.fp16.ckpt"
 _MODEL_FILE_SIZES = {_CONFIG_FILE: 2078, _CHECKPOINT_FILE: 7_366_389_768}
 _CONFIG_SHA256 = "a9e9b66f0163a9b827d730633ac88f47fcc8e3071dcbb9ee12d88ef7537c5c6e"
 _CHECKPOINT_SHA256 = "6b519fc7242f78e9b5f47ea4d55668fe3d944a2d27332f4ca68d29a6ff603f5e"
-_MAX_IMAGE_DIMENSION = 4096
 _MAX_GLB_BYTES = 64 * 1024 * 1024
 _GLB_CHUNK_BYTES = 256 * 1024
 _MIN_TORCH_VERSION = Version("2.10.0")
@@ -109,39 +106,6 @@ def _validate_glb(glb: bytes) -> None:
         raise RuntimeError("Hunyuan3D Shape GLB exceeds 64 MiB")
     if struct.unpack_from("<4sII", glb) != (b"glTF", 2, len(glb)):
         raise RuntimeError("Hunyuan3D Shape produced an invalid GLB header")
-
-
-def _decode_reference(image: bytes) -> "Image":
-    from PIL import Image, ImageOps
-
-    if not image or len(image) > MAX_MESH_IMAGE_BYTES:
-        raise InvalidModelRequestError(
-            "Mesh reference image must be non-empty and at most 16 MiB"
-        )
-    try:
-        with Image.open(BytesIO(image), formats=("PNG", "JPEG")) as original:
-            if min(original.size) < 2 or max(original.size) > _MAX_IMAGE_DIMENSION:
-                raise InvalidModelRequestError(
-                    "Mesh reference image must be between 2 and 4096 pixels per side"
-                )
-            if getattr(original, "n_frames", 1) != 1:
-                raise InvalidModelRequestError(
-                    "Mesh reference image must contain a single frame"
-                )
-            decoded = ImageOps.exif_transpose(original).convert("RGBA")
-    except (Image.DecompressionBombError, OSError, SyntaxError) as error:
-        raise InvalidModelRequestError(
-            "Invalid PNG or JPEG mesh reference image"
-        ) from error
-
-    # The upstream crop uses max-minus-min coordinates, so resizing a
-    # two-pixel-wide strip can round its target width to zero.
-    bounds = decoded.getchannel("A").getbbox()
-    if bounds is None or bounds[2] - bounds[0] < 3 or bounds[3] - bounds[1] < 3:
-        raise InvalidModelRequestError(
-            "Mesh reference image must span at least 3 visible pixels in each dimension"
-        )
-    return decoded
 
 
 class Hunyuan3DShapeCacheManager(CacheManager):
@@ -326,7 +290,7 @@ class Hunyuan3DShapeModel:
                 progressor.set_progress(0.75 * (step + 1) / steps)
 
         check_cancelled()
-        reference = _decode_reference(image)
+        reference = decode_mesh_reference(image, MAX_MESH_IMAGE_BYTES)
         check_cancelled()
         generator = (
             None

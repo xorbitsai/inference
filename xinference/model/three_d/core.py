@@ -99,6 +99,25 @@ def resolve_three_d_model_engine(
     raise ValueError(f"3D model {model_name} cannot run on engine {model_engine}")
 
 
+def configure_native_launch(
+    *,
+    n_worker: Optional[int],
+    n_gpu: Optional[Union[int, str]],
+    gpu_idx: Optional[Union[int, List[int]]],
+    device: Optional[str],
+    request_limits: Optional[int],
+) -> int:
+    if n_worker != 1 or (n_gpu not in (1, "auto") and gpu_idx is None):
+        raise ValueError("3D models require one GPU on one worker per replica")
+    if isinstance(gpu_idx, list) and len(gpu_idx) != 1:
+        raise ValueError("3D models require exactly one GPU index per replica")
+    if device not in (None, "auto", "cuda", "cuda:0"):
+        raise ValueError("3D models require an NVIDIA CUDA device")
+    if request_limits not in (None, 1):
+        raise ValueError("3D models support one concurrent request per replica")
+    return 1
+
+
 def prepare_three_d_model_launch(
     model_name: str,
     model_engine: Optional[str],

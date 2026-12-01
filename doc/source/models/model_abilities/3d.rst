@@ -51,6 +51,52 @@ weights from the ``main`` revision are also supported.
      --download_hub modelscope \
      --enable-virtual-env
 
+Launch TRELLIS.2-4B
+-------------------
+
+:ref:`TRELLIS.2-4B <models_builtin_trellis.2-4b>` accepts one reference image
+and generates either an untextured mesh or a GLB with PBR textures. The
+official runtime requires Linux, an NVIDIA CUDA GPU with at least 24 GB of
+GPU memory, and a CUDA toolkit compatible with the installed PyTorch build.
+
+Check out the official `TRELLIS.2 runtime
+<https://github.com/microsoft/TRELLIS.2/tree/75fbf0183001ed9876c8dbb35de6b68552ee08bd>`_
+with its submodules. Prepare the `official inference dependencies
+<https://github.com/microsoft/TRELLIS.2/blob/75fbf0183001ed9876c8dbb35de6b68552ee08bd/setup.sh>`_
+in the Python environment used by the model process. GLB export uses
+CuMesh, FlexGEMM, O-Voxel, and nvdiffrast. For the default attention backend,
+install a FlashAttention build compatible with the GPU and PyTorch.
+
+Set ``XINFERENCE_TRELLIS2_RUNTIME_ROOT`` before starting each eligible Worker.
+Use a trusted absolute checkout path containing the ``trellis2`` package.
+For Docker, mount the checkout read-only and use the path inside the container.
+
+.. code-block:: bash
+
+   XINFERENCE_TRELLIS2_RUNTIME_ROOT=/opt/TRELLIS.2 \
+     xinference-local --host 127.0.0.1 --port 9997
+
+   # Run in a separate terminal.
+   xinference launch \
+     --model-name TRELLIS.2-4B \
+     --model-type 3d \
+     --model-engine native \
+     --model-uid trellis2 \
+     --download_hub modelscope \
+     --disable-virtual-env
+
+This example installs the dependencies in the Worker environment. To use a
+Xinference model virtual environment, install compatible extension wheels
+in the model environment instead.
+
+Xinference caches the pipeline checkpoints, the TRELLIS-image-large sparse
+structure decoder, DINOv3, and RMBG-2.0 using the selected hub. The model loads
+these files from the local cache. ModelScope uses the ``master`` revision and
+Hugging Face uses ``main``. For Hugging Face, the Worker needs access to
+the gated `DINOv3 <https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m>`_
+and `RMBG-2.0 <https://huggingface.co/briaai/RMBG-2.0>`_ repositories. Check the
+RMBG-2.0 terms for your intended use with either hub.
+
 Generate a mesh
 ---------------
 
@@ -100,6 +146,17 @@ If the running model description reports ``supports_mesh_texture: true``,
 add the optional multipart field ``textured=true`` or pass ``textured=True``
 to ``image_to_mesh()`` in either Python client. The default is an untextured
 mesh.
+
+TRELLIS.2-4B uses 12 inference steps by default. Add ``textured=true`` to
+generate a GLB with embedded base-color and metallic-roughness textures.
+
+.. code-block:: bash
+
+   curl --fail --show-error --output textured.glb \
+     -F 'model=trellis2' \
+     -F 'image=@reference.png' \
+     -F 'textured=true' \
+     http://127.0.0.1:9997/v1/meshes/generations
 
 Web UI preview and downloads
 ----------------------------
