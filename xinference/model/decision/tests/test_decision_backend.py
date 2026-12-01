@@ -54,7 +54,10 @@ async def test_custom_decision_registration_and_lookup(monkeypatch, tmp_path):
     from xinference.model.decision.custom import install_custom_decision
 
     install_custom_decision()
-    assert match_decision_spec("dedicated").model_id == "owner/model"
+    assert (
+        match_decision_spec("dedicated", "vLLM", download_hub="huggingface").model_id
+        == "owner/model"
+    )
     registry.unregister("dedicated")
     assert not list(tmp_path.glob("*.json"))
     with pytest.raises(ValueError, match="not registered"):
