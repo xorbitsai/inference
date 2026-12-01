@@ -247,18 +247,6 @@ Explore the API
 
 .. grid:: 2
 
-    .. grid-item-card::  World
-      :link: world
-      :link-type: ref
-
-      Learn how to generate environment videos with world models in Xinference.
-
-    .. grid-item-card::  Flexible
-      :link: flexible
-      :link-type: ref
-
-      Learn how to inference traditional ML models with Xinference.
-
     .. grid-item-card::  Decision Models
       :link: decision_models
       :link-type: ref
@@ -270,6 +258,21 @@ Explore the API
       :link-type: ref
 
       Generate a GLB mesh from a reference image.
+
+
+.. grid:: 2
+
+    .. grid-item-card::  World
+      :link: world
+      :link-type: ref
+
+      Learn how to generate environment videos with world models in Xinference.
+
+    .. grid-item-card::  Flexible
+      :link: flexible
+      :link-type: ref
+
+      Learn how to inference traditional ML models with Xinference.
 
 
 Getting Involved

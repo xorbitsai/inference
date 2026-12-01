@@ -72,18 +72,6 @@ The following ``MODEL_TYPE`` is supported by Xinference:
 
 .. grid:: 2
 
-    .. grid-item-card::  world
-      :link: models_world_index
-      :link-type: ref
-
-      World generation models
-
-    .. grid-item-card::  flexible
-      :link: flexible
-      :link-type: ref
-
-      Flexible models (Traditional ML Models)
-
     .. grid-item-card::  ``decision``
       :link: models_decision_index
       :link-type: ref
@@ -95,6 +83,21 @@ The following ``MODEL_TYPE`` is supported by Xinference:
       :link-type: ref
 
       Image-to-mesh models.
+
+
+.. grid:: 2
+
+    .. grid-item-card::  world
+      :link: models_world_index
+      :link-type: ref
+
+      World generation models
+
+    .. grid-item-card::  flexible
+      :link: flexible
+      :link-type: ref
+
+      Flexible models (Traditional ML Models)
 
 
 
@@ -255,18 +258,6 @@ Model Usage
 
 .. grid:: 2
 
-    .. grid-item-card::  World
-      :link: world
-      :link-type: ref
-
-      Learn how to generate environment videos with world models in Xinference.
-
-    .. grid-item-card::  flexible
-      :link: flexible
-      :link-type: ref
-
-      Learn how to inference traditional ML models with Xinference.
-
     .. grid-item-card::  Decision Models
       :link: decision_models
       :link-type: ref
@@ -278,6 +269,21 @@ Model Usage
       :link-type: ref
 
       Generate a GLB mesh from a reference image.
+
+
+.. grid:: 2
+
+    .. grid-item-card::  World
+      :link: world
+      :link-type: ref
+
+      Learn how to generate environment videos with world models in Xinference.
+
+    .. grid-item-card::  flexible
+      :link: flexible
+      :link-type: ref
+
+      Learn how to inference traditional ML models with Xinference.
 
 
 .. toctree::
