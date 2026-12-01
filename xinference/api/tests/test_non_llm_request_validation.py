@@ -780,6 +780,38 @@ async def test_undecodable_token_ids_only_fail_their_own_request(api_client):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "engine_class",
+    ["TransformersNemotronEmbeddingModel", "SentenceTransformerNemotronEmbeddingModel"],
+)
+async def test_nemotron_undecodable_token_ids_only_fail_their_own_request(
+    api_client, engine_class
+):
+    import torch
+
+    from ...model.embedding import nemotron
+    from ...model.embedding.embed_family import match_embedding
+
+    family = match_embedding("Nemotron-3.5-Embed-1B-BF16", "pytorch", "none")
+    engine = getattr(nemotron, engine_class)(
+        "test", "unused", family, batch_interval=0.2
+    )
+    engine._encode_samples = Mock(return_value=([torch.tensor([3.0, 4.0])], [2]))
+    # 151000 is a Qwen id that cl100k_base cannot decode.
+    bad, good = await _post_concurrently(
+        api_client, engine, [[9906, 151000], [[9906, 1917]]]
+    )
+    assert bad.status_code == 400, bad.text
+    assert "151000" in bad.json()["detail"]
+    assert good.status_code == 200, good.text
+    assert json.loads(good.content)["data"][0]["embedding"] == pytest.approx([0.6, 0.8])
+    # Only the valid request reaches the shared batch.
+    engine._encode_samples.assert_called_once()
+    assert engine._encode_samples.call_args.args[0] == [{"text": "Hello world"}]
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "tokens,truncate,status",
     [
         ([9468, 19044], 1, 400),  # cuts the emoji in the middle of its bytes

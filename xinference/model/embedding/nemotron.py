@@ -417,6 +417,8 @@ class _NemotronEmbeddingMixin(EmbeddingModel):
     model_family: EmbeddingModelFamilyV2
     _model: Any
     _device: Optional[str]
+    # _create_embedding decodes token arrays with _fix_langchain_openai_inputs.
+    _decodes_token_arrays = True
 
     @abstractmethod
     def _encode_samples(
