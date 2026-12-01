@@ -695,6 +695,7 @@ def _provision_assistant(
     with (
         httpx.Client(base_url=xagent_url, timeout=30, trust_env=False) as xagent,
         httpx.Client(base_url=widget_probe_url, timeout=10, trust_env=False) as widget,
+        ExitStack() as binding_rollback,
     ):
         _wait(
             lambda: xagent.get("/ready").is_success,
@@ -710,10 +711,19 @@ def _provision_assistant(
             raise click.ClickException(
                 "Initialize the existing Xagent administrator before assistant setup."
             )
+        previous = json.loads(binding.read_text()) if binding.is_file() else {}
+        existing_binding = bool(previous.get("model_alias"))
+        if existing_binding and previous.get("ready") is not False:
+            _update_binding(binding, ready=False, failed=False)
+            binding_rollback.callback(
+                _write,
+                binding,
+                previous,
+                mode=0o600 if previous.get("shared_secret") else 0o644,
+            )
         status = _request(xinf, "GET", "/v1/assistant")
         inference_key = saved.setdefault("inference_key", secrets.token_urlsafe(32))
         inference_key_hash = hashlib.sha256(inference_key.encode()).hexdigest()
-        previous = json.loads(binding.read_text()) if binding.is_file() else {}
         uid = launch["model_uid"]
         admin_file = state_path.parent / "admin.json" if settings.bootstrap else None
         saved.setdefault(
@@ -837,6 +847,9 @@ def _provision_assistant(
             current = _request(xinf, "GET", "/v1/assistant")
             return current["enabled"] or current.get("configured", False)
 
+        # Xagent may change before it acknowledges the update. From here
+        # onward, leave a failed binding closed until setup can be retried.
+        binding_rollback.pop_all()
         try:
             agent_id = _ensure_xagent(
                 xagent,
@@ -863,7 +876,7 @@ def _provision_assistant(
                 f"the Xinference API to read the assistant binding at {binding}",
             )
         except (click.ClickException, httpx.HTTPError, OSError):
-            if protected:
+            if protected or existing_binding:
                 _update_binding(binding, ready=False, failed=True)
             raise
 

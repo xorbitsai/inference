@@ -14,6 +14,7 @@
 import json
 import os
 import tempfile
+from contextlib import nullcontext
 
 import pytest
 from click import ClickException
@@ -1463,8 +1464,8 @@ def test_assistant_caps_its_budget_before_restarting_a_paused_default(
     assert assistant_stack._deferred_context_window(launch, 65536) == expected
 
 
-@pytest.mark.parametrize("capacity", [32768, None])
-def test_assistant_rejects_an_incompatible_reused_context_before_provisioning(
+@pytest.mark.parametrize("capacity", [32768, None, 65536])
+def test_assistant_keeps_model_selection_closed_during_context_validation(
     monkeypatch, tmp_path, capacity
 ):
     from unittest.mock import Mock
@@ -1473,15 +1474,18 @@ def test_assistant_rejects_an_incompatible_reused_context_before_provisioning(
 
     from .. import assistant_stack
 
-    settings = assistant_stack.AssistantSettings(context_window=65536)
+    settings = assistant_stack.AssistantSettings(
+        context_window=65536, model={"n_ctx": 32768}
+    )
     launch = settings.launch()
-    saved = {"launch": {**launch, "n_ctx": 32768}, "agent_id": 7}
+    saved = {"launch": launch, "agent_id": 7}
     state = tmp_path / "setup.json"
     binding = tmp_path / "binding.json"
     previous = {
         "ready": True,
         "agent_id": 7,
         "model_uid": launch["model_uid"],
+        "model_alias": settings.model_alias,
         "context_window": 32768,
     }
     assistant_stack._write(state, saved)
@@ -1489,11 +1493,22 @@ def test_assistant_rejects_an_incompatible_reused_context_before_provisioning(
     monkeypatch.setattr(assistant_stack, "_wait", lambda *args: None)
     monkeypatch.setattr(assistant_stack, "_xinference_login", lambda *args: {})
     ensure_model = Mock()
-    ensure_agent = Mock()
+
+    pending = {**previous, "ready": False, "failed": False}
+
+    def publish_model(*args):
+        context_window, protect_agent = args[-2:]
+        assert json.loads(binding.read_text()) == pending
+        assert context_window == 65536
+        protect_agent(7)
+        return 7
+
+    ensure_agent = Mock(side_effect=publish_model)
     monkeypatch.setattr(assistant_stack, "_ensure_model", ensure_model)
     monkeypatch.setattr(assistant_stack, "_ensure_xagent", ensure_agent)
 
     def respond(request):
+        assert json.loads(binding.read_text()) == pending
         if request.url.path == "/v1/assistant":
             return httpx.Response(200, json={"reuses_model": True})
         if request.url.path == "/v1/assistant/settings":
@@ -1501,13 +1516,19 @@ def test_assistant_rejects_an_incompatible_reused_context_before_provisioning(
         assert request.url.raw_path == b"/v1/models/shared%23qwen/runtime"
         return httpx.Response(200, json={"runtime_context_length": capacity})
 
+    compatible = capacity == 65536
+    result = (
+        nullcontext()
+        if compatible
+        else pytest.raises(
+            assistant_stack.AssistantReuseContextError, match="context_window"
+        )
+    )
     with (
         httpx.Client(
             transport=httpx.MockTransport(respond), base_url="http://xinference"
         ) as xinf,
-        pytest.raises(
-            assistant_stack.AssistantReuseContextError, match="context_window"
-        ),
+        result,
     ):
         assistant_stack._provision_assistant(
             xinf,
@@ -1522,10 +1543,16 @@ def test_assistant_rejects_an_incompatible_reused_context_before_provisioning(
             managed=True,
             processes=[],
         )
-    assert json.loads(binding.read_text()) == previous
+    published = json.loads(binding.read_text())
+    if compatible:
+        assert published["ready"] is True
+        assert published["context_window"] == 65536
+        ensure_agent.assert_called_once()
+    else:
+        assert published == previous
+        ensure_agent.assert_not_called()
     assert json.loads(state.read_text())["launch"]["n_ctx"] == 32768
     ensure_model.assert_not_called()
-    ensure_agent.assert_not_called()
 
 
 def test_assistant_bootstrap_reuses_generated_admin_credentials(monkeypatch, tmp_path):

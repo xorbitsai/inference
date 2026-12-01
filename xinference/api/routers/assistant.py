@@ -18,6 +18,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 import httpx
 from fastapi import Body, Depends, HTTPException, Request, Response, Security
+from filelock import AsyncFileLock
 from jose import jwt
 
 from ..._compat import BaseModel, Field, StrictBool, StrictInt, ValidationError
@@ -32,6 +33,7 @@ from ...core.assistant_settings import (
 )
 from ...core.exceptions import ModelNotReadyError
 from ...core.launch_history_store import AssistantAutostartConflict
+from ...core.lifecycle import finish_before_cancelling
 from ...core.model_recommendation import ModelRecommendationRequest
 from ...core.utils import is_valid_model_uid
 from ..oauth2.advanced.auth_service import oauth2_scheme
@@ -235,7 +237,13 @@ def register_routes(api: RESTfulAPI) -> None:
     active = configured and bool(binding or _configured_agent_id(None))
     settings_path = Path(XINFERENCE_SYSTEM_SETTINGS_PATH)
     sessions: dict[str, _Session] = {}
-    model_update_lock = asyncio.Lock()
+
+    def model_selection_lock() -> AsyncFileLock:
+        path = settings_path.resolve()
+        return AsyncFileLock(
+            path.with_name(path.name + ".assistant-selection.lock"),
+            preserve_lock_file=True,
+        )
 
     async def managed_model_settings() -> dict[str, Any]:
         model_uid = _bound_model_uid(binding)
@@ -283,7 +291,18 @@ def register_routes(api: RESTfulAPI) -> None:
     @api._router.get("/v1/assistant", include_in_schema=False)
     async def get_assistant_config() -> JSONResponse:
         provisioned = active and _configured_agent_id(binding) is not None
-        preferences = assistant_preferences(settings_path)
+        binding_data = _read_binding(binding)
+        if (
+            active
+            and binding_data.get("model_alias")
+            and binding_data.get("ready") is False
+        ):
+            # Setup has closed selection admission. Read only after any
+            # earlier selection has finished committing its preferences.
+            async with model_selection_lock():
+                preferences = assistant_preferences(settings_path)
+        else:
+            preferences = assistant_preferences(settings_path)
         reuse = (
             active
             and _bound_model_uid(binding) is not None
@@ -354,6 +373,7 @@ def register_routes(api: RESTfulAPI) -> None:
                 xagent_status = "unreachable"
             else:
                 xagent_status = "ready" if _configured_agent_id(binding) else "starting"
+            binding_data = _read_binding(binding)
             return JSONResponse(
                 {
                     "configured": active,
@@ -365,8 +385,9 @@ def register_routes(api: RESTfulAPI) -> None:
                     "can_select_model": active
                     and _bound_model_uid(binding) is not None
                     and _configured_agent_id(binding) is not None
-                    and _read_binding(binding).get("model_alias") is not None
-                    and _read_binding(binding).get("model_setup_id") is not None,
+                    and binding_data.get("ready") is not False
+                    and binding_data.get("model_alias") is not None
+                    and binding_data.get("model_setup_id") is not None,
                     "xagent_status": xagent_status,
                 },
                 headers={"Cache-Control": "no-store"},
@@ -385,7 +406,7 @@ def register_routes(api: RESTfulAPI) -> None:
                     409, "Configure the Xinference Assistant deployment first."
                 )
             if "reuse_model_uid" in settings.__fields_set__:
-                async with model_update_lock:
+                async with model_selection_lock():
                     await apply_model_selection(settings.reuse_model_uid)
             if settings.enabled is not None:
                 await asyncio.to_thread(
@@ -402,8 +423,16 @@ def register_routes(api: RESTfulAPI) -> None:
             dedicated_uid = _bound_model_uid(binding)
             setup_id = configured_model.get("model_setup_id")
             if (
+                configured_model.get("ready") is False
+                and configured_model.get("failed") is not True
+            ):
+                raise HTTPException(
+                    409, "Assistant setup is in progress. Try again after it finishes."
+                )
+            if (
                 not dedicated_uid
                 or not configured_model.get("model_alias")
+                or configured_model.get("ready") is False
                 or _configured_agent_id(binding) is None
                 or (reuse_uid and not setup_id)
             ):
@@ -422,8 +451,10 @@ def register_routes(api: RESTfulAPI) -> None:
                     raise HTTPException(409, issue)
 
             try:
-                await supervisor.reconcile_assistant_default(
-                    dedicated_uid, reuse_uid, setup_id
+                await finish_before_cancelling(
+                    supervisor.reconcile_assistant_default(
+                        dedicated_uid, reuse_uid, setup_id
+                    )
                 )
             except ValueError as error:
                 raise HTTPException(409, str(error)) from error

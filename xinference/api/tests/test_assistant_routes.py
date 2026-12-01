@@ -1,4 +1,5 @@
 # CI: linux
+import asyncio
 import hashlib
 import hmac
 import json
@@ -553,6 +554,49 @@ async def test_assistant_settings_are_admin_only_and_disable_existing_sessions(
         assert (
             await restarted.post("/v1/assistant/session", headers=headers["operator"])
         ).status_code == 503
+
+        supervisor.list_assistant_reusable_models.return_value = {
+            "shared-qwen": {"model_uid": "shared-qwen"}
+        }
+        committing, commit = asyncio.Event(), asyncio.Event()
+
+        async def delayed_reconcile(model_uid, reuse_uid, setup_id):
+            committing.set()
+            await commit.wait()
+            await reconcile(model_uid, reuse_uid, setup_id)
+
+        supervisor.reconcile_assistant_default.side_effect = delayed_reconcile
+        update = asyncio.create_task(
+            restarted.put(
+                "/v1/assistant/settings",
+                headers=headers["admin"],
+                json={"reuse_model_uid": "shared-qwen"},
+            )
+        )
+        current = json.loads(binding.read_text())
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app()), base_url="http://test"
+        ) as other_api:
+            try:
+                await asyncio.wait_for(committing.wait(), timeout=5)
+                binding.write_text(json.dumps({**current, "ready": False}))
+                status = asyncio.create_task(other_api.get("/v1/assistant"))
+                # Setup must drain the selection even if its caller disconnects.
+                update.cancel()
+                done, _ = await asyncio.wait((status, update), timeout=0.05)
+                assert not done
+            finally:
+                commit.set()
+                with pytest.raises(asyncio.CancelledError):
+                    await update
+            assert (await asyncio.wait_for(status, timeout=5)).json()["reuses_model"]
+            rejected = await other_api.put(
+                "/v1/assistant/settings",
+                headers=headers["admin"],
+                json={"reuse_model_uid": None},
+            )
+            assert rejected.status_code == 409
+            assert "setup is in progress" in rejected.json()["detail"]
 
 
 @pytest.mark.asyncio
