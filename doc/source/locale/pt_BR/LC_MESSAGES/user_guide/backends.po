@@ -746,9 +746,9 @@ msgstr ""
 "versões anteriores rejeitam ``priority`` explícito. Consulte "
 ":doc:`client_api`."
 
-#: ../../source/user_guide/backends.rst:192
-msgid "LMCache MP with tensor parallelism"
-msgstr "LMCache MP com paralelismo de tensores"
+#: ../../source/user_guide/backends.rst:194
+msgid "LMCache MP with tensor and pipeline parallelism"
+msgstr "LMCache MP com paralelismo de tensores e de pipeline"
 
 #: ../../source/user_guide/backends.rst:194
 msgid ""

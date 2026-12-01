@@ -188,8 +188,10 @@ vLLM can also serve as the engine for some text-to-image models
 of the same major.minor version, e.g.
 ``pip install 'vllm-omni==0.28.*' 'vllm==0.28.*'``.
 
-LMCache MP with tensor parallelism
-----------------------------------
+.. _lmcache-mp-with-tensor-parallelism:
+
+LMCache MP with tensor and pipeline parallelism
+-----------------------------------------------
 
 Install compatible builds of vLLM and LMCache in the model environment. Start
 the LMCache MP server on the GPU worker and configure its memory and disk

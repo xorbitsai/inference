@@ -688,9 +688,9 @@ msgstr ""
 " 기준은 여전히 1.2.1입니다. 요청 우선순위에는 네이티브 우선순위 API가 필요하며 이전 버전은 명시적인 ``priority``"
 " 를 거부합니다. :doc:`client_api` 를 참조하세요."
 
-#: ../../source/user_guide/backends.rst:192
-msgid "LMCache MP with tensor parallelism"
-msgstr "텐서 병렬 처리에서 LMCache MP 사용"
+#: ../../source/user_guide/backends.rst:194
+msgid "LMCache MP with tensor and pipeline parallelism"
+msgstr "텐서 및 파이프라인 병렬 처리에서 LMCache MP 사용"
 
 #: ../../source/user_guide/backends.rst:194
 msgid ""

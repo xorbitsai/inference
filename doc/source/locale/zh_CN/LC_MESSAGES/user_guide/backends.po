@@ -704,9 +704,9 @@ msgstr ""
 "集成属于实验性功能，尚未经过 GPU 验证；1.2.1 仍是已验证的基线。请求优先级要求原生优先级 API；旧版本拒绝显式传入的 "
 "``priority``。参见 :doc:`client_api`。"
 
-#: ../../source/user_guide/backends.rst:192
-msgid "LMCache MP with tensor parallelism"
-msgstr "在张量并行中使用 LMCache MP"
+#: ../../source/user_guide/backends.rst:194
+msgid "LMCache MP with tensor and pipeline parallelism"
+msgstr "在张量并行和流水线并行中使用 LMCache MP"
 
 #: ../../source/user_guide/backends.rst:194
 msgid ""

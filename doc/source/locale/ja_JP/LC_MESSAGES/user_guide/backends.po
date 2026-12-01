@@ -32,9 +32,9 @@ msgstr "``Hy-MT2-30B-A3B``, ``Hy-MT3-30B-A3B``"
 msgid "Legacy ``xllamacpp`` versions continue to use the Python GPU layer estimator, based on Ollama. If estimation fails, Xinference attempts to offload all layers to the GPU. Memory estimates can still result in out-of-memory errors."
 msgstr "従来の ``xllamacpp`` は、Ollama に基づく Python の GPU レイヤー推定機能を引き続き使用します。推定に失敗すると、Xinference はすべてのレイヤーを GPU にオフロードしようとします。メモリ推定を使用しても、メモリ不足エラーが発生する場合があります。"
 
-#: ../../source/user_guide/backends.rst:192
-msgid "LMCache MP with tensor parallelism"
-msgstr "テンソル並列での LMCache MP"
+#: ../../source/user_guide/backends.rst:194
+msgid "LMCache MP with tensor and pipeline parallelism"
+msgstr "テンソル並列とパイプライン並列での LMCache MP"
 
 #: ../../source/user_guide/backends.rst:194
 msgid ""

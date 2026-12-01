@@ -67,9 +67,6 @@ class TRTLLMModel(LLM, ChatModelMixin):
         config = dict(self._model_config)
         connector = config.get("kv_connector_config")
         if connector is not None:
-            # lmcache-mp needs the V1 KV pool for CUDA IPC. The V2 pool uses VMM.
-            # LMCache 0.5.6 and 0.5.8 also need the cross-layer layout fix on
-            # the server to register TRT-LLM's fused KV tensor.
             if (
                 config.get("_xavier_cache_config") is not None
                 or config.get("_nixl_config") is not None
@@ -87,6 +84,9 @@ class TRTLLMModel(LLM, ChatModelMixin):
                     ) from exc
             if not isinstance(connector, dict):
                 raise ValueError("kv_connector_config must be a JSON object")
+            # Forward the connector settings to TRT-LLM. For lmcache-mp with
+            # LMCache 0.5.6 or 0.5.8, use the V1 KV pool for CUDA IPC and a
+            # server with the fix for registering fused cross-layer tensors.
             config["kv_connector_config"] = connector
 
         runtime_version = importlib.metadata.version("tensorrt-llm")

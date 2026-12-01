@@ -173,6 +173,13 @@ def model(model_type="qwen2"):
     return value
 
 
+async def _get_external_history_actor(address: str) -> xo.ActorRef:
+    # Bound the RPC wait even if the remote actor cannot acknowledge cancellation.
+    store = await xo.wait_for(xo.actor_ref(address=address, uid="mlx-history-live"), 5)
+    await xo.wait_for(store.get_stats(), 5)
+    return store
+
+
 @metal
 @pytest.mark.asyncio
 async def test_ordinary_replica_restores_lmcache_prefix(monkeypatch):
@@ -193,7 +200,7 @@ async def test_ordinary_replica_restores_lmcache_prefix(monkeypatch):
     pool = await xo.create_actor_pool("127.0.0.1", n_process=0)
     async with pool:
         if external:
-            store = await xo.actor_ref(address=external, uid="mlx-history-live")
+            store = await _get_external_history_actor(external)
         else:
             backend, _ = mock_lmcache_backend(monkeypatch, cpu_bytes=32768)
             store = await xo.create_actor(
@@ -254,8 +261,7 @@ async def test_pd_prefill_restores_l2_history_after_live_cache_is_recreated(
     pool = await xo.create_actor_pool("127.0.0.1", n_process=0)
     async with pool:
         if external:
-            store = await xo.actor_ref(address=external, uid="mlx-history-live")
-            await asyncio.wait_for(store.get_stats(), 5)
+            store = await _get_external_history_actor(external)
         else:
             store = await xo.create_actor(
                 XavierHistoryCacheActor, backend, address=pool.external_address

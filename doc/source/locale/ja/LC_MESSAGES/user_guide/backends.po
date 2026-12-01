@@ -689,9 +689,9 @@ msgstr ""
 "1.2.1 です。要求の優先度にはネイティブの優先度 API が必要で、旧版は明示的な ``priority`` "
 "を拒否します。:doc:`client_api` を参照してください。"
 
-#: ../../source/user_guide/backends.rst:192
-msgid "LMCache MP with tensor parallelism"
-msgstr "テンソル並列での LMCache MP"
+#: ../../source/user_guide/backends.rst:194
+msgid "LMCache MP with tensor and pipeline parallelism"
+msgstr "テンソル並列とパイプライン並列での LMCache MP"
 
 #: ../../source/user_guide/backends.rst:194
 msgid ""

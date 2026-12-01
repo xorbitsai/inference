@@ -672,9 +672,9 @@ msgstr ""
 "整合屬於實驗性功能，尚未經過 GPU 驗證；1.2.1 仍是已驗證的基準。請求優先順序要求原生優先順序 API；舊版本拒絕明確傳入的 "
 "``priority``。請參閱 :doc:`client_api`。"
 
-#: ../../source/user_guide/backends.rst:192
-msgid "LMCache MP with tensor parallelism"
-msgstr "在張量平行運算中使用 LMCache MP"
+#: ../../source/user_guide/backends.rst:194
+msgid "LMCache MP with tensor and pipeline parallelism"
+msgstr "在張量平行和流水線平行中使用 LMCache MP"
 
 #: ../../source/user_guide/backends.rst:194
 msgid ""

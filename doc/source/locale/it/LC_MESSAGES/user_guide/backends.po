@@ -746,9 +746,9 @@ msgstr ""
 "un’API nativa; le versioni precedenti rifiutano ``priority`` esplicito. "
 "Vedere :doc:`client_api`."
 
-#: ../../source/user_guide/backends.rst:192
-msgid "LMCache MP with tensor parallelism"
-msgstr "LMCache MP con parallelismo tensoriale"
+#: ../../source/user_guide/backends.rst:194
+msgid "LMCache MP with tensor and pipeline parallelism"
+msgstr "LMCache MP con parallelismo tensoriale e di pipeline"
 
 #: ../../source/user_guide/backends.rst:194
 msgid ""
