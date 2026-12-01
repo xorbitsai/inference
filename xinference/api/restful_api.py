@@ -2512,6 +2512,7 @@ class RESTfulAPI(CancelMixin):
                     model_uid, require_assistant_admission=True
                 )
             else:
+                # The unadorned call also works with a retained Supervisor.
                 data = await supervisor.get_model_runtime_info(model_uid)
             return JSONResponse(content=data)
         except ValueError as exc:
@@ -6419,18 +6420,15 @@ class RESTfulAPI(CancelMixin):
             or expected_assistant_setup_id is not None
         ):
             try:
+                # The serving actor checks context again after chat admission
+                # pins the generation that will actually handle the request.
                 await xo.wait_for(
                     check_assistant_chat_admission(model, model_uid), timeout=3
                 )
             except AttributeError as admission_error:
                 raise HTTPException(503, ASSISTANT_RELAUNCH_MODEL) from admission_error
-            except (
-                ModelNotReadyError,
-                asyncio.TimeoutError,
-                ConnectionError,
-                xo.ActorNotExist,
-                xo.ServerClosed,
-            ) as admission_error:
+            except Exception as admission_error:
+                logger.debug("Assistant chat admission check failed", exc_info=True)
                 raise HTTPException(
                     503, "The selected assistant model is not ready."
                 ) from admission_error

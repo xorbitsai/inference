@@ -279,8 +279,6 @@ def register_routes(api: RESTfulAPI) -> None:
             return assistant_context_issue(
                 runtime.get("runtime_context_length"), minimum
             )
-        if runtime.get("assistant_admission_verified") is False:
-            return "The selected assistant model is not ready."
         return None
 
     async def default_model_issue(configured_model: dict) -> str | dict | None:

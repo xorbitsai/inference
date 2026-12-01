@@ -22,6 +22,7 @@ import httpx
 import pytest
 import xoscar as xo
 from fastapi import FastAPI, Request
+from requests.exceptions import ReadTimeout
 
 from ...core.pd_model import PDModelActor
 from ...core.supervisor import SupervisorActor
@@ -40,16 +41,18 @@ ROUTES = {
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "capacity,owned,legacy",
+    "capacity,owned,legacy,probe_error",
     [
-        (4096, True, False),
-        (None, True, False),
-        (8192, False, False),
-        (8192, True, True),
+        (4096, True, False, None),
+        (None, True, False, None),
+        (8192, False, False, None),
+        (8192, True, True, None),
+        (8192, True, False, RuntimeError("The model is stopping")),
+        (8192, True, False, ReadTimeout("Backend runtime metadata timed out")),
     ],
 )
 async def test_assistant_chat_rejects_incompatible_admitted_model(
-    monkeypatch, capacity, owned, legacy
+    monkeypatch, capacity, owned, legacy, probe_error
 ):
     from ...core.tests.test_request_tracking import _streaming_actor
 
@@ -70,7 +73,9 @@ async def test_assistant_chat_rejects_incompatible_admitted_model(
         is_vllm_backend=AsyncMock(return_value=False),
     )
     if not legacy:
-        model.get_assistant_runtime_context_length = AsyncMock(return_value=capacity)
+        model.get_assistant_runtime_context_length = AsyncMock(
+            return_value=capacity, side_effect=probe_error
+        )
     api = _new_api()
     api._get_supervisor_ref = AsyncMock(
         return_value=SimpleNamespace(
@@ -91,7 +96,7 @@ async def test_assistant_chat_rejects_incompatible_admitted_model(
                 request,
                 reservations,
                 resolve_model=resolve_model,
-                minimum_context_window=8192,
+                minimum_context_window=None if probe_error is not None else 8192,
                 expected_assistant_setup_id=expected_setup_id,
             )
 
@@ -111,6 +116,11 @@ async def test_assistant_chat_rejects_incompatible_admitted_model(
     if legacy:
         assert "Relaunch" in response.json()["detail"]
         model.chat.assert_not_awaited()
+        actor.get_runtime_context_length.assert_not_awaited()
+    elif probe_error is not None:
+        assert response.json() == {
+            "detail": "The selected assistant model is not ready."
+        }
         actor.get_runtime_context_length.assert_not_awaited()
     elif not owned:
         assert "does not belong" in response.json()["detail"]

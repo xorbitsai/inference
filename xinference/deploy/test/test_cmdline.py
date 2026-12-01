@@ -1555,8 +1555,27 @@ def test_assistant_keeps_model_selection_closed_during_context_validation(
     ensure_model.assert_not_called()
 
 
-def test_assistant_setup_rejects_a_retained_default_before_publication(
-    monkeypatch, tmp_path
+@pytest.mark.parametrize(
+    "runtime,error",
+    [
+        (
+            {
+                "runtime_context_length": None,
+                "assistant_admission_unsupported": True,
+                "assistant_admission_verified": False,
+            },
+            "Relaunch",
+        ),
+        ({"runtime_context_length": 65536}, "Upgrade the target Xinference API"),
+        (
+            {"runtime_context_length": 65536, "assistant_admission_verified": True},
+            None,
+        ),
+    ],
+    ids=["retained-actor", "old-api", "verified"],
+)
+def test_assistant_setup_verifies_default_before_publication(
+    monkeypatch, tmp_path, runtime, error
 ):
     from unittest.mock import Mock
 
@@ -1576,11 +1595,16 @@ def test_assistant_setup_rejects_a_retained_default_before_publication(
     assistant_stack._write(state, saved)
 
     def wait(check, _timeout, _processes, description):
-        if description != "Xagent":
+        if description not in {"Xagent", "the Xagent Widget"}:
             assert check()
 
     monkeypatch.setattr(assistant_stack, "_wait", wait)
-    ensure_xagent = Mock()
+
+    def publish(*args):
+        args[-1](7)
+        return 7
+
+    ensure_xagent = Mock(side_effect=publish)
     monkeypatch.setattr(assistant_stack, "_ensure_xagent", ensure_xagent)
 
     def respond(request):
@@ -1602,22 +1626,15 @@ def test_assistant_setup_rejects_a_retained_default_before_publication(
                 },
             )
         assert request.url.path == f"/v1/models/{uid}/runtime"
-        if request.headers.get(assistant_stack.ASSISTANT_ADMISSION_HEADER) == "true":
-            return httpx.Response(
-                200,
-                json={
-                    "runtime_context_length": None,
-                    "assistant_admission_unsupported": True,
-                    "assistant_admission_verified": False,
-                },
-            )
-        return httpx.Response(200, json={"runtime_context_length": 65536})
+        assert request.headers.get(assistant_stack.ASSISTANT_ADMISSION_HEADER) == "true"
+        return httpx.Response(200, json=runtime)
 
+    result = pytest.raises(ClickException, match=error) if error else nullcontext()
     with (
         httpx.Client(
             transport=httpx.MockTransport(respond), base_url="http://xinference"
         ) as xinf,
-        pytest.raises(ClickException, match="Relaunch"),
+        result,
     ):
         assistant_stack._provision_assistant(
             xinf,
@@ -1632,8 +1649,15 @@ def test_assistant_setup_rejects_a_retained_default_before_publication(
             managed=True,
             processes=[],
         )
-    ensure_xagent.assert_not_called()
-    assert json.loads(binding.read_text()) == previous
+    published = json.loads(binding.read_text())
+    if error:
+        ensure_xagent.assert_not_called()
+        assert published == previous
+    else:
+        ensure_xagent.assert_called_once()
+        assert published["ready"] is True
+        assert published["model_setup_id"] == setup_id
+        assert published["context_window"] == 65536
 
 
 def test_assistant_bootstrap_reuses_generated_admin_credentials(monkeypatch, tmp_path):
