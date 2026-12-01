@@ -214,3 +214,12 @@ msgstr "意思決定モデル"
 
 msgid "Use text or images to answer yes-or-no questions, choose an option, or return a score."
 msgstr "テキストや画像を使って、はい・いいえの質問に答えたり、選択肢を選んだり、スコアを返したりできます。"
+
+msgid "3D"
+msgstr "3D"
+
+msgid "3D Model Generation"
+msgstr "3D モデル生成"
+
+msgid "Generate a GLB mesh from a reference image."
+msgstr "参照画像から GLB メッシュを生成します。"

@@ -216,3 +216,12 @@ msgstr "의사결정 모델"
 
 msgid "Use text or images to answer yes-or-no questions, choose an option, or return a score."
 msgstr "텍스트나 이미지를 바탕으로 예·아니요 질문에 답하고, 옵션을 선택하거나 점수를 반환합니다."
+
+msgid "3D"
+msgstr "3D"
+
+msgid "3D Model Generation"
+msgstr "3D 모델 생성"
+
+msgid "Generate a GLB mesh from a reference image."
+msgstr "참조 이미지에서 GLB 메시를 생성합니다."

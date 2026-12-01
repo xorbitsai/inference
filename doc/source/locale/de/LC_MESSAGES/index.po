@@ -227,3 +227,12 @@ msgstr "Entscheidungsmodelle"
 
 msgid "Use text or images to answer yes-or-no questions, choose an option, or return a score."
 msgstr "Beantworten Sie anhand von Text oder Bildern Ja-Nein-Fragen, wählen Sie eine Option aus oder geben Sie eine Bewertung ab."
+
+msgid "3D"
+msgstr "3D"
+
+msgid "3D Model Generation"
+msgstr "3D-Modellgenerierung"
+
+msgid "Generate a GLB mesh from a reference image."
+msgstr "Erzeugen Sie ein GLB-Mesh aus einem Referenzbild."

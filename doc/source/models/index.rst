@@ -90,6 +90,12 @@ The following ``MODEL_TYPE`` is supported by Xinference:
 
       Models that answer yes-or-no, choice, and scoring questions.
 
+    .. grid-item-card::  ``3d``
+      :link: models_3d_index
+      :link-type: ref
+
+      Image-to-mesh models.
+
 
 
 
@@ -266,6 +272,12 @@ Model Usage
       :link-type: ref
 
       Use text or images to answer yes-or-no questions, choose an option, or return a score.
+
+    .. grid-item-card::  3D Model Generation
+      :link: 3d
+      :link-type: ref
+
+      Generate a GLB mesh from a reference image.
 
 
 .. toctree::

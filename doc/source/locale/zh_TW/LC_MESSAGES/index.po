@@ -214,3 +214,12 @@ msgstr "決策模型"
 
 msgid "Use text or images to answer yes-or-no questions, choose an option, or return a score."
 msgstr "根據文字或圖片回答是非問題、選擇選項或給出評分。"
+
+msgid "3D"
+msgstr "3D"
+
+msgid "3D Model Generation"
+msgstr "3D 模型生成"
+
+msgid "Generate a GLB mesh from a reference image."
+msgstr "根據參考圖片產生 GLB 網格。"
