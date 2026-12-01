@@ -536,10 +536,12 @@ class ObservabilitySettingsStore:
             raise ValueError("otlp_api_key must be a string")
 
         with self._lock, lock_system_settings_document(self._path):
+            incoming_key = incoming_key.strip()
             full_opentelemetry = dict(incoming_opentelemetry)
+            # A client may send back a mask from before the last key rotation.
             full_opentelemetry["otlp_api_key"] = (
                 self._current.opentelemetry.otlp_api_key
-                if "*" in incoming_key
+                if incoming_key == SECRET_MASK or incoming_key[4:-4] == SECRET_MASK
                 else incoming_key
             )
             settings = ObservabilitySettings.from_dict(
