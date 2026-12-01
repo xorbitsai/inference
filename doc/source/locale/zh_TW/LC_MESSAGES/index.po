@@ -205,3 +205,12 @@ msgstr ":fab:`github` 在 Github 上提 PR"
 
 #~ msgid "Vision"
 #~ msgstr "視覺"
+
+msgid "Decision"
+msgstr "決策"
+
+msgid "Decision Models"
+msgstr "決策模型"
+
+msgid "Use text or images to answer yes-or-no questions, choose an option, or return a score."
+msgstr "根據文字或圖片回答是非問題、選擇選項或給出評分。"

@@ -215,3 +215,12 @@ msgstr ":fab:`github` Envía un PR en Github"
 
 #~ msgid "Vision"
 #~ msgstr ""
+
+msgid "Decision"
+msgstr "Decisión"
+
+msgid "Decision Models"
+msgstr "Modelos de decisión"
+
+msgid "Use text or images to answer yes-or-no questions, choose an option, or return a score."
+msgstr "Usa texto o imágenes para responder preguntas de sí o no, elegir una opción o asignar una puntuación."

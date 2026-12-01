@@ -243,3 +243,15 @@ msgid "Learn how to inference traditional ML models with Xinference."
 msgstr ""
 "Scopri come utilizzare Xinference per l'inferenza di modelli di machine "
 "learning tradizionali."
+
+msgid "``decision``"
+msgstr "``decision``"
+
+msgid "Models that answer yes-or-no, choice, and scoring questions."
+msgstr "Modelli che rispondono a domande sì/no, di scelta e di valutazione."
+
+msgid "Decision Models"
+msgstr "Modelli decisionali"
+
+msgid "Use text or images to answer yes-or-no questions, choose an option, or return a score."
+msgstr "Usa testo o immagini per rispondere a domande sì/no, scegliere un’opzione o assegnare un punteggio."

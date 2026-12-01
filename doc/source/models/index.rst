@@ -84,6 +84,12 @@ The following ``MODEL_TYPE`` is supported by Xinference:
 
       Flexible models (Traditional ML Models)
 
+    .. grid-item-card::  ``decision``
+      :link: models_decision_index
+      :link-type: ref
+
+      Models that answer yes-or-no, choice, and scoring questions.
+
 
 
 
@@ -254,6 +260,12 @@ Model Usage
       :link-type: ref
 
       Learn how to inference traditional ML models with Xinference.
+
+    .. grid-item-card::  Decision Models
+      :link: decision_models
+      :link-type: ref
+
+      Use text or images to answer yes-or-no questions, choose an option, or return a score.
 
 
 .. toctree::
