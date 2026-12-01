@@ -184,6 +184,7 @@ async def test_lightonocr3_multipart_prompt_validation(api_client):
     actor._model_state = "ready"
     actor.record_metrics = AsyncMock()
     api_client.model.ocr.side_effect = actor.ocr
+    report_error = api_client.api._report_error_event
 
     async def post(options):
         return await api_client.client.post(
@@ -215,13 +216,16 @@ async def test_lightonocr3_multipart_prompt_validation(api_client):
         assert backend_error.status_code == 500, backend_error.text
         assert backend_error.json() == {"detail": "OCR backend failed"}
         backend.generate.assert_called_once()
+        report_error.assert_awaited_once_with("test", "OCR backend failed")
+        report_error.reset_mock()
 
         processor.apply_chat_template.reset_mock()
         backend.generate.reset_mock(side_effect=True)
-        for prompt in (5, 0, False, [], {}, 1.5):
+        for prompt in (False, 5, 0, [], {}, 1.5):
             invalid = await post({"prompt": prompt})
             assert invalid.status_code == 400, invalid.text
             assert invalid.json() == {"detail": "`prompt` must be a string or null"}
+            report_error.assert_not_awaited()
         processor.apply_chat_template.assert_not_called()
         backend.generate.assert_not_called()
 
