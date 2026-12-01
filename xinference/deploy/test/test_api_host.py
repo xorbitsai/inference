@@ -793,6 +793,68 @@ cmdline.supervisor.main(args=["--host", "127.0.0.1", "--port", "0"], standalone_
     assert not path.exists()
 
 
+def test_api_worker_starts_with_oversized_legacy_host_baseline(
+    tmp_path: Path, legacy_observability_host
+) -> None:
+    configuration = tmp_path / "worker.json"
+    configuration.write_text(
+        json.dumps(
+            {
+                "supervisor_address": "127.0.0.1:1",
+                "host": "127.0.0.1",
+                "port": 0,
+                "listener_fd": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+    with legacy_observability_host(
+        {
+            "XINFERENCE_ENABLE_OTEL": "false",
+            "XINFERENCE_OTEL_BATCH_EXPORT_SCHEDULE_DELAY": str(2**64),
+            "XINFERENCE_OTEL_METRIC_EXPORT_INTERVAL": "72000",
+        }
+    ) as host:
+        baseline = host.observability_settings("baseline")["opentelemetry"]
+        assert baseline["otel_batch_export_schedule_delay"] == 2**64
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                """
+from fastapi.testclient import TestClient
+from xinference.deploy import api_worker
+
+def check_settings(self, sockets=None):
+    runtime = self.api._observability_settings_store.get_runtime().opentelemetry
+    assert runtime.otel_batch_export_schedule_delay == 5000
+    response = TestClient(self.api._app).get("/v1/cluster/observability_settings")
+    assert response.status_code == 200, response.text
+    settings = response.json()["opentelemetry"]
+    assert settings["otel_batch_export_schedule_delay"] == 5000
+    assert settings["otel_metric_export_interval"] == 72000
+
+api_worker.inherited_listener = lambda fd: None
+api_worker.HostedServer.run = check_settings
+api_worker.main()
+""",
+                str(configuration),
+            ],
+            env={
+                **os.environ,
+                "XINFERENCE_HOME": str(tmp_path / "home"),
+                "XINFERENCE_SYSTEM_SETTINGS_PATH": host.settings_store.path,
+                "XINFERENCE_AUTH_ADVANCED": "false",
+                "XINFERENCE_DISABLE_METRICS": "1",
+                "XINFERENCE_EXTENSIONS": "",
+            },
+            capture_output=True,
+            text=True,
+            timeout=300,  # Includes cold REST API imports on Windows.
+        )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 @pytest.mark.asyncio
 async def test_startup_timeout_does_not_bound_api_drain(tmp_path, monkeypatch):
     from .. import api_host

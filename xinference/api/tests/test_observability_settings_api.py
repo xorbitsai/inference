@@ -289,3 +289,61 @@ def test_observability_get_recovers_from_oversized_saved_settings(
         restarted.get_runtime().opentelemetry.otel_batch_export_schedule_delay == 7000
     )
     assert settings_file.read_bytes() == disk
+
+
+def test_hosted_observability_get_recovers_from_oversized_legacy_saved_settings(
+    scoped_client: TestClient,
+    legacy_observability_host,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    startup = {
+        "XINFERENCE_ENABLE_OTEL": "false",
+        "XINFERENCE_OTEL_BATCH_EXPORT_SCHEDULE_DELAY": "7000",
+        "XINFERENCE_OTLP_BASE_ENDPOINT": "http://startup:4317",
+        "XINFERENCE_OTLP_API_KEY": "base-secret-1234",
+        "XINFERENCE_OTEL_EXPORTER_OTLP_PROTOCOL": "grpc",
+    }
+    with legacy_observability_host(startup) as host:
+        store = host.observability_store
+        field = "otel_batch_export_schedule_delay"
+        payload = store.get_public()
+        payload["opentelemetry"].update(
+            {
+                field: 2**64,
+                "otlp_base_endpoint": "http://saved:4318",
+                "otlp_api_key": "save-secret-9876",
+                "otel_exporter_otlp_protocol": "http/protobuf",
+            }
+        )
+        with monkeypatch.context() as host_environment:
+            host_environment.setitem(
+                sys.modules, "xinference.constants", SimpleNamespace()
+            )
+            host.observability_settings("save", payload)
+        disk = Path(store.path).read_bytes()
+        current, runtime = store.get(), store.get_runtime()
+        assert current.opentelemetry.otel_batch_export_schedule_delay == 2**64
+
+        restarted = ObservabilitySettingsStore(store.path, environ=startup)
+        scoped_client.app.state.observability_settings_store = restarted
+        path = "/v1/cluster/observability_settings"
+        reader = _auth_headers("reader")
+        response = scoped_client.get(path, headers=reader)
+
+        assert response.status_code == 200, response.text
+        assert response.json()["opentelemetry"][field] == 7000
+        assert response.json() == {
+            **host.observability_settings("get"),
+            **store.public_dict(store.get_startup()),
+        }
+        assert Path(store.path).read_bytes() == disk
+        assert store.get() == current
+
+        rejected = scoped_client.put(
+            path, headers=_auth_headers("writer"), json=payload
+        )
+        assert rejected.status_code == 422, rejected.text
+        assert rejected.json()["detail"][0]["loc"] == ["body", "opentelemetry", field]
+        assert Path(store.path).read_bytes() == disk
+        assert store.get() == current
+        assert store.get_runtime() == runtime
