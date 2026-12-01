@@ -64,11 +64,35 @@ class TRTLLMModel(LLM, ChatModelMixin):
     def load(self):
         from .compat import prepare_runtime, validate_runtime_version
 
+        config = dict(self._model_config)
+        connector = config.get("kv_connector_config")
+        if connector is not None:
+            if (
+                config.get("_xavier_cache_config") is not None
+                or config.get("_nixl_config") is not None
+            ):
+                raise ValueError(
+                    "TRT-LLM manages kv_connector_config for Xavier and P/D. "
+                    "Omit the explicit setting."
+                )
+            if isinstance(connector, str):
+                try:
+                    connector = json.loads(connector)
+                except json.JSONDecodeError as exc:
+                    raise ValueError(
+                        "kv_connector_config must be a JSON object"
+                    ) from exc
+            if not isinstance(connector, dict):
+                raise ValueError("kv_connector_config must be a JSON object")
+            # Forward the connector settings to TRT-LLM. For lmcache-mp with
+            # LMCache 0.5.6 or 0.5.8, use the V1 KV pool for CUDA IPC and a
+            # server with the fix for registering fused cross-layer tensors.
+            config["kv_connector_config"] = connector
+
         runtime_version = importlib.metadata.version("tensorrt-llm")
-        validate_runtime_version(self._model_config, runtime_version)
+        validate_runtime_version(config, runtime_version)
         from tensorrt_llm import LLM as Engine
 
-        config = dict(self._model_config)
         self._apply_draft_model(config)
         for name in ("address", "shard", "driver_info"):
             config.pop(name, None)

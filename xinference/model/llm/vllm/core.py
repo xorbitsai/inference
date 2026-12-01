@@ -1348,6 +1348,8 @@ class VLLMModel(WeightCachedModel, LLM):
                 "native_mp tensor_parallel_size and pipeline_parallel_size "
                 "must both be positive integers"
             )
+        # The launcher assigns a distinct GPU to each rank. Sharing a GPU
+        # requires an explicit rank-to-device map and NCCL multi-rank support.
         if tensor_parallel_size * pipeline_parallel_size != device_count:
             raise ValueError(
                 "native_mp requires tensor_parallel_size * "
