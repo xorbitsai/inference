@@ -198,7 +198,7 @@ tiers there.
 .. code-block:: bash
 
    python -m lmcache.v1.multiprocess.server --transport grpc \
-       --host 127.0.0.1 --port 5555 --l1-size-gb 8
+       --host 127.0.0.1 --port 5555 --l1-size-gb 8 --eviction-policy LRU
 
 Launch a single vLLM replica with ``kv_transfer_config`` and set
 ``enable_xavier=False``. An active Xavier deployment manages its own
