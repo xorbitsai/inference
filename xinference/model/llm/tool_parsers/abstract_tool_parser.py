@@ -444,8 +444,10 @@ def find_outside_json_string(
     that holds the text of a call.
 
     With ``final`` the text is complete, so a string still open at its end was
-    cut short too, and so is one that hides every ``marker`` from ``position``:
-    the first ``marker`` at or after ``position`` counts.
+    cut short too, and so is one that hides every ``marker`` from ``position``
+    when the text from ``position`` is not the start of a JSON value: the first
+    ``marker`` at or after ``position`` counts. When it is (a value cut off at
+    the end of the output), the markers stay inside its strings.
 
     The marker is looked for once and the quotes are only looked for before
     it, so a value that is still arriving costs little to check again on
@@ -476,7 +478,40 @@ def find_outside_json_string(
         if found < index:
             found = text.find(marker, index)
             if found == -1:
-                return text.find(marker, position) if final else -1
+                # Every marker is inside a string that was closed. It is a
+                # cut-short one only when the text is not JSON up to here.
+                if final and not _is_json_prefix(text[position:]):
+                    return text.find(marker, position)
+                return -1
+
+
+# A token of a JSON text: a string (the last one may still be open), a number or
+# literal, or punctuation.
+_JSON_TOKEN = re.compile(
+    r'\s*(?:("(?:[^"\\]|\\.)*(?:"|\\?\Z))'
+    r"|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d*)?|true|false|null)|([{}\[\],:]))"
+)
+
+
+def _is_json_prefix(text: str) -> bool:
+    """
+    Return True when ``text`` can be the start of a JSON value: it is made of
+    JSON tokens and no two values follow each other without a separator.
+    """
+    position = 0
+    after_value = False
+    while position < len(text):
+        token = _JSON_TOKEN.match(text, position)
+        if token is None:
+            return not text[position:].strip()
+        position = token.end()
+        if token[3] is None:
+            if after_value:
+                return False
+            after_value = True
+        else:
+            after_value = token[3] in "}]"
+    return True
 
 
 def _ends_cut_short_string(text: str, end: int, marker: str) -> bool:

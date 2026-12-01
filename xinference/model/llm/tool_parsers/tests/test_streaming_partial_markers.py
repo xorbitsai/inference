@@ -424,6 +424,12 @@ def test_find_outside_json_string():
         find_outside_json_string('{"a": "x<end><call>y"}<end>', marker, 0, "<call>")
         == 22
     )
+    # A value that ends after its closed string keeps the marker in the string
+    # also when the text is complete: nothing is left to close it
+    for closed in ('"x<end>"', '{"a": "x<end>"', '{"a": "x<end>"}', '["x<end>", 1'):
+        assert find_outside_json_string(closed, marker, 0, "<call>", True) == -1
+    # ... while text that is not a JSON value was cut short by an odd quote
+    assert find_outside_json_string('27" x<end> y"', marker, 0, "<call>", True) == 5
 
 
 class _Counter:
@@ -734,17 +740,17 @@ FORMATS = (
 )
 
 
-def _stream_through_chat(parser_name, chunks, tools=None):
+def _stream_through_chat(parser_name, chunks, tools=None, finish="stop"):
     """
     Stream ``chunks`` through ChatModelMixin and return the concatenated
     ``delta.content`` and the arguments of each tool call index, then send an
-    empty chunk that ends the stream.
+    empty chunk that ends the stream with ``finish``.
     """
     model = ChatModelMixin()
     model.tool_parser = PARSERS[parser_name][0]()
     history, state = [""], {}
     content, calls = "", {}
-    for text, finish in [(chunk, None) for chunk in chunks] + [("", "stop")]:
+    for text, finish in [(chunk, None) for chunk in chunks] + [("", finish)]:
         chunk = {
             "id": "fixture",
             "model": "fixture",
@@ -881,3 +887,53 @@ def test_identical_streams_on_one_parser_both_release_the_held_text(parser_name,
             for choice in out["choices"] if out else ():
                 contents.append(choice["delta"].get("content") or "")
     assert ["".join(c) for *_, c in streams] == ["before  after"] * 2
+
+
+def _call_cut_after_a_json_string(parser_name, value):
+    """
+    The start of a call whose argument is the complete JSON string ``value``,
+    and nothing after it: the closing tags never arrive.
+    """
+    if parser_name == "deepseek-v3.1":
+        return (
+            "<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>get_weather<｜tool▁sep｜>"
+            '{"location": ' + json.dumps(value, ensure_ascii=False)
+        )
+    tool_call = PARSERS[parser_name][1]
+    head = tool_call.split('string="true">')[0]
+    return head + 'string="false">' + json.dumps(value, ensure_ascii=False)
+
+
+def _literal_end_markers(parser_name):
+    """The markers that end the parameter, the call and the block, then text."""
+    if parser_name == "deepseek-v3.1":
+        return CALL_END[parser_name] + WRAPPER_END[parser_name] + " HELLO"
+    plain = parser_name.endswith("-plain")
+    parameter = "</parameter>" if plain else "</｜DSML｜parameter>"
+    return parameter + CALL_END[parser_name] + WRAPPER_END[parser_name] + " HELLO"
+
+
+@pytest.mark.parametrize("parser_name", FORMATS)
+@pytest.mark.parametrize("size", (1, 17, None))
+@pytest.mark.parametrize("finish_chunk", (True, False))
+@pytest.mark.parametrize("use_tools", (False, True))
+def test_end_markers_in_a_closed_json_string_stay_out_of_content_at_the_limit(
+    parser_name, size, finish_chunk, use_tools
+):
+    tools = [{"type": "function", "function": {"name": "get_weather"}}]
+    value = "escaped fixture " + _literal_end_markers(parser_name)
+    text = "A " + _call_cut_after_a_json_string(parser_name, value)
+    chunks = [text] if size is None else _chunks_of(text, size)
+    if not finish_chunk:
+        chunks, last = chunks[:-1], chunks[-1]
+    else:
+        last = ""
+    content, calls = _stream_through_chat(
+        parser_name,
+        chunks + ([last] if last else []),
+        tools if use_tools else None,
+        finish="length",
+    )
+    assert content == "A "
+    assert "HELLO" not in content
+    assert _valid_calls(calls) == []
