@@ -72,13 +72,13 @@ The following ``MODEL_TYPE`` is supported by Xinference:
 
 .. grid:: 2
 
-    .. grid-item-card::  ``decision``
+    .. grid-item-card::  decision
       :link: models_decision_index
       :link-type: ref
 
       Models that answer yes-or-no, choice, and scoring questions.
 
-    .. grid-item-card::  ``3d``
+    .. grid-item-card::  3d
       :link: models_3d_index
       :link-type: ref
 
