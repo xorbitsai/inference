@@ -376,3 +376,87 @@ for (const [name, validation] of [
     }
   );
 }
+
+for (const method of ['get', 'post', 'put', 'patch', 'delete'] as const) {
+  for (const replaced of [false, true]) {
+    it(
+      'captures invocation session before queued interceptor: ' +
+        method +
+        ' / replacement=' +
+        replaced,
+      async () => {
+        window.localStorage.setItem('token', 'access-A');
+        window.localStorage.setItem('xinference_auth_session', 'session-A');
+        const sent: unknown[] = [];
+        const config: import('axios').AxiosRequestConfig = {
+          adapter: async (config) => {
+            sent.push(config.headers.Authorization);
+            return { config, data: {}, status: 200, statusText: 'OK', headers: {} };
+          },
+        };
+        const result =
+          method === 'get' || method === 'delete'
+            ? request[method]('/v1/private', config)
+            : request[method]('/v1/private', {}, config);
+        window.localStorage.setItem('token', replaced ? 'access-B' : 'access-A-rotated');
+        if (replaced) window.localStorage.setItem('xinference_auth_session', 'session-B');
+        if (replaced) await assert.rejects(result, (error) => axios.isCancel(error));
+        else await result;
+        assert.deepEqual(sent, replaced ? [] : ['Bearer access-A-rotated']);
+      }
+    );
+  }
+}
+
+it('also fences the invocation actor while another tab is publishing a credential pair', async () => {
+  const token = (id: number) =>
+    'header.' + Buffer.from(JSON.stringify({ user_id: id })).toString('base64url') + '.signature';
+  window.localStorage.setItem('token', token(1));
+  window.localStorage.setItem('xinference_auth_session', 'session-marker-not-yet-replaced');
+  let dispatched = false;
+  const result = request.put(
+    '/v1/user/me',
+    {},
+    {
+      adapter: async (config) => {
+        dispatched = true;
+        return { config, data: {}, status: 200, statusText: 'OK', headers: {} };
+      },
+    }
+  );
+  window.localStorage.setItem('token', token(2));
+  await assert.rejects(result, (error) => axios.isCancel(error));
+  assert.equal(dispatched, false);
+});
+
+it('keeps storage read failures as promise rejections at the invocation boundary', async (context) => {
+  context.mock.method(Object.getPrototypeOf(window.localStorage), 'getItem', () => {
+    throw new Error('Storage unavailable');
+  });
+  for (const method of ['get', 'post', 'put', 'patch', 'delete'] as const) {
+    let result!: Promise<unknown>;
+    assert.doesNotThrow(() => {
+      result = request[method]('/v1/private');
+    });
+    await assert.rejects(result, /Storage unavailable/);
+  }
+});
+
+it('still sends explicit revocation of the old refresh token after another login publishes', async () => {
+  const revoked: string[] = [];
+  const result = request.post(
+    '/v1/auth/logout',
+    { refresh_token: 'old-refresh-A' },
+    {
+      adapter: async (config) => {
+        revoked.push(JSON.parse(config.data).refresh_token);
+        return { config, data: {}, status: 200, statusText: 'OK', headers: {} };
+      },
+    }
+  );
+  window.localStorage.setItem('token', 'access-B');
+  window.localStorage.setItem('xinference_auth_session', 'session-B');
+  await result;
+  assert.deepEqual(revoked, ['old-refresh-A']);
+  assert.equal(window.localStorage.getItem('token'), 'access-B');
+});

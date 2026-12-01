@@ -515,3 +515,129 @@ for (const timing of ['before-click', 'storage-event', 'before-dispatch'] as con
     }
   });
 }
+
+for (const timing of [
+  'storage',
+  'focus',
+  'visible',
+  'submit',
+  'dispatch',
+  'late-reopen',
+  'rotation',
+  'same-user',
+] as const) {
+  it('owns manager password forms by opening session: ' + timing, async (context) => {
+    const token = (id: number) =>
+      'header.' + Buffer.from(JSON.stringify({ user_id: id })).toString('base64url') + '.signature';
+    const publish = (id: number, session = 'session-' + id) => {
+      window.localStorage.setItem('token', token(id));
+      window.localStorage.setItem('xinference_auth_session', session);
+    };
+    window.localStorage.clear();
+    publish(3);
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+    const { ChangePasswordDialog } =
+      require('./change-password-dialog') as typeof import('./change-password-dialog');
+    const first = deferred(),
+      second = deferred();
+    const sent: { bearer: unknown; session?: string; actor?: number; url?: string }[] = [];
+    let successes = 0;
+    const originalTransport = transport;
+    transport = async (config) => {
+      sent.push({
+        bearer: config.headers.Authorization,
+        session: config._auth?.session,
+        actor: config.expectedUserId,
+        url: config.url,
+      });
+      if (timing === 'late-reopen') await (sent.length === 1 ? first.promise : second.promise);
+      return { config, data: {}, status: 200, statusText: 'OK', headers: {} };
+    };
+    const view = await mount(
+      <ChangePasswordDialog
+        trigger={<button>Manage password</button>}
+        userDetail={{ ...users[0], id: 9 } as import('@/types/services').UserItem}
+        onSuccess={() => {
+          successes++;
+        }}
+      />
+    );
+    const submit = async () => {
+      const inputs = view.host.querySelectorAll<HTMLInputElement>('input[type="password"]');
+      await act(async () => {
+        for (const input of inputs) {
+          Object.getOwnPropertyDescriptor(
+            dom.window.HTMLInputElement.prototype,
+            'value'
+          )!.set!.call(input, 'Password123!');
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      });
+      await act(async () =>
+        view.host
+          .querySelector('form')!
+          .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      );
+    };
+    try {
+      await click(view.host, 'Manage password');
+      if (timing === 'late-reopen') {
+        await submit();
+        publish(2);
+        await act(async () =>
+          window.dispatchEvent(new dom.window.StorageEvent('storage', { key: 'token' }))
+        );
+        await click(view.host, 'Manage password');
+        await submit();
+        assert.equal(sent.length, 2);
+        await act(async () => first.resolve());
+        assert.equal(successes, 0);
+        assert.equal(view.host.querySelector('form') !== null, true);
+        assert.equal(
+          view.host.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled,
+          true
+        );
+        await act(async () => second.resolve());
+        assert.equal(successes, 1);
+      } else {
+        if (timing === 'dispatch') {
+          const put = request.put;
+          context.mock.method(request, 'put', (...args: Parameters<typeof put>) => {
+            publish(2);
+            return put(...args);
+          });
+        } else if (timing === 'rotation') {
+          window.localStorage.setItem('token', token(3) + '-rotated');
+        } else publish(timing === 'same-user' ? 3 : 2, 'replacement');
+        if (timing === 'storage' || timing === 'focus' || timing === 'visible') {
+          await act(async () => {
+            if (timing === 'visible') document.dispatchEvent(new Event('visibilitychange'));
+            else
+              window.dispatchEvent(
+                timing === 'storage'
+                  ? new dom.window.StorageEvent('storage', { key: 'token' })
+                  : new Event('focus')
+              );
+          });
+          assert.equal(view.host.querySelector('form') === null, true);
+        } else await submit();
+        assert.equal(sent.length, timing === 'rotation' ? 1 : 0);
+        assert.equal(successes, timing === 'rotation' ? 1 : 0);
+      }
+      if (timing === 'rotation' || timing === 'late-reopen') {
+        assert.deepEqual(sent[0], {
+          bearer: 'Bearer ' + token(3) + (timing === 'rotation' ? '-rotated' : ''),
+          session: 'session-3',
+          actor: 3,
+          url: '/v1/admin/users/9/password',
+        });
+      }
+    } finally {
+      first.resolve();
+      second.resolve();
+      await view.dispose();
+      transport = originalTransport;
+      window.localStorage.clear();
+    }
+  });
+}

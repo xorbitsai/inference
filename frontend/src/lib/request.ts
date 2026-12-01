@@ -310,25 +310,40 @@ requestInstance.interceptors.response.use(
   }
 );
 
+// Capture before Axios queues its asynchronous interceptor, including callers
+// without an explicit form owner. Preserve stronger caller-provided ownership.
+function bindAuth(url: string, config?: AxiosRequestConfig): AxiosRequestConfig {
+  // Logout revokes the refresh token in its body, independently of a newer login.
+  if (url === '/v1/auth/logout' && !config?._auth && config?.expectedUserId === undefined)
+    return config ?? {};
+  const auth = config?._auth ?? getAuthSnapshot();
+  const id = Number(decodeJwtPayload(auth.accessToken)?.user_id);
+  return {
+    ...config,
+    _auth: auth,
+    expectedUserId: config?.expectedUserId ?? (Number.isSafeInteger(id) && id > 0 ? id : undefined),
+  };
+}
+
 const request = {
-  get<T = LooseResponse>(url: string, config?: AxiosRequestConfig) {
-    return requestInstance.get<LooseResponse, T>(url, config);
+  async get<T = LooseResponse>(url: string, config?: AxiosRequestConfig) {
+    return requestInstance.get<LooseResponse, T>(url, bindAuth(url, config));
   },
 
-  post<T = LooseResponse>(url: string, data?: LooseResponse, config?: AxiosRequestConfig) {
-    return requestInstance.post<LooseResponse, T, LooseResponse>(url, data, config);
+  async post<T = LooseResponse>(url: string, data?: LooseResponse, config?: AxiosRequestConfig) {
+    return requestInstance.post<LooseResponse, T, LooseResponse>(url, data, bindAuth(url, config));
   },
 
-  put<T = LooseResponse>(url: string, data?: LooseResponse, config?: AxiosRequestConfig) {
-    return requestInstance.put<LooseResponse, T, LooseResponse>(url, data, config);
+  async put<T = LooseResponse>(url: string, data?: LooseResponse, config?: AxiosRequestConfig) {
+    return requestInstance.put<LooseResponse, T, LooseResponse>(url, data, bindAuth(url, config));
   },
 
-  patch<T = LooseResponse>(url: string, data?: LooseResponse, config?: AxiosRequestConfig) {
-    return requestInstance.patch<LooseResponse, T, LooseResponse>(url, data, config);
+  async patch<T = LooseResponse>(url: string, data?: LooseResponse, config?: AxiosRequestConfig) {
+    return requestInstance.patch<LooseResponse, T, LooseResponse>(url, data, bindAuth(url, config));
   },
 
-  delete<T = LooseResponse>(url: string, config?: AxiosRequestConfig) {
-    return requestInstance.delete<LooseResponse, T>(url, config);
+  async delete<T = LooseResponse>(url: string, config?: AxiosRequestConfig) {
+    return requestInstance.delete<LooseResponse, T>(url, bindAuth(url, config));
   },
 };
 export default request;

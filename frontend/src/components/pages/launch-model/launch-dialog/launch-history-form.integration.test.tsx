@@ -595,3 +595,62 @@ describe('launch history form integration', () => {
     assert.equal(Object.hasOwn(submitted[0], 'model_path'), false);
   });
 });
+
+for (const transition of ['replacement', 'rotation'] as const) {
+  it(
+    'keeps launch-history batches and cache writes with their starting login: ' + transition,
+    async (context) => {
+      const auth = (id: number) =>
+        'header.' +
+        Buffer.from(JSON.stringify({ user_id: id, sub: 'user-' + id })).toString('base64url') +
+        '.signature';
+      window.localStorage.clear();
+      window.localStorage.setItem('token', auth(1));
+      window.localStorage.setItem('xinference_auth_session', 'history-A');
+      const request = require('@/lib/request').default as typeof import('@/lib/request').default;
+      const { storageKey: keyA } = actualHistoryModule.getLaunchHistoryContext(true);
+      const pending = ['one', 'two'].map((uid) => ({
+        ...historyItem(uid, 100, {}),
+        pending_sync: true,
+      }));
+      actualHistoryModule.writeLaunchConfigHistory(pending, true);
+      let posts = 0;
+      context.mock.method(
+        request,
+        'post',
+        async <T,>(_url: string, _body: unknown, config?: import('axios').AxiosRequestConfig) => {
+          assert.equal(config?._auth?.session, 'history-A');
+          posts++;
+          window.localStorage.setItem(
+            'token',
+            transition === 'rotation' ? auth(1) + '-rotated' : auth(2)
+          );
+          if (transition === 'replacement')
+            window.localStorage.setItem('xinference_auth_session', 'history-B');
+          return {} as T;
+        }
+      );
+      context.mock.method(request, 'get', async <T,>() => [] as T);
+      const result = await actualHistoryModule.refreshLaunchConfigHistory('demo', true);
+      assert.equal(posts, transition === 'replacement' ? 1 : 2);
+      if (transition === 'replacement') {
+        const { storageKey: keyB } = actualHistoryModule.getLaunchHistoryContext(true);
+        assert.equal(
+          window.localStorage.getItem(keyB!),
+          null,
+          'A history must not be copied into B cache'
+        );
+        assert.equal(JSON.parse(window.localStorage.getItem(keyA!)!)[0].pending_sync, true);
+        assert.deepEqual(result.history, []);
+        assert.equal(result.syncFailed, true);
+      } else {
+        assert.equal(
+          actualHistoryModule.readLaunchConfigHistory(true).every((item) => !item.pending_sync),
+          true
+        );
+        assert.equal(result.syncFailed, false);
+      }
+      window.localStorage.clear();
+    }
+  );
+}
