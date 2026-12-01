@@ -37,6 +37,7 @@ import {
   clearPendingLaunchModelTarget,
   peekPendingLaunchModelTarget,
   prioritizeModelByName,
+  shouldShowLaunchRegistration,
 } from './navigation-utils.mjs';
 
 interface LaunchModelProps {
@@ -124,7 +125,7 @@ const LaunchModel = ({ routeType, initialCustomType }: LaunchModelProps) => {
         const res = await request.get(url);
         const modelList = Array.isArray(res) ? res.filter(isRecord) : [];
         const filteredList = modelList.filter((item) =>
-          isCustomRoute ? item.is_builtin === false : item.is_builtin === true
+          shouldShowLaunchRegistration(nextType, isCustomRoute, item.is_builtin)
         );
         // Setting `detailed=true` when fetching custom models avoids using Promise.all for details,
         // but it's slow when there are too many LLM models.

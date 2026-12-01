@@ -41,6 +41,7 @@ export enum ModelType {
   Audio = 'audio',
   Video = 'video',
   World = 'world',
+  Decision = 'decision',
   Custom = 'custom',
   Flexible = 'flexible',
 }

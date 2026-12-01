@@ -17,6 +17,7 @@ import os
 
 def _install():
     from .audio import _install as audio_install
+    from .decision import _install as decision_install
     from .embedding import _install as embedding_install
     from .flexible import _install as flexible_install
     from .image import _install as image_install
@@ -28,6 +29,7 @@ def _install():
     llm_install()
     audio_install()
     embedding_install()
+    decision_install()
     flexible_install()
     image_install()
     rerank_install()

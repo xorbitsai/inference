@@ -133,6 +133,10 @@ class RegistryManager:
                 from .llm.custom import LLMModelRegistry
 
                 cls._instances[model_type] = LLMModelRegistry()
+            elif model_type == "decision":
+                from .decision import registry
+
+                cls._instances[model_type] = registry
             elif model_type == "flexible":
                 from .flexible.custom import FlexibleModelRegistry
 

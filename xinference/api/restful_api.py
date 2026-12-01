@@ -4580,6 +4580,7 @@ class RESTfulAPI(CancelMixin):
             raise HTTPException(status_code=500, detail=str(e))
 
     async def systemone(self, request: Request) -> Response:
+        from ..model.decision.core import NativeDecisionError
         from ..model.llm.decision import DecisionRequest, DecisionScoringError
 
         try:
@@ -4590,8 +4591,12 @@ class RESTfulAPI(CancelMixin):
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         self._set_trace_model(body.model)
-        self._set_trace_model_type("LLM")
-        self._check_model_access(request, body.model, "LLM")
+        model_type = "LLM"
+        if getattr(self, "_advanced_auth_service", None):
+            description = await self.describe_model(body.model)
+            model_type = json.loads(description.body).get("model_type", model_type)
+        self._set_trace_model_type(model_type)
+        self._check_model_access(request, body.model, model_type)
         model = await require_model(
             self._get_supervisor_ref, body.model, self._report_error_event
         )
@@ -4612,6 +4617,10 @@ class RESTfulAPI(CancelMixin):
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except NotImplementedError as exc:
             raise HTTPException(status_code=501, detail=str(exc)) from exc
+        except NativeDecisionError as exc:
+            raise HTTPException(
+                status_code=exc.status_code, detail=exc.message
+            ) from exc
         except DecisionScoringError as exc:
             raise HTTPException(
                 status_code=500,

@@ -50,6 +50,7 @@ export type RouteModelType =
   | ModelType.Audio
   | ModelType.Video
   | ModelType.World
+  | ModelType.Decision
   | ModelType.Custom;
 export type RequestModelType =
   | ModelType.LLM
@@ -59,6 +60,7 @@ export type RequestModelType =
   | ModelType.Audio
   | ModelType.Video
   | ModelType.World
+  | ModelType.Decision
   | ModelType.Flexible;
 
 export type FormatIndex = {

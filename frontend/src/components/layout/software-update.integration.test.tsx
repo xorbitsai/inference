@@ -180,7 +180,7 @@ it('puts checking on the sidebar version and offers the mocked newer version', a
   assert.equal(gets.length, 0);
   assert.equal(trigger().textContent, `v:${A}`);
   await open();
-  assert.match(document.body.textContent!, /9999.0.1.*9999.0.2/s);
+  assert.match(document.body.textContent!, /9999\.0\.1[\s\S]*9999\.0\.2/);
   assert.equal(gets.filter((url) => url.endsWith('/updates')).length, 3);
   assert.equal(button('upgrade').disabled, false);
 });

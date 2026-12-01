@@ -1331,6 +1331,26 @@ class AsyncRESTfulAudioModelHandle(AsyncRESTfulModelHandle):
         return content
 
 
+class AsyncRESTfulDecisionModelHandle(AsyncRESTfulModelHandle):
+    async def decision(self, state, questions: dict, **kwargs) -> dict:
+        """Evaluate structured questions with this dedicated decision model."""
+        url = f"{self._base_url}/v1/systemone"
+        payload = {
+            **kwargs,
+            "model": self._model_uid,
+            "state": state,
+            "questions": questions,
+        }
+        async with self.session.post(
+            url, json=payload, headers=self.auth_headers
+        ) as response:
+            if response.status != 200:
+                raise RuntimeError(
+                    f"Decision failed, detail: {await _get_error_string(response)}"
+                )
+            return await response.json()
+
+
 class AsyncRESTfulFlexibleModelHandle(AsyncRESTfulModelHandle):
     async def infer(
         self,
@@ -2029,6 +2049,10 @@ class AsyncClient:
             )
         elif desc["model_type"] == "world":
             return AsyncRESTfulWorldModelHandle(
+                model_uid, self.base_url, auth_headers=self._headers
+            )
+        elif desc["model_type"] == "decision":
+            return AsyncRESTfulDecisionModelHandle(
                 model_uid, self.base_url, auth_headers=self._headers
             )
         elif desc["model_type"] == "flexible":

@@ -625,7 +625,7 @@ def list_model_registrations(
             ),
             file=sys.stderr,
         )
-    elif model_type == "flexible":
+    elif model_type in ("flexible", "decision"):
         for registration in registrations:
             model_name = registration["model_name"]
             model_family = client.get_model_registration(model_type, model_name)
@@ -1290,7 +1290,7 @@ def model_list(endpoint: Optional[str], api_key: Optional[str]):
                     str(model_spec["controlnet"]),
                 ]
             )
-        elif model_spec["model_type"] in ("audio", "flexible"):
+        elif model_spec["model_type"] in ("audio", "flexible", "decision"):
             audio_table.append(
                 [model_uid, model_spec["model_type"], model_spec["model_name"]]
             )

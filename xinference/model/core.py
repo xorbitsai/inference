@@ -137,6 +137,17 @@ def create_model_instance(
             model_engine=model_engine,
             **kwargs,
         )
+    elif model_type == "decision":
+        from .decision.core import create_decision_model_instance
+
+        return create_decision_model_instance(
+            model_uid,
+            model_name,
+            model_path,
+            model_engine,
+            resolved_download_hub,
+            **kwargs,
+        )
     elif model_type == "flexible":
         kwargs.pop("trust_remote_code", None)
         return create_flexible_model_instance(

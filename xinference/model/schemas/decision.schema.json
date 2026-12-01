@@ -1,0 +1,124 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Xinference dedicated decision model catalog",
+  "type": "array",
+  "minItems": 1,
+  "items": {
+    "type": "object",
+    "required": [
+      "model_name",
+      "model_id"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "model_name": {
+        "$ref": "common.schema.json#/$defs/name"
+      },
+      "model_id": {
+        "type": "string",
+        "minLength": 1
+      },
+      "model_hub": {
+        "enum": [
+          "huggingface",
+          "modelscope"
+        ]
+      },
+      "model_revision": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "model_description": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "model_uri": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "cache_config": {
+        "type": [
+          "object",
+          "null"
+        ]
+      },
+      "virtualenv": {
+        "type": "object"
+      },
+      "model_src": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "huggingface": {
+            "type": "object",
+            "required": [
+              "model_id"
+            ],
+            "properties": {
+              "model_id": {
+                "type": "string"
+              },
+              "model_revision": {
+                "type": "string"
+              }
+            }
+          },
+          "modelscope": {
+            "type": "object",
+            "required": [
+              "model_id"
+            ],
+            "properties": {
+              "model_id": {
+                "type": "string"
+              },
+              "model_revision": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "model_size_in_billions": {
+        "type": "number",
+        "exclusiveMinimum": 0
+      },
+      "license": {
+        "type": "string"
+      },
+      "input_modalities": {
+        "type": "array",
+        "items": {
+          "enum": [
+            "text",
+            "image",
+            "video",
+            "audio"
+          ]
+        }
+      },
+      "context_length": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "architectures": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "inference_task": {
+        "enum": [
+          "classify",
+          "token_classify"
+        ]
+      }
+    }
+  }
+}

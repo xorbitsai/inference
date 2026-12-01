@@ -535,6 +535,7 @@ const ko = {
     audioModels: '오디오 모델',
     videoModels: '비디오 모델',
     worldModels: '월드 모델',
+    decisionModels: '의사결정 모델',
     customModels: '커스텀 모델',
     flexibleModels: '유연한 모델',
   },

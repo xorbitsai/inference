@@ -1187,6 +1187,24 @@ class RESTfulAudioModelHandle(RESTfulModelHandle):
         return response.content
 
 
+class RESTfulDecisionModelHandle(RESTfulModelHandle):
+    def decision(self, state, questions: dict, **kwargs) -> dict:
+        """Evaluate structured questions with this dedicated decision model."""
+        url = f"{self._base_url}/v1/systemone"
+        payload = {
+            **kwargs,
+            "model": self._model_uid,
+            "state": state,
+            "questions": questions,
+        }
+        response = self.session.post(url, json=payload, headers=self.auth_headers)
+        if response.status_code != 200:
+            raise RuntimeError(
+                f"Decision failed, detail: {_get_error_string(response)}"
+            )
+        return response.json()
+
+
 class RESTfulFlexibleModelHandle(RESTfulModelHandle):
     def infer(
         self,
@@ -1791,6 +1809,10 @@ class Client:
             )
         elif desc["model_type"] == "world":
             return RESTfulWorldModelHandle(
+                model_uid, self.base_url, auth_headers=self._headers
+            )
+        elif desc["model_type"] == "decision":
+            return RESTfulDecisionModelHandle(
                 model_uid, self.base_url, auth_headers=self._headers
             )
         elif desc["model_type"] == "flexible":

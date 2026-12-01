@@ -525,6 +525,7 @@ const zh = {
     audioModels: '音频模型',
     videoModels: '视频模型',
     worldModels: '世界模型',
+    decisionModels: '决策模型',
     customModels: '自定义模型',
     flexibleModels: '灵活模型',
   },

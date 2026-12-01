@@ -1437,6 +1437,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             register_audio,
             unregister_audio,
         )
+        from ..model.decision import (
+            DecisionModelSpec,
+            generate_decision_description,
+            register_decision,
+            unregister_decision,
+        )
         from ..model.embedding import (
             CustomEmbeddingModelFamilyV2,
             generate_embedding_description,
@@ -1498,6 +1504,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 register_audio,
                 unregister_audio,
                 generate_audio_description,
+            ),
+            "decision": (
+                DecisionModelSpec,
+                register_decision,
+                unregister_decision,
+                generate_decision_description,
             ),
             "flexible": (
                 FlexibleModelSpec,
@@ -2747,7 +2759,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         )
         for result in results:
             ret.extend(result)
-        if model_type.lower() in ("audio", "image", "world"):
+        if model_type.lower() in ("audio", "image", "world", "decision"):
             ret = _merge_model_registrations(ret, detailed)
 
         ret.sort(key=sort_helper)
@@ -3600,6 +3612,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             )
             worker_counted = True
             monitor_task = asyncio.create_task(self._monitor_cache_download(cache_uid))
+            if model_type.lower() == "decision":
+                kwargs["_download_repositories"] = download_repositories
             result = await worker_ref.cache_builtin_model(
                 cache_uid=cache_uid,
                 model_name=model_name,
@@ -3723,6 +3737,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             from ..model.world.core import resolve_world_model_engine
 
             model_engine = resolve_world_model_engine(model_name, model_engine)
+
+        elif (model_type or "").lower() == "decision":
+            from ..model.decision.core import resolve_decision_engine
+
+            model_engine = resolve_decision_engine(model_engine)
 
         if self.is_local_deployment() and n_worker > 1:  # type: ignore
             # ignore n_worker > 1 if local deployment

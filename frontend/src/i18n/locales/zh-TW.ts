@@ -537,6 +537,7 @@ const zhTW = {
     audioModels: '音訊模型',
     videoModels: '影片模型',
     worldModels: '世界模型',
+    decisionModels: '決策模型',
     customModels: '自定義模型',
     flexibleModels: '靈活模型',
   },

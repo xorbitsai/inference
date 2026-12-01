@@ -6,6 +6,7 @@ const LAUNCH_MODEL_PATHS = new Set([
   'audio',
   'video',
   'world',
+  'decision',
 ]);
 const CUSTOM_MODEL_TYPES = new Set(['llm', 'embedding', 'rerank', 'image', 'audio', 'flexible']);
 let pendingLaunchModelTarget = null;
@@ -60,6 +61,11 @@ export function findModelRegistration(registrationGroups, targetModelName) {
   return null;
 }
 
+export function shouldShowLaunchRegistration(modelType, isCustomRoute, isBuiltin) {
+  if (modelType === 'decision' && !isCustomRoute) return typeof isBuiltin === 'boolean';
+  return isBuiltin === !isCustomRoute;
+}
+
 export function getLaunchModelHref(modelType, modelName, isBuiltin) {
   const normalizedType = String(modelType ?? '')
     .trim()
@@ -68,7 +74,8 @@ export function getLaunchModelHref(modelType, modelName, isBuiltin) {
 
   if (!normalizedName) return null;
 
-  const useCustomRoute = isBuiltin === false || normalizedType === 'flexible';
+  const useCustomRoute =
+    normalizedType === 'flexible' || (isBuiltin === false && normalizedType !== 'decision');
   if (useCustomRoute) {
     if (!CUSTOM_MODEL_TYPES.has(normalizedType)) return null;
   } else if (!LAUNCH_MODEL_PATHS.has(normalizedType)) {

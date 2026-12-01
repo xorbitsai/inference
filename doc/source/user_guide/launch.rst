@@ -724,3 +724,35 @@ To change the image count of a SGLang vision model launched with weight retentio
 .. code-block:: python
 
     job = client.reload_model(uid, {"limit_mm_data_per_request": {"image": 8}})
+
+
+Dedicated decision models
+-------------------------
+
+Use a vLLM 0.34.x model environment for Clef or Decision 3.0 checkpoints. Register a checkpoint, launch it, and call the model UID through the System One API.
+
+.. code-block:: bash
+
+    xinference launch --model-type decision --model-name d3-lite --model-engine vLLM --model-uid d3-lite --enable-virtual-env
+
+    cat > custom-clef.json <<'JSON'
+    {"model_name":"custom-clef","model_id":"Cloudflare/clef-flash"}
+    JSON
+    xinference register --model-type decision --file custom-clef.json --persist
+
+    curl -sS http://127.0.0.1:9997/v1/systemone \
+      -H "Content-Type: application/json" \
+      --data-binary '{"model":"d3-lite","state":"My card was charged twice.","questions":{"billing":{"type":"noul","instructions":"Is this about billing?"}}}'
+
+.. code-block:: python
+
+    from xinference.client import RESTfulClient
+
+    client = RESTfulClient("http://127.0.0.1:9997")
+    model = client.get_model("d3-lite")
+    result = model.decision(
+        state="My card was charged twice.",
+        questions={
+            "billing": {"type": "noul", "instructions": "Is this about billing?"}
+        },
+    )

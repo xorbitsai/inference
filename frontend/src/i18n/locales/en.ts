@@ -549,6 +549,7 @@ const en = {
     audioModels: 'Audio Models',
     videoModels: 'Video Models',
     worldModels: 'World Models',
+    decisionModels: 'Decision Models',
     customModels: 'Custom Models',
     flexibleModels: 'Flexible Models',
   },

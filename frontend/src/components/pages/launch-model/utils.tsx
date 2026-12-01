@@ -50,6 +50,7 @@ export const MODEL_ENGINE_TYPES: RequestModelType[] = [
   ModelType.Audio,
   ModelType.Video,
   ModelType.World,
+  ModelType.Decision,
 ];
 
 export function normalizeModelSize(value: unknown) {

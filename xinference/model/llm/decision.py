@@ -28,9 +28,9 @@ class DecisionQuestion(BaseModel):
     @model_validator(mode="after")
     def validate_criteria(self) -> DecisionQuestion:
         if self.type == "choice" and not (
-            isinstance(self.criteria, dict) and 1 <= len(self.criteria) <= 26
+            isinstance(self.criteria, dict) and 1 <= len(self.criteria) <= 255
         ):
-            raise ValueError("choice requires 1 to 26 named options")
+            raise ValueError("choice requires 1 to 255 named options")
         if self.type == "score" and not (
             isinstance(self.criteria, list) and 2 <= len(self.criteria) <= 10
         ):
@@ -73,11 +73,28 @@ class DecisionRequest(BaseModel):
         default_factory=dict
     )
     cache_salt: str | None = None
+    images: list[str] | None = Field(default=None, max_length=8)
+    audio: list[str] | None = Field(default=None, max_length=8)
+    videos: list[str] | None = Field(default=None, max_length=8)
 
     @model_validator(mode="after")
     def validate_question_ids(self) -> DecisionRequest:
         if "" in self.questions:
             raise ValueError("question IDs must be non-empty")
+        for kind, items in (
+            ("image", self.images),
+            ("audio", self.audio),
+            ("video", self.videos),
+        ):
+            for item in items or ():
+                metadata, separator, data = item.partition(",")
+                if (
+                    not metadata.startswith(f"data:{kind}/")
+                    or not metadata.endswith(";base64")
+                    or not separator
+                    or not data
+                ):
+                    raise ValueError(f"{kind} inputs must be inline base64 data URLs")
         return self
 
 
@@ -132,6 +149,17 @@ async def run_decision(
     chat_template: str | None = None,
     context_length: int | None = None,
 ) -> dict:
+    if request.images or request.audio or request.videos:
+        raise ValueError(
+            "Media inputs require a dedicated decision model on this endpoint"
+        )
+    if any(
+        question.type == "choice"
+        and isinstance(question.criteria, dict)
+        and len(question.criteria) > len(string.ascii_uppercase)
+        for question in request.questions.values()
+    ):
+        raise ValueError("LLM choice requires 1 to 26 named options")
     state = request.state
     if not isinstance(state, str):
         state = "" if state is None else json.dumps(state, ensure_ascii=False)

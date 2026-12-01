@@ -8,6 +8,7 @@ export const LAUNCH_MODEL_ROUTE_TABS = [
   { key: ModelType.Audio, path: 'audio', labelKey: 'model.audioModels' },
   { key: ModelType.Video, path: 'video', labelKey: 'model.videoModels' },
   { key: ModelType.World, path: 'world', labelKey: 'model.worldModels' },
+  { key: ModelType.Decision, path: 'decision', labelKey: 'model.decisionModels' },
   { key: ModelType.Custom, path: 'custom', labelKey: 'model.customModels' },
 ] as const;
 

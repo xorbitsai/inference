@@ -536,6 +536,7 @@ const ja = {
     audioModels: '音声モデル',
     videoModels: '動画モデル',
     worldModels: 'ワールドモデル',
+    decisionModels: '意思決定モデル',
     customModels: 'カスタムモデル',
     flexibleModels: 'フレキシブルモデル',
   },

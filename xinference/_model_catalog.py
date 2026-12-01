@@ -19,7 +19,16 @@ from pathlib import Path
 from typing import Any, DefaultDict, Dict, List, Union
 
 _FILENAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.json\Z")
-MODEL_KINDS = ("llm", "embedding", "rerank", "image", "audio", "video", "world")
+MODEL_KINDS = (
+    "llm",
+    "embedding",
+    "rerank",
+    "image",
+    "audio",
+    "video",
+    "world",
+    "decision",
+)
 
 
 def _read_json(path: Path):
