@@ -786,3 +786,227 @@ async def test_assistant_launches_recommended_config(monkeypatch, tmp_path):
         )
         assert error and rejected["status"] == 422
         assert supervisor.launch_builtin_model.await_count == 4
+
+
+@pytest.mark.asyncio
+async def test_manual_assistant_setup_reuses_models_without_managed_startup(
+    monkeypatch, tmp_path
+):
+    from xinference.deploy import assistant_stack
+
+    for name in (
+        "XINFERENCE_ASSISTANT_SHARED_SECRET",
+        "XINFERENCE_ASSISTANT_XAGENT_URL",
+        "XINFERENCE_ASSISTANT_XAGENT_API_URL",
+        "XINFERENCE_ASSISTANT_AGENT_ID",
+        "XINFERENCE_ASSISTANT_BINDING_FILE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(
+        assistant, "XINFERENCE_SYSTEM_SETTINGS_PATH", str(tmp_path / "settings.json")
+    )
+    binding = tmp_path / "assistant" / "widget" / "binding.json"
+    secret = "s" * 48
+    calls = []
+
+    def prepare(path, state_path, **config):
+        assert path == binding
+        assert state_path == binding.parent.parent / "web-setup.json"
+        assert config["credentials"] == {"username": "owner", "password": "temporary"}
+        calls.append(config["model_uid"])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        assistant_stack._write(
+            path,
+            {
+                "agent_id": 7,
+                "manual_model_uid": config["model_uid"],
+                "context_window": config["context_window"],
+                "model_alias": "xinference-assistant",
+                "xagent_url": config["xagent_url"],
+                "widget_url": config["widget_url"],
+                "shared_secret": secret,
+                "ready": False,
+            },
+        )
+        return 7, secret
+
+    async def issue_ticket(url, grant, *, agent_id):
+        assert url == "http://xagent:8000"
+        assert agent_id == 7
+        assert (
+            jwt.decode(
+                grant, secret, algorithms=["HS256"], audience="xagent:xinference-widget"
+            )["agent_id"]
+            == 7
+        )
+        if len(calls) == 1:
+            raise assistant.HTTPException(502, "Ticket failed")
+        return "signed-ticket"
+
+    monkeypatch.setattr(assistant_stack, "prepare_manual_assistant", prepare)
+    monkeypatch.setattr(assistant, "_request_widget_ticket", issue_ticket)
+    monkeypatch.setattr(assistant, "_probe_xagent", AsyncMock(return_value=True))
+    auth = AdvancedAuthService(str(tmp_path / "auth.db"), "login-secret", "encryption")
+    headers = {}
+    for username, permissions in (
+        ("operator", ["models:list"]),
+        ("admin", ["admin", "models:list"]),
+    ):
+        uid = auth.db.create_user(
+            username=username, password_hash="unused", permissions=permissions
+        )
+        headers[username] = {
+            "Authorization": f"Bearer {auth.create_access_token(uid, username, permissions)}"
+        }
+
+    supervisor = SimpleNamespace(
+        list_assistant_reusable_models=AsyncMock(
+            return_value={
+                uid: {"model_uid": uid, "model_name": "qwen3.5"}
+                for uid in ("existing", "replacement")
+            }
+        ),
+        get_model_runtime_info=AsyncMock(
+            return_value={"runtime_context_length": 16384}
+        ),
+    )
+
+    def create_app():
+        app, router = FastAPI(), APIRouter()
+        assistant.register_routes(
+            SimpleNamespace(
+                _router=router,
+                _app=app,
+                _auth_service=auth,
+                _get_supervisor_ref=AsyncMock(return_value=supervisor),
+            )
+        )
+        app.include_router(router)
+        return app
+
+    payload = {
+        "model_uid": "existing",
+        "xagent_url": "http://xagent:8000",
+        "widget_url": "https://xagent.example",
+        "xinference_url": "http://xinference:9997",
+        "username": "owner",
+        "password": "temporary",
+    }
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_app()), base_url="http://test"
+    ) as client:
+        settings = (
+            await client.get("/v1/assistant/settings", headers=headers["admin"])
+        ).json()
+        assert settings["can_setup"] and not settings["configured"]
+        assert "binding_file" not in settings
+        assert [item["model_uid"] for item in settings["reusable_models"]] == [
+            "existing",
+            "replacement",
+        ]
+        assert (
+            await client.post(
+                "/v1/assistant/setup", json=payload, headers=headers["operator"]
+            )
+        ).status_code == 403
+        assert (
+            await client.post(
+                "/v1/assistant/setup",
+                json={**payload, "model_uid": "unknown"},
+                headers=headers["admin"],
+            )
+        ).status_code == 409
+
+        assert not calls
+        failed = await client.post(
+            "/v1/assistant/setup", json=payload, headers=headers["admin"]
+        )
+        assert failed.status_code == 502
+        assert not (await client.get("/v1/assistant")).json()["enabled"]
+        assert json.loads(binding.read_text())["failed"]
+
+        response = await client.post(
+            "/v1/assistant/setup", json=payload, headers=headers["admin"]
+        )
+        assert response.status_code == 200, response.text
+        settings = response.json()
+        assert settings["enabled"] and settings["can_select_model"]
+        assert not settings["can_setup"]
+        assert settings["reuse_model_uid"] == "existing"
+        assert "temporary" not in binding.read_text()
+        assert (await client.get("/v1/assistant")).json()["enabled"]
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_app()), base_url="http://test"
+    ) as client:
+        response = await client.put(
+            "/v1/assistant/settings",
+            headers=headers["admin"],
+            json={"reuse_model_uid": "replacement"},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["reuse_model_uid"] == "replacement"
+        session = await client.post(
+            "/v1/assistant/session", headers=headers["operator"]
+        )
+        assert session.status_code == 200, session.text
+        assert (
+            session.json()["widget_url"]
+            == "https://xagent.example/widget/chat/7#embed_ticket=signed-ticket"
+        )
+        assert (
+            await client.post(
+                "/v1/assistant/setup", json=payload, headers=headers["admin"]
+            )
+        ).status_code == 409
+
+
+@pytest.mark.parametrize("supports_pairing", [False, True])
+def test_xagent_setup_checks_version_and_admin_before_creating_resources(
+    tmp_path, supports_pairing
+):
+    from click import ClickException
+
+    from xinference.deploy.assistant_stack import _ensure_xagent
+
+    requests = []
+
+    def respond(request):
+        requests.append((request.method, request.url.path))
+        if request.url.path == "/api/integrations/xinference/capabilities":
+            return httpx.Response(
+                200 if supports_pairing else 404,
+                json={"agent_binding": supports_pairing},
+            )
+        if request.url.path == "/api/auth/setup-status":
+            return httpx.Response(200, json={"needs_setup": False})
+        if request.url.path == "/api/auth/login":
+            return httpx.Response(
+                200, json={"user": {"is_admin": False}, "access_token": "example"}
+            )
+        pytest.fail(f"Unexpected setup request: {request.method} {request.url.path}")
+
+    state = tmp_path / "setup.json"
+    detail = "administrator access" if supports_pairing else "Upgrade Xagent"
+    with httpx.Client(
+        base_url="http://xagent", transport=httpx.MockTransport(respond)
+    ) as client:
+        with pytest.raises(ClickException, match=detail):
+            _ensure_xagent(
+                client,
+                False,
+                {},
+                state,
+                "xinference-assistant",
+                "model-key",
+                "http://xinference",
+                8192,
+                lambda agent_id: pytest.fail(f"Unexpected Agent {agent_id}"),
+                credentials={"username": "user", "password": "sample"},
+                widget_secret="x" * 43,
+            )
+    assert not state.exists()
+    expected = [("GET", "/api/integrations/xinference/capabilities")]
+    if supports_pairing:
+        expected += [("GET", "/api/auth/setup-status"), ("POST", "/api/auth/login")]
+    assert requests == expected

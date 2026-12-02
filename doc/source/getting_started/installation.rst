@@ -287,7 +287,7 @@ for Docker deployments. This configuration starts Xinference and Xagent together
 
    git clone https://github.com/xorbitsai/inference.git
    cd inference/xinference/deploy/docker
-   docker compose -f docker-compose.yml -f docker-compose.assistant.yml up -d --build
+   docker compose -f docker-compose.yml -f docker-compose.assistant.yml up -d
 
 For CPU-only hosts, add ``-f docker-compose.cpu.yml`` before
 ``-f docker-compose.assistant.yml``. See :ref:`using_docker_compose` for

@@ -204,6 +204,71 @@ it('keeps the assistant settings tab out of the non-administrator settings view'
   assert.equal(host.querySelector('[role="tab"][id$="assistant"]'), null);
 });
 
+it('sets up the assistant with a running model on an ordinary startup', async () => {
+  const assistantPath = '/v1/assistant/settings';
+  const models = [{ model_uid: 'existing', model_name: 'qwen3.5' }];
+  let settings = {
+    configured: false,
+    manual: true,
+    can_setup: true,
+    enabled: false,
+    model: { status: 'unmanaged' },
+    can_select_model: false,
+    reuse_model_uid: null as string | null,
+    reusable_models: [] as typeof models,
+    xagent_status: 'not_configured',
+  };
+  const originalGet = request.get;
+  request.get = (async (url: string) =>
+    url === assistantPath ? settings : originalGet(url)) as typeof request.get;
+  const calls: unknown[] = [];
+  request.post = (async (url: string, payload: unknown) => {
+    assert.equal(url, '/v1/assistant/setup');
+    calls.push(payload);
+    settings = {
+      ...settings,
+      configured: true,
+      can_setup: false,
+      can_select_model: true,
+      enabled: true,
+      reuse_model_uid: 'existing',
+      model: { status: 'ready' },
+      xagent_status: 'ready',
+    };
+    return settings;
+  }) as typeof request.post;
+
+  await act(async () => root.render(<Page />));
+  await act(async () =>
+    host
+      .querySelector('[role="tab"][id$="assistant"]')!
+      .dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, button: 0 }))
+  );
+  assert.ok(host.querySelector('a[href="/launch-model"]'));
+  settings = { ...settings, reusable_models: models };
+  await act(async () =>
+    host.querySelector<HTMLButtonElement>('[aria-label="assistant.settingsRefresh"]')!.click()
+  );
+  const setup = host.querySelector<HTMLFormElement>('form:has(#assistant-setup-model)')!;
+  (setup.elements.namedItem('xagent_url') as HTMLInputElement).value = 'http://xagent:8000';
+  (setup.elements.namedItem('username') as HTMLInputElement).value = 'admin';
+  (setup.elements.namedItem('password') as HTMLInputElement).value = 'transient';
+  (setup.elements.namedItem('model_uid') as HTMLSelectElement).value = 'existing';
+  await act(async () => setup.dispatchEvent(new dom.window.Event('submit', { bubbles: true })));
+  assert.deepEqual(calls, [
+    {
+      xagent_url: 'http://xagent:8000',
+      widget_url: '',
+      xinference_url: 'http://localhost',
+      username: 'admin',
+      password: 'transient',
+      model_uid: 'existing',
+    },
+  ]);
+  assert.equal(host.querySelector<HTMLSelectElement>('#assistant-model')!.value, 'existing');
+  assert.equal(host.querySelector('#assistant-enabled')!.getAttribute('aria-checked'), 'true');
+});
+
 it('shows the action only when settings change and hides it when restored', async () => {
   await render();
   assert.equal(restart(), undefined);

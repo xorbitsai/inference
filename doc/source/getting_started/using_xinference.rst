@@ -483,6 +483,8 @@ Xagent uses to reach Xinference, and ``xagent_widget_url`` when the Widget has
 its own public address. Run setup again with the same binding file and endpoints
 to reuse the resources.
 
+For a regular Xinference startup with advanced authentication, an administrator can set up the assistant in **System Settings > AI Assistant**. Start a language model with tool calling and run a version of Xagent that supports automatic assistant setup. Enter the service URLs and Xagent administrator credentials, select the running model, and enable the assistant. Xinference uses the Xagent API to configure the Agent, MCP connector, and signed Widget. If Xagent has no administrator, Xinference initializes the account with the submitted credentials. The Xinference URL must be reachable under Xagent's network policy.
+
 After setup, open **System Settings > AI Assistant** as an administrator. The
 default model is Qwen3.5 0.8B (Q4_K_M). You can also select a running language
 model that supports tool calling. After Xinference switches to that instance,
