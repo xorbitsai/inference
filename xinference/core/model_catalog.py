@@ -14,6 +14,7 @@
 
 """Coordinated publication of full and single-model downloaded catalogs."""
 
+import functools
 import json
 import os
 import re
@@ -142,6 +143,7 @@ def store_model_catalog(
     model_name: Optional[str] = None,
     model_type: Optional[str] = None,
     reload_catalog: Optional[Callable[[], None]] = None,
+    run_reload: Optional[Callable[[Callable[[], None]], None]] = None,
     github_commit: Optional[str] = None,
 ) -> None:
     """Replace a category or merge one named model without losing other updates.
@@ -150,6 +152,11 @@ def store_model_catalog(
     variants sharing the requested name. A malformed existing file is never
     silently replaced by a partial catalog. Runtime loaders merge the resulting
     downloaded catalog with packaged built-ins using their normal rules.
+
+    ``run_reload`` executes ``reload_catalog`` when the caller cannot publish
+    registries on its own thread, for example a worker storing from a helper
+    thread. It must block until the reload returns and re-raise its failure, so
+    the lock keeps covering the reload and its rollback either way.
     """
     validate_catalog_model_name(model_name)
     github = github_commit is not None
@@ -225,14 +232,17 @@ def store_model_catalog(
                 os.link(path, backup)
             _replace_catalog(temporary, path)
             if reload_catalog is not None:
+                reload = reload_catalog
+                if run_reload is not None:
+                    reload = functools.partial(run_reload, reload_catalog)
                 try:
-                    reload_catalog()
+                    reload()
                 except Exception:
                     if backup.exists():
                         _replace_catalog(backup, path)
                     else:
                         path.unlink()
-                    reload_catalog()
+                    reload()
                     raise
         finally:
             temporary.unlink(missing_ok=True)
