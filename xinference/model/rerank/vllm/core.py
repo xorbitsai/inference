@@ -575,7 +575,9 @@ class VLLMRerankModel(RerankModel, BatchMixin):
             raise InvalidModelRequestError(
                 "Qwen3-VL reranker with vLLM supports one content item per input"
             )
-        if not isinstance(content[0], dict) or content[0].get("type") not in {
+        item = content[0]
+        item_type = item.get("type") if isinstance(item, dict) else None
+        if not isinstance(item_type, str) or item_type not in {
             "text",
             "image_url",
             "video_url",
@@ -583,15 +585,20 @@ class VLLMRerankModel(RerankModel, BatchMixin):
             raise InvalidModelRequestError(
                 "Qwen3-VL reranker content type is not supported by vLLM"
             )
-        content_type = content[0]["type"]
-        content_value = content[0].get(content_type)
-        if content_type != "text" and isinstance(content_value, dict):
-            content_value = content_value.get("url")
+        content_value: Any = item.get(item_type)
+        if item_type != "text":
+            if isinstance(content_value, str):
+                # vLLM reads media from {"url": ...}; copy so the caller's
+                # input (returned with return_documents) stays unchanged.
+                item = {**item, item_type: {"url": content_value}}
+                content_value = item[item_type]
+            if isinstance(content_value, dict):
+                content_value = content_value.get("url")
         if not isinstance(content_value, str):
             raise InvalidModelRequestError(
-                f"Qwen3-VL reranker {content_type} input must be a string"
+                f"Qwen3-VL reranker {item_type} input must be a string"
             )
-        return {"content": content}
+        return {"content": [item]}
 
     @staticmethod
     def _is_vllm_media(value: Any) -> bool:
@@ -708,7 +715,7 @@ class VLLMRerankModel(RerankModel, BatchMixin):
                 # other requests scored in the same group.
                 try:
                     self._qwen3_vl_score_inputs([query] * len(documents), documents)
-                except InvalidModelRequestError as error:
+                except Exception as error:
                     results_with_index.append((i, BatchRequestError(error)))
                     continue
 
