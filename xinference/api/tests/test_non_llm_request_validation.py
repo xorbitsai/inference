@@ -768,6 +768,137 @@ async def test_modular_image_request_validation(
     report_error.assert_not_awaited()
 
 
+def _stub_diffusers_model(api_client):
+    """Route image calls through a real ModelActor and DiffusionModel."""
+    import contextlib
+
+    from ...model.image.stable_diffusion.core import DiffusionModel
+
+    families: dict = {}
+    load_model_family_from_json("models/FLUX.1-schnell.json", families)
+    model = DiffusionModel("test", model_spec=families["FLUX.1-schnell"][0])
+    model._model = Mock()
+    model._get_model = Mock(return_value=model._model)
+    model._get_latents = Mock(return_value=None)
+    model._patch_prepare_latents = Mock(return_value=contextlib.nullcontext())
+    call_model = model._call_model = Mock(
+        return_value={"created": 0, "data": [{"b64_json": "x"}]}
+    )
+    actor = ModelActor("test:123", "test:345", model, "test-rep0")  # type: ignore
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
+    actor._get_progress_tracker_ref = AsyncMock()
+    for method in ("text_to_image", "image_to_image", "inpainting"):
+        getattr(api_client.model, method).side_effect = getattr(actor, method)
+    supervisor = api_client.api._get_supervisor_ref.return_value
+    supervisor.describe_model.return_value = {"model_name": "FLUX.1-schnell"}
+    return call_model
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "operation,uploads",
+    [
+        ("generations", None),
+        ("variations", ("image",)),
+        ("inpainting", ("image", "mask_image")),
+        ("edits", ("image",)),
+    ],
+)
+async def test_diffusers_image_size_validation(api_client, operation, uploads):
+    call_model = _stub_diffusers_model(api_client)
+    path = f"/v1/images/{operation}"
+
+    async def post(client, size):
+        body = {"model": "test", "prompt": "a fox", "size": size}
+        if uploads is None:
+            return await client.post(path, json=body)
+        return await client.post(path, data=body, files=_uploads(uploads))
+
+    async with api_client.client as client:
+        success = await post(client, "512x768")
+        assert success.status_code == 200, success.text
+        kwargs = call_model.call_args.kwargs
+        assert (kwargs["width"], kwargs["height"]) == (512, 768)
+
+        call_model.reset_mock()
+        for size in ("abc", "1024", "512x512x2", "-512x512"):
+            response = await post(client, size)
+            assert response.status_code == 400, response.text
+            expected = size.replace("x", "*") if operation == "edits" else size
+            assert response.json() == {"detail": f"Invalid image size: {expected!r}"}
+
+    call_model.assert_not_called()
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_diffusers_null_image_size(api_client):
+    call_model = _stub_diffusers_model(api_client)
+    body = {"model": "test", "prompt": "a fox"}
+
+    async with api_client.client as client:
+        response = await client.post("/v1/images/generations", json=body)
+        assert response.status_code == 200, response.text
+        kwargs = call_model.call_args.kwargs
+        assert (kwargs["width"], kwargs["height"]) == (1024, 1024)
+
+        call_model.reset_mock()
+        response = await client.post(
+            "/v1/images/generations", json={**body, "size": None}
+        )
+        assert response.status_code == 400, response.text
+        assert response.json() == {"detail": "Invalid image size: None"}
+
+    call_model.assert_not_called()
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "size,model_error,origin,message",
+    [
+        ("abc", None, "CLIENT", "Invalid image size: 'abc'"),
+        ("512x768", RuntimeError("pipeline failed"), "MODEL_GENERATOR", None),
+    ],
+)
+async def test_diffusers_streamed_image_edit_failure_origin(
+    api_client, monkeypatch, size, model_error, origin, message
+):
+    from .. import restful_api as restful_api_module
+    from ..streaming_outcome import FailureOrigin
+
+    call_model = _stub_diffusers_model(api_client)
+    call_model.side_effect = model_error
+    report = Mock(wraps=restful_api_module.report_stream_failure)
+    monkeypatch.setattr(restful_api_module, "report_stream_failure", report)
+    body = {"model": "test", "prompt": "a fox", "size": size, "stream": "true"}
+
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/images/edits", data=body, files=_uploads(("image",))
+        )
+
+    assert response.status_code == 200, response.text
+    error_events = [
+        json.loads(line[len("data: ") :])
+        for event in response.text.split("\r\n\r\n")
+        if event.startswith("event: error")
+        for line in event.split("\r\n")
+        if line.startswith("data: ")
+    ]
+    assert len(error_events) == 1
+    assert error_events[0]["type"] == "image_edit_error"
+    report.assert_called_once()
+    assert report.call_args.args[2] is getattr(FailureOrigin, origin)
+    if message is None:
+        call_model.assert_called_once()
+        assert error_events[0]["error"] == str(model_error)
+    else:
+        call_model.assert_not_called()
+        assert error_events[0]["error"] == message
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("path,handler,payload,required", JSON_KWARGS_ENDPOINTS)
 @pytest.mark.parametrize("kwargs", [None, "{}", '{"seed": 7}'])
