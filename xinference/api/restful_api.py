@@ -5859,7 +5859,15 @@ class RESTfulAPI(CancelMixin):
             }
 
         except Exception as e:
-            report_stream_failure(request, e, FailureOrigin.MODEL_GENERATOR)
+            report_stream_failure(
+                request,
+                e,
+                (
+                    FailureOrigin.CLIENT
+                    if isinstance(e, InvalidModelRequestError)
+                    else FailureOrigin.MODEL_GENERATOR
+                ),
+            )
             yield {
                 "event": "error",
                 "data": json.dumps(
