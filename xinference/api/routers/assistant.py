@@ -557,7 +557,9 @@ def register_routes(api: RESTfulAPI) -> None:
             if not xagent_url or not widget_url or not xinference_url:
                 raise HTTPException(422, "Enter valid HTTP(S) service URLs.")
 
-            async def provision() -> None:
+            async def provision(
+                xagent_url: str, widget_url: str, xinference_url: str
+            ) -> None:
                 async with model_selection_lock():
                     if not manual_allowed or _configured_agent_id(binding) is not None:
                         raise HTTPException(
@@ -632,7 +634,9 @@ def register_routes(api: RESTfulAPI) -> None:
                     )
                     _update_binding(web_binding, ready=True, failed=False)
 
-            await finish_before_cancelling(provision())
+            await finish_before_cancelling(
+                provision(xagent_url, widget_url, xinference_url)
+            )
             return await get_assistant_settings()
 
         async def apply_model_selection(reuse_uid: str | None) -> None:
