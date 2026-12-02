@@ -4,8 +4,6 @@ import json
 import re
 from typing import Any, Dict, Optional, Tuple
 
-from .argument_stream import ArgumentStart
-
 _HEADER_BOUNDARY = re.compile(r"[<>]")
 _PREFIX = r"(?:｜DSML｜)?"
 _INVOKE = re.compile(rf'<{_PREFIX}invoke\s+name="([^"]+)"\s*>')
@@ -21,6 +19,15 @@ _WRAPPER_ENDS = ("</tool_calls>", "</｜DSML｜tool_calls>")
 _CLOSERS = _PARAM_ENDS + _INVOKE_ENDS + _WRAPPER_ENDS
 
 
+# A nested invoke with its own parameter header makes the first parameter
+# closer ambiguous. Do not execute either candidate based on that closer.
+_NESTED_PARAMETER = re.compile(rf"{_INVOKE.pattern}\s*<{_PREFIX}parameter\s+name=")
+
+
+def ambiguous_parameter_value(text: str, start: int, end: int) -> bool:
+    return _NESTED_PARAMETER.search(text, start, end) is not None
+
+
 class DeepseekV4StreamState:
     """Offsets belong to one request, never to the shared parser instance.
 
@@ -34,9 +41,9 @@ class DeepseekV4StreamState:
         self.seen = 0
         self.phase = "text"
         self.wrapped = False
+        self.committed_call = False
         self.after_call = False
         self.call_start = 0
-        self.body_start = 0
         self.name = ""
         self.arguments: Dict[str, Any] = {}
         self.allowed = False
@@ -45,7 +52,6 @@ class DeepseekV4StreamState:
         self.key = ""
         self.is_string: Optional[str] = None
         self.value_start = 0
-        self.argument_start: Optional[ArgumentStart] = None
         self.finished = False
 
     @staticmethod
@@ -143,32 +149,16 @@ class DeepseekV4StreamState:
                     continue
                 if self.phase == "invoke_header":
                     self.name = match[1]
-                    self.body_start = end + 1
                     self.arguments = {}
                     self.valid = True
                     self.allowed = not self.orphan or parser._orphan_allowed(
                         text, match
                     )
-                    self.argument_start = None
                     self.phase = "body"
                 else:
                     self.key, self.is_string = match[1], match[2]
                     self.value_start = end + 1
                     self.phase = "parameter"
-                    if (
-                        not self.orphan
-                        and self.is_string == "true"
-                        and self.key not in self.arguments
-                    ):
-                        prefix_args = {**self.arguments, self.key: ""}
-                        self.argument_start = ArgumentStart(
-                            self.name,
-                            self.value_start,
-                            json.dumps(prefix_args, ensure_ascii=False)[:-2],
-                            _PARAM_ENDS[0],
-                            call_position=self.body_start,
-                            terminators=(_PARAM_ENDS[1],),
-                        )
                 self.position = end + 1
                 self.search = self.position
                 continue
@@ -186,6 +176,8 @@ class DeepseekV4StreamState:
                 if marker is None:
                     self.search = closing + 2
                     continue
+                if ambiguous_parameter_value(text, self.value_start, closing):
+                    self.valid = False
                 value = text[self.value_start : closing]
                 if self.is_string == "true" or (
                     not self.is_string
@@ -197,7 +189,6 @@ class DeepseekV4StreamState:
                         self.arguments[self.key] = json.loads(value)
                     except json.JSONDecodeError:
                         self.arguments[self.key] = value
-                self.argument_start = None
                 self.position = closing + len(marker)
                 self.phase = "body"
                 continue
@@ -220,26 +211,41 @@ class DeepseekV4StreamState:
                     self.position += len(marker)
                     accepted = self.valid and self.allowed
                     if accepted:
+                        self.committed_call = True
                         events.append((None, self.name, self.arguments))
                     elif self.orphan:
                         content(self.call_start, self.position)
                     self.after_call = accepted
-                    self.argument_start = None
                     self.phase = "text"
                     continue
                 self.valid = False
-                self.argument_start = None
                 self.phase = "broken"
                 self.search = self.position
                 continue
 
             if self.phase == "broken":
-                closing = text.find("</", self.search)
+                closing = text.find("<", self.search)
                 if closing == -1:
-                    self.search = max(self.position, len(text) - 1)
+                    self.search = len(text)
                     break
                 fragment = text[closing : closing + 32]
-                if self._partial(fragment, _INVOKE_ENDS + _WRAPPER_ENDS):
+                if self._partial(fragment, _INVOKE_ENDS + _WRAPPER_ENDS + _INVOKES):
+                    self.search = closing
+                    break
+                # A sibling invoke can start before the damaged call closes.
+                if any(
+                    fragment.startswith(prefix)
+                    and len(fragment) > len(prefix)
+                    and fragment[len(prefix)].isspace()
+                    for prefix in _INVOKES
+                ):
+                    if self.orphan:
+                        content(self.call_start, closing)
+                    self.position = closing
+                    self.phase = "text"
+                    self.after_call = False
+                    continue
+                if fragment in _INVOKES:
                     self.search = closing
                     break
                 marker = next(
@@ -247,7 +253,7 @@ class DeepseekV4StreamState:
                     None,
                 )
                 if marker is None:
-                    self.search = closing + 2
+                    self.search = closing + 1
                     continue
                 self.position = closing + len(marker)
                 if self.orphan:
@@ -258,11 +264,15 @@ class DeepseekV4StreamState:
                 self.after_call = False
         return events or None
 
+    def needs_truncation_signal(self, text: str) -> bool:
+        if not self.wrapped or self.committed_call:
+            return False
+        return self.phase != "text" or self._partial(text[self.position :], _INVOKES)
+
     def finish(self, text: str):
         if self.finished:
             return None
         self.finished = True
-        self.argument_start = None
         if self.phase != "text":
             return text[self.call_start :] if self.orphan else None
         if not self.wrapped and self.position < len(text):

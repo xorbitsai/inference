@@ -136,7 +136,7 @@ def test_incremental_request_isolation():
 
 
 @pytest.mark.parametrize("close", ["</parameter>", "</｜DSML｜parameter>"])
-def test_chat_path_keeps_early_arguments_with_mixed_closer(close):
+def test_chat_path_buffers_arguments_with_mixed_closer(close):
     import json
 
     from ...utils import ChatModelMixin
@@ -152,10 +152,7 @@ def test_chat_path_keeps_early_arguments_with_mixed_closer(close):
     prefix = "first </invoke> part"
     for delta in [opening, prefix]:
         calls.extend(deltas(feed(model, delta, history, state)))
-    partial = "".join(c["function"].get("arguments", "") for c in calls)
-    assert "first" in partial
-    with pytest.raises(json.JSONDecodeError):
-        json.loads(partial)
+    assert calls == []
     for delta in [close, "</invoke>", "</tool_calls>"]:
         calls.extend(deltas(feed(model, delta, history, state)))
     assert json.loads("".join(c["function"].get("arguments", "") for c in calls)) == {
@@ -222,3 +219,195 @@ def test_nonstream_recovers_declared_orphan_next_to_wrapper(orphan_first):
         assert [event for event in calls if event[1]] == expected
     finally:
         request_tools_var.reset(token)
+
+
+@pytest.mark.parametrize("size", [1, 7, 64, 1024])
+@pytest.mark.parametrize(
+    "text",
+    [
+        '<tool_calls></tool_calls>\n<invoke name="write"></invoke>',
+        '<tool_calls><invoke name="broken"><parameter name=oops>'
+        '<invoke name="write"></invoke></tool_calls>',
+    ],
+)
+def test_recovers_call_after_empty_wrapper_or_damaged_invoke(size, text):
+    expected = [(None, "write", {})]
+    calls, _ = stream(text, size)
+    assert calls == expected
+    token = request_tools_var.set(TOOLS)
+    try:
+        events = DeepseekV4ToolParser().extract_tool_calls(text)
+        assert [event for event in events if event[1]] == expected
+    finally:
+        request_tools_var.reset(token)
+
+
+@pytest.mark.parametrize("size", [1, 7, 64, 1024])
+def test_ambiguous_parameter_does_not_commit_wrong_call(size):
+    text = (
+        '<tool_calls><invoke name="write"><parameter name="code" string="true">'
+        'unfinished\n<invoke name="write"><parameter name="code" string="true">'
+        "nested</parameter></invoke>"
+        '<invoke name="write"><parameter name="code">independent</parameter>'
+        "</invoke></tool_calls>"
+    )
+    expected = [(None, "write", {"code": "independent"})]
+    assert stream(text, size)[0] == expected
+    assert DeepseekV4ToolParser().extract_tool_calls(text) == expected
+
+
+@pytest.mark.parametrize("size", [1, 7, 64, 1024])
+def test_empty_wrapper_does_not_leak_into_recovered_content(size):
+    text = '<tool_calls></tool_calls>\n<invoke name="write"></invoke>'
+    expected_calls = [(None, "write", {})]
+    assert stream(text, size) == (expected_calls, "\n")
+    token = request_tools_var.set(TOOLS)
+    try:
+        assert DeepseekV4ToolParser().extract_tool_calls(text) == [
+            ("\n", None, None),
+            *expected_calls,
+        ]
+    finally:
+        request_tools_var.reset(token)
+
+
+@pytest.mark.parametrize("size", [1, 7, 64, 1024])
+def test_chat_path_drops_ambiguous_call_without_consuming_index(size):
+    import json
+
+    from ...utils import ChatModelMixin
+    from .test_argument_stream import deltas, feed
+
+    model = ChatModelMixin()
+    model.tool_parser = DeepseekV4ToolParser()
+    history, state, calls = [""], {}, []
+    damaged = (
+        '<tool_calls><invoke name="write"><parameter name="code" string="true">'
+        'unfinished\n<invoke name="write"><parameter name="code" string="true">'
+        "nested</parameter></invoke>"
+    )
+    valid = (
+        '<invoke name="write"><parameter name="code">independent</parameter>'
+        "</invoke></tool_calls>"
+    )
+    for offset in range(0, len(damaged), size):
+        assert not deltas(feed(model, damaged[offset : offset + size], history, state))
+    for offset in range(0, len(valid), size):
+        calls.extend(deltas(feed(model, valid[offset : offset + size], history, state)))
+    assert len(calls) == 1
+    assert calls[0]["index"] == 0
+    assert calls[0]["function"]["name"] == "write"
+    assert json.loads(calls[0]["function"]["arguments"]) == {"code": "independent"}
+    final = feed(model, "", history, state, "stop")
+    assert final["choices"][0]["finish_reason"] == "tool_calls"
+
+
+@pytest.mark.parametrize("size", [1, 7, 64, 1024])
+@pytest.mark.parametrize(
+    "body",
+    [
+        '<invoke name="write"',
+        '<invoke name="write"><parameter name="code" string="true">unfinished',
+    ],
+)
+def test_chat_path_marks_unfinished_wrapped_call_as_length(size, body):
+    from ...utils import ChatModelMixin
+    from .test_argument_stream import deltas, feed
+
+    model = ChatModelMixin()
+    model.tool_parser = DeepseekV4ToolParser()
+    history, state = [""], {}
+    text = "<tool_calls>" + body
+    for offset in range(0, len(text), size):
+        assert not deltas(feed(model, text[offset : offset + size], history, state))
+    final = feed(model, "", history, state, "stop")
+    assert not deltas(final)
+    assert final["choices"][0]["finish_reason"] == "length"
+
+
+@pytest.mark.parametrize("engine_finish", ["stop", "length"])
+@pytest.mark.parametrize("size", [1, 7, 1024])
+@pytest.mark.parametrize("complete_first", [False, True])
+@pytest.mark.parametrize(
+    "partial", ["<", "<inv", "<｜DSML｜inv", '<invoke name="write"']
+)
+def test_chat_path_signals_partial_invoke_without_discarding_calls(
+    size, complete_first, partial, engine_finish
+):
+    from ...utils import ChatModelMixin
+    from .test_argument_stream import deltas, feed
+
+    model = ChatModelMixin()
+    model.tool_parser = DeepseekV4ToolParser()
+    history, state = [""], {}
+    complete = '<invoke name="write"></invoke>' if complete_first else ""
+    text = "<tool_calls>" + complete + partial
+    calls = []
+    for offset in range(0, len(text), size):
+        calls.extend(deltas(feed(model, text[offset : offset + size], history, state)))
+    final = feed(model, "", history, state, engine_finish)
+    assert not deltas(final)
+    assert len(calls) == int(complete_first)
+    assert final["choices"][0]["finish_reason"] == (
+        "tool_calls" if complete_first else "length"
+    )
+
+
+@pytest.mark.parametrize("engine_finish", ["stop", "length"])
+def test_chat_delivers_complete_call_in_final_chunk(engine_finish):
+    from ...utils import ChatModelMixin
+    from .test_argument_stream import deltas, feed
+
+    model = ChatModelMixin()
+    model.tool_parser = DeepseekV4ToolParser()
+    text = '<tool_calls><invoke name="write"></invoke><inv'
+    final = feed(model, text, [""], {}, engine_finish)
+    assert len(deltas(final)) == 1
+    assert deltas(final)[0]["function"]["name"] == "write"
+    assert final["choices"][0]["finish_reason"] == "tool_calls"
+
+
+@pytest.mark.parametrize("include_usage", [False, True])
+@pytest.mark.parametrize("same_chunk", [False, True])
+def test_chat_preserves_final_usage_when_delivering_calls_after_length(
+    same_chunk, include_usage
+):
+    from ...utils import ChatModelMixin
+    from .test_argument_stream import TOOLS, deltas, feed
+
+    model = ChatModelMixin()
+    model.tool_parser = DeepseekV4ToolParser()
+    history, state = [""], {}
+    text = '<tool_calls><invoke name="write"></invoke><inv'
+    if not same_chunk:
+        assert len(deltas(feed(model, text, history, state))) == 1
+    usage = {"prompt_tokens": 87000, "completion_tokens": 30, "total_tokens": 87030}
+    final = model._post_process_completion_chunk(
+        None,
+        "fixture",
+        {
+            "id": "fixture",
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {"content": text if same_chunk else ""},
+                    "finish_reason": "length",
+                }
+            ],
+            "usage": usage,
+        },
+        previous_texts=history,
+        tool_call_state=state,
+        tools=TOOLS,
+        include_usage=include_usage,
+    )
+    assert final["choices"][0]["finish_reason"] == "tool_calls"
+    assert len(deltas(final)) == int(same_chunk)
+    chunks = [final]
+    if include_usage:
+        chunks.append(
+            model._get_usage_chat_completion_chunk(
+                {"id": "fixture", "choices": [], "usage": usage}
+            )
+        )
+    assert [chunk["usage"] for chunk in chunks if chunk.get("usage")] == [usage]

@@ -67,6 +67,7 @@ from .tool_parsers.abstract_tool_parser import (
     request_tools_var,
 )
 from .tool_parsers.argument_stream import ArgumentStream
+from .tool_parsers.deepseek_v4_tool_parser import DeepseekV4ToolParser
 from .tool_parsers.glm4_tool_parser import Glm4ToolParser
 from .tool_parsers.llama3_tool_parser import Llama3StreamState, Llama3ToolParser
 from .tool_parsers.qwen_tool_parser import QwenToolParser
@@ -1350,6 +1351,8 @@ class ChatModelMixin:
         previous_texts: List[str] = [""],
         tool_call_state: Optional[Dict[str, Any]] = None,
         tools: Optional[List[Dict[str, Any]]] = None,
+        *,
+        include_usage: bool = False,
     ):
         if not c.get("choices"):
             return c
@@ -1450,6 +1453,14 @@ class ChatModelMixin:
                         )
                     )
                 ):
+                    if (
+                        finish_reason == "stop"
+                        and isinstance(self.tool_parser, DeepseekV4ToolParser)
+                        and self.tool_parser.needs_stream_truncation_signal(
+                            current_text
+                        )
+                    ):
+                        finish_reason = "length"
                     suffix = flush(current_text)
                     if suffix:
                         if isinstance(tool_result, list):
@@ -1551,7 +1562,15 @@ class ChatModelMixin:
                 finish_reason = "tool_calls"
             else:
                 tool_call_state["seen"] = True
-        if finish_reason == "stop" and tool_call_state and tool_call_state.get("seen"):
+        deliver_calls_after_length = (
+            finish_reason == "length"
+            and isinstance(self.tool_parser, DeepseekV4ToolParser)
+            and bool(tool_call_state and tool_call_state.get("seen"))
+        )
+        if deliver_calls_after_length or (
+            finish_reason == "stop" and tool_call_state and tool_call_state.get("seen")
+        ):
+            # DeepSeek V4 only emits complete calls, even if a later one was cut off.
             finish_reason = "tool_calls"
 
         content = "".join(failed_contents) if failed_contents else None
@@ -1562,8 +1581,10 @@ class ChatModelMixin:
             "tool_calls": tool_calls,
         }
 
-        # For tool completion chunks, use None for usage, actual values for stop
-        if finish_reason == "tool_calls":
+        # Preserve final usage when delivering calls after an engine truncation.
+        if finish_reason == "tool_calls" and (
+            not deliver_calls_after_length or include_usage
+        ):
             usage = None
         else:
             usage = self._sanitize_usage(c.get("usage"))
@@ -1917,6 +1938,8 @@ class ChatModelMixin:
         chunks: AsyncGenerator[CompletionChunk, None],
         ctx: Optional[Dict[str, Any]] = None,
         tools: Optional[List[Dict[str, Any]]] = None,
+        *,
+        include_usage: bool = False,
     ) -> AsyncGenerator[ChatCompletionChunk, None]:
         def set_context():
             if ctx:
@@ -1977,6 +2000,7 @@ class ChatModelMixin:
                     previous_texts=previous_tools_texts,
                     tool_call_state=tool_call_state,
                     tools=tools,
+                    include_usage=include_usage,
                 )
                 if processed_chunk:
                     yield _stamp_usage(tracker, processed_chunk)

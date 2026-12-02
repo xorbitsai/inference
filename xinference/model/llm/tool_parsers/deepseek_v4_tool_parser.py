@@ -5,8 +5,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 from . import register_tool_parser
 from .abstract_tool_parser import ToolParser, request_tool_state_var, request_tools_var
-from .argument_stream import ArgumentStart, dsml_argument_start
-from .deepseek_v4_stream import DeepseekV4StreamState
+from .deepseek_v4_stream import DeepseekV4StreamState, ambiguous_parameter_value
 
 logger = logging.getLogger(__name__)
 
@@ -101,10 +100,6 @@ class DeepseekV4ToolParser(ToolParser):
                 param_dict[param_name] = param_val
         return param_dict
 
-    def _detect_format(self, text: str) -> bool:
-        """Return True when DSML-prefixed format is detected, False for plain."""
-        return f"{self._DSML}tool_calls>" in text
-
     def extract_tool_calls(
         self, model_output: str
     ) -> List[Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]]]:
@@ -138,12 +133,12 @@ class DeepseekV4ToolParser(ToolParser):
                 for head, _, body, complete in self._invoke_frames(body)
                 if complete
             ]
-            if not invokes:
-                continue
             if start > content_start:
                 results.extend(
                     self._recover_orphans(model_output, content_start, start)
                 )
+            if not invokes and body.strip():
+                results.append((model_output[start:end], None, None))
             for invoke_name, invoke_content in invokes:
                 param_dict = self._parse_invoke_params(
                     invoke_content, parameter_regex, invoke_name
@@ -151,11 +146,10 @@ class DeepseekV4ToolParser(ToolParser):
                 results.append((None, invoke_name, param_dict))
             content_start = end
 
-        if not results:
-            return [(model_output, None, None)]
-
         if content_start < len(model_output):
             results.extend(self._recover_orphans(model_output, content_start))
+        if not any(name is not None for _, name, _ in results):
+            return [(model_output, None, None)]
         return results
 
     def _wrapped_blocks(self, text: str):
@@ -216,13 +210,14 @@ class DeepseekV4ToolParser(ToolParser):
         position = start
         while (head := opening.search(text, position)) is not None:
             cursor = head.end()
+            valid = True
             # PROVISIONAL -> PARAMETER -> PROVISIONAL -> COMMIT.
             while True:
                 while cursor < len(text) and text[cursor].isspace():
                     cursor += 1
                 end = invoke_end.match(text, cursor)
                 if end is not None:
-                    yield head, end.end(), text[head.end() : cursor], True
+                    yield head, end.end(), text[head.end() : cursor], valid
                     position = end.end()
                     break
                 param = parameter.match(text, cursor)
@@ -231,11 +226,20 @@ class DeepseekV4ToolParser(ToolParser):
                     if close is None:
                         yield head, len(text), "", False
                         return
+                    if ambiguous_parameter_value(text, param.end(), close.start()):
+                        valid = False
                     cursor = close.end()
                     continue
                 # An unfinished or malformed candidate is retained as text.
                 # Never use an outer tool_calls closer as an invoke closer.
                 end = invoke_end.search(text, cursor)
+                next_head = opening.search(
+                    text, cursor, end.start() if end else len(text)
+                )
+                if next_head is not None:
+                    position = next_head.start()
+                    yield head, position, "", False
+                    break
                 if end is None:
                     yield head, len(text), "", False
                     return
@@ -354,6 +358,10 @@ class DeepseekV4ToolParser(ToolParser):
         emit_region(position, pending if pending is not None else len(text), after_call)
         return events or None
 
+    def needs_stream_truncation_signal(self, text: str) -> bool:
+        state = self._request_stream_state()
+        return state is not None and state.needs_truncation_signal(text)
+
     def flush_streaming_content(self, text: str) -> Optional[str]:
         if (state := self._request_stream_state()) is not None:
             return state.finish(text)
@@ -382,27 +390,6 @@ class DeepseekV4ToolParser(ToolParser):
                 text = text[end:]
         held = self._held_suffix_length(text, markers)
         return text[-held:] if held else None
-
-    def locate_argument_start(self, text: str) -> Optional[ArgumentStart]:
-        if (state := self._request_stream_state()) is not None:
-            return state.argument_start
-        dsml = self._detect_format(text)
-        # Tolerant frames are buffered until a complete invoke is validated.
-        # The shared incremental argument reader expects one exact dialect.
-        other = "" if dsml else "｜DSML｜"
-        if not any(tok in text for tok in self.tool_call_start_tokens):
-            return None
-        if re.search(rf"<{re.escape(other)}(?:invoke|parameter)\s", text):
-            return None
-        for parameter in re.finditer(r"<(?:｜DSML｜)?parameter\s+[^>]*>", text):
-            if not re.search(r'\sstring="(?:true|false)"', parameter[0]):
-                return None
-        return dsml_argument_start(
-            text,
-            "tool_calls",
-            self._DSML[1:] if dsml else "",
-            lambda body: self._parse_invoke_params(body, self._parameter_regex),
-        )
 
     def extract_tool_calls_streaming(
         self, previous_text: List[str], current_text: str, delta_text: str
