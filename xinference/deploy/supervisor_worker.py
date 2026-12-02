@@ -5,6 +5,7 @@
 import asyncio
 import json
 import logging.config
+import os
 import sys
 from pathlib import Path
 
@@ -19,15 +20,28 @@ def main():
     configuration = json.loads(path.read_text())
     path.unlink()
     apply_system_settings(SystemSettings.from_legacy_dict(configuration["settings"]))
+    snapshot_revision = None
     if "observability" in configuration:
         from ..core.observability_settings_store import (
+            ObservabilitySettings,
             ObservabilitySettingsStore,
             apply_observability_settings,
+            has_oversized_otel_ints,
         )
 
-        apply_observability_settings(
-            ObservabilitySettingsStore.startup_from_host(configuration["observability"])
+        snapshot = configuration["observability"]
+        baseline = configuration.get("observability_baseline")
+        # Older Hosts can only supply the environment captured when they started.
+        startup = (
+            ObservabilitySettingsStore._settings_from_environment(os.environ)
+            if baseline is None
+            else ObservabilitySettingsStore.startup_from_host(baseline)
         )
+        apply_observability_settings(
+            ObservabilitySettingsStore.startup_from_host(snapshot, startup=startup)
+        )
+        if has_oversized_otel_ints(snapshot["opentelemetry"]):
+            snapshot_revision = ObservabilitySettings.revision_for(snapshot)
     logging_conf = configuration.get("logging_conf")
     from .utils import update_all_formatter_addresses, update_logging_config_addresses
 
@@ -50,6 +64,7 @@ def main():
                 service_address=configuration["service_address"],
                 standby=True,
                 local_deployment=configuration.get("local_deployment"),
+                observability_snapshot_revision=snapshot_revision,
                 address=configuration["address"],
                 uid=SupervisorActor.default_uid(),
             )

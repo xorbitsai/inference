@@ -579,6 +579,41 @@ def test_supervisor_worker_normalizes_legacy_host_system_settings(
     }
 
 
+def _report_supervisor_observability(monkeypatch, *, legacy_payload=False):
+    from .. import supervisor_host
+
+    script = """
+import json
+import sys
+from pathlib import Path
+
+from xinference.core.supervisor import SupervisorActor
+from xinference.deploy.supervisor_worker import main
+
+upgrade_info = SupervisorActor.supervisor_upgrade_info
+
+def report_settings(self):
+    info = upgrade_info(self)
+    runtime = self._observability_runtime
+    info["observability"]["effective_revision"] = runtime.revision
+    info["observability"]["queue_and_batch"] = (
+        runtime.opentelemetry.otel_max_queue_size,
+        runtime.opentelemetry.otel_max_export_batch_size,
+    )
+    return info
+
+SupervisorActor.supervisor_upgrade_info = report_settings
+"""
+    if legacy_payload:
+        script += """
+path = Path(sys.argv[1])
+payload = json.loads(path.read_text())
+payload.pop("observability_baseline", None)
+path.write_text(json.dumps(payload))
+"""
+    monkeypatch.setattr(supervisor_host, "START_SUPERVISOR", script + "\nmain()\n")
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source", ["startup-environment", "saved-settings"])
 async def test_supervisor_replacement_accepts_oversized_legacy_host_settings(
@@ -621,11 +656,17 @@ async def test_supervisor_replacement_accepts_oversized_legacy_host_settings(
         store = type(store)(store.path, environ=dict(startup))
         effective = store.get().to_dict()
         assert effective["opentelemetry"][delay] == 2**53
-        effective["opentelemetry"][delay] = 5000
+        effective["opentelemetry"][delay] = (
+            5000 if source == "startup-environment" else 7000
+        )
         expected = observability_settings_store.ObservabilitySettings.from_dict(
             effective
         )
 
+        # Parsing this endpoint again in the child strips the space exposed by
+        # the Host's trailing-slash removal.
+        monkeypatch.setenv("XINFERENCE_OTLP_BASE_ENDPOINT", "http://collector:4318/ /")
+        _report_supervisor_observability(monkeypatch)
         monkeypatch.setattr(supervisor_host, "STARTUP_TIMEOUT", 300)
         host = SupervisorHost(
             {"supervisor_address": f"127.0.0.1:{unused_tcp_port_factory()}"},
@@ -642,6 +683,10 @@ async def test_supervisor_replacement_accepts_oversized_legacy_host_settings(
                     "XINFERENCE_EXTENSIONS": "",
                 }
             )
+            assert host.active is not None
+            initial = host.active.observability
+            assert initial is not None
+            assert initial["revision"] == initial["effective_revision"]
             monkeypatch.setattr(
                 observability_settings_store,
                 "create_observability_settings_store",
@@ -656,14 +701,119 @@ async def test_supervisor_replacement_accepts_oversized_legacy_host_settings(
             assert result["status"] == "succeeded", result
             assert result["target_pid"] != result["source_pid"]
             assert host.active is not None
-            assert host.active.observability == {
-                "revision": expected.revision,
-                "enable_otel": False,
-                "error": None,
-            }
+            runtime = host.active.observability
+            assert runtime is not None
+            assert runtime["effective_revision"] == expected.revision
+            assert runtime["revision"] == store.get().revision
+            assert runtime["enable_otel"] is False
+            assert runtime["error"] is None
         finally:
             await host.stop()
         assert settings_file.read_bytes() == original_bytes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "legacy_payload", [True, False], ids=["legacy-payload", "host-startup-baseline"]
+)
+async def test_supervisor_replacement_matches_observability_get(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    unused_tcp_port_factory,
+    legacy_observability_host,
+    legacy_payload: bool,
+) -> None:
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from ...api.routers.observability_settings import get_observability_settings
+    from ...core import observability_settings_store
+    from .. import supervisor_host
+
+    queue = "otel_max_queue_size"
+    batch = "otel_max_export_batch_size"
+    startup = {
+        "XINFERENCE_ENABLE_OTEL": "false",
+        "XINFERENCE_OTEL_MAX_QUEUE_SIZE": "8192",
+    }
+    _report_supervisor_observability(monkeypatch, legacy_payload=legacy_payload)
+    monkeypatch.setattr(supervisor_host, "STARTUP_TIMEOUT", 300)
+    with legacy_observability_host(startup) as api_host:
+        store = api_host.observability_store
+        monkeypatch.setattr(
+            observability_settings_store,
+            "create_observability_settings_store",
+            lambda path: store,
+        )
+        host = api_host.supervisor_host = SupervisorHost(
+            {"supervisor_address": f"127.0.0.1:{unused_tcp_port_factory()}"},
+            tmp_path,
+            api_host.settings_store,
+        )
+        api_host.active = SimpleNamespace(
+            observability={"revision": store.get().revision, "enable_otel": False}
+        )
+        environment = {
+            **os.environ,
+            **startup,
+            "XINFERENCE_HOME": str(tmp_path / "home"),
+            "XINFERENCE_SYSTEM_SETTINGS_PATH": store.path,
+            "XINFERENCE_EXTENSIONS": "",
+        }
+        if not legacy_payload:
+            # CLI initialization can have applied a saved queue before spawning.
+            environment["XINFERENCE_OTEL_MAX_QUEUE_SIZE"] = "16384"
+
+        app = FastAPI()
+        path = "/v1/cluster/observability_settings"
+        app.add_api_route(path, get_observability_settings, methods=["GET"])
+        app.state.observability_settings_store = (
+            observability_settings_store.ObservabilitySettingsStore(
+                store.path, environ=dict(startup)
+            )
+        )
+        try:
+            await host.start(environment)
+            saved = store.get().to_dict()
+            saved["opentelemetry"].update({queue: 2**53, batch: 4096})
+            with monkeypatch.context() as legacy_environment:
+                legacy_environment.setitem(
+                    sys.modules, "xinference.constants", SimpleNamespace()
+                )
+                pending = api_host.observability_settings("save", saved)
+            assert pending["restart_components"] == ["supervisor", "api"]
+            settings_file = Path(store.path)
+            original_bytes = settings_file.read_bytes()
+
+            operation = host.create()
+            assert host.operation_task is not None
+            await host.operation_task
+            result = host.handle(
+                "supervisor-get", {"operation_id": operation["operation_id"]}
+            )
+            assert result["status"] == "succeeded", result
+            assert result["target_pid"] != result["source_pid"]
+
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                response = await client.get(path)
+            assert response.status_code == 200, response.text
+            public = response.json()
+            settings = public["opentelemetry"]
+            assert (settings[queue], settings[batch]) == (8192, 4096)
+            assert host.active is not None
+            runtime = host.active.observability
+            assert runtime is not None
+            assert tuple(runtime["queue_and_batch"]) == (
+                settings[queue],
+                settings[batch],
+            )
+            assert runtime["revision"] == store.get().revision
+            assert public["restart_components"] == ["api"]
+            assert settings_file.read_bytes() == original_bytes
+        finally:
+            await host.stop()
 
 
 @pytest.mark.asyncio

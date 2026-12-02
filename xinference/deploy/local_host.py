@@ -169,7 +169,10 @@ class LocalHost(APIHost):
         ):
             raise RuntimeError("Local cluster failed its startup health check")
         host = self.supervisor_host = SupervisorHost(
-            self.configuration, self.directory, self.settings_store
+            self.configuration,
+            self.directory,
+            self.settings_store,
+            observability_store=self.observability_store,
         )
         (self.directory / "start_supervisor.py").write_text(START_SUPERVISOR)
         host.gateway = await xo.actor_ref(

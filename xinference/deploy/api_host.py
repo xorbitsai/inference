@@ -546,7 +546,10 @@ class APIHost:
             from .supervisor_host import SupervisorHost
 
             self.supervisor_host = SupervisorHost(
-                self.configuration, self.directory, self.settings_store
+                self.configuration,
+                self.directory,
+                self.settings_store,
+                observability_store=self.observability_store,
             )
             await self.supervisor_host.start(environment)
         self.active = await self.spawn(sys.executable, environment)

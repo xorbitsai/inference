@@ -13,7 +13,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
 import xoscar as xo
 
@@ -27,6 +27,9 @@ from .api_host import (
     _wait_process,
 )
 from .process_host import start_process
+
+if TYPE_CHECKING:
+    from ..core.observability_settings_store import ObservabilitySettingsStore
 
 logger = logging.getLogger(__name__)
 START_SUPERVISOR = "from xinference.deploy.supervisor_worker import main\nmain()\n"
@@ -46,11 +49,19 @@ class SupervisorProcess:
 
 
 class SupervisorHost:
-    def __init__(self, configuration, directory: Path, settings_store):
+    def __init__(
+        self,
+        configuration,
+        directory: Path,
+        settings_store,
+        *,
+        observability_store: Optional["ObservabilitySettingsStore"] = None,
+    ):
         self.configuration = configuration
         self.address = configuration["supervisor_address"]
         self.directory = directory
         self.settings_store = settings_store
+        self.observability_store = observability_store
         self.pool: Any = None
         self.gateway: Any = None
         self.active: Optional[SupervisorProcess] = None
@@ -97,6 +108,10 @@ class SupervisorHost:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
             listener.bind(("127.0.0.1", 0))
             address = f"127.0.0.1:{listener.getsockname()[1]}"
+        observability_store = (
+            self.observability_store
+            or create_observability_settings_store(self.settings_store.path)
+        )
         path = self.directory / ("supervisor-" + identity + ".json")
         path.write_text(
             json.dumps(
@@ -104,11 +119,8 @@ class SupervisorHost:
                     "address": address,
                     "service_address": self.address,
                     "settings": self.settings_store.get().to_dict(),
-                    "observability": create_observability_settings_store(
-                        self.settings_store.path
-                    )
-                    .get()
-                    .to_dict(),
+                    "observability": observability_store.get().to_dict(),
+                    "observability_baseline": observability_store.get_startup().to_dict(),
                     "logging_conf": self.configuration.get("logging_conf"),
                     "local_deployment": self.configuration.get("local_deployment"),
                 }

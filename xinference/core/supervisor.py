@@ -418,6 +418,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         standby=False,
         local_deployment=None,
         shared_worker_address=None,
+        *,
+        observability_snapshot_revision=None,
     ):
         from .supervisor_upgrade import SupervisorUpgradeState
 
@@ -426,6 +428,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         self._shared_worker_address = shared_worker_address
         self._local_worker_address = shared_worker_address if local_deployment else None
         self._standby = standby
+        self._observability_snapshot_revision: Optional[str] = (
+            observability_snapshot_revision
+        )
         self._supervisor_prepared = False
         self._supervisor_restored = False
         self._supervisor_activation_prepared = False
@@ -1590,12 +1595,16 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         from .observability_settings_store import observability_runtime_state
         from .supervisor_upgrade import PROTOCOL_VERSION
 
+        observability = observability_runtime_state(self._observability_runtime)
+        if self._observability_snapshot_revision is not None:
+            # The Host compares this with the saved snapshot it sent.
+            observability["revision"] = self._observability_snapshot_revision
         return {
             "protocol": PROTOCOL_VERSION,
             "pid": os.getpid(),
             "version": __version__,
             "ready": self._supervisor_prepared,
-            "observability": observability_runtime_state(self._observability_runtime),
+            "observability": observability,
         }
 
     async def pause_supervisor(self):

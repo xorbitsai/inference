@@ -187,9 +187,11 @@ class ObservabilitySettings:
 
     @property
     def revision(self) -> str:
-        return hashlib.sha256(
-            json.dumps(self.to_dict(), sort_keys=True).encode()
-        ).hexdigest()
+        return self.revision_for(self.to_dict())
+
+    @staticmethod
+    def revision_for(data: Dict[str, Any]) -> str:
+        return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
     def to_dict(self) -> Dict[str, Any]:
         return {"opentelemetry": self.opentelemetry.to_dict()}
@@ -448,28 +450,34 @@ class ObservabilitySettingsStore:
         )
 
     @classmethod
-    def startup_from_host(cls, data: Mapping[str, Any]) -> ObservabilitySettings:
+    def startup_from_host(
+        cls,
+        data: Mapping[str, Any],
+        *,
+        startup: Optional[ObservabilitySettings] = None,
+    ) -> ObservabilitySettings:
+        """Normalize a Host snapshot, using defaults for a startup baseline itself."""
         settings = data.get("opentelemetry")
         if isinstance(settings, Mapping) and has_oversized_otel_ints(settings):
-            # Reuse the environment defaults and queue-size adjustment for the
-            # integer fields of the legacy Host's startup baseline.
-            environ = {
-                name: str(settings[field]) for field, name in _OTEL_INT_ENV.items()
-            }
-            fallback = cls._settings_from_environment(environ).opentelemetry.to_dict()
+            baseline = startup or cls._settings_from_environment({})
             data = {
                 **data,
-                "opentelemetry": {
-                    **settings,
-                    **{field: fallback[field] for field in _OTEL_INT_ENV},
-                },
+                "opentelemetry": cls._replace_oversized_ints(
+                    settings, baseline.opentelemetry
+                ),
             }
         return ObservabilitySettings.from_dict(data)
 
     def replace_oversized_ints(self, settings: Mapping[str, Any]) -> Dict[str, Any]:
         """Use startup values for oversized integers from saved or hosted settings."""
+        return self._replace_oversized_ints(settings, self._startup.opentelemetry)
+
+    @staticmethod
+    def _replace_oversized_ints(
+        settings: Mapping[str, Any], startup: OpenTelemetrySettings
+    ) -> Dict[str, Any]:
         replacements = {
-            field: getattr(self._startup.opentelemetry, field)
+            field: getattr(startup, field)
             for field in _OTEL_INT_ENV
             if _is_oversized_otel_int(settings.get(field))
         }
