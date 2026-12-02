@@ -167,7 +167,7 @@ class MingImageModel(SDAPIDiffusionModelMixin):
         )
         if task != "layer-decompose" and config.get("num_layers") is not None:
             raise ValueError(
-                "num_layers is only supported by Ming-Image-0.1-Design-Layer"
+                "num_layers is only supported for Ming-Image layer decomposition"
             )
         resolution = config.get("resolution")
         width = height = None
