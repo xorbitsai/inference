@@ -1434,32 +1434,42 @@ async def test_log_async_logs_expected_exceptions_without_traceback(caplog):
 
     test_logger = logging.getLogger("xinference.test.log_async.expected")
 
-    class LookupMiss(KeyError):
-        pass
-
-    @log_async(test_logger, expected_exceptions=(LookupMiss,))
-    async def operation(request_id):
-        if request_id == "missing":
-            raise LookupMiss(request_id)
-        raise RuntimeError("tracker unavailable")
+    class Tracker:
+        @log_async(
+            test_logger,
+            is_expected_exception=lambda exc, _self, request_id: (
+                isinstance(exc, KeyError)
+                and exc.args == (request_id,)
+                and request_id == "missing"
+            ),
+        )
+        async def get_progress(self, request_id):
+            if request_id == "broken":
+                raise RuntimeError("tracker unavailable")
+            raise KeyError(request_id)
 
     with caplog.at_level(logging.DEBUG, logger=test_logger.name):
-        with pytest.raises(LookupMiss):
-            await operation("missing")
+        with pytest.raises(KeyError) as miss:
+            await Tracker().get_progress("missing")
+        with pytest.raises(KeyError):
+            await Tracker().get_progress("other")
         with pytest.raises(RuntimeError):
-            await operation("broken")
+            await Tracker().get_progress("broken")
 
+    # The exception itself is re-raised unchanged so it crosses RPC as-is.
+    assert miss.value.args == ("missing",)
     errors = [
         record
         for record in caplog.records
         if record.name == test_logger.name
         and record.xinference_fields["phase"] == "error"
     ]
-    assert [record.levelname for record in errors] == ["DEBUG", "ERROR"]
+    assert [record.levelname for record in errors] == ["DEBUG", "ERROR", "ERROR"]
     assert errors[0].exc_info is None
-    assert errors[0].xinference_fields["error_type"] == "LookupMiss"
+    assert errors[0].xinference_fields["error_type"] == "KeyError"
     assert errors[1].exc_info is not None
-    assert errors[1].xinference_fields["error_type"] == "RuntimeError"
+    assert errors[2].exc_info is not None
+    assert errors[2].xinference_fields["error_type"] == "RuntimeError"
 
 
 def test_log_sync_separates_correlation_and_operation_request_ids(caplog):

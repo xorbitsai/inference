@@ -228,22 +228,17 @@ def callback_for_async_launch(
     logger.debug(f"Model uid: {model_uid} async launch completes.")
 
 
-class CacheOperationNotFound(KeyError):
-    """Raised when a cache/download ``cache_uid`` is unknown to the supervisor.
+def _is_progress_lookup_miss(
+    exc: BaseException, _self: Any, request_id: str, **_kwargs: Any
+) -> bool:
+    """Whether ``exc`` is the progress tracker's lookup miss for ``request_id``.
 
-    Subclasses ``KeyError`` so existing callers that map lookup misses to a
-    404 keep working, while letting the REST layer tell a missing operation
-    apart from the ``RuntimeError``s that mean "conflict" (409).
+    ``log_async`` logs such a miss at DEBUG instead of ERROR with a
+    traceback. The ``KeyError`` itself is re-raised unchanged: a dedicated
+    exception class could not be deserialized by a ``SupervisorGateway``
+    from an older release during a rolling upgrade.
     """
-
-
-class RequestProgressNotFound(KeyError):
-    """Raised when the progress tracker has no record of ``request_id``.
-
-    Subclasses ``KeyError`` so callers that already map lookup misses to a
-    404 keep working with an older Supervisor, while letting the Supervisor
-    log the miss as an expected outcome instead of an error with a traceback.
-    """
+    return isinstance(exc, KeyError) and exc.args == (request_id,)
 
 
 class WorkerNotRegisteredError(Exception):
@@ -5767,7 +5762,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     async def pause_cache_builtin_model(self, cache_uid: str) -> Dict[str, Any]:
         task = self._download_task_store.get(cache_uid)
         if task is None:
-            raise CacheOperationNotFound(cache_uid)
+            raise RuntimeError(f"Cache operation {cache_uid} does not exist")
         if task.get("status") not in ACTIVE_DOWNLOAD_STATUSES:
             raise RuntimeError(
                 f"Cache operation {cache_uid} cannot be paused from "
@@ -5824,7 +5819,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     async def resume_cache_builtin_model(self, cache_uid: str) -> Dict[str, Any]:
         task = self._download_task_store.get(cache_uid)
         if task is None:
-            raise CacheOperationNotFound(cache_uid)
+            raise RuntimeError(f"Cache operation {cache_uid} does not exist")
         if task.get("status") not in RESUMABLE_DOWNLOAD_STATUSES:
             raise RuntimeError(
                 f"Cache operation {cache_uid} cannot be resumed from "
@@ -5904,7 +5899,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 return
             if self._download_task_store.delete(cache_uid):
                 return
-            raise CacheOperationNotFound(cache_uid)
+            raise RuntimeError(f"Cache operation {cache_uid} is not running")
         self._cache_cancel_requested.add(cache_uid)
         try:
             await worker_ref.cancel_cache_model(cache_uid)
@@ -5916,7 +5911,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         """Stop a cache task and remove its task-owned Hub artifacts."""
         task = self._download_task_store.get(cache_uid)
         if task is None:
-            raise CacheOperationNotFound(cache_uid)
+            raise RuntimeError(f"Cache operation {cache_uid} does not exist")
 
         worker_ref = self._cache_uid_to_worker.get(cache_uid)
         if task.get("status") in ACTIVE_DOWNLOAD_STATUSES:
@@ -11575,29 +11570,23 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     def record_metrics(name, op, kwargs):
         record_metrics(name, op, kwargs)
 
-    @log_async(logger=logger, expected_exceptions=(RequestProgressNotFound,))
+    @log_async(logger=logger, is_expected_exception=_is_progress_lookup_miss)
     async def get_progress(self, request_id: str) -> float:
-        try:
-            return await actor_call(
-                self._progress_tracker,
-                "get_progress",
-                request_id,
-                _rpc_operation_request_id=request_id,
-            )
-        except KeyError as e:
-            raise RequestProgressNotFound(request_id) from e
+        return await actor_call(
+            self._progress_tracker,
+            "get_progress",
+            request_id,
+            _rpc_operation_request_id=request_id,
+        )
 
-    @log_async(logger=logger, expected_exceptions=(RequestProgressNotFound,))
+    @log_async(logger=logger, is_expected_exception=_is_progress_lookup_miss)
     async def get_progress_snapshot(self, request_id: str) -> Dict[str, Any]:
-        try:
-            return await actor_call(
-                self._progress_tracker,
-                "get_progress_snapshot",
-                request_id,
-                _rpc_operation_request_id=request_id,
-            )
-        except KeyError as e:
-            raise RequestProgressNotFound(request_id) from e
+        return await actor_call(
+            self._progress_tracker,
+            "get_progress_snapshot",
+            request_id,
+            _rpc_operation_request_id=request_id,
+        )
 
     async def call_collective_manager(
         self, model_uid: str, func_name: str, *args, **kwargs

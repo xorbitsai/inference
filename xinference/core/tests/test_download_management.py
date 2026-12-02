@@ -18,7 +18,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from ..supervisor import CacheOperationNotFound, SupervisorActor
+from ..supervisor import SupervisorActor
 
 
 @pytest.mark.asyncio
@@ -328,6 +328,14 @@ async def test_cancel_worker_failure_keeps_task_and_clears_request_flag():
     assert "cache-qwen" not in supervisor._cache_cancel_requested
 
 
+def _assert_builtin_not_found_error(exc_info, cache_uid: str):
+    # A custom exception class could not be deserialized by a
+    # SupervisorGateway from an older release during a rolling upgrade, so
+    # the REST layer matches this built-in error by its original arguments.
+    assert type(exc_info.value) is RuntimeError
+    assert exc_info.value.args == (f"Cache operation {cache_uid} does not exist",)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["pause", "resume", "delete"])
 async def test_unknown_cache_operation_raises_not_found(method):
@@ -336,10 +344,11 @@ async def test_unknown_cache_operation_raises_not_found(method):
     supervisor._download_task_store.get.return_value = None
     supervisor._cache_uid_to_worker = {}
 
-    with pytest.raises(CacheOperationNotFound, match="cache-missing"):
+    with pytest.raises(RuntimeError) as exc_info:
         await getattr(SupervisorActor, f"{method}_cache_builtin_model")(
             supervisor, "cache-missing"
         )
+    _assert_builtin_not_found_error(exc_info, "cache-missing")
 
 
 @pytest.mark.asyncio
@@ -350,8 +359,10 @@ async def test_cancel_unknown_cache_operation_raises_not_found():
     supervisor._cache_uid_to_worker = {}
     supervisor._cache_uid_to_task = {}
 
-    with pytest.raises(CacheOperationNotFound, match="cache-missing"):
+    with pytest.raises(RuntimeError) as exc_info:
         await SupervisorActor.cancel_cache_builtin_model(supervisor, "cache-missing")
+    assert type(exc_info.value) is RuntimeError
+    assert exc_info.value.args == ("Cache operation cache-missing is not running",)
 
 
 @pytest.mark.asyncio

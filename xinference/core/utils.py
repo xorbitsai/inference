@@ -22,7 +22,7 @@ import sys
 import uuid
 import weakref
 from enum import Enum
-from typing import Any, Dict, Generator, List, Optional, Set, Tuple, Type, Union
+from typing import Any, Callable, Dict, Generator, List, Optional, Set, Tuple, Union
 
 import orjson
 from packaging.markers import Marker
@@ -145,12 +145,15 @@ def log_async(
     log_exception=True,
     wrap_result: bool = True,
     own_result: bool = False,
-    expected_exceptions: Tuple[Type[Exception], ...] = (),
+    is_expected_exception: Optional[Callable[..., bool]] = None,
 ):
-    # Exceptions of the listed types are logged at ``level`` without a
-    # traceback: the caller treats them as a normal outcome, such as a lookup
-    # miss that the REST layer maps to a 404. Other exceptions keep the
-    # ``log_exception`` behaviour.
+    # ``is_expected_exception(exc, *args, **kwargs)`` is called with the
+    # exception and the arguments of the decorated call. Exceptions it
+    # accepts are logged at ``level`` without a traceback because the caller
+    # treats them as a normal outcome, such as a lookup miss that the REST
+    # layer maps to a 404. The exception itself is re-raised unchanged so it
+    # crosses RPC as-is. Other exceptions keep the ``log_exception``
+    # behaviour.
     import time
     from functools import wraps
     from inspect import signature
@@ -243,7 +246,9 @@ def log_async(
                     "elapsed_ms": round(elapsed * 1000, 3),
                     "error_type": type(e).__name__,
                 }
-                if log_exception and not isinstance(e, expected_exceptions):
+                if log_exception and not (
+                    is_expected_exception and is_expected_exception(e, *args, **kwargs)
+                ):
                     logger.error(
                         message,
                         exc_info=True,

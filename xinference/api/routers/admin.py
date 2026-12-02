@@ -173,6 +173,25 @@ def _operation_not_found(kind: str, operation_id: str) -> HTTPException:
     )
 
 
+def _is_cache_operation_not_found(
+    error: BaseException, cache_uid: str, *, running: bool = False
+) -> bool:
+    """Match the Supervisor's built-in ``RuntimeError`` for a missing operation.
+
+    The Supervisor keeps raising ``RuntimeError`` instead of a dedicated
+    subclass so that a ``SupervisorGateway`` from an older release can still
+    deserialize the error during a rolling upgrade. Only the message for the
+    requested UID counts as "not found"; other ``RuntimeError``s are state
+    conflicts. ``running`` selects the cancel variant ("is not running").
+    """
+    expected = f"Cache operation {cache_uid} "
+    if running:
+        expected += "is not running"
+    else:
+        expected += "does not exist"
+    return isinstance(error, RuntimeError) and error.args == (expected,)
+
+
 async def _get_service_relaunch(operation_id: str, command: str) -> JSONResponse:
     from ...deploy.api_host import host_request
 
@@ -519,15 +538,13 @@ async def cancel_cache_model(
     cache_uid: str,
     api: "RESTfulAPI" = Depends(get_api),
 ) -> JSONResponse:
-    from ...core.supervisor import CacheOperationNotFound
-
     try:
         supervisor_ref = await api._get_supervisor_ref()
         await supervisor_ref.cancel_cache_builtin_model(cache_uid)
         return JSONResponse(content=None)
-    except CacheOperationNotFound:
-        raise _operation_not_found("Cache", cache_uid)
     except RuntimeError as e:
+        if _is_cache_operation_not_found(e, cache_uid, running=True):
+            raise _operation_not_found("Cache", cache_uid) from e
         raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
         logger.error(e, exc_info=True)
@@ -538,15 +555,13 @@ async def delete_cache_download(
     cache_uid: str,
     api: "RESTfulAPI" = Depends(get_api),
 ) -> JSONResponse:
-    from ...core.supervisor import CacheOperationNotFound
-
     try:
         supervisor_ref = await api._get_supervisor_ref()
         result = await supervisor_ref.delete_cache_builtin_model(cache_uid)
         return JSONResponse(content=result)
-    except CacheOperationNotFound:
-        raise _operation_not_found("Cache", cache_uid)
     except RuntimeError as e:
+        if _is_cache_operation_not_found(e, cache_uid):
+            raise _operation_not_found("Cache", cache_uid) from e
         raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -559,15 +574,13 @@ async def pause_cache_model(
     cache_uid: str,
     api: "RESTfulAPI" = Depends(get_api),
 ) -> JSONResponse:
-    from ...core.supervisor import CacheOperationNotFound
-
     try:
         supervisor_ref = await api._get_supervisor_ref()
         result = await supervisor_ref.pause_cache_builtin_model(cache_uid)
         return JSONResponse(content=result)
-    except CacheOperationNotFound:
-        raise _operation_not_found("Cache", cache_uid)
     except RuntimeError as e:
+        if _is_cache_operation_not_found(e, cache_uid):
+            raise _operation_not_found("Cache", cache_uid) from e
         raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
         logger.error(e, exc_info=True)
@@ -578,15 +591,13 @@ async def resume_cache_model(
     cache_uid: str,
     api: "RESTfulAPI" = Depends(get_api),
 ) -> JSONResponse:
-    from ...core.supervisor import CacheOperationNotFound
-
     try:
         supervisor_ref = await api._get_supervisor_ref()
         result = await supervisor_ref.resume_cache_builtin_model(cache_uid)
         return JSONResponse(content=result)
-    except CacheOperationNotFound:
-        raise _operation_not_found("Cache", cache_uid)
     except RuntimeError as e:
+        if _is_cache_operation_not_found(e, cache_uid):
+            raise _operation_not_found("Cache", cache_uid) from e
         raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
         logger.error(e, exc_info=True)

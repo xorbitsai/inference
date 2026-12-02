@@ -15,7 +15,6 @@ from starlette.requests import Request
 from xoscar.utils import get_next_port
 
 from ...core.rpc_context import RPC_METADATA_KEY
-from ...core.supervisor import RequestProgressNotFound
 from ...core.supervisor_upgrade import SupervisorGateway
 from ..restful_api import RESTfulAPI
 from ..routers.images import register_routes
@@ -168,12 +167,9 @@ async def test_progress_and_interrupt(api):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "error", [KeyError("missing"), RequestProgressNotFound("missing")]
-)
-async def test_progress_returns_404_for_unknown_request(api, error):
+async def test_progress_returns_404_for_unknown_request(api):
     supervisor = api._get_supervisor_ref.return_value
-    supervisor.get_progress = AsyncMock(side_effect=error)
+    supervisor.get_progress = AsyncMock(side_effect=KeyError("missing"))
     with pytest.raises(HTTPException) as exc_info:
         await api.sdapi_progress(request(query=b"request_id=missing"))
     assert exc_info.value.status_code == 404
