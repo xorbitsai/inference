@@ -862,18 +862,48 @@ def _snapshot_replica_gpu_children(pids: set, device_indices: list) -> set:
     return descendants & gpu_pids
 
 
-def _gpus_held_only_by(device_indices: list, pids: set) -> bool:
-    """Return True if every process on the given GPUs is this process, one of
-    ``pids`` or a descendant of ``pids``.
+def _gpus_reclaimed_or_held_only_by(device_indices: list, pids: set) -> bool:
+    """Return True if nothing but this process, ``pids`` and their descendants
+    can still hold VRAM on the given GPUs.
 
-    Returns False if that cannot be established: the process query of a
-    device failed, or NVML lists no process at all (no PID visibility, e.g.
-    inside a container).
+    Each GPU is judged on its own. It is either back at the ready ratio, or
+    its process list was read successfully, is not empty and names only those
+    processes. A busy GPU without a visible owner settles nothing (no PID
+    visibility, e.g. inside a container), and neither does a failed query.
     """
-    gpu_pids, complete = _query_gpu_occupying_pids(device_indices)
-    if not complete or not gpu_pids:
+    try:
+        import pynvml
+
+        pynvml.nvmlInit()
+    except Exception:
         return False
-    return gpu_pids <= {os.getpid()} | set(pids) | _descendant_pids(pids)
+    known: Optional[set] = None
+    try:
+        for idx in device_indices:
+            try:
+                h = pynvml.nvmlDeviceGetHandleByIndex(int(idx))
+                info = pynvml.nvmlDeviceGetMemoryInfo(h)
+                if info.free / info.total >= _VRAM_READY_RATIO:
+                    continue
+                gpu_pids = {
+                    pro.pid
+                    for pro in pynvml.nvmlDeviceGetComputeRunningProcesses(h)
+                    if pro.pid
+                }
+            except Exception:
+                return False
+            if not gpu_pids:
+                return False
+            if known is None:
+                known = {os.getpid()} | set(pids) | _descendant_pids(pids)
+            if not gpu_pids <= known:
+                return False
+    finally:
+        try:
+            pynvml.nvmlShutdown()
+        except Exception:
+            pass
+    return True
 
 
 async def _wait_vram_reclaim_after_terminate(
@@ -1794,13 +1824,13 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                         try:
                             await asyncio.sleep(1.0)
                             _free_ratio = _snapshot_gpu_free_ratio(_recover_gpu_idx)
-                            _other_pids: set = {os.getpid()}
-                            _other_model_pids: set = set()
-                            for _uid, _pids in self._model_uid_to_subpool_pids.items():
-                                _other_pids.update(_pids)
-                                if _uid != model_uid:
-                                    _other_model_pids.update(_pids)
                             if 0 <= _free_ratio < _VRAM_READY_RATIO:
+                                _other_pids: set = {os.getpid()}
+                                for (
+                                    _uid,
+                                    _pids,
+                                ) in self._model_uid_to_subpool_pids.items():
+                                    _other_pids.update(_pids)
                                 _killed = await _kill_orphan_gpu_pids(
                                     _recover_gpu_idx,
                                     _other_pids,
@@ -1821,11 +1851,20 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                                 if _free_ratio < 0 or _free_ratio >= _VRAM_READY_RATIO:
                                     break
                                 # The device-wide ratio also counts the VRAM
-                                # of other models on these GPUs. Once they
-                                # are the only processes left there, nothing
-                                # of the dead replica remains to wait for.
+                                # of other models on these GPUs. Once every
+                                # GPU is reclaimed or left to them alone,
+                                # nothing of the dead replica remains to wait
+                                # for. Models can register during the wait.
+                                _other_model_pids = {
+                                    _pid
+                                    for _uid, _pids in (
+                                        self._model_uid_to_subpool_pids.items()
+                                    )
+                                    if _uid != model_uid
+                                    for _pid in _pids
+                                }
                                 if await asyncio.to_thread(
-                                    _gpus_held_only_by,
+                                    _gpus_reclaimed_or_held_only_by,
                                     _recover_gpu_idx,
                                     _other_model_pids,
                                 ):

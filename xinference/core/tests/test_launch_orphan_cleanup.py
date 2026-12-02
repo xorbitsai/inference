@@ -26,7 +26,8 @@ Tests cover:
 - _snapshot_replica_gpu_children: GPU-owning child / no PID visibility /
   failed device query
 - _terminate_model: waits for a reparented child that still owns VRAM
-- _gpus_held_only_by / recover_sub_pool: a GPU shared with other models
+- _gpus_reclaimed_or_held_only_by / recover_sub_pool: GPUs shared with
+  other models, judged per device
 """
 
 from unittest.mock import MagicMock, patch
@@ -564,30 +565,77 @@ async def test_terminate_waits_for_reparented_gpu_child(
         _stop_replica_with_child(replica, child)
 
 
-def test_gpus_held_only_by():
-    import os
+class _FakeNvml:
+    """Stand-in for pynvml. ``devices`` maps a device index to its free VRAM
+    ratio and its process list. Both can be callables, and a list given as an
+    exception makes that query fail."""
 
-    from xinference.core.worker import _gpus_held_only_by
+    def __init__(self, devices):
+        self.devices = devices
+
+    @staticmethod
+    def _value(value):
+        return value() if callable(value) else value
+
+    def nvmlInit(self):
+        pass
+
+    def nvmlShutdown(self):
+        pass
+
+    def nvmlDeviceGetCount(self):
+        return len(self.devices)
+
+    def nvmlDeviceGetHandleByIndex(self, index):
+        return index
+
+    def nvmlDeviceGetMemoryInfo(self, handle):
+        free = self._value(self.devices[handle]["free"])
+        if isinstance(free, Exception):
+            raise free
+        return MagicMock(free=free * 1000, total=1000)
+
+    def nvmlDeviceGetComputeRunningProcesses(self, handle):
+        pids = self._value(self.devices[handle]["pids"])
+        if isinstance(pids, Exception):
+            raise pids
+        return [MagicMock(pid=pid) for pid in pids]
+
+
+def test_gpus_reclaimed_or_held_only_by():
+    import os
+    import sys
+
+    from xinference.core.worker import _gpus_reclaimed_or_held_only_by
 
     other, other_child = _spawn_replica_with_child()
+    known = {other.pid}
+
+    def _check(devices, pids=known):
+        with patch.dict(sys.modules, {"pynvml": _FakeNvml(devices)}):
+            return _gpus_reclaimed_or_held_only_by(sorted(devices), pids)
+
     try:
-        with patch("xinference.core.worker._query_gpu_occupying_pids") as query:
-            # Another model, its engine child and this process are known.
-            query.return_value = ({other.pid, other_child.pid, os.getpid()}, True)
-            assert _gpus_held_only_by([0], {other.pid}) is True
-            # One process that nobody accounts for is enough to say no.
-            query.return_value = ({other_child.pid, 4242}, True)
-            assert _gpus_held_only_by([0], {other.pid}) is False
-            # A child is not attributed to a model that does not own it.
-            query.return_value = ({other_child.pid}, True)
-            assert _gpus_held_only_by([0], {4242}) is False
-            # A failed device query or no PID visibility settles nothing.
-            query.return_value = ({other.pid}, False)
-            assert _gpus_held_only_by([0, 1], {other.pid}) is False
-            query.return_value = (set(), True)
-            assert _gpus_held_only_by([0], {other.pid}) is False
+        # Another model, its engine child and this process are known.
+        busy = {"free": 0.6, "pids": {other.pid, other_child.pid, os.getpid()}}
+        assert _check({0: busy}) is True
+        # One process that nobody accounts for is enough to say no.
+        assert _check({0: {"free": 0.6, "pids": {other_child.pid, 4242}}}) is False
+        # A child is not attributed to a model that does not own it.
+        assert _check({0: {"free": 0.6, "pids": {other_child.pid}}}, {4242}) is False
+        # Each GPU is judged on its own: a busy GPU with an empty list (no PID
+        # visibility) or a failed query settles nothing, whatever GPU 0 shows.
+        assert _check({0: busy, 1: {"free": 0.25, "pids": set()}}) is False
+        failed = RuntimeError("NVML_ERROR_UNKNOWN")
+        assert _check({0: busy, 1: {"free": 0.25, "pids": failed}}) is False
+        assert _check({0: busy, 1: {"free": failed, "pids": set()}}) is False
+        # A reclaimed GPU needs no owner.
+        assert _check({0: busy, 1: {"free": 0.95, "pids": set()}}) is True
+        assert _check({0: busy, 1: {"free": 0.95, "pids": {4242}}}) is True
     finally:
         _stop_replica_with_child(other, other_child)
+    with patch.dict(sys.modules, {"pynvml": None}):
+        assert _gpus_reclaimed_or_held_only_by([0], known) is False
 
 
 class _RecoverOnSharedGpuWorker:
@@ -633,20 +681,31 @@ async def _async_noop(*args, **kwargs):
     return None
 
 
-def _patch_recover_gpu_views(monkeypatch, gpu_pids, ratio):
+def _patch_recover_nvml(monkeypatch, devices, on_reading=None):
+    """Simulate NVML for a recovery and return the list of free-ratio
+    readings the recovery takes. ``on_reading(n)`` runs before the n-th one."""
+    import sys
+
     import xinference.core.worker as worker_module
+
+    readings = []
+    snapshot = worker_module._snapshot_gpu_free_ratio
+
+    def _counted_snapshot(device_indices):
+        if on_reading is not None:
+            on_reading(len(readings) + 1)
+        readings.append(snapshot(device_indices))
+        return readings[-1]
 
     async def _no_orphans(*args, **kwargs):
         return []
 
+    monkeypatch.setitem(sys.modules, "pynvml", _FakeNvml(devices))
     monkeypatch.setattr(worker_module, "check_control_session", _async_noop)
     monkeypatch.setattr(worker_module, "_strip_test_envs", lambda args: (args, set()))
-    monkeypatch.setattr(worker_module, "_parse_gpu_indices", lambda gpu_idx: [0, 1])
     monkeypatch.setattr(worker_module, "_kill_orphan_gpu_pids", _no_orphans)
-    monkeypatch.setattr(worker_module, "_snapshot_gpu_free_ratio", ratio)
-    monkeypatch.setattr(
-        worker_module, "_query_gpu_occupying_pids", lambda devices: (gpu_pids(), True)
-    )
+    monkeypatch.setattr(worker_module, "_snapshot_gpu_free_ratio", _counted_snapshot)
+    return readings
 
 
 @pytest.mark.asyncio
@@ -654,18 +713,16 @@ async def test_recover_does_not_wait_for_vram_of_other_models(monkeypatch):
     """The GPUs stay below the ready ratio only because another model uses
     them. Its processes are all that is left there, so the crashed replica
     is recovered without running into the reclaim timeout."""
-    import time
-
     from xinference.core.worker import WorkerActor
 
     other, other_child = _spawn_replica_with_child()
-    polls = []
-
-    def _ratio(devices):
-        polls.append(time.monotonic())
-        return 0.6
-
-    _patch_recover_gpu_views(monkeypatch, lambda: {other.pid, other_child.pid}, _ratio)
+    readings = _patch_recover_nvml(
+        monkeypatch,
+        {
+            0: {"free": 0.6, "pids": {other.pid}},
+            1: {"free": 0.7, "pids": {other_child.pid}},
+        },
+    )
     worker = _RecoverOnSharedGpuWorker(other.pid)
     try:
         await WorkerActor.recover_sub_pool(worker, "addr-1")
@@ -674,34 +731,70 @@ async def test_recover_does_not_wait_for_vram_of_other_models(monkeypatch):
 
     assert worker.recovered
     # One reading before the orphan scan and one in the wait loop.
-    assert len(polls) == 2
+    assert readings == [0.6, 0.6]
+
+
+@pytest.mark.asyncio
+async def test_recover_waits_for_busy_gpu_without_visible_owner(monkeypatch):
+    """GPU 0 lists a healthy model, GPU 1 is busy with an empty process list.
+    The process on GPU 0 says nothing about GPU 1, so the recovery waits
+    until GPU 1 is reclaimed and then starts although GPU 0 stays in use."""
+    from xinference.core.worker import WorkerActor
+
+    other, other_child = _spawn_replica_with_child()
+    gpu1 = {"free": 0.25, "pids": set()}
+
+    def _on_reading(n):
+        if n == 3:
+            gpu1["free"] = 0.95
+
+    readings = _patch_recover_nvml(
+        monkeypatch,
+        {0: {"free": 0.6, "pids": {other.pid, other_child.pid}}, 1: gpu1},
+        _on_reading,
+    )
+    worker = _RecoverOnSharedGpuWorker(other.pid)
+    try:
+        await WorkerActor.recover_sub_pool(worker, "addr-1")
+    finally:
+        _stop_replica_with_child(other, other_child)
+
+    assert worker.recovered
+    assert readings == [0.25, 0.25, 0.6]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("registered", [False, True], ids=["dropped", "registered"])
 async def test_recover_waits_for_leftover_of_dead_replica(monkeypatch, registered):
-    """A process of the dead replica is still on the GPU next to another
+    """A process of the dead replica is still on a GPU next to another
     model. The recovery keeps waiting until it is gone, whether or not the
     dead replica is still registered."""
     from xinference.core.worker import WorkerActor
 
     other, other_child = _spawn_replica_with_child()
     leftover = _spawn_sleeper()
-    polls = []
+    alive = []
 
-    def _ratio(devices):
-        polls.append(leftover.poll() is None)
-        if len(polls) == 3:
+    def _on_reading(n):
+        alive.append(leftover.poll() is None)
+        if n == 3:
             _stop(leftover)
-        return 0.6
 
-    def _gpu_pids():
-        pids = {other.pid, other_child.pid}
-        if leftover.poll() is None:
-            pids.add(leftover.pid)
-        return pids
+    def _gpu1_pids():
+        return (
+            {other_child.pid, leftover.pid}
+            if leftover.poll() is None
+            else {other_child.pid}
+        )
 
-    _patch_recover_gpu_views(monkeypatch, _gpu_pids, _ratio)
+    readings = _patch_recover_nvml(
+        monkeypatch,
+        {
+            0: {"free": 0.6, "pids": {other.pid}},
+            1: {"free": 0.6, "pids": _gpu1_pids},
+        },
+        _on_reading,
+    )
     worker = _RecoverOnSharedGpuWorker(
         other.pid, dead_replica_pids={leftover.pid} if registered else None
     )
@@ -714,4 +807,40 @@ async def test_recover_waits_for_leftover_of_dead_replica(monkeypatch, registere
     assert worker.recovered
     # It was still there at the second reading, so the wait went on, and the
     # recovery started on the reading that saw it gone.
-    assert polls == [True, True, True]
+    assert alive == [True, True, True]
+    assert len(readings) == 3
+
+
+@pytest.mark.asyncio
+async def test_recover_sees_model_registered_during_the_wait(monkeypatch):
+    """While the recovery waits for a leftover, the worker registers a new
+    model on that GPU. The recovery starts on the reading that finds only
+    registered models, not at the end of the timeout."""
+    from xinference.core.worker import WorkerActor
+
+    other, other_child = _spawn_replica_with_child()
+    leftover = _spawn_sleeper()
+    newcomer = _spawn_sleeper()
+    gpu1 = {"free": 0.6, "pids": {leftover.pid}}
+    worker = _RecoverOnSharedGpuWorker(other.pid)
+
+    def _on_reading(n):
+        if n == 3:
+            _stop(leftover)
+            gpu1["pids"] = {newcomer.pid}
+            worker._model_uid_to_subpool_pids["new-0"] = {newcomer.pid}
+
+    readings = _patch_recover_nvml(
+        monkeypatch,
+        {0: {"free": 0.6, "pids": {other.pid, other_child.pid}}, 1: gpu1},
+        _on_reading,
+    )
+    try:
+        await WorkerActor.recover_sub_pool(worker, "addr-1")
+    finally:
+        _stop(leftover)
+        _stop(newcomer)
+        _stop_replica_with_child(other, other_child)
+
+    assert worker.recovered
+    assert len(readings) == 3
