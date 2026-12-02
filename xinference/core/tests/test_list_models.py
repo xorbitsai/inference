@@ -1,3 +1,4 @@
+# CI: linux
 import asyncio
 import itertools
 import time as time_module
@@ -47,6 +48,7 @@ class DummySupervisor:
     def __init__(self, address: str, workers: Dict[str, Any]):
         self.address = address
         self._worker_address_to_worker = dict(workers)
+        self._pd_model_mapping: Dict[str, Any] = {}
         self._model_uid_to_replica_info: Dict[str, ReplicaInfo] = {}
         self._list_models_cache: Dict[str, Dict[str, Dict[str, Any]]] = {}
         self._list_models_result_cache: Dict[str, Dict[str, Any]] = {}
@@ -179,27 +181,36 @@ async def test_list_models_drops_stale_uid_without_replica_info():
 
 
 @pytest.mark.asyncio
-async def test_list_models_returns_healthy_models():
+@pytest.mark.parametrize("pd_enabled", [False, True])
+async def test_list_models_returns_healthy_models(pd_enabled):
     address = "127.0.0.1:1234"
     worker = _DummyWorker(
         {
             build_replica_model_uid("qwen3", 0): {
                 "model_name": "qwen3",
                 "model_type": "LLM",
+                "model_ability": ["chat", "decision"],
             },
             build_replica_model_uid("qwen3", 1): {
                 "model_name": "qwen3",
                 "model_type": "LLM",
+                "model_ability": ["chat", "decision"],
             },
         }
     )
     supervisor = DummySupervisor(address, {address: worker})
     supervisor._model_uid_to_replica_info["qwen3"] = _replica_info(2)
 
+    if pd_enabled:
+        supervisor._pd_model_mapping["qwen3"] = object()
+
     result = await supervisor.list_models()
 
     assert set(result) == {"qwen3"}
     assert result["qwen3"]["replica"] == 2
+    assert result["qwen3"]["model_ability"] == (
+        ["chat"] if pd_enabled else ["chat", "decision"]
+    )
 
 
 @pytest.mark.asyncio
