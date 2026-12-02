@@ -2204,11 +2204,9 @@ class RESTfulAPI(CancelMixin):
         if self._advanced_auth_service:
             from .oauth2.advanced.routes import register_advanced_auth_routes
 
+            # Security/rate-limit admin routes are registered by
+            # register_advanced_auth_routes; do not register them twice.
             register_advanced_auth_routes(self)
-
-            from .oauth2.advanced.security_routes import register_security_routes
-
-            register_security_routes(self)
 
             from ..constants import XINFERENCE_OIDC_ENABLED
 
@@ -2884,6 +2882,11 @@ class RESTfulAPI(CancelMixin):
         except InitialModelLaunchStopping as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except Exception as e:
+            # Match the original RPC arguments, which exclude xoscar's prefix.
+            if isinstance(e, ValueError) and e.args == (
+                f"No initial launch in progress for model {model_uid}",
+            ):
+                raise HTTPException(status_code=409, detail=str(e)) from e
             logger.error(str(e), exc_info=True)
             raise HTTPException(status_code=500, detail=str(e))
         return JSONResponse(content=None)
@@ -5614,6 +5617,10 @@ class RESTfulAPI(CancelMixin):
             raise HTTPException(status_code=409, detail=err_str)
         except HTTPException:
             raise
+        except InvalidModelRequestError as e:
+            raise InferenceRequestRejected(
+                400, e.client_message, reason="invalid_model_request"
+            ) from e
         except Exception as e:
             e = await self._get_model_last_error(model_ref.uid, e)
             logger.error(e, exc_info=True)
@@ -5929,7 +5936,15 @@ class RESTfulAPI(CancelMixin):
             }
 
         except Exception as e:
-            report_stream_failure(request, e, FailureOrigin.MODEL_GENERATOR)
+            report_stream_failure(
+                request,
+                e,
+                (
+                    FailureOrigin.CLIENT
+                    if isinstance(e, InvalidModelRequestError)
+                    else FailureOrigin.MODEL_GENERATOR
+                ),
+            )
             yield {
                 "event": "error",
                 "data": json.dumps(
@@ -7306,7 +7321,9 @@ class RESTfulAPI(CancelMixin):
             }
             return JSONResponse(content=result)
         except KeyError as e:
-            raise HTTPException(status_code=400, detail=str(e))
+            raise HTTPException(
+                status_code=404, detail=f"Request operation {request_id} not found"
+            ) from e
         except Exception as e:
             logger.error(e, exc_info=True)
             raise HTTPException(status_code=500, detail=str(e))

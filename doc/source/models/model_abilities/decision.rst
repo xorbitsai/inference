@@ -5,14 +5,51 @@ Decision Models (Experimental)
 
 .. versionadded:: v5.0.0
 
-A decision model answers several named questions about the same input. Clef Flash accepts a string, a JSON object or array, and one optional PNG, JPEG, or WebP image as a base64 data URL. It returns a yes/no probability, a choice with option probabilities, or a score over ordered levels.
+Decision models answer several named questions about the same input through ``/v1/systemone``. They accept text or structured JSON and optionally one PNG, JPEG, or WebP image as a Base64 data URL. They return yes/no probabilities, choices with option probabilities, or scores over ordered levels.
+
+Built-in Decision models
+------------------------
+
+.. list-table::
+   :header-rows: 1
+
+   * - Model
+     - Size
+     - Engine
+   * - :ref:`clef-flash <models_decision_clef-flash>`
+     - 9B
+     - vLLM, SGLang, Transformers, llama.cpp, MLX
+   * - :ref:`clef-omni <models_decision_clef-omni>`
+     - 30B-A3B
+     - vLLM
+   * - :ref:`d3 <models_decision_d3>`
+     - 27B
+     - vLLM
+   * - :ref:`d3-flash <models_decision_d3-flash>`
+     - 9B
+     - vLLM
+   * - :ref:`d3-mini <models_decision_d3-mini>`
+     - 4B
+     - vLLM
+   * - :ref:`d3-nano <models_decision_d3-nano>`
+     - 2B
+     - vLLM
+   * - :ref:`d3-lite <models_decision_d3-lite>`
+     - 0.8B
+     - vLLM
+   * - :ref:`d3-edge <models_decision_d3-edge>`
+     - 0.6B
+     - vLLM
+
+Clef Omni and the D3 family use vLLM 0.34.x on Linux with one GPU per replica.
 
 Launch the model
 ----------------
 
 .. code-block:: console
 
-   xinference launch --model-type decision --model-name clef-flash --model-engine vLLM
+   xinference launch --model-type decision --model-name d3-edge --model-engine vLLM
+   xinference launch --model-type decision --model-name clef-omni --model-engine vLLM
 
 Clef Flash supports the following engines. Xinference can install their dependencies in the model's virtual environment.
 
@@ -42,6 +79,18 @@ For SGLang, the static GPU memory fraction for weights and caches defaults to 0.
 
 The GGUF vision projector is required for images. The built-in GGUF registration downloads it with the weights. For a local GGUF path, place the projector next to the weights.
 
+Choose quantization
+-------------------
+
+In the Web UI, select the model engine, model format, and quantization in the Decision launch dialog. The choices come from the model registration. Clef Flash offers Q4_K_M with llama.cpp and 8bit with MLX.
+
+On vLLM, D3 27B offers the prequantized ``fp8`` checkpoint. Its weights are about 31.9 GB and one GPU must also have room for the runtime. D3 Flash, Mini, Nano, Lite, and Edge offer ``fp8-online``, which loads the original checkpoint and quantizes the language model's linear layers during startup. The vision encoder and decision readout keep their checkpoint precision.
+
+.. code-block:: console
+
+   xinference launch --model-type decision --model-name d3 --model-engine vLLM --quantization fp8
+   xinference launch --model-type decision --model-name d3-edge --model-engine vLLM --quantization fp8-online
+
 Ask a decision question
 -----------------------
 
@@ -50,7 +99,7 @@ Ask a decision question
    curl http://127.0.0.1:9997/v1/systemone \
      -H 'Content-Type: application/json' \
      -d '{
-       "model": "clef-flash",
+       "model": "d3-edge",
        "state": "I was charged twice for this order.",
        "questions": {
          "team": {
@@ -65,4 +114,6 @@ Ask a decision question
        }
      }'
 
-For the Python client, use ``client.get_model("clef-flash").decide(state, questions)``. The API returns an ``answers`` object keyed by question name and includes token usage. Each engine's confidence values reflect its decision implementation.
+For the Python client, use ``client.get_model("d3-edge").decide(state, questions)``. The API returns an ``answers`` object keyed by question name and includes token usage. Each engine's confidence values reflect its decision implementation.
+
+A running vLLM language model that advertises the ``decision`` ability can also answer text-only questions through ``/v1/systemone``. Use the running model's UID in the request.

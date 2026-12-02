@@ -983,3 +983,11 @@ msgstr ""
 #: ../../source/user_guide/auth_system.rst:267
 msgid "Administrators can choose **Restart and apply** in **System Settings > Observability** to save the form and restart Supervisor followed by API while retaining model processes. The button disappears after both components have loaded the saved configuration; a failed replacement keeps the previous component serving."
 msgstr "Administradores podem escolher **Reiniciar e aplicar** em **Configurações do sistema > Observabilidade** para salvar o formulário e reiniciar Supervisor e depois API, mantendo os processos dos modelos. O botão desaparece depois que ambos os componentes carregam a configuração salva; se uma substituição falhar, o componente anterior continua atendendo às solicitações."
+
+#: ../../source/user_guide/auth_system.rst
+msgid "Browser login sessions"
+msgstr "Sessões de login do navegador"
+
+#: ../../source/user_guide/auth_system.rst
+msgid "Password and OIDC logins store credentials in ``localStorage``. Tabs on the same browser origin share them, and browser storage policy determines persistence across browser sessions. Signing out clears these shared credentials. Other tabs return to login on focus, navigation, or authenticated requests. Token lifetimes and server validation still apply; clearing browser credentials does not itself revoke other server sessions. After upgrading from ``sessionStorage``, sign in once again because existing credentials are not migrated."
+msgstr "Os logins por senha e OIDC armazenam credenciais no ``localStorage``. As abas da mesma origem as compartilham, e a política de armazenamento do navegador determina sua persistência entre sessões. Sair remove essas credenciais compartilhadas. Outras abas voltam ao login ao recuperar o foco, navegar ou enviar solicitações autenticadas. A validade dos tokens e a verificação do servidor continuam aplicáveis; limpar as credenciais do navegador, por si só, não revoga outras sessões do servidor. Após atualizar de ``sessionStorage``, faça login novamente uma vez, pois as credenciais existentes não são migradas."

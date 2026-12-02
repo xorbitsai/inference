@@ -996,3 +996,11 @@ msgstr ""
 #: ../../source/user_guide/auth_system.rst:267
 msgid "Administrators can choose **Restart and apply** in **System Settings > Observability** to save the form and restart Supervisor followed by API while retaining model processes. The button disappears after both components have loaded the saved configuration; a failed replacement keeps the previous component serving."
 msgstr "Administratoren können unter **Systemeinstellungen > Beobachtbarkeit** die Aktion **Neu starten und anwenden** wählen, um das Formular zu speichern und zuerst Supervisor und dann API neu zu starten. Modellprozesse laufen weiter. Die Schaltfläche verschwindet, sobald beide Komponenten die gespeicherte Konfiguration geladen haben; bei einem fehlgeschlagenen Austausch bleibt die vorherige Komponente verfügbar."
+
+#: ../../source/user_guide/auth_system.rst
+msgid "Browser login sessions"
+msgstr "Anmeldesitzungen im Browser"
+
+#: ../../source/user_guide/auth_system.rst
+msgid "Password and OIDC logins store credentials in ``localStorage``. Tabs on the same browser origin share them, and browser storage policy determines persistence across browser sessions. Signing out clears these shared credentials. Other tabs return to login on focus, navigation, or authenticated requests. Token lifetimes and server validation still apply; clearing browser credentials does not itself revoke other server sessions. After upgrading from ``sessionStorage``, sign in once again because existing credentials are not migrated."
+msgstr "Passwort- und OIDC-Anmeldungen speichern Zugangsdaten in ``localStorage``. Tabs desselben Browser-Ursprungs teilen sie; ihre Aufbewahrung über Browsersitzungen hinweg hängt von der Speicherrichtlinie ab. Beim Abmelden werden die gemeinsamen Zugangsdaten gelöscht. Andere Tabs kehren bei Fokus, Navigation oder authentifizierten Anfragen zur Anmeldung zurück. Tokenlaufzeiten und Servervalidierung gelten weiterhin; das Löschen der Browser-Zugangsdaten widerruft für sich allein keine anderen Serversitzungen. Nach dem Upgrade von ``sessionStorage`` ist eine erneute Anmeldung erforderlich, da vorhandene Zugangsdaten nicht migriert werden."

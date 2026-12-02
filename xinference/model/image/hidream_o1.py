@@ -18,14 +18,13 @@ import json
 import logging
 import os
 import random
-import re
 import tempfile
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Union
 
 import PIL.Image
 
 from .sdapi import SDAPIDiffusionModelMixin
-from .utils import handle_image_result, resolve_image_seed_list
+from .utils import handle_image_result, parse_image_size, resolve_image_seed_list
 
 if TYPE_CHECKING:
     from ...core.progress_tracker import Progressor
@@ -320,7 +319,7 @@ class HiDreamO1Model(SDAPIDiffusionModelMixin):
         response_format: str = "url",
         **kwargs: Any,
     ):
-        width, height = map(int, re.split(r"[^\d]+", size))
+        width, height = parse_image_size(size)
         return self._generate(
             prompt,
             n,
@@ -344,7 +343,7 @@ class HiDreamO1Model(SDAPIDiffusionModelMixin):
         reference_images = kwargs.pop("reference_images", None)
         references = self._normalize_references(image, reference_images)
         if size:
-            width, height = map(int, re.split(r"[^\d]+", size))
+            width, height = parse_image_size(size)
         else:
             width, height = references[0].size
         return self._generate(

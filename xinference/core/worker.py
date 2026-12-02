@@ -2019,7 +2019,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         """Apply settings to download tasks created after this call."""
         from .system_settings_store import SystemSettings, apply_system_settings
 
-        apply_system_settings(SystemSettings.from_dict(settings))
+        apply_system_settings(SystemSettings.from_legacy_dict(settings))
 
     def _get_spec_dicts_with_cache_status(
         self, model_family: Any, cache_manager_cls: Type

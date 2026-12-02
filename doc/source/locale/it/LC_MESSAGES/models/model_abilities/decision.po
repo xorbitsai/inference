@@ -14,8 +14,18 @@ msgstr ""
 msgid "Decision Models (Experimental)"
 msgstr "Modelli decisionali (sperimentali)"
 
-msgid "A decision model answers several named questions about the same input. Clef Flash accepts a string, a JSON object or array, and one optional PNG, JPEG, or WebP image as a base64 data URL. It returns a yes/no probability, a choice with option probabilities, or a score over ordered levels."
-msgstr "Un modello decisionale risponde a più domande con nome sullo stesso input. Clef Flash accetta testo, un oggetto o un array JSON e un’immagine PNG, JPEG o WebP opzionale come URL di dati Base64. Restituisce una probabilità sì/no, una scelta con le probabilità delle opzioni o un punteggio su una scala ordinata."
+msgid ""
+"Decision models answer several named questions about the same input through "
+"``/v1/systemone``. They accept text or structured JSON and optionally one "
+"PNG, JPEG, or WebP image as a Base64 data URL. They return yes/no "
+"probabilities, choices with option probabilities, or scores over ordered "
+"levels."
+msgstr ""
+"I modelli decisionali rispondono a più domande con nome sullo stesso input "
+"tramite ``/v1/systemone``. Accettano testo o JSON strutturato e, "
+"facoltativamente, un'immagine PNG, JPEG o WebP come URL di dati Base64. "
+"Restituiscono probabilità sì/no, scelte con le probabilità delle opzioni o "
+"punteggi su scale ordinate."
 
 msgid "Launch the model"
 msgstr "Avviare il modello"
@@ -62,5 +72,73 @@ msgstr "Per le immagini è necessario il proiettore visivo GGUF. La registrazion
 msgid "Ask a decision question"
 msgstr "Porre una domanda decisionale"
 
-msgid "For the Python client, use ``client.get_model(\"clef-flash\").decide(state, questions)``. The API returns an ``answers`` object keyed by question name and includes token usage. Each engine's confidence values reflect its decision implementation."
-msgstr "Con il client Python, usare ``client.get_model(\"clef-flash\").decide(state, questions)``. L’API restituisce un oggetto ``answers`` indicizzato per nome della domanda e l’utilizzo dei token. I valori di confidenza dipendono dall’implementazione del motore."
+msgid ""
+"For the Python client, use ``client.get_model(\"d3-edge\").decide(state, "
+"questions)``. The API returns an ``answers`` object keyed by question name "
+"and includes token usage. Each engine's confidence values reflect its "
+"decision implementation."
+msgstr ""
+"Con il client Python, usare ``client.get_model(\"d3-edge\").decide(state, "
+"questions)``. L’API restituisce un oggetto ``answers`` indicizzato per nome "
+"della domanda e l’utilizzo dei token. I valori di confidenza dipendono "
+"dall’implementazione del motore."
+
+#: ../../source/models/model_abilities/decision.rst:45
+msgid "Choose quantization"
+msgstr "Scegliere la quantizzazione"
+
+#: ../../source/models/model_abilities/decision.rst:48
+msgid ""
+"In the Web UI, select the model engine, model format, and quantization in "
+"the Decision launch dialog. The choices come from the model registration. "
+"Clef Flash offers Q4_K_M with llama.cpp and 8bit with MLX."
+msgstr ""
+"Nella finestra di avvio dei modelli decisionali dell'interfaccia web, "
+"scegliere il motore, il formato del modello e la quantizzazione. Le opzioni "
+"provengono dalla registrazione del modello. Clef Flash offre Q4_K_M con "
+"llama.cpp e 8bit con MLX."
+
+#: ../../source/models/model_abilities/decision.rst:50
+msgid ""
+"On vLLM, D3 27B offers the prequantized ``fp8`` checkpoint. Its weights are "
+"about 31.9 GB and one GPU must also have room for the runtime. D3 Flash, "
+"Mini, Nano, Lite, and Edge offer ``fp8-online``, which loads the original "
+"checkpoint and quantizes the language model's linear layers during startup. "
+"The vision encoder and decision readout keep their checkpoint precision."
+msgstr ""
+"Su vLLM, D3 27B offre il checkpoint prequantizzato ``fp8``. I pesi occupano "
+"circa 31,9 GB e una singola GPU deve avere memoria anche per l'esecuzione. "
+"D3 Flash, Mini, Nano, Lite ed Edge offrono ``fp8-online``, che carica il "
+"checkpoint originale e quantizza gli strati lineari del modello linguistico "
+"all'avvio. L'encoder visivo e la testa decisionale mantengono la precisione "
+"del checkpoint."
+
+#: ../../source/models/model_abilities/decision.rst:10
+msgid "Built-in Decision models"
+msgstr "Modelli decisionali integrati"
+
+#: ../../source/models/model_abilities/decision.rst:16
+msgid "Model"
+msgstr "Modello"
+
+#: ../../source/models/model_abilities/decision.rst:17
+msgid "Size"
+msgstr "Dimensione"
+
+#: ../../source/models/model_abilities/decision.rst:44
+msgid ""
+"Clef Omni and the D3 family use vLLM 0.34.x on Linux with one GPU per "
+"replica."
+msgstr ""
+"Clef Omni e la famiglia D3 usano vLLM 0.34.x su Linux con una GPU per "
+"replica."
+
+#: ../../source/models/model_abilities/decision.rst:119
+msgid ""
+"A running vLLM language model that advertises the ``decision`` ability can "
+"also answer text-only questions through ``/v1/systemone``. Use the running "
+"model's UID in the request."
+msgstr ""
+"Un modello linguistico vLLM in esecuzione che espone la capacità "
+"``decision`` può rispondere anche a domande di solo testo tramite "
+"``/v1/systemone``. Usare l'UID del modello in esecuzione nella richiesta."

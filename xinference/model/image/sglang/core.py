@@ -16,7 +16,6 @@ import asyncio
 import logging
 import os
 import random
-import re
 import sys
 import uuid
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
@@ -24,7 +23,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from ....types import LoRA
 from ....utils import dependency_import_guard
 from ...lightning import resolve_request_lightning
-from ..utils import handle_image_result, resolve_image_seed_list
+from ..utils import handle_image_result, parse_image_size, resolve_image_seed_list
 
 if TYPE_CHECKING:
     from ..core import ImageModelFamilyV2
@@ -283,7 +282,7 @@ class SGLangDiffusionModel:
         **kwargs,
     ):
         assert self._model is not None
-        width, height = map(int, re.split(r"[^\d]+", size))
+        width, height = parse_image_size(size)
         generate_config: Dict[str, Any] = (
             self._model_spec.default_generate_config or {}  # type: ignore
         ).copy()

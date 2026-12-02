@@ -210,3 +210,7 @@ msgstr ""
 "mot de passe local et le changement de mot de passe ne s'appliquent donc "
 "pas à eux."
 
+
+#: ../../source/user_guide/oidc_sso.rst
+msgid "OIDC login follows the shared-tab sign-out and upgrade behavior described in :ref:`browser_login_sessions`."
+msgstr "La connexion OIDC suit le comportement de déconnexion entre onglets et de mise à niveau décrit dans :ref:`browser_login_sessions`."

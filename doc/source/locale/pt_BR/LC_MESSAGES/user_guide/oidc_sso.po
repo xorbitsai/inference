@@ -206,3 +206,7 @@ msgstr ""
 "Usuários OIDC não possuem senha local, portanto o login com senha local e"
 " a troca de senha não se aplicam a eles."
 
+
+#: ../../source/user_guide/oidc_sso.rst
+msgid "OIDC login follows the shared-tab sign-out and upgrade behavior described in :ref:`browser_login_sessions`."
+msgstr "O login OIDC segue o comportamento de saída entre abas e atualização descrito em :ref:`browser_login_sessions`."

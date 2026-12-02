@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Dict, Mapping, MutableMapping, Optional
 
 from .system_settings_store import (
+    MAX_SETTINGS_INT,
     SYSTEM_SETTINGS_VERSION,
     get_system_settings_file_lock,
     load_system_settings_document,
@@ -41,8 +42,7 @@ logger = logging.getLogger(__name__)
 
 SECRET_MASK = "********"
 OTEL_PROTOCOLS = {"http/protobuf", "grpc"}
-# The settings API uses orjson, which only serializes integers up to this value.
-MAX_OTEL_SETTING_INT = 2**64 - 1
+MAX_OTEL_SETTING_INT = MAX_SETTINGS_INT
 
 ENV_ENABLE_OTEL = "XINFERENCE_ENABLE_OTEL"
 ENV_OTLP_BASE_ENDPOINT = "XINFERENCE_OTLP_BASE_ENDPOINT"

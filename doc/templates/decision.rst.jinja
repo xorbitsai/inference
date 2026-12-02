@@ -1,7 +1,7 @@
 .. _models_decision_{{ model_name }}:
 
 {{ model_name }}
-{{ "=" * model_name|length }}
+{{ "=" * ([model_name|length, 8]|max) }}
 
 {{ model_description }}
 
