@@ -10,11 +10,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 import xoscar as xo
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from starlette.requests import Request
 from xoscar.utils import get_next_port
 
 from ...core.rpc_context import RPC_METADATA_KEY
+from ...core.supervisor import RequestProgressNotFound
 from ...core.supervisor_upgrade import SupervisorGateway
 from ..restful_api import RESTfulAPI
 from ..routers.images import register_routes
@@ -164,6 +165,19 @@ async def test_progress_and_interrupt(api):
     )
     assert abort_metadata["operation_request_id"] == "r"
     assert abort_metadata["actor_call_id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error", [KeyError("missing"), RequestProgressNotFound("missing")]
+)
+async def test_progress_returns_404_for_unknown_request(api, error):
+    supervisor = api._get_supervisor_ref.return_value
+    supervisor.get_progress = AsyncMock(side_effect=error)
+    with pytest.raises(HTTPException) as exc_info:
+        await api.sdapi_progress(request(query=b"request_id=missing"))
+    assert exc_info.value.status_code == 404
+    assert exc_info.value.detail == "Request operation missing not found"
 
 
 @pytest.mark.asyncio

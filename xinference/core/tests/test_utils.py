@@ -1428,6 +1428,40 @@ async def test_log_async_separates_correlation_and_operation_request_ids(caplog)
     assert records[1].xinference_fields["phase"] == "leave"
 
 
+@pytest.mark.asyncio
+async def test_log_async_logs_expected_exceptions_without_traceback(caplog):
+    from ..utils import log_async
+
+    test_logger = logging.getLogger("xinference.test.log_async.expected")
+
+    class LookupMiss(KeyError):
+        pass
+
+    @log_async(test_logger, expected_exceptions=(LookupMiss,))
+    async def operation(request_id):
+        if request_id == "missing":
+            raise LookupMiss(request_id)
+        raise RuntimeError("tracker unavailable")
+
+    with caplog.at_level(logging.DEBUG, logger=test_logger.name):
+        with pytest.raises(LookupMiss):
+            await operation("missing")
+        with pytest.raises(RuntimeError):
+            await operation("broken")
+
+    errors = [
+        record
+        for record in caplog.records
+        if record.name == test_logger.name
+        and record.xinference_fields["phase"] == "error"
+    ]
+    assert [record.levelname for record in errors] == ["DEBUG", "ERROR"]
+    assert errors[0].exc_info is None
+    assert errors[0].xinference_fields["error_type"] == "LookupMiss"
+    assert errors[1].exc_info is not None
+    assert errors[1].xinference_fields["error_type"] == "RuntimeError"
+
+
 def test_log_sync_separates_correlation_and_operation_request_ids(caplog):
     from ..utils import log_sync
 

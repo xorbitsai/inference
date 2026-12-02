@@ -237,6 +237,15 @@ class CacheOperationNotFound(KeyError):
     """
 
 
+class RequestProgressNotFound(KeyError):
+    """Raised when the progress tracker has no record of ``request_id``.
+
+    Subclasses ``KeyError`` so callers that already map lookup misses to a
+    404 keep working with an older Supervisor, while letting the Supervisor
+    log the miss as an expected outcome instead of an error with a traceback.
+    """
+
+
 class WorkerNotRegisteredError(Exception):
     """Raised when a worker reports status but is absent from the supervisor
     registry (``_worker_address_to_worker``). Most commonly happens after a
@@ -11566,23 +11575,29 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     def record_metrics(name, op, kwargs):
         record_metrics(name, op, kwargs)
 
-    @log_async(logger=logger)
+    @log_async(logger=logger, expected_exceptions=(RequestProgressNotFound,))
     async def get_progress(self, request_id: str) -> float:
-        return await actor_call(
-            self._progress_tracker,
-            "get_progress",
-            request_id,
-            _rpc_operation_request_id=request_id,
-        )
+        try:
+            return await actor_call(
+                self._progress_tracker,
+                "get_progress",
+                request_id,
+                _rpc_operation_request_id=request_id,
+            )
+        except KeyError as e:
+            raise RequestProgressNotFound(request_id) from e
 
-    @log_async(logger=logger)
+    @log_async(logger=logger, expected_exceptions=(RequestProgressNotFound,))
     async def get_progress_snapshot(self, request_id: str) -> Dict[str, Any]:
-        return await actor_call(
-            self._progress_tracker,
-            "get_progress_snapshot",
-            request_id,
-            _rpc_operation_request_id=request_id,
-        )
+        try:
+            return await actor_call(
+                self._progress_tracker,
+                "get_progress_snapshot",
+                request_id,
+                _rpc_operation_request_id=request_id,
+            )
+        except KeyError as e:
+            raise RequestProgressNotFound(request_id) from e
 
     async def call_collective_manager(
         self, model_uid: str, func_name: str, *args, **kwargs

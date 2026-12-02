@@ -445,6 +445,40 @@ async def test_progress_query_propagates_metadata_without_changing_request_id(me
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["get_progress", "get_progress_snapshot"])
+async def test_progress_query_reports_unknown_request_without_error_log(method, caplog):
+    import logging
+
+    from ..supervisor import RequestProgressNotFound, SupervisorActor
+
+    class ProgressTracker:
+        async def get_progress(self, request_id, **kwargs):
+            raise KeyError(request_id)
+
+        get_progress_snapshot = get_progress
+
+    class Supervisor:
+        _progress_tracker = ProgressTracker()
+
+    logger = logging.getLogger("xinference.core.supervisor")
+    with caplog.at_level(logging.DEBUG, logger=logger.name):
+        with pytest.raises(RequestProgressNotFound) as exc_info:
+            await getattr(SupervisorActor, method)(Supervisor(), "unknown-id")
+
+    # Still a KeyError so an older REST layer keeps mapping it to a 404.
+    assert isinstance(exc_info.value, KeyError)
+    assert exc_info.value.args == ("unknown-id",)
+    assert isinstance(exc_info.value.__cause__, KeyError)
+    assert not [record for record in caplog.records if record.levelname == "ERROR"]
+    phases = [
+        record.xinference_fields["phase"]
+        for record in caplog.records
+        if record.name == logger.name
+    ]
+    assert phases == ["enter", "error"]
+
+
+@pytest.mark.asyncio
 async def test_progressor_keeps_captured_context_for_threadsafe_updates():
     from ..progress_tracker import Progressor
 
