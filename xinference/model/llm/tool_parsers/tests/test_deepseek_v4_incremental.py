@@ -196,3 +196,29 @@ def test_adjacent_closers_absorbed_before_prose(size):
     calls, content = stream(text, size)
     assert calls == [(None, "write", {})]
     assert content.strip() == "XML: </parameter>"
+
+
+@pytest.mark.parametrize("size", [1, 7, 64, 1024])
+@pytest.mark.parametrize("prefix", ["The term <invoked is plain. ", "<invoke name= "])
+def test_invalid_header_preserves_following_wrapper(size, prefix):
+    wrapped = '<tool_calls><invoke name="write"></invoke></tool_calls>'
+    assert stream(prefix + wrapped, size) == ([(None, "write", {})], prefix)
+
+
+@pytest.mark.parametrize("orphan_first", [True, False])
+def test_nonstream_recovers_declared_orphan_next_to_wrapper(orphan_first):
+    parser = DeepseekV4ToolParser()
+    orphan = '<invoke name="write"><parameter name="code">literal</parameter></invoke>'
+    wrapped = '<tool_calls><invoke name="other"></invoke></tool_calls>'
+    orphan_call = (None, "write", {"code": "literal"})
+    wrapped_call = (None, "other", {})
+    first, second = (orphan, wrapped) if orphan_first else (wrapped, orphan)
+    expected = (
+        [orphan_call, wrapped_call] if orphan_first else [wrapped_call, orphan_call]
+    )
+    token = request_tools_var.set(TOOLS)
+    try:
+        calls = parser.extract_tool_calls(first + "\n" + second)
+        assert [event for event in calls if event[1]] == expected
+    finally:
+        request_tools_var.reset(token)

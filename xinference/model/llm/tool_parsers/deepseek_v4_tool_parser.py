@@ -140,9 +140,10 @@ class DeepseekV4ToolParser(ToolParser):
             ]
             if not invokes:
                 continue
-            content = model_output[content_start:start]
-            if content:
-                results.append((content, None, None))
+            if start > content_start:
+                results.extend(
+                    self._recover_orphans(model_output, content_start, start)
+                )
             for invoke_name, invoke_content in invokes:
                 param_dict = self._parse_invoke_params(
                     invoke_content, parameter_regex, invoke_name
@@ -153,9 +154,8 @@ class DeepseekV4ToolParser(ToolParser):
         if not results:
             return [(model_output, None, None)]
 
-        content = model_output[content_start:]
-        if content:
-            results.append((content, None, None))
+        if content_start < len(model_output):
+            results.extend(self._recover_orphans(model_output, content_start))
         return results
 
     def _wrapped_blocks(self, text: str):
@@ -198,7 +198,7 @@ class DeepseekV4ToolParser(ToolParser):
             )
         return False
 
-    def _invoke_frames(self, text: str):
+    def _invoke_frames(self, text: str, start: int = 0):
         """Scan provisional invokes; a wrapper closer cannot commit a call.
 
         State is local to this parse, because one parser serves concurrent
@@ -213,7 +213,7 @@ class DeepseekV4ToolParser(ToolParser):
         )
         parameter_end = re.compile(rf"</{prefix}parameter>")
         invoke_end = re.compile(rf"</{prefix}invoke>")
-        position = 0
+        position = start
         while (head := opening.search(text, position)) is not None:
             cursor = head.end()
             # PROVISIONAL -> PARAMETER -> PROVISIONAL -> COMMIT.
@@ -243,10 +243,13 @@ class DeepseekV4ToolParser(ToolParser):
                 position = end.end()
                 break
 
-    def _recover_orphans(self, text: str) -> List[ToolCall]:
+    def _recover_orphans(
+        self, text: str, start: int = 0, end: Optional[int] = None
+    ) -> List[ToolCall]:
+        text = text[:end]
         results: List[ToolCall] = []
-        position = 0
-        for match, end, body, complete in self._invoke_frames(text):
+        position = start
+        for match, invoke_end, body, complete in self._invoke_frames(text, start):
             if not complete or not self._orphan_allowed(text, match):
                 continue
             content = text[position : match.start()]
@@ -259,7 +262,7 @@ class DeepseekV4ToolParser(ToolParser):
                     self._parse_invoke_params(body, self._parameter_regex, match[1]),
                 )
             )
-            position = end
+            position = invoke_end
             # Some responses append duplicate structural closing tags.
             tail = re.match(
                 r"(?:\s*</(?:｜DSML｜)?(?:parameter|invoke|tool_calls)>)*",
@@ -269,7 +272,7 @@ class DeepseekV4ToolParser(ToolParser):
             position += tail.end()
         if position < len(text):
             results.append((text[position:], None, None))
-        return results or [(text, None, None)]
+        return results or [(text[start:], None, None)]
 
     def _held_suffix_length(self, text: str, markers) -> int:
         held = self._partial_marker_length(text, markers)

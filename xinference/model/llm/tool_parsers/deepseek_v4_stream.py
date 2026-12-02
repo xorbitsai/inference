@@ -6,6 +6,7 @@ from typing import Any, Dict, Optional, Tuple
 
 from .argument_stream import ArgumentStart
 
+_HEADER_BOUNDARY = re.compile(r"[<>]")
 _PREFIX = r"(?:｜DSML｜)?"
 _INVOKE = re.compile(rf'<{_PREFIX}invoke\s+name="([^"]+)"\s*>')
 _PARAMETER = re.compile(
@@ -97,7 +98,7 @@ class DeepseekV4StreamState:
                     self.call_start = angle
                     self.orphan = not self.wrapped
                     self.phase = "invoke_header"
-                    self.search = angle
+                    self.search = angle + 1
                     continue
                 closer = next((m for m in _CLOSERS if fragment.startswith(m)), None)
                 if closer and (self.wrapped or self.after_call):
@@ -111,7 +112,19 @@ class DeepseekV4StreamState:
                 continue
 
             if self.phase in ("invoke_header", "parameter_header"):
-                end = text.find(">", self.search)
+                boundary = _HEADER_BOUNDARY.search(text, self.search)
+                if boundary and boundary[0] == "<":
+                    self.position = boundary.start()
+                    if self.phase == "invoke_header":
+                        if not self.wrapped:
+                            content(self.call_start, self.position)
+                        self.phase = "text"
+                    else:
+                        self.valid = False
+                        self.phase = "broken"
+                        self.search = self.position
+                    continue
+                end = boundary.start() if boundary else -1
                 if end == -1:
                     self.search = len(text)
                     break
@@ -126,6 +139,7 @@ class DeepseekV4StreamState:
                         self.valid = False
                         self.phase = "broken"
                     self.position = end + 1
+                    self.search = self.position
                     continue
                 if self.phase == "invoke_header":
                     self.name = match[1]
@@ -199,7 +213,7 @@ class DeepseekV4StreamState:
                     break
                 if any(fragment.startswith(m) for m in _PARAMETERS):
                     self.phase = "parameter_header"
-                    self.search = self.position
+                    self.search = self.position + 1
                     continue
                 marker = next((m for m in _INVOKE_ENDS if fragment.startswith(m)), None)
                 if marker:
