@@ -48,6 +48,9 @@
               "type": "string",
               "minLength": 1
             },
+            "vllm_online_quantization": {
+              "const": "fp8_per_tensor"
+            },
             "engines": {
               "type": "array",
               "minItems": 1,

@@ -98,6 +98,55 @@ def test_engine_discovery_and_launch_selection(monkeypatch):
         core.match_decision_spec("clef-flash", "tensorrt-llm")
 
 
+@pytest.mark.parametrize(
+    "name, quantization",
+    [
+        ("d3", "fp8"),
+        ("d3-flash", "fp8-online"),
+        ("d3-mini", "fp8-online"),
+        ("d3-nano", "fp8-online"),
+        ("d3-lite", "fp8-online"),
+        ("d3-edge", "fp8-online"),
+    ],
+)
+def test_d3_quantization_discovery_and_runtime(
+    monkeypatch, tmp_path, name, quantization
+):
+    monkeypatch.setattr(core, "system", lambda: "Linux")
+    monkeypatch.setattr(core, "gpu_count", lambda: 1)
+    engines = core.get_decision_engines(name, True)
+    assert [entry["quantization"] for entry in engines["vLLM"]] == [
+        "none",
+        quantization,
+    ]
+    assert core.match_decision_spec(name, "vLLM").quantization == "none"
+    for hub in ("huggingface", "modelscope"):
+        base_spec = core.match_decision_spec(name, "vLLM", "pytorch", "none", hub)
+        selected = core.match_decision_spec(
+            name, "vLLM", "pytorch", quantization.upper(), hub
+        )
+        assert selected.model_hub == hub
+        assert selected.cache_name != base_spec.cache_name
+        command = HTTPDecisionModel("replica", str(tmp_path), selected)._command(
+            1234, "key"
+        )
+        if quantization == "fp8":
+            assert selected.model_id == "vllm-sr/d3-FP8"
+            assert "--quantization" not in command
+            assert "--quantization-config" not in command
+        else:
+            assert (selected.model_id, selected.model_revision) == (
+                base_spec.model_id,
+                base_spec.model_revision,
+            )
+            assert command[command.index("--quantization") + 1] == "fp8_per_tensor"
+            assert json.loads(command[command.index("--quantization-config") + 1]) == {
+                "ignore": ["score", "re:visual.*"]
+            }
+    with pytest.raises(ValueError, match="no matching engine"):
+        core.match_decision_spec(name, "SGLang", "pytorch", quantization)
+
+
 def test_schema_preserves_order_and_null_choice_descriptions():
     raw = {
         **REQUEST,
