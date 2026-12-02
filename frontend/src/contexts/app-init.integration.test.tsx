@@ -15,6 +15,11 @@ Object.assign(globalThis, {
   Event: dom.window.Event,
   IS_REACT_ACT_ENVIRONMENT: true,
 });
+// Node 20 does not supply navigator; ReactDOM needs the test DOM's navigator.
+Object.defineProperty(globalThis, 'navigator', {
+  configurable: true,
+  value: dom.window.navigator,
+});
 const { createRoot } = require('react-dom/client') as typeof import('react-dom/client');
 let pathname = '/launch-model';
 const redirects: string[] = [];
