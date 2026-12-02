@@ -94,6 +94,74 @@ msgstr ""
 "リビジョンの重みを使います。Hugging Face の ``main`` リビジョンの重みにも対応しています。"
 
 #: models/model_abilities/3d.rst:55
+msgid "Launch TRELLIS.2-4B"
+msgstr "TRELLIS.2-4B の起動"
+
+#: models/model_abilities/3d.rst:57
+msgid ""
+":ref:`TRELLIS.2-4B <models_builtin_trellis.2-4b>` accepts one reference "
+"image and generates either an untextured mesh or a GLB with PBR textures. "
+"The official runtime requires Linux, an NVIDIA CUDA GPU with at least 24 GB "
+"of GPU memory, and a CUDA toolkit compatible with the installed PyTorch "
+"build."
+msgstr ""
+":ref:`TRELLIS.2-4B <models_builtin_trellis.2-4b>` は、参照画像 1 枚からテクスチャなしのメッシュ、または PBR テクスチャ付きの GLB を生成します。"
+"公式ランタイムには、Linux、24 GB 以上の GPU メモリを搭載した NVIDIA CUDA GPU、インストール済みの PyTorch ビルドと互換性のある CUDA Toolkit が必要です。"
+
+#: models/model_abilities/3d.rst:62
+msgid ""
+"Check out the official `TRELLIS.2 runtime "
+"<https://github.com/microsoft/TRELLIS.2/tree/75fbf0183001ed9876c8dbb35de6b68552ee08bd>`_ "
+"with its submodules. Prepare the `official inference dependencies "
+"<https://github.com/microsoft/TRELLIS.2/blob/75fbf0183001ed9876c8dbb35de6b68552ee08bd/setup.sh>`_ "
+"in the Python environment used by the model process. GLB export uses "
+"CuMesh, FlexGEMM, O-Voxel, and nvdiffrast. For the default attention "
+"backend, install a FlashAttention build compatible with the GPU and "
+"PyTorch."
+msgstr ""
+"公式の `TRELLIS.2 ランタイム <https://github.com/microsoft/TRELLIS.2/tree/75fbf0183001ed9876c8dbb35de6b68552ee08bd>`_ をサブモジュールとともにチェックアウトします。"
+"モデルプロセスが使用する Python 環境に `公式の推論依存パッケージ <https://github.com/microsoft/TRELLIS.2/blob/75fbf0183001ed9876c8dbb35de6b68552ee08bd/setup.sh>`_ をインストールします。"
+"GLB のエクスポートには CuMesh、FlexGEMM、O-Voxel、nvdiffrast を使用します。"
+"デフォルトのアテンションバックエンドを使うには、GPU と PyTorch に対応する FlashAttention ビルドをインストールします。"
+
+#: models/model_abilities/3d.rst:70
+msgid ""
+"Set ``XINFERENCE_TRELLIS2_RUNTIME_ROOT`` before starting each eligible "
+"Worker. Use a trusted absolute checkout path containing the ``trellis2`` "
+"package. For Docker, mount the checkout read-only and use the path inside "
+"the container."
+msgstr ""
+"モデルを実行する各ワーカーを起動する前に、``XINFERENCE_TRELLIS2_RUNTIME_ROOT`` を設定します。"
+"``trellis2`` パッケージを含むチェックアウトの、信頼できる絶対パスを指定します。"
+"Docker ではチェックアウトを読み取り専用でマウントし、コンテナ内のパスを指定します。"
+
+#: models/model_abilities/3d.rst:88
+msgid ""
+"This example installs the dependencies in the Worker environment. To use a "
+"Xinference model virtual environment, install compatible extension wheels "
+"in the model environment instead."
+msgstr ""
+"この例では、ワーカーの環境に依存パッケージをインストールします。"
+"Xinference のモデル仮想環境を使う場合は、その環境に互換性のある拡張パッケージの wheel をインストールします。"
+
+#: models/model_abilities/3d.rst:92
+msgid ""
+"Xinference caches the pipeline checkpoints, the TRELLIS-image-large sparse "
+"structure decoder, DINOv3, and RMBG-2.0 using the selected hub. The model "
+"loads these files from the local cache. ModelScope uses the ``master`` "
+"revision and Hugging Face uses ``main``. For Hugging Face, the Worker needs "
+"access to the gated `DINOv3 "
+"<https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m>`_ and "
+"`RMBG-2.0 <https://huggingface.co/briaai/RMBG-2.0>`_ repositories. Check "
+"the RMBG-2.0 terms for your intended use with either hub."
+msgstr ""
+"Xinference は、選択したハブからパイプラインのチェックポイント、TRELLIS-image-large の疎構造デコーダー、DINOv3、RMBG-2.0 を取得してキャッシュします。"
+"モデルはこれらのファイルをローカルキャッシュから読み込みます。"
+"ModelScope では ``master``、Hugging Face では ``main`` リビジョンを使います。"
+"Hugging Face を使う場合、ワーカーにはアクセス制限付きの `DINOv3 <https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m>`_ と `RMBG-2.0 <https://huggingface.co/briaai/RMBG-2.0>`_ の各リポジトリへのアクセス権が必要です。"
+"どちらのハブを使う場合も、用途に応じて RMBG-2.0 の利用条件を確認してください。"
+
+#: models/model_abilities/3d.rst:55
 msgid "Generate a mesh"
 msgstr "メッシュの生成"
 
@@ -159,6 +227,14 @@ msgstr ""
 "実行中のモデルの詳細に ``supports_mesh_texture: true`` が表示される場合は、オプションの multipart "
 "フィールド ``textured=true`` を追加するか、どちらかの Python クライアントの ``image_to_mesh()`` に"
 " ``textured=True`` を渡します。既定ではテクスチャなしのメッシュを生成します。"
+
+#: models/model_abilities/3d.rst:150
+msgid ""
+"TRELLIS.2-4B uses 12 inference steps by default. Add ``textured=true`` to "
+"generate a GLB with embedded base-color and metallic-roughness textures."
+msgstr ""
+"TRELLIS.2-4B のデフォルトの推論ステップ数は 12 です。"
+"``textured=true`` を追加すると、ベースカラーとメタリック・ラフネスのテクスチャを埋め込んだ GLB を生成します。"
 
 #: models/model_abilities/3d.rst:105
 msgid "Web UI preview and downloads"

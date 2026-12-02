@@ -144,12 +144,14 @@ def _load_pipeline(upstream: ModuleType, args: dict) -> Any:
 
     class LocalPipeline(pipeline_class):
         def preprocess_image(self, image):
+            message = "TRELLIS.2 could not identify a visible foreground in the reference image"
             try:
-                return super().preprocess_image(image)
+                cropped = super().preprocess_image(image)
             except ValueError as error:
-                raise InvalidModelRequestError(
-                    "TRELLIS.2 could not identify a visible foreground in the reference image"
-                ) from error
+                raise InvalidModelRequestError(message) from error
+            if 0 in cropped.size:
+                raise InvalidModelRequestError(message)
+            return cropped
 
         def sample_tex_slat(self, cond, flow_model, shape_slat, sampler_params):
             # The official run method passes this argument through in every

@@ -95,6 +95,74 @@ msgstr ""
 "리비전 가중치를 사용합니다. Hugging Face의 ``main`` 리비전 가중치도 지원합니다."
 
 #: models/model_abilities/3d.rst:55
+msgid "Launch TRELLIS.2-4B"
+msgstr "TRELLIS.2-4B 시작"
+
+#: models/model_abilities/3d.rst:57
+msgid ""
+":ref:`TRELLIS.2-4B <models_builtin_trellis.2-4b>` accepts one reference "
+"image and generates either an untextured mesh or a GLB with PBR textures. "
+"The official runtime requires Linux, an NVIDIA CUDA GPU with at least 24 GB "
+"of GPU memory, and a CUDA toolkit compatible with the installed PyTorch "
+"build."
+msgstr ""
+":ref:`TRELLIS.2-4B <models_builtin_trellis.2-4b>` 는 참조 이미지 한 장으로 텍스처가 없는 메시 또는 PBR 텍스처를 포함한 GLB를 생성합니다. "
+"공식 런타임에는 Linux, GPU 메모리가 24 GB 이상인 NVIDIA CUDA GPU, 설치된 PyTorch 빌드와 호환되는 CUDA 툴킷이 필요합니다."
+
+#: models/model_abilities/3d.rst:62
+msgid ""
+"Check out the official `TRELLIS.2 runtime "
+"<https://github.com/microsoft/TRELLIS.2/tree/75fbf0183001ed9876c8dbb35de6b68552ee08bd>`_ "
+"with its submodules. Prepare the `official inference dependencies "
+"<https://github.com/microsoft/TRELLIS.2/blob/75fbf0183001ed9876c8dbb35de6b68552ee08bd/setup.sh>`_ "
+"in the Python environment used by the model process. GLB export uses "
+"CuMesh, FlexGEMM, O-Voxel, and nvdiffrast. For the default attention "
+"backend, install a FlashAttention build compatible with the GPU and "
+"PyTorch."
+msgstr ""
+"공식 `TRELLIS.2 런타임 <https://github.com/microsoft/TRELLIS.2/tree/75fbf0183001ed9876c8dbb35de6b68552ee08bd>`_ 을 하위 모듈과 함께 체크아웃합니다. "
+"모델 프로세스가 사용하는 Python 환경에 `공식 추론 종속성 <https://github.com/microsoft/TRELLIS.2/blob/75fbf0183001ed9876c8dbb35de6b68552ee08bd/setup.sh>`_ 을 설치합니다. "
+"GLB 내보내기에는 CuMesh, FlexGEMM, O-Voxel, nvdiffrast를 사용합니다. "
+"기본 어텐션 백엔드를 사용하려면 GPU 및 PyTorch와 호환되는 FlashAttention 빌드를 설치합니다."
+
+#: models/model_abilities/3d.rst:70
+msgid ""
+"Set ``XINFERENCE_TRELLIS2_RUNTIME_ROOT`` before starting each eligible "
+"Worker. Use a trusted absolute checkout path containing the ``trellis2`` "
+"package. For Docker, mount the checkout read-only and use the path inside "
+"the container."
+msgstr ""
+"모델을 실행할 각 워커를 시작하기 전에 ``XINFERENCE_TRELLIS2_RUNTIME_ROOT`` 를 설정합니다. "
+"``trellis2`` 패키지가 있는 체크아웃 디렉터리의 신뢰할 수 있는 절대 경로를 사용합니다. "
+"Docker에서는 체크아웃 디렉터리를 읽기 전용으로 마운트하고 컨테이너 내부 경로를 사용합니다."
+
+#: models/model_abilities/3d.rst:88
+msgid ""
+"This example installs the dependencies in the Worker environment. To use a "
+"Xinference model virtual environment, install compatible extension wheels "
+"in the model environment instead."
+msgstr ""
+"이 예에서는 워커 환경에 종속성을 설치합니다. "
+"Xinference 모델 가상 환경을 사용하려면 해당 환경에 호환되는 확장 패키지의 wheel을 설치합니다."
+
+#: models/model_abilities/3d.rst:92
+msgid ""
+"Xinference caches the pipeline checkpoints, the TRELLIS-image-large sparse "
+"structure decoder, DINOv3, and RMBG-2.0 using the selected hub. The model "
+"loads these files from the local cache. ModelScope uses the ``master`` "
+"revision and Hugging Face uses ``main``. For Hugging Face, the Worker needs "
+"access to the gated `DINOv3 "
+"<https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m>`_ and "
+"`RMBG-2.0 <https://huggingface.co/briaai/RMBG-2.0>`_ repositories. Check "
+"the RMBG-2.0 terms for your intended use with either hub."
+msgstr ""
+"Xinference는 선택한 허브에서 파이프라인 체크포인트, TRELLIS-image-large의 희소 구조 디코더, DINOv3 및 RMBG-2.0을 가져와 캐시에 저장합니다. "
+"모델은 이 파일을 로컬 캐시에서 불러옵니다. "
+"ModelScope는 ``master``, Hugging Face는 ``main`` 리비전을 사용합니다. "
+"Hugging Face를 사용할 때 워커에는 접근이 제한된 `DINOv3 <https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m>`_ 및 `RMBG-2.0 <https://huggingface.co/briaai/RMBG-2.0>`_ 저장소에 대한 접근 권한이 필요합니다. "
+"어느 허브를 사용하든 사용 목적에 적용되는 RMBG-2.0 이용 약관을 확인하세요."
+
+#: models/model_abilities/3d.rst:55
 msgid "Generate a mesh"
 msgstr "메시 생성하기"
 
@@ -159,6 +227,14 @@ msgstr ""
 "실행 중인 모델의 설명에 ``supports_mesh_texture: true`` 가 표시되면 선택적 멀티파트 필드 "
 "``textured=true`` 를 추가하거나 두 Python 클라이언트 중 하나에서 ``image_to_mesh()`` 에 "
 "``textured=True`` 를 전달하세요. 기본값은 텍스처가 없는 메시입니다."
+
+#: models/model_abilities/3d.rst:150
+msgid ""
+"TRELLIS.2-4B uses 12 inference steps by default. Add ``textured=true`` to "
+"generate a GLB with embedded base-color and metallic-roughness textures."
+msgstr ""
+"TRELLIS.2-4B의 기본 추론 단계 수는 12입니다. "
+"``textured=true`` 를 추가하면 기본 색상 및 금속성·거칠기 텍스처가 내장된 GLB를 생성합니다."
 
 #: models/model_abilities/3d.rst:105
 msgid "Web UI preview and downloads"

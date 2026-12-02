@@ -177,16 +177,7 @@ def test_image_to_mesh_rejects_bad_input_and_empty_mesh(model):
         model.image_to_mesh(_reference())
 
 
-def test_pipeline_skips_texture_sampling_and_decoding_in_white_mode(monkeypatch):
-    class OfficialPipeline:
-        model_names_to_load = ()
-
-        def __init__(self, **kwargs):
-            self.decode_shape_slat = Mock(return_value=(["geometry"], None))
-
-        sample_tex_slat = Mock(return_value="texture")
-        decode_latent = Mock(return_value=["textured geometry"])
-
+def _load_test_pipeline(monkeypatch, pipeline_class):
     class Dino:
         pass
 
@@ -194,7 +185,7 @@ def test_pipeline_skips_texture_sampling_and_decoding_in_white_mode(monkeypatch)
         pass
 
     upstream = SimpleNamespace(
-        Trellis2ImageTo3DPipeline=OfficialPipeline,
+        Trellis2ImageTo3DPipeline=pipeline_class,
         image_feature_extractor=SimpleNamespace(DinoV3FeatureExtractor=Dino),
         samplers=SimpleNamespace(FlowEulerGuidanceIntervalSampler=Sampler),
         rembg=SimpleNamespace(BiRefNet=object()),
@@ -214,7 +205,20 @@ def test_pipeline_skips_texture_sampling_and_decoding_in_white_mode(monkeypatch)
         "image_cond_model": {"args": {}},
         "rembg_model": {"args": {"model_name": "/local-rmbg"}},
     }
-    pipeline = trellis2._load_pipeline(upstream, args)
+    return trellis2._load_pipeline(upstream, args)
+
+
+def test_pipeline_skips_texture_sampling_and_decoding_in_white_mode(monkeypatch):
+    class OfficialPipeline:
+        model_names_to_load = ()
+
+        def __init__(self, **kwargs):
+            self.decode_shape_slat = Mock(return_value=(["geometry"], None))
+
+        sample_tex_slat = Mock(return_value="texture")
+        decode_latent = Mock(return_value=["textured geometry"])
+
+    pipeline = _load_test_pipeline(monkeypatch, OfficialPipeline)
 
     assert pipeline.sample_tex_slat("cond", "flow", "shape", None) is None
     assert pipeline.decode_latent("shape", None, 1024) == ["geometry"]
@@ -226,6 +230,46 @@ def test_pipeline_skips_texture_sampling_and_decoding_in_white_mode(monkeypatch)
     assert pipeline.decode_latent("shape", "texture", 1024) == ["textured geometry"]
     OfficialPipeline.sample_tex_slat.assert_called_once()
     OfficialPipeline.decode_latent.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "downsample", [True, False], ids=["downsampled", "faint-alpha"]
+)
+def test_empty_foreground_crop_stops_before_conditioning(
+    model, monkeypatch, downsample
+):
+    class OfficialPipeline:
+        model_names_to_load = ()
+
+        def __init__(self, **kwargs):
+            self.models = {}
+            self.image_cond_model = Mock()
+            self.rembg_model = Mock()
+            self.get_cond = Mock(side_effect=AssertionError("conditioning ran"))
+
+        # The pinned upstream returns an empty RGB crop for both inputs.
+        preprocess_image = Mock(return_value=Image.new("RGB", (0, 0)))
+
+        def run(self, image, **kwargs):
+            return self.get_cond([self.preprocess_image(image)], 512)
+
+    if downsample:
+        image = Image.new("RGBA", (2048, 2048))
+        image.paste((255, 255, 255, 255), (1022, 1022, 1026, 1026))
+    else:
+        image = Image.new("RGBA", (512, 512))
+        image.paste((255, 255, 255, 200), (128, 128, 384, 384))
+        image.putpixel((256, 256), (255, 255, 255, 255))
+    output = BytesIO()
+    image.save(output, format="PNG")
+    model._pipeline = _load_test_pipeline(monkeypatch, OfficialPipeline)
+
+    with pytest.raises(InvalidModelRequestError, match="visible foreground"):
+        model.image_to_mesh(output.getvalue())
+    assert (
+        OfficialPipeline.preprocess_image.call_args.args[0].tobytes() == image.tobytes()
+    )
+    model._pipeline.get_cond.assert_not_called()
 
 
 def test_abort_stops_sampling_and_offloads_model(model):
