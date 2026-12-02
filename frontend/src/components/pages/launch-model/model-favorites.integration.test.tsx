@@ -377,3 +377,45 @@ it('stops a browser import when the same account signs in again after the first 
   assert.equal(requests, 1);
   assert.equal(window.localStorage.getItem(key), JSON.stringify(['one', 'two']));
 });
+
+it('continues a pending anonymous import after second-tab no-auth startup', async () => {
+  authenticated = false;
+  const auth = require('@/lib/auth-storage') as typeof import('@/lib/auth-storage');
+  await auth.setNoAuthToken();
+  const owner = auth.getAuthSnapshot().session;
+  await render();
+  const key = require('@/constants/launch').COLLECTION_STORAGE_KEY as string;
+  window.localStorage.setItem(key, JSON.stringify(['first', 'second']));
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let sent = 0;
+  transport = async (config) => {
+    if (++sent === 1) await gate;
+    return { config, data: {}, status: 200, statusText: 'OK', headers: {} };
+  };
+  request.put = original.put;
+  let pending!: Promise<void>;
+  await act(async () => {
+    pending = view.importBrowserFavorites();
+  });
+  assert.equal(sent, 1);
+  const secondTab = new JSDOM('', { url: 'http://localhost' });
+  Object.defineProperty(secondTab.window, 'localStorage', { value: window.localStorage });
+  Object.defineProperty(secondTab.window, 'indexedDB', { value: indexedDB });
+  try {
+    Object.assign(globalThis, { window: secondTab.window });
+    await auth.setNoAuthToken();
+  } finally {
+    Object.assign(globalThis, { window: dom.window });
+    secondTab.window.close();
+    await act(async () => {
+      release();
+      await pending;
+    });
+  }
+  assert.equal(auth.getAuthSnapshot().session, owner);
+  assert.equal(sent, 2);
+  assert.equal(window.localStorage.getItem(key), null);
+});

@@ -118,3 +118,44 @@ it('rejects password completion after a fresh login even when token values are i
   assert.equal(await auth.removeAuthTokens({ session: before.session }, 'session'), undefined);
   assert.deepEqual(auth.getAuthSnapshot(), current);
 });
+
+it('serializes concurrent no-auth startup without replacing an installed anonymous generation', async () => {
+  const auth = require('./auth-storage') as typeof import('./auth-storage');
+  await auth.removeAuthTokens();
+  await Promise.all([auth.setNoAuthToken(), auth.setNoAuthToken()]);
+  const owner = auth.getAuthSnapshot().session;
+  assert.ok(owner);
+  await auth.setNoAuthToken();
+  assert.equal(auth.getAuthSnapshot().session, owner);
+  assert.equal(auth.getRefreshToken(), undefined);
+});
+it('fences authenticated credentials and inconsistent anonymous refresh tokens when entering no-auth mode', async () => {
+  const auth = require('./auth-storage') as typeof import('./auth-storage');
+  const { NO_AUTH } = require('@/constants') as typeof import('@/constants');
+  for (const token of ['authenticated-A', NO_AUTH]) {
+    await auth.setAuthTokens(token, 'refresh-A');
+    const previous = auth.getAuthSnapshot();
+    await auth.setNoAuthToken();
+    assert.notEqual(auth.getAuthSnapshot().session, previous.session);
+    assert.equal(auth.getAccessToken(), NO_AUTH);
+    assert.equal(auth.getRefreshToken(), undefined);
+    assert.equal(
+      await auth.publishRefreshedTokens(previous, 'late-A', 'late-refresh', 'stale-owner'),
+      false
+    );
+  }
+});
+it('preserves an existing anonymous generation when the auxiliary coordinator fails', async (context) => {
+  const auth = require('./auth-storage') as typeof import('./auth-storage');
+  await auth.setNoAuthToken();
+  const owner = auth.getAuthSnapshot().session;
+  context.mock.method(indexedDB, 'open', () => {
+    throw new Error('IndexedDB unavailable');
+  });
+  await auth.setNoAuthToken();
+  assert.equal(auth.getAuthSnapshot().session, owner);
+  assert.equal(
+    auth.getAccessToken(),
+    (require('@/constants') as typeof import('@/constants')).NO_AUTH
+  );
+});

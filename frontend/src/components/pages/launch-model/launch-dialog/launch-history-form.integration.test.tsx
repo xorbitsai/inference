@@ -654,3 +654,35 @@ for (const transition of ['replacement', 'rotation'] as const) {
     }
   );
 }
+
+it('rejects a replaced launch owner before staging its completed configuration', async (context) => {
+  const token = (id: number) =>
+    'header.' +
+    Buffer.from(JSON.stringify({ user_id: id, sub: 'user-' + id })).toString('base64url') +
+    '.signature';
+  window.localStorage.clear();
+  window.localStorage.setItem('token', token(1));
+  window.localStorage.setItem('xinference_auth_session', 'launch-A');
+  const owner = actualHistoryModule.getLaunchHistoryContext(true);
+  window.localStorage.setItem('token', token(2));
+  window.localStorage.setItem('xinference_auth_session', 'login-B');
+  const keyB = actualHistoryModule.getLaunchHistoryContext(true).storageKey!;
+  const request = require('@/lib/request').default as typeof import('@/lib/request').default;
+  let writes = 0;
+  context.mock.method(request, 'post', async <T,>() => {
+    writes++;
+    return {} as T;
+  });
+  assert.equal(
+    await actualHistoryModule.saveLaunchConfigHistory(
+      { model_name: 'demo', model_uid: 'private-A' },
+      true,
+      {},
+      owner
+    ),
+    false
+  );
+  assert.equal(writes, 0);
+  assert.equal(window.localStorage.getItem(keyB), null);
+  window.localStorage.clear();
+});

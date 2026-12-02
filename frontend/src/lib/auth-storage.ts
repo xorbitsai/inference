@@ -24,6 +24,9 @@ export async function setAuthTokens(access: string, refresh?: string): Promise<v
   if (typeof window === 'undefined') return;
   try {
     await withAuthMutation(() => {
+      // Anonymous tab startup reuses the same shared collection and generation.
+      if (access === NO_AUTH && !refresh && getAccessToken() === NO_AUTH && !getRefreshToken())
+        return;
       clearCredentials();
       try {
         window.localStorage.setItem(ACCESS_TOKEN_KEY, access);
@@ -52,7 +55,7 @@ export async function setNoAuthToken(): Promise<void> {
   } catch {
     // No-auth mode needs no credential. Do not let an auxiliary DB failure
     // block startup, or install a new session outside the mutation boundary.
-    clearCredentials();
+    if (getAccessToken() !== NO_AUTH || getRefreshToken()) clearCredentials();
     notifyAuthChange();
   }
 }

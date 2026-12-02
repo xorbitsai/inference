@@ -186,7 +186,7 @@ export const removeCachedLaunchHistoryItem = (
   return next;
 };
 
-const ownsHistory = (context: LaunchHistoryContext) =>
+export const ownsHistory = (context: LaunchHistoryContext) =>
   getAuthSnapshot().session === context.auth.session;
 
 const historyRequest = (context: LaunchHistoryContext) => {
@@ -212,13 +212,14 @@ const postLaunchHistory = (item: LaunchConfigHistoryItem, context: LaunchHistory
 export const saveLaunchConfigHistory = async (
   values: FormValues,
   authenticated: boolean | undefined,
-  uiData: FormValues = {}
+  uiData: FormValues = {},
+  context = getLaunchHistoryContext(authenticated)
 ): Promise<boolean> => {
+  if (!ownsHistory(context)) return false;
   const modelName = toOptionValue(values.model_name);
   const modelUid = toOptionValue(values.model_uid);
   if (!modelName) return true;
 
-  const context = getLaunchHistoryContext(authenticated);
   const pending = normalizeLaunchHistoryItem(
     {
       data: values,
