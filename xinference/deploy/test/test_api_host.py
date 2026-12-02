@@ -1,5 +1,6 @@
 # Copyright 2022-2026 Xinference Holdings Pte. Ltd
 # Licensed under the Apache License, Version 2.0.
+# CI: linux
 
 import asyncio
 import io
@@ -853,12 +854,14 @@ def test_api_worker_starts_with_oversized_legacy_host_baseline(
     with legacy_observability_host(
         {
             "XINFERENCE_ENABLE_OTEL": "false",
-            "XINFERENCE_OTEL_BATCH_EXPORT_SCHEDULE_DELAY": str(2**64),
+            "XINFERENCE_OTEL_BATCH_EXPORT_SCHEDULE_DELAY": str(2**53),
+            "XINFERENCE_OTEL_MAX_QUEUE_SIZE": str(2**53),
+            "XINFERENCE_OTEL_MAX_EXPORT_BATCH_SIZE": "4096",
             "XINFERENCE_OTEL_METRIC_EXPORT_INTERVAL": "72000",
         }
     ) as host:
         baseline = host.observability_settings("baseline")["opentelemetry"]
-        assert baseline["otel_batch_export_schedule_delay"] == 2**64
+        assert baseline["otel_batch_export_schedule_delay"] == 2**53
         result = subprocess.run(
             [
                 sys.executable,
@@ -870,10 +873,13 @@ from xinference.deploy import api_worker
 def check_settings(self, sockets=None):
     runtime = self.api._observability_settings_store.get_runtime().opentelemetry
     assert runtime.otel_batch_export_schedule_delay == 5000
+    assert runtime.otel_max_queue_size == runtime.otel_max_export_batch_size == 4096
     response = TestClient(self.api._app).get("/v1/cluster/observability_settings")
     assert response.status_code == 200, response.text
     settings = response.json()["opentelemetry"]
     assert settings["otel_batch_export_schedule_delay"] == 5000
+    assert settings["otel_max_queue_size"] == runtime.otel_max_queue_size
+    assert settings["otel_max_export_batch_size"] == runtime.otel_max_export_batch_size
     assert settings["otel_metric_export_interval"] == 72000
 
 api_worker.inherited_listener = lambda fd: None

@@ -1,5 +1,6 @@
 # Copyright 2022-2026 Xinference Holdings Pte. Ltd
 # Licensed under the Apache License, Version 2.0.
+# CI: linux
 
 import asyncio
 import json
@@ -594,7 +595,7 @@ async def test_supervisor_replacement_accepts_oversized_legacy_host_settings(
     startup = {
         "XINFERENCE_ENABLE_OTEL": "false",
         "XINFERENCE_OTEL_BATCH_EXPORT_SCHEDULE_DELAY": str(
-            2**64 if source == "startup-environment" else 7000
+            2**53 if source == "startup-environment" else 7000
         ),
         "XINFERENCE_OTEL_METRIC_EXPORT_INTERVAL": "72000",
     }
@@ -604,7 +605,7 @@ async def test_supervisor_replacement_accepts_oversized_legacy_host_settings(
         if source == "saved-settings":
             saved = store.get().to_dict()
             saved["opentelemetry"].update(
-                {delay: 2**64, "otel_metric_export_interval": 91000}
+                {delay: 2**53, "otel_metric_export_interval": 91000}
             )
             with monkeypatch.context() as legacy_environment:
                 legacy_environment.setitem(
@@ -619,7 +620,7 @@ async def test_supervisor_replacement_accepts_oversized_legacy_host_settings(
 
         store = type(store)(store.path, environ=dict(startup))
         effective = store.get().to_dict()
-        assert effective["opentelemetry"][delay] == 2**64
+        assert effective["opentelemetry"][delay] == 2**53
         effective["opentelemetry"][delay] = 5000
         expected = observability_settings_store.ObservabilitySettings.from_dict(
             effective

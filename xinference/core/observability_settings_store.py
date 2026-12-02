@@ -343,7 +343,13 @@ class ObservabilitySettingsStore:
         return default
 
     @staticmethod
-    def _parse_positive_int(environ: Mapping[str, str], name: str, default: int) -> int:
+    def _parse_positive_int(
+        environ: Mapping[str, str],
+        name: str,
+        default: int,
+        *,
+        minimum_if_oversized: int = 1,
+    ) -> int:
         raw = environ.get(name)
         if raw is None or raw == "":
             return default
@@ -352,10 +358,12 @@ class ObservabilitySettingsStore:
         except (TypeError, ValueError):
             logger.warning("Invalid %s value; using default %s", name, default)
             return default
-        if value < 1 or _is_oversized_otel_int(value):
-            logger.warning("Invalid %s value; using default %s", name, default)
-            return default
-        return value
+        if _is_oversized_otel_int(value):
+            default = max(default, minimum_if_oversized)
+        elif value >= 1:
+            return value
+        logger.warning("Invalid %s value; using %s", name, default)
+        return default
 
     @staticmethod
     def _parse_sampling_rate(
@@ -390,9 +398,14 @@ class ObservabilitySettingsStore:
             )
             protocol = "http/protobuf"
 
-        max_queue_size = cls._parse_positive_int(environ, ENV_OTEL_MAX_QUEUE_SIZE, 2048)
         max_export_batch_size = cls._parse_positive_int(
             environ, ENV_OTEL_MAX_EXPORT_BATCH_SIZE, 512
+        )
+        max_queue_size = cls._parse_positive_int(
+            environ,
+            ENV_OTEL_MAX_QUEUE_SIZE,
+            2048,
+            minimum_if_oversized=max_export_batch_size,
         )
         if max_export_batch_size > max_queue_size:
             max_export_batch_size = min(512, max_queue_size)
@@ -453,6 +466,22 @@ class ObservabilitySettingsStore:
             }
         return ObservabilitySettings.from_dict(data)
 
+    def replace_oversized_ints(self, settings: Mapping[str, Any]) -> Dict[str, Any]:
+        """Use startup values for oversized integers from saved or hosted settings."""
+        replacements = {
+            field: getattr(self._startup.opentelemetry, field)
+            for field in _OTEL_INT_ENV
+            if _is_oversized_otel_int(settings.get(field))
+        }
+        # Keep the other saved field when a replacement would break the ordering.
+        queue = "otel_max_queue_size"
+        batch = "otel_max_export_batch_size"
+        if queue in replacements and batch not in replacements:
+            replacements[queue] = max(replacements[queue], settings[batch])
+        elif batch in replacements and queue not in replacements:
+            replacements[batch] = min(replacements[batch], settings[queue])
+        return {**settings, **replacements}
+
     def _load_saved(self) -> Optional[ObservabilitySettings]:
         if not self._path.is_file():
             return None
@@ -479,7 +508,9 @@ class ObservabilitySettingsStore:
                 )
             startup_settings.update(saved)
             return ObservabilitySettings(
-                opentelemetry=OpenTelemetrySettings.from_dict(startup_settings)
+                opentelemetry=OpenTelemetrySettings.from_dict(
+                    self.replace_oversized_ints(startup_settings)
+                )
             )
         except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
             logger.warning(

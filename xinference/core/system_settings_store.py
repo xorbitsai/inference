@@ -33,10 +33,9 @@ from filelock import FileLock
 logger = logging.getLogger(__name__)
 
 SYSTEM_SETTINGS_VERSION = 1
-# The settings API uses orjson, which only serializes integers up to this value.
-MAX_SETTINGS_INT = 2**64 - 1
-# Download settings must round-trip through JavaScript numbers in the Web UI.
-MAX_DOWNLOAD_SETTING_INT = 2**53 - 1
+# Settings integers must round-trip through JavaScript numbers in the Web UI.
+MAX_SETTINGS_INT = 2**53 - 1
+MAX_DOWNLOAD_SETTING_INT = MAX_SETTINGS_INT
 TOKEN_MASK = "********"
 DOWNLOAD_SOURCES = {
     "auto",
