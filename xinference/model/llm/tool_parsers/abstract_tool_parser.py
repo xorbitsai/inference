@@ -382,7 +382,9 @@ class ToolParser:
             position, open_body, resume = 0, -1, -1
         parts = []
         while (
-            block := find_block_start(current_text, start, position, block_follows)
+            block := find_block_start(
+                current_text, start, position, block_follows, final
+            )
         ) != -1:
             parts.append(current_text[max(position, released) : block])
             released = max(released, block)
@@ -462,7 +464,11 @@ class ToolParser:
 
 
 def find_block_start(
-    text: str, start: str, position: int = 0, follows: Optional[str] = None
+    text: str,
+    start: str,
+    position: int = 0,
+    follows: Optional[str] = None,
+    final: bool = False,
 ) -> int:
     """
     Return the index of the first ``start`` tag at or after ``position``, or -1.
@@ -477,7 +483,9 @@ def find_block_start(
         after = found + len(start)
         while after < len(text) and text[after].isspace():
             after += 1
-        if text.startswith(follows, after) or follows.startswith(text[after:]):
+        if text.startswith(follows, after) or (
+            not final and follows.startswith(text[after:])
+        ):
             break
         found = text.find(start, found + 1)
     return found
@@ -513,7 +521,10 @@ def find_outside_json_string(
     cut short too, and so is one that hides every ``marker`` from ``position``
     when the text from ``position`` is not the start of a JSON value: the first
     ``marker`` at or after ``position`` counts. When it is (a value cut off at
-    the end of the output), the markers stay inside its strings.
+    the end of the output), the markers stay inside its strings. That holds for
+    a string still open at the end too once a marker was skipped inside an
+    earlier closed string: the output ended inside a JSON value, and the
+    markers that were skipped stay skipped.
 
     The marker is looked for once and the quotes are only looked for before
     it, so a value that is still arriving costs little to check again on
@@ -524,6 +535,7 @@ def find_outside_json_string(
     if found == -1:
         return -1
     index = position
+    skipped = False
     while True:
         quote = text.find('"', index, found)
         if quote == -1:
@@ -539,9 +551,16 @@ def find_outside_json_string(
         ):
             return found
         if body is None:
-            return text.find(marker, position) if final else -1
+            # The string is still open. A marker was skipped inside a closed
+            # string before it, so the text is read as JSON up to here: when
+            # it is a JSON prefix, the output was cut off inside this string
+            # and the markers in it stay part of the value too.
+            if final and not (skipped and _is_json_prefix(text[position:])):
+                return text.find(marker, position)
+            return -1
         index = end
         if found < index:
+            skipped = True
             found = text.find(marker, index)
             if found == -1:
                 # Every marker is inside a string that was closed. It is a

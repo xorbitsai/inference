@@ -972,6 +972,45 @@ def test_end_markers_in_a_closed_json_string_stay_out_of_content_at_the_limit(
     assert _valid_calls(calls) == []
 
 
+def _call_start_with_raw_value(parser_name, raw):
+    """The start of a call whose argument is ``raw``, written as it is."""
+    if parser_name == "deepseek-v3.1":
+        return (
+            "<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>get_weather<｜tool▁sep｜>"
+            '{"location": ' + raw
+        )
+    head = PARSERS[parser_name][1].split('string="true">')[0]
+    return head + 'string="false">' + raw
+
+
+@pytest.mark.parametrize("parser_name", FORMATS)
+@pytest.mark.parametrize("size", (1, 17, None))
+@pytest.mark.parametrize("finish_chunk", (True, False))
+@pytest.mark.parametrize("use_tools", (False, True))
+def test_end_markers_in_a_closed_string_stay_skipped_when_a_second_string_is_open(
+    parser_name, size, finish_chunk, use_tools
+):
+    tools = [{"type": "function", "function": {"name": "get_weather"}}]
+    markers = _literal_end_markers(parser_name)
+    # The first string is closed and holds the end markers. The output ends
+    # inside the second string, which holds them too.
+    raw = '["first ' + markers + '", "second ' + markers
+    text = "A " + _call_start_with_raw_value(parser_name, raw)
+    chunks = [text] if size is None else _chunks_of(text, size)
+    last = ""
+    if not finish_chunk:
+        chunks, last = chunks[:-1], chunks[-1]
+    content, calls = _stream_through_chat(
+        parser_name,
+        chunks + ([last] if last else []),
+        tools if use_tools else None,
+        finish="length",
+    )
+    assert content == "A "
+    assert "HELLO" not in content
+    assert _valid_calls(calls) == []
+
+
 BOTH_FORMATS = (
     "deepseek-v3.2",
     "deepseek-v4",
@@ -1044,6 +1083,33 @@ def test_a_tag_with_no_call_after_it_is_text_when_streamed_and_extracted(
     contents = "".join(content or "" for content, name, _ in extracted if not name)
     assert streamed == contents == "Use " + own + " tags.  B"
     assert _valid_calls(calls) == [("get_weather", {"location": "Beijing"})]
+
+
+@pytest.mark.parametrize("parser_name", FORMATS)
+@pytest.mark.parametrize("size", (1, 17, None))
+@pytest.mark.parametrize("use_tools", (False, True))
+def test_a_start_tag_at_the_end_of_the_output_is_text_when_streamed_and_extracted(
+    parser_name, size, use_tools
+):
+    tools = [{"type": "function", "function": {"name": "get_weather"}}]
+    call = PARSERS[parser_name][1]
+    start_tag = call[: call.index(">") + 1]
+    if parser_name == "deepseek-v3.1":
+        start_tag = call.split("<｜tool▁call▁begin｜>")[0]
+    # A call, text, then a tag that opens a block but is never followed by one
+    text = "A " + call + " B " + start_tag
+    chunks = [text] if size is None else _chunks_of(text, size)
+    streamed, calls = _stream_through_chat(
+        parser_name, chunks, tools if use_tools else None
+    )
+    assert streamed == "A  B " + start_tag
+    assert _valid_calls(calls) == [("get_weather", {"location": "Beijing"})]
+    extracted = PARSERS[parser_name][0]().extract_tool_calls(text)
+    contents = "".join(content or "" for content, name, _ in extracted if not name)
+    assert contents == streamed
+    assert _calls_of(PARSERS[parser_name][0](), text) == [
+        ("get_weather", {"location": "Beijing"})
+    ]
 
 
 @pytest.mark.parametrize("parser_name", ["deepseek-v3.1", "deepseek-v4"])
