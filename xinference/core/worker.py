@@ -5988,14 +5988,17 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             )
             model_engine = decision_spec.model_engine
             assert model_engine is not None
+            uses_default_python = kwargs.get("model_python_executable") is None
             error = decision_engine_error(
                 model_engine,
+                decision_spec,
                 check_package=not (
                     XINFERENCE_ENABLE_VIRTUAL_ENV
                     if enable_virtual_env is None
                     else enable_virtual_env
                 )
-                and kwargs.get("model_python_executable") is None,
+                and uses_default_python,
+                check_python=uses_default_python,
             )
             if error is not None:
                 raise ValueError(error)

@@ -48,6 +48,12 @@
               "type": "string",
               "minLength": 1
             },
+            "mlx_backend": {
+              "enum": [
+                "mlx-vlm",
+                "mlx-decision"
+              ]
+            },
             "vllm_online_quantization": {
               "const": "fp8_per_tensor"
             },

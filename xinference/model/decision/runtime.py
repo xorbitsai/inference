@@ -60,7 +60,7 @@ class DecisionModel:
             or not 1 <= max_model_len <= 16384
         ):
             raise ValueError(
-                "Clef Flash max_model_len must be an integer from 1 to 16384."
+                "Decision max_model_len must be an integer from 1 to 16384."
             )
 
     def load(self) -> None:
@@ -72,7 +72,7 @@ class DecisionModel:
     def check_runtime(self) -> None:
         assert self.model_family.model_engine is not None
         error = decision_engine_error(
-            self.model_family.model_engine, check_package=True
+            self.model_family.model_engine, self.model_family, check_package=True
         )
         if error:
             raise RuntimeError(error)
@@ -373,3 +373,21 @@ class MLXDecisionModel(DecisionModel):
                     **answer["metadata"],
                 }
         return {**result, "answers": answers, "model": payload["model"]}
+
+
+class MLXDecisionLibraryModel(DecisionModel):
+    def load(self) -> None:
+        self.check_runtime()
+        from mlx_decision import DecisionError, load
+
+        self._model = load(self.model_path, max_input_tokens=self.max_model_len)
+        self._decision_error = DecisionError
+        self._lock = threading.Lock()
+
+    def decide(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        with self._lock:
+            try:
+                result = self._model.decide_request(payload).to_wire()
+            except self._decision_error as exc:
+                raise InvalidModelRequestError(str(exc)) from exc
+        return {**result, "model": payload["model"]}
