@@ -73,7 +73,7 @@ def test_advanced_auth_routes_register_each_security_route_once(auth_service):
 
 
 def test_restful_api_does_not_duplicate_security_routes(
-    auth_service, monkeypatch, caplog
+    auth_service, monkeypatch, recwarn
 ):
     from xinference.api import restful_api
 
@@ -88,11 +88,19 @@ def test_restful_api_does_not_duplicate_security_routes(
         restful_api, "XINFERENCE_AUTH_DB_PATH", str(auth_service.db.path)
     )
     monkeypatch.setattr(restful_api.RESTfulAPI, "_allowed_ip_list", [])
+    # Leave process-wide state alone: constructing RESTfulAPI initialises
+    # the global observability settings (and OpenTelemetry environment), and
+    # serve() would otherwise deregister worker collectors from the shared
+    # Prometheus registry.
+    monkeypatch.setenv("XINFERENCE_DISABLE_METRICS", "1")
     with (
         patch("xinference.core.launch_history_store.LaunchHistoryStore"),
         patch("xinference.core.monitor_config_store.MonitorConfigStore"),
         patch("xinference.core.system_settings_store.initialize_system_settings"),
-        caplog.at_level("WARNING"),
+        patch(
+            "xinference.core.observability_settings_store."
+            "initialize_observability_settings"
+        ),
     ):
         api = restful_api.RESTfulAPI("127.0.0.1:1", "127.0.0.1", 9997)
         # serve() wires the router into the app; skip actually listening.
@@ -101,4 +109,8 @@ def test_restful_api_does_not_duplicate_security_routes(
     keys = _security_route_keys(api._app)
     assert keys, "security routes were not registered at all"
     assert len(keys) == len(set(keys))
-    assert "Duplicate Operation ID" not in caplog.text
+
+    # FastAPI reports two operations sharing an id through ``warnings`` when
+    # the OpenAPI schema is generated.
+    api._app.openapi()
+    assert not [w for w in recwarn if "Duplicate Operation ID" in str(w.message)]
