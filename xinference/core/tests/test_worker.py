@@ -4691,6 +4691,95 @@ async def test_recover_sub_pool_bounded_no_evict_on_success(monkeypatch):
     assert sup.evicted == []  # succeeded -> not evicted
 
 
+# --- recover_sub_pool: shared-GPU VRAM wait (#6265) --------------------
+
+
+@pytest.mark.asyncio
+async def test_recover_sub_pool_shared_gpu_does_not_wait_30s(monkeypatch):
+    """#6265: when another model shares the GPU, the free ratio stays below
+    90% even after the crashed replica is gone. The recover path must not
+    poll the ratio for the full 30s timeout; it should delegate to
+    _wait_vram_reclaim_after_terminate, which only waits for the crashed
+    replica own processes (here: none) to exit."""
+    import time
+
+    import xinference.core.worker as worker_module
+
+    monkeypatch.setattr(worker_module, "_strip_test_envs", lambda args: (args, set()))
+    monkeypatch.setattr(worker_module, "_parse_gpu_indices", lambda x: [0, 1])
+    # Simulate a shared GPU: free ratio is 60% because another model uses 35%.
+    monkeypatch.setattr(worker_module, "_snapshot_gpu_free_ratio", lambda idx: 0.60)
+    _kill_mock = AsyncMock(return_value=[])
+    monkeypatch.setattr(worker_module, "_kill_orphan_gpu_pids", _kill_mock)
+
+    wait_calls = []
+
+    async def _spy_wait(device_indices, holder_pids, model_uid="", **kw):
+        wait_calls.append((device_indices, set(holder_pids), model_uid))
+        return True
+
+    monkeypatch.setattr(worker_module, "_wait_vram_reclaim_after_terminate", _spy_wait)
+
+    sup = _RecordingSupervisorRef()
+    worker = _bind_real_evict(
+        _RecoverWorkerStub(supervisor_ref=sup, recover_raises=False)
+    )
+    # Another model is running on the same GPUs.
+    worker._model_uid_to_subpool_pids = {"other-0": {999999}}
+
+    _start = time.monotonic()
+    await WorkerActor.recover_sub_pool(worker, "addr-1")
+    _elapsed = time.monotonic() - _start
+
+    assert worker.recover_called == 1
+    assert sup.evicted == []
+    # Should complete in well under the 30s timeout (the old code blocked 30s).
+    assert _elapsed < 5.0
+    # _wait_vram_reclaim_after_terminate was called with the killed-orphan set
+    # (empty because no orphans were found), not a device-wide ratio threshold.
+    assert len(wait_calls) == 1
+    assert wait_calls[0][0] == [0, 1]
+    assert wait_calls[0][1] == set()
+    assert wait_calls[0][2] == "model-x-0"
+
+
+@pytest.mark.asyncio
+async def test_recover_sub_pool_shared_gpu_still_waits_for_killed_orphans(monkeypatch):
+    """#6265: when orphan GPU processes are killed for the crashed replica,
+    _wait_vram_reclaim_after_terminate is called with those PIDs so the worker
+    waits for them to actually release VRAM before recreating the model."""
+    import xinference.core.worker as worker_module
+
+    monkeypatch.setattr(worker_module, "_strip_test_envs", lambda args: (args, set()))
+    monkeypatch.setattr(worker_module, "_parse_gpu_indices", lambda x: [0])
+    monkeypatch.setattr(worker_module, "_snapshot_gpu_free_ratio", lambda idx: 0.50)
+
+    killed_pids = [12345, 12346]
+    _kill_mock = AsyncMock(return_value=killed_pids)
+    monkeypatch.setattr(worker_module, "_kill_orphan_gpu_pids", _kill_mock)
+
+    wait_calls = []
+
+    async def _spy_wait(device_indices, holder_pids, model_uid="", **kw):
+        wait_calls.append((device_indices, set(holder_pids), model_uid))
+        return True
+
+    monkeypatch.setattr(worker_module, "_wait_vram_reclaim_after_terminate", _spy_wait)
+
+    sup = _RecordingSupervisorRef()
+    worker = _bind_real_evict(
+        _RecoverWorkerStub(supervisor_ref=sup, recover_raises=False)
+    )
+    worker._model_uid_to_subpool_pids = {"other-0": {999999}}
+
+    await WorkerActor.recover_sub_pool(worker, "addr-1")
+
+    assert worker.recover_called == 1
+    # The killed orphan PIDs were forwarded to the wait function.
+    assert len(wait_calls) == 1
+    assert wait_calls[0][1] == {12345, 12346}
+
+
 # --- B3a: wait_for_load after recover_model / _try_recover_models (0903) ----
 
 

@@ -1804,20 +1804,13 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                                         model_uid,
                                         _killed,
                                     )
-                            # Poll VRAM until released or timeout
-                            _vram_deadline = time.monotonic() + _VRAM_RECLAIM_TIMEOUT
-                            while time.monotonic() < _vram_deadline:
-                                _free_ratio = _snapshot_gpu_free_ratio(_recover_gpu_idx)
-                                if _free_ratio < 0 or _free_ratio >= _VRAM_READY_RATIO:
-                                    break
-                                await asyncio.sleep(1.0)
-                            else:
-                                logger.warning(
-                                    "VRAM reclaim timed out after %.0fs for "
-                                    "%s, min_free_ratio=%.2f",
-                                    _VRAM_RECLAIM_TIMEOUT,
-                                    model_uid,
-                                    _snapshot_gpu_free_ratio(_recover_gpu_idx),
+                                # Wait for VRAM reclaim, but only while a
+                                # process of this replica (or an orphan
+                                # killed above) can still release it.
+                                await _wait_vram_reclaim_after_terminate(
+                                    _recover_gpu_idx,
+                                    set(_killed),
+                                    model_uid=model_uid,
                                 )
                         except Exception:
                             logger.debug(
