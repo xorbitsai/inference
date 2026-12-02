@@ -841,3 +841,113 @@ function deferred() {
   });
   return { promise, resolve };
 }
+
+it('updates sidebar identity on shared sign-out while the window remains visible', async () => {
+  const auth = require('@/lib/auth-storage') as typeof import('@/lib/auth-storage');
+  await auth.setAuthTokens(accountToken(11, 'alice'), 'R');
+  await render();
+  assert.ok(host.textContent?.includes('alice'));
+  window.localStorage.removeItem('token');
+  window.localStorage.removeItem('refresh_token');
+  window.localStorage.removeItem('xinference_auth_session');
+  await act(async () =>
+    window.dispatchEvent(
+      new dom.window.StorageEvent('storage', { key: 'token', storageArea: window.localStorage })
+    )
+  );
+  assert.equal(host.textContent?.includes('alice'), false);
+  assert.equal(host.querySelector('[aria-label="common.loginOut"]') === null, true);
+});
+it('shows login persistence failures and preserves a replacement account', async (context) => {
+  const auth = require('@/lib/auth-storage') as typeof import('@/lib/auth-storage');
+  await auth.setAuthTokens(accountToken(22, 'bob'), 'refresh-B');
+  const previous = auth.getAuthSnapshot(),
+    errors: string[] = [];
+  context.mock.method(require('sonner').toast, 'error', (message: unknown) => {
+    errors.push(String(message));
+    return 'test';
+  });
+  const originalAdapter = transport;
+  transport = async (config) => ({
+    config,
+    status: 200,
+    statusText: 'OK',
+    headers: {},
+    data:
+      config.url === '/token'
+        ? {
+            access_token: accountToken(11, 'alice'),
+            refresh_token: 'R',
+            must_change_password: true,
+          }
+        : config.url === '/v1/sso/providers'
+          ? { data: [] }
+          : { auth_advanced: true },
+  });
+  const Login = require('@/components/pages/login').default as React.ComponentType;
+  try {
+    await act(async () => root.render(<Login />));
+    context.mock.method(require('@/lib/auth-refresh-lock'), 'withAuthMutation', async () => {
+      throw new Error('Browser storage unavailable');
+    });
+    await submitForm(host.querySelector('form')!);
+    assert.ok(errors.some((message) => message.includes('Browser storage unavailable')));
+    assert.deepEqual(auth.getAuthSnapshot(), previous);
+    assert.equal(document.querySelector('[role="dialog"]') === null, true);
+    assert.equal(host.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled, false);
+  } finally {
+    transport = originalAdapter;
+  }
+});
+it('restores a forced-password login after a new page mount and completes safe re-login', async () => {
+  const auth = require('@/lib/auth-storage') as typeof import('@/lib/auth-storage');
+  const originalAdapter = transport,
+    originalFetch = globalThis.fetch;
+  let passwordCommitted = false;
+  const sent: { url?: string; bearer: unknown }[] = [];
+  globalThis.fetch = async () => new Response('{}');
+  transport = async (config) => {
+    if (config.url?.endsWith('/password')) {
+      sent.push({ url: config.url, bearer: config.headers.Authorization });
+      passwordCommitted = true;
+    }
+    return {
+      config,
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      data:
+        config.url === '/token'
+          ? {
+              access_token: accountToken(11, 'alice'),
+              refresh_token: 'R',
+              must_change_password: !passwordCommitted,
+            }
+          : config.url === '/v1/sso/providers'
+            ? { data: [] }
+            : { auth_advanced: true },
+    };
+  };
+  const Login = require('@/components/pages/login').default as React.ComponentType;
+  try {
+    await act(async () => root.render(<Login key="original-tab" />));
+    await submitForm(host.querySelector('form')!);
+    const owner = auth.getAuthSnapshot().session;
+    assert.equal(auth.isPasswordChangeRequired(), true);
+    await act(async () => root.render(<Login key="fresh-tab" />));
+    assert.equal(document.querySelector('[role="dialog"]') !== null, true);
+    await submitPassword();
+    assert.deepEqual(sent, [
+      { url: '/v1/admin/users/11/password', bearer: 'Bearer ' + accountToken(11, 'alice') },
+    ]);
+    assert.equal(auth.getAccessToken(), undefined);
+    assert.equal(auth.isPasswordChangeRequired(), false);
+    assert.equal(document.querySelector('[role="dialog"]') === null, true);
+    await submitForm(host.querySelector('form')!);
+    assert.notEqual(auth.getAuthSnapshot().session, owner);
+    assert.equal(auth.isPasswordChangeRequired(), false);
+  } finally {
+    transport = originalAdapter;
+    globalThis.fetch = originalFetch;
+  }
+});

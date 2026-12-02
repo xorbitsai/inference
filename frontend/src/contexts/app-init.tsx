@@ -8,10 +8,13 @@ import { useGlobal } from '@/contexts/global-context';
 import {
   getAccessToken,
   getAuthSnapshot,
+  isPasswordChangeRequired,
+  isAuthStorageEvent,
   getRefreshToken,
   setNoAuthToken,
 } from '@/lib/auth-storage';
 import { getApiUrl } from '@/lib/utils';
+import { withAuthMutation } from '@/lib/auth-refresh-lock';
 import type { ClusterAuth } from '@/types/services';
 
 interface SetupStatus {
@@ -92,6 +95,10 @@ export default function AppInit() {
           recovery.get('reauthenticate') === (getAuthSnapshot().session ?? '')
         )
           return;
+        if (isPasswordChangeRequired()) {
+          if (pathname !== LOGIN_PATH) router.replace(LOGIN_PATH);
+          return;
+        }
         if (pathname === LOGIN_PATH || pathname === SETUP_PATH) router.push('/');
         fetchGlobalAfterAuth();
         return;
@@ -119,21 +126,39 @@ export default function AppInit() {
   useEffect(() => {
     // Permission guards can stop API calls after credentials disappear, so a
     // missing login must not depend on a later request returning 401.
-    if (!globalReady || clusterAuth?.auth !== true) return;
+    if (clusterAuth?.auth !== true) return;
     if (pathname === LOGIN_PATH || pathname === SETUP_PATH) return;
     const checkLogin = () => {
       const token = getAccessToken();
-      if ((!token || token === NO_AUTH) && !getRefreshToken()) {
+      if (
+        isPasswordChangeRequired() ||
+        (globalReady && (!token || token === NO_AUTH) && !getRefreshToken())
+      ) {
         router.replace(LOGIN_PATH);
       }
     };
     const checkVisibleLogin = () => {
       if (document.visibilityState === 'visible') checkLogin();
     };
+    let active = true;
+    const checkSharedLogin = (event: StorageEvent) => {
+      if (!isAuthStorageEvent(event)) return;
+      // Read after a credential writer finishes, rather than during pair publication.
+      void withAuthMutation(() => {
+        if (active) checkLogin();
+      }).catch(() => {
+        if (active) checkLogin();
+      });
+    };
     checkLogin();
+    window.addEventListener('storage', checkSharedLogin);
+    window.addEventListener('xinference-auth-change', checkLogin);
     window.addEventListener('focus', checkLogin);
     document.addEventListener('visibilitychange', checkVisibleLogin);
     return () => {
+      active = false;
+      window.removeEventListener('storage', checkSharedLogin);
+      window.removeEventListener('xinference-auth-change', checkLogin);
       window.removeEventListener('focus', checkLogin);
       document.removeEventListener('visibilitychange', checkVisibleLogin);
     };

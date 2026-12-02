@@ -138,22 +138,26 @@ it('removes login check listeners when unmounted', async () => {
   assert.deepEqual(redirects, []);
 });
 
-it('hands the real OIDC callback credentials to console initialization from empty localStorage', async () => {
-  window.localStorage.clear();
+function oidcCallbackScript(required = false) {
   const candidates = [
     resolve(__dirname, '../../../xinference/api/oauth2/advanced/oidc.py'),
     resolve(__dirname, '../../../../third_party/xinference/xinference/api/oauth2/advanced/oidc.py'),
   ];
   const source = readFileSync(candidates.find((path) => existsSync(path))!, 'utf8');
   const html = source.split('    html = f"""')[1].split('"""')[0];
-  const script = html
+  return html
     .split('<script>')[1]
     .split('</script>')[0]
     .replaceAll('{access_token}', 'oidc-access')
     .replaceAll('{refresh_token}', 'oidc-refresh')
     .replaceAll('{session_id}', 'oidc-session')
+    .replaceAll('{password_change_required}', String(required))
     .replaceAll('{{', '{')
     .replaceAll('}}', '}');
+}
+it('hands the real OIDC callback credentials to console initialization from empty localStorage', async () => {
+  window.localStorage.clear();
+  const script = oidcCallbackScript();
   const location = { href: '/api/oidc/callback' };
   runInNewContext(script, {
     indexedDB,
@@ -201,6 +205,7 @@ for (const replaced of [false, true]) {
       pathname = '/login';
       dom.reconfigure({ url: 'http://localhost/login?reauthenticate=session-A' });
       window.localStorage.setItem('xinference_auth_session', replaced ? 'session-B' : 'session-A');
+      window.localStorage.setItem('xinference_password_change_required', 'session-A');
       await act(async () => root.render(<AppInit />));
       assert.deepEqual(pushed, replaced ? ['/'] : []);
       assert.deepEqual(redirects, []);
@@ -210,3 +215,153 @@ for (const replaced of [false, true]) {
     }
   );
 }
+
+async function settled(predicate: () => boolean) {
+  const deadline = Date.now() + 2000;
+  while (!predicate()) {
+    assert.ok(Date.now() < deadline, 'timed out waiting for auth reconciliation');
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+}
+for (const path of ['/launch-model', '/login']) {
+  it(
+    'restores a pending password login at startup without fetching console APIs: ' + path,
+    async () => {
+      pathname = path;
+      ready = false;
+      window.localStorage.setItem('xinference_auth_session', 'pending-A');
+      window.localStorage.setItem('xinference_password_change_required', 'pending-A');
+      await act(async () => root.render(<AppInit />));
+      assert.deepEqual(pushed, []);
+      assert.equal(globalLoads, 0);
+      if (path !== '/login') assert.ok(redirects.includes('/login'));
+      else assert.deepEqual(redirects, []);
+    }
+  );
+}
+it('ignores stale password hints belonging to a replaced login', async () => {
+  pathname = '/login';
+  window.localStorage.setItem('xinference_auth_session', 'login-B');
+  window.localStorage.setItem('xinference_password_change_required', 'old-A');
+  await act(async () => root.render(<AppInit />));
+  assert.deepEqual(pushed, ['/']);
+  assert.equal(globalLoads, 1);
+});
+it('redirects a visible unfocused window on shared sign-out without an API request', async () => {
+  await act(async () => root.render(<AppInit />));
+  const initialRequests = requests;
+  clearCredentials();
+  await act(async () => {
+    window.dispatchEvent(
+      new dom.window.StorageEvent('storage', { key: 'token', storageArea: window.localStorage })
+    );
+    await settled(() => redirects.includes('/login'));
+  });
+  assert.equal(requests, initialRequests);
+});
+it('reads shared credential events after a replacement pair is fully published', async () => {
+  Object.defineProperty(window, 'indexedDB', { configurable: true, value: indexedDB });
+  await act(async () => root.render(<AppInit />));
+  await act(async () => {
+    clearCredentials();
+    window.dispatchEvent(
+      new dom.window.StorageEvent('storage', { key: 'token', storageArea: window.localStorage })
+    );
+    window.localStorage.setItem('token', 'account-B');
+    window.localStorage.setItem('refresh_token', 'refresh-B');
+    window.localStorage.setItem('xinference_auth_session', 'login-B');
+    await (require('@/lib/auth-storage') as typeof import('@/lib/auth-storage')).setRefreshToken(
+      'refresh-B'
+    );
+  });
+  assert.deepEqual(redirects, []);
+});
+it('ignores unrelated storage and sessionStorage events', async () => {
+  await act(async () => root.render(<AppInit />));
+  clearCredentials();
+  await act(async () => {
+    window.dispatchEvent(
+      new dom.window.StorageEvent('storage', { key: 'theme', storageArea: window.localStorage })
+    );
+    window.dispatchEvent(
+      new dom.window.StorageEvent('storage', { key: 'token', storageArea: window.sessionStorage })
+    );
+  });
+  assert.deepEqual(redirects, []);
+});
+for (const failure of ['open-throw', 'open-error', 'transaction', 'read', 'quota'] as const) {
+  it(
+    'shows an OIDC sign-in storage failure instead of redirecting as authenticated: ' + failure,
+    async (context) => {
+      const location = { href: '/api/oidc/callback' };
+      let factory: unknown = indexedDB;
+      if (failure === 'open-throw')
+        factory = {
+          open() {
+            throw new Error('Site storage blocked');
+          },
+        };
+      if (failure === 'open-error')
+        factory = {
+          open() {
+            const request: { onerror?: () => void } = {};
+            queueMicrotask(() => request.onerror?.());
+            return request;
+          },
+        };
+      const idb = require('fake-indexeddb') as typeof import('fake-indexeddb');
+      if (failure === 'transaction')
+        context.mock.method(idb.IDBDatabase.prototype, 'transaction', () => {
+          throw new Error('Transaction unavailable');
+        });
+      if (failure === 'read')
+        context.mock.method(idb.IDBObjectStore.prototype, 'get', () => {
+          throw new Error('Read unavailable');
+        });
+      if (failure === 'quota')
+        context.mock.method(Object.getPrototypeOf(window.localStorage), 'setItem', () => {
+          throw new Error('Storage full');
+        });
+      runInNewContext(oidcCallbackScript(), {
+        indexedDB: factory,
+        localStorage: window.localStorage,
+        document,
+        window: { location },
+      });
+      await settled(
+        () => document.body.textContent?.includes('Could not save your sign-in') === true
+      );
+      assert.equal(location.href, '/api/oidc/callback');
+      assert.equal(document.querySelector('a')?.getAttribute('href'), '/login');
+      assert.notEqual(window.localStorage.getItem('token'), 'oidc-access');
+    }
+  );
+}
+it('publishes an OIDC password-required hint with the same credential generation', async () => {
+  const location = { href: '/api/oidc/callback' };
+  runInNewContext(oidcCallbackScript(true), {
+    indexedDB,
+    localStorage: window.localStorage,
+    document,
+    window: { location },
+  });
+  await settled(() => location.href === '/');
+  assert.equal(
+    (
+      require('@/lib/auth-storage') as typeof import('@/lib/auth-storage')
+    ).isPasswordChangeRequired(),
+    true
+  );
+});
+
+it('recovers an authoritative password-required response before global permissions become ready', async () => {
+  Object.defineProperty(window, 'indexedDB', { configurable: true, value: indexedDB });
+  ready = false;
+  window.localStorage.setItem('xinference_auth_session', 'legacy-login');
+  await act(async () => root.render(<AppInit />));
+  const auth = require('@/lib/auth-storage') as typeof import('@/lib/auth-storage');
+  await act(async () => {
+    await auth.markPasswordChangeRequired(auth.getAuthSnapshot());
+  });
+  assert.ok(redirects.includes('/login'));
+});

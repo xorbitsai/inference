@@ -3,6 +3,7 @@ import { withAuthMutation } from '@/lib/auth-refresh-lock';
 const ACCESS_TOKEN_KEY = 'token';
 const REFRESH_TOKEN_KEY = 'refresh_token';
 const SESSION_KEY = 'xinference_auth_session';
+const PASSWORD_CHANGE_KEY = 'xinference_password_change_required';
 function getStoredValue(key: string): string | undefined {
   return typeof window === 'undefined' ? undefined : window.localStorage.getItem(key) || undefined;
 }
@@ -13,6 +14,7 @@ export function getRefreshToken(): string | undefined {
   return getStoredValue(REFRESH_TOKEN_KEY);
 }
 function clearCredentials(): void {
+  window.localStorage.removeItem(PASSWORD_CHANGE_KEY);
   window.localStorage.removeItem(SESSION_KEY);
   window.localStorage.removeItem(ACCESS_TOKEN_KEY);
   window.localStorage.removeItem(REFRESH_TOKEN_KEY);
@@ -20,7 +22,11 @@ function clearCredentials(): void {
 function notifyAuthChange(): void {
   window.dispatchEvent(new Event('xinference-auth-change'));
 }
-export async function setAuthTokens(access: string, refresh?: string): Promise<void> {
+export async function setAuthTokens(
+  access: string,
+  refresh?: string,
+  mustChangePassword = false
+): Promise<void> {
   if (typeof window === 'undefined') return;
   try {
     await withAuthMutation(() => {
@@ -31,7 +37,9 @@ export async function setAuthTokens(access: string, refresh?: string): Promise<v
       try {
         window.localStorage.setItem(ACCESS_TOKEN_KEY, access);
         if (refresh) window.localStorage.setItem(REFRESH_TOKEN_KEY, refresh);
-        window.localStorage.setItem(SESSION_KEY, Date.now() + ':' + Math.random());
+        const session = Date.now() + ':' + Math.random();
+        if (mustChangePassword) window.localStorage.setItem(PASSWORD_CHANGE_KEY, session);
+        window.localStorage.setItem(SESSION_KEY, session);
       } catch (error) {
         clearCredentials();
         throw error;
@@ -70,6 +78,27 @@ export function getAuthSnapshot(): AuthSnapshot {
     refreshToken: getRefreshToken(),
     session: getStoredValue(SESSION_KEY),
   };
+}
+export function isPasswordChangeRequired(auth = getAuthSnapshot()): boolean {
+  return Boolean(auth.session) && getStoredValue(PASSWORD_CHANGE_KEY) === auth.session;
+}
+export async function markPasswordChangeRequired(expected?: AuthSnapshot): Promise<boolean> {
+  const session = expected?.session;
+  if (!session) return false;
+  const marked = await withAuthMutation(() => {
+    if (getAuthSnapshot().session !== session) return false;
+    window.localStorage.setItem(PASSWORD_CHANGE_KEY, session);
+    return true;
+  });
+  if (marked) notifyAuthChange();
+  return marked;
+}
+export function isAuthStorageEvent(event: StorageEvent): boolean {
+  return (
+    (!event.storageArea || event.storageArea === window.localStorage) &&
+    (event.key === null ||
+      [ACCESS_TOKEN_KEY, REFRESH_TOKEN_KEY, SESSION_KEY, PASSWORD_CHANGE_KEY].includes(event.key))
+  );
 }
 export function isCurrentAuth(expected: AuthSnapshot): boolean {
   const current = getAuthSnapshot();

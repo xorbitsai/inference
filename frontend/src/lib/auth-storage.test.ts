@@ -159,3 +159,31 @@ it('preserves an existing anonymous generation when the auxiliary coordinator fa
     (require('@/constants') as typeof import('@/constants')).NO_AUTH
   );
 });
+
+it('persists password-required recovery only for its originating login and clears it with credentials', async () => {
+  const auth = require('./auth-storage') as typeof import('./auth-storage');
+  await auth.setAuthTokens('account-A', 'R', true);
+  const previous = auth.getAuthSnapshot();
+  assert.equal(auth.isPasswordChangeRequired(), true);
+  await auth.setAuthTokens('account-B', 'refresh-B');
+  assert.equal(auth.isPasswordChangeRequired(), false);
+  assert.equal(await auth.markPasswordChangeRequired(previous), false);
+  assert.equal(auth.isPasswordChangeRequired(), false);
+  await auth.markPasswordChangeRequired(auth.getAuthSnapshot());
+  assert.equal(auth.isPasswordChangeRequired(), true);
+  await auth.removeAuthTokens();
+  assert.equal(window.localStorage.getItem('xinference_password_change_required'), null);
+});
+it('fails closed if password-required metadata cannot be persisted', async (context) => {
+  const auth = require('./auth-storage') as typeof import('./auth-storage');
+  const prototype = Object.getPrototypeOf(window.localStorage),
+    original = prototype.setItem;
+  context.mock.method(prototype, 'setItem', function (this: Storage, key: string, value: string) {
+    if (key === 'xinference_password_change_required') throw new Error('Site storage full');
+    return original.call(this, key, value);
+  });
+  await assert.rejects(auth.setAuthTokens('A', 'R', true), /Site storage full/);
+  assert.equal(auth.getAccessToken(), undefined);
+  assert.equal(auth.getRefreshToken(), undefined);
+  assert.equal(auth.isPasswordChangeRequired(), false);
+});

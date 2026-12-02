@@ -310,6 +310,7 @@ async function oidcLogin(tab: ReturnType<typeof realm>) {
     .replaceAll('{access_token}', 'oidc-access')
     .replaceAll('{refresh_token}', 'oidc-refresh')
     .replaceAll('{session_id}', 'oidc-session')
+    .replaceAll('{password_change_required}', 'false')
     .replaceAll('{{', '{')
     .replaceAll('}}', '}');
   const location = { href: '/callback' };
@@ -491,4 +492,88 @@ it('rejects an orphaned credential pair before consuming its refresh token', asy
   await assert.rejects(tabs[0].load('@/lib/request').default.get('/protected'));
   assert.equal(refreshes, 0);
   assert.deepEqual(tabs[0].events, ['401']);
+});
+
+for (const failure of ['network', 'timeout', 429, 500, 503, 400, 401] as const) {
+  it('distinguishes retryable refresh failure from an invalid login: ' + failure, async () => {
+    let recovered = false,
+      refreshes = 0;
+    axios.defaults.adapter = async (config) => {
+      if (config.url?.endsWith('/v1/auth/refresh')) {
+        refreshes++;
+        if (!recovered) {
+          if (typeof failure === 'string')
+            throw new AxiosError(
+              failure,
+              failure === 'timeout' ? 'ECONNABORTED' : 'ERR_NETWORK',
+              config
+            );
+          throw new AxiosError('refresh failed', 'ERR_BAD_RESPONSE', config, undefined, {
+            config,
+            data: {},
+            status: failure,
+            statusText: 'Refresh failed',
+            headers: {},
+          });
+        }
+        return response(config, { access_token: 'recovered-access', refresh_token: 'R1' });
+      }
+      if (config.headers.Authorization !== 'Bearer recovered-access') throw unauthorized(config);
+      return response(config, { ok: true });
+    };
+    const auth = tabs[0].load('@/lib/auth-storage');
+    const before = auth.getAuthSnapshot();
+    await assert.rejects(tabs[0].load('@/lib/request').default.get('/protected'));
+    const invalid = failure === 400 || failure === 401;
+    assert.equal(tabs[0].events.includes('401'), invalid);
+    if (!invalid) {
+      assert.deepEqual(auth.getAuthSnapshot(), before);
+      assert.equal(tabs[1].load('@/lib/auth-storage').getRefreshToken(), 'R');
+      recovered = true;
+      assert.deepEqual(await tabs[1].load('@/lib/request').default.get('/protected'), { ok: true });
+      assert.equal(refreshes, 2);
+      assert.equal(auth.getRefreshToken(), 'R1');
+      assert.equal(tabs[1].events.includes('401'), false);
+    }
+  });
+}
+for (const replaced of [false, true]) {
+  it(
+    'scopes authoritative password-required 403 recovery to the request login: replacement=' +
+      replaced,
+    async () => {
+      const auth = tabs[0].load('@/lib/auth-storage');
+      axios.defaults.adapter = async (config) => {
+        if (replaced)
+          await tabs[1].load('@/lib/auth-storage').setAuthTokens('account-B', 'refresh-B');
+        throw new AxiosError('password required', 'ERR_BAD_RESPONSE', config, undefined, {
+          config,
+          status: 403,
+          statusText: 'Forbidden',
+          headers: {},
+          data: { detail: 'Password change required before using this account.' },
+        });
+      };
+      await assert.rejects(tabs[0].load('@/lib/request').default.get('/protected'));
+      assert.equal(auth.isPasswordChangeRequired(), !replaced);
+      if (replaced) assert.equal(auth.getAccessToken(), 'account-B');
+      assert.equal(tabs[0].events.includes('401'), false);
+    }
+  );
+}
+it('keeps a pending password change attached to its login through a real refresh', async () => {
+  const auth = tabs[0].load('@/lib/auth-storage');
+  await auth.setAuthTokens('old-access', 'R', true);
+  const owner = auth.getAuthSnapshot().session;
+  axios.defaults.adapter = async (config) => {
+    if (config.url?.endsWith('/v1/auth/refresh'))
+      return response(config, { access_token: 'new-access', refresh_token: 'R1' });
+    if (config.headers.Authorization !== 'Bearer new-access') throw unauthorized(config);
+    return response(config, { ok: true });
+  };
+  await tabs[0].load('@/lib/request').default.get('/protected');
+  assert.equal(auth.getAuthSnapshot().session, owner);
+  assert.equal(tabs[1].load('@/lib/auth-storage').isPasswordChangeRequired(), true);
+  await tabs[1].load('@/lib/auth-storage').setAuthTokens('B', 'refresh-B');
+  assert.equal(auth.isPasswordChangeRequired(), false);
 });

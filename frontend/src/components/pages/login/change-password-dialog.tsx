@@ -31,7 +31,7 @@ interface ChangePasswordDialogProps {
   userId: number | null;
   onChanged: (session: string | undefined) => void | Promise<void>;
   forced?: boolean;
-  onCancel?: () => void;
+  onCancel?: (session: string | undefined) => void;
 }
 
 export function ChangePasswordDialog({
@@ -65,7 +65,7 @@ export function ChangePasswordDialog({
       ownerRef.current = null;
       setLoadingOwner((current) => (current === owner ? null : current));
       form.resetFields();
-      onCancelRef.current?.();
+      onCancelRef.current?.(owner.session);
     },
     [form]
   );
@@ -86,11 +86,13 @@ export function ChangePasswordDialog({
     reconcile();
     window.addEventListener('focus', reconcile);
     window.addEventListener('xinference-auth-change', reconcile);
+    window.addEventListener('storage', reconcile);
     document.addEventListener('visibilitychange', reconcileVisible);
     return () => {
       if (ownerRef.current === owner) ownerRef.current = null;
       window.removeEventListener('focus', reconcile);
       window.removeEventListener('xinference-auth-change', reconcile);
+      window.removeEventListener('storage', reconcile);
       document.removeEventListener('visibilitychange', reconcileVisible);
     };
   }, [open, userId, ownsSession, dismiss]);

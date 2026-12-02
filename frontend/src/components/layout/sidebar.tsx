@@ -32,7 +32,8 @@ import { usePathname, useRouter } from 'next/navigation';
 
 import { useI18n } from '@/contexts/i18n-context';
 import { useGlobal } from '@/contexts/global-context';
-import { getAuthSnapshot, removeAuthTokens } from '@/lib/auth-storage';
+import { getAuthSnapshot, isAuthStorageEvent, removeAuthTokens } from '@/lib/auth-storage';
+import { withAuthMutation } from '@/lib/auth-refresh-lock';
 import { ChangePasswordDialog } from '@/components/pages/login/change-password-dialog';
 import { navigationExtensions, navigationGroupExtensions } from '@/lib/ui-extensions';
 import { cn, decodeJwtPayload } from '@/lib/utils';
@@ -216,11 +217,23 @@ export function Sidebar() {
     const syncVisibleIdentity = () => {
       if (document.visibilityState === 'visible') syncIdentity();
     };
+    let active = true;
+    const syncSharedIdentity = (event: StorageEvent) => {
+      if (!isAuthStorageEvent(event)) return;
+      void withAuthMutation(() => {
+        if (active) syncIdentity();
+      }).catch(() => {
+        if (active) syncIdentity();
+      });
+    };
     syncIdentity();
+    window.addEventListener('storage', syncSharedIdentity);
     window.addEventListener('focus', syncIdentity);
     window.addEventListener('xinference-auth-change', syncIdentity);
     document.addEventListener('visibilitychange', syncVisibleIdentity);
     return () => {
+      active = false;
+      window.removeEventListener('storage', syncSharedIdentity);
       window.removeEventListener('focus', syncIdentity);
       window.removeEventListener('xinference-auth-change', syncIdentity);
       document.removeEventListener('visibilitychange', syncVisibleIdentity);

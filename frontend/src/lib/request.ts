@@ -11,6 +11,7 @@ import {
   getRefreshToken,
   getAuthSnapshot,
   isCurrentAuth,
+  markPasswordChangeRequired,
   publishRefreshedTokens,
   type AuthSnapshot,
 } from '@/lib/auth-storage';
@@ -221,6 +222,20 @@ requestInstance.interceptors.response.use(
         }
       } catch (refreshError) {
         if (axios.isCancel(refreshError)) return Promise.reject(refreshError);
+        const refreshStatus = axios.isAxiosError(refreshError)
+          ? refreshError.response?.status
+          : undefined;
+        // A transient transport/server failure is not proof that the login expired.
+        if (refreshStatus !== 400 && refreshStatus !== 401 && originalRequest?._auth?.session) {
+          if (!originalRequest.suppressGlobalError)
+            eventBus.emit(
+              RequestEvents.SERVER_ERROR,
+              refreshError instanceof Error
+                ? refreshError.message
+                : 'Token refresh temporarily unavailable'
+            );
+          return Promise.reject(refreshError);
+        }
         // A late failure must not invalidate a replacement login/rotation.
         if (originalRequest?._auth && !isCurrentAuth(originalRequest._auth)) {
           return Promise.reject(error);
@@ -239,6 +254,15 @@ requestInstance.interceptors.response.use(
           // Keep the original response and HTTP error for unreadable error bodies.
         }
       }
+    }
+
+    if (
+      status === 403 &&
+      response.data?.detail === 'Password change required before using this account.'
+    ) {
+      // Also recover older sessions that predate the persisted login hint.
+      await markPasswordChangeRequired(originalRequest?._auth).catch(() => false);
+      return Promise.reject(error);
     }
 
     const errorMessage =

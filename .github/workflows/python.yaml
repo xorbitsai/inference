@@ -118,6 +118,12 @@ jobs:
       - name: Test live account permissions
         if: ${{ needs.changes.outputs.docs_only != 'true' }}
         run: cd frontend && npm run test:permissions
+      - name: Test browser authentication lifecycle
+        if: ${{ needs.changes.outputs.docs_only != 'true' }}
+        run: cd frontend && npm run test:auth-bans
+      - name: Test launch history ownership
+        if: ${{ needs.changes.outputs.docs_only != 'true' }}
+        run: cd frontend && npm run test:launch-history
       - name: Test user management authorization
         if: ${{ needs.changes.outputs.docs_only != 'true' }}
         run: cd frontend && npm run test:user-management
