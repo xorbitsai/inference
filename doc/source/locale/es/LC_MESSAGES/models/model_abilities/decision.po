@@ -140,3 +140,7 @@ msgstr ""
 "Un modelo de lenguaje de vLLM en ejecución que anuncie la capacidad "
 "``decision`` también puede responder a preguntas de solo texto mediante "
 "``/v1/systemone``. Indique el UID del modelo en ejecución en la solicitud."
+
+#: ../../source/models/model_abilities/decision.rst:46
+msgid "D3 on Apple Silicon uses ``mlx-decision`` 1.4.0 or newer and Python 3.12 or newer. Select MLX with ``pytorch`` and ``none`` to load the original BF16 checkpoint. Xinference installs ``mlx-decision`` in the model's virtual environment when it is enabled."
+msgstr "En Apple Silicon, D3 utiliza ``mlx-decision`` 1.4.0 o posterior y Python 3.12 o posterior. Selecciona MLX con el formato ``pytorch`` y la cuantización ``none`` para cargar el punto de control BF16 original. Xinference instala ``mlx-decision`` en el entorno virtual del modelo si está habilitado."

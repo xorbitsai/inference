@@ -346,9 +346,10 @@ export default function LaunchDialog({
     return Object.entries(modelEngineMap).map(([key, engineData]) => {
       if (typeof engineData === 'string') {
         return {
-          label: `${key} (${engineData})`,
+          label: key,
           value: key,
           disabled: true,
+          description: engineData,
         };
       }
       const cached = engineData.some((item) => isCachedFormat(key, item.model_format));

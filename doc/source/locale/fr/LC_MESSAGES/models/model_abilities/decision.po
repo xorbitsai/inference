@@ -143,3 +143,7 @@ msgstr ""
 "``decision`` peut aussi répondre à des questions textuelles via "
 "``/v1/systemone``. Indiquez l'UID du modèle en cours d'exécution dans la "
 "requête."
+
+#: ../../source/models/model_abilities/decision.rst:46
+msgid "D3 on Apple Silicon uses ``mlx-decision`` 1.4.0 or newer and Python 3.12 or newer. Select MLX with ``pytorch`` and ``none`` to load the original BF16 checkpoint. Xinference installs ``mlx-decision`` in the model's virtual environment when it is enabled."
+msgstr "Sur Apple Silicon, D3 utilise ``mlx-decision`` 1.4.0 ou une version ultérieure et Python 3.12 ou une version ultérieure. Sélectionnez MLX avec le format ``pytorch`` et la quantification ``none`` pour charger le point de contrôle BF16 d'origine. Xinference installe ``mlx-decision`` dans l'environnement virtuel du modèle lorsqu'il est activé."

@@ -16,6 +16,7 @@ import json
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from platform import machine, system
+from sys import version_info
 from typing import Dict, List, Literal, Optional
 
 from packaging.version import InvalidVersion, Version
@@ -40,6 +41,7 @@ _ENGINE_REQUIREMENTS = {
 class DecisionSpec(CacheableModelSpec, ModelInstanceInfoMixin):
     model_format: Literal["pytorch", "gguf", "mlx"]
     quantization: str
+    mlx_backend: Literal["mlx-vlm", "mlx-decision"] = "mlx-vlm"
     vllm_online_quantization: Optional[Literal["fp8_per_tensor"]] = None
     engines: List[str]
     model_engine: Optional[str] = None
@@ -121,7 +123,13 @@ class DecisionFamily(BaseModel):
         }
 
 
-def decision_engine_error(engine: str, *, check_package: bool) -> Optional[str]:
+def decision_engine_error(
+    engine: str,
+    spec: DecisionSpec,
+    *,
+    check_package: bool,
+    check_python: bool = True,
+) -> Optional[str]:
     if engine == "MLX" and (system() != "Darwin" or machine() != "arm64"):
         return "The MLX decision backend requires Apple Silicon."
     if engine in {"vLLM", "SGLang"}:
@@ -129,8 +137,13 @@ def decision_engine_error(engine: str, *, check_package: bool) -> Optional[str]:
             return f"The {engine} decision backend requires Linux."
         if not gpu_count():
             return f"The {engine} decision backend requires a visible GPU."
+    requirements = _ENGINE_REQUIREMENTS[engine]
+    if engine == "MLX" and spec.mlx_backend == "mlx-decision":
+        if check_python and version_info < (3, 12):
+            return "The mlx-decision backend requires Python 3.12 or newer."
+        requirements = (("mlx-decision", "1.4.0"),)
     if check_package:
-        for package, minimum in _ENGINE_REQUIREMENTS[engine]:
+        for package, minimum in requirements:
             try:
                 if Version(version(package)) >= Version(minimum):
                     continue
@@ -173,7 +186,10 @@ def match_decision_spec(
             return spec.copy(update={"model_engine": engine})
         if (
             model_engine is None
-            and decision_engine_error(engine, check_package=False) is None
+            and decision_engine_error(
+                engine, spec, check_package=False, check_python=False
+            )
+            is None
         ):
             return spec.copy(update={"model_engine": engine})
     raise ValueError(
@@ -194,13 +210,17 @@ def get_decision_engines(
             key = (engine, spec.model_format, spec.quantization)
             if key in seen:
                 continue
-            seen.add(key)
-            error = decision_engine_error(engine, check_package=not enable_virtual_env)
+            error = decision_engine_error(
+                engine, spec, check_package=not enable_virtual_env
+            )
             if error is not None:
-                result[engine] = error
+                result.setdefault(engine, error)
                 continue
-            entries = result.setdefault(engine, [])
-            assert isinstance(entries, list)
+            seen.add(key)
+            entries = result.get(engine)
+            if not isinstance(entries, list):
+                entries = []
+                result[engine] = entries
             entries.append(
                 {
                     "model_name": model_name,
@@ -229,6 +249,7 @@ def create_decision_model_instance(
         DecisionModel,
         GGUFDecisionModel,
         HTTPDecisionModel,
+        MLXDecisionLibraryModel,
         MLXDecisionModel,
         TransformersDecisionModel,
     )
@@ -249,7 +270,11 @@ def create_decision_model_instance(
         "SGLang": HTTPDecisionModel,
         "llama.cpp": GGUFDecisionModel,
         "Transformers": TransformersDecisionModel,
-        "MLX": MLXDecisionModel,
+        "MLX": (
+            MLXDecisionLibraryModel
+            if spec.mlx_backend == "mlx-decision"
+            else MLXDecisionModel
+        ),
     }
     assert spec.model_engine is not None
     model: DecisionModel = adapters[spec.model_engine](
