@@ -5614,6 +5614,10 @@ class RESTfulAPI(CancelMixin):
             raise HTTPException(status_code=409, detail=err_str)
         except HTTPException:
             raise
+        except InvalidModelRequestError as e:
+            raise InferenceRequestRejected(
+                400, e.client_message, reason="invalid_model_request"
+            ) from e
         except Exception as e:
             e = await self._get_model_last_error(model_ref.uid, e)
             logger.error(e, exc_info=True)

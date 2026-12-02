@@ -93,6 +93,8 @@ class LightOnOCR3Model(OCRModel):
     def _messages(
         prompt: Optional[str], image: Optional[PIL.Image.Image] = None
     ) -> list:
+        if prompt is not None and not isinstance(prompt, str):
+            raise InvalidModelRequestError("`prompt` must be a string or null")
         prompt = (prompt or "").strip().removeprefix("<image>").lstrip()
         # Map the shared Web UI's OCR and layout prompts to the two model modes.
         if prompt.startswith("<|grounding|>"):

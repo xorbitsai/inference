@@ -161,6 +161,75 @@ def _uploads(names):
     return [(name, ("test.png", image.getvalue(), "image/png")) for name in names]
 
 
+@pytest.mark.asyncio
+async def test_lightonocr3_multipart_prompt_validation(api_client):
+    import torch
+    from transformers import BatchFeature
+
+    from ...model.image import load_model_family_from_json
+    from ...model.image.ocr.lighton_ocr3 import LightOnOCR3Model
+
+    name = "LightOnOCR-3-0.8B"
+    families = {}
+    load_model_family_from_json(f"models/{name}.json", families)
+    model = LightOnOCR3Model("test", "unused", model_spec=families[name][0])
+    processor = model._processor = Mock()
+    backend = model._model = Mock(device=torch.device("cpu"), dtype=torch.float32)
+    processor.apply_chat_template.return_value = BatchFeature(
+        {"input_ids": torch.tensor([[1]])}
+    )
+    processor.decode.return_value = "OCR text"
+    backend.generate.return_value = torch.tensor([[1, 2]])
+    actor = ModelActor("test:123", "test:345", model, "test-rep0")  # type: ignore
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
+    api_client.model.ocr.side_effect = actor.ocr
+    report_error = api_client.api._report_error_event
+
+    async def post(options):
+        return await api_client.client.post(
+            "/v1/images/ocr",
+            data={"model": "test", "kwargs": json.dumps(options)},
+            files=_uploads(("image",)),
+        )
+
+    async with api_client.client:
+        for options, expected in (
+            ({}, []),
+            ({"prompt": None}, []),
+            ({"prompt": ""}, []),
+            ({"prompt": "  "}, []),
+            ({"prompt": " Read the total. "}, ["Read the total."]),
+            ({"prompt": " <image> <|grounding|> "}, ["grounding"]),
+        ):
+            valid = await post(options)
+            assert valid.status_code == 200, valid.text
+            assert valid.json() == "OCR text"
+            [message] = processor.apply_chat_template.call_args.args[0]
+            image, *text = message["content"]
+            assert image["type"] == "image"
+            assert text == [{"type": "text", "text": value} for value in expected]
+
+        backend.generate.reset_mock()
+        backend.generate.side_effect = ValueError("OCR backend failed")
+        backend_error = await post({"prompt": "Read the total."})
+        assert backend_error.status_code == 500, backend_error.text
+        assert backend_error.json() == {"detail": "OCR backend failed"}
+        backend.generate.assert_called_once()
+        report_error.assert_awaited_once_with("test", "OCR backend failed")
+        report_error.reset_mock()
+
+        processor.apply_chat_template.reset_mock()
+        backend.generate.reset_mock(side_effect=True)
+        for prompt in (False, 5, 0, [], {}, 1.5):
+            invalid = await post({"prompt": prompt})
+            assert invalid.status_code == 400, invalid.text
+            assert invalid.json() == {"detail": "`prompt` must be a string or null"}
+            report_error.assert_not_awaited()
+        processor.apply_chat_template.assert_not_called()
+        backend.generate.assert_not_called()
+
+
 @pytest.fixture
 def nemotron_rerank_predict(api_client):
     import torch
