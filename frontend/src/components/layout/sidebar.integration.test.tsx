@@ -223,7 +223,10 @@ it('puts the assistant in each page header and keeps its Widget mounted on navig
     assert.ok(panel);
     assert.equal(panel.closest('main'), null);
     const iframe = panel.querySelector('iframe')!;
-    assert.equal(iframe.src, 'https://xagent.example/widget/chat/1#embed_ticket=example');
+    assert.equal(
+      iframe.src,
+      'https://xagent.example/widget/chat/1?process_view=tools#embed_ticket=example'
+    );
 
     await renderRoute('/running-model', 'Running models');
     const nextLauncher = getLauncher();
