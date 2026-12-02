@@ -90,6 +90,73 @@ msgstr ""
 "Hugging Face 的 ``main`` 版本权重。"
 
 #: models/model_abilities/3d.rst:55
+msgid "Launch TRELLIS.2-4B"
+msgstr "启动 TRELLIS.2-4B"
+
+#: models/model_abilities/3d.rst:57
+msgid ""
+":ref:`TRELLIS.2-4B <models_builtin_trellis.2-4b>` accepts one reference "
+"image and generates either an untextured mesh or a GLB with PBR textures. "
+"The official runtime requires Linux, an NVIDIA CUDA GPU with at least 24 GB "
+"of GPU memory, and a CUDA toolkit compatible with the installed PyTorch "
+"build."
+msgstr ""
+":ref:`TRELLIS.2-4B <models_builtin_trellis.2-4b>` 接收一张参考图像，生成白模或带 PBR 贴图的 GLB。"
+"官方运行时需要 Linux、一块显存至少为 24 GB 的 NVIDIA CUDA GPU，以及与已安装的 PyTorch 构建版本兼容的 CUDA 工具包。"
+
+#: models/model_abilities/3d.rst:62
+msgid ""
+"Check out the official `TRELLIS.2 runtime "
+"<https://github.com/microsoft/TRELLIS.2/tree/75fbf0183001ed9876c8dbb35de6b68552ee08bd>`_ "
+"with its submodules. Prepare the `official inference dependencies "
+"<https://github.com/microsoft/TRELLIS.2/blob/75fbf0183001ed9876c8dbb35de6b68552ee08bd/setup.sh>`_ "
+"in the Python environment used by the model process. GLB export uses "
+"CuMesh, FlexGEMM, O-Voxel, and nvdiffrast. For the default attention "
+"backend, install a FlashAttention build compatible with the GPU and "
+"PyTorch."
+msgstr ""
+"检出官方 `TRELLIS.2 运行时 <https://github.com/microsoft/TRELLIS.2/tree/75fbf0183001ed9876c8dbb35de6b68552ee08bd>`_ 及其子模块。"
+"在模型进程使用的 Python 环境中安装 `官方推理依赖 <https://github.com/microsoft/TRELLIS.2/blob/75fbf0183001ed9876c8dbb35de6b68552ee08bd/setup.sh>`_。"
+"GLB 导出使用 CuMesh、FlexGEMM、O-Voxel 和 nvdiffrast。"
+"使用默认注意力后端时，安装与 GPU 和 PyTorch 兼容的 FlashAttention 构建版本。"
+
+#: models/model_abilities/3d.rst:70
+msgid ""
+"Set ``XINFERENCE_TRELLIS2_RUNTIME_ROOT`` before starting each eligible "
+"Worker. Use a trusted absolute checkout path containing the ``trellis2`` "
+"package. For Docker, mount the checkout read-only and use the path inside "
+"the container."
+msgstr ""
+"启动每个可运行该模型的 Worker 前，设置 ``XINFERENCE_TRELLIS2_RUNTIME_ROOT``。"
+"将其设为包含 ``trellis2`` 包的检出目录的可信绝对路径。"
+"使用 Docker 时，以只读方式挂载检出目录，并将变量设为容器内的路径。"
+
+#: models/model_abilities/3d.rst:88
+msgid ""
+"This example installs the dependencies in the Worker environment. To use a "
+"Xinference model virtual environment, install compatible extension wheels "
+"in the model environment instead."
+msgstr ""
+"此示例在 Worker 环境中安装依赖。"
+"如果使用 Xinference 模型虚拟环境，请在该环境中安装兼容的扩展 wheel 包。"
+
+#: models/model_abilities/3d.rst:92
+msgid ""
+"Xinference caches the pipeline checkpoints, the TRELLIS-image-large sparse "
+"structure decoder, DINOv3, and RMBG-2.0 using the selected hub. The model "
+"loads these files from the local cache. ModelScope uses the ``master`` "
+"revision and Hugging Face uses ``main``. For Hugging Face, the Worker needs "
+"access to the gated `DINOv3 "
+"<https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m>`_ and "
+"`RMBG-2.0 <https://huggingface.co/briaai/RMBG-2.0>`_ repositories. Check "
+"the RMBG-2.0 terms for your intended use with either hub."
+msgstr ""
+"Xinference 从所选模型仓库获取流水线检查点、TRELLIS-image-large 稀疏结构解码器、DINOv3 和 RMBG-2.0 并缓存。"
+"模型从本地缓存加载这些文件。ModelScope 使用 ``master`` 分支，Hugging Face 使用 ``main`` 分支。"
+"使用 Hugging Face 时，Worker 必须有权访问受限的 `DINOv3 <https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m>`_ 和 `RMBG-2.0 <https://huggingface.co/briaai/RMBG-2.0>`_ 仓库。"
+"无论使用哪个下载源，都请核对 RMBG-2.0 条款是否适用于预期用途。"
+
+#: models/model_abilities/3d.rst:55
 msgid "Generate a mesh"
 msgstr "生成网格"
 
@@ -153,6 +220,14 @@ msgstr ""
 "如果运行中模型的详情返回 ``supports_mesh_texture: true``，可添加可选的 multipart 字段 "
 "``textured=true``，或在任一 Python 客户端的 ``image_to_mesh()`` 中传入 "
 "``textured=True``。默认生成白模。"
+
+#: models/model_abilities/3d.rst:150
+msgid ""
+"TRELLIS.2-4B uses 12 inference steps by default. Add ``textured=true`` to "
+"generate a GLB with embedded base-color and metallic-roughness textures."
+msgstr ""
+"TRELLIS.2-4B 默认执行 12 步推理。"
+"添加 ``textured=true`` 可生成嵌入基础色贴图和金属度-粗糙度贴图的 GLB。"
 
 #: models/model_abilities/3d.rst:105
 msgid "Web UI preview and downloads"

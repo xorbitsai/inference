@@ -575,7 +575,7 @@ jobs:
           pip install -e ".[dev]"
           pip install "xllamacpp>=0.2.0"
           if [ "$OS" == "ubuntu-latest" ]; then
-            pip install "soundfile>=0.13.1"
+            pip install "soundfile>=0.13.1" trimesh
           fi
           if [ "$MODULE" == "metal" ]; then
             conda install -c conda-forge "ffmpeg<7"
