@@ -61,15 +61,17 @@ test('image and video requests apply the selected Lightning mode and its step de
   }
 });
 
-test('Try API generates Python payloads for video variants and Decision', (t) => {
+test('Try API generates Python and Java payloads with the expected JSON field types', (t) => {
   const Module = require('node:module');
   const drawerPath = require.resolve('../components/try-api-drawer.tsx');
   const originalRequire = Module.prototype.require;
   const previousCssLoader = require.extensions['.css'];
   const passThrough = ({ children }) => children;
   const empty = () => null;
+  let language = 'python';
   let code;
   const mocks = {
+    react: { ...React, useState: () => [language, empty] },
     'next/navigation': { useRouter: () => ({}) },
     '@/hooks/use-menu-auth': { useMenuAuth: () => ({ canAccessKeysPage: true }) },
     '@/contexts/i18n-context': { useI18n: () => ({ t: (key) => key }) },
@@ -173,6 +175,41 @@ test('Try API generates Python payloads for video variants and Decision', (t) =>
   assert.match(code, /"type": "score"/);
   assert.match(code, /"billing",\s*"shipping"/);
   assert.match(code, /json=data/);
+
+  language = 'java';
+  const renderJava = (ability) => {
+    code = undefined;
+    renderToStaticMarkup(
+      React.createElement(TryApiDrawer, {
+        open: true,
+        ability,
+        modelUid: 'decision-uid',
+        onOpenChange: empty,
+      })
+    );
+    return code;
+  };
+  const javaDecision = renderJava('decision');
+  const questions = javaDecision.match(
+    /^data\.put\("questions", objectMapper\.readValue\(("(?:\\.|[^"\\])*"), Object\.class\)\);$/m
+  );
+  assert.ok(questions);
+  const payload = JSON.parse(JSON.parse(questions[1]));
+  assert.deepEqual(payload.team.criteria, ['billing', 'shipping']);
+  assert.equal(payload.refund.type, 'noul');
+  assert.equal(payload.urgency.type, 'score');
+  assert.match(
+    javaDecision,
+    /HttpClient\.newBuilder\(\)\.version\(HttpClient\.Version\.HTTP_1_1\)/
+  );
+
+  const kwargs = renderJava('text2image').match(/^data\.put\("kwargs", ("(?:\\.|[^"\\])*")\);/m);
+  assert.ok(kwargs);
+  assert.deepEqual(JSON.parse(JSON.parse(kwargs[1])), {
+    guidance_scale: 7.5,
+    num_inference_steps: 25,
+    seed: [11],
+  });
 });
 
 function mountTestDom(t) {

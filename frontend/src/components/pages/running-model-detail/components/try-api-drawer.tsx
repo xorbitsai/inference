@@ -113,13 +113,12 @@ function shellValue(value: unknown): string {
   return JSON.stringify(value);
 }
 
-function javaValue(value: unknown): string {
+function javaValue(value: unknown, stringify?: boolean): string {
+  if (stringify) return `"${escapeString(compactJsonValue(value))}"`;
   if (typeof value === 'string') return `"${escapeString(value)}"`;
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
   if (value === null) return 'null';
-  return `objectMapper.writeValueAsString(objectMapper.readValue("""
-${jsonValue(value)}
-""", Object.class))`;
+  return `objectMapper.readValue("${escapeString(compactJsonValue(value))}", Object.class)`;
 }
 
 function goValue(value: unknown): string {
@@ -312,13 +311,14 @@ function generateJava(config: CodeExampleConfig, url: string, modelUid: string, 
     'import java.util.LinkedHashMap;',
     'import java.util.Map;',
     '',
+    'HttpClient client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();',
     'ObjectMapper objectMapper = new ObjectMapper();',
     'Map<String, Object> data = new LinkedHashMap<>();',
   ];
 
   config.fields.forEach((field) => {
     lines.push(
-      `data.put("${field.key}", ${javaValue(resolveValue(field, modelUid))});${fieldComment(field, '//', t)}`
+      `data.put("${field.key}", ${javaValue(resolveValue(field, modelUid), field.stringify)});${fieldComment(field, '//', t)}`
     );
   });
 
@@ -334,7 +334,7 @@ function generateJava(config: CodeExampleConfig, url: string, modelUid: string, 
     '    .POST(HttpRequest.BodyPublishers.ofString(body))',
     '    .build();',
     '',
-    'HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString());'
+    'client.send(request, HttpResponse.BodyHandlers.ofString());'
   );
 
   return lines.join('\n');
