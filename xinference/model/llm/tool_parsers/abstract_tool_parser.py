@@ -326,6 +326,7 @@ class ToolParser:
         call_close: Optional[str] = None,
         final: bool = False,
         block_follows: Optional[str] = None,
+        call_begin: Optional[str] = None,
     ) -> Optional[str]:
         """
         Return the plain text this chunk adds outside ``start``...``end``
@@ -357,7 +358,9 @@ class ToolParser:
         complete (``call_end`` reads it so), no piece is held back as a
         possible marker, and the progress is read and left as it was, not saved
         again: the text after the mark that is outside the blocks is the rest
-        of the content.
+        of the content. When the text ends in a block that holds neither
+        ``call_start`` nor ``call_begin`` (the text a call starts with, when it
+        is not ``call_start``), the tag that opened the block is text.
         """
         markers = tuple(held_markers or (start,))
         previous_length = len(current_text) - len(delta_text)
@@ -404,7 +407,10 @@ class ToolParser:
                     progress.save(
                         kind, prefix, current_text, (position, body, resume, released)
                     )
-                elif call_start and current_text.find(call_start, body) == -1:
+                elif call_start and not any(
+                    mark and current_text.find(mark, body) != -1
+                    for mark in (call_start, call_begin)
+                ):
                     # The output ended in a block that holds no call: the tag
                     # that opened it is text
                     parts.append(current_text[released:])
@@ -480,6 +486,7 @@ def find_block_start(
     With ``follows`` (the text a call of the block starts with), a tag opens a
     block only when a call follows it, or may still follow because the text
     ends first. The same tag in the prose around a block or in an argument is
+    text. With ``final`` the text is complete, so a tag that no call follows is
     text.
     """
     found = text.find(start, position)
@@ -556,7 +563,7 @@ def find_outside_json_string(
             return found
         if body is None:
             # The string is still open. When a marker was skipped inside a closed
-            # string before it, so the text is read as JSON up to here: when
+            # string before it, the text is read as JSON up to here: when
             # it is a JSON prefix, the output was cut off inside this string
             # and the markers in it stay part of the value too.
             if final and not (skipped and _is_json_prefix(text[position:])):

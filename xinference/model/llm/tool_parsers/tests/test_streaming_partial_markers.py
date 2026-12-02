@@ -1143,6 +1143,27 @@ def test_a_v3_1_call_without_a_call_begin_token_is_not_released_as_content(
     assert "".join(c or "" for c, name, _ in extracted if not name) == "A "
 
 
+@pytest.mark.parametrize("size", (1, 17, None))
+@pytest.mark.parametrize("use_tools", (False, True))
+def test_a_v3_1_call_cut_before_its_separator_stays_out_of_content_at_the_limit(
+    size, use_tools
+):
+    tools = [{"type": "function", "function": {"name": "get_weather"}}]
+    text = "A <｜tool▁calls▁begin｜><｜tool▁call▁begin｜>get_wea"
+    chunks = [text] if size is None else _chunks_of(text, size)
+    reasons = []
+    content, calls = _stream_through_chat(
+        "deepseek-v3.1",
+        chunks,
+        tools if use_tools else None,
+        finish="length",
+        finish_reasons=reasons,
+    )
+    assert content == "A "
+    assert reasons == ["length"]
+    assert _valid_calls(calls) == []
+
+
 @pytest.mark.parametrize("parser_name", ["deepseek-v3.1", "deepseek-v4"])
 def test_a_request_does_not_hash_the_text_it_streamed_again_on_every_delta(
     parser_name, monkeypatch

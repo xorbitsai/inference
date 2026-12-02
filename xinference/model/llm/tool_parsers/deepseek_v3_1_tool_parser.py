@@ -332,6 +332,7 @@ class DeepseekV3_1ToolParser(ToolParser):
             call_end=lambda text, index: self._call_end(text, index, True),
             call_close=self._CALL_END,
             final=True,
+            call_begin=self._CALL_BEGIN,
         )
         if content:
             results.append((content, None, None))
