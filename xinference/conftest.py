@@ -13,13 +13,17 @@
 # limitations under the License.
 
 import asyncio
+import json
 import logging
 import multiprocessing
 import os
 import signal
 import socket
+import subprocess
 import sys
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
+from types import ModuleType
 from typing import Dict, Iterator, Optional, Tuple
 
 import pytest
@@ -238,6 +242,52 @@ def _setup_cluster(use_test_pool: bool = True) -> Iterator[Tuple[str, str]]:
             raise RuntimeError("Endpoint is not available after multiple attempts")
 
         yield f"http://127.0.0.1:{port}", supervisor_addr
+
+
+@pytest.fixture
+def legacy_observability_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from anyio.from_thread import start_blocking_portal
+
+    from .core.system_settings_store import SystemSettingsStore
+    from .deploy.api_host import API_HOST_ENV, APIHost
+
+    # Load the real store from before the integer limit was introduced.
+    source = (
+        "49e3c9819438cd87d1d20150b19fcbf0d78836ba:"
+        "xinference/core/observability_settings_store.py"
+    )
+    code = subprocess.check_output(["git", "show", source], cwd=Path(__file__).parent)
+    module = ModuleType("xinference.core._legacy_observability_settings_store")
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    exec(compile(code, source, "exec"), vars(module))
+
+    @contextmanager
+    def start(environ: dict[str, str]) -> Iterator[APIHost]:
+        settings_store = SystemSettingsStore(
+            str(tmp_path / "settings.json"), environ={}
+        )
+        with socket.socket() as listener, start_blocking_portal() as portal:
+            host = APIHost(listener, {}, settings_store)
+            host.observability_store = module.ObservabilitySettingsStore(
+                settings_store.path, environ=dict(environ)
+            )
+            server = portal.call(asyncio.start_server, host._connection, "127.0.0.1", 0)
+            try:
+                monkeypatch.setenv(
+                    API_HOST_ENV,
+                    json.dumps(
+                        {
+                            "port": server.sockets[0].getsockname()[1],
+                            "token": host.token,
+                        }
+                    ),
+                )
+                yield host
+            finally:
+                portal.call(server.close)
+                portal.call(server.wait_closed)
+
+    return start
 
 
 @pytest.fixture

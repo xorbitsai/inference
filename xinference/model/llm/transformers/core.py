@@ -11,6 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import inspect
 import json
 import logging
 import os
@@ -41,15 +42,7 @@ from ...scheduler.request import InferenceRequest
 from ...utils import check_dependency_available, select_device
 from ..core import LLM, chat_context_var
 from ..llm_family import LLMFamilyV2, LLMSpecV1
-from ..utils import (
-    DEEPSEEK_TOOL_CALL_FAMILY,
-    GEMMA_TOOL_CALL_FAMILY,
-    GLM5_TOOL_CALL_FAMILY,
-    LLAMA3_TOOL_CALL_FAMILY,
-    MINICPM5_TOOL_CALL_FAMILY,
-    QWEN_TOOL_CALL_FAMILY,
-    ChatModelMixin,
-)
+from ..utils import CHAT_TEMPLATE_TOOL_PARSER_GROUPS, ChatModelMixin
 from .utils import (
     _get_pad_param,
     convert_to_cache_cls,
@@ -448,6 +441,17 @@ class PytorchModel(LLM):
 
         # For regular PytorchModel (non-multimodal), enable batching by default
         max_num_seqs = self._pytorch_model_config.get("max_num_seqs", 16)
+        if max_num_seqs == 1:
+            # Batch-only text models still need the scheduler with a single slot.
+            if type(self)._direct_generate is not PytorchModel._direct_generate:
+                return False
+            if isinstance(self, PytorchChatModel):
+                # Synchronous chat overrides already implement direct execution.
+                return (
+                    inspect.iscoroutinefunction(self.chat)
+                    and type(self)._direct_chat is PytorchChatModel._direct_chat
+                )
+            return True
         return max_num_seqs > 1
 
     async def _ensure_scheduler_started(self):
@@ -1146,7 +1150,6 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
 
     def _get_full_prompt(self, messages: List[Dict], tools, generate_config: dict):
         messages = self.prefill_messages(messages)
-        model_family = self.model_family.model_family or self.model_family.model_name
         chat_template_kwargs = (
             self._get_chat_template_kwargs_from_generate_config(
                 generate_config, self.reasoning_parser
@@ -1155,13 +1158,10 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
         )
         chat_context_var.set(chat_template_kwargs)
         full_context_kwargs = chat_template_kwargs.copy()
-        if tools and (
-            model_family in QWEN_TOOL_CALL_FAMILY
-            or model_family in GEMMA_TOOL_CALL_FAMILY
-            or model_family in LLAMA3_TOOL_CALL_FAMILY
-            or model_family in DEEPSEEK_TOOL_CALL_FAMILY
-            or model_family in GLM5_TOOL_CALL_FAMILY
-            or model_family in MINICPM5_TOOL_CALL_FAMILY
+        if (
+            tools
+            and self.model_family.chat_tool_parser_group
+            in CHAT_TEMPLATE_TOOL_PARSER_GROUPS
         ):
             full_context_kwargs["tools"] = tools
         assert self.model_family.chat_template is not None

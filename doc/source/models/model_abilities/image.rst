@@ -112,6 +112,7 @@ for faster inference:
 * GLM-Image (SGLang only)
 * Krea-2-Raw (SGLang only)
 * Krea-2-Turbo (SGLang only)
+* MiniMax-H3-Image (vLLM only)
 * Qwen-Image
 * Qwen-Image-2.1
 * Qwen-Image-2.1-Turbo
@@ -134,6 +135,17 @@ Supported vLLM-Omni pipelines can use ``step_execution=true`` for experimental
 continuous batching. Batching is opt-in, requires compatible requests and model
 support, and increases GPU memory usage. Send independent API requests
 concurrently. The ``n`` parameter controls the number of outputs within one request.
+
+MiniMax-H3-Image supports text-to-image generation with the ``vLLM`` engine using
+the paired ``vllm-omni==0.34.*`` and ``vllm==0.34.*`` releases. Its virtual environment
+uses the engine's PyTorch dependencies and a separate native-checkpoint cache.
+Generation uses six distilled steps and guidance scale 1. Multiple outputs are
+submitted as separate engine requests. Reference-image editing remains available
+through the ``diffusers`` engine.
+
+.. code-block:: bash
+
+   xinference launch --model-name MiniMax-H3-Image --model-type image --model-engine vLLM
 
 By default, Xinference installs the engine dependencies in a per-model virtual
 environment. For manual installs of Qwen-Image-2.1 or Qwen-Image-2.1-Turbo, use
@@ -251,6 +263,14 @@ We can try Text-to-image API out either via cURL, OpenAI Client, or Xinference's
         }
       ]
     }
+
+For Ming-Image Design, set ``size`` in width-by-height order, such as
+``2560x1440`` for a rectangular image or ``2048x2048`` for a square image.
+Ming-Image-0.2-Design also returns the requested dimensions for square sizes
+such as ``1536x1536``, resizing from an internal resolution bucket when needed.
+
+Ming-Image Design text-to-image requests support sides from 1 to 4096 pixels,
+up to 4,435,968 pixels per image, and width-to-height ratios from 1:4 to 4:1.
 
 Image-to-image
 --------------------
@@ -492,6 +512,110 @@ We can try OCR API out either via cURL, or Xinference's python client:
   .. code-tab:: text output
 
     <OCR result string>
+
+OCRia-1 and OCRia-nano-1
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+:ref:`OCRia-1 <models_builtin_ocria-1>` runs on Transformers 5.3 or later.
+It uses the checkpoint's official system prompt and returns Markdown with
+HTML tables and LaTeX formulas. :ref:`OCRia-nano-1 <models_builtin_ocria-nano-1>`
+uses LiteParse with ONNX Runtime on CPU and returns Markdown with structured tables.
+
+Launch either model from ModelScope, or omit ``--download_hub modelscope``
+to use the configured default hub::
+
+   xinference launch --model-name OCRia-1 --model-type image --model-engine transformers --download_hub modelscope
+   xinference launch --model-name OCRia-nano-1 --model-type image --model-engine onnxruntime --n-gpu none --download_hub modelscope
+
+To run OCRia-1 with Transformers on CPU, set ``--device cpu`` and keep its
+default FP32 dtype::
+
+   xinference launch --model-name OCRia-1 --model-type image --model-engine transformers --n-gpu none --device cpu --download_hub modelscope
+
+OCRia-1 also runs on llama.cpp with the official ``Q8_0`` and ``BF16``
+GGUF checkpoints. ``Q8_0`` is the default when you select llama.cpp.
+Xinference caches the selected checkpoint, the shared vision projector,
+and the official ``prompt.txt``. The GGUF path accepts the same image and PDF
+requests and returns Markdown, HTML tables, and formulas. To run it on CPU,
+set ``--device cpu``::
+
+   xinference launch --model-name OCRia-1 --model-type image --model-engine llama.cpp --model-format ggufv2 --quantization Q8_0 --n-gpu none --device cpu
+
+Add ``--download_hub modelscope`` to select the ModelScope GGUF repository.
+When model virtual environments are disabled, install
+``xllamacpp==2026.11.12815`` for the llama.cpp engine. For a local checkpoint,
+keep the official vision projector and ``prompt.txt`` alongside the GGUF file.
+
+When model virtual environments are disabled, install ``transformers>=5.3,<6``
+and a matching PyTorch and Torchvision for OCRia-1, or ``liteparse==2.21.4``
+and ``onnxruntime>=1.24.3,<2`` for OCRia-nano-1 on Python 3.11 or later.
+On Python 3.10 or a platform without a compatible wheel, install LiteParse
+and set ``ORT_DYLIB_PATH`` to the official CPU ONNX Runtime shared library
+(1.24.3 or later), including when using a model virtual environment.
+
+Xinference downloads and caches the checkpoint from the selected hub. Both
+models accept images and scanned PDFs at ``/v1/images/ocr``. Xinference sends
+each PDF page to the model as a separate image and joins the results in page
+order. Install ``pypdfium2`` in the API server environment for PDF uploads.
+
+Unlimited-OCR-2 with vLLM
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+:ref:`Unlimited-OCR-2 <models_builtin_unlimited-ocr-2>` supports vLLM 0.34.0
+on NVIDIA CUDA GPUs with Python 3.11 or newer. Select the ``vllm`` engine and
+enable per-model virtual environments to install its dependencies separately
+from the default ``transformers`` engine.
+
+The vLLM environment pins the tested PyTorch 2.14.0, Torchvision 0.29.0,
+Transformers 5.22.2, Hugging Face Hub 2.4.0, Tokenizers 0.23.3, and
+FlashInfer Python/cubin 0.7.3 packages. CUDA 13.0 wheels come from the PyTorch
+index; ``flashinfer-cubin`` comes from FlashInfer's official wheel index.
+The Transformers engine retains its separate Transformers 4.52.1 dependency
+set and uses ``accelerate`` when ``device_map`` is configured.
+
+``flashinfer-jit-cache`` is an optional precompiled kernel cache. It is not
+required for OCR correctness. To reduce first-start kernel compilation on
+CUDA 13.0, install the matching cache in the model virtual environment::
+
+   python -m pip install "flashinfer-jit-cache==0.7.3+cu130" --extra-index-url https://flashinfer.ai/whl/cu130
+
+In CUDA containers that set ``LD_LIBRARY_PATH``, give the model virtual
+environment's CUDA/cuDNN libraries precedence over the container's older
+libraries to avoid mixing cuDNN sublibrary versions.
+
+PDF uploads are rasterized in the Xinference API process. Install
+``pypdfium2`` in that service environment, for example through
+``xinference[image]``. Installing it only in the model virtual environment
+does not enable PDF uploads.
+
+For example, download from ModelScope and launch with vLLM::
+
+   xinference launch --model-name Unlimited-OCR-2 --model-type image --model-engine vllm --download_hub modelscope
+
+Use the same OCR API shown above. Single images and lists of page images return
+one document string with the native ``<PAGE>`` and ``<BLOCK>`` markers preserved.
+The adapter adds the required ``<PAGE><image>`` prefix for each input page.
+Set ``model_size="base"`` to disable image tiling; single images use
+``model_size="gundam"`` by default. Page lists default to non-crop mode, matching
+the Transformers adapter; pass ``crop_mode=True`` to enable tiling for each page.
+
+``max_new_tokens`` or ``max_tokens`` controls the total output budget, which
+defaults to 8192 tokens per input page. The native page-count guard limits each
+page to ``max_page_tokens`` (20000 by default).
+
+Save the returned text on the client. For PDF uploads, the response contains
+the combined text from the selected pages. The vLLM engine ignores
+``save_results`` and ``save_dir``.
+
+The default image limit is 32 pages per request, subject to the model context
+length and available GPU memory. Override ``limit_mm_per_prompt`` at launch to
+change this limit.
+
+The adapter uses vLLM's offline engine. In vLLM 0.34.0, this model does not
+support pipeline or context parallelism, dual batch overlap, LoRA, speculative
+decoding, quantized weights, non-default KV cache dtypes, or KV transfer
+(including disaggregated prefill/decode). Prefix caching is disabled by vLLM.
+
 
 OvisOCR2 Usage
 ~~~~~~~~~~~~~~

@@ -1,7 +1,9 @@
 # CI: linux
 import json
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import MethodType
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -293,6 +295,120 @@ async def test_describe_running_model_honors_disabled_feature_gate(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path", ["/v1/messages", "/v1/messages/count_tokens", "/v1/responses"]
+)
+async def test_physical_inference_honors_disabled_token_router(
+    tmp_path, monkeypatch, path
+):
+    supervisor = make_supervisor(tmp_path)
+    create_enabled_router(supervisor)
+    monkeypatch.setattr(restful_api_module, "XINFERENCE_TOKEN_ROUTER_ENABLED", False)
+    monkeypatch.setattr(
+        "xinference.core.supervisor.XINFERENCE_TOKEN_ROUTER_ENABLED", False
+    )
+
+    class PhysicalModel:
+        async def chat(self, messages, config, raw_params=None):
+            return {
+                "choices": [
+                    {"message": {"content": "from-physical"}, "finish_reason": "stop"}
+                ],
+                "usage": {"prompt_tokens": 23, "completion_tokens": 1},
+            }
+
+        async def prepare_anthropic_request(self, messages, config):
+            return {"messages": messages, "generate_config": config, "input_tokens": 23}
+
+    async def get_model(_self, model_uid):
+        assert model_uid == "virtual-model"
+        return PhysicalModel()
+
+    supervisor.get_model = MethodType(get_model, supervisor)
+    api = make_rest_api(supervisor)
+    app = make_anthropic_app(api)
+    app.add_api_route(
+        "/v1/messages/count_tokens", api.count_anthropic_tokens, methods=["POST"]
+    )
+    app.add_api_route("/v1/responses", api.create_response, methods=["POST"])
+    payload = {"model": "virtual-model"}
+    if path == "/v1/responses":
+        payload["input"] = "hello"
+    else:
+        payload = {
+            **payload,
+            "messages": [{"role": "user", "content": "hello"}],
+            "max_tokens": 32,
+        }
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            path, headers={"anthropic-version": "2023-06-01"}, json=payload
+        )
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    if path == "/v1/responses":
+        assert result["output"][0]["content"][0]["text"] == "from-physical"
+    elif path == "/v1/messages":
+        assert result["content"] == [{"type": "text", "text": "from-physical"}]
+    else:
+        assert result == {"input_tokens": 23}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path, handler, payload, status, message",
+    [
+        (
+            "/v1/messages/count_tokens",
+            "count_anthropic_tokens",
+            {"messages": [{"role": "user", "content": "hello"}]},
+            501,
+            "Token counting for Token Router virtual models is not available",
+        ),
+        (
+            "/v1/responses",
+            "create_response",
+            {"input": "hello"},
+            503,
+            "No ready Token Router runtime is available for virtual model virtual-model",
+        ),
+    ],
+)
+async def test_count_tokens_and_responses_honor_enabled_token_router(
+    tmp_path, monkeypatch, path, handler, payload, status, message
+):
+    supervisor = make_supervisor(tmp_path)
+    create_enabled_router(supervisor)
+    monkeypatch.setattr(restful_api_module, "XINFERENCE_TOKEN_ROUTER_ENABLED", True)
+    monkeypatch.setattr(
+        "xinference.core.supervisor.XINFERENCE_TOKEN_ROUTER_ENABLED", True
+    )
+
+    async def get_model(_self, model_uid):
+        pytest.fail("A matched virtual model must not reach physical lookup")
+
+    supervisor.get_model = MethodType(get_model, supervisor)
+    api = make_rest_api(supervisor)
+    app = FastAPI()
+    app.add_api_route(path, getattr(api, handler), methods=["POST"])
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            path,
+            headers={"anthropic-version": "2023-06-01"},
+            json={"model": "virtual-model", **payload},
+        )
+
+    assert response.status_code == status, response.text
+    assert response.json()["error"]["message"] == message
+
+
+@pytest.mark.asyncio
 async def test_managed_runtime_remains_available_but_degraded_when_agent_is_offline(
     tmp_path,
 ):
@@ -451,6 +567,87 @@ def make_chat_app(api):
         "/v1/chat/completions", api.create_chat_completion, methods=["POST"]
     )
     return app
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "sse"])
+@pytest.mark.parametrize("effort", ["medium", "xhigh"])
+@pytest.mark.parametrize("router_case", ["qwen3", "glm-5.3", "retained-v4.2.0-router"])
+async def test_responses_virtual_model_ignores_reasoning_effort(
+    monkeypatch, tmp_path, router_case, effort, stream
+):
+    from xinference.router.app import create_app as create_router_app
+    from xinference.router.tests.test_app import make_config
+
+    from .test_openai_responses import _aiter, _family_description
+
+    monkeypatch.setattr(restful_api_module, "XINFERENCE_TOKEN_ROUTER_ENABLED", True)
+    resolution = {"available": True, "endpoint": "http://router"}
+    api = make_rest_api(FakeSupervisor(resolution))
+
+    retained_router = router_case == "retained-v4.2.0-router"
+    model_family = "qwen3" if retained_router else router_case
+    model = AsyncMock(uid=b"short-model-rep0")
+    model.is_vllm_backend.return_value = False
+    model.chat.return_value = (
+        _aiter([b'data: {"choices":[{"delta":{"content":"pong"}}]}\n\n'])
+        if stream
+        else '{"choices": [{"message": {"content": "pong"}}]}'
+    )
+    backend = FakeSupervisor(None)
+    backend.get_model = AsyncMock(return_value=model)
+    backend.describe_model = AsyncMock(return_value=_family_description(model_family))
+    app = make_chat_app(make_rest_api(backend))
+    app.add_api_route("/v1/responses", api.create_response, methods=["POST"])
+    backend_transport = httpx.ASGITransport(app=app)
+
+    config = replace(
+        make_config(tmp_path),
+        require_auth=False,
+        tokenizer_asset_revision="",
+        tokenizer_asset_fingerprint="",
+    )
+    router = create_router_app(config)
+    routed = []
+
+    async def record_chat(request: httpx.Request) -> None:
+        routed.append(json.loads(request.content))
+        if retained_router:
+            # Keep the JSON forwarding and model rewrite. v4.2.0 drops the
+            # unknown marker and gives it no role in token estimation.
+            request.headers.pop("x-xinference-responses-effort", None)
+
+    reasoning = {"effort": effort, "summary": "auto"}
+    body = dict(model=config.logical_model, input="hello", stream=stream)
+    body["reasoning"] = reasoning
+    async with (
+        router.router.lifespan_context(router),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=router),
+            event_hooks={"request": [record_chat]},
+        ) as upstream,
+        httpx.AsyncClient(transport=backend_transport) as client,
+    ):
+        snapshot = router.state.runtime.current
+        await snapshot.client.aclose()
+        snapshot.client = httpx.AsyncClient(transport=backend_transport)
+        api._token_router_client = upstream
+        response = await client.post("http://api/v1/responses", json=body)
+
+    assert response.status_code == 200, response.text
+    assert len(routed) == 1 and "reasoning_effort" not in routed[0]
+    model.chat.assert_awaited_once()
+    call = model.chat.await_args
+    for arguments in (call.args[1], call.kwargs["raw_params"]):
+        assert "reasoning_effort" not in arguments
+        assert "reasoning_effort" not in (arguments.get("chat_template_kwargs") or {})
+
+    if stream:
+        event = json.loads(response.text.rsplit("data: ", 1)[1])
+        assert event["type"] == "response.completed"
+        assert event["response"]["reasoning"] == reasoning
+    else:
+        assert response.json()["reasoning"] == reasoning
 
 
 def make_anthropic_app(api):

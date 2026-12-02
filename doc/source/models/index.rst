@@ -72,6 +72,21 @@ The following ``MODEL_TYPE`` is supported by Xinference:
 
 .. grid:: 2
 
+    .. grid-item-card::  decision
+      :link: models_decision_index
+      :link-type: ref
+
+      Models that answer yes-or-no, choice, and scoring questions.
+
+    .. grid-item-card::  3d
+      :link: models_3d_index
+      :link-type: ref
+
+      Image-to-mesh models.
+
+
+.. grid:: 2
+
     .. grid-item-card::  world
       :link: models_world_index
       :link-type: ref
@@ -240,6 +255,21 @@ Model Usage
       :link-type: ref
 
       Learn how to generate video with Xinference.
+
+.. grid:: 2
+
+    .. grid-item-card::  Decision Models
+      :link: decision_models
+      :link-type: ref
+
+      Use text or images to answer yes-or-no questions, choose an option, or return a score.
+
+    .. grid-item-card::  3D Model Generation
+      :link: 3d
+      :link-type: ref
+
+      Generate a GLB mesh from a reference image.
+
 
 .. grid:: 2
 

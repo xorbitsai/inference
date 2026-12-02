@@ -10,14 +10,17 @@ from typing import TYPE_CHECKING
 
 from . import (
     admin,
+    assistant,
     audio,
     benchmarks,
     embeddings,
     images,
     launch_history,
     llm,
+    meshes,
     model_favorites,
     models,
+    observability_settings,
     realtime,
     rerank,
     runtime_logs,
@@ -34,8 +37,10 @@ if TYPE_CHECKING:
 def register_all_routes(api: RESTfulAPI) -> None:
     """Register all domain routes on the given RESTfulAPI instance."""
     admin.register_routes(api)
+    assistant.register_routes(api)
     runtime_logs.register_routes(api)
     system_settings.register_routes(api)
+    observability_settings.register_routes(api)
     models.register_routes(api)
     benchmarks.register_routes(api)
     model_favorites.register_routes(api)
@@ -46,6 +51,7 @@ def register_all_routes(api: RESTfulAPI) -> None:
     realtime.register_routes(api)
     images.register_routes(api)
     videos.register_routes(api)
+    meshes.register_routes(api)
     worlds.register_routes(api)
     launch_history.register_routes(api)
     from ...constants import XINFERENCE_TOKEN_ROUTER_ENABLED

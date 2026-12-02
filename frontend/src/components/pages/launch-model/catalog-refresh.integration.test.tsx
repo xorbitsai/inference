@@ -176,8 +176,9 @@ function submit() {
   return document.querySelector<HTMLButtonElement>('[role="dialog"] button[type="submit"]')!;
 }
 function categoryButton() {
+  const label = translateChinese ? '更新' : 'common.update';
   return [...host.querySelectorAll<HTMLButtonElement>('button')].find(
-    (button) => button.textContent === 'common.update'
+    (button) => button.textContent === label
   )!;
 }
 function categorySelect() {
@@ -191,13 +192,13 @@ async function selectCategory(label: string) {
   await act(async () => option.click());
 }
 
-for (const { value, label } of LAUNCH_MODEL_UPDATE_OPTIONS) {
+for (const { value, label, labelKey } of LAUNCH_MODEL_UPDATE_OPTIONS) {
   it(`updates a named ${value} model through the single-model API`, async () => {
     await render(value as RequestModelType);
     await openDialog();
     assert.equal(
       document.querySelector('[role="dialog"] form p')?.textContent,
-      `launchModel.modelType: ${label}`
+      `launchModel.modelType: ${labelKey ?? label}`
     );
     assert.ok(submit().disabled);
     await typeName('  org/model & variant  ');
@@ -213,6 +214,21 @@ for (const { value, label } of LAUNCH_MODEL_UPDATE_OPTIONS) {
     assert.equal(document.querySelector('[role="dialog"]'), null);
   });
 }
+
+it('keeps the public 3d category visible with an empty catalog', async () => {
+  translateChinese = true;
+  catalog = [];
+  await act(async () =>
+    root.render(<LaunchModel routeType={ModelType.ThreeD} initialCustomType={ModelType.LLM} />)
+  );
+  const tab = [...host.querySelectorAll('[role="tab"]')].find(
+    (element) => element.textContent === '3D 模型'
+  );
+  assert.equal(tab?.getAttribute('aria-selected'), 'true');
+  assert.equal(categorySelect().textContent, '3D 模型');
+  assert.ok(gets.includes('/v1/model_registrations/3d?detailed=true'));
+  assert.match(host.textContent || '', /未找到模型/);
+});
 
 it('keeps whole-category refresh on its existing endpoint and payload', async () => {
   await render();
@@ -515,6 +531,46 @@ it('keeps featured badges off custom registrations', async () => {
   assert.equal(host.querySelector('h3')?.textContent, 'custom');
   assert.ok(!host.textContent!.includes('launchModel.featuredModel'));
 });
+
+for (const cachedEngine of ['diffusers', 'vLLM']) {
+  it(`shows MiniMax in the Cached filter with only the ${cachedEngine} cache`, async () => {
+    const { isCachedImageFormat } = require('./utils') as typeof import('./utils');
+    const specs = ['diffusers', 'vLLM'].map((engine) => ({
+      model_engine: engine,
+      model_format: 'diffusers',
+      model_uri: '',
+      model_size_in_billions: '',
+      cache_status: engine === cachedEngine,
+    }));
+    catalog = [
+      { model_name: 'MiniMax-H3-Image', is_builtin: true, model_specs: specs },
+      {
+        model_name: 'uncached-image',
+        is_builtin: true,
+        model_specs: specs.map((spec) => ({ ...spec, cache_status: false })),
+      },
+    ];
+    await act(async () =>
+      root.render(<LaunchModel routeType={ModelType.Image} initialCustomType={ModelType.LLM} />)
+    );
+    assert.ok(gets.includes('/v1/model_registrations/image?detailed=true'));
+    const status = [...host.querySelectorAll('span')].find(
+      (span) => span.textContent === 'launchModel.status'
+    )!;
+    await act(async () => status.click());
+    const cached = [...document.querySelectorAll<HTMLElement>('[data-slot="select-option"]')].find(
+      (option) => option.textContent === 'launchModel.cached'
+    )!;
+    await act(async () => cached.click());
+    assert.deepEqual(
+      [...host.querySelectorAll('h3')].map((heading) => heading.textContent),
+      ['MiniMax-H3-Image']
+    );
+    for (const { model_engine: engine } of specs) {
+      assert.equal(isCachedImageFormat(specs, engine, 'diffusers'), engine === cachedEngine);
+    }
+  });
+}
 
 it('connects the catalog star to the current account favorites API', async () => {
   window.sessionStorage.setItem(

@@ -17,7 +17,7 @@ from __future__ import annotations
 import collections.abc
 import logging
 from collections import defaultdict
-from typing import TYPE_CHECKING, Dict, List, Literal, Optional, Union, cast
+from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Tuple, Union, cast
 
 from ...types import PeftModelConfig
 from ..core import CacheableModelSpec, VirtualEnvSettings
@@ -37,7 +37,19 @@ BUILTIN_IMAGE_MODELS: Dict[str, List["ImageModelFamilyV2"]] = {}
 def get_image_model_descriptions():
     import copy
 
-    return copy.deepcopy(IMAGE_MODEL_DESCRIPTIONS)
+    from .utils import OCRIA_MODEL_NAMES
+
+    descriptions = copy.deepcopy(IMAGE_MODEL_DESCRIPTIONS)
+    # Workers can register again without reloading the catalog. Re-read the
+    # cache state of every OCRia checkpoint at registration time.
+    for name in OCRIA_MODEL_NAMES:
+        if name in BUILTIN_IMAGE_MODELS:
+            descriptions[name] = [
+                version
+                for spec in BUILTIN_IMAGE_MODELS[name]
+                for version in spec.to_version_info()
+            ]
+    return descriptions
 
 
 class ImageModelFamilyV2(CacheableModelSpec, ModelInstanceInfoMixin):
@@ -90,19 +102,32 @@ class ImageModelFamilyV2(CacheableModelSpec, ModelInstanceInfoMixin):
 
     def to_version_info(self):
         from .cache_manager import ImageCacheManager
-        from .utils import get_model_version
+        from .utils import OCRIA_MODEL_NAMES, get_model_version
 
         cache_manager = ImageCacheManager(self)
 
         if not self.controlnet:
-            return [
-                {
-                    "model_version": get_model_version(self, None),
-                    "model_file_location": cache_manager.get_cache_dir(),
-                    "cache_status": cache_manager.get_cache_status(),
-                    "controlnet": "zoe-depth",
-                }
-            ]
+            version_info = {
+                "model_version": get_model_version(self, None),
+                "model_file_location": cache_manager.get_cache_dir(),
+                "cache_status": cache_manager.get_cache_status(),
+            }
+            quantization = getattr(self, "quantization", None)
+            if self.model_name in OCRIA_MODEL_NAMES:
+                version_info.update(
+                    model_hub=self.model_hub,
+                    model_format=getattr(self, "model_format", None),
+                    quantization=quantization,
+                )
+            elif self.model_family == "sensenova_u1" and quantization:
+                version_info.update(
+                    model_version=f"{version_info['model_version']}--{quantization}",
+                    model_format=getattr(self, "model_format", None),
+                    quantization=quantization,
+                )
+            else:
+                version_info["controlnet"] = "zoe-depth"
+            return [version_info]
         else:
             res = []
             for cn in self.controlnet:
@@ -117,11 +142,47 @@ class ImageModelFamilyV2(CacheableModelSpec, ModelInstanceInfoMixin):
             return res
 
 
+def _image_cache_variants(
+    image_model: ImageModelFamilyV2,
+) -> List[Tuple[Optional[str], ImageModelFamilyV2]]:
+    from .minimax_h3 import MINIMAX_H3_IMAGE_NAME, prepare_vllm_model_spec
+
+    if image_model.model_name == MINIMAX_H3_IMAGE_NAME:
+        return [
+            ("diffusers", image_model),
+            ("vLLM", prepare_vllm_model_spec(image_model)),
+        ]
+    return [(None, image_model)]
+
+
+def get_image_registration_specs(
+    image_model: ImageModelFamilyV2,
+) -> List[Dict[str, Any]]:
+    from .cache_manager import ImageCacheManager
+
+    specs = []
+    for engine, variant in _image_cache_variants(image_model):
+        spec: Dict[str, Any] = {
+            "model_format": getattr(variant, "model_format", None)
+            or ("diffusers" if engine else "pytorch"),
+            "quantization": getattr(variant, "quantization", None),
+            "model_hub": variant.model_hub,
+            "model_id": variant.model_id,
+            "cache_status": ImageCacheManager(variant).get_cache_status(),
+        }
+        if engine:
+            spec["model_engine"] = engine
+        specs.append(spec)
+    return specs
+
+
 def generate_image_description(
     image_model: ImageModelFamilyV2,
 ) -> Dict[str, List[Dict]]:
     res = defaultdict(list)
-    res[image_model.model_name].extend(image_model.to_version_info())
+    # Register cached artifacts even on workers that cannot launch the engine.
+    for _, variant in _image_cache_variants(image_model):
+        res[image_model.model_name].extend(variant.to_version_info())
     return res
 
 
@@ -183,6 +244,8 @@ def match_diffusion(
     download_hub: Optional[
         Literal["huggingface", "modelscope", "openmind_hub", "csghub"]
     ] = None,
+    *,
+    quantization: Optional[str] = None,
 ) -> ImageModelFamilyV2:
     from ..utils import download_from_modelscope
     from . import BUILTIN_IMAGE_MODELS
@@ -192,33 +255,39 @@ def match_diffusion(
         if model_spec.model_name == model_name:
             return model_spec
 
-    if model_name in BUILTIN_IMAGE_MODELS:
-        if download_hub == "modelscope" or (
-            download_hub is None and download_from_modelscope()
-        ):
-            return (
-                [
-                    x
-                    for x in BUILTIN_IMAGE_MODELS[model_name]
-                    if x.model_hub == "modelscope"
-                ]
-                + [
-                    x
-                    for x in BUILTIN_IMAGE_MODELS[model_name]
-                    if x.model_hub == "huggingface"
-                ]
-            )[0]
-        else:
-            return [
-                x
-                for x in BUILTIN_IMAGE_MODELS[model_name]
-                if x.model_hub == "huggingface"
-            ][0]
-    else:
+    candidates = BUILTIN_IMAGE_MODELS.get(model_name)
+    if not candidates:
         raise ValueError(
             f"Image model {model_name} not found, available"
             f"model list: {BUILTIN_IMAGE_MODELS.keys()}"
         )
+
+    # OCR selects its own format and quantization in _select_ocr_model_family.
+    quantizations = {
+        getattr(spec, "quantization")
+        for spec in candidates
+        if "ocr" not in (spec.model_ability or [])
+        and getattr(spec, "quantization", None)
+    }
+    if quantization and quantizations:
+        if quantization not in quantizations:
+            raise ValueError(
+                f"Image model {model_name} does not support quantization "
+                f"{quantization!r}; available: {sorted(quantizations)}."
+            )
+        candidates = [
+            spec
+            for spec in candidates
+            if getattr(spec, "quantization", None) == quantization
+        ]
+
+    if download_hub == "modelscope" or (
+        download_hub is None and download_from_modelscope()
+    ):
+        for spec in candidates:
+            if spec.model_hub == "modelscope":
+                return spec
+    return next(spec for spec in candidates if spec.model_hub == "huggingface")
 
 
 def create_ocr_model_instance(
@@ -235,6 +304,8 @@ def create_ocr_model_instance(
     )
 
     enable_virtual_env = kwargs.pop("enable_virtual_env", None)
+    skip_preflight = kwargs.pop("_xinference_skip_runtime_preflight", False)
+    python_executable = kwargs.pop("_xinference_model_python_executable", None)
     if model_engine is None:
         from .ocr.ocr_family import OCR_ENGINES
 
@@ -271,6 +342,9 @@ def create_ocr_model_instance(
             model_format,
             quantization,
         )
+        preflight = getattr(ocr_cls, "preflight", None)
+        if callable(preflight) and not skip_preflight:
+            preflight(model_spec, model_engine, python_executable=python_executable)
     if not model_path:
         cache_manager = ImageCacheManager(model_spec)
         if getattr(model_spec, "model_format", None) == "ggufv2":
@@ -351,10 +425,13 @@ def create_image_model_instance(
 
     enable_virtual_env = kwargs.pop("enable_virtual_env", None)
     skip_preflight = kwargs.pop("_xinference_skip_runtime_preflight", False)
-    model_spec = match_diffusion(model_name, download_hub)
+    python_executable = kwargs.pop("_xinference_model_python_executable", None)
+    model_spec = match_diffusion(model_name, download_hub, quantization=quantization)
     if model_spec.model_ability and "ocr" in model_spec.model_ability:
         ocr_gguf = _is_ocr_gguf(model_format, gguf_quantization, gguf_model_path)
-        ocr_engine = model_engine or ("llama.cpp" if ocr_gguf else "transformers")
+        ocr_engine = model_engine or (
+            "llama.cpp" if ocr_gguf else _default_ocr_engine(model_name)
+        )
         model_spec = _select_ocr_model_family(
             model_name,
             ocr_engine,
@@ -367,6 +444,9 @@ def create_image_model_instance(
             model_spec=model_spec,
             model_engine=ocr_engine if ocr_gguf else model_engine,
             model_path=(gguf_model_path or model_path) if ocr_gguf else model_path,
+            enable_virtual_env=enable_virtual_env,
+            _xinference_skip_runtime_preflight=skip_preflight,
+            _xinference_model_python_executable=python_executable,
             **kwargs,
         )
 
@@ -378,11 +458,6 @@ def create_image_model_instance(
             model_path=model_path,
             **kwargs,
         )
-
-    # use default model config
-    model_default_config = (model_spec.default_model_config or {}).copy()
-    model_default_config.update(kwargs)
-    kwargs = model_default_config
 
     # Reject an unsupported engine, lightning version or GGUF selection before
     # any cache call below can download.
@@ -413,6 +488,21 @@ def create_image_model_instance(
             model_format,
             quantization,
         )
+    model_default_config = (model_spec.default_model_config or {}).copy()
+    from .minimax_h3 import MINIMAX_H3_IMAGE_NAME, prepare_vllm_model_spec
+
+    if (
+        model_spec.model_name == MINIMAX_H3_IMAGE_NAME
+        and model_engine.lower() == "vllm"
+    ):
+        model_spec = prepare_vllm_model_spec(model_spec)
+        if kwargs.get("diffusion_offload_config") is not None:
+            # Omni rejects conflicting offload strategies. Drop only the
+            # catalog default and let Omni validate explicit launch options.
+            model_default_config.pop("cpu_offload", None)
+    model_default_config.update(kwargs)
+    kwargs = model_default_config
+
     preflight = getattr(model_cls, "preflight", None)
     if callable(preflight) and not skip_preflight:
         preflight(**kwargs)

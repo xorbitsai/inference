@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -533,3 +534,125 @@ async def test_supervisor_process_replacement_retains_routes(
     finally:
         await host.stop()
         await worker_pool.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["startup-environment", "saved-settings"])
+async def test_supervisor_replacement_accepts_oversized_legacy_host_settings(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    unused_tcp_port_factory,
+    legacy_observability_host,
+    source: str,
+) -> None:
+    from ...core import observability_settings_store
+    from .. import supervisor_host
+
+    delay = "otel_batch_export_schedule_delay"
+    startup = {
+        "XINFERENCE_ENABLE_OTEL": "false",
+        "XINFERENCE_OTEL_BATCH_EXPORT_SCHEDULE_DELAY": str(
+            2**64 if source == "startup-environment" else 7000
+        ),
+        "XINFERENCE_OTEL_METRIC_EXPORT_INTERVAL": "72000",
+    }
+    with legacy_observability_host(startup) as api_host:
+        store = api_host.observability_store
+        settings_file = Path(store.path)
+        if source == "saved-settings":
+            saved = store.get().to_dict()
+            saved["opentelemetry"].update(
+                {delay: 2**64, "otel_metric_export_interval": 91000}
+            )
+            with monkeypatch.context() as legacy_environment:
+                legacy_environment.setitem(
+                    sys.modules, "xinference.constants", SimpleNamespace()
+                )
+                store.save_public(saved)
+        else:
+            settings_file.write_text(
+                '{"version": 1, "settings": {}}\n', encoding="utf-8"
+            )
+        original_bytes = settings_file.read_bytes()
+
+        store = type(store)(store.path, environ=dict(startup))
+        effective = store.get().to_dict()
+        assert effective["opentelemetry"][delay] == 2**64
+        effective["opentelemetry"][delay] = 5000
+        expected = observability_settings_store.ObservabilitySettings.from_dict(
+            effective
+        )
+
+        monkeypatch.setattr(supervisor_host, "STARTUP_TIMEOUT", 300)
+        host = SupervisorHost(
+            {"supervisor_address": f"127.0.0.1:{unused_tcp_port_factory()}"},
+            tmp_path,
+            api_host.settings_store,
+        )
+        try:
+            await host.start(
+                {
+                    **os.environ,
+                    "XINFERENCE_HOME": str(tmp_path / "home"),
+                    "XINFERENCE_SYSTEM_SETTINGS_PATH": str(settings_file),
+                    "XINFERENCE_ENABLE_OTEL": "false",
+                    "XINFERENCE_EXTENSIONS": "",
+                }
+            )
+            monkeypatch.setattr(
+                observability_settings_store,
+                "create_observability_settings_store",
+                lambda path: store,
+            )
+            operation = host.create()
+            assert host.operation_task is not None
+            await host.operation_task
+            result = host.handle(
+                "supervisor-get", {"operation_id": operation["operation_id"]}
+            )
+            assert result["status"] == "succeeded", result
+            assert result["target_pid"] != result["source_pid"]
+            assert host.active is not None
+            assert host.active.observability == {
+                "revision": expected.revision,
+                "enable_otel": False,
+                "error": None,
+            }
+        finally:
+            await host.stop()
+        assert settings_file.read_bytes() == original_bytes
+
+
+@pytest.mark.asyncio
+async def test_startup_timeout_does_not_bound_live_handoff(tmp_path, monkeypatch):
+    from .. import supervisor_host
+
+    async def slow_switch(final=True):
+        await asyncio.sleep(0.15)
+
+    monkeypatch.setattr(supervisor_host, "STARTUP_TIMEOUT", 0.05)
+    source = SimpleNamespace(
+        process=SimpleNamespace(pid=1),
+        ref=AsyncMock(),
+        executable=sys.executable,
+        environment={},
+        version="4.1.0",
+    )
+    target = SimpleNamespace(
+        process=SimpleNamespace(pid=2), ref=AsyncMock(), version="4.1.0"
+    )
+    host = SupervisorHost({"supervisor_address": "host:1"}, tmp_path, MagicMock())
+    host.active = source
+    host.spawn, host.ready = AsyncMock(return_value=target), AsyncMock()
+    host.stop_child = AsyncMock()
+    host.gateway = SimpleNamespace(
+        prepare_supervisor_switch=slow_switch,
+        release_supervisor=AsyncMock(),
+        select_supervisor=AsyncMock(),
+        drain_supervisor_reads=AsyncMock(),
+    )
+    operation = host.create()
+    await host.operation_task
+    result = host.handle("supervisor-get", {"operation_id": operation["operation_id"]})
+    assert result["status"] == "succeeded", result.get("error")
+    assert host.active is target

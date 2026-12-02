@@ -224,3 +224,27 @@ msgstr "學習如何使用Xinference生成影片。"
 #: ../../source/models/index.rst:244
 msgid "Learn how to inference traditional ML models with Xinference."
 msgstr "了解如何使用 Xinference 推理傳統機器學習模型。"
+
+msgid "decision"
+msgstr "decision"
+
+msgid "Models that answer yes-or-no, choice, and scoring questions."
+msgstr "回答是非、選項和評分問題的模型。"
+
+msgid "Decision Models"
+msgstr "決策模型"
+
+msgid "Use text or images to answer yes-or-no questions, choose an option, or return a score."
+msgstr "根據文字或圖片回答是非問題、選擇選項或給出評分。"
+
+msgid "3d"
+msgstr "3d"
+
+msgid "Image-to-mesh models."
+msgstr "從圖片產生三維網格的模型。"
+
+msgid "3D Model Generation"
+msgstr "3D 模型生成"
+
+msgid "Generate a GLB mesh from a reference image."
+msgstr "根據參考圖片產生 GLB 網格。"

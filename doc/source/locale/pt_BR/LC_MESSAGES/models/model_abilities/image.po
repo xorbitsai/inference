@@ -191,6 +191,31 @@ msgstr ""
 "Você pode tentar usar a API de Texto para Imagem por meio de cURL, OpenAI "
 "Client ou Xinference."
 
+#: ../../source/models/model_abilities/image.rst:255
+msgid ""
+"For Ming-Image Design, set ``size`` in width-by-height order, such as "
+"``2560x1440`` for a rectangular image or ``2048x2048`` for a square "
+"image. Ming-Image-0.2-Design also returns the requested dimensions for "
+"square sizes such as ``1536x1536``, resizing from an internal resolution "
+"bucket when needed."
+msgstr ""
+"Para o Ming-Image Design, informe a largura e a altura, nessa ordem, em "
+"``size``. Use, por exemplo, ``2560x1440`` para uma imagem retangular ou "
+"``2048x2048`` para uma imagem quadrada. O Ming-Image-0.2-Design também "
+"retorna as dimensões solicitadas para tamanhos quadrados como "
+"``1536x1536``. Se necessário, redimensiona para o tamanho solicitado a "
+"imagem gerada em uma resolução interna."
+
+#: ../../source/models/model_abilities/image.rst:260
+msgid ""
+"Ming-Image Design text-to-image requests support sides from 1 to 4096 "
+"pixels, up to 4,435,968 pixels per image, and width-to-height ratios from"
+" 1:4 to 4:1."
+msgstr ""
+"As solicitações de geração de imagens a partir de texto do Ming-Image "
+"Design aceitam lados de 1 a 4096 pixels, até 4.435.968 pixels por imagem "
+"e proporções entre largura e altura de 1:4 a 4:1."
+
 #: ../../source/models/model_abilities/image.rst:121
 msgid "Image-to-image"
 msgstr "imagem para imagem"
@@ -611,3 +636,35 @@ msgstr ""
 
 msgid "By default, Xinference installs the engine dependencies in a per-model virtual environment. For manual installs of Qwen-Image-2.1 or Qwen-Image-2.1-Turbo, use ``pip install 'sglang[diffusion]>=0.5.21,<0.6'`` for SGLang or ``pip install 'vllm-omni==0.32.*' 'vllm==0.32.*'`` for vLLM. Select the engine at launch with ``--model-engine``."
 msgstr "Por padrão, o Xinference instala as dependências do mecanismo em um ambiente virtual por modelo. Para instalar manualmente o Qwen-Image-2.1 ou o Qwen-Image-2.1-Turbo, use ``pip install 'sglang[diffusion]>=0.5.21,<0.6'`` para SGLang ou ``pip install 'vllm-omni==0.32.*' 'vllm==0.32.*'`` para vLLM. Selecione o mecanismo na inicialização com ``--model-engine``."
+
+#: ../../source/models/model_abilities/image.rst:517
+msgid "OCRia-1 and OCRia-nano-1"
+msgstr "OCRia-1 e OCRia-nano-1"
+
+#: ../../source/models/model_abilities/image.rst:519
+msgid ":ref:`OCRia-1 <models_builtin_ocria-1>` runs on Transformers 5.3 or later. It uses the checkpoint's official system prompt and returns Markdown with HTML tables and LaTeX formulas. :ref:`OCRia-nano-1 <models_builtin_ocria-nano-1>` uses LiteParse with ONNX Runtime on CPU and returns Markdown with structured tables."
+msgstr ":ref:`OCRia-1 <models_builtin_ocria-1>` funciona com Transformers 5.3 ou posterior. Usa o prompt de sistema oficial do checkpoint e retorna Markdown com tabelas HTML e fórmulas LaTeX. :ref:`OCRia-nano-1 <models_builtin_ocria-nano-1>` usa LiteParse com ONNX Runtime na CPU e retorna Markdown com tabelas estruturadas."
+
+#: ../../source/models/model_abilities/image.rst:524
+msgid "Launch either model from ModelScope, or omit ``--download_hub modelscope`` to use the configured default hub::"
+msgstr "Inicie um dos modelos pelo ModelScope ou omita ``--download_hub modelscope`` para usar o repositório padrão da configuração::"
+
+#: ../../source/models/model_abilities/image.rst:530
+msgid "To run OCRia-1 with Transformers on CPU, set ``--device cpu`` and keep its default FP32 dtype::"
+msgstr "Para executar o OCRia-1 com Transformers na CPU, especifique ``--device cpu`` e mantenha o tipo de dados FP32 padrão::"
+
+#: ../../source/models/model_abilities/image.rst:535
+msgid "OCRia-1 also runs on llama.cpp with the official ``Q8_0`` and ``BF16`` GGUF checkpoints. ``Q8_0`` is the default when you select llama.cpp. Xinference caches the selected checkpoint, the shared vision projector, and the official ``prompt.txt``. The GGUF path accepts the same image and PDF requests and returns Markdown, HTML tables, and formulas. To run it on CPU, set ``--device cpu``::"
+msgstr "O OCRia-1 também funciona no llama.cpp com os checkpoints GGUF oficiais ``Q8_0`` e ``BF16``. Ao selecionar o llama.cpp, ``Q8_0`` é o padrão. O Xinference armazena em cache o checkpoint selecionado, o projetor visual compartilhado e o arquivo oficial ``prompt.txt``. A variante GGUF aceita as mesmas solicitações com imagens e PDFs e retorna Markdown, tabelas HTML e fórmulas. Para executá-la na CPU, especifique ``--device cpu``::"
+
+#: ../../source/models/model_abilities/image.rst:544
+msgid "Add ``--download_hub modelscope`` to select the ModelScope GGUF repository. When model virtual environments are disabled, install ``xllamacpp==2026.11.12815`` for the llama.cpp engine. For a local checkpoint, keep the official vision projector and ``prompt.txt`` alongside the GGUF file."
+msgstr "Adicione ``--download_hub modelscope`` para selecionar o repositório GGUF do ModelScope. Se os ambientes virtuais dos modelos estiverem desativados, instale ``xllamacpp==2026.11.12815`` para o mecanismo llama.cpp. Para um checkpoint local, mantenha o projetor visual oficial e ``prompt.txt`` ao lado do arquivo GGUF."
+
+#: ../../source/models/model_abilities/image.rst:549
+msgid "When model virtual environments are disabled, install ``transformers>=5.3,<6`` and a matching PyTorch and Torchvision for OCRia-1, or ``liteparse==2.21.4`` and ``onnxruntime>=1.24.3,<2`` for OCRia-nano-1 on Python 3.11 or later. On Python 3.10 or a platform without a compatible wheel, install LiteParse and set ``ORT_DYLIB_PATH`` to the official CPU ONNX Runtime shared library (1.24.3 or later), including when using a model virtual environment."
+msgstr "Se os ambientes virtuais dos modelos estiverem desativados, instale ``transformers>=5.3,<6`` e versões compatíveis do PyTorch e do Torchvision para o OCRia-1, ou ``liteparse==2.21.4`` e ``onnxruntime>=1.24.3,<2`` para o OCRia-nano-1 no Python 3.11 ou posterior. No Python 3.10 ou em uma plataforma sem um pacote wheel compatível, instale o LiteParse e configure ``ORT_DYLIB_PATH`` com o caminho da biblioteca compartilhada oficial do ONNX Runtime para CPU (1.24.3 ou posterior). Isso também vale ao usar um ambiente virtual para o modelo."
+
+#: ../../source/models/model_abilities/image.rst:556
+msgid "Xinference downloads and caches the checkpoint from the selected hub. Both models accept images and scanned PDFs at ``/v1/images/ocr``. Xinference sends each PDF page to the model as a separate image and joins the results in page order. Install ``pypdfium2`` in the API server environment for PDF uploads."
+msgstr "O Xinference baixa o checkpoint do repositório selecionado e o armazena em cache. Os dois modelos aceitam imagens e PDFs digitalizados em ``/v1/images/ocr``. O Xinference envia cada página do PDF ao modelo como uma imagem separada e combina os resultados na ordem das páginas. Para enviar PDFs, instale ``pypdfium2`` no ambiente do servidor da API."

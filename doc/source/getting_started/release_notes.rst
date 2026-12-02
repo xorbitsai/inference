@@ -17,6 +17,19 @@ this field yet. Add it to the model JSON and register the file through the CLI
 
    xinference register --model-type LLM --file model.json --persist
 
+.. _release_5_0_overview:
+
+New in Xinference 5.0.0
+------------------------
+
+* **AI Assistant.** Open the Xagent-powered assistant from the Xinference console
+  to inspect running models and manage the cluster. For Docker deployments, the
+  recommended :ref:`Docker Compose configuration <installation_docker_compose>`
+  starts Xinference and Xagent together. You can also use the
+  :ref:`one-command installer <one_line_install>`,
+  :ref:`start both services locally <assistant_local>`, or
+  :ref:`set up the assistant on existing services <assistant_existing_services>`.
+
 .. _release_4_0_overview:
 
 Xinference 4.0 overview
@@ -66,6 +79,8 @@ For detailed updates, please visit the corresponding links below.
 +-----------------+--------------------------------------------------------------------------------+
 | Version         | Release Notes                                                                  |
 +=================+================================================================================+
+| v4.3.0          | `View release notes <https://xinference.co/release_notes/v4.3.0.html>`_        |
++-----------------+--------------------------------------------------------------------------------+
 | v4.2.0          | `View release notes <https://xinference.co/release_notes/v4.2.0.html>`_        |
 +-----------------+--------------------------------------------------------------------------------+
 | v4.1.0          | `View release notes <https://xinference.co/release_notes/v4.1.0.html>`_        |

@@ -64,15 +64,12 @@ from ..tool_controls import (
     stream_forced_completion,
 )
 from ..utils import (
-    DEEPSEEK_TOOL_CALL_FAMILY,
-    GEMMA_TOOL_CALL_FAMILY,
-    GLM5_TOOL_CALL_FAMILY,
-    LLAMA3_TOOL_CALL_FAMILY,
-    MINICPM5_TOOL_CALL_FAMILY,
-    QWEN_TOOL_CALL_FAMILY,
+    CHAT_TEMPLATE_TOOL_PARSER_GROUPS,
     QWEN_TOOL_CALL_SYMBOLS,
     ChatModelMixin,
+    continuous_usage_requested,
     generate_completion_chunk,
+    with_continuous_usage,
 )
 from ..weight_cache import WeightCachedModel
 from .gc_lifecycle import InitializationGCFreeze
@@ -217,6 +214,7 @@ LING3_FLASH_SGLANG_LAUNCH_TIMEOUT = 900.0
 # generic five-minute server wait, especially for replicas loading together.
 DEEPSEEK_V41_SGLANG_LAUNCH_TIMEOUT = 3600.0
 MINICPMV47_MIN_SGLANG_VERSION = Version("0.5.23")
+HY_MT3_MOE_MIN_SGLANG_VERSION = Version("0.5.12")
 # deepseek-recipe rendering (sglang.srt.parser.deepseek_recipe_renderer).
 DEEPSEEK_V41_MIN_SGLANG_VERSION = Version("0.5.23")
 
@@ -296,8 +294,10 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         model_path: str,
         model_config: Optional[SGLANGModelConfig],
     ):
-        super().__init__(model_uid, model_family, model_path)
-        self.validate_launch(model_family)
+        LLM.__init__(self, model_uid, model_family, model_path)
+        # Every instance needs the base checkpoint checks. Request-specific
+        # preflight runs in the factory before caching, with its venv setting.
+        SGLANGModel.validate_launch(model_family)
         self._model_config = model_config
         self._engine = None
         self._address = model_config.pop("address", None)  # type: ignore
@@ -317,6 +317,14 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         return self._driver_info
 
     def load(self):
+        if self._model_config.get("enable_lmcache") and (
+            self._model_config.get("_xavier_cache_config") is not None
+            or self._model_config.get("_nixl_config") is not None
+        ):
+            raise ValueError(
+                "SGLang native LMCache requires a replica without Xavier or P/D"
+            )
+
         with dependency_import_guard(
             "sglang", install_hint="Install with `pip install 'sglang[all]'`."
         ):
@@ -420,6 +428,9 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
             key: "***" if key in ("api_key", "admin_api_key") else value
             for key, value in self._model_config.items()
         }
+        # Runtime receives native LMCache settings from _model_config. With
+        # SGLang 0.5.23 and LMCache 0.5.6 or 0.5.8, PP>1 can stall when one
+        # stage enters a cache collective while its peer sends pipeline output.
         if self._n_worker > 1:
             # distributed inference
             self._model_config["nnodes"] = self._n_worker
@@ -1400,6 +1411,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         request_id: Optional[str] = None,
     ) -> Union[ChatCompletion, AsyncGenerator[ChatCompletionChunk, None]]:
         config = dict(generate_config or {})
+        continuous_usage = continuous_usage_requested(config)
         anthropic = config.get("_anthropic_request", False)
         self._apply_thinking_budget(config)
         if anthropic and is_forced_tool_choice(config):
@@ -1427,13 +1439,14 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         )
         if config.get("stream"):
             assert isinstance(completion, AsyncGenerator)
+            stream_ctx = with_continuous_usage(context, continuous_usage)
             if tools:
                 chunks = self._async_to_tool_completion_chunks(
-                    completion, context, tools
+                    completion, stream_ctx, tools
                 )
             else:
                 chunks = self._async_to_chat_completion_chunks(
-                    completion, parser, context
+                    completion, parser, stream_ctx
                 )
             return (
                 cast(
@@ -1806,6 +1819,20 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
 
 class SGLANGChatModel(SGLANGModel):
     @classmethod
+    def validate_launch(cls, model_family: "LLMFamilyV2") -> None:
+        super().validate_launch(model_family)
+        if (
+            model_family.model_name == "Hy-MT3-30B-A3B"
+            and not _virtual_env_allows_missing_sglang()
+        ):
+            installed = _get_sglang_version()
+            if installed is None or installed < HY_MT3_MOE_MIN_SGLANG_VERSION:
+                raise ValueError(
+                    "Hy-MT3-30B-A3B requires SGLang >= "
+                    f"{HY_MT3_MOE_MIN_SGLANG_VERSION} (found {installed or 'not installed'})"
+                )
+
+    @classmethod
     def match_json(
         cls, llm_family: "LLMFamilyV2", llm_spec: "LLMSpecV1", quantization: str
     ) -> Union[bool, Tuple[bool, str]]:
@@ -1883,7 +1910,6 @@ class SGLANGChatModel(SGLANGModel):
         messages = self.prefill_messages(messages)
         # fix: Object of type list_iterator is not JSON serializable
         tools = list(generate_config.pop("tools", [])) if generate_config else None
-        model_family = self.model_family.model_family or self.model_family.model_name
         chat_template_kwargs = (
             self._get_chat_template_kwargs_from_generate_config(
                 generate_config, self.reasoning_parser
@@ -1892,16 +1918,12 @@ class SGLANGChatModel(SGLANGModel):
         )
         chat_context_var.set(chat_template_kwargs)
         full_context_kwargs = chat_template_kwargs.copy()
-        if tools:
-            if (
-                model_family in QWEN_TOOL_CALL_FAMILY
-                or model_family in LLAMA3_TOOL_CALL_FAMILY
-                or model_family in GEMMA_TOOL_CALL_FAMILY
-                or model_family in DEEPSEEK_TOOL_CALL_FAMILY
-                or model_family in GLM5_TOOL_CALL_FAMILY
-                or model_family in MINICPM5_TOOL_CALL_FAMILY
-            ):
-                full_context_kwargs["tools"] = tools
+        if (
+            tools
+            and self.model_family.chat_tool_parser_group
+            in CHAT_TEMPLATE_TOOL_PARSER_GROUPS
+        ):
+            full_context_kwargs["tools"] = tools
         full_prompt = self.get_full_context(
             messages, chat_template, **full_context_kwargs
         )

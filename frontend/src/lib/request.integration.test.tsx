@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, it, mock } from 'node:test';
 import React, { act } from 'react';
 import axios, { AxiosError } from 'axios';
+import type { AxiosRequestConfig } from 'axios';
 // @ts-expect-error -- jsdom has no declarations in this dependency tree.
 import { JSDOM } from 'jsdom';
 import type { Root } from 'react-dom/client';
@@ -21,17 +22,18 @@ Object.assign(globalThis, {
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: dom.window.navigator });
 
 let responseHeaders: Record<string, string>;
+let responseBlob: Blob | undefined;
 let detail: unknown;
 let responseStatus = 429;
 axios.defaults.adapter = async (config) => {
   throw new AxiosError(
-    'Request failed with status code 429',
+    `Request failed with status code ${responseStatus}`,
     'ERR_BAD_RESPONSE',
     config,
     undefined,
     {
       config,
-      data: { detail },
+      data: responseBlob ?? { detail },
       status: responseStatus,
       statusText: 'Too Many Requests',
       headers: responseHeaders,
@@ -63,7 +65,8 @@ function Handler({ event }: { event: RequestErrorEvent | null }) {
 function register(statuses = [503], event = 'extension:test:unavailable', handler = Handler) {
   extensions.push({ statuses, event, Handler: handler });
 }
-const request = require('./request').default as typeof import('./request').default;
+const { default: request, refreshAccessTokenIfExpiring } =
+  require('./request') as typeof import('./request');
 let notifications: { message: unknown; options: unknown }[];
 let root: Root;
 let host: HTMLDivElement;
@@ -73,6 +76,7 @@ beforeEach((context) => {
   extensions.length = 0;
   received = null;
   responseStatus = 429;
+  responseBlob = undefined;
   requestManager.reset401();
   requestManager.reset403();
   responseHeaders = { 'x-xinference-error-code': 'ip_banned', 'retry-after': '120' };
@@ -153,6 +157,48 @@ it('honors suppressed and request-specific error handling', async () => {
   assert.equal(notifications[0].message, 'Server error: 429 - Custom message');
 });
 
+it('reports the API detail when a mesh request receives a JSON error as a Blob', async () => {
+  await render();
+  responseStatus = 400;
+  responseHeaders = { 'content-type': 'application/json' };
+  detail = 'Invalid mesh reference image';
+  responseBlob = new Blob([JSON.stringify({ detail })], { type: 'application/json' });
+
+  await assert.rejects(
+    request.post('/v1/meshes/generations', undefined, { responseType: 'blob' }),
+    (error) =>
+      axios.isAxiosError(error) &&
+      error.response?.status === 400 &&
+      error.response.data?.detail === detail
+  );
+
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].message, `Server error: 400 - ${detail}`);
+});
+
+it('keeps the original HTTP error when a Blob does not contain valid JSON', async () => {
+  await render();
+  responseStatus = 502;
+  responseHeaders = {};
+  for (const [body, type] of [
+    ['{', 'application/json'],
+    ['{"detail":"Not a JSON response"}', 'text/plain'],
+  ]) {
+    responseBlob = new Blob([body], { type });
+    await assert.rejects(
+      request.get('/v1/models', { responseType: 'blob' }),
+      (error) => axios.isAxiosError(error) && error.response?.data === responseBlob
+    );
+  }
+  assert.deepEqual(
+    notifications.map(({ message }) => message),
+    [
+      'Server error: 502 - Request failed with status code 502',
+      'Server error: 502 - Request failed with status code 502',
+    ]
+  );
+});
+
 for (const [locale, expected] of [
   ['en', /temporarily blocked/],
   ['zh-TW', /暫時封鎖/],
@@ -218,6 +264,44 @@ it('preserves ban notifications and authentication handling over extensions', as
   assert.equal(notifications.at(-1)?.message, 'Server error: 403 No auth');
   assert.equal(received, null);
 });
+
+it('bounds a shared token refresh and permits another attempt after timeout', async (context) => {
+  const payload = Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 60 })).toString(
+    'base64url'
+  );
+  sessionStorage.setItem('token', `header.${payload}.signature`);
+  sessionStorage.setItem('refresh_token', 'refresh-token');
+  let attempts = 0;
+  const refresh = context.mock.method(
+    axios,
+    'post',
+    async (_url: string, _data: unknown, config?: AxiosRequestConfig) => {
+      if (++attempts === 1) {
+        await new Promise((_, reject) => {
+          setTimeout(
+            () => reject(new AxiosError('Refresh timed out', 'ECONNABORTED')),
+            config?.timeout
+          );
+        });
+      }
+      return { data: { access_token: 'new-access-token' } };
+    }
+  );
+
+  const pending = Promise.all([
+    assert.rejects(refreshAccessTokenIfExpiring(120_000), { code: 'ECONNABORTED' }),
+    assert.rejects(refreshAccessTokenIfExpiring(120_000), { code: 'ECONNABORTED' }),
+  ]);
+  assert.equal(refresh.mock.callCount(), 1);
+  context.mock.timers.tick(10_000);
+  await pending;
+  assert.equal(refresh.mock.calls[0].arguments[2]?.timeout, 10_000);
+
+  await refreshAccessTokenIfExpiring(120_000);
+  assert.equal(refresh.mock.callCount(), 2);
+  assert.equal(sessionStorage.getItem('token'), 'new-access-token');
+});
+
 it('allows ordinary 429 extensions after ban detection', async () => {
   register([429]);
   responseHeaders = {};

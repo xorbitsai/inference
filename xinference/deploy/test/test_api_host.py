@@ -131,6 +131,7 @@ async def test_failure_after_activation_drains_target_without_terminating(
     )
     source, target = MagicMock(), MagicMock()
     source.environment = {}
+    target.observability = {}
     target.wait = AsyncMock(side_effect=[None, error])
     target.send = AsyncMock()
     target.process.poll.return_value = None
@@ -790,3 +791,106 @@ cmdline.supervisor.main(args=["--host", "127.0.0.1", "--port", "0"], standalone_
     assert result.returncode == 0, result.stdout + result.stderr
     assert "baseline reset verified" in result.stdout
     assert not path.exists()
+
+
+def test_api_worker_starts_with_oversized_legacy_host_baseline(
+    tmp_path: Path, legacy_observability_host
+) -> None:
+    configuration = tmp_path / "worker.json"
+    configuration.write_text(
+        json.dumps(
+            {
+                "supervisor_address": "127.0.0.1:1",
+                "host": "127.0.0.1",
+                "port": 0,
+                "listener_fd": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+    with legacy_observability_host(
+        {
+            "XINFERENCE_ENABLE_OTEL": "false",
+            "XINFERENCE_OTEL_BATCH_EXPORT_SCHEDULE_DELAY": str(2**64),
+            "XINFERENCE_OTEL_METRIC_EXPORT_INTERVAL": "72000",
+        }
+    ) as host:
+        baseline = host.observability_settings("baseline")["opentelemetry"]
+        assert baseline["otel_batch_export_schedule_delay"] == 2**64
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                """
+from fastapi.testclient import TestClient
+from xinference.deploy import api_worker
+
+def check_settings(self, sockets=None):
+    runtime = self.api._observability_settings_store.get_runtime().opentelemetry
+    assert runtime.otel_batch_export_schedule_delay == 5000
+    response = TestClient(self.api._app).get("/v1/cluster/observability_settings")
+    assert response.status_code == 200, response.text
+    settings = response.json()["opentelemetry"]
+    assert settings["otel_batch_export_schedule_delay"] == 5000
+    assert settings["otel_metric_export_interval"] == 72000
+
+api_worker.inherited_listener = lambda fd: None
+api_worker.HostedServer.run = check_settings
+api_worker.main()
+""",
+                str(configuration),
+            ],
+            env={
+                **os.environ,
+                "XINFERENCE_HOME": str(tmp_path / "home"),
+                "XINFERENCE_SYSTEM_SETTINGS_PATH": host.settings_store.path,
+                "XINFERENCE_AUTH_ADVANCED": "false",
+                "XINFERENCE_DISABLE_METRICS": "1",
+                "XINFERENCE_EXTENSIONS": "",
+            },
+            capture_output=True,
+            text=True,
+            timeout=300,  # Includes cold REST API imports on Windows.
+        )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.asyncio
+async def test_startup_timeout_does_not_bound_api_drain(tmp_path, monkeypatch):
+    from .. import api_host
+
+    monkeypatch.setattr(api_host, "STARTUP_TIMEOUT", 0.05)
+    host = APIHost(
+        MagicMock(), {}, SystemSettingsStore(str(tmp_path / "settings.json"))
+    )
+    exited = asyncio.get_running_loop().create_future()
+    source = api_host.APIProcess(
+        "source",
+        MagicMock(**{"poll.return_value": None}),
+        sys.executable,
+        {},
+        APIDiagnostics(),
+        exited,
+        writer=MagicMock(),
+    )
+
+    async def drain(command):
+        async def finish():
+            await asyncio.sleep(0.15)
+            source.draining.set()
+            await asyncio.sleep(0)
+            exited.set_result(0)
+
+        asyncio.get_running_loop().create_task(finish())
+
+    source.send = drain
+    target = MagicMock(observability={})
+    target.wait, target.send = AsyncMock(), AsyncMock()
+    host.active = source
+    host.spawn = AsyncMock(return_value=target)
+    operation = {"requested_executable": None, "python_executable": sys.executable}
+    await host.replace(operation)
+    assert operation["status"] == "succeeded", operation.get("error")
+    assert host.active is target
+    # A drain wait that timed out would fall back to closing the control link.
+    source.writer.close.assert_not_called()

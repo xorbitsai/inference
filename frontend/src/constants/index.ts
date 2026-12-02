@@ -37,10 +37,12 @@ export enum ModelType {
   LLM = 'LLM',
   Embedding = 'embedding',
   Rerank = 'rerank',
+  Decision = 'decision',
   Image = 'image',
   Audio = 'audio',
   Video = 'video',
   World = 'world',
+  ThreeD = '3d',
   Custom = 'custom',
   Flexible = 'flexible',
 }
@@ -76,6 +78,7 @@ export enum ModelAbility {
   Text2world = 'text2world',
   Image2world = 'image2world',
   Video2world = 'video2world',
+  ImageToMesh = 'image_to_mesh',
   Ocr = 'ocr',
   Firstlastframe2video = 'firstlastframe2video',
   Text2audioVoiceCloning = 'text2audio_voice_cloning',
@@ -93,3 +96,4 @@ export const CUSTOM_MODEL_OPTIONS = [
   { value: ModelType.Audio, labelKey: 'model.audioModels' },
   { value: ModelType.Flexible, labelKey: 'model.flexibleModels' },
 ];
+export const ASSISTANT_SETTINGS_CHANGED_EVENT = 'xinference-assistant-settings-change';

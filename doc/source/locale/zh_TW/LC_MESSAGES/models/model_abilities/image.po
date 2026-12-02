@@ -505,6 +505,27 @@ msgstr "OCR API 接受圖像字節並返回 OCR 文字。"
 msgid "We can try OCR API out either via cURL, or Xinference's python client:"
 msgstr "可以透過 cURL 或 Xinference 的 Python 客戶端來嘗試 OCR API。"
 
+#: ../../source/models/model_abilities/image.rst:255
+msgid ""
+"For Ming-Image Design, set ``size`` in width-by-height order, such as "
+"``2560x1440`` for a rectangular image or ``2048x2048`` for a square "
+"image. Ming-Image-0.2-Design also returns the requested dimensions for "
+"square sizes such as ``1536x1536``, resizing from an internal resolution "
+"bucket when needed."
+msgstr ""
+"使用 Ming-Image Design 時，請按寬×高的順序設定 ``size``，例如矩形影像使用 ``2560x1440``，正方形影像使用"
+" ``2048x2048``。對於 ``1536x1536`` 等正方形尺寸，Ming-Image-0.2-Design "
+"也會回傳指定尺寸的影像，並視需要將以內部解析度級距生成的影像縮放至目標尺寸。"
+
+#: ../../source/models/model_abilities/image.rst:260
+msgid ""
+"Ming-Image Design text-to-image requests support sides from 1 to 4096 "
+"pixels, up to 4,435,968 pixels per image, and width-to-height ratios from"
+" 1:4 to 4:1."
+msgstr ""
+"Ming-Image Design 的文字生成影像請求支援每邊 1 到 4096 像素、每張影像最多 4,435,968 像素，寬高比為 1:4 "
+"到 4:1。"
+
 #~ msgid "You can find more examples of Images API in the tutorial notebook:"
 #~ msgstr "你可以在教學筆記本中找到更多 Images API 的範例。"
 
@@ -559,3 +580,35 @@ msgstr ""
 
 msgid "By default, Xinference installs the engine dependencies in a per-model virtual environment. For manual installs of Qwen-Image-2.1 or Qwen-Image-2.1-Turbo, use ``pip install 'sglang[diffusion]>=0.5.21,<0.6'`` for SGLang or ``pip install 'vllm-omni==0.32.*' 'vllm==0.32.*'`` for vLLM. Select the engine at launch with ``--model-engine``."
 msgstr "Xinference 預設在每個模型的虛擬環境中安裝引擎相依套件。若要為 Qwen-Image-2.1 或 Qwen-Image-2.1-Turbo 手動安裝引擎，SGLang 使用 ``pip install 'sglang[diffusion]>=0.5.21,<0.6'``，vLLM 使用 ``pip install 'vllm-omni==0.32.*' 'vllm==0.32.*'``。啟動時使用 ``--model-engine`` 選擇引擎。"
+
+#: ../../source/models/model_abilities/image.rst:517
+msgid "OCRia-1 and OCRia-nano-1"
+msgstr "OCRia-1 和 OCRia-nano-1"
+
+#: ../../source/models/model_abilities/image.rst:519
+msgid ":ref:`OCRia-1 <models_builtin_ocria-1>` runs on Transformers 5.3 or later. It uses the checkpoint's official system prompt and returns Markdown with HTML tables and LaTeX formulas. :ref:`OCRia-nano-1 <models_builtin_ocria-nano-1>` uses LiteParse with ONNX Runtime on CPU and returns Markdown with structured tables."
+msgstr ":ref:`OCRia-1 <models_builtin_ocria-1>` 可在 Transformers 5.3 或更新版本上執行。它使用檢查點附帶的官方系統提示詞，傳回含 HTML 表格與 LaTeX 公式的 Markdown。 :ref:`OCRia-nano-1 <models_builtin_ocria-nano-1>` 在 CPU 上透過 LiteParse 與 ONNX Runtime 執行，傳回含結構化表格的 Markdown。"
+
+#: ../../source/models/model_abilities/image.rst:524
+msgid "Launch either model from ModelScope, or omit ``--download_hub modelscope`` to use the configured default hub::"
+msgstr "可從 ModelScope 啟動任一模型。省略 ``--download_hub modelscope`` 時，會使用已設定的預設模型來源。 ::"
+
+#: ../../source/models/model_abilities/image.rst:530
+msgid "To run OCRia-1 with Transformers on CPU, set ``--device cpu`` and keep its default FP32 dtype::"
+msgstr "使用 Transformers 在 CPU 上執行 OCRia-1 時，請設定 ``--device cpu`` 並保留預設的 FP32 資料型別。 ::"
+
+#: ../../source/models/model_abilities/image.rst:535
+msgid "OCRia-1 also runs on llama.cpp with the official ``Q8_0`` and ``BF16`` GGUF checkpoints. ``Q8_0`` is the default when you select llama.cpp. Xinference caches the selected checkpoint, the shared vision projector, and the official ``prompt.txt``. The GGUF path accepts the same image and PDF requests and returns Markdown, HTML tables, and formulas. To run it on CPU, set ``--device cpu``::"
+msgstr "OCRia-1 也可使用 llama.cpp 執行官方 ``Q8_0`` 與 ``BF16`` GGUF 檢查點。選擇 llama.cpp 時，預設值為 ``Q8_0``。Xinference 會快取選定的檢查點、共用的視覺投影器與官方 ``prompt.txt``。GGUF 版本接受相同的圖片與 PDF 請求，並傳回 Markdown、HTML 表格與公式。在 CPU 上執行時，請設定 ``--device cpu``。 ::"
+
+#: ../../source/models/model_abilities/image.rst:544
+msgid "Add ``--download_hub modelscope`` to select the ModelScope GGUF repository. When model virtual environments are disabled, install ``xllamacpp==2026.11.12815`` for the llama.cpp engine. For a local checkpoint, keep the official vision projector and ``prompt.txt`` alongside the GGUF file."
+msgstr "加上 ``--download_hub modelscope`` 可選擇 ModelScope 的 GGUF 儲存庫。停用模型虛擬環境時，請為 llama.cpp 引擎安裝 ``xllamacpp==2026.11.12815``。載入本機檢查點時，請將官方視覺投影器與 ``prompt.txt`` 放在 GGUF 檔案所在的目錄。"
+
+#: ../../source/models/model_abilities/image.rst:549
+msgid "When model virtual environments are disabled, install ``transformers>=5.3,<6`` and a matching PyTorch and Torchvision for OCRia-1, or ``liteparse==2.21.4`` and ``onnxruntime>=1.24.3,<2`` for OCRia-nano-1 on Python 3.11 or later. On Python 3.10 or a platform without a compatible wheel, install LiteParse and set ``ORT_DYLIB_PATH`` to the official CPU ONNX Runtime shared library (1.24.3 or later), including when using a model virtual environment."
+msgstr "停用模型虛擬環境時，請為 OCRia-1 安裝 ``transformers>=5.3,<6`` 與相容的 PyTorch 和 Torchvision。在 Python 3.11 或更新版本執行 OCRia-nano-1 時，請安裝 ``liteparse==2.21.4`` 與 ``onnxruntime>=1.24.3,<2``。在 Python 3.10 或沒有相容 wheel 的平台上，請安裝 LiteParse，並將 ``ORT_DYLIB_PATH`` 設為官方 CPU 版 ONNX Runtime 共用程式庫（1.24.3 或更新版本）的路徑。使用模型虛擬環境時也同樣適用。"
+
+#: ../../source/models/model_abilities/image.rst:556
+msgid "Xinference downloads and caches the checkpoint from the selected hub. Both models accept images and scanned PDFs at ``/v1/images/ocr``. Xinference sends each PDF page to the model as a separate image and joins the results in page order. Install ``pypdfium2`` in the API server environment for PDF uploads."
+msgstr "Xinference 會從選定的模型來源下載並快取檢查點。兩款模型都可透過 ``/v1/images/ocr`` 接收圖片與掃描版 PDF。Xinference 會將 PDF 每一頁當成獨立圖片交給模型，再依頁序合併結果。上傳 PDF 須在 API 伺服器環境安裝 ``pypdfium2``。"

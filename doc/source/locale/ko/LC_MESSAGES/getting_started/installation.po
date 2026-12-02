@@ -274,6 +274,14 @@ msgstr ""
 msgid "``DeepSeek-V4-Flash``, ``DeepSeek-V4-Pro``"
 msgstr ""
 
+#: doc/source/getting_started/installation.rst:182
+msgid "``Hy-MT2-1.8B``, ``Hy-MT2-7B``, ``Hy-MT3-1.8B``, ``Hy-MT3-7B``"
+msgstr "``Hy-MT2-1.8B``, ``Hy-MT2-7B``, ``Hy-MT3-1.8B``, ``Hy-MT3-7B``"
+
+#: doc/source/getting_started/installation.rst:183
+msgid "``Hy-MT2-30B-A3B``, ``Hy-MT3-30B-A3B``"
+msgstr "``Hy-MT2-30B-A3B``, ``Hy-MT3-30B-A3B``"
+
 #: ../../source/getting_started/installation.rst:117
 msgid "Llama.cpp Backend"
 msgstr "Llama.cpp 엔진"
@@ -803,17 +811,6 @@ msgstr "설치 및 시작"
 msgid "Installation with pip"
 msgstr "pip으로 설치"
 
-#: ../../source/getting_started/installation.rst:6
-msgid ""
-"Xinference can be installed with the :ref:`one-command installer "
-"<one_line_install>` or :ref:`pip <pip_installation>`. Choose the installer "
-"for a managed tool environment, or pip to use an existing Python "
-"environment."
-msgstr ""
-"Xinference 설치에는 두 가지 방법이 있습니다: :ref:`단일 명령 설치 프로그램 <one_line_install>` 또는 "
-":ref:`pip <pip_installation>`. 관리되는 도구 환경을 사용하려면 설치 프로그램을 선택하고, 기존 Python "
-"환경을 사용하려면 pip을 선택하세요."
-
 #: ../glm53-doc-check/getting_started/installation.rst:176
 msgid "``glm-5``, ``glm-5.1``, ``glm-5.2``, ``glm-5.3``"
 msgstr "``glm-5``, ``glm-5.1``, ``glm-5.2``, ``glm-5.3``"
@@ -829,3 +826,38 @@ msgstr ""
 "v4.2.0부터 관리자는 Web UI에서 실행 중인 배포를 업그레이드할 수 있습니다. 왼쪽 아래의 버전을 클릭해 업데이트를 확인한 다음 "
 "**설치 및 업그레이드** 를 선택하세요. 구성 요소를 교체하는 동안에도 기존 모델은 계속 서비스합니다. 요구 사항과 지원되는 배포 "
 "방식은 :ref:`zero_downtime_upgrade` 를 참조하세요."
+
+#: ../../getting_started/installation.rst:29
+msgid "For releases with the AI Assistant, the installer also installs Xagent in a separate uv environment. Foreground startup and newly registered services start both components. The first setup on a clean data directory stores the generated administrator login in ``assistant/admin.json`` under ``XINFERENCE_HOME``. For an existing administrator, set ``XINFERENCE_ASSISTANT_ADMIN_USERNAME`` and ``XINFERENCE_ASSISTANT_ADMIN_PASSWORD`` when initializing the assistant. Set ``XINFERENCE_XAGENT_PACKAGE`` to pin a compatible Xagent version or use a candidate wheel. Set ``XINFERENCE_INSTALL_XAGENT=0`` to skip preparing Xagent."
+msgstr "AI 어시스턴트를 지원하는 릴리스의 설치 프로그램은 별도의 uv 환경에 Xagent를 설치합니다. 포그라운드와 새 서비스는 두 구성 요소를 모두 시작합니다. 초기 관리자 로그인 정보는 ``XINFERENCE_HOME`` 아래 ``assistant/admin.json`` 에 저장됩니다. 기존 관리자를 사용하려면 ``XINFERENCE_ASSISTANT_ADMIN_USERNAME`` 과 ``XINFERENCE_ASSISTANT_ADMIN_PASSWORD`` 를 설정합니다. ``XINFERENCE_XAGENT_PACKAGE`` 로 호환 패키지를 지정할 수 있습니다. ``XINFERENCE_INSTALL_XAGENT=0`` 은 준비를 건너뜁니다."
+
+#: getting_started/installation.rst
+msgid ""
+"Choose the :ref:`one-command installer <one_line_install>`, :ref:`pip "
+"<pip_installation>`, or :ref:`Docker Compose <installation_docker_compose>`."
+msgstr ""
+":ref:`원커맨드 설치 프로그램 <one_line_install>`, :ref:`pip <pip_installation>`, "
+":ref:`Docker Compose <installation_docker_compose>` 중에서 선택할 수 있습니다."
+
+#: getting_started/installation.rst
+msgid "Docker Compose deployment"
+msgstr "Docker Compose 배포"
+
+#: getting_started/installation.rst
+msgid ""
+"Starting with Xinference 5.0.0, we recommend Docker Compose with the AI "
+"Assistant for Docker deployments. This configuration starts Xinference and "
+"Xagent together."
+msgstr ""
+"Xinference 5.0.0부터 Docker로 배포할 때는 AI 어시스턴트가 포함된 Docker Compose 구성을 권장합니다. 이 "
+"구성은 Xinference와 Xagent를 함께 시작합니다."
+
+#: getting_started/installation.rst
+msgid ""
+"For CPU-only hosts, add ``-f docker-compose.cpu.yml`` before ``-f docker-"
+"compose.assistant.yml``. See :ref:`using_docker_compose` for prerequisites, "
+"the initial login, and remote access."
+msgstr ""
+"CPU 전용 호스트에서는 ``-f docker-compose.assistant.yml`` 앞에 ``-f docker-"
+"compose.cpu.yml`` 를 추가합니다. 사전 요구 사항, 최초 로그인, 원격 액세스는 "
+":ref:`using_docker_compose` 를 참고하세요."

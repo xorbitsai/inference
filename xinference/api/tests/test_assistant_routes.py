@@ -1,0 +1,788 @@
+# CI: linux
+import asyncio
+import hashlib
+import hmac
+import json
+import time
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+import pytest
+from fastapi import APIRouter, FastAPI, Request, Security
+from jose import jwt
+
+from xinference.api.oauth2.advanced.auth_service import AdvancedAuthService
+from xinference.api.restful_api import RESTfulAPI
+from xinference.api.routers import assistant
+from xinference.core.model_recommendation import (
+    ModelRecommendationRequest,
+    select_recommendation,
+    spec_key,
+)
+
+
+async def call_tool(client, session_id, connector_key, name, arguments):
+    response = await client.post(
+        "/v1/assistant/mcp",
+        headers={
+            "x-xinference-connector": connector_key,
+            "x-xinference-session": session_id,
+        },
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        },
+    )
+    result = response.json()["result"]
+    return result["isError"], json.loads(result["content"][0]["text"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_binding", [False, True])
+async def test_assistant_uses_live_xinference_permissions(
+    monkeypatch, tmp_path, use_binding
+):
+    secret = "separate-widget-key-" + "x" * 32
+    monkeypatch.setenv("XINFERENCE_ASSISTANT_SHARED_SECRET", secret)
+    monkeypatch.setenv("XINFERENCE_ASSISTANT_XAGENT_URL", "https://xagent.example")
+    monkeypatch.setenv("XINFERENCE_ASSISTANT_XAGENT_API_URL", "http://xagent:8000")
+    exchanges = []
+
+    async def exchange(xagent_url, grant):
+        assert xagent_url == "http://xagent:8000"
+        claims = jwt.decode(
+            grant, secret, algorithms=["HS256"], audience="xagent:xinference-widget"
+        )
+        exchanges.append(claims)
+        return "standard-embed-ticket"
+
+    monkeypatch.setattr(assistant, "_request_widget_ticket", exchange)
+    monkeypatch.setattr(assistant, "_SESSION_LIMIT", 3)
+    monkeypatch.setattr(assistant, "_SESSION_RENEWAL_GRACE", 120)
+    now = int(time.time())
+    monkeypatch.setattr(assistant, "time", SimpleNamespace(time=lambda: now))
+    binding = tmp_path / "binding.json"
+    monkeypatch.delenv("XINFERENCE_ASSISTANT_AGENT_ID", raising=False)
+    monkeypatch.delenv("XINFERENCE_ASSISTANT_BINDING_FILE", raising=False)
+    if use_binding:
+        monkeypatch.setenv("XINFERENCE_ASSISTANT_BINDING_FILE", str(binding))
+    else:
+        monkeypatch.setenv("XINFERENCE_ASSISTANT_AGENT_ID", "7")
+    auth = AdvancedAuthService(str(tmp_path / "auth.db"), "login-secret", "encryption")
+    app = FastAPI()
+    router = APIRouter()
+    launches = []
+
+    @app.get(
+        "/v1/model_registrations/LLM",
+        dependencies=[Security(auth, scopes=["models:list"])],
+    )
+    async def registrations():
+        return [{"model_name": "qwen3", "is_builtin": True}]
+
+    running = {
+        "object": "list",
+        "data": [
+            {
+                "id": "large-qwen",
+                "model_name": "qwen3",
+                "model_size_in_billions": 4,
+                "model_path": "/models/weights.gguf",
+            },
+            {
+                "id": "small-qwen",
+                "model_name": "qwen3",
+                "model_size_in_billions": "0_6",
+            },
+        ],
+    }
+
+    @app.get("/v1/models", dependencies=[Security(auth, scopes=["models:list"])])
+    async def list_models():
+        return running
+
+    @app.post("/v1/models")
+    async def launch(request: Request, caller=Security(auth, scopes=["models:write"])):
+        launches.append((caller["username"], await request.json()))
+        return {"model_uid": "test-qwen"}
+
+    assistant.register_routes(
+        SimpleNamespace(_router=router, _app=app, _auth_service=auth)
+    )
+    app.include_router(router)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        if use_binding:
+            initializing = (await client.get("/v1/assistant")).json()
+            assert initializing == {"enabled": False, "initializing": True}
+            available = await client.post(
+                "/v1/assistant/mcp",
+                json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+            )
+            assert available.json()["result"]["tools"]
+            binding.write_text('{"agent_id": 7}')
+        ready = (await client.get("/v1/assistant")).json()
+        assert ready == {"enabled": True, "initializing": False}
+
+        async def create_session(token):
+            return await client.post(
+                "/v1/assistant/session",
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Origin": "https://xinference.example",
+                },
+            )
+
+        sessions = {}
+        tokens = {}
+        for username, permissions in (
+            ("viewer", ["models:list", "models:read"]),
+            ("operator", ["models:list", "models:read", "models:write"]),
+        ):
+            user_id = auth.db.create_user(
+                username=username, password_hash="unused", permissions=permissions
+            )
+            token = auth.create_access_token(user_id, username, permissions)
+            tokens[username] = token
+            response = await create_session(token)
+            assert response.status_code == 200
+            assert response.headers["Cache-Control"] == "no-store"
+            url = response.json()["widget_url"]
+            assert token not in url
+            parsed = urlsplit(url)
+            assert parsed.netloc == "xagent.example"
+            assert not parsed.query
+            assert parse_qs(parsed.fragment) == {
+                "embed_ticket": ["standard-embed-ticket"]
+            }
+            claims = exchanges[-1]
+            assert claims["agent_id"] == 7
+            assert claims["origin"] == "https://xinference.example"
+            assert response.json()["session_id"] == claims["sub"]
+            sessions[username] = (claims["sub"], user_id)
+
+        async def call_as(username, connector_key, name, arguments):
+            return await call_tool(
+                client, sessions[username][0], connector_key, name, arguments
+            )
+
+        key = hmac.new(
+            secret.encode(), b"xinference-assistant-mcp-v1", hashlib.sha256
+        ).hexdigest()
+
+        async def launch_as(username, connector_key):
+            return await call_as(
+                username, connector_key, "launch_model", {"model_name": "qwen3"}
+            )
+
+        assert await call_as("viewer", key, "list_running_models", {}) == (
+            False,
+            {
+                "models": [
+                    {"id": "large-qwen", "model_name": "qwen3", "parameter_size": "4B"},
+                    {
+                        "id": "small-qwen",
+                        "model_name": "qwen3",
+                        "parameter_size": "0.6B",
+                    },
+                ]
+            },
+        )
+        auth.db.set_user_permissions(sessions["viewer"][1], ["models:read"])
+        error, result = await call_as("viewer", key, "list_running_models", {})
+        assert error and result["status"] == 403
+        auth.db.set_user_permissions(
+            sessions["viewer"][1], ["models:list", "models:read"]
+        )
+
+        assert (await launch_as("operator", "wrong-key"))[1]["status"] == 401
+        assert (await launch_as("viewer", key))[1]["status"] == 403
+        assert launches == []
+        assert await launch_as("operator", key) == (False, {"model_uid": "test-qwen"})
+        assert launches == [("operator", {"model_name": "qwen3"})]
+        auth.db.set_user_permissions(sessions["operator"][1], ["models:list"])
+        assert (await launch_as("operator", key))[1]["status"] == 403
+        assert len(launches) == 1
+
+        async def renew_as(username, session_owner="viewer"):
+            return await client.post(
+                "/v1/assistant/session/renew",
+                headers={"Authorization": f"Bearer {tokens[username]}"},
+                json={"session_id": sessions[session_owner][0]},
+            )
+
+        now += assistant._SESSION_TTL
+        assert (await call_as("viewer", key, "list_running_models", {}))[1][
+            "status"
+        ] == 401
+        assert (await create_session(tokens["operator"])).status_code == 200
+        assert (await create_session(tokens["operator"])).status_code == 429
+        assert (await renew_as("operator")).status_code == 404
+        auth.db.set_user_permissions(sessions["viewer"][1], ["models:read"])
+        assert (await renew_as("viewer")).status_code == 403
+        assert (await call_as("viewer", key, "list_running_models", {}))[1][
+            "status"
+        ] == 401
+        auth.db.set_user_permissions(
+            sessions["viewer"][1], ["models:list", "models:read"]
+        )
+        assert (await renew_as("viewer")).status_code == 204
+        assert len(exchanges) == 3
+        assert not (await call_as("viewer", key, "list_running_models", {}))[0]
+
+        now += assistant._SESSION_RENEWAL_GRACE
+        assert (await renew_as("operator", "operator")).status_code == 404
+        assert (await create_session(tokens["operator"])).status_code == 200
+        assert not (await call_as("viewer", key, "list_running_models", {}))[0]
+
+        if use_binding:
+            binding.write_text('{"failed": true}')
+            assert (await client.get("/v1/assistant")).json() == {
+                "enabled": False,
+                "initializing": False,
+            }
+            assert (await call_as("viewer", key, "list_running_models", {}))[1][
+                "status"
+            ] == 401
+
+
+@pytest.mark.asyncio
+async def test_assistant_settings_are_admin_only_and_disable_existing_sessions(
+    monkeypatch, tmp_path
+):
+    secret = "x" * 32
+    monkeypatch.setenv("XINFERENCE_ASSISTANT_SHARED_SECRET", secret)
+    monkeypatch.setenv("XINFERENCE_ASSISTANT_XAGENT_URL", "https://xagent.example")
+    monkeypatch.delenv("XINFERENCE_ASSISTANT_AGENT_ID", raising=False)
+    binding = tmp_path / "binding.json"
+    inference_headers = {"Authorization": "Bearer assistant-model-key"}
+    binding.write_text(
+        json.dumps(
+            {
+                "agent_id": 7,
+                "model_uid": "assistant-model",
+                "model_setup_id": "a" * 32,
+                "model_alias": "cluster-assistant",
+                "inference_key_hash": hashlib.sha256(
+                    b"assistant-model-key"
+                ).hexdigest(),
+                "context_window": 32768,
+                "verify_default_context": True,
+            }
+        )
+    )
+    monkeypatch.setenv("XINFERENCE_ASSISTANT_BINDING_FILE", str(binding))
+    system_settings_path = tmp_path / "system-settings.json"
+    monkeypatch.setattr(
+        assistant, "XINFERENCE_SYSTEM_SETTINGS_PATH", str(system_settings_path)
+    )
+    monkeypatch.setattr(
+        assistant, "_request_widget_ticket", AsyncMock(return_value="ticket")
+    )
+    monkeypatch.setattr(assistant, "_probe_xagent", AsyncMock(return_value=True))
+
+    auth = AdvancedAuthService(str(tmp_path / "auth.db"), "login-secret", "encryption")
+    headers = {}
+    for username, permissions in (
+        ("operator", ["models:list", "models:write"]),
+        ("admin", ["admin", "models:list"]),
+    ):
+        user_id = auth.db.create_user(
+            username=username, password_hash="unused", permissions=permissions
+        )
+        headers[username] = {
+            "Authorization": f"Bearer {auth.create_access_token(user_id, username, permissions)}"
+        }
+
+    async def reconcile(model_uid, reuse_uid, setup_id):
+        assistant.update_assistant_preferences(
+            system_settings_path,
+            dedicated_model_uid=model_uid,
+            dedicated_setup_id=setup_id,
+            reuse_model_uid=reuse_uid,
+        )
+
+    supervisor = SimpleNamespace(
+        get_assistant_model_settings=AsyncMock(
+            return_value={
+                "model_name": "qwen3.5",
+                "status": "ready",
+                "size": "0_8",
+                "context_window": 65536,
+            }
+        ),
+        list_assistant_reusable_models=AsyncMock(
+            return_value={
+                "shared-qwen": {"model_uid": "shared-qwen", "model_name": "qwen3.5"}
+            }
+        ),
+        get_model_runtime_info=AsyncMock(
+            return_value={"runtime_context_length": 32768}
+        ),
+        get_launch_builtin_model_progress_details=AsyncMock(
+            return_value={"assistant_setup_verified": True}
+        ),
+        reconcile_assistant_default=AsyncMock(side_effect=reconcile),
+    )
+
+    async def describe_model(target):
+        return assistant.JSONResponse({"model_uid": target, "model_type": "LLM"})
+
+    async def chat(
+        request,
+        reservations,
+        resolve_model,
+        minimum_context_window,
+        expected_assistant_setup_id,
+    ):
+        target = await resolve_model((await request.json())["model"])
+        return assistant.JSONResponse({"model": target})
+
+    model_path = "/v1/assistant/inference/v1/models/cluster-assistant"
+    chat_path = "/v1/assistant/inference/v1/chat/completions"
+
+    def create_app():
+        app, router = FastAPI(), APIRouter()
+        assistant.register_routes(
+            SimpleNamespace(
+                _router=router,
+                _app=app,
+                _auth_service=auth,
+                describe_model=describe_model,
+                _create_chat_completion=chat,
+                _get_supervisor_ref=AsyncMock(return_value=supervisor),
+            )
+        )
+        app.include_router(router)
+        return app
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_app()), base_url="http://test"
+    ) as client:
+        assert (
+            await client.get("/v1/assistant/settings", headers=headers["operator"])
+        ).status_code == 403
+        assert (
+            await client.put(
+                "/v1/assistant/settings",
+                headers=headers["operator"],
+                json={"enabled": False},
+            )
+        ).status_code == 403
+        session = (
+            await client.post("/v1/assistant/session", headers=headers["operator"])
+        ).json()["session_id"]
+        managed = (
+            await client.get("/v1/assistant/settings", headers=headers["admin"])
+        ).json()
+        assert managed["xagent_status"] == "ready"
+        assert managed["model"]["size"] == "0_8"
+        assert managed["reusable_models"] == [
+            {"model_uid": "shared-qwen", "model_name": "qwen3.5"}
+        ]
+
+        assert (await client.get(model_path)).status_code == 401
+        assert (
+            await client.get(model_path, headers=headers["admin"])
+        ).status_code == 401
+        assert (await client.get(model_path, headers=inference_headers)).json()[
+            "context_length"
+        ] == 32768
+        default_binding = binding.read_text()
+        binding.write_text(
+            json.dumps({**json.loads(default_binding), "verify_default_context": False})
+        )
+        supervisor.get_model_runtime_info.return_value = {
+            "runtime_context_length": None,
+            "assistant_admission_verified": False,
+            "replicas": [
+                {
+                    "replica_uid": "assistant-model-rep0",
+                    "runtime_context_length": 32768,
+                },
+                {"replica_uid": "assistant-model-rep1", "runtime_context_length": None},
+            ],
+        }
+        assert (
+            await client.get(model_path, headers=inference_headers)
+        ).status_code == 200
+        assert (
+            await client.post("/v1/assistant/session", headers=headers["operator"])
+        ).status_code == 200
+
+        supervisor.get_model_runtime_info.return_value = {
+            "runtime_context_length": None,
+            "assistant_admission_unsupported": True,
+            "assistant_admission_verified": False,
+        }
+        retained_default = await client.get(model_path, headers=inference_headers)
+        assert retained_default.status_code == 503
+        assert "Relaunch" in retained_default.json()["detail"]
+        supervisor.get_model_runtime_info.assert_awaited_with(
+            "assistant-model", require_assistant_admission=True
+        )
+        binding.write_text(default_binding)
+        supervisor.get_model_runtime_info.return_value = {
+            "runtime_context_length": 32768
+        }
+        assert (
+            await client.post(
+                chat_path, headers=inference_headers, json={"model": "other"}
+            )
+        ).status_code == 404
+        assert (
+            await client.post(
+                chat_path,
+                headers=inference_headers,
+                json={"model": "cluster-assistant"},
+            )
+        ).json()["model"] == "assistant-model"
+
+        rejected = await client.put(
+            "/v1/assistant/settings",
+            headers=headers["admin"],
+            json={"reuse_model_uid": "not-running"},
+        )
+        assert rejected.status_code == 409
+
+        supervisor.get_model_runtime_info.return_value = {
+            "runtime_context_length": 4096
+        }
+        too_small = await client.put(
+            "/v1/assistant/settings",
+            headers=headers["admin"],
+            json={"reuse_model_uid": "shared-qwen"},
+        )
+        assert too_small.status_code == 409
+        assert too_small.json()["detail"]["code"] == "assistant_model_context_too_small"
+        supervisor.reconcile_assistant_default.assert_not_awaited()
+        supervisor.get_model_runtime_info.return_value = {
+            "runtime_context_length": None,
+            "assistant_admission_unsupported": True,
+        }
+        retained = await client.put(
+            "/v1/assistant/settings",
+            headers=headers["admin"],
+            json={"reuse_model_uid": "shared-qwen"},
+        )
+        assert retained.status_code == 409
+        assert "Relaunch" in retained.json()["detail"]
+        supervisor.get_model_runtime_info.assert_awaited_with(
+            "shared-qwen", require_assistant_admission=True
+        )
+        supervisor.reconcile_assistant_default.assert_not_awaited()
+        assert not assistant.assistant_preferences(system_settings_path).get(
+            "reuse_model_uid"
+        )
+        supervisor.get_model_runtime_info.return_value = {
+            "runtime_context_length": 32768
+        }
+
+        saved = await client.put(
+            "/v1/assistant/settings",
+            headers=headers["admin"],
+            json={"reuse_model_uid": "shared-qwen"},
+        )
+        assert (
+            saved.status_code == 200
+            and saved.json()["reuse_model_uid"] == "shared-qwen"
+        )
+        supervisor.reconcile_assistant_default.assert_awaited_once_with(
+            "assistant-model", "shared-qwen", "a" * 32
+        )
+        ready_binding = binding.read_text()
+        binding.write_text(json.dumps({**json.loads(ready_binding), "ready": False}))
+        assert (await client.get("/v1/assistant")).json() == {
+            "enabled": False,
+            "initializing": True,
+            "reuses_model": True,
+        }
+        binding.write_text(ready_binding)
+        assert (
+            await client.post(
+                chat_path,
+                headers=inference_headers,
+                json={"model": "cluster-assistant"},
+            )
+        ).json()["model"] == "shared-qwen"
+        for capacity in (4096, None):
+            supervisor.get_model_runtime_info.return_value = {
+                "runtime_context_length": capacity
+            }
+            assert (
+                await client.get(model_path, headers=inference_headers)
+            ).status_code == 503
+            assert (
+                await client.post("/v1/assistant/session", headers=headers["operator"])
+            ).status_code == 503
+            settings = (
+                await client.get("/v1/assistant/settings", headers=headers["admin"])
+            ).json()
+            assert settings["model"]["status"] == "unavailable"
+            assert (
+                await client.put(
+                    "/v1/assistant/settings",
+                    headers=headers["admin"],
+                    json={"reuse_model_uid": "shared-qwen"},
+                )
+            ).status_code == 409
+        supervisor.get_model_runtime_info.return_value = {
+            "runtime_context_length": 32768
+        }
+        disabled = await client.put(
+            "/v1/assistant/settings", headers=headers["admin"], json={"enabled": False}
+        )
+        assert disabled.json()["enabled"] is False
+        assert (
+            await client.get(model_path, headers=inference_headers)
+        ).status_code == 503
+        assert (
+            await client.post("/v1/assistant/session", headers=headers["operator"])
+        ).status_code == 503
+        key = hmac.new(
+            secret.encode(), assistant._CONNECTOR_CONTEXT, hashlib.sha256
+        ).hexdigest()
+        assert (await call_tool(client, session, key, "list_running_models", {}))[1][
+            "status"
+        ] == 401
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_app()), base_url="http://test"
+    ) as restarted:
+        assert (await restarted.get("/v1/assistant")).json() == {
+            "enabled": False,
+            "initializing": False,
+            "configured": True,
+            "reuses_model": True,
+        }
+        updated = await restarted.put(
+            "/v1/assistant/settings", headers=headers["admin"], json={"enabled": True}
+        )
+        assert updated.json()["enabled"] is True
+        assert (
+            await restarted.post("/v1/assistant/session", headers=headers["operator"])
+        ).status_code == 200
+        supervisor.list_assistant_reusable_models.return_value = {}
+        assert (
+            await restarted.post("/v1/assistant/session", headers=headers["operator"])
+        ).status_code == 503
+        restored = await restarted.put(
+            "/v1/assistant/settings",
+            headers=headers["admin"],
+            json={"reuse_model_uid": None},
+        )
+        assert restored.status_code == 200
+        assert restored.json()["reuse_model_uid"] is None
+        assert (
+            await restarted.post(
+                chat_path,
+                headers=inference_headers,
+                json={"model": "cluster-assistant"},
+            )
+        ).json()["model"] == "assistant-model"
+        supervisor.reconcile_assistant_default.assert_awaited_with(
+            "assistant-model", None, "a" * 32
+        )
+        supervisor.get_model_runtime_info.return_value = {
+            "runtime_context_length": 16384
+        }
+        assert (
+            await restarted.get(model_path, headers=inference_headers)
+        ).status_code == 503
+        assert (
+            await restarted.post("/v1/assistant/session", headers=headers["operator"])
+        ).status_code == 503
+        supervisor.get_model_runtime_info.return_value = {
+            "runtime_context_length": 32768
+        }
+        supervisor.get_launch_builtin_model_progress_details.side_effect = (
+            assistant.AssistantAutostartConflict("different owner")
+        )
+        assert (
+            await restarted.get(model_path, headers=inference_headers)
+        ).status_code == 503
+        assert (
+            await restarted.post("/v1/assistant/session", headers=headers["operator"])
+        ).status_code == 503
+
+        supervisor.list_assistant_reusable_models.return_value = {
+            "shared-qwen": {"model_uid": "shared-qwen"}
+        }
+        committing, commit = asyncio.Event(), asyncio.Event()
+
+        async def delayed_reconcile(model_uid, reuse_uid, setup_id):
+            committing.set()
+            await commit.wait()
+            await reconcile(model_uid, reuse_uid, setup_id)
+
+        supervisor.reconcile_assistant_default.side_effect = delayed_reconcile
+        update = asyncio.create_task(
+            restarted.put(
+                "/v1/assistant/settings",
+                headers=headers["admin"],
+                json={"reuse_model_uid": "shared-qwen"},
+            )
+        )
+        current = json.loads(binding.read_text())
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app()), base_url="http://test"
+        ) as other_api:
+            try:
+                await asyncio.wait_for(committing.wait(), timeout=5)
+                binding.write_text(json.dumps({**current, "ready": False}))
+                status = asyncio.create_task(other_api.get("/v1/assistant"))
+                # Setup must drain the selection even if its caller disconnects.
+                update.cancel()
+                done, _ = await asyncio.wait((status, update), timeout=0.05)
+                assert not done
+            finally:
+                commit.set()
+                with pytest.raises(asyncio.CancelledError):
+                    await update
+            assert (await asyncio.wait_for(status, timeout=5)).json()["reuses_model"]
+            rejected = await other_api.put(
+                "/v1/assistant/settings",
+                headers=headers["admin"],
+                json={"reuse_model_uid": None},
+            )
+            assert rejected.status_code == 409
+            assert "setup is in progress" in rejected.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_assistant_launches_recommended_config(monkeypatch, tmp_path):
+    secret = "x" * 32
+    monkeypatch.setenv("XINFERENCE_ASSISTANT_SHARED_SECRET", secret)
+    monkeypatch.setenv("XINFERENCE_ASSISTANT_XAGENT_URL", "https://xagent.example")
+    monkeypatch.setenv("XINFERENCE_ASSISTANT_AGENT_ID", "7")
+    monkeypatch.delenv("XINFERENCE_ASSISTANT_BINDING_FILE", raising=False)
+    monkeypatch.setattr(
+        assistant, "_request_widget_ticket", AsyncMock(return_value="ticket")
+    )
+    gguf = {
+        "model_format": "ggufv2",
+        "model_size_in_billions": "0_8",
+        "quantizations": ["q4_k_m"],
+    }
+    pytorch = {
+        "model_format": "pytorch",
+        "model_size_in_billions": "0_8",
+        "quantizations": ["none"],
+    }
+    engines = {"llama.cpp": [gguf], "vLLM": [pytorch]}
+    worker = {
+        "worker_ip": "worker:1234",
+        "platform": "Linux",
+        "device": "cuda",
+        "gpu_indices": [1],
+        "gpu_count": 1,
+        "enable_virtual_env": False,
+        "engines": engines,
+        "installed_engines": engines,
+        "launch_specs": {spec_key(gguf, "q4_k_m"), spec_key(pytorch, "none")},
+        "cached_specs": set(),
+    }
+
+    async def recommend(body):
+        return select_recommendation(
+            ModelRecommendationRequest.parse_obj(body), [worker], []
+        )
+
+    auth = AdvancedAuthService(str(tmp_path / "auth.db"), "login-secret", "encryption")
+    permissions = ["models:list", "models:write"]
+    user_id = auth.db.create_user(
+        username="operator", password_hash="unused", permissions=permissions
+    )
+    token = auth.create_access_token(user_id, "operator", permissions)
+    supervisor = SimpleNamespace(
+        recommend_model=AsyncMock(side_effect=recommend),
+        launch_builtin_model=AsyncMock(return_value="test-qwen"),
+    )
+    app = FastAPI()
+    router = APIRouter()
+    api = SimpleNamespace(
+        _router=router,
+        _app=app,
+        _auth_service=auth,
+        _get_supervisor_ref=AsyncMock(return_value=supervisor),
+        _uid_to_model_name={},
+    )
+    app.add_api_route(
+        "/v1/models/recommend",
+        RESTfulAPI.recommend_model.__get__(api),
+        methods=["POST"],
+        dependencies=[Security(auth, scopes=["models:list"])],
+    )
+    app.add_api_route(
+        "/v1/models",
+        RESTfulAPI.launch_model.__get__(api),
+        methods=["POST"],
+        dependencies=[Security(auth, scopes=["models:write"])],
+    )
+
+    @app.get(
+        "/v1/model_registrations/LLM",
+        dependencies=[Security(auth, scopes=["models:list"])],
+    )
+    async def registrations():
+        return [{"model_name": "qwen3.5", "is_builtin": True}]
+
+    assistant.register_routes(api)
+    app.include_router(router)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        session = await client.post(
+            "/v1/assistant/session", headers={"Authorization": f"Bearer {token}"}
+        )
+        assert session.status_code == 200
+        session_id = session.json()["session_id"]
+        key = hmac.new(
+            secret.encode(), b"xinference-assistant-mcp-v1", hashlib.sha256
+        ).hexdigest()
+        model = {"model_name": "qwen3.5"}
+        workload = {"context_length": 4096, "concurrency": 2}
+        for constraints, expected_engine in (
+            ({}, "vLLM"),
+            ({"n_gpu": None}, "llama.cpp"),
+            ({"gpu_idx": [1]}, "vLLM"),
+        ):
+            request = {**model, "constraints": {**workload, **constraints}}
+            error, recommendation = await call_tool(
+                client, session_id, key, "recommend_model", request
+            )
+            assert not error and recommendation["status"] == "recommended"
+            supervisor.recommend_model.assert_awaited_with(request)
+            config = recommendation["config"]
+            assert config["model_engine"] == expected_engine
+            assert config["context_length"] == 4096
+            if expected_engine == "llama.cpp":
+                assert config["n_parallel"] == 2
+            assert await call_tool(
+                client, session_id, key, "launch_model", {**model, **config}
+            ) == (False, {"model_uid": "test-qwen"})
+            launch = supervisor.launch_builtin_model.call_args.kwargs
+            assert {key: launch[key] for key in config} == config
+            assert launch["n_gpu"] == constraints.get("n_gpu", "auto")
+            assert launch["wait_ready"] is False
+
+        cpu_launch = {**model, "model_engine": "llama.cpp", "n_gpu": "cpu"}
+        assert await call_tool(client, session_id, key, "launch_model", cpu_launch) == (
+            False,
+            {"model_uid": "test-qwen"},
+        )
+        assert supervisor.launch_builtin_model.call_args.kwargs["n_gpu"] is None
+        error, rejected = await call_tool(
+            client,
+            session_id,
+            key,
+            "launch_model",
+            {**model, **config, "model_path": "/tmp/example"},
+        )
+        assert error and rejected["status"] == 422
+        assert supervisor.launch_builtin_model.await_count == 4

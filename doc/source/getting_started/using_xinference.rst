@@ -413,6 +413,91 @@ When you no longer need a model that is currently running, you can remove it in 
     client = RESTfulClient("http://127.0.0.1:9997")
     client.terminate_model(model_uid="qwen2.5-instruct")
 
+.. _assistant_local:
+
+Start with the Local Assistant
+------------------------------
+
+.. versionadded:: v5.0.0
+
+Install an assistant-compatible Xagent build with its bundled web UI and make the
+``xagent`` executable available on ``PATH``. The following command starts both services.
+
+.. code-block:: bash
+
+   xinference-local --with-assistant
+
+On first use, enter the Xinference administrator credentials in the terminal. For
+unattended setup, set ``XINFERENCE_ASSISTANT_ADMIN_USERNAME`` and
+``XINFERENCE_ASSISTANT_ADMIN_PASSWORD``. The launcher loads the assistant model and
+configures the Xagent Agent. Open the assistant from the Xinference console when it is
+ready. Restarting reuses the saved resources.
+
+Use ``--assistant-config`` with a YAML file to override the ``model`` launch parameters,
+``xagent_executable``, or ``xagent_port``.
+
+.. code-block:: yaml
+
+   xagent_port: 18081
+   model:
+     model_name: qwen3.5
+     model_engine: llama.cpp
+     model_format: ggufv2
+     model_size_in_billions: "0_8"
+     quantization: Q4_K_M
+     enable_thinking: false
+     n_ctx: 65536
+
+To provision an existing Xagent, set ``xagent_url`` in the YAML file. Configure
+its ``XAGENT_XINFERENCE_WIDGET_BINDING_FILE`` to read ``assistant/binding.json``
+in ``XINFERENCE_HOME``, and set ``XAGENT_XINFERENCE_WIDGET_MCP_URL`` to the
+Xinference ``/v1/assistant/mcp`` URL. Set the same secret in
+``XAGENT_XINFERENCE_WIDGET_SHARED_SECRET`` on Xagent and
+``XINFERENCE_ASSISTANT_SHARED_SECRET`` on Xinference. If Xinference uses a private
+address, allow its origin and IP in Xagent's model and MCP private endpoint settings.
+
+.. _assistant_existing_services:
+
+Set Up the Assistant on Existing Services
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. versionadded:: v5.0.0
+
+For an existing local or distributed Xinference cluster and Xagent deployment,
+initialize both administrator accounts first. Configure the Xinference API and
+Xagent with the same secret as described in :doc:`environments`. Set
+``XINFERENCE_ASSISTANT_BINDING_FILE`` and ``XAGENT_XINFERENCE_WIDGET_BINDING_FILE``
+on the respective services. Both services must be able to read the binding file
+written by the setup command. Share its directory when using separate containers
+or hosts.
+
+.. code-block:: bash
+
+   xinference assistant setup --endpoint http://xinference:9997 \
+       --xagent-url http://xagent:8000 --binding-file /run/xinference-assistant/binding.json
+
+The command configures the model, Agent, and Widget binding and then exits.
+Use ``--config`` to provide the same model settings as the local launcher.
+Set ``model.worker_ip`` to select a Worker, ``xinference_url`` for the address
+Xagent uses to reach Xinference, and ``xagent_widget_url`` when the Widget has
+its own public address. Run setup again with the same binding file and endpoints
+to reuse the resources.
+
+After setup, open **System Settings > AI Assistant** as an administrator. The
+default model is Qwen3.5 0.8B (Q4_K_M). You can also select a running language
+model that supports tool calling. After Xinference switches to that instance,
+Xinference stops the dedicated model and pauses its autostart. Switch back to
+the default to start the dedicated model again. If a reused instance is no
+longer running, the assistant reports it as unavailable.
+
+Xagent uses the same model endpoint when Xinference switches instances. Set
+``model_alias`` in the assistant YAML to change its model ID. ``context_window``
+sets the context exposed to Xagent and defaults to the dedicated model's
+runtime context. A reused instance must support that context per request.
+
+If assistant setup or model selection reports an older serving process after a
+zero-downtime upgrade, relaunch that model with the current Xinference version.
+
 .. _distributed_getting_started:
 
 Deploy Xinference In a Cluster

@@ -7,7 +7,10 @@ import type { FileUploadValue } from '@/types/common';
 import { parseImageSeeds } from './image-seed-utils';
 import { parseScalarSeed } from './seed-utils';
 
-const UNDERSCORED_PRIMARY_ABILITIES: ModelAbility[] = [ModelAbility.SpeakerEmbedding];
+const UNDERSCORED_PRIMARY_ABILITIES: ModelAbility[] = [
+  ModelAbility.SpeakerEmbedding,
+  ModelAbility.ImageToMesh,
+];
 
 export function getPrimaryModelAbilities(abilities: ModelAbility[] = []) {
   return abilities.filter(
@@ -42,6 +45,10 @@ export function numberValue(value: unknown, fallback: number): number {
 
 export function booleanValue(value: unknown): boolean {
   return value === true;
+}
+
+export function usesFixedVideoSampling(modelName: string): boolean {
+  return modelName === 'LTX-2.5' || modelName === 'Phai-M1-distilled';
 }
 
 export function positiveNumber(value: unknown): number | undefined {

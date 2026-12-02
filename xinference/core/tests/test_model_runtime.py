@@ -12,7 +12,8 @@ import xoscar as xo
 from ...model.llm.vllm.core import VLLMChatModel
 from ..exceptions import ModelNotReadyError
 from ..model import ModelActor
-from ..model_runtime import get_model_runtime_info
+from ..model_runtime import check_assistant_chat_admission, get_model_runtime_info
+from ..pd_model import PDModelActor
 from .test_model_generation import ServingGeneration
 
 
@@ -23,6 +24,15 @@ class RuntimeGeneration(ServingGeneration):
 
     def get_runtime_context_length(self):
         return self.length
+
+
+class AssistantRuntimeGeneration(RuntimeGeneration):
+    async def get_runtime_context_length(self):
+        return self.length
+
+    get_assistant_runtime_context_length = (
+        ModelActor.get_assistant_runtime_context_length
+    )
 
 
 @pytest.mark.asyncio
@@ -83,6 +93,59 @@ async def test_aggregate_uses_smallest_confirmed_limit(lengths, expected):
     assert result["runtime_context_length"] == expected
     assert len(result["replicas"]) == len(lengths)
     assert result["model_uid"] == "demo"
+
+
+@pytest.mark.asyncio
+async def test_assistant_runtime_check_rejects_a_retained_replica():
+    supervisor = make_supervisor([None, None])
+    workers = supervisor._replica_model_uid_to_worker
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        for index, cls in enumerate((AssistantRuntimeGeneration, RuntimeGeneration)):
+            uid = f"demo-{index}"
+            workers[uid].get_model.return_value = await xo.create_actor(
+                cls, uid, 65536, uid=uid, address=pool.external_address
+            )
+
+        regular = await get_model_runtime_info(supervisor, "demo")
+        assert regular["runtime_context_length"] == 65536
+        assert "assistant_admission_unsupported" not in regular
+
+        assistant = await get_model_runtime_info(
+            supervisor, "demo", require_assistant_admission=True
+        )
+        assert assistant["runtime_context_length"] is None
+        assert assistant["assistant_admission_unsupported"] is True
+        assert assistant["assistant_admission_verified"] is False
+
+        del workers["demo-1"]
+        assistant = await get_model_runtime_info(
+            supervisor, "demo", require_assistant_admission=True
+        )
+        assert assistant["runtime_context_length"] == 65536
+        assert "assistant_admission_unsupported" not in assistant
+        assert assistant["assistant_admission_verified"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing_at_lookup", [True, False])
+async def test_chat_admission_rejects_a_pd_replica_changed_during_probe(
+    missing_at_lookup,
+):
+    prefill = SimpleNamespace(get_assistant_runtime_context_length=AsyncMock())
+    decode = SimpleNamespace(get_assistant_runtime_context_length=AsyncMock())
+    router = SimpleNamespace(
+        uid=f"demo-{PDModelActor.default_uid()}".encode(),
+        get_all_replica_uids=AsyncMock(
+            return_value={"prefill": ["prefill"], "decode": ["decode"]}
+        ),
+        get_prefill_actor=AsyncMock(return_value=prefill),
+        get_decode_actor=AsyncMock(
+            side_effect=[None] if missing_at_lookup else [decode, None]
+        ),
+    )
+    detail = "no longer available" if missing_at_lookup else "changed during"
+    with pytest.raises(ModelNotReadyError, match=detail):
+        await check_assistant_chat_admission(router, "demo")
 
 
 @pytest.mark.asyncio

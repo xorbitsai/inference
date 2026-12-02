@@ -89,3 +89,52 @@ async def test_required_fields_still_reject_null(monkeypatch):
         await api.create_chat_completion(_Request({"model": "m", "messages": None}))
 
     assert exc.value.status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "capability",
+    [None, {"values": ["low", "medium", "high"]}],
+    ids=["none", "declared"],
+)
+async def test_chat_treats_null_reasoning_effort_as_unset(monkeypatch, capability):
+    # openai-python sends "reasoning_effort": null for reasoning_effort=None.
+    api, model = _api(monkeypatch, chat=AsyncMock(return_value=b'{"choices": []}'))
+    supervisor = await api._get_supervisor_ref()
+    supervisor.describe_model.return_value = {
+        "model_family": "test-family",
+        "reasoning_effort": capability,
+    }
+    body = {
+        "model": "m",
+        "messages": [{"role": "user", "content": "hello"}],
+        "reasoning_effort": None,
+    }
+
+    response = await api.create_chat_completion(_Request(body))
+
+    assert response.body == b'{"choices": []}'
+    generate_config = model.chat.await_args.args[1]
+    assert "reasoning_effort" not in generate_config
+    assert "reasoning_effort" not in model.chat.await_args.kwargs["raw_params"]
+    assert "reasoning_effort" not in generate_config.get("chat_template_kwargs", {})
+
+
+@pytest.mark.asyncio
+async def test_chat_still_applies_a_given_reasoning_effort(monkeypatch):
+    api, model = _api(monkeypatch, chat=AsyncMock(return_value=b'{"choices": []}'))
+    supervisor = await api._get_supervisor_ref()
+    supervisor.describe_model.return_value = {
+        "model_family": "test-family",
+        "reasoning_effort": {"values": ["low", "medium", "high"]},
+    }
+    body = {
+        "model": "m",
+        "messages": [{"role": "user", "content": "hello"}],
+        "reasoning_effort": "high",
+    }
+
+    await api.create_chat_completion(_Request(body))
+
+    generate_config = model.chat.await_args.args[1]
+    assert generate_config["chat_template_kwargs"]["reasoning_effort"] == "high"

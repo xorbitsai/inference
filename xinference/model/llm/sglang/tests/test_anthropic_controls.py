@@ -18,6 +18,7 @@ def model(cls=SGLANGChatModel):
     instance.model_family = SimpleNamespace(
         model_name="qwen3",
         model_family="qwen3",
+        chat_tool_parser_group="qwen",
         stop=None,
         chat_template="template",
         model_ability=["chat", "vision"],

@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  type ReactNode,
   useMemo,
   useRef,
   useState,
@@ -31,9 +32,11 @@ import type {
 } from '@/types/services';
 import type { FormValues } from '@/types/form';
 
-import { AudioStreamSession } from '../audio-stream';
+import { AudioStreamSession, isAudioStreamResult, pcmAudioToWav } from '../audio-stream';
+import { getSpeechOptions } from '../speech-options';
 import type { CapabilityConfig } from '../types';
 import { booleanValue, createId, stringValue } from '../utils';
+import { MeshResultPanel } from './mesh-result-panel';
 
 interface CapabilityTaskPanelProps {
   config: CapabilityConfig;
@@ -68,7 +71,15 @@ function audioFileName(modelName: string, blob: Blob) {
 const CapabilityTaskPanel = forwardRef<CapabilityTaskPanelMethod, CapabilityTaskPanelProps>(
   ({ config, model, modelUid }, ref) => {
     const { t } = useI18n();
-    const form = useMemo(() => createForm(), []);
+    const overrides = config.getInitialValueOverrides?.(model);
+    // Changing initialValues alone does not replace mounted field values.
+    const { form, modelDefaults } = useMemo(
+      () => ({ form: createForm(), modelDefaults: overrides }),
+      [overrides]
+    );
+    const initialValues = modelDefaults
+      ? { ...config.initialValues, ...modelDefaults }
+      : config.initialValues;
     const runTokenRef = useRef(0);
     const activeRequestRef = useRef<
       { modelUid: string; requestId: string; runToken: number } | undefined
@@ -209,10 +220,14 @@ const CapabilityTaskPanel = forwardRef<CapabilityTaskPanelMethod, CapabilityTask
       setProgressTiming(showLiveProgress ? { elapsed_seconds: 0, eta_seconds: null } : undefined);
 
       const values = form.getFieldsValue();
-      const streamAudio = config.responseType === 'audio-stream' && booleanValue(values.stream);
-      const audioStreamSession = streamAudio
-        ? new AudioStreamSession(stringValue(values.response_format, 'mp3'))
-        : undefined;
+      const speechOptions =
+        config.responseType === 'audio-stream'
+          ? getSpeechOptions(model, values.response_format)
+          : undefined;
+      const audioStreamSession =
+        speechOptions?.canStream && booleanValue(values.stream)
+          ? new AudioStreamSession(speechOptions.responseFormat, speechOptions.pcmSampleRate)
+          : undefined;
 
       if (audioStreamSession) {
         audioStreamRef.current = audioStreamSession;
@@ -300,7 +315,9 @@ const CapabilityTaskPanel = forwardRef<CapabilityTaskPanelMethod, CapabilityTask
           streamResponseStarted = true;
           return audioStreamSession.consume(stream, () => {
             if (runTokenRef.current === runToken) {
-              setResult(audioStreamSession.result());
+              setResult((previous: unknown) =>
+                audioStreamSession.result(isAudioStreamResult(previous) ? previous.file : undefined)
+              );
             }
           });
         }
@@ -326,13 +343,14 @@ const CapabilityTaskPanel = forwardRef<CapabilityTaskPanelMethod, CapabilityTask
             return;
           }
 
-          setResult(
-            response instanceof Blob
-              ? new File([response], audioFileName(model.model_name, response), {
-                  type: response.type,
-                })
-              : response
-          );
+          if (response instanceof Blob && config.ability !== ModelAbility.ImageToMesh) {
+            const blob = speechOptions?.pcmSampleRate
+              ? pcmAudioToWav(response, speechOptions.pcmSampleRate)
+              : response;
+            setResult(new File([blob], audioFileName(model.model_name, blob), { type: blob.type }));
+          } else {
+            setResult(response);
+          }
           setResultValues(values);
         })
         .catch((error: unknown) => {
@@ -428,6 +446,33 @@ const CapabilityTaskPanel = forwardRef<CapabilityTaskPanelMethod, CapabilityTask
       </div>
     );
 
+    const hasMeshResult = config.ability === ModelAbility.ImageToMesh && result instanceof Blob;
+    const renderResultHeader = (action?: ReactNode) => (
+      <header className="flex shrink-0 items-center justify-between gap-2 border-b bg-card/80 p-4">
+        <div className="flex min-w-0 items-center gap-3">
+          <h3 className="text-base font-semibold">{t('runningModels.detail.results')}</h3>
+          {latencyMs !== undefined && !loading && (
+            <span className="text-xs font-medium text-muted-foreground">
+              {t('runningModels.detail.latency')} {formatLatency(latencyMs)}
+            </span>
+          )}
+        </div>
+        {action ??
+          (showCopyResult && copyResultValue && !loading && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="size-8 rounded-full text-muted-foreground"
+              aria-label={t('runningModels.detail.copyResult')}
+              onClick={() => copyToClipboard(copyResultValue)}
+            >
+              <Copy className="size-4" />
+            </Button>
+          ))}
+      </header>
+    );
+
     return (
       <div className="grid min-h-[calc(100vh-216px)] grid-cols-1 gap-5 xl:grid-cols-[400px_minmax(0,1fr)]">
         <section className="rounded-xl border bg-card shadow-sm flex flex-col">
@@ -451,8 +496,8 @@ const CapabilityTaskPanel = forwardRef<CapabilityTaskPanelMethod, CapabilityTask
             form={form}
             initialValues={
               model.lightning_inference_steps !== undefined
-                ? { ...config.initialValues, use_lightning: true, num_inference_steps: '' }
-                : config.initialValues
+                ? { ...initialValues, use_lightning: true, num_inference_steps: '' }
+                : initialValues
             }
             onFinish={submit}
             className="flex-1 min-h-0 flex flex-col"
@@ -472,48 +517,34 @@ const CapabilityTaskPanel = forwardRef<CapabilityTaskPanelMethod, CapabilityTask
         <section
           className={cn(
             'relative min-w-0 overflow-hidden rounded-xl border bg-background shadow-sm',
-            config.ability === ModelAbility.Embed && 'flex h-[calc(100dvh-216px)] min-h-0 flex-col'
+            config.ability === ModelAbility.Embed && 'flex h-[calc(100dvh-216px)] min-h-0 flex-col',
+            hasMeshResult && 'flex flex-col'
           )}
         >
-          <div className="flex shrink-0 items-center justify-between border-b bg-card/80 p-4">
-            <div className="flex items-center gap-3">
-              <h3 className="text-base font-semibold">{t('runningModels.detail.results')}</h3>
-              {latencyMs !== undefined && !loading && (
-                <span className="text-xs font-medium text-muted-foreground">
-                  {t('runningModels.detail.latency')} {formatLatency(latencyMs)}
-                </span>
-              )}
-            </div>
-            {showCopyResult && copyResultValue && !loading && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className="size-8 rounded-full text-muted-foreground"
-                aria-label={t('runningModels.detail.copyResult')}
-                onClick={() => copyToClipboard(copyResultValue)}
+          {hasMeshResult ? (
+            <MeshResultPanel blob={result} renderHeader={renderResultHeader} />
+          ) : (
+            <>
+              {renderResultHeader()}
+              <div
+                className={cn(
+                  'min-w-0 p-4',
+                  config.ability === ModelAbility.Embed &&
+                    'min-h-0 flex-1 overflow-auto overscroll-contain'
+                )}
+                tabIndex={config.ability === ModelAbility.Embed ? 0 : undefined}
               >
-                <Copy className="size-4" />
-              </Button>
-            )}
-          </div>
-          <div
-            className={cn(
-              'min-w-0 p-4',
-              config.ability === ModelAbility.Embed &&
-                'min-h-0 flex-1 overflow-auto overscroll-contain'
-            )}
-            tabIndex={config.ability === ModelAbility.Embed ? 0 : undefined}
-          >
-            <ResultPanel
-              result={result}
-              values={resultValues}
-              loading={loading}
-              progress={progress}
-              progressTiming={progressTiming}
-              ability={config.ability}
-            />
-          </div>
+                <ResultPanel
+                  result={result}
+                  values={resultValues}
+                  loading={loading}
+                  progress={progress}
+                  progressTiming={progressTiming}
+                  ability={config.ability}
+                />
+              </div>
+            </>
+          )}
         </section>
       </div>
     );

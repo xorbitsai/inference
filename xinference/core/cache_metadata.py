@@ -25,11 +25,13 @@ def tag_model_type(
 
 def get_model_version_infos() -> Dict[str, List[Dict]]:
     from ..model.audio import get_audio_model_descriptions
+    from ..model.decision import get_decision_model_descriptions
     from ..model.embedding import get_embedding_model_descriptions
     from ..model.flexible import get_flexible_model_descriptions
     from ..model.image import get_image_model_descriptions
     from ..model.llm import get_llm_version_infos
     from ..model.rerank import get_rerank_model_descriptions
+    from ..model.three_d import get_three_d_model_descriptions
     from ..model.video import get_video_model_descriptions
     from ..model.world import get_world_model_descriptions
 
@@ -38,10 +40,12 @@ def get_model_version_infos() -> Dict[str, List[Dict]]:
         ("LLM", get_llm_version_infos),
         ("embedding", get_embedding_model_descriptions),
         ("rerank", get_rerank_model_descriptions),
+        ("decision", get_decision_model_descriptions),
         ("image", get_image_model_descriptions),
         ("audio", get_audio_model_descriptions),
         ("video", get_video_model_descriptions),
         ("world", get_world_model_descriptions),
+        ("3d", get_three_d_model_descriptions),
         ("flexible", get_flexible_model_descriptions),
     ):
         result.update(tag_model_type(get_versions(), model_type))
@@ -134,10 +138,47 @@ def get_cached_model_engines(
                     for family in families
                 )
             elif model_type == "image":
-                # ControlNet versions share the base model's engine.
-                matches = model_version == model_name or model_version.startswith(
-                    f"{model_name}--"
+                from ..model.image.minimax_h3 import (
+                    MINIMAX_H3_IMAGE_NAME,
+                    MINIMAX_H3_IMAGE_VLLM_CACHE,
                 )
+                from ..model.image.utils import OCRIA_MODEL_NAMES
+
+                if model_name == MINIMAX_H3_IMAGE_NAME:
+                    matches = (model_version, engine.lower()) in (
+                        (MINIMAX_H3_IMAGE_NAME, "diffusers"),
+                        (MINIMAX_H3_IMAGE_VLLM_CACHE, "vllm"),
+                    )
+                elif model_name in OCRIA_MODEL_NAMES and model_version != model_name:
+                    from .utils import parse_model_version
+
+                    _, _, model_format, *quantizations = parse_model_version(
+                        model_version, model_type
+                    )
+                    quantization = quantizations[0] if quantizations else None
+                    matches = (
+                        param.get("model_format") == model_format
+                        and param.get("quantization") == quantization
+                    )
+                else:
+                    # ControlNet versions share the base model's engine.
+                    matches = model_version == model_name or model_version.startswith(
+                        f"{model_name}--"
+                    )
+            elif model_type == "decision":
+                matches = (
+                    model_version
+                    == f"{model_name}--{param['model_format']}--{param['quantization']}"
+                )
+            elif model_type == "3d":
+                from ..model.three_d.core import BUILTIN_THREE_D_MODELS, REGISTRY_LOCK
+
+                with REGISTRY_LOCK:
+                    matches = any(
+                        family.cache_name == model_version
+                        and family.model_engine == engine
+                        for family in BUILTIN_THREE_D_MODELS.get(model_name, [])
+                    )
             else:
                 matches = model_version == model_name
             if matches:

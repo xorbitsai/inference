@@ -76,3 +76,10 @@ def register_routes(api: "RESTfulAPI") -> None:
         methods=["POST"],
         dependencies=([Security(auth, scopes=["models:read"])] if is_auth else None),
     )
+
+    router.add_api_route(
+        "/v1/systemone",
+        api.create_systemone,
+        methods=["POST"],
+        dependencies=([Security(auth, scopes=["models:read"])] if is_auth else None),
+    )

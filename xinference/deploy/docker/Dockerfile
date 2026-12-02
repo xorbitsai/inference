@@ -30,7 +30,7 @@
 #
 # This single Dockerfile builds both linux/amd64 and linux/arm64 (the CI
 # aarch64 job builds it on an arm64 runner): the CUDA base image, the
-# deadsnakes Python packages, and every pinned wheel in
+# Ubuntu Python packages, and every pinned wheel in
 # requirements-runtime.txt ship both architectures. Keep any additions
 # multi-arch, or gate them on TARGETARCH (declare `ARG TARGETARCH` inside
 # the stage first — undeclared it expands to an empty string).
@@ -52,15 +52,20 @@ RUN npm run build
 # ---------------------------------------------------------------------------
 # Stage 2: runtime image
 # ---------------------------------------------------------------------------
-FROM nvidia/cuda:13.0.2-devel-ubuntu22.04
+FROM nvidia/cuda:13.0.2-devel-ubuntu24.04
 
 ARG PIP_INDEX=https://pypi.org/simple
 ARG TORCH_INDEX=https://download.pytorch.org/whl/cu130
 
 ENV DEBIAN_FRONTEND=noninteractive
 
+# Install the shared runtime in the system interpreter so model venvs created
+# with --system-site-packages can import its CUDA stack. Build-time only.
+ARG PIP_BREAK_SYSTEM_PACKAGES=1
+ARG UV_BREAK_SYSTEM_PACKAGES=true
+
 # System packages:
-#   * python3.12 (deadsnakes) — Ubuntu 22.04 ships 3.10, the project runtime
+#   * python3.12 — Ubuntu 24.04 ships the project runtime, which
 #     is 3.12; python3.12-dev provides Python.h for sdist builds in venvs.
 #   * build-essential / ninja-build — host compiler and build driver for
 #     nvcc runtime JIT (vLLM engine startup shells out to ninja) and for
@@ -71,19 +76,15 @@ ENV DEBIAN_FRONTEND=noninteractive
 #   * libgl1 / libglib2.0-0 — required by non-headless opencv variants that
 #     model venvs may pull in.
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends ca-certificates curl gnupg && \
-    curl -fsSL "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0xF23C5A6CF475977595C89F51BA6932366A755776" \
-      | gpg --dearmor -o /usr/share/keyrings/deadsnakes.gpg && \
-    echo "deb [signed-by=/usr/share/keyrings/deadsnakes.gpg] https://ppa.launchpadcontent.net/deadsnakes/ppa/ubuntu jammy main" \
-      > /etc/apt/sources.list.d/deadsnakes.list && \
-    apt-get update && \
     apt-get install -y --no-install-recommends \
+      ca-certificates curl \
       python3.12 python3.12-dev python3.12-venv \
       build-essential ninja-build git procps \
-      ffmpeg libsndfile1 libgl1 libglib2.0-0 && \
+      ffmpeg libsndfile1 libgl1 libglib2.0-0t64 && \
     ln -sf /usr/bin/python3.12 /usr/local/bin/python3 && \
     ln -sf /usr/bin/python3.12 /usr/local/bin/python && \
-    curl -sS https://bootstrap.pypa.io/get-pip.py | python3 && \
+    curl -fsS https://bootstrap.pypa.io/get-pip.py -o /tmp/get-pip.py && \
+    python3 /tmp/get-pip.py && rm /tmp/get-pip.py && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # Shared CUDA torch stack (see header). requirements-runtime.txt is also
