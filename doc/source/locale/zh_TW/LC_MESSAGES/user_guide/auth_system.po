@@ -783,3 +783,11 @@ msgstr ""
 #: ../../source/user_guide/auth_system.rst:267
 msgid "Administrators can choose **Restart and apply** in **System Settings > Observability** to save the form and restart Supervisor followed by API while retaining model processes. The button disappears after both components have loaded the saved configuration; a failed replacement keeps the previous component serving."
 msgstr "管理員可在 **系統設定 > 可觀測性** 中選擇 **重新啟動並生效**，儲存目前表單並依序重新啟動 Supervisor 與 API，同時保留模型程序。只有兩個元件都載入已儲存的設定後，按鈕才會消失；替換失敗時，原元件會繼續提供服務。"
+
+#: ../../source/user_guide/auth_system.rst
+msgid "Browser login sessions"
+msgstr "瀏覽器登入工作階段"
+
+#: ../../source/user_guide/auth_system.rst
+msgid "Password and OIDC logins store credentials in ``localStorage``. Tabs on the same browser origin share them, and browser storage policy determines persistence across browser sessions. Signing out clears these shared credentials. Other tabs return to login on focus, navigation, or authenticated requests. Token lifetimes and server validation still apply; clearing browser credentials does not itself revoke other server sessions. After upgrading from ``sessionStorage``, sign in once again because existing credentials are not migrated."
+msgstr "密碼登入與 OIDC 登入將憑據儲存在 ``localStorage`` 中。同一瀏覽器來源的分頁共享憑據，瀏覽器儲存政策決定是否跨瀏覽器工作階段保留它們。登出會清除共享憑據。其他分頁在取得焦點、切換頁面或發出驗證請求時返回登入頁。權杖有效期與伺服器端驗證仍然適用；清除瀏覽器憑據本身不會撤銷其他伺服器端工作階段。從 ``sessionStorage`` 升級後需重新登入一次，因為既有憑據不會遷移。"

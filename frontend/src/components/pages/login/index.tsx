@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
@@ -11,7 +11,14 @@ import { Form } from '@/components/ui/form';
 import { useForm } from '@/hooks/use-form';
 import request from '@/lib/request';
 import { decodeJwtPayload, getApiUrl } from '@/lib/utils';
-import { removeAuthTokens, setAccessToken, setRefreshToken } from '@/lib/auth-storage';
+import {
+  getAuthSnapshot,
+  isPasswordChangeRequired,
+  isAuthStorageEvent,
+  removeAuthTokens,
+  setAuthTokens,
+} from '@/lib/auth-storage';
+import { withAuthMutation } from '@/lib/auth-refresh-lock';
 import { getBrandingFromEnv } from '@/lib/branding';
 import { useI18n } from '@/contexts/i18n-context';
 import { useGlobal } from '@/contexts/global-context';
@@ -36,6 +43,53 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
   const [changePasswordUserId, setChangePasswordUserId] = useState<number | null>(null);
+
+  const [changePasswordSession, setChangePasswordSession] = useState<string>();
+  const dismissedPasswordSession = useRef<string | undefined>(undefined);
+  const resumePasswordChange = useCallback(() => {
+    const auth = getAuthSnapshot();
+    const recovery = new URLSearchParams(
+      typeof window === 'undefined' ? '' : window.location.search
+    );
+    if (
+      !isPasswordChangeRequired(auth) ||
+      dismissedPasswordSession.current === auth.session ||
+      (recovery.has('reauthenticate') && recovery.get('reauthenticate') === (auth.session ?? ''))
+    )
+      return;
+    const userId = Number(decodeJwtPayload(auth.accessToken)?.user_id);
+    if (!Number.isSafeInteger(userId) || userId <= 0) return;
+    setChangePasswordSession(auth.session);
+    setChangePasswordUserId(userId);
+    setChangePasswordOpen(true);
+  }, []);
+  useEffect(() => {
+    let active = true;
+    const shared = (event: StorageEvent) => {
+      if (isAuthStorageEvent(event))
+        void withAuthMutation(() => {
+          if (active) resumePasswordChange();
+        }).catch(() => {
+          if (active) resumePasswordChange();
+        });
+    };
+    const visible = () => {
+      if (document.visibilityState === 'visible') resumePasswordChange();
+    };
+    resumePasswordChange();
+    window.addEventListener('storage', shared);
+    window.addEventListener('xinference-auth-change', resumePasswordChange);
+    window.addEventListener('focus', resumePasswordChange);
+    document.addEventListener('visibilitychange', visible);
+    return () => {
+      active = false;
+      window.removeEventListener('storage', shared);
+      window.removeEventListener('xinference-auth-change', resumePasswordChange);
+      window.removeEventListener('focus', resumePasswordChange);
+      document.removeEventListener('visibilitychange', visible);
+    };
+  }, [resumePasswordChange]);
+
   const [oidcEnabled, setOidcEnabled] = useState(false);
   const [authAdvanced, setAuthAdvanced] = useState(false);
 
@@ -69,38 +123,52 @@ export default function LoginPage() {
     try {
       const res = await request.post<TokenResponse>('/token', values);
       if (res?.access_token) {
+        const userId = Number(decodeJwtPayload(res.access_token)?.user_id);
+        if (res.must_change_password && (!Number.isSafeInteger(userId) || userId <= 0)) {
+          toast.error(t('login.changePasswordUserMissing'));
+          return;
+        }
+        try {
+          await setAuthTokens(res.access_token, res.refresh_token, res.must_change_password);
+        } catch (error) {
+          toast.error(
+            t('login.login') + ': ' + (error instanceof Error ? error.message : String(error))
+          );
+          return;
+        }
         toast.success(t('common.loginSuccess'));
 
-        setAccessToken(res.access_token);
-
-        if (res.refresh_token) {
-          setRefreshToken(res.refresh_token);
-        }
-
         if (res.must_change_password) {
-          const payload = decodeJwtPayload(res.access_token);
-          const userId = Number(payload?.user_id);
-
-          if (!Number.isFinite(userId)) {
-            toast.error(t('login.changePasswordUserMissing'));
-            return;
-          }
-          setChangePasswordUserId(userId);
-          setChangePasswordOpen(true);
+          resumePasswordChange();
           return;
         }
         goHomeAfterAuth();
       }
+    } catch {
+      // HTTP failures are reported by the request interceptor.
     } finally {
       setLoading(false);
     }
   };
 
-  const handlePasswordChanged = () => {
+  const handlePasswordChanged = async (session: string | undefined) => {
+    try {
+      await removeAuthTokens({ session }, 'session');
+    } catch (error) {
+      if (getAuthSnapshot().session === session)
+        router.replace('/login?reauthenticate=' + encodeURIComponent(session ?? ''));
+      throw error;
+    }
+  };
+  const closePasswordDialog = (session = changePasswordSession) => {
+    dismissedPasswordSession.current = session;
+    const auth = getAuthSnapshot();
+    if (auth.session !== session && isPasswordChangeRequired(auth)) {
+      resumePasswordChange();
+      return;
+    }
     setChangePasswordOpen(false);
     setChangePasswordUserId(null);
-    // Password changes revoke both access and refresh tokens. Log in again.
-    removeAuthTokens();
     form.resetFields();
   };
 
@@ -175,9 +243,11 @@ export default function LoginPage() {
       </div>
 
       <ChangePasswordDialog
+        key={changePasswordSession ?? 'login'}
         open={changePasswordOpen}
         userId={changePasswordUserId}
         onChanged={handlePasswordChanged}
+        onCancel={closePasswordDialog}
       />
     </div>
   );

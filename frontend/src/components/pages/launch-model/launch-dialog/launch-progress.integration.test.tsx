@@ -120,12 +120,13 @@ async function tick() {
 async function renderDialog(
   visibleModel: CatalogModel | null = model,
   locale: Locale = 'en',
-  modelType: RequestModelType = ModelType.LLM
+  modelType: RequestModelType = ModelType.LLM,
+  authenticated = false
 ) {
   localStorage.setItem('app_locale', locale);
   await act(async () => {
     root.render(
-      <GlobalProvider initClusterAuth={{ auth: false }}>
+      <GlobalProvider key={String(authenticated)} initClusterAuth={{ auth: authenticated }}>
         <I18nProvider key={locale} initialLocale={locale}>
           <LaunchDialog
             model={visibleModel ?? undefined}
@@ -712,6 +713,97 @@ for (const locale of ['en', 'zh', 'zh-TW', 'ja', 'ko'] as const) {
   });
 }
 
+for (const transition of ['replacement', 'same-user-login', 'rotation'] as const) {
+  it(
+    'keeps a dispatched launch completion with its originating account: ' + transition,
+    async () => {
+      const token = (id: number) =>
+        'header.' +
+        Buffer.from(JSON.stringify({ user_id: id, sub: 'user-' + id, scopes: ['admin'] })).toString(
+          'base64url'
+        ) +
+        '.signature';
+      window.localStorage.setItem('token', token(1));
+      window.localStorage.setItem('xinference_auth_session', 'launch-A');
+      await renderDialog(model, 'en', ModelType.LLM, true);
+      const history = require('./launch-history') as typeof import('./launch-history');
+      const keyA = history.getLaunchHistoryContext(true).storageKey!;
+      const rows: Record<string, unknown>[] = [];
+      const get = request.get;
+      request.get = ((url: string, config?: import('axios').AxiosRequestConfig) =>
+        url === '/v1/launch_history'
+          ? Promise.resolve(rows)
+          : get(url, config)) as typeof request.get;
+      const writes: { url: string; bearer: unknown; owner?: string }[] = [];
+      request.post = <T,>(
+        url: string,
+        data?: unknown,
+        config?: import('axios').AxiosRequestConfig
+      ) =>
+        originalPost<T>(url, data, {
+          ...config,
+          adapter: async (config) => {
+            if (url === '/v1/models') {
+              writes.push({
+                url,
+                bearer: config.headers.Authorization,
+                owner: config._auth?.session,
+              });
+              const response = await new Promise<{ model_uid: string }>((resolve) => {
+                resolveLaunch = resolve;
+              });
+              return { config, data: response, status: 200, statusText: 'OK', headers: {} };
+            }
+            writes.push({
+              url,
+              bearer: config.headers.Authorization,
+              owner: config._auth?.session,
+            });
+            if (url === '/v1/launch_history')
+              rows.push({
+                ...JSON.parse(config.data),
+                created_by: 'user-1',
+                updated_at: Date.now(),
+                is_owner: true,
+              });
+            return { config, data: {}, status: 200, statusText: 'OK', headers: {} };
+          },
+        });
+      await deploy();
+      assert.equal(writes[0]?.url, '/v1/models');
+      assert.equal(writes[0]?.owner, 'launch-A');
+      window.localStorage.setItem(
+        'token',
+        transition === 'replacement' ? token(2) : token(1) + '-rotated'
+      );
+      if (transition !== 'rotation')
+        window.localStorage.setItem('xinference_auth_session', 'replacement-session');
+      const currentKey = history.getLaunchHistoryContext(true).storageKey!;
+      const before = window.localStorage.getItem(currentKey);
+      await act(async () => resolveLaunch({ model_uid: 'demo' }));
+      if (transition === 'rotation') {
+        assert.ok(writes.some((item) => item.url === '/v1/launch_history'));
+        assert.ok(window.localStorage.getItem(keyA)?.includes('demo'));
+        for (const item of writes.slice(1)) {
+          assert.equal(item.bearer, 'Bearer ' + token(1) + '-rotated');
+          assert.equal(item.owner, 'launch-A');
+        }
+        assert.deepEqual(navigations, ['/running-model']);
+      } else {
+        assert.deepEqual(
+          writes.map((item) => item.url),
+          ['/v1/models']
+        );
+        assert.equal(
+          window.localStorage.getItem(currentKey),
+          before,
+          'replacement cache must remain unchanged'
+        );
+        assert.deepEqual(navigations, []);
+      }
+    }
+  );
+}
 it('launches a Decision checkpoint with the selected quantization', async () => {
   const get = request.get;
   const post = request.post;

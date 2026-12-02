@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-require-imports -- Initialize browser globals before UI modules. */
 import assert from 'node:assert/strict';
+import { indexedDB } from 'fake-indexeddb';
 import { afterEach, beforeEach, it, mock } from 'node:test';
 import React, { act } from 'react';
 import axios, { AxiosError } from 'axios';
@@ -19,6 +20,16 @@ Object.assign(globalThis, {
   sessionStorage: dom.window.sessionStorage,
   IS_REACT_ACT_ENVIRONMENT: true,
 });
+// Cross-tab lease behavior is covered in auth-refresh.integration.test.ts.
+// Keep these UI/timeout tests independent of IndexedDB task scheduling.
+require('@/lib/auth-refresh-lock');
+require.cache[require.resolve('@/lib/auth-refresh-lock')]!.exports = {
+  withAuthRefreshLock: (action: (held: () => Promise<boolean>) => Promise<unknown>) =>
+    action(Object.assign(async () => true, { owner: 'test' })),
+  withAuthMutation: (action: (lease: { owner: string; expires: number }) => unknown) =>
+    Promise.resolve(action({ owner: 'test', expires: Date.now() + 15000 })),
+};
+Object.defineProperty(window, 'indexedDB', { configurable: true, value: indexedDB });
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: dom.window.navigator });
 
 let responseHeaders: Record<string, string>;
@@ -85,6 +96,7 @@ beforeEach((context) => {
   navigations = [];
   localStorage.clear();
   sessionStorage.clear();
+  window.localStorage.clear();
   mock.method(toast, 'error', (message: unknown, options: unknown) => {
     notifications.push({ message, options });
     return 'test-toast';
@@ -252,12 +264,12 @@ it('preserves ban notifications and authentication handling over extensions', as
   assert.equal(received, null);
   assert.deepEqual(notifications[0].options, { id: 'auth-ban-ip' });
   responseStatus = 401;
-  sessionStorage.setItem('token', 'expired');
-  sessionStorage.setItem('refresh_token', 'expired-refresh');
+  window.localStorage.setItem('token', 'expired');
+  window.localStorage.setItem('refresh_token', 'expired-refresh');
   await assert.rejects(request.get('/models', { skipAuthRefresh: true }));
   assert.deepEqual(navigations, ['/login']);
-  assert.equal(sessionStorage.getItem('token'), null);
-  assert.equal(sessionStorage.getItem('refresh_token'), null);
+  assert.equal(window.localStorage.getItem('token'), null);
+  assert.equal(window.localStorage.getItem('refresh_token'), null);
   assert.equal(received, null);
   responseStatus = 403;
   await assert.rejects(request.get('/models'));
@@ -269,8 +281,9 @@ it('bounds a shared token refresh and permits another attempt after timeout', as
   const payload = Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 60 })).toString(
     'base64url'
   );
-  sessionStorage.setItem('token', `header.${payload}.signature`);
-  sessionStorage.setItem('refresh_token', 'refresh-token');
+  window.localStorage.setItem('token', `header.${payload}.signature`);
+  window.localStorage.setItem('refresh_token', 'refresh-token');
+  window.localStorage.setItem('xinference_auth_session', 'test-session');
   let attempts = 0;
   const refresh = context.mock.method(
     axios,
@@ -299,7 +312,7 @@ it('bounds a shared token refresh and permits another attempt after timeout', as
 
   await refreshAccessTokenIfExpiring(120_000);
   assert.equal(refresh.mock.callCount(), 2);
-  assert.equal(sessionStorage.getItem('token'), 'new-access-token');
+  assert.equal(window.localStorage.getItem('token'), 'new-access-token');
 });
 
 it('allows ordinary 429 extensions after ban detection', async () => {
@@ -407,3 +420,87 @@ for (const [name, validation] of [
     }
   );
 }
+
+for (const method of ['get', 'post', 'put', 'patch', 'delete'] as const) {
+  for (const replaced of [false, true]) {
+    it(
+      'captures invocation session before queued interceptor: ' +
+        method +
+        ' / replacement=' +
+        replaced,
+      async () => {
+        window.localStorage.setItem('token', 'access-A');
+        window.localStorage.setItem('xinference_auth_session', 'session-A');
+        const sent: unknown[] = [];
+        const config: import('axios').AxiosRequestConfig = {
+          adapter: async (config) => {
+            sent.push(config.headers.Authorization);
+            return { config, data: {}, status: 200, statusText: 'OK', headers: {} };
+          },
+        };
+        const result =
+          method === 'get' || method === 'delete'
+            ? request[method]('/v1/private', config)
+            : request[method]('/v1/private', {}, config);
+        window.localStorage.setItem('token', replaced ? 'access-B' : 'access-A-rotated');
+        if (replaced) window.localStorage.setItem('xinference_auth_session', 'session-B');
+        if (replaced) await assert.rejects(result, (error) => axios.isCancel(error));
+        else await result;
+        assert.deepEqual(sent, replaced ? [] : ['Bearer access-A-rotated']);
+      }
+    );
+  }
+}
+
+it('also fences the invocation actor while another tab is publishing a credential pair', async () => {
+  const token = (id: number) =>
+    'header.' + Buffer.from(JSON.stringify({ user_id: id })).toString('base64url') + '.signature';
+  window.localStorage.setItem('token', token(1));
+  window.localStorage.setItem('xinference_auth_session', 'session-marker-not-yet-replaced');
+  let dispatched = false;
+  const result = request.put(
+    '/v1/user/me',
+    {},
+    {
+      adapter: async (config) => {
+        dispatched = true;
+        return { config, data: {}, status: 200, statusText: 'OK', headers: {} };
+      },
+    }
+  );
+  window.localStorage.setItem('token', token(2));
+  await assert.rejects(result, (error) => axios.isCancel(error));
+  assert.equal(dispatched, false);
+});
+
+it('keeps storage read failures as promise rejections at the invocation boundary', async (context) => {
+  context.mock.method(Object.getPrototypeOf(window.localStorage), 'getItem', () => {
+    throw new Error('Storage unavailable');
+  });
+  for (const method of ['get', 'post', 'put', 'patch', 'delete'] as const) {
+    let result!: Promise<unknown>;
+    assert.doesNotThrow(() => {
+      result = request[method]('/v1/private');
+    });
+    await assert.rejects(result, /Storage unavailable/);
+  }
+});
+
+it('still sends explicit revocation of the old refresh token after another login publishes', async () => {
+  const revoked: string[] = [];
+  const result = request.post(
+    '/v1/auth/logout',
+    { refresh_token: 'old-refresh-A' },
+    {
+      adapter: async (config) => {
+        revoked.push(JSON.parse(config.data).refresh_token);
+        return { config, data: {}, status: 200, statusText: 'OK', headers: {} };
+      },
+    }
+  );
+  window.localStorage.setItem('token', 'access-B');
+  window.localStorage.setItem('xinference_auth_session', 'session-B');
+  await result;
+  assert.deepEqual(revoked, ['old-refresh-A']);
+  assert.equal(window.localStorage.getItem('token'), 'access-B');
+});
