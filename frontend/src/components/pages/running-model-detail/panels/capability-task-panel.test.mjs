@@ -61,7 +61,7 @@ test('image and video requests apply the selected Lightning mode and its step de
   }
 });
 
-test('Try API applies video variant defaults to Python payloads', (t) => {
+test('Try API generates Python payloads for video variants and Decision', (t) => {
   const Module = require('node:module');
   const drawerPath = require.resolve('../components/try-api-drawer.tsx');
   const originalRequire = Module.prototype.require;
@@ -107,7 +107,7 @@ test('Try API applies video variant defaults to Python payloads', (t) => {
     delete require.cache[drawerPath];
   });
 
-  const { TryApiDrawer } = require(drawerPath);
+  const { getTryApiAbility, TryApiDrawer } = require(drawerPath);
   const distilled = { width: 960, height: 544, num_frames: 121, fps: 24, seed: 11 };
   const phaiDefaults = { ...distilled, width: 768, height: 512 };
   const phaiModels = [
@@ -153,6 +153,26 @@ test('Try API applies video variant defaults to Python payloads', (t) => {
       assert.deepEqual(JSON.parse(kwargs[1]), expected, `${ability}: ${modelName}`);
     }
   }
+
+  assert.equal(getTryApiAbility(['vision', 'decision']), 'decision');
+  assert.equal(getTryApiAbility(['decision', 'chat']), 'chat');
+  code = undefined;
+  renderToStaticMarkup(
+    React.createElement(TryApiDrawer, {
+      open: true,
+      ability: 'decision',
+      modelUid: 'decision-uid',
+      onOpenChange: empty,
+    })
+  );
+  assert.match(code, /\/v1\/systemone"/);
+  assert.match(code, /"model": "decision-uid"/);
+  assert.match(code, /"state": "My order was charged twice\./);
+  assert.match(code, /"questions": \{[\s\S]*"type": "choice"/);
+  assert.match(code, /"type": "noul"/);
+  assert.match(code, /"type": "score"/);
+  assert.match(code, /"billing",\s*"shipping"/);
+  assert.match(code, /json=data/);
 });
 
 function mountTestDom(t) {
@@ -297,6 +317,131 @@ test('video forms apply variant defaults and omit fixed sampling controls', asyn
       }
     }
   }
+});
+
+test('running Decision model detail submits to System One and displays the decision', async (t) => {
+  const { dom, root } = mountTestDom(t);
+  const previousCssLoader = require.extensions['.css'];
+  require.extensions['.css'] = () => {};
+  t.after(() => {
+    if (previousCssLoader) require.extensions['.css'] = previousCssLoader;
+    else delete require.extensions['.css'];
+  });
+  const { AppRouterContext } = require('next/dist/shared/lib/app-router-context.shared-runtime');
+  const { GlobalProvider } = require('@/contexts/global-context');
+  const { I18nProvider } = require('@/contexts/i18n-context');
+  const RunningModelDetail = require('../index.tsx').default;
+  const request = require('@/lib/request').default;
+  t.mock.method(request, 'get', async () => ({
+    model_name: 'd3-nano',
+    model_type: 'decision',
+    model_ability: ['vision', 'decision'],
+  }));
+  const post = t.mock.method(request, 'post', async () => ({
+    answers: {
+      team: { type: 'choice', choice: 'billing', probabilities: { billing: 0.8, shipping: 0.2 } },
+    },
+  }));
+  await act(async () => {
+    root.render(
+      React.createElement(
+        AppRouterContext.Provider,
+        { value: {} },
+        React.createElement(
+          GlobalProvider,
+          { initClusterAuth: { auth: false } },
+          React.createElement(
+            I18nProvider,
+            null,
+            React.createElement(RunningModelDetail, {
+              modelUid: 'decision-uid',
+            })
+          )
+        )
+      )
+    );
+  });
+  assert.equal(
+    document.querySelector('input[type="file"]').accept,
+    'image/png,image/jpeg,image/webp'
+  );
+  assert.equal(document.querySelector('h2').textContent, 'Decision');
+  const state = document.querySelector('textarea[aria-label="State"]');
+  const questionName = document.querySelector('input[aria-label="Question name"]');
+  const instructions = document.querySelector('textarea[aria-label="Instructions"]');
+  const options = document.querySelector('textarea[aria-label="Options"]');
+  const filledFields = [
+    [state, 'Where is my order?'],
+    [questionName, 'team'],
+    [instructions, 'Which team should handle this request?'],
+    [options, 'billing\nshipping'],
+  ];
+  for (const [field] of filledFields) assert.equal(field.value, '');
+  const submit = () =>
+    act(async () => {
+      document
+        .querySelector('form')
+        .dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    });
+  await submit();
+  assert.equal(post.mock.callCount(), 0);
+  await act(async () => {
+    for (const [field, value] of filledFields) {
+      const setValue = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value').set;
+      setValue.call(field, value);
+      field.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    }
+  });
+  await submit();
+  assert.equal(post.mock.callCount(), 1);
+  const [endpoint, payload] = post.mock.calls[0].arguments;
+  assert.equal(endpoint, '/v1/systemone');
+  assert.equal(payload.model, 'decision-uid');
+  assert.equal(payload.state, 'Where is my order?');
+  assert.deepEqual(payload.questions.team.criteria, ['billing', 'shipping']);
+  assert.equal('images' in payload, false);
+  const answer = Array.from(document.querySelectorAll('section > h3')).find(
+    (heading) => heading.textContent === 'team'
+  );
+  assert.equal(answer?.nextElementSibling.textContent, 'billing');
+  const add = Array.from(document.querySelectorAll('button')).find(
+    (button) => button.textContent === 'Add question'
+  );
+  await act(async () => add.click());
+  for (const label of ['Question name', 'Instructions', 'Options']) {
+    const fields = document.querySelectorAll(`[aria-label="${label}"]`);
+    assert.equal(fields.length, 2);
+    assert.equal(fields[1].value, '');
+  }
+  await act(async () => document.querySelector('button[aria-label="Reset"]').click());
+  for (const [field] of filledFields) assert.equal(field.value, '');
+
+  const json = Array.from(document.querySelectorAll('[role="radio"]')).find(
+    (option) => option.textContent === 'JSON'
+  );
+  await act(async () => json.click());
+  await submit();
+  assert.match(document.body.textContent, /Enter a JSON object or array/);
+  const loadExample = Array.from(document.querySelectorAll('button')).find(
+    (button) => button.textContent === 'Load example'
+  );
+  await act(async () => loadExample.click());
+  assert.doesNotMatch(document.body.textContent, /Enter a JSON object or array/);
+  assert.match(state.value, /My order was charged twice/);
+  assert.deepEqual(
+    Array.from(
+      document.querySelectorAll('input[aria-label="Question name"]'),
+      (field) => field.value
+    ),
+    ['team', 'refund', 'urgency']
+  );
+  assert.equal(post.mock.callCount(), 1);
+  await submit();
+  assert.equal(post.mock.callCount(), 2);
+  assert.deepEqual(
+    Object.values(post.mock.calls[1].arguments[1].questions).map((question) => question.type),
+    ['choice', 'noul', 'score']
+  );
 });
 
 test('running 3D model detail previews the mesh below the Results header and download menu', async (t) => {

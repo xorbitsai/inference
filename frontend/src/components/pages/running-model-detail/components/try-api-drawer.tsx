@@ -29,7 +29,7 @@ import { useI18n, type TFunc } from '@/contexts/i18n-context';
 import { copyToClipboard, getApiUrl } from '@/lib/utils';
 
 import { CAPABILITY_CONFIGS } from '../capability-config';
-import { getPrimaryModelAbilities } from '../utils';
+export { getDefaultModelAbility as getTryApiAbility } from '../utils';
 
 interface TryApiDrawerProps {
   open: boolean;
@@ -495,11 +495,6 @@ function getCodeExample(
         ? capabilityConfig.codeExample(modelName)
         : capabilityConfig.codeExample,
   };
-}
-
-export function getTryApiAbility(abilities: ModelAbility[] = []) {
-  const primaryAbilities = getPrimaryModelAbilities(abilities);
-  return primaryAbilities.find((ability) => ability === ModelAbility.Chat) || primaryAbilities[0];
 }
 
 export function TryApiDrawer({
