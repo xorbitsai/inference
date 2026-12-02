@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import json
 import socket
 import subprocess
 import sys
@@ -106,6 +107,14 @@ class HTTPDecisionModel(DecisionModel):
                 "--worker-extension-cls",
                 "xinference.model.decision.worker.DecisionWorkerExtension",
             ]
+            if self.model_family.vllm_online_quantization is not None:
+                # Keep the decision readout and vision encoder in checkpoint precision.
+                command += [
+                    "--quantization",
+                    self.model_family.vllm_online_quantization,
+                    "--quantization-config",
+                    json.dumps({"ignore": ["score", "re:visual.*"]}),
+                ]
         else:
             command = [
                 sys.executable,

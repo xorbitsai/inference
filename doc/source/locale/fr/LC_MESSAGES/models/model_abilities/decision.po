@@ -64,3 +64,33 @@ msgstr "Poser une question de décision"
 
 msgid "For the Python client, use ``client.get_model(\"clef-flash\").decide(state, questions)``. The API returns an ``answers`` object keyed by question name and includes token usage. Each engine's confidence values reflect its decision implementation."
 msgstr "Avec le client Python, utilisez ``client.get_model(\"clef-flash\").decide(state, questions)``. L’API renvoie un objet ``answers`` indexé par nom de question et indique le nombre de jetons utilisés. Les valeurs de confiance dépendent de l’implémentation du moteur."
+
+#: ../../source/models/model_abilities/decision.rst:45
+msgid "Choose quantization"
+msgstr "Choisir la quantification"
+
+#: ../../source/models/model_abilities/decision.rst:48
+msgid ""
+"In the Web UI, select the model engine, model format, and quantization in "
+"the Decision launch dialog. The choices come from the model registration. "
+"Clef Flash offers Q4_K_M with llama.cpp and 8bit with MLX."
+msgstr ""
+"Dans la fenêtre de lancement d'un modèle de décision de l'interface Web, "
+"sélectionnez le moteur, le format du modèle et la quantification. Les "
+"options proviennent de l'enregistrement du modèle. Clef Flash propose Q4_K_M"
+" avec llama.cpp et 8bit avec MLX."
+
+#: ../../source/models/model_abilities/decision.rst:50
+msgid ""
+"On vLLM, D3 27B offers the prequantized ``fp8`` checkpoint. Its weights are "
+"about 31.9 GB and one GPU must also have room for the runtime. D3 Flash, "
+"Mini, Nano, Lite, and Edge offer ``fp8-online``, which loads the original "
+"checkpoint and quantizes the language model's linear layers during startup. "
+"The vision encoder and decision readout keep their checkpoint precision."
+msgstr ""
+"Sous vLLM, D3 27B propose le point de contrôle préquantifié ``fp8``. Ses "
+"poids occupent environ 31,9 Go et un seul GPU doit également disposer de "
+"mémoire pour l'exécution. D3 Flash, Mini, Nano, Lite et Edge proposent "
+"``fp8-online``, qui charge le point de contrôle d'origine et quantifie les "
+"couches linéaires du modèle de langage au démarrage. L'encodeur visuel et la"
+" tête de décision conservent la précision du point de contrôle."

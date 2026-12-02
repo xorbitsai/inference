@@ -42,6 +42,18 @@ For SGLang, the static GPU memory fraction for weights and caches defaults to 0.
 
 The GGUF vision projector is required for images. The built-in GGUF registration downloads it with the weights. For a local GGUF path, place the projector next to the weights.
 
+Choose quantization
+-------------------
+
+In the Web UI, select the model engine, model format, and quantization in the Decision launch dialog. The choices come from the model registration. Clef Flash offers Q4_K_M with llama.cpp and 8bit with MLX.
+
+On vLLM, D3 27B offers the prequantized ``fp8`` checkpoint. Its weights are about 31.9 GB and one GPU must also have room for the runtime. D3 Flash, Mini, Nano, Lite, and Edge offer ``fp8-online``, which loads the original checkpoint and quantizes the language model's linear layers during startup. The vision encoder and decision readout keep their checkpoint precision.
+
+.. code-block:: console
+
+   xinference launch --model-type decision --model-name d3 --model-engine vLLM --quantization fp8
+   xinference launch --model-type decision --model-name d3-edge --model-engine vLLM --quantization fp8-online
+
 Ask a decision question
 -----------------------
 

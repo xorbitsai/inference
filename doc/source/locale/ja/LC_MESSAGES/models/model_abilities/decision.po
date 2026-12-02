@@ -64,3 +64,28 @@ msgstr "意思決定の質問を送る"
 
 msgid "For the Python client, use ``client.get_model(\"clef-flash\").decide(state, questions)``. The API returns an ``answers`` object keyed by question name and includes token usage. Each engine's confidence values reflect its decision implementation."
 msgstr "Python クライアントでは ``client.get_model(\"clef-flash\").decide(state, questions)`` を使います。API は質問名をキーにした ``answers`` オブジェクトとトークン使用量を返します。信頼度は各エンジンの実装に従います。"
+
+#: ../../source/models/model_abilities/decision.rst:45
+msgid "Choose quantization"
+msgstr "量子化を選択する"
+
+#: ../../source/models/model_abilities/decision.rst:48
+msgid ""
+"In the Web UI, select the model engine, model format, and quantization in "
+"the Decision launch dialog. The choices come from the model registration. "
+"Clef Flash offers Q4_K_M with llama.cpp and 8bit with MLX."
+msgstr ""
+"Web UI の意思決定モデルの起動ダイアログで、エンジン、モデル形式、量子化を選択します。選択肢はモデル登録に基づきます。Clef Flash では "
+"llama.cpp で Q4_K_M、MLX で 8bit を選択できます。"
+
+#: ../../source/models/model_abilities/decision.rst:50
+msgid ""
+"On vLLM, D3 27B offers the prequantized ``fp8`` checkpoint. Its weights are "
+"about 31.9 GB and one GPU must also have room for the runtime. D3 Flash, "
+"Mini, Nano, Lite, and Edge offer ``fp8-online``, which loads the original "
+"checkpoint and quantizes the language model's linear layers during startup. "
+"The vision encoder and decision readout keep their checkpoint precision."
+msgstr ""
+"vLLM で D3 27B を起動するときは、事前量子化済みチェックポイント ``fp8`` を選択できます。重みは約 31.9 GB で、1 枚の "
+"GPU に実行時の追加メモリも必要です。D3 Flash、Mini、Nano、Lite、Edge は ``fp8-online`` "
+"に対応し、起動時に元のチェックポイントを読み込んで言語モデルの線形層を量子化します。視覚エンコーダーと意思決定ヘッドはチェックポイントの精度を維持します。"

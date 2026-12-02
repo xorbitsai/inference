@@ -64,3 +64,32 @@ msgstr "Hacer una pregunta de decisión"
 
 msgid "For the Python client, use ``client.get_model(\"clef-flash\").decide(state, questions)``. The API returns an ``answers`` object keyed by question name and includes token usage. Each engine's confidence values reflect its decision implementation."
 msgstr "Para el cliente de Python, use ``client.get_model(\"clef-flash\").decide(state, questions)``. La API devuelve un objeto ``answers`` con los nombres de las preguntas como claves e incluye el uso de tokens. Los valores de confianza dependen de la implementación del motor."
+
+#: ../../source/models/model_abilities/decision.rst:45
+msgid "Choose quantization"
+msgstr "Elegir la cuantización"
+
+#: ../../source/models/model_abilities/decision.rst:48
+msgid ""
+"In the Web UI, select the model engine, model format, and quantization in "
+"the Decision launch dialog. The choices come from the model registration. "
+"Clef Flash offers Q4_K_M with llama.cpp and 8bit with MLX."
+msgstr ""
+"En el cuadro de inicio de modelos de decisiones de la interfaz web, "
+"seleccione el motor, el formato y la cuantización. Las opciones proceden del"
+" registro del modelo. Clef Flash ofrece Q4_K_M con llama.cpp y 8bit con MLX."
+
+#: ../../source/models/model_abilities/decision.rst:50
+msgid ""
+"On vLLM, D3 27B offers the prequantized ``fp8`` checkpoint. Its weights are "
+"about 31.9 GB and one GPU must also have room for the runtime. D3 Flash, "
+"Mini, Nano, Lite, and Edge offer ``fp8-online``, which loads the original "
+"checkpoint and quantizes the language model's linear layers during startup. "
+"The vision encoder and decision readout keep their checkpoint precision."
+msgstr ""
+"En vLLM, D3 27B ofrece el punto de control precuantizado ``fp8``. Sus pesos "
+"ocupan unos 31,9 GB y una sola GPU debe tener memoria adicional para la "
+"ejecución. D3 Flash, Mini, Nano, Lite y Edge ofrecen ``fp8-online``, que "
+"carga el punto de control original y cuantiza las capas lineales del modelo "
+"de lenguaje al iniciar. El codificador visual y el cabezal de decisión "
+"conservan la precisión del punto de control."

@@ -31,6 +31,29 @@
             "vllm>=0.34,<0.35"
           ]
         }
+      },
+      {
+        "model_format": "pytorch",
+        "quantization": "fp8-online",
+        "engines": [
+          "vLLM"
+        ],
+        "model_src": {
+          "huggingface": {
+            "model_id": "vllm-sr/d3-edge",
+            "model_revision": "bee5e872f75b9c5d1405767bf244a6948b95c0af"
+          },
+          "modelscope": {
+            "model_id": "vllm-sr/d3-edge",
+            "model_revision": "9075a82e0348f7c42a8840f97cac36c52dae3313"
+          }
+        },
+        "virtualenv": {
+          "packages": [
+            "vllm>=0.34,<0.35"
+          ]
+        },
+        "vllm_online_quantization": "fp8_per_tensor"
       }
     ]
   }

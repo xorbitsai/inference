@@ -1,0 +1,19 @@
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-01 00:00+0000\n"
+"PO-Revision-Date: 2026-12-01 00:00+0000\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: ko\n"
+"Language: ko\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: ../../source/models/builtin/decision/d3-lite.rst:6
+msgid ""
+"d3-lite answers choice, yes/no, and score questions about text and up to one"
+" image through System One."
+msgstr "d3-lite은 System One을 통해 텍스트와 최대 한 장의 이미지에 대한 선택형, 예/아니요, 점수 질문에 답합니다."

@@ -64,3 +64,33 @@ msgstr "Porre una domanda decisionale"
 
 msgid "For the Python client, use ``client.get_model(\"clef-flash\").decide(state, questions)``. The API returns an ``answers`` object keyed by question name and includes token usage. Each engine's confidence values reflect its decision implementation."
 msgstr "Con il client Python, usare ``client.get_model(\"clef-flash\").decide(state, questions)``. L’API restituisce un oggetto ``answers`` indicizzato per nome della domanda e l’utilizzo dei token. I valori di confidenza dipendono dall’implementazione del motore."
+
+#: ../../source/models/model_abilities/decision.rst:45
+msgid "Choose quantization"
+msgstr "Scegliere la quantizzazione"
+
+#: ../../source/models/model_abilities/decision.rst:48
+msgid ""
+"In the Web UI, select the model engine, model format, and quantization in "
+"the Decision launch dialog. The choices come from the model registration. "
+"Clef Flash offers Q4_K_M with llama.cpp and 8bit with MLX."
+msgstr ""
+"Nella finestra di avvio dei modelli decisionali dell'interfaccia web, "
+"scegliere il motore, il formato del modello e la quantizzazione. Le opzioni "
+"provengono dalla registrazione del modello. Clef Flash offre Q4_K_M con "
+"llama.cpp e 8bit con MLX."
+
+#: ../../source/models/model_abilities/decision.rst:50
+msgid ""
+"On vLLM, D3 27B offers the prequantized ``fp8`` checkpoint. Its weights are "
+"about 31.9 GB and one GPU must also have room for the runtime. D3 Flash, "
+"Mini, Nano, Lite, and Edge offer ``fp8-online``, which loads the original "
+"checkpoint and quantizes the language model's linear layers during startup. "
+"The vision encoder and decision readout keep their checkpoint precision."
+msgstr ""
+"Su vLLM, D3 27B offre il checkpoint prequantizzato ``fp8``. I pesi occupano "
+"circa 31,9 GB e una singola GPU deve avere memoria anche per l'esecuzione. "
+"D3 Flash, Mini, Nano, Lite ed Edge offrono ``fp8-online``, che carica il "
+"checkpoint originale e quantizza gli strati lineari del modello linguistico "
+"all'avvio. L'encoder visivo e la testa decisionale mantengono la precisione "
+"del checkpoint."

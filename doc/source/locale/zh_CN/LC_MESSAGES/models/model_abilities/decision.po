@@ -64,3 +64,28 @@ msgstr "提出决策问题"
 
 msgid "For the Python client, use ``client.get_model(\"clef-flash\").decide(state, questions)``. The API returns an ``answers`` object keyed by question name and includes token usage. Each engine's confidence values reflect its decision implementation."
 msgstr "使用 Python 客户端时，调用 ``client.get_model(\"clef-flash\").decide(state, questions)``。API 返回以问题名为键的 ``answers`` 对象和 token 用量。置信度取决于各引擎的决策实现。"
+
+#: ../../source/models/model_abilities/decision.rst:45
+msgid "Choose quantization"
+msgstr "选择量化"
+
+#: ../../source/models/model_abilities/decision.rst:48
+msgid ""
+"In the Web UI, select the model engine, model format, and quantization in "
+"the Decision launch dialog. The choices come from the model registration. "
+"Clef Flash offers Q4_K_M with llama.cpp and 8bit with MLX."
+msgstr ""
+"在 Web UI 的决策模型启动弹窗中，选择模型引擎、模型格式和量化。可选项来自模型注册。Clef Flash 在 llama.cpp 下提供 "
+"Q4_K_M，在 MLX 下提供 8bit。"
+
+#: ../../source/models/model_abilities/decision.rst:50
+msgid ""
+"On vLLM, D3 27B offers the prequantized ``fp8`` checkpoint. Its weights are "
+"about 31.9 GB and one GPU must also have room for the runtime. D3 Flash, "
+"Mini, Nano, Lite, and Edge offer ``fp8-online``, which loads the original "
+"checkpoint and quantizes the language model's linear layers during startup. "
+"The vision encoder and decision readout keep their checkpoint precision."
+msgstr ""
+"D3 27B 在 vLLM 下提供预量化权重 ``fp8``，权重约 31.9 GB，单张 GPU 还需留出运行时显存。D3 "
+"Flash、Mini、Nano、Lite 和 Edge 提供 "
+"``fp8-online``，加载原始权重并在启动时量化语言模型的线性层。视觉编码器和决策头保留权重原有精度。"

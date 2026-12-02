@@ -40,6 +40,7 @@ _ENGINE_REQUIREMENTS = {
 class DecisionSpec(CacheableModelSpec, ModelInstanceInfoMixin):
     model_format: Literal["pytorch", "gguf", "mlx"]
     quantization: str
+    vllm_online_quantization: Optional[Literal["fp8_per_tensor"]] = None
     engines: List[str]
     model_engine: Optional[str] = None
     custom_registration: bool = False

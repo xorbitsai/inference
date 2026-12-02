@@ -64,3 +64,32 @@ msgstr "Fazer uma pergunta de decisão"
 
 msgid "For the Python client, use ``client.get_model(\"clef-flash\").decide(state, questions)``. The API returns an ``answers`` object keyed by question name and includes token usage. Each engine's confidence values reflect its decision implementation."
 msgstr "No cliente Python, use ``client.get_model(\"clef-flash\").decide(state, questions)``. A API retorna um objeto ``answers`` com os nomes das perguntas como chaves e inclui o uso de tokens. Os valores de confiança dependem da implementação do mecanismo."
+
+#: ../../source/models/model_abilities/decision.rst:45
+msgid "Choose quantization"
+msgstr "Escolher a quantização"
+
+#: ../../source/models/model_abilities/decision.rst:48
+msgid ""
+"In the Web UI, select the model engine, model format, and quantization in "
+"the Decision launch dialog. The choices come from the model registration. "
+"Clef Flash offers Q4_K_M with llama.cpp and 8bit with MLX."
+msgstr ""
+"Na caixa de diálogo de inicialização do modelo de decisão na interface web, "
+"selecione o motor do modelo, o formato e a quantização. As opções vêm do "
+"registro do modelo. Clef Flash oferece Q4_K_M com llama.cpp e 8bit com MLX."
+
+#: ../../source/models/model_abilities/decision.rst:50
+msgid ""
+"On vLLM, D3 27B offers the prequantized ``fp8`` checkpoint. Its weights are "
+"about 31.9 GB and one GPU must also have room for the runtime. D3 Flash, "
+"Mini, Nano, Lite, and Edge offer ``fp8-online``, which loads the original "
+"checkpoint and quantizes the language model's linear layers during startup. "
+"The vision encoder and decision readout keep their checkpoint precision."
+msgstr ""
+"No vLLM, D3 27B oferece o checkpoint pré-quantizado ``fp8``. Os pesos ocupam"
+" cerca de 31,9 GB e uma única GPU precisa de memória adicional para a "
+"execução. D3 Flash, Mini, Nano, Lite e Edge oferecem ``fp8-online``, que "
+"carrega o checkpoint original e quantiza as camadas lineares do modelo de "
+"linguagem na inicialização. O codificador visual e a cabeça de decisão "
+"preservam a precisão do checkpoint."

@@ -64,3 +64,34 @@ msgstr "Eine Entscheidung abfragen"
 
 msgid "For the Python client, use ``client.get_model(\"clef-flash\").decide(state, questions)``. The API returns an ``answers`` object keyed by question name and includes token usage. Each engine's confidence values reflect its decision implementation."
 msgstr "Verwenden Sie im Python-Client ``client.get_model(\"clef-flash\").decide(state, questions)``. Die API liefert ein ``answers``-Objekt mit den Namen der Fragen als Schlüssel sowie den Tokenverbrauch. Die Konfidenzwerte richten sich nach der Implementierung der jeweiligen Engine."
+
+#: ../../source/models/model_abilities/decision.rst:45
+msgid "Choose quantization"
+msgstr "Quantisierung auswählen"
+
+#: ../../source/models/model_abilities/decision.rst:48
+msgid ""
+"In the Web UI, select the model engine, model format, and quantization in "
+"the Decision launch dialog. The choices come from the model registration. "
+"Clef Flash offers Q4_K_M with llama.cpp and 8bit with MLX."
+msgstr ""
+"Wählen Sie im Startdialog für Entscheidungsmodelle die Modell-Engine, das "
+"Modellformat und die Quantisierung. Die Optionen stammen aus der "
+"Modellregistrierung. Clef Flash bietet Q4_K_M mit llama.cpp und 8bit mit "
+"MLX."
+
+#: ../../source/models/model_abilities/decision.rst:50
+msgid ""
+"On vLLM, D3 27B offers the prequantized ``fp8`` checkpoint. Its weights are "
+"about 31.9 GB and one GPU must also have room for the runtime. D3 Flash, "
+"Mini, Nano, Lite, and Edge offer ``fp8-online``, which loads the original "
+"checkpoint and quantizes the language model's linear layers during startup. "
+"The vision encoder and decision readout keep their checkpoint precision."
+msgstr ""
+"Unter vLLM bietet D3 27B den vorquantisierten Checkpoint ``fp8``. Die "
+"Gewichte belegen etwa 31,9 GB. Auf einer GPU muss zusätzlich Speicher für "
+"die Laufzeit verfügbar sein. D3 Flash, Mini, Nano, Lite und Edge bieten "
+"``fp8-online``. Dabei wird der ursprüngliche Checkpoint geladen und die "
+"linearen Schichten des Sprachmodells werden beim Start quantisiert. Der "
+"Bildencoder und der Entscheidungskopf behalten die Präzision des "
+"Checkpoints."
