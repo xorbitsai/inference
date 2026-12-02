@@ -17,13 +17,16 @@ import json
 import logging
 import shutil
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, Tuple, Union
 from urllib.request import urlopen
 
 from filelock import FileLock
 
 from ..cache_manager import CacheManager
 from ..utils import ModelArtifactSource, symlink_local_file
+
+if TYPE_CHECKING:
+    from .core import ThreeDModelFamilyV1
 
 logger = logging.getLogger(__name__)
 
@@ -188,6 +191,8 @@ def _cache_naf(root: Path) -> None:
 
 
 class Pixal3DCacheManager(CacheManager):
+    _model_family: "ThreeDModelFamilyV1"
+
     def get_cache_status(self) -> bool:
         root = Path(self.get_cache_dir())
         if (
@@ -228,7 +233,9 @@ class Pixal3DCacheManager(CacheManager):
             for filename in main_files:
                 symlink_local_file(str(Path(snapshot) / filename), str(root), filename)
 
-            sources = {"main": {"hub": hub, "model_id": model_id, "revision": revision}}
+            sources: Dict[str, Mapping[str, Optional[str]]] = {
+                "main": {"hub": hub, "model_id": model_id, "revision": revision}
+            }
             for name, (ms_id, hf_id, hf_revision, files) in _DEPENDENCIES.items():
                 snapshot, sources[name] = _download_dependency(
                     ms_id, hf_id, hf_revision, files
