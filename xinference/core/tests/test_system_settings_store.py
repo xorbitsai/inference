@@ -396,7 +396,7 @@ def test_save_rejects_oversized_integer(
     store = SystemSettingsStore(str(path), environ={})
     apply = Mock()
     monkeypatch.setattr(store, "apply_to_environment", apply)
-    limit = 2**64 - 1
+    limit = 2**53 - 1
     accepted = {**store.get_public(), field: limit}
     assert store.save_public(accepted) == accepted
     disk = path.read_bytes()
@@ -409,24 +409,28 @@ def test_save_rejects_oversized_integer(
     apply.assert_called_once_with(store.get())
 
 
-def test_oversized_saved_settings_fall_back_to_startup(tmp_path: Path) -> None:
+@pytest.mark.parametrize("oversized", [2**53, 2**64])
+def test_oversized_saved_integer_uses_field_default(
+    tmp_path: Path, oversized: int
+) -> None:
     path = tmp_path / "system-settings.json"
-    path.write_text(
-        '{"version": 1, "settings": '
-        '{"download_max_attempts": 18446744073709551616, "download_source": "auto"}}'
-    )
+    saved = {
+        "download_max_attempts": oversized,
+        "download_source": "modelscope",
+        "model_download_workers": 6,
+        "hf_token": "legacy-secret",
+    }
+    path.write_text(json.dumps({"version": 1, "settings": saved}), encoding="utf-8")
     disk = path.read_bytes()
     store = SystemSettingsStore(
-        str(path),
-        environ={
-            "XINFERENCE_DOWNLOAD_MAX_ATTEMPTS": "7",
-            "XINFERENCE_MODEL_SRC": "modelscope",
-        },
+        str(path), environ={"XINFERENCE_DOWNLOAD_MAX_ATTEMPTS": "7"}
     )
 
-    assert store.get() == store.get_startup()
-    assert store.get().download_max_attempts == 7
-    assert store.get().download_source == "modelscope"
+    assert store.get().to_dict() == {
+        **store.get_startup().to_dict(),
+        **saved,
+        "download_max_attempts": 3,
+    }
     assert path.read_bytes() == disk
 
 
@@ -434,8 +438,8 @@ def test_oversized_environment_integers_use_field_defaults(tmp_path: Path) -> No
     store = SystemSettingsStore(
         str(tmp_path / "system-settings.json"),
         environ={
-            "XINFERENCE_DOWNLOAD_MAX_ATTEMPTS": str(2**64),
-            "XINFERENCE_MODEL_DOWNLOAD_WORKERS": str(2**64),
+            "XINFERENCE_DOWNLOAD_MAX_ATTEMPTS": str(2**53),
+            "XINFERENCE_MODEL_DOWNLOAD_WORKERS": str(2**53),
         },
     )
     settings = store.get_startup()
