@@ -1756,6 +1756,8 @@ const ja = {
     endpointOverrideDescription: 'ベースエンドポイントを上書きする場合のみ指定します。',
     otlpApiKey: 'OTLP API Key',
     otlpApiKeyPlaceholder: 'Collector API Key を入力',
+    otlpApiKeySaved: '保存済みのキー',
+    otlpApiKeyClearOnSave: '保存時に保存済みのキーを削除する',
     telemetryPolicy: 'テレメトリポリシー',
     telemetryPolicyDescription:
       'サンプリング、バッチ、キュー、エクスポートタイムアウトを制御します。',

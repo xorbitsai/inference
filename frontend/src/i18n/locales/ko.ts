@@ -1745,6 +1745,8 @@ const ko = {
     endpointOverrideDescription: '기본 엔드포인트를 재정의할 때만 입력합니다.',
     otlpApiKey: 'OTLP API Key',
     otlpApiKeyPlaceholder: 'Collector API Key 입력',
+    otlpApiKeySaved: '저장된 키',
+    otlpApiKeyClearOnSave: '저장 시 기존 키 삭제',
     telemetryPolicy: '텔레메트리 정책',
     telemetryPolicyDescription: '샘플링, 배치, 큐와 내보내기 시간 제한을 제어합니다.',
     samplingRate: '트레이스 샘플링 비율',

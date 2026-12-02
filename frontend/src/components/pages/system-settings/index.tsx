@@ -88,8 +88,14 @@ interface ObservabilitySettingsData {
 
 type DownloadSettingsForm = Omit<DownloadSettingsData, DownloadNumericField> &
   Record<DownloadNumericField, NumericValue>;
-type ObservabilitySettingsForm = Omit<OpenTelemetrySettingsData, ObservabilityNumericField> &
-  Record<ObservabilityNumericField, NumericValue>;
+type ObservabilitySettingsForm = Omit<
+  OpenTelemetrySettingsData,
+  ObservabilityNumericField | 'otlp_api_key'
+> &
+  Record<ObservabilityNumericField, NumericValue> & {
+    // A null draft keeps the saved key. An empty string explicitly clears it.
+    otlp_api_key: string | null;
+  };
 
 interface FieldBlockProps {
   id: string;
@@ -113,7 +119,7 @@ const EMPTY_OBSERVABILITY_FORM: ObservabilitySettingsForm = {
   otlp_base_endpoint: 'http://localhost:4318',
   otlp_trace_endpoint: '',
   otlp_metric_endpoint: '',
-  otlp_api_key: '',
+  otlp_api_key: null,
   otel_exporter_otlp_protocol: 'http/protobuf',
   otel_sampling_rate: '',
   otel_batch_export_schedule_delay: '',
@@ -165,7 +171,7 @@ function normalizeObservabilitySettings(
     otlp_base_endpoint: opentelemetry.otlp_base_endpoint ?? 'http://localhost:4318',
     otlp_trace_endpoint: opentelemetry.otlp_trace_endpoint ?? '',
     otlp_metric_endpoint: opentelemetry.otlp_metric_endpoint ?? '',
-    otlp_api_key: opentelemetry.otlp_api_key ?? '',
+    otlp_api_key: null,
     otel_exporter_otlp_protocol: opentelemetry.otel_exporter_otlp_protocol,
     otel_sampling_rate: opentelemetry.otel_sampling_rate,
     otel_batch_export_schedule_delay: opentelemetry.otel_batch_export_schedule_delay,
@@ -292,10 +298,19 @@ export default function SystemSettings() {
     observabilityForm.otel_max_export_batch_size <= observabilityForm.otel_max_queue_size;
   const loading = downloadLoading || observabilityLoading;
   const activeIsValid = activeTab === 'download' ? isDownloadValid : isOtelValid;
+  const savedOtlpApiKeyMask = savedObservability?.opentelemetry.otlp_api_key ?? '';
+  const draftKey = observabilityForm.otlp_api_key;
+  // The store uses Python's str.strip() before deciding whether a key is empty.
+  const keepKey = draftKey === null || /^[\p{White_Space}\u001c-\u001f]+$/u.test(draftKey);
+  const opentelemetry = {
+    ...observabilityForm,
+    otlp_api_key: keepKey ? savedOtlpApiKeyMask || '********' : draftKey,
+  };
   const observabilityChanged =
     savedObservability !== null &&
-    Object.entries(observabilityForm).some(
+    Object.entries(opentelemetry).some(
       ([key, value]) =>
+        (key !== 'otlp_api_key' || !keepKey) &&
         value !== savedObservability.opentelemetry[key as keyof OpenTelemetrySettingsData]
     );
   const needsRestart = observabilityChanged || Boolean(savedObservability?.restart_required);
@@ -303,7 +318,7 @@ export default function SystemSettings() {
   const persistObservabilitySettings = async (signal?: AbortSignal) => {
     const data = await request.put<ObservabilitySettingsData>(
       '/v1/cluster/observability_settings',
-      { opentelemetry: observabilityForm },
+      { opentelemetry },
       { signal }
     );
     setObservabilityForm(normalizeObservabilitySettings(data));
@@ -992,19 +1007,33 @@ export default function SystemSettings() {
                         <Input
                           id="otlp-api-key"
                           type="password"
-                          value={observabilityForm.otlp_api_key}
+                          value={observabilityForm.otlp_api_key ?? ''}
                           disabled={!canEdit}
-                          onFocus={(event) => {
-                            if (observabilityForm.otlp_api_key.includes('*')) {
-                              event.currentTarget.select();
-                            }
-                          }}
                           onChange={(event) =>
-                            updateObservabilityField('otlp_api_key', event.target.value)
+                            updateObservabilityField('otlp_api_key', event.target.value || null)
                           }
-                          placeholder={t('systemSettings.otlpApiKeyPlaceholder')}
+                          placeholder={
+                            savedOtlpApiKeyMask
+                              ? `${t('systemSettings.otlpApiKeySaved')} ${savedOtlpApiKeyMask}`
+                              : t('systemSettings.otlpApiKeyPlaceholder')
+                          }
                           autoComplete="off"
                         />
+                        {savedOtlpApiKeyMask && (
+                          <div className="flex items-center gap-2">
+                            <Switch
+                              id="clear-otlp-api-key"
+                              checked={observabilityForm.otlp_api_key === ''}
+                              disabled={!canEdit}
+                              onChange={(checked) =>
+                                updateObservabilityField('otlp_api_key', checked ? '' : null)
+                              }
+                            />
+                            <Label htmlFor="clear-otlp-api-key">
+                              {t('systemSettings.otlpApiKeyClearOnSave')}
+                            </Label>
+                          </div>
+                        )}
                       </FieldBlock>
                     </div>
                   </div>

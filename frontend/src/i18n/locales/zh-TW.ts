@@ -1704,6 +1704,8 @@ const zhTW = {
     hfMirrorPlaceholder: '例如：https://hf-mirror.com',
     hfToken: 'Hugging Face 訪問令牌',
     hfTokenPlaceholder: '輸入訪問令牌',
+    otlpApiKeySaved: '已儲存的金鑰',
+    otlpApiKeyClearOnSave: '儲存時清除現有金鑰',
     pipMirror: 'PIP 軟體源地址',
     pipMirrorPlaceholder: '例如：https://pypi.tuna.tsinghua.edu.cn/simple',
     downloadPolicy: '下載策略',

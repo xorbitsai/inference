@@ -1940,6 +1940,8 @@ const en = {
     endpointOverrideDescription: 'Optional; set only to override the base endpoint.',
     otlpApiKey: 'OTLP API Key',
     otlpApiKeyPlaceholder: 'Enter the collector API key',
+    otlpApiKeySaved: 'Saved key',
+    otlpApiKeyClearOnSave: 'Clear saved key on save',
     telemetryPolicy: 'Telemetry Policy',
     telemetryPolicyDescription: 'Control sampling, batching, queueing, and export timeouts.',
     samplingRate: 'Trace Sampling Rate',

@@ -1891,6 +1891,8 @@ const zh = {
     endpointOverrideDescription: '可选；仅在需要覆盖基础地址时填写。',
     otlpApiKey: 'OTLP API Key',
     otlpApiKeyPlaceholder: '输入 Collector API Key',
+    otlpApiKeySaved: '已保存的密钥',
+    otlpApiKeyClearOnSave: '保存时清除现有密钥',
     telemetryPolicy: '遥测策略',
     telemetryPolicyDescription: '控制采样、批处理、队列与导出超时。',
     samplingRate: '追踪采样率',
