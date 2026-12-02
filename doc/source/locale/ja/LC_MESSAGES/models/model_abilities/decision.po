@@ -14,8 +14,16 @@ msgstr ""
 msgid "Decision Models (Experimental)"
 msgstr "意思決定モデル（実験的）"
 
-msgid "A decision model answers several named questions about the same input. Clef Flash accepts a string, a JSON object or array, and one optional PNG, JPEG, or WebP image as a base64 data URL. It returns a yes/no probability, a choice with option probabilities, or a score over ordered levels."
-msgstr "意思決定モデルは、同じ入力について複数の名前付き質問に答えます。Clef Flash は文字列、JSON オブジェクトまたは配列と、任意で Base64 データ URL の PNG、JPEG、WebP 画像を 1 枚受け取ります。真偽の確率、選択肢ごとの確率、順序付き段階のスコアを返します。"
+msgid ""
+"Decision models answer several named questions about the same input through "
+"``/v1/systemone``. They accept text or structured JSON and optionally one "
+"PNG, JPEG, or WebP image as a Base64 data URL. They return yes/no "
+"probabilities, choices with option probabilities, or scores over ordered "
+"levels."
+msgstr ""
+"意思決定モデルは ``/v1/systemone`` を通じて、同じ入力に関する複数の名前付き質問に答えます。テキストまたは構造化 JSON と、任意で"
+" Base64 データ URL 形式の PNG、JPEG、WebP 画像を 1 "
+"枚受け取ります。はい／いいえの確率、選択肢とその確率、または順序尺度上のスコアを返します。"
 
 msgid "Launch the model"
 msgstr "モデルを起動する"
@@ -62,8 +70,14 @@ msgstr "画像には GGUF のビジョンプロジェクターが必要です。
 msgid "Ask a decision question"
 msgstr "意思決定の質問を送る"
 
-msgid "For the Python client, use ``client.get_model(\"clef-flash\").decide(state, questions)``. The API returns an ``answers`` object keyed by question name and includes token usage. Each engine's confidence values reflect its decision implementation."
-msgstr "Python クライアントでは ``client.get_model(\"clef-flash\").decide(state, questions)`` を使います。API は質問名をキーにした ``answers`` オブジェクトとトークン使用量を返します。信頼度は各エンジンの実装に従います。"
+msgid ""
+"For the Python client, use ``client.get_model(\"d3-edge\").decide(state, "
+"questions)``. The API returns an ``answers`` object keyed by question name "
+"and includes token usage. Each engine's confidence values reflect its "
+"decision implementation."
+msgstr ""
+"Python クライアントでは ``client.get_model(\"d3-edge\").decide(state, questions)`` "
+"を使います。API は質問名をキーにした ``answers`` オブジェクトとトークン使用量を返します。信頼度は各エンジンの実装に従います。"
 
 #: ../../source/models/model_abilities/decision.rst:45
 msgid "Choose quantization"
@@ -89,3 +103,30 @@ msgstr ""
 "vLLM で D3 27B を起動するときは、事前量子化済みチェックポイント ``fp8`` を選択できます。重みは約 31.9 GB で、1 枚の "
 "GPU に実行時の追加メモリも必要です。D3 Flash、Mini、Nano、Lite、Edge は ``fp8-online`` "
 "に対応し、起動時に元のチェックポイントを読み込んで言語モデルの線形層を量子化します。視覚エンコーダーと意思決定ヘッドはチェックポイントの精度を維持します。"
+
+#: ../../source/models/model_abilities/decision.rst:10
+msgid "Built-in Decision models"
+msgstr "組み込みの意思決定モデル"
+
+#: ../../source/models/model_abilities/decision.rst:16
+msgid "Model"
+msgstr "モデル"
+
+#: ../../source/models/model_abilities/decision.rst:17
+msgid "Size"
+msgstr "サイズ"
+
+#: ../../source/models/model_abilities/decision.rst:44
+msgid ""
+"Clef Omni and the D3 family use vLLM 0.34.x on Linux with one GPU per "
+"replica."
+msgstr "Clef Omni と D3 ファミリーは、Linux でレプリカあたり 1 枚の GPU と vLLM 0.34.x を使います。"
+
+#: ../../source/models/model_abilities/decision.rst:119
+msgid ""
+"A running vLLM language model that advertises the ``decision`` ability can "
+"also answer text-only questions through ``/v1/systemone``. Use the running "
+"model's UID in the request."
+msgstr ""
+"``decision`` 能力を公開している稼働中の vLLM 言語モデルも、``/v1/systemone`` "
+"でテキストのみの質問に答えられます。リクエストには稼働中のモデルの UID を指定します。"

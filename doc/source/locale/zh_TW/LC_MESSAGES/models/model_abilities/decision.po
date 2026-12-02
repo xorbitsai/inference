@@ -14,8 +14,15 @@ msgstr ""
 msgid "Decision Models (Experimental)"
 msgstr "決策模型（實驗性）"
 
-msgid "A decision model answers several named questions about the same input. Clef Flash accepts a string, a JSON object or array, and one optional PNG, JPEG, or WebP image as a base64 data URL. It returns a yes/no probability, a choice with option probabilities, or a score over ordered levels."
-msgstr "決策模型可以針對同一份輸入回答多個具名問題。Clef Flash 接受字串、JSON 物件或陣列，也可接受一張以 Base64 資料 URL 表示的 PNG、JPEG 或 WebP 圖片。它會傳回是非機率、各選項的機率，或依序排列的等級分數。"
+msgid ""
+"Decision models answer several named questions about the same input through "
+"``/v1/systemone``. They accept text or structured JSON and optionally one "
+"PNG, JPEG, or WebP image as a Base64 data URL. They return yes/no "
+"probabilities, choices with option probabilities, or scores over ordered "
+"levels."
+msgstr ""
+"決策模型透過 ``/v1/systemone`` 回答針對同一份輸入的多個具名問題。輸入支援文字或結構化 JSON，也可附帶一張以 Base64 資料 "
+"URL 表示的 PNG、JPEG 或 WebP 圖片。模型會傳回是非機率、含各選項機率的選擇結果，或有序等級的評分。"
 
 msgid "Launch the model"
 msgstr "啟動模型"
@@ -62,8 +69,14 @@ msgstr "處理圖片需要 GGUF 視覺投影器。內建 GGUF 註冊會隨權重
 msgid "Ask a decision question"
 msgstr "提出決策問題"
 
-msgid "For the Python client, use ``client.get_model(\"clef-flash\").decide(state, questions)``. The API returns an ``answers`` object keyed by question name and includes token usage. Each engine's confidence values reflect its decision implementation."
-msgstr "使用 Python 用戶端時，呼叫 ``client.get_model(\"clef-flash\").decide(state, questions)``。API 傳回以問題名稱為索引鍵的 ``answers`` 物件和 token 用量。信心分數依各引擎的決策實作而定。"
+msgid ""
+"For the Python client, use ``client.get_model(\"d3-edge\").decide(state, "
+"questions)``. The API returns an ``answers`` object keyed by question name "
+"and includes token usage. Each engine's confidence values reflect its "
+"decision implementation."
+msgstr ""
+"使用 Python 用戶端時，呼叫 ``client.get_model(\"d3-edge\").decide(state, "
+"questions)``。API 傳回以問題名稱為索引鍵的 ``answers`` 物件和 token 用量。信心分數依各引擎的決策實作而定。"
 
 #: ../../source/models/model_abilities/decision.rst:45
 msgid "Choose quantization"
@@ -89,3 +102,30 @@ msgstr ""
 "D3 27B 在 vLLM 下提供預量化權重 ``fp8``，權重約 31.9 GB，單張 GPU 還需留出執行時的記憶體。D3 "
 "Flash、Mini、Nano、Lite 和 Edge 提供 "
 "``fp8-online``，載入原始權重並在啟動時量化語言模型的線性層。視覺編碼器和決策頭保留權重原有精度。"
+
+#: ../../source/models/model_abilities/decision.rst:10
+msgid "Built-in Decision models"
+msgstr "內建決策模型"
+
+#: ../../source/models/model_abilities/decision.rst:16
+msgid "Model"
+msgstr "模型"
+
+#: ../../source/models/model_abilities/decision.rst:17
+msgid "Size"
+msgstr "大小"
+
+#: ../../source/models/model_abilities/decision.rst:44
+msgid ""
+"Clef Omni and the D3 family use vLLM 0.34.x on Linux with one GPU per "
+"replica."
+msgstr "Clef Omni 和 D3 系列使用 Linux 上的 vLLM 0.34.x，每個副本使用一張 GPU。"
+
+#: ../../source/models/model_abilities/decision.rst:119
+msgid ""
+"A running vLLM language model that advertises the ``decision`` ability can "
+"also answer text-only questions through ``/v1/systemone``. Use the running "
+"model's UID in the request."
+msgstr ""
+"執行中的 vLLM 語言模型如果宣告了 ``decision`` 能力，也可以透過 ``/v1/systemone`` "
+"回答純文字問題。在請求中填入該執行模型的 UID。"

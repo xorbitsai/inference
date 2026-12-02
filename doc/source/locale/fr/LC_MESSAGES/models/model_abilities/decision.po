@@ -14,8 +14,18 @@ msgstr ""
 msgid "Decision Models (Experimental)"
 msgstr "Modèles de décision (expérimentaux)"
 
-msgid "A decision model answers several named questions about the same input. Clef Flash accepts a string, a JSON object or array, and one optional PNG, JPEG, or WebP image as a base64 data URL. It returns a yes/no probability, a choice with option probabilities, or a score over ordered levels."
-msgstr "Un modèle de décision répond à plusieurs questions nommées portant sur la même entrée. Clef Flash accepte du texte, un objet ou un tableau JSON, et éventuellement une image PNG, JPEG ou WebP sous forme d’URL de données Base64. Il renvoie une probabilité oui/non, un choix avec les probabilités des options ou un score sur une échelle ordonnée."
+msgid ""
+"Decision models answer several named questions about the same input through "
+"``/v1/systemone``. They accept text or structured JSON and optionally one "
+"PNG, JPEG, or WebP image as a Base64 data URL. They return yes/no "
+"probabilities, choices with option probabilities, or scores over ordered "
+"levels."
+msgstr ""
+"Les modèles de décision répondent à plusieurs questions nommées sur la même "
+"entrée via ``/v1/systemone``. Ils acceptent du texte ou du JSON structuré "
+"et, en option, une image PNG, JPEG ou WebP sous forme d'URL de données "
+"Base64. Ils renvoient des probabilités oui/non, des choix avec leurs "
+"probabilités ou des scores sur des échelles ordonnées."
 
 msgid "Launch the model"
 msgstr "Lancer le modèle"
@@ -62,8 +72,16 @@ msgstr "Le projecteur visuel GGUF est requis pour les images. L’enregistrement
 msgid "Ask a decision question"
 msgstr "Poser une question de décision"
 
-msgid "For the Python client, use ``client.get_model(\"clef-flash\").decide(state, questions)``. The API returns an ``answers`` object keyed by question name and includes token usage. Each engine's confidence values reflect its decision implementation."
-msgstr "Avec le client Python, utilisez ``client.get_model(\"clef-flash\").decide(state, questions)``. L’API renvoie un objet ``answers`` indexé par nom de question et indique le nombre de jetons utilisés. Les valeurs de confiance dépendent de l’implémentation du moteur."
+msgid ""
+"For the Python client, use ``client.get_model(\"d3-edge\").decide(state, "
+"questions)``. The API returns an ``answers`` object keyed by question name "
+"and includes token usage. Each engine's confidence values reflect its "
+"decision implementation."
+msgstr ""
+"Avec le client Python, utilisez "
+"``client.get_model(\"d3-edge\").decide(state, questions)``. L’API renvoie un"
+" objet ``answers`` indexé par nom de question et indique le nombre de jetons"
+" utilisés. Les valeurs de confiance dépendent de l’implémentation du moteur."
 
 #: ../../source/models/model_abilities/decision.rst:45
 msgid "Choose quantization"
@@ -94,3 +112,34 @@ msgstr ""
 "``fp8-online``, qui charge le point de contrôle d'origine et quantifie les "
 "couches linéaires du modèle de langage au démarrage. L'encodeur visuel et la"
 " tête de décision conservent la précision du point de contrôle."
+
+#: ../../source/models/model_abilities/decision.rst:10
+msgid "Built-in Decision models"
+msgstr "Modèles de décision intégrés"
+
+#: ../../source/models/model_abilities/decision.rst:16
+msgid "Model"
+msgstr "Modèle"
+
+#: ../../source/models/model_abilities/decision.rst:17
+msgid "Size"
+msgstr "Taille"
+
+#: ../../source/models/model_abilities/decision.rst:44
+msgid ""
+"Clef Omni and the D3 family use vLLM 0.34.x on Linux with one GPU per "
+"replica."
+msgstr ""
+"Clef Omni et la famille D3 utilisent vLLM 0.34.x sous Linux avec un GPU par "
+"réplique."
+
+#: ../../source/models/model_abilities/decision.rst:119
+msgid ""
+"A running vLLM language model that advertises the ``decision`` ability can "
+"also answer text-only questions through ``/v1/systemone``. Use the running "
+"model's UID in the request."
+msgstr ""
+"Un modèle de langage vLLM en cours d'exécution qui expose la capacité "
+"``decision`` peut aussi répondre à des questions textuelles via "
+"``/v1/systemone``. Indiquez l'UID du modèle en cours d'exécution dans la "
+"requête."
