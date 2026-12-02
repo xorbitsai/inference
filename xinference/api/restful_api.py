@@ -7323,7 +7323,9 @@ class RESTfulAPI(CancelMixin):
             }
             return JSONResponse(content=result)
         except KeyError as e:
-            raise HTTPException(status_code=400, detail=str(e))
+            raise HTTPException(
+                status_code=404, detail=f"Request operation {request_id} not found"
+            ) from e
         except Exception as e:
             logger.error(e, exc_info=True)
             raise HTTPException(status_code=500, detail=str(e))

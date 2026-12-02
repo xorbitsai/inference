@@ -17,12 +17,17 @@
 """Unit tests for admin router handlers."""
 
 import json
+from functools import partial
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
-from fastapi import HTTPException, Request
+from fastapi import APIRouter, FastAPI, HTTPException, Request
+from xoscar.backends.message import ErrorMessage
 
 from xinference.api.routers import admin, models
+from xinference.core.supervisor import SupervisorActor
 from xinference.core.virtual_env_manager import VirtualEnvConflictError
 
 
@@ -523,13 +528,183 @@ async def test_get_progress_returns_progress(mock_api, mock_supervisor):
 
 
 @pytest.mark.asyncio
-async def test_get_progress_raises_400_on_key_error(mock_api, mock_supervisor):
+async def test_get_progress_returns_404_for_unknown_request(mock_api, mock_supervisor):
     mock_supervisor.get_progress_snapshot.side_effect = KeyError("req-missing")
     with pytest.raises(HTTPException) as exc_info:
         await admin.get_progress(
             request=_request(), request_id="req-missing", api=mock_api
         )
-    assert exc_info.value.status_code == 400
+    assert exc_info.value.status_code == 404
+    assert exc_info.value.detail == "Request operation req-missing not found"
+
+
+_CACHE_OPERATIONS = [
+    ("cancel_cache_model", "cancel_cache_builtin_model", "is not running"),
+    ("delete_cache_download", "delete_cache_builtin_model", "does not exist"),
+    ("pause_cache_model", "pause_cache_builtin_model", "does not exist"),
+    ("resume_cache_model", "resume_cache_builtin_model", "does not exist"),
+]
+_CACHE_ROUTES = [
+    ("cancel_cache_builtin_model", "POST", "/v1/cache/models/{uid}/cancel"),
+    ("delete_cache_builtin_model", "DELETE", "/v1/downloads/{uid}"),
+    ("pause_cache_builtin_model", "POST", "/v1/downloads/{uid}/pause"),
+    ("resume_cache_builtin_model", "POST", "/v1/downloads/{uid}/resume"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("handler,method_name,suffix", _CACHE_OPERATIONS)
+async def test_cache_operations_return_404_for_unknown_uid(
+    mock_api, mock_supervisor, handler, method_name, suffix
+):
+    # The Supervisor keeps raising the built-in RuntimeError (see the RPC
+    # tests below); the REST layer matches its message for the requested UID.
+    getattr(mock_supervisor, method_name).side_effect = RuntimeError(
+        f"Cache operation cache-missing {suffix}"
+    )
+    with pytest.raises(HTTPException) as exc_info:
+        await getattr(admin, handler)(cache_uid="cache-missing", api=mock_api)
+    assert exc_info.value.status_code == 404
+    assert exc_info.value.detail == "Cache operation cache-missing not found"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "handler,method_name,error",
+    [
+        (
+            "cancel_cache_model",
+            "cancel_cache_builtin_model",
+            RuntimeError("Cache operation cache-missing is still running"),
+        ),
+        (
+            "delete_cache_download",
+            "delete_cache_builtin_model",
+            RuntimeError("Cache operation other does not exist"),
+        ),
+        (
+            "pause_cache_model",
+            "pause_cache_builtin_model",
+            RuntimeError(
+                "Cache operation cache-missing cannot be paused from state paused"
+            ),
+        ),
+        (
+            "resume_cache_model",
+            "resume_cache_builtin_model",
+            RuntimeError("Cache operation cache-missing has no resume payload"),
+        ),
+    ],
+)
+async def test_cache_operation_conflicts_still_return_409(
+    mock_api, mock_supervisor, handler, method_name, error
+):
+    getattr(mock_supervisor, method_name).side_effect = error
+    with pytest.raises(HTTPException) as exc_info:
+        await getattr(admin, handler)(cache_uid="cache-missing", api=mock_api)
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail == str(error)
+
+
+def _empty_supervisor() -> SupervisorActor:
+    supervisor = SupervisorActor.__new__(SupervisorActor)
+    supervisor._download_task_store = MagicMock()
+    supervisor._download_task_store.get.return_value = None
+    supervisor._download_task_store.delete.return_value = False
+    supervisor._cache_uid_to_worker = {}
+    supervisor._cache_uid_to_task = {}
+    supervisor._cache_cancel_requested = set()
+    return supervisor
+
+
+def _supervisor_over_rpc(supervisor: SupervisorActor) -> SimpleNamespace:
+    """Call the real Supervisor methods and re-raise their errors the way xoscar
+    delivers them to the API process (``ErrorMessage.as_instanceof_cause``)."""
+
+    async def call(method_name: str, cache_uid: str):
+        try:
+            await getattr(SupervisorActor, method_name)(supervisor, cache_uid)
+        except Exception as exc:
+            raise ErrorMessage(
+                address="127.0.0.1:9999",
+                pid=1234,
+                error_type=type(exc),
+                error=exc,
+            ).as_instanceof_cause() from exc
+
+    return SimpleNamespace(
+        **{method: partial(call, method) for method, _, _ in _CACHE_ROUTES}
+    )
+
+
+@pytest.fixture
+def cache_api_client(mock_supervisor):
+    api = MagicMock()
+    api._auth_service = None
+    api.is_authenticated = MagicMock(return_value=False)
+    api._router = APIRouter()
+    api._get_supervisor_ref = AsyncMock(return_value=mock_supervisor)
+    admin.register_routes(api)
+    app = FastAPI()
+    app.include_router(api._router)
+    app.state.api = api
+    return api, httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method_name,http_method,route", _CACHE_ROUTES)
+async def test_missing_cache_operation_over_rpc_returns_404(
+    method_name, http_method, route, cache_api_client
+):
+    # A SupervisorGateway from an older release cannot deserialize a custom
+    # exception class during a rolling upgrade, so the Supervisor must keep
+    # raising the built-in RuntimeError with its original message.
+    api, client = cache_api_client
+    api._get_supervisor_ref = AsyncMock(
+        return_value=_supervisor_over_rpc(_empty_supervisor())
+    )
+    async with client:
+        response = await client.request(http_method, route.format(uid="cache-missing"))
+    assert response.status_code == 404, response.text
+    assert response.json() == {"detail": "Cache operation cache-missing not found"}
+
+
+@pytest.mark.asyncio
+async def test_cache_state_conflict_over_rpc_returns_409(cache_api_client):
+    api, client = cache_api_client
+    supervisor = _empty_supervisor()
+    supervisor._download_task_store.get.return_value = {
+        "cache_uid": "cache-conflict",
+        "status": "paused",
+    }
+    api._get_supervisor_ref = AsyncMock(return_value=_supervisor_over_rpc(supervisor))
+    async with client:
+        response = await client.post("/v1/downloads/cache-conflict/pause")
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"].endswith(
+        "Cache operation cache-conflict cannot be paused from state paused"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "command,kind",
+    [
+        ("get", "API relaunch"),
+        ("supervisor-get", "Supervisor relaunch"),
+    ],
+)
+async def test_get_service_relaunch_404_hides_key_error_repr(command, kind):
+    with patch(
+        "xinference.deploy.api_host.host_request",
+        new=AsyncMock(side_effect=KeyError("missing")),
+    ):
+        with pytest.raises(HTTPException) as exc_info:
+            await admin._get_service_relaunch("missing", command)
+    assert exc_info.value.status_code == 404
+    assert exc_info.value.detail == f"{kind} operation missing not found"
 
 
 @pytest.mark.asyncio
