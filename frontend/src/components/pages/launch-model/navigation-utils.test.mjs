@@ -9,6 +9,7 @@ import {
   peekPendingLaunchModelTarget,
   prioritizeModelByName,
   setPendingLaunchModelTarget,
+  shouldShowLaunchRegistration,
 } from './navigation-utils.mjs';
 
 test('allows only the latest overlapping request to apply', async () => {
@@ -112,4 +113,15 @@ test('moves the target model first without changing remaining order', () => {
     models.map((model) => model.model_name),
     ['featured', 'target', 'other']
   );
+});
+
+
+test('routes both built-in and custom decision registrations through the decision tab', () => {
+  assert.equal(shouldShowLaunchRegistration('decision', false, true), true);
+  assert.equal(shouldShowLaunchRegistration('decision', false, false), true);
+  assert.equal(shouldShowLaunchRegistration('decision', false, undefined), false);
+  assert.equal(shouldShowLaunchRegistration('LLM', false, false), false);
+  assert.equal(shouldShowLaunchRegistration('LLM', true, false), true);
+  assert.equal(getLaunchModelHref('decision', 'd3-edge', true), '/launch-model/decision');
+  assert.equal(getLaunchModelHref('decision', 'custom-d3', false), '/launch-model/decision');
 });

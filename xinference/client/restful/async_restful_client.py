@@ -952,16 +952,22 @@ class AsyncRESTfulMeshModelHandle(AsyncRESTfulModelHandle):
             return destination
 
 
-class AsyncRESTfulDecisionModelHandle(AsyncRESTfulModelHandle):
+class _AsyncRESTfulDecisionMixin(AsyncRESTfulModelHandle):
     async def decide(
         self,
         state: Union[str, dict, list],
         questions: Dict[str, dict],
         *,
         images: Optional[List[str]] = None,
+        **kwargs,
     ) -> dict:
         """Return the answers to named choice, score and noul questions."""
-        payload = {"model": self._model_uid, "state": state, "questions": questions}
+        payload = {
+            **kwargs,
+            "model": self._model_uid,
+            "state": state,
+            "questions": questions,
+        }
         if images is not None:
             payload["images"] = images
         async with self.session.post(
@@ -972,6 +978,13 @@ class AsyncRESTfulDecisionModelHandle(AsyncRESTfulModelHandle):
                     f"Decision inference failed: {await _get_error_string(response)}"
                 )
             return await response.json()
+
+    async def decision(self, state, questions: dict, **kwargs) -> dict:
+        return await self.decide(state, questions, **kwargs)
+
+
+class AsyncRESTfulDecisionModelHandle(_AsyncRESTfulDecisionMixin):
+    pass
 
 
 class AsyncRESTfulWorldModelHandle(AsyncRESTfulModelHandle):
@@ -1020,7 +1033,7 @@ class AsyncRESTfulWorldModelHandle(AsyncRESTfulModelHandle):
         return response_data
 
 
-class AsyncRESTfulGenerateModelHandle(AsyncRESTfulModelHandle):
+class AsyncRESTfulGenerateModelHandle(_AsyncRESTfulDecisionMixin):
     async def generate(
         self,
         prompt: str,

@@ -294,7 +294,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         model_path: str,
         model_config: Optional[SGLANGModelConfig],
     ):
-        super().__init__(model_uid, model_family, model_path)
+        LLM.__init__(self, model_uid, model_family, model_path)
         # Every instance needs the base checkpoint checks. Request-specific
         # preflight runs in the factory before caching, with its venv setting.
         SGLANGModel.validate_launch(model_family)

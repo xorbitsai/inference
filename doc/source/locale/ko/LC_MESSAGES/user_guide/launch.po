@@ -865,3 +865,10 @@ msgstr "드레이닝이 끝나지 않은 동안에는 모델이 오프라인이 
 #: ../../source/user_guide/launch.rst:20
 msgid "To stop and remove an active initial launch, get its current ``launch_id`` from ``GET /v1/models/instances`` and send ``DELETE /v1/models/{model_uid}?launch_id={launch_id}``. HTTP 412 means the ID is missing or stale. Refresh the instance list and verify which launch you intend to delete before sending another request. HTTP 409 with a message that the launch is still stopping means cleanup was registered and continues in the background. Refresh the instance list to check progress. If HTTP 409 says the cleanup request was not registered, retry the request with the current ID. A retry with the original ID succeeds if the launch and its record are already gone. Use ordinary DELETE without a launch ID to clear a failed record after cleanup."
 msgstr "``GET /v1/models/instances``\\ 에서 ``launch_id``\\ 를 가져와 ``DELETE /v1/models/{model_uid}?launch_id={launch_id}``\\ 를 전송합니다. 412이면 목록을 새로 고치고 대상을 확인합니다. 409가 중지 중임을 나타내면 목록에서 정리 진행 상황을 확인합니다. 정리가 등록되지 않았다면 현재 ID로 다시 요청합니다. 이미 제거되었다면 원래 ID로 재시도해도 성공합니다. 정리 후 실패 기록은 ID 없이 DELETE로 삭제합니다."
+
+
+msgid "Dedicated decision models"
+msgstr "전용 의사결정 모델"
+
+msgid "Use a vLLM 0.34.x model environment for Clef or Decision 3.0 checkpoints. Register a checkpoint, launch it, and call the model UID through the System One API."
+msgstr "Clef 또는 Decision 3.0 체크포인트에는 vLLM 0.34.x 모델 환경을 사용합니다. 체크포인트를 등록하고 실행한 다음 System One API에서 모델 UID를 지정합니다."

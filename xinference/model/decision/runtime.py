@@ -103,6 +103,8 @@ class HTTPDecisionModel(DecisionModel):
                 str(self.model_path),
                 "--max-model-len",
                 str(self.max_model_len),
+                "--worker-extension-cls",
+                "xinference.model.decision.worker.DecisionWorkerExtension",
             ]
         else:
             command = [

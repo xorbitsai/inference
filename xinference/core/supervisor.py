@@ -1447,6 +1447,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             register_audio,
             unregister_audio,
         )
+        from ..model.decision.custom import (
+            CustomDecisionFamily,
+            generate_decision_description,
+            register_decision,
+            unregister_decision,
+        )
         from ..model.embedding import (
             CustomEmbeddingModelFamilyV2,
             generate_embedding_description,
@@ -1479,6 +1485,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         )
 
         self._custom_register_type_to_cls: Dict[str, Tuple] = {  # type: ignore
+            "decision": (
+                CustomDecisionFamily,
+                register_decision,
+                unregister_decision,
+                generate_decision_description,
+            ),
             "LLM": (
                 CustomLLMFamilyV2,
                 register_llm,
@@ -3941,6 +3953,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             )
             worker_counted = True
             monitor_task = asyncio.create_task(self._monitor_cache_download(cache_uid))
+            if model_type.lower() == "decision":
+                kwargs["_download_repositories"] = download_repositories
             result = await worker_ref.cache_builtin_model(
                 cache_uid=cache_uid,
                 model_name=model_name,
@@ -6194,6 +6208,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     operation and (operation.cancelling or not operation.task.done())
                 ),
             }
+            if info.model_uid in getattr(self, "_pd_model_mapping", {}):
+                SupervisorActor._strip_pd_decision_ability(record)
             if operation is not None and record["can_cancel_launch"]:
                 record["launch_id"] = operation.launch_id
             autoscaling = SupervisorActor.get_replica_autoscaling_status(
@@ -8849,8 +8865,18 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     f"Model {model_uid}'s selected replica is no longer ready"
                 ) from exc
             raise
+        if model_uid in self._pd_model_mapping:
+            SupervisorActor._strip_pd_decision_ability(info)
         info["replica"] = replica_info.replica
         return info
+
+    @staticmethod
+    def _strip_pd_decision_ability(info: Dict[str, Any]) -> None:
+        abilities = info.get("model_ability") or []
+        if "decision" in abilities:
+            info["model_ability"] = [
+                ability for ability in abilities if ability != "decision"
+            ]
 
     def _clear_worker_model_gpu_memory(self, worker_address: str) -> bool:
         removed = self._worker_model_gpu_memory.pop(worker_address, None) is not None
@@ -9048,6 +9074,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             running_model_info = {
                 parse_replica_model_uid(k)[0]: dict(v) for k, v in ret.items()
             }
+
+            for uid in self._pd_model_mapping.keys() & running_model_info.keys():
+                SupervisorActor._strip_pd_decision_ability(running_model_info[uid])
 
             # Aggregate per-process GPU memory (real-time, from
             # nvmlDeviceGetComputeRunningProcesses) into base-model granularity so

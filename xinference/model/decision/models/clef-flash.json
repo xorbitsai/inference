@@ -24,7 +24,7 @@
             "transformers==5.10.2 ; #engine# == \"transformers\"",
             "torch>=2.11.0 ; #engine# == \"transformers\"",
             "torchvision>=0.26.0 ; #engine# == \"transformers\"",
-          "accelerate ; #engine# == \"transformers\"",
+            "accelerate ; #engine# == \"transformers\"",
             "pillow"
           ]
         },
@@ -32,6 +32,10 @@
           "huggingface": {
             "model_id": "Cloudflare/clef-flash",
             "model_revision": "22b75507981345858dd152fbd9a6f8c0c4068b0a"
+          },
+          "modelscope": {
+            "model_id": "Cloudflare/clef-flash",
+            "model_revision": "b1694c80d0e1a819b669b5649c75f1a13c7adfd2"
           }
         }
       },

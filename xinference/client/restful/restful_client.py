@@ -831,16 +831,22 @@ class RESTfulMeshModelHandle(RESTfulModelHandle):
             return destination
 
 
-class RESTfulDecisionModelHandle(RESTfulModelHandle):
+class _RESTfulDecisionMixin(RESTfulModelHandle):
     def decide(
         self,
         state: Union[str, dict, list],
         questions: Dict[str, dict],
         *,
         images: Optional[List[str]] = None,
+        **kwargs,
     ) -> dict:
         """Return the answers to named choice, score and noul questions."""
-        payload = {"model": self._model_uid, "state": state, "questions": questions}
+        payload = {
+            **kwargs,
+            "model": self._model_uid,
+            "state": state,
+            "questions": questions,
+        }
         if images is not None:
             payload["images"] = images
         with self.session.post(
@@ -851,6 +857,13 @@ class RESTfulDecisionModelHandle(RESTfulModelHandle):
                     f"Decision inference failed: {_get_error_string(response)}"
                 )
             return response.json()
+
+    def decision(self, state, questions: dict, **kwargs) -> dict:
+        return self.decide(state, questions, **kwargs)
+
+
+class RESTfulDecisionModelHandle(_RESTfulDecisionMixin):
+    pass
 
 
 class RESTfulWorldModelHandle(RESTfulModelHandle):
@@ -894,7 +907,7 @@ class RESTfulWorldModelHandle(RESTfulModelHandle):
         return response.json()
 
 
-class RESTfulGenerateModelHandle(RESTfulModelHandle):
+class RESTfulGenerateModelHandle(_RESTfulDecisionMixin):
     def generate(
         self,
         prompt: str,

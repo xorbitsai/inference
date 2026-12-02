@@ -724,3 +724,71 @@ To change the image count of a SGLang vision model launched with weight retentio
 .. code-block:: python
 
     job = client.reload_model(uid, {"limit_mm_data_per_request": {"image": 8}})
+
+
+Dedicated decision models
+-------------------------
+
+Use a vLLM 0.34.x model environment for Clef or Decision 3.0 checkpoints. Register a checkpoint, launch it, and call the model UID through the System One API.
+
+.. code-block:: bash
+
+    xinference launch --model-type decision --model-name d3-lite --model-engine vLLM --model-uid d3-lite --enable-virtual-env
+
+    cat > custom-clef.json <<'JSON'
+    {
+      "version": 1,
+      "model_name": "custom-clef",
+      "model_description": "Custom Clef Flash registration",
+      "model_ability": ["decision", "vision"],
+      "model_size_in_billions": 9,
+      "model_specs": [
+        {
+          "model_format": "pytorch",
+          "quantization": "none",
+          "engines": ["vLLM"],
+          "model_src": {
+            "huggingface": {
+              "model_id": "Cloudflare/clef-flash",
+              "model_revision": "22b75507981345858dd152fbd9a6f8c0c4068b0a"
+            }
+          }
+        }
+      ]
+    }
+    JSON
+    xinference register --model-type decision --file custom-clef.json --persist
+
+    curl -sS http://127.0.0.1:9997/v1/systemone \
+      -H "Content-Type: application/json" \
+      --data-binary '{"model":"d3-lite","state":"My card was charged twice.","questions":{"billing":{"type":"noul","instructions":"Is this about billing?"}}}'
+
+.. code-block:: python
+
+    from xinference.client import RESTfulClient
+
+    client = RESTfulClient("http://127.0.0.1:9997")
+    model = client.get_model("d3-lite")
+    result = model.decision(
+        state="My card was charged twice.",
+        questions={
+            "billing": {"type": "noul", "instructions": "Is this about billing?"}
+        },
+    )
+
+
+LLM decisions
+-------------
+
+Text-only requests can use the same System One endpoint with a running LLM that
+advertises the ``decision`` capability. The LLM path requires a vLLM engine with
+``logprob_token_ids`` support and returns HTTP 501 when decision inference is
+unavailable. Choice questions accept 2 to 26 options as a list of labels or a
+mapping from labels to descriptions.
+
+LLM probabilities are normalized over the allowed answer labels, and
+``confidence`` is the highest of those probabilities. For score questions,
+``score`` is the probability-weighted mean of the zero-based level indices.
+``diagnostics.label_mass`` reports the total model probability assigned to the
+allowed labels before normalization. Use it with ``argmax_is_label`` to interpret
+cases where the model favored a token outside the allowed answers.

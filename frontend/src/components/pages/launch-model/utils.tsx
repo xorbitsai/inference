@@ -51,6 +51,7 @@ export const MODEL_ENGINE_TYPES: RequestModelType[] = [
   ModelType.Audio,
   ModelType.Video,
   ModelType.World,
+  ModelType.Decision,
   ModelType.ThreeD,
 ];
 
