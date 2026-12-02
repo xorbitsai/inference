@@ -804,6 +804,33 @@ for (const transition of ['replacement', 'same-user-login', 'rotation'] as const
     }
   );
 }
+
+it('shows the full reason when a Decision engine is unavailable', async () => {
+  const get = request.get;
+  const reason = 'The mlx-decision backend requires Python 3.12 or newer.';
+  request.get = (async (url: string) => {
+    if (url.startsWith('/v1/engines/decision/')) {
+      return { MLX: reason };
+    }
+    return get(url);
+  }) as typeof request.get;
+  await renderDialog(
+    { ...model, model_name: 'd3-nano', abilities: ['decision'] },
+    'en',
+    ModelType.Decision
+  );
+  const label = Array.from(document.querySelectorAll('label')).find((node) =>
+    node.textContent?.startsWith('Model Engine')
+  );
+  const trigger = label?.parentElement?.querySelector<HTMLElement>('.h-9');
+  assert.ok(trigger);
+  await act(async () => trigger.click());
+  const option = document.querySelector<HTMLButtonElement>('[data-slot="select-option"]');
+  assert.ok(option?.disabled);
+  assert.equal(option.querySelector('span.font-medium')?.textContent, 'MLX');
+  assert.equal(option.querySelector('.whitespace-normal')?.textContent, reason);
+});
+
 it('launches a Decision checkpoint with the selected quantization', async () => {
   const get = request.get;
   const post = request.post;
