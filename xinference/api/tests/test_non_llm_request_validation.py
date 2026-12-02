@@ -450,6 +450,130 @@ async def test_nemotron_vllm_rerank_rejects_renderer_length_error(
     api_client.api._report_error_event.assert_not_awaited()
 
 
+def _qwen3_vl_vllm_rerank(api_client, model_name):
+    """Route /v1/rerank through a real ModelActor and VLLMRerankModel batch."""
+    from ...model.rerank import _install
+    from ...model.rerank.rerank_family import BUILTIN_RERANK_MODELS
+    from ...model.rerank.vllm.core import VLLMRerankModel
+
+    _install()
+    family = BUILTIN_RERANK_MODELS[model_name][0]
+    model = VLLMRerankModel("test", "unused", family, "none", batch_size=4)
+    model.batch_interval = 0.2
+    model._qwen3_vl_reranker_template = "template"
+    score = model._model = Mock()
+    score.score.return_value = [
+        SimpleNamespace(outputs=SimpleNamespace(score=0.5), prompt_token_ids=[1])
+    ]
+    actor = ModelActor("test:123", "test:345", model, "test-rep0")  # type: ignore
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
+    api_client.model.rerank.side_effect = actor.rerank
+    return score.score
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_name", ["Qwen3-VL-Reranker-2B", "Qwen3-VL-Reranker-8B"])
+async def test_qwen3_vl_vllm_rerank_rejects_only_the_unsupported_request(
+    api_client, model_name
+):
+    score = _qwen3_vl_vllm_rerank(api_client, model_name)
+    image = "https://example.com/page.png"
+
+    async def rerank(client, documents, query="q", **options):
+        body = {"model": "test", "query": query, "documents": documents}
+        return await client.post("/v1/rerank", json={**body, **options})
+
+    async with api_client.client as client:
+        invalid, valid = await asyncio.gather(
+            rerank(client, [{"text": "page", "image": image}]),
+            rerank(client, [{"image": image}]),
+        )
+        both_media = await rerank(client, [{"image": image}], query={"image": image})
+        null_values = [
+            (
+                await rerank(client, [document]),
+                f"Qwen3-VL reranker {content_type} input must be a string",
+            )
+            for document, content_type in (
+                ({"text": None}, "text"),
+                ({"image": None}, "image_url"),
+                ({"content": [{"type": "video_url", "video_url": {}}]}, "video_url"),
+            )
+        ]
+        assert score.call_count == 1
+        # A content type that is not a string fails only its own request, also
+        # next to a valid request with other rerank options.
+        *bad_types, valid_options = await asyncio.gather(
+            rerank(client, [{"content": [{"type": ["image_url"], "image": image}]}]),
+            rerank(client, [{"content": [{"type": {"image_url": 1}}]}]),
+            rerank(client, ["text"], top_n=1),
+        )
+
+    assert invalid.status_code == 400, invalid.text
+    assert invalid.json() == {
+        "detail": "Qwen3-VL reranker with vLLM supports one content item per input"
+    }
+    assert valid.status_code == 200, valid.text
+    assert valid.json()["results"] == [
+        {"index": 0, "relevance_score": 0.5, "document": None}
+    ]
+    assert both_media.status_code == 400, both_media.text
+    assert "media in both query and document" in both_media.json()["detail"]
+    for document, detail in null_values:
+        assert document.status_code == 400, document.text
+        assert document.json() == {"detail": detail}
+    for bad_type in bad_types:
+        assert bad_type.status_code == 400, bad_type.text
+        assert bad_type.json() == {
+            "detail": "Qwen3-VL reranker content type is not supported by vLLM"
+        }
+    assert valid_options.status_code == 200, valid_options.text
+    assert score.call_count == 2
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "media,media_type", [("image", "image_url"), ("video", "video_url")]
+)
+async def test_qwen3_vl_vllm_rerank_forwards_media_as_url_objects(
+    api_client, media, media_type
+):
+    score = _qwen3_vl_vllm_rerank(api_client, "Qwen3-VL-Reranker-2B")
+    url = f"https://example.com/{media}"
+    documents = [
+        {"type": media_type, media_type: url},
+        {"type": media_type, media_type: {"url": url}},
+        {media: url},
+    ]
+
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/rerank",
+            json={
+                "model": "test",
+                "query": "q",
+                "documents": [{"content": [document]} for document in documents[:2]]
+                + documents[2:],
+                "return_documents": True,
+            },
+        )
+
+    assert response.status_code == 200, response.text
+    forwarded = {"content": [{"type": media_type, media_type: {"url": url}}]}
+    assert [call.args[1] for call in score.call_args_list] == [forwarded] * 3
+    # Returned documents keep the caller's input, not the normalized copy.
+    results = sorted(response.json()["results"], key=lambda result: result["index"])
+    returned = [result["document"]["text"] for result in results]
+    assert returned == [
+        {"content": [documents[0]]},
+        {"content": [documents[1]]},
+        documents[2],
+    ]
+    api_client.api._report_error_event.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_nemotron_rerank_reports_only_backend_failure(
     api_client, nemotron_rerank_predict
