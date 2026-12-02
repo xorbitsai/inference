@@ -212,6 +212,7 @@ class DeepDocModel(OCRModel):
       than a page image.
     """
 
+    replica_autoscaling = "serialized"
     required_libs = ("deepdoc",)
 
     @classmethod
