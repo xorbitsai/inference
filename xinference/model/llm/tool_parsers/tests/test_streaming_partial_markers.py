@@ -740,11 +740,14 @@ FORMATS = (
 )
 
 
-def _stream_through_chat(parser_name, chunks, tools=None, finish="stop"):
+def _stream_through_chat(
+    parser_name, chunks, tools=None, finish="stop", finish_reasons=None
+):
     """
     Stream ``chunks`` through ChatModelMixin and return the concatenated
     ``delta.content`` and the arguments of each tool call index, then send an
-    empty chunk that ends the stream with ``finish``.
+    empty chunk that ends the stream with ``finish``. The finish reasons of the
+    output choices are appended to ``finish_reasons`` when it is given.
     """
     model = ChatModelMixin()
     model.tool_parser = PARSERS[parser_name][0]()
@@ -768,6 +771,8 @@ def _stream_through_chat(parser_name, chunks, tools=None, finish="stop"):
         )
         for choice in out["choices"] if out else ():
             content += choice["delta"].get("content") or ""
+            if finish_reasons is not None and choice.get("finish_reason"):
+                finish_reasons.append(choice["finish_reason"])
             for call in choice["delta"].get("tool_calls") or ():
                 function = call["function"]
                 name, arguments = calls.setdefault(call["index"], ["", ""])
@@ -1000,14 +1005,17 @@ def test_end_markers_in_a_closed_string_stay_skipped_when_a_second_string_is_ope
     last = ""
     if not finish_chunk:
         chunks, last = chunks[:-1], chunks[-1]
+    reasons = []
     content, calls = _stream_through_chat(
         parser_name,
         chunks + ([last] if last else []),
         tools if use_tools else None,
         finish="length",
+        finish_reasons=reasons,
     )
     assert content == "A "
     assert "HELLO" not in content
+    assert reasons == ["length"]
     assert _valid_calls(calls) == []
 
 
@@ -1110,6 +1118,29 @@ def test_a_start_tag_at_the_end_of_the_output_is_text_when_streamed_and_extracte
     assert _calls_of(PARSERS[parser_name][0](), text) == [
         ("get_weather", {"location": "Beijing"})
     ]
+
+
+@pytest.mark.parametrize("size", (1, 17, None))
+@pytest.mark.parametrize("finish", ("stop", "length"))
+@pytest.mark.parametrize("use_tools", (False, True))
+def test_a_v3_1_call_without_a_call_begin_token_is_not_released_as_content(
+    size, finish, use_tools
+):
+    tools = [{"type": "function", "function": {"name": "get_weather"}}]
+    # The wrapper is followed by the name and the separator, and the closing
+    # tag of the wrapper never arrives
+    text = (
+        'A <｜tool▁calls▁begin｜>get_weather<｜tool▁sep｜>{"location": "Beijing"}'
+        "<｜tool▁call▁end｜>"
+    )
+    chunks = [text] if size is None else _chunks_of(text, size)
+    content, calls = _stream_through_chat(
+        "deepseek-v3.1", chunks, tools if use_tools else None, finish=finish
+    )
+    assert content == "A "
+    assert _valid_calls(calls) == [("get_weather", {"location": "Beijing"})]
+    extracted = DeepseekV3_1ToolParser().extract_tool_calls(text)
+    assert "".join(c or "" for c, name, _ in extracted if not name) == "A "
 
 
 @pytest.mark.parametrize("parser_name", ["deepseek-v3.1", "deepseek-v4"])

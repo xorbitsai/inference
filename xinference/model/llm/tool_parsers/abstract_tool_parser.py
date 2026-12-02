@@ -404,6 +404,10 @@ class ToolParser:
                     progress.save(
                         kind, prefix, current_text, (position, body, resume, released)
                     )
+                elif call_start and current_text.find(call_start, body) == -1:
+                    # The output ended in a block that holds no call: the tag
+                    # that opened it is text
+                    parts.append(current_text[released:])
                 return "".join(parts) or None
             position = body_end + len(end)
         content_end = len(current_text)
@@ -551,7 +555,7 @@ def find_outside_json_string(
         ):
             return found
         if body is None:
-            # The string is still open. A marker was skipped inside a closed
+            # The string is still open. When a marker was skipped inside a closed
             # string before it, so the text is read as JSON up to here: when
             # it is a JSON prefix, the output was cut off inside this string
             # and the markers in it stay part of the value too.
