@@ -121,6 +121,7 @@ class _InvalidAudioActor(xo.StatelessActor):
 class _Request:
     def __init__(self, form):
         self._form = form
+        self.headers = {"content-type": "multipart/form-data"}
         self.state = SimpleNamespace()
 
     async def form(self):

@@ -6,11 +6,25 @@ from typing import TYPE_CHECKING
 
 from fastapi import Request, Security
 from fastapi.responses import JSONResponse
+from starlette.datastructures import MutableHeaders
+from starlette.types import Receive, Scope, Send
 
+from ..model_request_logging import ModelRequestLoggingRoute
 from ..utils import require_model
 
 if TYPE_CHECKING:
     from ..restful_api import RESTfulAPI
+
+
+class _SpeechRoute(ModelRequestLoggingRoute):
+    async def handle(self, scope: Scope, receive: Receive, send: Send) -> None:
+        # FastAPI binds File arguments before create_speech sees the request.
+        headers = MutableHeaders(scope=scope)
+        media_type, sep, params = headers.get("content-type", "").partition(";")
+        normalized = media_type.strip().lower()
+        if normalized == "multipart/form-data" and media_type != normalized:
+            headers["content-type"] = normalized + sep + params
+        await super().handle(scope, receive, send)
 
 
 def register_routes(api: "RESTfulAPI") -> None:
@@ -57,5 +71,6 @@ def register_routes(api: "RESTfulAPI") -> None:
         "/v1/audio/speech",
         api.create_speech,
         methods=["POST"],
+        route_class_override=_SpeechRoute,
         dependencies=([Security(auth, scopes=["models:read"])] if is_auth else None),
     )
