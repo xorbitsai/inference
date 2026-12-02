@@ -872,48 +872,74 @@ def _snapshot_replica_gpu_children(pids: set, device_indices: list) -> set:
     return descendants & gpu_pids
 
 
-def _gpus_reclaimed_or_held_only_by(device_indices: list, pids: set) -> bool:
-    """Return True if nothing but this process, ``pids`` and their descendants
-    can still hold VRAM on the given GPUs.
+def _gpu_left_to(processes: list, known: set, free: int, total: int) -> bool:
+    """Return True if a busy GPU is used by the ``known`` processes alone.
 
-    Each GPU is judged on its own. It is either back at the ready ratio, or
-    its process list was read successfully, is not empty and names only those
-    processes. A busy GPU without a visible owner settles nothing (no PID
-    visibility, e.g. inside a container), and neither does a failed query.
+    Its process list has to name them and nobody else, and the VRAM they
+    report has to cover the gap to the ready ratio. An empty list (no PID
+    visibility, e.g. inside a container), a usage that NVML does not report
+    and VRAM that nobody accounts for all settle nothing.
+    """
+    if not processes or not {pro.pid for pro in processes} <= known:
+        return False
+    attributed = 0
+    for pro in processes:
+        used = getattr(pro, "usedGpuMemory", None)
+        if not isinstance(used, int) or used < 0:
+            return False
+        attributed += used
+    return (free + attributed) / total >= _VRAM_READY_RATIO
+
+
+def _poll_gpus_for_recover(
+    device_indices: list, pids: set
+) -> Tuple[Optional[bool], float]:
+    """Check whether the given GPUs are ready for a recovered replica.
+
+    Returns ``(ready, min_free_ratio)``. ``ready`` is None if NVML itself is
+    unavailable, so there is nothing to poll. ``min_free_ratio`` covers the
+    GPUs whose memory could be read and is -1 if none could.
+
+    Each GPU is judged on its own and has to give a memory reading. It is
+    ready once it is back at the ready ratio, or once what remains on it
+    belongs to this process, ``pids`` and their descendants, see
+    ``_gpu_left_to``. A failed query on any GPU means not ready.
     """
     try:
         import pynvml
 
         pynvml.nvmlInit()
     except Exception:
-        return False
+        return None, -1
+    ready = True
+    min_ratio = float("inf")
     known: Optional[set] = None
     try:
         for idx in device_indices:
             try:
                 h = pynvml.nvmlDeviceGetHandleByIndex(int(idx))
                 info = pynvml.nvmlDeviceGetMemoryInfo(h)
-                if info.free / info.total >= _VRAM_READY_RATIO:
-                    continue
-                gpu_pids = {
-                    pro.pid
-                    for pro in pynvml.nvmlDeviceGetComputeRunningProcesses(h)
-                    if pro.pid
-                }
+                ratio = info.free / info.total
             except Exception:
-                return False
-            if not gpu_pids:
-                return False
+                ready = False
+                continue
+            min_ratio = min(min_ratio, ratio)
+            if ratio >= _VRAM_READY_RATIO or not ready:
+                continue
+            try:
+                processes = list(pynvml.nvmlDeviceGetComputeRunningProcesses(h))
+            except Exception:
+                ready = False
+                continue
             if known is None:
                 known = {os.getpid()} | set(pids) | _descendant_pids(pids)
-            if not gpu_pids <= known:
-                return False
+            ready = _gpu_left_to(processes, known, info.free, info.total)
     finally:
         try:
             pynvml.nvmlShutdown()
         except Exception:
             pass
-    return True
+    return ready, (min_ratio if min_ratio != float("inf") else -1)
 
 
 async def _wait_vram_reclaim_after_terminate(
@@ -1854,17 +1880,14 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                                         model_uid,
                                         _killed,
                                     )
-                            # Poll VRAM until released or timeout
+                            # Poll the GPUs until they are ready or timeout
                             _vram_deadline = time.monotonic() + _VRAM_RECLAIM_TIMEOUT
                             while time.monotonic() < _vram_deadline:
-                                _free_ratio = _snapshot_gpu_free_ratio(_recover_gpu_idx)
-                                if _free_ratio < 0 or _free_ratio >= _VRAM_READY_RATIO:
-                                    break
                                 # The device-wide ratio also counts the VRAM
-                                # of other models on these GPUs. Once every
-                                # GPU is reclaimed or left to them alone,
-                                # nothing of the dead replica remains to wait
-                                # for. Models can register during the wait.
+                                # of other models on these GPUs. A GPU that
+                                # is left to them alone holds nothing of the
+                                # dead replica to wait for. Models can
+                                # register during the wait.
                                 _other_model_pids = {
                                     _pid
                                     for _uid, _pids in (
@@ -1873,18 +1896,24 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                                     if _uid != model_uid
                                     for _pid in _pids
                                 }
-                                if await asyncio.to_thread(
-                                    _gpus_reclaimed_or_held_only_by,
+                                _gpus_ready, _free_ratio = await asyncio.to_thread(
+                                    _poll_gpus_for_recover,
                                     _recover_gpu_idx,
                                     _other_model_pids,
-                                ):
-                                    logger.info(
-                                        "Only other models are left on GPUs %s, "
-                                        "recovering %s at free_ratio=%.2f",
-                                        _recover_gpu_idx,
-                                        model_uid,
-                                        _free_ratio,
-                                    )
+                                )
+                                if _gpus_ready is None:
+                                    # NVML is gone, there is nothing to poll.
+                                    break
+                                if _gpus_ready:
+                                    if _free_ratio < _VRAM_READY_RATIO:
+                                        logger.info(
+                                            "Only other models are left on "
+                                            "GPUs %s, recovering %s at "
+                                            "free_ratio=%.2f",
+                                            _recover_gpu_idx,
+                                            model_uid,
+                                            _free_ratio,
+                                        )
                                     break
                                 await asyncio.sleep(1.0)
                             else:
@@ -1893,7 +1922,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                                     "%s, min_free_ratio=%.2f",
                                     _VRAM_RECLAIM_TIMEOUT,
                                     model_uid,
-                                    _snapshot_gpu_free_ratio(_recover_gpu_idx),
+                                    _free_ratio,
                                 )
                         except Exception:
                             logger.debug(
