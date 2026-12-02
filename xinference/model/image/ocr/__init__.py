@@ -24,6 +24,8 @@ from .mlx import MLXDeepSeekOCRModel
 from .monkeyocr import MonkeyOCRModel
 from .navidc_ocr import NaviDCOCRModel
 from .ocr_family import SUPPORTED_ENGINES
+from .ocria import LlamaCppOCRiaModel, OCRiaModel
+from .ocria_nano import OCRiaNanoModel
 from .ovisocr2 import OvisOCR2Model
 from .ovisocr3 import OvisOCR3Model
 from .paddleocr_vl import PaddleOCRVLModel
@@ -59,6 +61,9 @@ __all__ = [
     "LlamaCppMiniCPMOCRModel",
     "MonkeyOCRModel",
     "NaviDCOCRModel",
+    "OCRiaModel",
+    "LlamaCppOCRiaModel",
+    "OCRiaNanoModel",
     "OvisOCR2Model",
     "OvisOCR3Model",
     "PaddleOCRVLModel",
@@ -81,6 +86,7 @@ def register_builtin_ocr_engines() -> None:
         MiniCPMOCRModel,
         MonkeyOCRModel,
         NaviDCOCRModel,
+        OCRiaModel,
         OvisOCR2Model,
         OvisOCR3Model,
         PaddleOCRVLModel,
@@ -100,12 +106,17 @@ def register_builtin_ocr_engines() -> None:
         VLLMTeleOCRModel,
         VLLMUnlimitedOCR2Model,
     ]
-    SUPPORTED_ENGINES["llama.cpp"] = [LlamaCppTeleOCRModel, LlamaCppMiniCPMOCRModel]
+    SUPPORTED_ENGINES["llama.cpp"] = [
+        LlamaCppTeleOCRModel,
+        LlamaCppMiniCPMOCRModel,
+        LlamaCppOCRiaModel,
+    ]
     SUPPORTED_ENGINES["sglang"] = [
         SGLangOvisOCR3Model,
         SGLangMiniCPMOCRModel,
         SGLangLightOnOCR3Model,
     ]
     SUPPORTED_ENGINES["mlx"] = [MLXDeepSeekOCRModel]
+    SUPPORTED_ENGINES["onnxruntime"] = [OCRiaNanoModel]
     # DeepDoc runs on onnxruntime via its own engine name
     SUPPORTED_ENGINES["deepdoc"] = [DeepDocModel]

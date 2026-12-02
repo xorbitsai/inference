@@ -243,3 +243,27 @@ msgid "Learn how to inference traditional ML models with Xinference."
 msgstr ""
 "Comprende cómo usar Xinference para inferir modelos tradicionales de "
 "aprendizaje automático."
+
+msgid "decision"
+msgstr "decision"
+
+msgid "Models that answer yes-or-no, choice, and scoring questions."
+msgstr "Modelos que responden preguntas de sí o no, de selección y de puntuación."
+
+msgid "Decision Models"
+msgstr "Modelos de decisión"
+
+msgid "Use text or images to answer yes-or-no questions, choose an option, or return a score."
+msgstr "Usa texto o imágenes para responder preguntas de sí o no, elegir una opción o asignar una puntuación."
+
+msgid "3d"
+msgstr "3d"
+
+msgid "Image-to-mesh models."
+msgstr "Modelos que generan mallas a partir de imágenes."
+
+msgid "3D Model Generation"
+msgstr "Generación de modelos 3D"
+
+msgid "Generate a GLB mesh from a reference image."
+msgstr "Genera una malla GLB a partir de una imagen de referencia."

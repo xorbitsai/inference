@@ -963,6 +963,11 @@ class PDModelActor(xo.StatelessActor):
     async def chat(self, messages, *args, **kwargs):
         return await self._infer("chat", messages, *args, **kwargs)
 
+    async def decision(self, payload: Dict, request_id: str) -> bytes:
+        raise NotImplementedError(
+            "Decision inference is unavailable for prefill/decode deployments"
+        )
+
     @log_async(logger=logger)
     async def abort_request(self, request_id, block_duration=30):
         try:

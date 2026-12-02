@@ -23,7 +23,9 @@ from unittest.mock import Mock
 import pytest
 import torch
 from PIL import Image
+from urllib3.exceptions import ProtocolError
 
+from xinference.core.exceptions import InvalidModelRequestError
 from xinference.core.utils import filter_virtualenv_packages_by_markers
 from xinference.core.virtual_env_manager import expand_engine_dependency_placeholders
 from xinference.model.llm import media
@@ -112,6 +114,7 @@ def test_input_normalization_preserves_original(document):
 @pytest.mark.parametrize(
     "query,document",
     [
+        (0, "text"),
         ({"image": IMAGE}, "text"),
         ("q", {}),
         ("q", {"content": "text"}),
@@ -125,7 +128,7 @@ def test_input_normalization_preserves_original(document):
     ],
 )
 def test_unsupported_inputs_rejected(query, document):
-    with pytest.raises(ValueError, match="Nemotron"):
+    with pytest.raises(InvalidModelRequestError, match="Nemotron"):
         nemotron_messages(query, document)
 
 
@@ -181,7 +184,7 @@ def test_native_context_limit_and_empty_input():
         apply_chat_template=Mock(return_value=processor_inputs(32769))
     )
     model._model = Mock()
-    with pytest.raises(ValueError, match="exceeds 32768"):
+    with pytest.raises(InvalidModelRequestError, match="exceeds 32768"):
         model._rerank_nemotron(["doc"], ["q"], True)
     model._model.assert_not_called()
     assert model._rerank_nemotron([], [], False) == []
@@ -210,7 +213,7 @@ async def test_native_context_limit_failure_isolated_in_shared_batch():
         return_exceptions=True,
     )
 
-    assert isinstance(failed, ValueError)
+    assert isinstance(failed, InvalidModelRequestError)
     assert "exceeds 32768" in str(failed)
     assert valid["results"] == [
         {"index": 0, "relevance_score": -1.0, "document": {"text": "short document"}}
@@ -278,6 +281,16 @@ def install_fake_vllm(monkeypatch, **attributes):
         from_base=lambda output: output
     )
     monkeypatch.setitem(sys.modules, "vllm.outputs", output_module)
+    exceptions_module = ModuleType("vllm.exceptions")
+    exceptions_module.VLLMValidationError = FakeVLLMValidationError
+    monkeypatch.setitem(sys.modules, "vllm.exceptions", exceptions_module)
+
+
+class FakeVLLMValidationError(Exception):
+    def __init__(self, message, *, parameter=None, value=None):
+        super().__init__(message)
+        self.parameter = parameter
+        self.value = value
 
 
 @pytest.mark.parametrize("load_reporting", [False, True])
@@ -397,7 +410,7 @@ async def test_vllm_context_limit_failure_isolated_in_shared_batch(
         return_exceptions=True,
     )
 
-    assert isinstance(rejected, ValueError)
+    assert isinstance(rejected, InvalidModelRequestError)
     assert short["results"][0]["relevance_score"] == -1.0
     assert short["meta"]["tokens"]["input_tokens"] == 1
     assert at_limit["results"][0]["document"]["text"] == boundary
@@ -410,13 +423,116 @@ async def test_vllm_context_limit_failure_isolated_in_shared_batch(
     ]
 
 
+def renderer_rejecting_long_text(max_model_len, parameter):
+    # vLLM's renderer raises its own length error during tokenization.
+    def render_cmpl(prompts, *, skip_mm_cache):
+        rendered = []
+        for prompt in prompts:
+            count = len(prompt["prompt"].split())
+            if count > max_model_len:
+                raise FakeVLLMValidationError(
+                    f"This model's maximum context length is {max_model_len} "
+                    f"tokens. However, your prompt contains {count} input tokens",
+                    parameter=parameter,
+                    value=count,
+                )
+            rendered.append({"prompt_token_ids": [1] * count})
+        return rendered
+
+    return render_cmpl
+
+
+@pytest.mark.parametrize("parameter", ["input_text", "input_tokens"])
+async def test_vllm_renderer_length_error_isolated_in_shared_batch(
+    monkeypatch, parameter
+):
+    install_fake_vllm(monkeypatch)
+    model = make_model(VLLMRerankModel)
+    model.batch_size = 4
+    model.batch_interval = 0
+    max_model_len = 3
+
+    def encode(prompts, **kwargs):
+        return [
+            SimpleNamespace(
+                outputs=SimpleNamespace(score=-1.0),
+                prompt_token_ids=[1] * len(prompt["prompt"].split()),
+            )
+            for prompt in prompts
+        ]
+
+    model._model = SimpleNamespace(
+        model_config=SimpleNamespace(max_model_len=max_model_len),
+        renderer=SimpleNamespace(
+            render_cmpl=Mock(
+                side_effect=renderer_rejecting_long_text(max_model_len, parameter)
+            )
+        ),
+        encode=Mock(side_effect=encode),
+    )
+    model._tokenizer = SimpleNamespace(
+        apply_chat_template=lambda messages, **kwargs: messages[1]["content"][0]["text"]
+    )
+
+    rejected, short, at_limit = await asyncio.gather(
+        model.rerank(
+            ["discard this", "one two three four"], "bad", None, None, True, True
+        ),
+        model.rerank(["short"], "good", None, None, True, True),
+        model.rerank(["three tokens here"], "boundary", None, None, True, True),
+        return_exceptions=True,
+    )
+
+    assert isinstance(rejected, InvalidModelRequestError)
+    assert isinstance(rejected.__cause__, FakeVLLMValidationError)
+    assert "maximum context length is 3" in str(rejected)
+    assert short["meta"]["tokens"]["input_tokens"] == 1
+    assert at_limit["meta"]["tokens"]["input_tokens"] == max_model_len
+    model._model.encode.assert_called_once()
+    assert [p["prompt"] for p in model._model.encode.call_args.args[0]] == [
+        "short",
+        "three tokens here",
+    ]
+
+
+async def test_vllm_renderer_other_validation_error_is_not_a_length_error(
+    monkeypatch,
+):
+    install_fake_vllm(monkeypatch)
+    model = make_model(VLLMRerankModel)
+    error = FakeVLLMValidationError(
+        "Cannot pad tokens for embedding inputs", parameter="pad_prompt_tokens"
+    )
+    model._model = SimpleNamespace(
+        model_config=SimpleNamespace(max_model_len=8),
+        renderer=SimpleNamespace(render_cmpl=Mock(side_effect=error)),
+        encode=Mock(),
+    )
+    model._tokenizer = SimpleNamespace(
+        apply_chat_template=lambda messages, **kwargs: messages[1]["content"][0]["text"]
+    )
+
+    with pytest.raises(FakeVLLMValidationError) as exc:
+        await model.rerank(["doc"], "q", None, None, True, True)
+
+    assert exc.value is error
+    model._model.encode.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "cls",
     [SentenceTransformerRerankModel, NemotronTransformersRerankModel, VLLMRerankModel],
 )
-@pytest.mark.parametrize("blocked_address", [False, True])
+@pytest.mark.parametrize(
+    "fetch_error",
+    [
+        pytest.param(OSError("image download failed"), id="os-error"),
+        pytest.param(ProtocolError("bad HTTP response"), id="http-error"),
+        pytest.param(None, id="blocked-address"),
+    ],
+)
 async def test_media_failure_isolated_in_shared_rerank_batch(
-    cls, blocked_address, monkeypatch
+    cls, fetch_error, monkeypatch
 ):
     from transformers import image_utils
 
@@ -451,11 +567,13 @@ async def test_media_failure_isolated_in_shared_rerank_batch(
     else:
         model._model.predict.return_value = torch.tensor([-1.0])
 
-    fetch = Mock(side_effect=OSError("image download failed"))
+    fetch = Mock(side_effect=fetch_error)
     monkeypatch.setattr(media, "fetch_media", fetch)
     monkeypatch.setenv("XINFERENCE_MEDIA_BLOCK_PRIVATE_ADDRESS", "true")
     url = (
-        "http://127.0.0.1/image.png" if blocked_address else "https://1.1.1.1/image.png"
+        "http://127.0.0.1/image.png"
+        if fetch_error is None
+        else "https://1.1.1.1/image.png"
     )
     score = Mock(wraps=model._rerank_nemotron)
     monkeypatch.setattr(model, "_rerank_nemotron", score)
@@ -466,19 +584,20 @@ async def test_media_failure_isolated_in_shared_rerank_batch(
         model.rerank(["keep this"], "good", None, None, True, False),
         return_exceptions=True,
     )
-    if blocked_address:
-        assert isinstance(failed, ValueError)
-        assert "public addresses" in str(failed)
-        fetch.assert_not_called()
-    else:
-        assert isinstance(failed, OSError)
-        assert str(failed) == "image download failed"
-        fetch.assert_called_once_with(url, None)
     assert valid["results"] == [
         {"index": 0, "relevance_score": -1.0, "document": {"text": "keep this"}}
     ]
     score.assert_called_once()
     assert score.call_args.args[1] == ["good"]
+    assert isinstance(failed, InvalidModelRequestError)
+    if fetch_error is None:
+        assert isinstance(failed.__cause__, ValueError)
+        assert "public addresses" in str(failed)
+        fetch.assert_not_called()
+    else:
+        assert failed.__cause__ is fetch_error
+        assert str(failed) == f"Cannot load Nemotron reranker image: {fetch_error}"
+        fetch.assert_called_once_with(url, None)
 
 
 @pytest.mark.parametrize(

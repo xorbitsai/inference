@@ -94,6 +94,85 @@ def alive(pid):
         return False
 
 
+@pytest.mark.asyncio
+async def test_slow_supervisor_import_allows_worker_registration(tmp_path, monkeypatch):
+    from .. import local_host, utils
+
+    host = LocalHost(
+        MagicMock(),
+        {"supervisor_address": "127.0.0.1:1", "worker_address": "127.0.0.1:2"},
+        MagicMock(),
+    )
+    host.directory = tmp_path
+    server, host.worker_socket = await host.owner.serve()
+    registered = tmp_path / "registered"
+    registering = tmp_path / "registering"
+    importing = tmp_path / "importing"
+    spawn = local_host.start_process
+
+    async def start(args, **kwargs):
+        code = (
+            "import asyncio, sys; from pathlib import Path; "
+            "from xinference.deploy.worker_host import register_worker_host; "
+            "Path(sys.argv[1]).touch()\n"
+            "import time\nwhile not Path(sys.argv[3]).exists(): time.sleep(0.01)\n"
+            "asyncio.run(register_worker_host()); "
+            "Path(sys.argv[2]).touch(); time.sleep(60)"
+        )
+        child = await spawn(
+            [
+                sys.executable,
+                "-c",
+                code,
+                str(registering),
+                str(registered),
+                str(importing),
+            ],
+            **kwargs,
+        )
+        host.cluster = child
+        while not registering.exists():
+            if child.poll() is not None:
+                raise AssertionError("registration child exited before handshake")
+            await asyncio.sleep(0.01)
+        return child
+
+    def slow_uid():
+        # Hold the import until the child acknowledges registration. An import
+        # on the event loop would outlast the five-second registration timeout.
+        importing.touch()
+        until(registered.exists, timeout=8)
+        return "supervisor"
+
+    health_check = MagicMock(return_value=False)
+    monkeypatch.setattr(local_host, "start_process", start)
+    monkeypatch.setattr(local_host, "_supervisor_uid", slow_uid)
+    monkeypatch.setattr(utils, "health_check", health_check)
+    try:
+        async with server:
+            with pytest.raises(RuntimeError, match="failed its startup health check"):
+                await asyncio.wait_for(host.start_components({}), timeout=60)
+        health_check.assert_called_once()
+    finally:
+        if host.cluster is not None and host.cluster.poll() is None:
+            host.cluster.kill()
+        if host.cluster_exit is not None:
+            await host.cluster_exit
+
+
+def test_local_launcher_import_defers_cluster_actors():
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; import xinference.deploy.local; "
+            "assert 'xinference.core.supervisor' not in sys.modules; "
+            "assert 'xinference.core.worker' not in sys.modules",
+        ],
+        check=True,
+    )
+
+
 def test_alive_tolerates_exit_between_existence_and_status_checks(monkeypatch):
     monkeypatch.setattr(psutil, "pid_exists", lambda pid: True)
     process = MagicMock()

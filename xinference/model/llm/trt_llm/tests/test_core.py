@@ -3,6 +3,7 @@
 
 import asyncio
 import copy
+import json
 import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -116,6 +117,43 @@ def model(monkeypatch):
     result.load()
     yield result
     result.stop()
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_native_lmcache_connector_is_forwarded_to_parallel_engine(
+    model, monkeypatch, as_json
+):
+    monkeypatch.setattr("importlib.metadata.version", lambda name: "1.4.0rc3")
+    connector = {"connector": "lmcache-mp", "server_url": "grpc://127.0.0.1:5555"}
+    value = json.dumps(connector) if as_json else connector
+    cache = {"enable_block_reuse": True, "use_kv_cache_manager_v2": False}
+    model.stop()
+    model._model_config.update(
+        tensor_parallel_size=2, kv_connector_config=value, kv_cache_config=cache
+    )
+    model.load()
+
+    assert model._engine.kwargs["tensor_parallel_size"] == 2
+    assert model._engine.kwargs["kv_connector_config"] == connector
+    assert model._engine.kwargs["kv_cache_config"] == cache
+    assert model._model_config["kv_connector_config"] == value
+
+
+@pytest.mark.parametrize("value", ["{", "[]", 1])
+def test_native_connector_requires_a_json_object(model, value):
+    model._model_config["kv_connector_config"] = value
+    with pytest.raises(ValueError, match="must be a JSON object"):
+        model.load()
+
+
+@pytest.mark.parametrize("managed_config", ["_xavier_cache_config", "_nixl_config"])
+def test_explicit_connector_cannot_replace_managed_transport(model, managed_config):
+    model._model_config.update(
+        kv_connector_config={"connector": "lmcache-mp"},
+        **{managed_config: {}},
+    )
+    with pytest.raises(ValueError, match="manages kv_connector_config"):
+        model.load()
 
 
 @pytest.mark.asyncio

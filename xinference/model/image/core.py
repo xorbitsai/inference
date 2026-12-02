@@ -37,7 +37,19 @@ BUILTIN_IMAGE_MODELS: Dict[str, List["ImageModelFamilyV2"]] = {}
 def get_image_model_descriptions():
     import copy
 
-    return copy.deepcopy(IMAGE_MODEL_DESCRIPTIONS)
+    from .utils import OCRIA_MODEL_NAMES
+
+    descriptions = copy.deepcopy(IMAGE_MODEL_DESCRIPTIONS)
+    # Workers can register again without reloading the catalog. Re-read the
+    # cache state of every OCRia checkpoint at registration time.
+    for name in OCRIA_MODEL_NAMES:
+        if name in BUILTIN_IMAGE_MODELS:
+            descriptions[name] = [
+                version
+                for spec in BUILTIN_IMAGE_MODELS[name]
+                for version in spec.to_version_info()
+            ]
+    return descriptions
 
 
 class ImageModelFamilyV2(CacheableModelSpec, ModelInstanceInfoMixin):
@@ -90,7 +102,7 @@ class ImageModelFamilyV2(CacheableModelSpec, ModelInstanceInfoMixin):
 
     def to_version_info(self):
         from .cache_manager import ImageCacheManager
-        from .utils import get_model_version
+        from .utils import OCRIA_MODEL_NAMES, get_model_version
 
         cache_manager = ImageCacheManager(self)
 
@@ -101,7 +113,13 @@ class ImageModelFamilyV2(CacheableModelSpec, ModelInstanceInfoMixin):
                 "cache_status": cache_manager.get_cache_status(),
             }
             quantization = getattr(self, "quantization", None)
-            if self.model_family == "sensenova_u1" and quantization:
+            if self.model_name in OCRIA_MODEL_NAMES:
+                version_info.update(
+                    model_hub=self.model_hub,
+                    model_format=getattr(self, "model_format", None),
+                    quantization=quantization,
+                )
+            elif self.model_family == "sensenova_u1" and quantization:
                 version_info.update(
                     model_version=f"{version_info['model_version']}--{quantization}",
                     model_format=getattr(self, "model_format", None),
@@ -411,7 +429,9 @@ def create_image_model_instance(
     model_spec = match_diffusion(model_name, download_hub, quantization=quantization)
     if model_spec.model_ability and "ocr" in model_spec.model_ability:
         ocr_gguf = _is_ocr_gguf(model_format, gguf_quantization, gguf_model_path)
-        ocr_engine = model_engine or ("llama.cpp" if ocr_gguf else "transformers")
+        ocr_engine = model_engine or (
+            "llama.cpp" if ocr_gguf else _default_ocr_engine(model_name)
+        )
         model_spec = _select_ocr_model_family(
             model_name,
             ocr_engine,

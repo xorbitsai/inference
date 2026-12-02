@@ -177,8 +177,9 @@ function submit() {
   return document.querySelector<HTMLButtonElement>('[role="dialog"] button[type="submit"]')!;
 }
 function categoryButton() {
+  const label = translateChinese ? '更新' : 'common.update';
   return [...host.querySelectorAll<HTMLButtonElement>('button')].find(
-    (button) => button.textContent === 'common.update'
+    (button) => button.textContent === label
   )!;
 }
 function categorySelect() {
@@ -192,13 +193,13 @@ async function selectCategory(label: string) {
   await act(async () => option.click());
 }
 
-for (const { value, label } of LAUNCH_MODEL_UPDATE_OPTIONS) {
+for (const { value, label, labelKey } of LAUNCH_MODEL_UPDATE_OPTIONS) {
   it(`updates a named ${value} model through the single-model API`, async () => {
     await render(value as RequestModelType);
     await openDialog();
     assert.equal(
       document.querySelector('[role="dialog"] form p')?.textContent,
-      `launchModel.modelType: ${label}`
+      `launchModel.modelType: ${labelKey ?? label}`
     );
     assert.ok(submit().disabled);
     await typeName('  org/model & variant  ');
@@ -214,6 +215,21 @@ for (const { value, label } of LAUNCH_MODEL_UPDATE_OPTIONS) {
     assert.equal(document.querySelector('[role="dialog"]'), null);
   });
 }
+
+it('keeps the public 3d category visible with an empty catalog', async () => {
+  translateChinese = true;
+  catalog = [];
+  await act(async () =>
+    root.render(<LaunchModel routeType={ModelType.ThreeD} initialCustomType={ModelType.LLM} />)
+  );
+  const tab = [...host.querySelectorAll('[role="tab"]')].find(
+    (element) => element.textContent === '3D 模型'
+  );
+  assert.equal(tab?.getAttribute('aria-selected'), 'true');
+  assert.equal(categorySelect().textContent, '3D 模型');
+  assert.ok(gets.includes('/v1/model_registrations/3d?detailed=true'));
+  assert.match(host.textContent || '', /未找到模型/);
+});
 
 it('keeps whole-category refresh on its existing endpoint and payload', async () => {
   await render();

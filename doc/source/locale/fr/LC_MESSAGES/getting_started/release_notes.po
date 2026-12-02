@@ -258,6 +258,14 @@ msgstr ""
 " versions GitHub : https://github.com/xorbitsai/inference/releases"
 
 #: ../../source/getting_started/release_notes.rst:12
+msgid "v4.3.0"
+msgstr "v4.3.0"
+
+#: ../../source/getting_started/release_notes.rst:12
+msgid "`View release notes <https://xinference.co/release_notes/v4.3.0.html>`_"
+msgstr "`Voir les notes de version <https://xinference.co/release_notes/v4.3.0.html>`_"
+
+#: ../../source/getting_started/release_notes.rst:12
 msgid "v4.2.0"
 msgstr "v4.2.0"
 
@@ -368,3 +376,26 @@ msgstr "Non publié"
 #: ../../source/getting_started/release_notes.rst:9
 msgid "Custom PyTorch Int4 registrations for compressed-tensors checkpoints, including Ling-3.0 and MiniCPM-V-4.7, now require ``\"quantization_method\": \"compressed-tensors\"`` in the corresponding ``model_specs`` entry to select vLLM. The Web UI registration form does not expose this field yet. Add it to the model JSON and register the file through the CLI (shown below) or the Python client; see :ref:`models_custom`."
 msgstr "Les enregistrements personnalisés PyTorch Int4 pour les points de contrôle compressed-tensors, dont Ling-3.0 et MiniCPM-V-4.7, nécessitent désormais ``\"quantization_method\": \"compressed-tensors\"`` dans l’entrée correspondante de ``model_specs`` pour sélectionner vLLM. Le formulaire d’enregistrement de l’interface web ne propose pas encore ce champ. Ajoutez-le au JSON du modèle et enregistrez le fichier avec la CLI présentée ci-dessous ou le client Python ; voir :ref:`models_custom`."
+
+#: getting_started/release_notes.rst
+msgid "New in Xinference 5.0.0"
+msgstr "Nouveautés de Xinference 5.0.0"
+
+#: getting_started/release_notes.rst
+msgid ""
+"**AI Assistant.** Open the Xagent-powered assistant from the Xinference "
+"console to inspect running models and manage the cluster. For Docker "
+"deployments, the recommended :ref:`Docker Compose configuration "
+"<installation_docker_compose>` starts Xinference and Xagent together. You "
+"can also use the :ref:`one-command installer <one_line_install>`, "
+":ref:`start both services locally <assistant_local>`, or :ref:`set up the "
+"assistant on existing services <assistant_existing_services>`."
+msgstr ""
+"**Assistant IA.** Ouvrez l’assistant utilisant Xagent depuis la console "
+"Xinference pour consulter les modèles en cours d’exécution et gérer le "
+"cluster. Pour les déploiements Docker, la :ref:`configuration Docker Compose"
+" recommandée <installation_docker_compose>` démarre Xinference et Xagent "
+"ensemble. Vous pouvez aussi utiliser le :ref:`programme d’installation en "
+"une commande <one_line_install>`, :ref:`démarrer les deux services en local "
+"<assistant_local>` ou :ref:`configurer l’assistant sur des services "
+"existants <assistant_existing_services>`."

@@ -1043,6 +1043,26 @@ async def test_inference_fallback_retries_loading_result_after_worker_registrati
 
 
 @pytest.mark.asyncio
+async def test_assistant_stop_checks_the_current_launch_under_the_model_lock():
+    worker = _FakeScaleWorker("worker-0:9978", {})
+    supervisor = _make_supervisor([worker], worker.launch_args)
+    setup_id = "a" * 32
+    get_launch_args = worker.get_launch_args
+
+    async def inspect_launch(model_uid):
+        assert supervisor._get_model_replica_lock("demo").locked()
+        return await get_launch_args(model_uid)
+
+    worker.get_launch_args = inspect_launch
+    supervisor._terminate_model = AsyncMock()
+    assert not await supervisor.terminate_model("demo", assistant_setup_id=setup_id)
+    supervisor._terminate_model.assert_not_awaited()
+    worker.launch_args["_assistant_setup_id"] = setup_id
+    assert await supervisor.terminate_model("demo", assistant_setup_id=setup_id)
+    supervisor._terminate_model.assert_awaited_once_with("demo", False)
+
+
+@pytest.mark.asyncio
 async def test_progress_includes_unrouted_replica_until_real_load_completion():
     worker = _FakeScaleWorker("worker-0:9978", {"n_gpu": None})
     supervisor = _make_supervisor([worker], worker.launch_args)
@@ -1074,6 +1094,17 @@ async def test_progress_includes_unrouted_replica_until_real_load_completion():
         await asyncio.wait_for(task, timeout=2)
         result = await supervisor.get_launch_builtin_model_progress_details("demo")
         assert all(replica["progress"] == 1 for replica in result["replicas"])
+        # An ordinary model that wins the UID can be READY, but it cannot
+        # satisfy another launch's assistant reservation.
+        from xinference.core.launch_history_store import AssistantAutostartConflict
+
+        with pytest.raises(AssistantAutostartConflict, match="does not belong"):
+            await supervisor.get_launch_builtin_model_progress_details("demo", "a" * 32)
+        worker.launch_args["_assistant_setup_id"] = "a" * 32
+        verified = await supervisor.get_launch_builtin_model_progress_details(
+            "demo", "a" * 32
+        )
+        assert verified == {**result, "assistant_setup_verified": True}
         # Terminated/rolled back records are not added back by progress queries.
         await supervisor._status_guard_ref.update_replica_status(
             "demo", 2, {"replica_model_uid": "demo-rep2", "status": "TERMINATED"}
@@ -1309,6 +1340,41 @@ async def test_scale_up_auto_selection_skips_worker_without_gpu_capacity():
     assert result["worker_address"] == available_worker.address
     assert full_worker.launches == []
     assert available_worker.launches[0]["gpu_idx"] == [0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pin_worker", [False, True])
+async def test_ocria_nano_scale_up_uses_cpu_with_legacy_auto_placement(pin_worker):
+    launch_args = {
+        "model_type": "image",
+        "model_name": "OCRia-nano-1",
+        "n_gpu": "auto",
+        "gpu_idx": [0],
+        "n_worker": 1,
+    }
+    worker = _FakeScaleWorker(
+        "worker-0:9978", launch_args, models={0: ["existing"]}, allow_share=False
+    )
+    supervisor = _make_supervisor([worker], launch_args)
+    replica_config = (
+        ReplicaConfig(devices=[DeviceConfig(worker_ip=worker.address)])
+        if pin_worker
+        else None
+    )
+
+    with pytest.raises(ValueError, match="OCRia-nano-1 is CPU-only"):
+        await supervisor.add_model_replica(
+            "demo",
+            ReplicaConfig(
+                devices=[DeviceConfig(worker_ip=worker.address, gpu_idx=[0])]
+            ),
+        )
+    assert worker.launches == []
+
+    await supervisor.add_model_replica("demo", replica_config)
+
+    assert worker.launches[0]["n_gpu"] is None
+    assert worker.launches[0]["gpu_idx"] is None
 
 
 @pytest.mark.asyncio

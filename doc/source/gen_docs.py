@@ -240,6 +240,32 @@ def _extract_primary_model_src(model):
     return model.get("model_src")
 
 
+def generate_three_d_docs(env):
+    catalog = '../../xinference/model/three_d/models'
+    models = sorted(
+        load_model_catalog(catalog) if os.path.lexists(catalog) else [],
+        key=lambda model: model['model_name'].casefold(),
+    )
+    output_dir = './models/builtin/3d'
+    os.makedirs(output_dir, exist_ok=True)
+    template = env.get_template('3d.rst.jinja')
+    generated = set()
+    for model in models:
+        filename = f"{model['model_name'].lower()}.rst"
+        rendered = template.render(model)
+        with open(os.path.join(output_dir, filename), 'w', encoding='utf-8') as file:
+            file.write(rendered + '\n')
+        generated.add(filename)
+
+    for filename in os.listdir(output_dir):
+        if filename.endswith('.rst') and filename != 'index.rst' and filename not in generated:
+            os.remove(os.path.join(output_dir, filename))
+
+    rendered = env.get_template('3d_index.rst.jinja').render(models=models)
+    with open(os.path.join(output_dir, 'index.rst'), 'w', encoding='utf-8') as file:
+        file.write(rendered)
+
+
 def main():
     template_dir = '../templates'
     env = Environment(loader=FileSystemLoader(template_dir))
@@ -670,6 +696,18 @@ def main():
     with open(index_file_path, "w") as file:
         rendered_index = env.get_template('video_index.rst.jinja').render(models=sorted_models)
         file.write(rendered_index)
+
+    generate_three_d_docs(env)
+
+    decision_models = load_model_catalog('../../xinference/model/decision/models')
+    decision_dir = './models/builtin/decision'
+    os.makedirs(decision_dir, exist_ok=True)
+    decision_template = env.get_template('decision.rst.jinja')
+    for model in decision_models:
+        with open(os.path.join(decision_dir, f"{model['model_name']}.rst"), 'w', encoding='utf-8') as file:
+            file.write(decision_template.render(model).rstrip() + '\n')
+    with open(os.path.join(decision_dir, 'index.rst'), 'w', encoding='utf-8') as file:
+        file.write(env.get_template('decision_index.rst.jinja').render(models=decision_models).rstrip() + '\n')
 
     if VLLM_INSTALLED:
         architecture_to_models = build_architecture_to_models(llm_sorted_models)

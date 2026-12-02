@@ -438,3 +438,15 @@ msgstr ""
 "distributed.yml`` 中的所有 supervisor/worker 服务。在 ``.env`` 中设置同一个生成的值，或在运行 "
 "Compose 前导出它；未设置或为空时，actor 消息仍未鉴权。使用包含 Xoscar 0.12.0 或更高版本的镜像，并在启用或轮换密钥前遵循 "
 ":ref:`actor_transport_authentication` 的说明。"
+
+#: ../../getting_started/using_docker_compose.rst:27
+msgid "For a new deployment, use the recommended Compose configuration with Xagent and the AI Assistant::"
+msgstr "新部署推荐使用包含 Xagent 和 AI 助手的 Compose 配置::"
+
+#: ../../getting_started/using_docker_compose.rst:31
+msgid "For CPU, add ``-f docker-compose.cpu.yml`` before ``-f docker-compose.assistant.yml``. This configuration uses an assistant-compatible Xinference image and builds Xagent from its published wheel. Both services keep their data in persistent volumes, and Xinference provisions the default Qwen3.5 0.8B model and the Agent. On first startup, read the generated Xinference login locally::"
+msgstr "CPU 部署时，在 ``-f docker-compose.assistant.yml`` 前加入 ``-f docker-compose.cpu.yml``。请使用兼容助手的 Xinference 镜像。Xagent 从发布的 wheel 构建。两个服务都使用持久卷，Xinference 会配置默认的 Qwen3.5 0.8B 和 Agent。首次启动后，可在本地读取生成的 Xinference 登录信息::"
+
+#: ../../getting_started/using_docker_compose.rst:35
+msgid "Sign in at ``http://127.0.0.1:9997``. Xagent listens on ``127.0.0.1:8000`` by default. For remote access, set ``XINFERENCE_ASSISTANT_XAGENT_URL`` to the public HTTPS URL of Xagent and route it through your reverse proxy. Use ``XAGENT_PORT`` to change the local port, ``XAGENT_BIND_HOST`` to change its bind address, and ``XINFERENCE_ASSISTANT_SUBNET`` if the assistant network overlaps an existing network. ``XINFERENCE_XAGENT_PACKAGE`` selects the Xagent version or a wheel URL for the image build."
+msgstr "在 ``http://127.0.0.1:9997`` 登录。Xagent 默认监听 ``127.0.0.1:8000``。远程访问时，将 ``XINFERENCE_ASSISTANT_XAGENT_URL`` 设为经反向代理提供的公共 HTTPS 地址。使用 ``XAGENT_PORT``、``XAGENT_BIND_HOST`` 和 ``XINFERENCE_ASSISTANT_SUBNET`` 配置端口、监听地址和子网。``XINFERENCE_XAGENT_PACKAGE`` 可设置镜像构建使用的 Xagent 版本或 wheel URL。"

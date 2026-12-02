@@ -99,13 +99,19 @@ def test_download_reporter_never_reports_terminal_progress_while_active():
 
 
 @pytest.mark.asyncio
-async def test_shared_download_helper_owns_cache_dispatch(monkeypatch):
+@pytest.mark.parametrize("model_type", ["LLM", "decision"])
+async def test_shared_download_helper_owns_cache_dispatch(monkeypatch, model_type):
     from xinference.core.worker import DownloadInfo, WorkerActor
 
     worker = _ActorStub()
     worker._upload_download_progress = MagicMock()
     worker.update_cache_status = AsyncMock()
-    create_model_instance = MagicMock(return_value=_ModelStub())
+    model_stub = _ModelStub()
+    if model_type == "decision":
+        from xinference.model.decision.core import match_decision_spec
+
+        model_stub.model_family = match_decision_spec("d3-edge", "vLLM")
+    create_model_instance = MagicMock(return_value=model_stub)
     monkeypatch.setattr(
         "xinference.core.worker.create_model_instance", create_model_instance
     )
@@ -117,7 +123,7 @@ async def test_shared_download_helper_owns_cache_dispatch(monkeypatch):
         request_id="caching-cache-1",
         download_info=DownloadInfo(),
         progressor=_ProgressorStub(),
-        model_type="LLM",
+        model_type=model_type,
         model_name="demo",
         model_engine="transformers",
         model_format="pytorch",
@@ -130,7 +136,8 @@ async def test_shared_download_helper_owns_cache_dispatch(monkeypatch):
         completion_stage="completed",
     )
 
-    assert model.model_family.multimodal_projector == "projector"
+    if model_type == "LLM":
+        assert model.model_family.multimodal_projector == "projector"
     assert downloader.done
     create_model_instance.assert_called_once()
     worker.update_cache_status.assert_awaited_once_with(

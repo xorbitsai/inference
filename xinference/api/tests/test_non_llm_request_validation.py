@@ -21,7 +21,7 @@ import io
 import json
 import sys
 from types import ModuleType, SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 import pytest
@@ -37,6 +37,8 @@ from ...model.audio.vllm import VLLMQwen3ASRModel
 from ...model.audio.vllm_omni import VLLMOmniTTSModel
 from ...model.batch import BatchMixin
 from ...model.embedding.core import EmbeddingModel
+from ...model.image import load_model_family_from_json
+from ...model.image.engine import Flux3ImageModel, MiniMaxH3DiffusersImageModel
 from ...model.video.diffusers import DiffusersVideoModel
 from ...model.video.tests.test_ltx2 import (
     DISTILLED_SIGMAS,
@@ -135,6 +137,7 @@ def api_client(monkeypatch):
         (path, handler) for path, handler, *_ in JSON_ENDPOINTS + FORM_ENDPOINTS
     }:
         app.add_api_route(path, getattr(api, handler), methods=["POST"])
+    app.add_api_route("/v1/images/edits", api.create_image_edits, methods=["POST"])
     client = httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
         base_url="http://test",
@@ -156,6 +159,350 @@ def _uploads(names):
     image = io.BytesIO()
     Image.new("RGB", (1, 1)).save(image, format="PNG")
     return [(name, ("test.png", image.getvalue(), "image/png")) for name in names]
+
+
+@pytest.mark.asyncio
+async def test_lightonocr3_multipart_prompt_validation(api_client):
+    import torch
+    from transformers import BatchFeature
+
+    from ...model.image import load_model_family_from_json
+    from ...model.image.ocr.lighton_ocr3 import LightOnOCR3Model
+
+    name = "LightOnOCR-3-0.8B"
+    families = {}
+    load_model_family_from_json(f"models/{name}.json", families)
+    model = LightOnOCR3Model("test", "unused", model_spec=families[name][0])
+    processor = model._processor = Mock()
+    backend = model._model = Mock(device=torch.device("cpu"), dtype=torch.float32)
+    processor.apply_chat_template.return_value = BatchFeature(
+        {"input_ids": torch.tensor([[1]])}
+    )
+    processor.decode.return_value = "OCR text"
+    backend.generate.return_value = torch.tensor([[1, 2]])
+    actor = ModelActor("test:123", "test:345", model, "test-rep0")  # type: ignore
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
+    api_client.model.ocr.side_effect = actor.ocr
+    report_error = api_client.api._report_error_event
+
+    async def post(options):
+        return await api_client.client.post(
+            "/v1/images/ocr",
+            data={"model": "test", "kwargs": json.dumps(options)},
+            files=_uploads(("image",)),
+        )
+
+    async with api_client.client:
+        for options, expected in (
+            ({}, []),
+            ({"prompt": None}, []),
+            ({"prompt": ""}, []),
+            ({"prompt": "  "}, []),
+            ({"prompt": " Read the total. "}, ["Read the total."]),
+            ({"prompt": " <image> <|grounding|> "}, ["grounding"]),
+        ):
+            valid = await post(options)
+            assert valid.status_code == 200, valid.text
+            assert valid.json() == "OCR text"
+            [message] = processor.apply_chat_template.call_args.args[0]
+            image, *text = message["content"]
+            assert image["type"] == "image"
+            assert text == [{"type": "text", "text": value} for value in expected]
+
+        backend.generate.reset_mock()
+        backend.generate.side_effect = ValueError("OCR backend failed")
+        backend_error = await post({"prompt": "Read the total."})
+        assert backend_error.status_code == 500, backend_error.text
+        assert backend_error.json() == {"detail": "OCR backend failed"}
+        backend.generate.assert_called_once()
+        report_error.assert_awaited_once_with("test", "OCR backend failed")
+        report_error.reset_mock()
+
+        processor.apply_chat_template.reset_mock()
+        backend.generate.reset_mock(side_effect=True)
+        for prompt in (False, 5, 0, [], {}, 1.5):
+            invalid = await post({"prompt": prompt})
+            assert invalid.status_code == 400, invalid.text
+            assert invalid.json() == {"detail": "`prompt` must be a string or null"}
+            report_error.assert_not_awaited()
+        processor.apply_chat_template.assert_not_called()
+        backend.generate.assert_not_called()
+
+
+@pytest.fixture
+def nemotron_rerank_predict(api_client):
+    import torch
+
+    from ...model.rerank import _install
+    from ...model.rerank.nemotron import NEMOTRON_RERANK_MODEL_NAME
+    from ...model.rerank.rerank_family import BUILTIN_RERANK_MODELS
+    from ...model.rerank.sentence_transformers.core import (
+        SentenceTransformerRerankModel,
+    )
+
+    _install()
+    family = BUILTIN_RERANK_MODELS[NEMOTRON_RERANK_MODEL_NAME][0]
+    model = SentenceTransformerRerankModel(
+        "test", "unused", family, "none", device="cpu"
+    )
+    model.batch_size = 4
+    model.batch_interval = 0
+    model._model = Mock()
+    model._model.predict.return_value = torch.tensor([-1.0, -2.0])
+    actor = ModelActor("test:123", "test:345", model, "test-rep0")  # type: ignore
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
+    api_client.model.rerank.side_effect = actor.rerank
+    return model._model.predict
+
+
+NEMOTRON_RERANK_IMAGE = (
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAAAAABX3VL4"
+    "AAAADklEQVR4nGNsYGBiYAAAApIAhPd8o1gAAAAASUVORK5CYII="
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query,document,detail",
+    [
+        pytest.param(
+            "q",
+            {"video": "video.mp4"},
+            "Nemotron reranker supports only text and image documents",
+            id="video-document",
+        ),
+        pytest.param(
+            {"image": NEMOTRON_RERANK_IMAGE},
+            "document",
+            "Nemotron reranker requires text queries",
+            id="image-query",
+        ),
+        pytest.param(
+            "q",
+            {"content": []},
+            "Nemotron reranker content must be a non-empty list",
+            id="empty-content",
+        ),
+        pytest.param(
+            "q",
+            {"content": "text"},
+            "Nemotron reranker content must be a non-empty list",
+            id="non-list-content",
+        ),
+        pytest.param(
+            "q",
+            {"content": [0]},
+            "Nemotron reranker content items must be dictionaries",
+            id="non-dict-content-item",
+        ),
+        pytest.param(
+            "q",
+            {"text": 1},
+            "Nemotron reranker text must be a string",
+            id="non-string-text",
+        ),
+        pytest.param(
+            "q",
+            {"content": [{"type": "image", "image": NEMOTRON_RERANK_IMAGE}] * 2},
+            "Nemotron reranker supports at most one image per document",
+            id="multiple-image-blocks",
+        ),
+        pytest.param(
+            "q",
+            {"image": NEMOTRON_RERANK_IMAGE, "image_url": NEMOTRON_RERANK_IMAGE},
+            "Nemotron reranker supports at most one image per document",
+            id="both-image-aliases",
+        ),
+        pytest.param(
+            "q",
+            {"image": "local.png"},
+            "Nemotron reranker image must be an image URL or data URL",
+            id="local-image",
+        ),
+        pytest.param(
+            "q",
+            {"image_url": {}},
+            "Nemotron reranker image must be an image URL or data URL",
+            id="missing-image-url",
+        ),
+        pytest.param(
+            "q",
+            {"image": "data:image/png;base64,!"},
+            "Cannot load Nemotron reranker image: Invalid base64 data URI",
+            id="invalid-base64",
+        ),
+        pytest.param(
+            "q",
+            {"image": "data:image/png;base64,YQ=="},
+            "Cannot load Nemotron reranker image: cannot identify image file",
+            id="invalid-image-bytes",
+        ),
+        pytest.param(
+            "q",
+            {"image": "http://127.0.0.1/image.png"},
+            "Cannot load Nemotron reranker image: URL must resolve only to public addresses",
+            id="private-image-url",
+        ),
+    ],
+)
+async def test_nemotron_rerank_rejects_invalid_input(
+    api_client, nemotron_rerank_predict, monkeypatch, query, document, detail
+):
+    monkeypatch.setenv("XINFERENCE_MEDIA_BLOCK_PRIVATE_ADDRESS", "true")
+    async with api_client.client as client:
+        invalid = await client.post(
+            "/v1/rerank",
+            json={"model": "test", "query": query, "documents": [document]},
+        )
+    nemotron_rerank_predict.assert_not_called()
+    assert invalid.status_code == 400, invalid.text
+    assert invalid.json()["detail"].startswith(detail)
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_nemotron_rerank_rejects_input_over_the_token_limit(api_client):
+    import torch
+
+    from ...model.rerank import _install
+    from ...model.rerank.nemotron import NEMOTRON_RERANK_MODEL_NAME
+    from ...model.rerank.rerank_family import BUILTIN_RERANK_MODELS
+    from ...model.rerank.transformers.core import NemotronTransformersRerankModel
+
+    _install()
+    family = BUILTIN_RERANK_MODELS[NEMOTRON_RERANK_MODEL_NAME][0]
+    model = NemotronTransformersRerankModel(
+        "test", "unused", family, "none", device="cpu"
+    )
+    model._processor = SimpleNamespace(
+        apply_chat_template=Mock(
+            return_value={"input_ids": torch.ones((1, 32769), dtype=torch.int64)}
+        )
+    )
+    model._model = Mock()
+    actor = ModelActor("test:123", "test:345", model, "test-rep0")  # type: ignore
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
+    api_client.model.rerank.side_effect = actor.rerank
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/rerank",
+            json={"model": "test", "query": "q", "documents": ["long document"]},
+        )
+    assert response.status_code == 400, response.text
+    assert "exceeds 32768" in response.json()["detail"]
+    model._model.assert_not_called()
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_nemotron_vllm_rerank_rejects_renderer_length_error(
+    api_client, monkeypatch
+):
+    from ...model.rerank import _install
+    from ...model.rerank.nemotron import NEMOTRON_RERANK_MODEL_NAME
+    from ...model.rerank.rerank_family import BUILTIN_RERANK_MODELS
+    from ...model.rerank.tests.test_nemotron_rerank import (
+        install_fake_vllm,
+        renderer_rejecting_long_text,
+    )
+    from ...model.rerank.vllm.core import VLLMRerankModel
+
+    install_fake_vllm(monkeypatch)
+    _install()
+    family = BUILTIN_RERANK_MODELS[NEMOTRON_RERANK_MODEL_NAME][0]
+    model = VLLMRerankModel("test", "unused", family, "none", device="cpu")
+    model._model = SimpleNamespace(
+        model_config=SimpleNamespace(max_model_len=3),
+        renderer=SimpleNamespace(
+            render_cmpl=Mock(side_effect=renderer_rejecting_long_text(3, "input_text"))
+        ),
+        encode=Mock(
+            return_value=[
+                SimpleNamespace(
+                    outputs=SimpleNamespace(score=-1.0), prompt_token_ids=[1, 1, 1]
+                )
+            ]
+        ),
+    )
+    model._tokenizer = SimpleNamespace(
+        apply_chat_template=lambda messages, **kwargs: messages[1]["content"][0]["text"]
+    )
+    actor = ModelActor("test:123", "test:345", model, "test-rep0")  # type: ignore
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
+    api_client.model.rerank.side_effect = actor.rerank
+    async with api_client.client as client:
+        rejected = await client.post(
+            "/v1/rerank",
+            json={"model": "test", "query": "q", "documents": ["one two three four"]},
+        )
+        at_limit = await client.post(
+            "/v1/rerank",
+            json={"model": "test", "query": "q", "documents": ["one two three"]},
+        )
+    assert rejected.status_code == 400, rejected.text
+    assert "maximum context length is 3" in rejected.json()["detail"]
+    assert at_limit.status_code == 200, at_limit.text
+    model._model.encode.assert_called_once()
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_nemotron_rerank_reports_only_backend_failure(
+    api_client, nemotron_rerank_predict
+):
+    body = {"model": "test", "query": "q", "documents": ["text"]}
+    report_error = api_client.api._report_error_event
+    async with api_client.client as client:
+        empty = await client.post("/v1/rerank", json={**body, "documents": []})
+        assert empty.status_code == 200, empty.text
+        assert empty.json()["results"] == []
+        nemotron_rerank_predict.assert_not_called()
+
+        invalid_query = await client.post(
+            "/v1/rerank",
+            json={**body, "documents": [], "query": {"image": NEMOTRON_RERANK_IMAGE}},
+        )
+        assert invalid_query.status_code == 400, invalid_query.text
+        assert invalid_query.json() == {
+            "detail": "Nemotron reranker requires text queries and text/image documents"
+        }
+
+        image_doc = {"text": "page", "image_url": {"url": NEMOTRON_RERANK_IMAGE}}
+        image_body = {
+            **body,
+            "documents": ["text", image_doc],
+            "return_documents": True,
+        }
+        valid = await client.post("/v1/rerank", json=image_body)
+        assert valid.status_code == 200, valid.text
+        assert valid.json()["results"] == [
+            {"index": 0, "relevance_score": -1.0, "document": {"text": "text"}},
+            {"index": 1, "relevance_score": -2.0, "document": {"text": image_doc}},
+        ]
+        nemotron_rerank_predict.assert_called_once()
+        nemotron_rerank_predict.reset_mock()
+
+        with patch(
+            "PIL.ImageOps.exif_transpose", side_effect=SyntaxError("bad metadata")
+        ):
+            invalid_image = await client.post("/v1/rerank", json=image_body)
+        assert invalid_image.status_code == 400, invalid_image.text
+        assert invalid_image.json() == {
+            "detail": "Cannot load Nemotron reranker image: bad metadata"
+        }
+        nemotron_rerank_predict.assert_not_called()
+        report_error.assert_not_awaited()
+
+        nemotron_rerank_predict.side_effect = ValueError("encoder failed")
+        failed = await client.post("/v1/rerank", json=body)
+        assert failed.status_code == 500, failed.text
+        assert failed.json() == {"detail": "encoder failed"}
+        nemotron_rerank_predict.assert_called_once()
+        report_error.assert_awaited_once_with("test", "encoder failed")
 
 
 @pytest.mark.asyncio
@@ -341,6 +688,217 @@ async def test_form_backend_value_errors_remain_500(api_client, path, handler, f
     assert response.json() == {"detail": "backend failure"}
 
 
+@pytest.fixture(
+    params=[
+        ("MiniMax-H3-Image", MiniMaxH3DiffusersImageModel),
+        ("flux-3-image-klein", Flux3ImageModel),
+    ],
+    ids=["minimax-h3", "flux-3"],
+)
+def modular_image_pipeline(api_client, request):
+    model_name, model_cls = request.param
+    families = {}
+    load_model_family_from_json(f"models/{model_name}.json", families)
+    model = model_cls("test", "unused", families[model_name][0], device="cpu")
+    pipeline = model._model = Mock(
+        blocks=SimpleNamespace(
+            input_names={"prompt", "image", "width", "height", "num_inference_steps"}
+        ),
+        return_value=[Image.new("RGB", (1, 1))],
+    )
+    actor = ModelActor("test:123", "test:345", model, "test-rep0")  # type: ignore
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
+    actor._get_progress_tracker_ref = AsyncMock()
+    api_client.model.text_to_image.side_effect = actor.text_to_image
+    api_client.model.image_to_image.side_effect = actor.image_to_image
+    supervisor = api_client.api._get_supervisor_ref.return_value
+    supervisor.describe_model.return_value = {"model_name": model_name}
+    return pipeline
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "operation,upload",
+    [("generations", None), ("variations", "image"), ("edits", "images")],
+)
+async def test_modular_image_request_validation(
+    api_client, modular_image_pipeline, operation, upload
+):
+    pipeline = modular_image_pipeline
+    path = f"/v1/images/{operation}"
+
+    async def post(client, **options):
+        body = {"model": "test", "prompt": "a fox", "response_format": "b64_json"}
+        body.update(options)
+        if upload is None:
+            return await client.post(path, json=body)
+        return await client.post(path, data=body, files=_uploads([upload]))
+
+    report_error = api_client.api._report_error_event
+    async with api_client.client as client:
+        success = await post(client)
+        assert success.status_code == 200, success.text
+        [image] = success.json()["data"]
+        assert image["b64_json"]
+        pipeline.assert_called_once()
+
+        pipeline.reset_mock()
+        pipeline.side_effect = ValueError("modular pipeline failed")
+        failed = await post(client, size="768X512", n=2)
+        assert failed.status_code == 500, failed.text
+        assert failed.json() == {"detail": "modular pipeline failed"}
+        pipeline.assert_called_once()
+        report_error.assert_awaited_once_with("test", "modular pipeline failed")
+
+        pipeline.reset_mock(side_effect=True)
+        report_error.reset_mock()
+        zero_size = "0*0" if operation == "edits" else "0x0"
+        count = -1 if operation == "edits" else 0
+        for options, detail in (
+            ({"size": "abc"}, "Invalid image size: 'abc'"),
+            ({"size": "0x0"}, f"Invalid image size: {zero_size!r}"),
+            ({"n": count}, "n must be a positive integer"),
+        ):
+            response = await post(client, **options)
+            assert response.status_code == 400, response.text
+            assert response.json() == {"detail": detail}
+
+    pipeline.assert_not_called()
+    report_error.assert_not_awaited()
+
+
+def _stub_diffusers_model(api_client):
+    """Route image calls through a real ModelActor and DiffusionModel."""
+    import contextlib
+
+    from ...model.image.stable_diffusion.core import DiffusionModel
+
+    families: dict = {}
+    load_model_family_from_json("models/FLUX.1-schnell.json", families)
+    model = DiffusionModel("test", model_spec=families["FLUX.1-schnell"][0])
+    model._model = Mock()
+    model._get_model = Mock(return_value=model._model)
+    model._get_latents = Mock(return_value=None)
+    model._patch_prepare_latents = Mock(return_value=contextlib.nullcontext())
+    call_model = model._call_model = Mock(
+        return_value={"created": 0, "data": [{"b64_json": "x"}]}
+    )
+    actor = ModelActor("test:123", "test:345", model, "test-rep0")  # type: ignore
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
+    actor._get_progress_tracker_ref = AsyncMock()
+    for method in ("text_to_image", "image_to_image", "inpainting"):
+        getattr(api_client.model, method).side_effect = getattr(actor, method)
+    supervisor = api_client.api._get_supervisor_ref.return_value
+    supervisor.describe_model.return_value = {"model_name": "FLUX.1-schnell"}
+    return call_model
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "operation,uploads",
+    [
+        ("generations", None),
+        ("variations", ("image",)),
+        ("inpainting", ("image", "mask_image")),
+        ("edits", ("image",)),
+    ],
+)
+async def test_diffusers_image_size_validation(api_client, operation, uploads):
+    call_model = _stub_diffusers_model(api_client)
+    path = f"/v1/images/{operation}"
+
+    async def post(client, size):
+        body = {"model": "test", "prompt": "a fox", "size": size}
+        if uploads is None:
+            return await client.post(path, json=body)
+        return await client.post(path, data=body, files=_uploads(uploads))
+
+    async with api_client.client as client:
+        success = await post(client, "512x768")
+        assert success.status_code == 200, success.text
+        kwargs = call_model.call_args.kwargs
+        assert (kwargs["width"], kwargs["height"]) == (512, 768)
+
+        call_model.reset_mock()
+        for size in ("abc", "1024", "512x512x2", "-512x512"):
+            response = await post(client, size)
+            assert response.status_code == 400, response.text
+            expected = size.replace("x", "*") if operation == "edits" else size
+            assert response.json() == {"detail": f"Invalid image size: {expected!r}"}
+
+    call_model.assert_not_called()
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_diffusers_null_image_size(api_client):
+    call_model = _stub_diffusers_model(api_client)
+    body = {"model": "test", "prompt": "a fox"}
+
+    async with api_client.client as client:
+        response = await client.post("/v1/images/generations", json=body)
+        assert response.status_code == 200, response.text
+        kwargs = call_model.call_args.kwargs
+        assert (kwargs["width"], kwargs["height"]) == (1024, 1024)
+
+        call_model.reset_mock()
+        response = await client.post(
+            "/v1/images/generations", json={**body, "size": None}
+        )
+        assert response.status_code == 400, response.text
+        assert response.json() == {"detail": "Invalid image size: None"}
+
+    call_model.assert_not_called()
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "size,model_error,origin,message",
+    [
+        ("abc", None, "CLIENT", "Invalid image size: 'abc'"),
+        ("512x768", RuntimeError("pipeline failed"), "MODEL_GENERATOR", None),
+    ],
+)
+async def test_diffusers_streamed_image_edit_failure_origin(
+    api_client, monkeypatch, size, model_error, origin, message
+):
+    from .. import restful_api as restful_api_module
+    from ..streaming_outcome import FailureOrigin
+
+    call_model = _stub_diffusers_model(api_client)
+    call_model.side_effect = model_error
+    report = Mock(wraps=restful_api_module.report_stream_failure)
+    monkeypatch.setattr(restful_api_module, "report_stream_failure", report)
+    body = {"model": "test", "prompt": "a fox", "size": size, "stream": "true"}
+
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/images/edits", data=body, files=_uploads(("image",))
+        )
+
+    assert response.status_code == 200, response.text
+    error_events = [
+        json.loads(line[len("data: ") :])
+        for event in response.text.split("\r\n\r\n")
+        if event.startswith("event: error")
+        for line in event.split("\r\n")
+        if line.startswith("data: ")
+    ]
+    assert len(error_events) == 1
+    assert error_events[0]["type"] == "image_edit_error"
+    report.assert_called_once()
+    assert report.call_args.args[2] is getattr(FailureOrigin, origin)
+    if message is None:
+        call_model.assert_called_once()
+        assert error_events[0]["error"] == str(model_error)
+    else:
+        call_model.assert_not_called()
+        assert error_events[0]["error"] == message
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("path,handler,payload,required", JSON_KWARGS_ENDPOINTS)
 @pytest.mark.parametrize("kwargs", [None, "{}", '{"seed": 7}'])
@@ -505,6 +1063,38 @@ async def test_undecodable_token_ids_only_fail_their_own_request(api_client):
     assert good.status_code == 200, good.text
     assert json.loads(good.content)["data"][0]["embedding"] == [11.0]
     assert engine.batches == [["hello world"]]
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "engine_class",
+    ["TransformersNemotronEmbeddingModel", "SentenceTransformerNemotronEmbeddingModel"],
+)
+async def test_nemotron_undecodable_token_ids_only_fail_their_own_request(
+    api_client, engine_class
+):
+    import torch
+
+    from ...model.embedding import nemotron
+    from ...model.embedding.embed_family import match_embedding
+
+    family = match_embedding("Nemotron-3.5-Embed-1B-BF16", "pytorch", "none")
+    engine = getattr(nemotron, engine_class)(
+        "test", "unused", family, batch_interval=0.2
+    )
+    engine._encode_samples = Mock(return_value=([torch.tensor([3.0, 4.0])], [2]))
+    # 151000 is a Qwen id that cl100k_base cannot decode.
+    bad, good = await _post_concurrently(
+        api_client, engine, [[9906, 151000], [[9906, 1917]]]
+    )
+    assert bad.status_code == 400, bad.text
+    assert "151000" in bad.json()["detail"]
+    assert good.status_code == 200, good.text
+    assert json.loads(good.content)["data"][0]["embedding"] == pytest.approx([0.6, 0.8])
+    # Only the valid request reaches the shared batch.
+    engine._encode_samples.assert_called_once()
+    assert engine._encode_samples.call_args.args[0] == [{"text": "Hello world"}]
     api_client.api._report_error_event.assert_not_awaited()
 
 

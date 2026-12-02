@@ -117,6 +117,38 @@ Developing Real-world AI Applications with Xinference
     model.text_to_video("")
 
 
+  .. code-tab:: python Decision
+
+    from xinference.client import Client
+
+    client = Client("http://localhost:9997")
+    model = client.get_model("MODEL_UID")
+
+    answer = model.decide(
+        state="I was charged twice for my order.",
+        questions={
+            "team": {
+                "type": "choice",
+                "instructions": "Which team should handle the ticket?",
+                "criteria": {
+                    "billing": "Payments and refunds",
+                    "shipping": "Delivery issues",
+                },
+            },
+        },
+    )
+    print(answer)
+
+  .. code-tab:: python 3D
+
+    from xinference.client import Client
+
+    client = Client("http://localhost:9997")
+    model = client.get_model("MODEL_UID")
+
+    model.image_to_mesh("reference.png", output_path="mesh.glb")
+
+
 Getting Started
 ---------------
 
@@ -212,6 +244,21 @@ Explore the API
       :link-type: ref
 
       Learn how to generate video with Xinference.
+
+.. grid:: 2
+
+    .. grid-item-card::  Decision Models
+      :link: decision_models
+      :link-type: ref
+
+      Use text or images to answer yes-or-no questions, choose an option, or return a score.
+
+    .. grid-item-card::  3D Model Generation
+      :link: 3d
+      :link-type: ref
+
+      Generate a GLB mesh from a reference image.
+
 
 .. grid:: 2
 

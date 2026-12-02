@@ -103,7 +103,7 @@ export function getNGpuOptions(
   if ([ModelType.LLM, ModelType.Image].includes(modelType)) {
     return gpuAvailable > 0 ? ['auto', 'CPU', ...range(1, gpuAvailable)] : ['auto', 'CPU'];
   }
-  if (supportsRecommendation) {
+  if (supportsRecommendation || [ModelType.ThreeD, ModelType.Decision].includes(modelType)) {
     // A zero GPU count does not rule out Metal/MLX on Apple Silicon.
     return gpuAvailable > 0 ? ['auto', 'GPU', 'CPU'] : ['auto', 'CPU'];
   }
@@ -515,7 +515,36 @@ export default function LaunchDialog({
     };
   }, [gpuAvailable, modelType, supportsRecommendation, form, nGpuValue, workerOptions]);
 
+  const decisionHubs = useMemo(() => {
+    if (
+      modelType !== ModelType.Decision ||
+      !modelEngineValue ||
+      !modelFormatValue ||
+      !quantizationValue
+    ) {
+      return [];
+    }
+    return Array.from(
+      new Set(
+        (model?.modelSpecs || [])
+          .filter(
+            (spec) =>
+              Array.isArray(spec.engines) &&
+              spec.engines.includes(modelEngineValue) &&
+              spec.model_format === modelFormatValue &&
+              spec.quantization === quantizationValue
+          )
+          .map((spec) => toOptionValue(spec.model_hub))
+          .filter(Boolean)
+      )
+    );
+  }, [modelType, model?.modelSpecs, modelEngineValue, modelFormatValue, quantizationValue]);
+
   const downloadHubOptions = useMemo(() => {
+    if (decisionHubs.length > 0) {
+      const hubs = decisionHubs.length === 1 ? decisionHubs : ['auto', ...decisionHubs];
+      return hubs.map((hub) => ({ label: hub, value: hub }));
+    }
     const allSpecHubs = Array.from(
       new Set(
         (model?.modelSpecs || []).map((spec) => toOptionValue(spec.model_hub)).filter(Boolean)
@@ -543,7 +572,17 @@ export default function LaunchDialog({
       label: item,
       value: item,
     }));
-  }, [model?.download_hubs, model?.modelSpecs, modelEngineValue]);
+  }, [decisionHubs, model?.download_hubs, model?.modelSpecs, modelEngineValue]);
+  const downloadHubValue = toOptionValue(useWatch('download_hub', form));
+  useEffect(() => {
+    if (
+      decisionHubs.length &&
+      !downloadHubOptions.some((option) => option.value === downloadHubValue)
+    ) {
+      form.setFieldValue('download_hub', downloadHubOptions[0].value);
+    }
+  }, [decisionHubs, downloadHubOptions, downloadHubValue, form]);
+
   const downloadHubOptionsRef = useRef(downloadHubOptions);
   const downloadHubTouchedRef = useRef(false);
   const downloadHubFieldProps = useMemo(
@@ -640,7 +679,7 @@ export default function LaunchDialog({
       'quantization',
       quantizationValue,
       quantizationOptions,
-      modelType === ModelType.Audio
+      modelType === ModelType.Audio || modelType === ModelType.Decision
     );
   }, [form, modelFormatValue, modelType, quantizationOptions, quantizationValue]);
 
@@ -704,6 +743,117 @@ export default function LaunchDialog({
           modelUid={modelUidValue}
         />
       ),
+    },
+  ];
+
+  const engineModelFields: LaunchFieldConfig[] = [
+    {
+      name: 'model_uid',
+      type: 'input',
+      label: t('launchModel.modelUid'),
+      placeholder: t('launchModel.modelUidPlaceholder'),
+    },
+    {
+      name: 'model_engine',
+      type: 'select',
+      label: t('launchModel.modelEngine'),
+      rules: [{ required: true }],
+      fieldProps: { options: modelEngineOptions },
+    },
+    ...(modelType === ModelType.Decision
+      ? ([
+          {
+            name: 'model_format',
+            type: 'select',
+            label: t('launchModel.modelFormat'),
+            rules: [{ required: true }],
+            disabled: !modelEngineValue,
+            fieldProps: { options: modelFormatOptions },
+          },
+          {
+            name: 'quantization',
+            type: 'select',
+            label: t('launchModel.quantization'),
+            rules: [{ required: true }],
+            disabled: !modelFormatValue,
+            fieldProps: { options: quantizationOptions },
+          },
+        ] satisfies LaunchFieldConfig[])
+      : []),
+    {
+      name: 'replica',
+      type: 'input',
+      label: t('launchModel.replica'),
+      rules: [
+        {
+          pattern: /^[1-9]\d*$/,
+          message: t('launchModel.enterIntegerGreaterThanZero'),
+        },
+      ],
+      fieldProps: { type: 'number', min: 1 },
+    },
+    ...replicaPlacementFields,
+    {
+      name: 'n_gpu',
+      type: 'select',
+      label: t('launchModel.nGPUDevice'),
+      fieldProps: nGpuFieldProps,
+    },
+    {
+      name: 'gpu_idx',
+      type: 'input',
+      label: t('launchModel.GPUIdx'),
+      placeholder: t('launchModel.GPUIdxPlaceholder'),
+      rules: [
+        {
+          pattern: GPU_IDX_PATTERN,
+          message: t('launchModel.enterCommaSeparatedNumbers'),
+        },
+      ],
+      show: nGpuValue === 'GPU',
+    },
+    {
+      name: 'download_hub',
+      type: 'select',
+      label: t('launchModel.downloadHub'),
+      placeholder: t('launchModel.downloadHubPlaceholder'),
+      fieldProps: downloadHubFieldProps,
+    },
+    {
+      name: 'request_limits',
+      type: 'input',
+      label: t('launchModel.requestLimits'),
+      placeholder: t('launchModel.requestLimitsPlaceholder'),
+      rules: [
+        {
+          pattern: /^[1-9]\d*$/,
+          message: t('launchModel.enterIntegerGreaterThanZero'),
+        },
+      ],
+      fieldProps: { type: 'number', min: 1 },
+      normalize: (v) => (v === '' ? undefined : Number(v)),
+    },
+    {
+      name: 'worker_ip',
+      type: 'multi-select',
+      label: t('launchModel.workerIp'),
+      placeholder: t('launchModel.workerIpPlaceholder'),
+      colSpan: 2,
+      fieldProps: workerIpFieldProps,
+      normalize: (v) => v || undefined,
+    },
+    {
+      name: 'model_path',
+      type: 'input',
+      label: t('launchModel.modelPath'),
+      placeholder: t('launchModel.modelPathPlaceholder'),
+      colSpan: 2,
+    },
+    {
+      name: 'collapsibleConfig',
+      type: 'custom',
+      colSpan: 2,
+      content: <CollapsibleConfig form={form} modelType={modelType} />,
     },
   ];
 
@@ -1468,6 +1618,8 @@ export default function LaunchDialog({
         content: <CollapsibleConfig form={form} modelType={modelType} />,
       },
     ],
+    [ModelType.ThreeD]: engineModelFields,
+    [ModelType.Decision]: engineModelFields,
     [ModelType.Video]: [
       {
         name: 'model_uid',
@@ -2134,12 +2286,7 @@ export default function LaunchDialog({
   const initialValues = {
     model_name: model?.model_name,
     model_type: modelType,
-    n_gpu:
-      supportsRecommendation || modelType === ModelType.Image
-        ? 'auto'
-        : gpuAvailable === 0
-          ? 'CPU'
-          : 'GPU',
+    n_gpu: getNGpuOptions(modelType, gpuAvailable, supportsRecommendation)[0],
     n_gpu_layers: -1,
     replica: 1,
     replica_placement_mode: 'auto' as const,

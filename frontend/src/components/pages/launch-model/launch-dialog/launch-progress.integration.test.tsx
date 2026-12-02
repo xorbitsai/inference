@@ -9,7 +9,7 @@ import type { Root } from 'react-dom/client';
 import type { FormInstance } from '@/types/form';
 import type { DownloadProgressFile } from '@/types/services';
 import type { Locale } from '@/types/common';
-import type { CatalogModel } from '../types';
+import type { CatalogModel, RequestModelType } from '../types';
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost' });
 Object.assign(globalThis, {
@@ -120,6 +120,7 @@ async function tick() {
 async function renderDialog(
   visibleModel: CatalogModel | null = model,
   locale: Locale = 'en',
+  modelType: RequestModelType = ModelType.LLM,
   authenticated = false
 ) {
   localStorage.setItem('app_locale', locale);
@@ -129,7 +130,7 @@ async function renderDialog(
         <I18nProvider key={locale} initialLocale={locale}>
           <LaunchDialog
             model={visibleModel ?? undefined}
-            modelType={ModelType.LLM}
+            modelType={modelType}
             gpuAvailable={1}
             onOpenChange={(open) => {
               closed = !open;
@@ -724,7 +725,7 @@ for (const transition of ['replacement', 'same-user-login', 'rotation'] as const
         '.signature';
       window.localStorage.setItem('token', token(1));
       window.localStorage.setItem('xinference_auth_session', 'launch-A');
-      await renderDialog(model, 'en', true);
+      await renderDialog(model, 'en', ModelType.LLM, true);
       const history = require('./launch-history') as typeof import('./launch-history');
       const keyA = history.getLaunchHistoryContext(true).storageKey!;
       const rows: Record<string, unknown>[] = [];
@@ -803,3 +804,97 @@ for (const transition of ['replacement', 'same-user-login', 'rotation'] as const
     }
   );
 }
+it('launches a Decision checkpoint with the selected quantization', async () => {
+  const get = request.get;
+  const post = request.post;
+  let payload: Record<string, unknown> | undefined;
+  request.get = (async (url: string) => {
+    if (url.startsWith('/v1/engines/decision/')) {
+      return {
+        vLLM: [
+          { model_format: 'pytorch', model_size_in_billions: 0.6, quantizations: ['none'] },
+          { model_format: 'pytorch', model_size_in_billions: 0.6, quantizations: ['fp8-online'] },
+        ],
+      };
+    }
+    return get(url);
+  }) as typeof request.get;
+  request.post = ((url: string, data: Record<string, unknown>) => {
+    if (url === '/v1/models') payload = data;
+    return post(url, data);
+  }) as typeof request.post;
+  await renderDialog(
+    { ...model, model_name: 'd3-edge', abilities: ['decision'] },
+    'en',
+    ModelType.Decision
+  );
+  await act(async () => form.setFieldValue('model_engine', 'vLLM'));
+  assert.equal(form.getFieldValue('model_format'), 'pytorch');
+  assert.equal(form.getFieldValue('quantization'), 'none');
+  const field = Array.from(document.querySelectorAll('label')).find((label) =>
+    label.textContent?.startsWith('Quantization')
+  );
+  const trigger = field?.parentElement?.querySelector<HTMLElement>('.h-9');
+  assert.ok(trigger, 'Decision launch must show a quantization selector');
+  await act(async () => trigger.click());
+  const fp8 = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('[data-slot="select-option"]')
+  ).find((option) => option.textContent === 'fp8-online');
+  assert.ok(fp8);
+  await act(async () => fp8.click());
+  await act(async () =>
+    document
+      .querySelector('form')!
+      .dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }))
+  );
+  assert.equal(payload?.model_type, 'decision');
+  assert.equal(payload?.model_format, 'pytorch');
+  assert.equal(payload?.quantization, 'fp8-online');
+});
+
+it('uses the available hub when the selected Decision quantization has a single source', async () => {
+  const get = request.get;
+  request.get = (async (url: string) => {
+    if (url.startsWith('/v1/engines/decision/')) {
+      return {
+        vLLM: [{ model_format: 'pytorch', quantizations: ['none'] }],
+        'llama.cpp': [{ model_format: 'gguf', quantizations: ['Q4_K_M'] }],
+      };
+    }
+    return get(url);
+  }) as typeof request.get;
+  await renderDialog(
+    {
+      ...model,
+      model_name: 'clef-flash',
+      abilities: ['decision'],
+      download_hubs: ['modelscope', 'huggingface'],
+      modelSpecs: [
+        {
+          model_format: 'pytorch',
+          model_size_in_billions: 9,
+          model_uri: '',
+          quantization: 'none',
+          engines: ['vLLM'],
+          model_hub: 'modelscope',
+        },
+        {
+          model_format: 'gguf',
+          model_size_in_billions: 9,
+          model_uri: '',
+          quantization: 'Q4_K_M',
+          engines: ['llama.cpp'],
+          model_hub: 'huggingface',
+        },
+      ],
+    },
+    'en',
+    ModelType.Decision
+  );
+  await act(async () => form.setFieldValue('model_engine', 'vLLM'));
+  assert.equal(form.getFieldValue('download_hub'), 'modelscope');
+  await act(async () => form.setFieldValue('model_engine', 'llama.cpp'));
+  assert.equal(form.getFieldValue('model_format'), 'gguf');
+  assert.equal(form.getFieldValue('quantization'), 'Q4_K_M');
+  assert.equal(form.getFieldValue('download_hub'), 'huggingface');
+});

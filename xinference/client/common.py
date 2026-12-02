@@ -15,11 +15,15 @@
 import base64
 import json
 import os
-from typing import Any, AsyncIterator, Iterator, Union
+from contextlib import contextmanager
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from typing import IO, Any, AsyncIterator, Iterator, Union
 
 # (connect, read) seconds for fetching an image URL, as used by the server.
 # The read timeout limits inactivity, not the total download time.
 IMAGE_DOWNLOAD_TIMEOUT = (10, 30)
+MESH_DOWNLOAD_CHUNK_SIZE = 64 * 1024
 
 
 def normalize_endpoint(endpoint: str) -> str:
@@ -36,6 +40,21 @@ def read_file_input(value: Union[str, bytes]) -> bytes:
         with open(value, "rb") as f:
             return f.read()
     return value
+
+
+@contextmanager
+def mesh_output_file(path: Path) -> Iterator[IO[bytes]]:
+    """Publish a downloaded mesh only after its response has been read."""
+    temporary = NamedTemporaryFile(
+        dir=path.parent, prefix=".xinference-mesh-", suffix=".part", delete=False
+    )
+    temporary_path = Path(temporary.name)
+    try:
+        with temporary:
+            yield temporary.file
+        temporary_path.replace(path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
 
 
 def encode_world_reference(reference: Union[str, bytes], media_type: str) -> str:

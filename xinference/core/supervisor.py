@@ -18,6 +18,7 @@ import inspect
 import itertools
 import json
 import os
+import re
 import signal
 import time
 import typing
@@ -28,6 +29,7 @@ from contextlib import aclosing, asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from logging import getLogger
+from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -65,6 +67,7 @@ from ..constants import (
     XINFERENCE_LIST_MODELS_DEBOUNCE_SECONDS,
     XINFERENCE_LIST_MODELS_PER_WORKER_TIMEOUT,
     XINFERENCE_MODEL_GPU_MEMORY_CACHE_TTL,
+    XINFERENCE_SYSTEM_SETTINGS_PATH,
     XINFERENCE_TOKEN_ROUTER_AGENT_MONITOR_SECONDS,
     XINFERENCE_TOKEN_ROUTER_AGENT_OFFLINE_SECONDS,
     XINFERENCE_TOKEN_ROUTER_AGENT_SUSPECT_SECONDS,
@@ -81,6 +84,7 @@ from ..model.utils import (
     get_engine_params_by_name_with_virtual_env,
 )
 from ..types import PeftModelConfig
+from .autostart import ASSISTANT_AUTOSTART_HOLD_ENV, assistant_autostart_owner
 from .cache_metadata import get_model_version_infos, tag_model_type
 from .download_task_store import (
     ACTIVE_DOWNLOAD_STATUSES,
@@ -103,6 +107,7 @@ from .utils import (
     assign_replica_gpu,
     build_replica_model_uid,
     gen_random_string,
+    is_cpu_only_model,
     is_valid_model_uid,
     iter_replica_model_uid,
     log_async,
@@ -110,6 +115,7 @@ from .utils import (
     normalize_n_worker,
     parse_model_version,
     parse_replica_model_uid,
+    validate_cpu_only_placement,
 )
 from .virtual_env_manager import VirtualEnvConflictError
 from .worker_registry import (
@@ -506,6 +512,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         self._autostart_store_lock = asyncio.Lock()
         self._autostart_wakeup_event = asyncio.Event()
         self._autostart_model_states: Dict[str, Dict[str, Any]] = {}
+        self._assistant_autostart_replacement: Optional[Tuple[str, str]] = None
+        if hold := os.environ.get(ASSISTANT_AUTOSTART_HOLD_ENV):
+            uid, owner = json.loads(hold)
+            self._assistant_autostart_replacement = (uid, owner)
         from .launch_history_store import create_launch_history_store
 
         self._launch_history_store = create_launch_history_store(
@@ -1437,6 +1447,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             register_audio,
             unregister_audio,
         )
+        from ..model.decision.custom import (
+            CustomDecisionFamily,
+            generate_decision_description,
+            register_decision,
+            unregister_decision,
+        )
         from ..model.embedding import (
             CustomEmbeddingModelFamilyV2,
             generate_embedding_description,
@@ -1469,6 +1485,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         )
 
         self._custom_register_type_to_cls: Dict[str, Tuple] = {  # type: ignore
+            "decision": (
+                CustomDecisionFamily,
+                register_decision,
+                unregister_decision,
+                generate_decision_description,
+            ),
             "LLM": (
                 CustomLLMFamilyV2,
                 register_llm,
@@ -1683,7 +1705,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     async def _run_autostart_once(self) -> Optional[float]:
         async with self._autostart_lock:
             try:
-                entries = await self._load_autostart_entries()
+                entries = await self._load_autostart_entries(for_launch=True)
             except Exception:
                 logger.exception("Failed to load autostart entries.")
                 return None
@@ -1715,20 +1737,47 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             return min(retry_delays) if retry_delays else None
 
     async def _load_autostart_entries(
-        self, username: Optional[str] = None
+        self, username: Optional[str] = None, *, for_launch: bool = False
     ) -> List[Dict[str, Any]]:
+        from .assistant_settings import (
+            assistant_default_reservations,
+            assistant_preferences,
+        )
         from .autostart import normalize_autostart_model_entry
 
         async with self._autostart_store_lock:
             raw_entries = await self._run_in_executor(
                 self._launch_history_store.list_autostart, username
             )
+            replacement = self._assistant_autostart_replacement if for_launch else None
+            preferences = (
+                assistant_preferences(Path(XINFERENCE_SYSTEM_SETTINGS_PATH))
+                if for_launch
+                else {}
+            )
+        suspended = (
+            assistant_default_reservations(preferences)
+            if preferences.get("reuse_model_uid")
+            else ()
+        )
         entries = []
         for raw_entry in raw_entries:
             try:
-                entries.append(
-                    normalize_autostart_model_entry(raw_entry, allow_internal=True)
-                )
+                entry = normalize_autostart_model_entry(raw_entry, allow_internal=True)
+                setup_id = raw_entry.get("_assistant_setup_id")
+                launch = entry["launch"]
+                if (
+                    setup_id is not None
+                    and (launch["model_uid"], setup_id) in suspended
+                ) or (
+                    replacement is not None
+                    and launch["model_uid"] == replacement[0]
+                    and assistant_autostart_owner(launch, setup_id) == replacement[1]
+                ):
+                    continue
+                if for_launch and setup_id is not None:
+                    entry["_assistant_setup_id"] = setup_id
+                entries.append(entry)
             except ValueError:
                 logger.exception("Skip invalid autostart entry: %s", raw_entry)
         return entries
@@ -1919,6 +1968,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             }
         )
         try:
+            setup_id = entry.get("_assistant_setup_id")
+            if setup_id is not None:
+                launch = {**launch, "_assistant_setup_id": setup_id}
             launched_uid = await self._launch_autostart_model(launch)
             state.update(
                 {
@@ -1986,24 +2038,234 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             )
         return {"models": models}
 
+    async def get_assistant_model_settings(self, model_uid: str) -> Dict[str, Any]:
+        entry = next(
+            (
+                entry
+                for entry in await self._load_autostart_entries()
+                if entry["launch"]["model_uid"] == model_uid
+            ),
+            None,
+        )
+        if entry is None:
+            return {"status": "unmanaged"}
+        launch = entry["launch"]
+        state = self._autostart_model_states.get(model_uid, {})
+        status = await self._get_autostart_model_status(model_uid)
+        return {
+            "model_name": launch["model_name"],
+            "size": launch.get("model_size_in_billions"),
+            "context_window": launch.get("n_ctx"),
+            "status": (
+                "ready"
+                if status == LaunchStatus.READY.name
+                else "error" if state.get("status") == "error" else "starting"
+            ),
+            "detail": state.get("last_error") or state.get("message"),
+        }
+
+    async def list_assistant_reusable_models(
+        self, dedicated_uid: str
+    ) -> Dict[str, Dict]:
+        candidates = {
+            uid: model
+            for uid, model in (await self.list_models()).items()
+            if uid != dedicated_uid
+            and model.get("model_type") == "LLM"
+            and {"chat", "tools"}.issubset(model.get("model_ability") or [])
+        }
+        statuses = await asyncio.gather(
+            *(self._get_autostart_model_status(uid) for uid in candidates)
+        )
+        return {
+            uid: {
+                "model_name": candidates[uid].get("model_name", uid),
+                "model_uid": uid,
+            }
+            for uid, status in zip(candidates, statuses)
+            if status == LaunchStatus.READY.name
+        }
+
+    async def reconcile_assistant_default(
+        self, model_uid: str, reuse_uid: Optional[str], setup_id: Optional[str]
+    ) -> None:
+        from .assistant_settings import (
+            assistant_default_reservations,
+            assistant_preferences,
+            update_assistant_preferences,
+        )
+        from .autostart import DEFAULT_MAX_RETRIES
+
+        path = Path(XINFERENCE_SYSTEM_SETTINGS_PATH)
+        async with self._autostart_lock:
+            async with self._autostart_store_lock:
+                preferences = assistant_preferences(path)
+                current, pending = assistant_default_reservations(preferences)
+                if pending[1] is not None or (
+                    current[1] is not None and current != (model_uid, setup_id)
+                ):
+                    raise ValueError(
+                        "Assistant setup changed. Refresh its settings and try again."
+                    )
+                rearm_default = False
+                if reuse_uid is None and setup_id is not None:
+                    state = self._autostart_model_states.get(model_uid, {})
+                    attempts = state.get("attempts", 0)
+                    if attempts:
+                        entries = await self._run_in_executor(
+                            self._launch_history_store.list_autostart, None
+                        )
+                        # An ordinary autostart entry may have taken over this UID.
+                        rearm_default = any(
+                            entry.get("_assistant_setup_id") == setup_id
+                            and entry["launch"]["model_uid"] == model_uid
+                            and attempts
+                            >= entry.get("max_retries", DEFAULT_MAX_RETRIES)
+                            for entry in entries
+                        )
+                await asyncio.to_thread(
+                    update_assistant_preferences,
+                    path,
+                    dedicated_model_uid=model_uid,
+                    dedicated_setup_id=setup_id,
+                    pending_dedicated_model_uid=None,
+                    pending_dedicated_setup_id=None,
+                    reuse_model_uid=reuse_uid,
+                )
+                if rearm_default:
+                    self._autostart_model_states.pop(model_uid, None)
+            if (
+                reuse_uid
+                and setup_id
+                and await self.terminate_model(model_uid, assistant_setup_id=setup_id)
+            ):
+                self._autostart_model_states.pop(model_uid, None)
+        self._schedule_autostart()
+
     async def upsert_autostart_model(
         self, entry: Dict[str, Any], username: str = ""
     ) -> Dict[str, Any]:
-        from .autostart import normalize_autostart_model_entry
+        from .assistant_settings import (
+            assistant_default_reservations,
+            assistant_preferences,
+            update_assistant_preferences,
+        )
+        from .autostart import normalize_autostart_model_entry, normalize_launch_payload
+        from .launch_history_store import AssistantAutostartConflict
 
         normalized_entry = normalize_autostart_model_entry(entry)
         model_uid = normalized_entry["launch"]["model_uid"]
+        setup_id = entry.get("_assistant_setup_id")
         async with self._autostart_store_lock:
-            await self._run_in_executor(
-                self._launch_history_store.upsert_autostart,
-                normalized_entry,
-                username,
-            )
+            if setup_id is None:
+                await self._run_in_executor(
+                    self._launch_history_store.upsert_autostart,
+                    normalized_entry,
+                    username,
+                )
+            else:
+                if (
+                    not isinstance(setup_id, str)
+                    or not re.fullmatch(r"[a-f0-9]{32}", setup_id)
+                    or not normalized_entry["enabled"]
+                ):
+                    raise ValueError("Invalid assistant autostart reservation.")
+                claim = getattr(
+                    self._launch_history_store, "claim_assistant_autostart", None
+                )
+                if claim is None:
+                    raise ValueError(
+                        "This launch history store does not support assistant autostart reservation."
+                    )
+                previous_launch = entry.get("_assistant_previous_launch")
+                previous_setup_id = entry.get("_assistant_previous_setup_id")
+                previous_uid = model_uid
+                if previous_launch is not None:
+                    previous_launch = normalize_launch_payload(previous_launch)
+                    previous_uid = previous_launch["model_uid"]
+                    if previous_uid != model_uid:
+                        # The prior reservation identifies the source of a
+                        # pause, not an entry this claim may replace.
+                        previous_launch = None
+                path = Path(XINFERENCE_SYSTEM_SETTINGS_PATH)
+                preferences = assistant_preferences(path)
+                current, pending = assistant_default_reservations(preferences)
+                source = (previous_uid, previous_setup_id)
+                target = (model_uid, setup_id)
+                reused_uid = preferences.get("reuse_model_uid")
+                keep_paused = entry.get("_assistant_keep_paused")
+                paused = bool(reused_uid and current in (source, target))
+                if keep_paused is not None and keep_paused is not paused:
+                    raise AssistantAutostartConflict(
+                        "The assistant selection changed during setup. Run setup again."
+                    )
+                advance_reservation = (
+                    previous_setup_id is not None
+                    and source != target
+                    and current != target
+                    and (not reused_uid or paused)
+                )
+                if advance_reservation:
+                    if model_uid == reused_uid or (
+                        pending[1] is not None and pending != target
+                    ):
+                        raise AssistantAutostartConflict(
+                            "The assistant model conflicts with the current selection or pending setup."
+                        )
+                    # Fence settings changes even if the registry commit
+                    # succeeds before the preference update or HTTP response.
+                    await asyncio.to_thread(
+                        update_assistant_preferences,
+                        path,
+                        pending_dedicated_model_uid=model_uid,
+                        pending_dedicated_setup_id=setup_id,
+                    )
+                try:
+                    await self._run_in_executor(
+                        claim,
+                        normalized_entry,
+                        username,
+                        setup_id,
+                        await self._autostart_model_is_active(model_uid),
+                        previous_launch,
+                        previous_setup_id,
+                    )
+                except AssistantAutostartConflict:
+                    if advance_reservation:
+                        await asyncio.to_thread(
+                            update_assistant_preferences,
+                            path,
+                            pending_dedicated_model_uid=None,
+                            pending_dedicated_setup_id=None,
+                        )
+                    raise
+                # When reusing a model, a UID change keeps both reservations
+                # paused until the provisioning client releases the old one.
+                if advance_reservation and (not paused or previous_uid == model_uid):
+                    await asyncio.to_thread(
+                        update_assistant_preferences,
+                        path,
+                        dedicated_model_uid=model_uid,
+                        dedicated_setup_id=setup_id,
+                        pending_dedicated_model_uid=None,
+                        pending_dedicated_setup_id=None,
+                    )
+            hold = self._assistant_autostart_replacement
+            if hold is not None and hold[0] == model_uid:
+                self._assistant_autostart_replacement = None
             self._autostart_model_states.pop(model_uid, None)
         self._schedule_autostart()
         return await self.get_autostart_config(username)
 
-    async def remove_autostart_model(self, model_uid: str) -> Dict[str, Any]:
+    async def remove_autostart_model(
+        self, model_uid: str, *, assistant_owner: Optional[str] = None
+    ) -> Dict[str, Any]:
+        from .assistant_settings import (
+            assistant_default_reservations,
+            assistant_preferences,
+            update_assistant_preferences,
+        )
+
         if not isinstance(model_uid, str) or not is_valid_model_uid(model_uid):
             raise ValueError(
                 "The model UID is invalid. Please specify the model UID by "
@@ -2012,10 +2274,65 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             )
 
         async with self._autostart_store_lock:
-            await self._run_in_executor(
-                self._launch_history_store.remove_autostart, model_uid
+            if assistant_owner is None:
+                removed = await self._run_in_executor(
+                    self._launch_history_store.remove_autostart, model_uid
+                )
+            else:
+                release = getattr(
+                    self._launch_history_store, "release_assistant_autostart", None
+                )
+                if release is None:
+                    raise ValueError(
+                        "This launch history store does not support assistant autostart release."
+                    )
+                path = Path(XINFERENCE_SYSTEM_SETTINGS_PATH)
+                preferences = assistant_preferences(path)
+                current, pending = assistant_default_reservations(preferences)
+                transfer_pause = (
+                    preferences.get("reuse_model_uid")
+                    and current[0] == model_uid
+                    and current[1] is not None
+                    and assistant_owner == f"setup:{current[1]}"
+                    and pending[0] != model_uid
+                    and pending[1] is not None
+                )
+                if transfer_pause:
+                    entries = await self._run_in_executor(
+                        self._launch_history_store.list_autostart, None
+                    )
+                    if not any(
+                        (entry["launch"]["model_uid"], entry.get("_assistant_setup_id"))
+                        == pending
+                        for entry in entries
+                    ):
+                        raise ValueError(
+                            "The replacement assistant reservation changed."
+                        )
+                removed = await self._run_in_executor(
+                    release, model_uid, assistant_owner
+                )
+                if transfer_pause:
+                    await asyncio.to_thread(
+                        update_assistant_preferences,
+                        path,
+                        dedicated_model_uid=pending[0],
+                        dedicated_setup_id=pending[1],
+                        pending_dedicated_model_uid=None,
+                        pending_dedicated_setup_id=None,
+                    )
+            hold = self._assistant_autostart_replacement
+            released_hold = (
+                hold is not None
+                and hold[0] == model_uid
+                and (assistant_owner is None or hold[1] == assistant_owner)
             )
-            self._autostart_model_states.pop(model_uid, None)
+            if released_hold:
+                self._assistant_autostart_replacement = None
+            if assistant_owner is None or removed:
+                self._autostart_model_states.pop(model_uid, None)
+        if released_hold and assistant_owner is not None:
+            self._schedule_autostart()
         return await self.get_autostart_model_summary()
 
     @typing.no_type_check
@@ -2747,7 +3064,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         )
         for result in results:
             ret.extend(result)
-        if model_type.lower() in ("audio", "image", "world"):
+        if model_type.lower() in ("audio", "image", "world", "3d", "decision"):
             ret = _merge_model_registrations(ret, detailed)
 
         ret.sort(key=sort_helper)
@@ -2864,6 +3181,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             "rerank",
             "audio",
             "world",
+            "3d",
+            "decision",
         ):
             worker_results = await asyncio.gather(
                 *[
@@ -3141,8 +3460,27 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
         model_name = parse_results[0]
         quantization = parse_results[3] if model_type == "LLM" else None
+        model_format = parse_results[2] if model_type == "LLM" else None
         kwargs: Dict[str, Any] = {}
-        if model_type == "image" and len(parse_results) == 2:
+        if model_type == "image" and len(parse_results) >= 3:
+            from ..model.image.core import resolve_image_model_engine
+
+            kwargs["download_hub"], model_format = parse_results[1:3]
+            if len(parse_results) == 4:
+                quantization = parse_results[3]
+            expected_engine = resolve_image_model_engine(
+                model_name, model_format=model_format
+            )
+            assert expected_engine is not None
+            if (
+                model_engine is not None
+                and model_engine.lower() != expected_engine.lower()
+            ):
+                raise ValueError(
+                    f"{model_version} requires the {expected_engine} engine"
+                )
+            model_engine = expected_engine
+        elif model_type == "image" and len(parse_results) == 2:
             versions = await self.get_model_versions(model_type, model_name)
             quantization = next(
                 (
@@ -3156,6 +3494,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             if not quantization:
                 kwargs["controlnet"] = parse_results[1]
 
+        if model_type == "3d":
+            kwargs["download_hub"] = parse_results[1]
+        if model_type == "decision":
+            model_format = parse_results[1]
+            quantization = parse_results[2]
         if autoscaling is not None:
             kwargs["autoscaling"] = autoscaling
         return await self.launch_builtin_model(
@@ -3163,7 +3506,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             model_name=model_name,
             model_engine=model_engine,
             model_size_in_billions=parse_results[1] if model_type == "LLM" else None,
-            model_format=parse_results[2] if model_type == "LLM" else None,
+            model_format=model_format,
             quantization=quantization,
             model_type=model_type,
             replica=replica,
@@ -3250,12 +3593,14 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         model_uid: str,
         replica: int,
         replica_config: List[ReplicaConfig],
+        *,
+        cpu_only_model: Optional[str] = None,
     ) -> Tuple[
         List[
             Tuple[
                 xo.ActorRefType["WorkerActor"],
                 Optional[List[int]],
-                Union[int, str],
+                Optional[Union[int, str]],
             ]
         ],
         Dict[int, Optional[str]],
@@ -3274,6 +3619,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         """
         # Structural validation + default replica_uid fill.
         configs = normalize_replica_configs(model_uid, replica, replica_config)
+        if cpu_only_model is not None:
+            for config in configs:
+                device = config.devices[0]
+                validate_cpu_only_placement(
+                    cpu_only_model, device.n_gpu, device.gpu_idx
+                )
 
         is_local = self.is_local_deployment()
         registered = list(self._worker_address_to_worker.keys())
@@ -3307,7 +3658,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             assert ref is not None
             distinct[ref.address] = ref
         alloc_results: Dict[str, Any] = {}
-        if distinct:
+        if distinct and cpu_only_model is None:
             addrs = list(distinct.keys())
             snapshots = await asyncio.gather(
                 *[distinct[a].get_gpu_allocation_status() for a in addrs],
@@ -3327,7 +3678,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             Tuple[
                 xo.ActorRefType["WorkerActor"],
                 Optional[List[int]],
-                Union[int, str],
+                Optional[Union[int, str]],
             ]
         ] = []
         replica_uid_map: Dict[int, Optional[str]] = {}
@@ -3379,7 +3730,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             target_n_gpu = (
                 len(gpu_idx) if gpu_idx and device.n_gpu == "auto" else device.n_gpu
             )
-            resolved_targets.append((worker_ref, gpu_idx, target_n_gpu))
+            resolved_targets.append(
+                (worker_ref, gpu_idx, None if cpu_only_model else target_n_gpu)
+            )
             replica_uid_map[idx] = cfg.replica_uid
 
         return resolved_targets, replica_uid_map
@@ -3600,6 +3953,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             )
             worker_counted = True
             monitor_task = asyncio.create_task(self._monitor_cache_download(cache_uid))
+            if model_type.lower() == "decision":
+                kwargs["_download_repositories"] = download_repositories
             result = await worker_ref.cache_builtin_model(
                 cache_uid=cache_uid,
                 model_name=model_name,
@@ -3678,6 +4033,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 "Internal autoscaling settings are reserved for replica recovery"
             )
         n_worker = normalize_n_worker(n_worker)
+        cpu_only = is_cpu_only_model(model_type, model_name)
+        if cpu_only:
+            validate_cpu_only_placement(
+                model_name, n_gpu, gpu_idx, kwargs.get("device")
+            )
         policy = None
         if autoscaling is not None:
             provider = resolve_replica_policy_provider()
@@ -3688,7 +4048,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 autoscaling,
                 model_type=model_type,
                 n_worker=n_worker,
-                n_gpu=n_gpu,
+                n_gpu=None if cpu_only and replica_config is None else n_gpu,
                 worker_ip=worker_ip,
                 gpu_idx=gpu_idx,
                 replica_config=replica_config,
@@ -3723,6 +4083,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             from ..model.world.core import resolve_world_model_engine
 
             model_engine = resolve_world_model_engine(model_name, model_engine)
+        elif (model_type or "").lower() == "3d":
+            from ..model.three_d.core import resolve_three_d_model_engine
+
+            model_engine = resolve_three_d_model_engine(model_name, model_engine)
 
         if self.is_local_deployment() and n_worker > 1:  # type: ignore
             # ignore n_worker > 1 if local deployment
@@ -3753,6 +4117,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     "replica_config cannot be used together with the legacy "
                     "worker_ip / n_gpu / gpu_idx parameters."
                 )
+        if cpu_only:
+            n_gpu = None
+            gpu_idx = None
 
         if model_uid is not None:
             # Old allocations must be released before placement validates GPUs.
@@ -3874,7 +4241,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 Tuple[
                     xo.ActorRefType["WorkerActor"],
                     Optional[List[int]],
-                    Union[int, str],
+                    Optional[Union[int, str]],
                 ]
             ]
         ] = None
@@ -3883,7 +4250,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             (
                 resolved_targets,
                 replica_uid_map,
-            ) = await self._resolve_replica_config(model_uid, replica, replica_config)
+            ) = await self._resolve_replica_config(
+                model_uid,
+                replica,
+                replica_config,
+                cpu_only_model=model_name if cpu_only else None,
+            )
 
         pd_enabled = validate_pd_replica_configs(
             replica_config,
@@ -4648,9 +5020,13 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         return_exceptions=True,
                     )
                     # Fetch per-worker GPU allocation snapshots for visibility/scheduling.
-                    allocations = await asyncio.gather(
-                        *[w.get_gpu_allocation_status() for w in workers],
-                        return_exceptions=True,
+                    allocations = (
+                        [None] * len(workers)
+                        if cpu_only
+                        else await asyncio.gather(
+                            *[w.get_gpu_allocation_status() for w in workers],
+                            return_exceptions=True,
+                        )
                     )
 
                     for w_ref, count, alloc in zip(workers, counts, allocations):
@@ -4952,6 +5328,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         if "model_python_executable" in kwargs:
             raise ValueError(
                 "model_python_executable is reserved for internal recovery"
+            )
+        if "_assistant_setup_id" in kwargs:
+            raise ValueError(
+                "_assistant_setup_id is reserved for assistant provisioning"
             )
         model_uid = await self._launch_builtin_model(*args, **kwargs)
         # Public launch admits a new instance, unlike trusted autostart replay
@@ -5274,11 +5654,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         }
 
     async def get_launch_builtin_model_progress_details(
-        self, model_uid: str
+        self, model_uid: str, assistant_setup_id: Optional[str] = None
     ) -> Dict[str, Any]:
         """Return launch progress plus current per-file download activity."""
         try:
-            self._model_uid_to_replica_info[model_uid]
+            replica_info = self._model_uid_to_replica_info[model_uid]
         except KeyError:
             return {
                 "progress": 0.0,
@@ -5319,9 +5699,27 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     },
                 )
             )
-        return await self._get_operation_progress_details(
+        progress = await self._get_operation_progress_details(
             targets, target_key="replicas", default_stage="launching"
         )
+        if assistant_setup_id is not None:
+            from .launch_history_store import AssistantAutostartConflict
+
+            for replica in progress["replicas"]:
+                if replica.get("status") != LaunchStatus.READY.name:
+                    continue
+                uid = replica["replica_model_uid"]
+                if (
+                    await SupervisorActor._replica_assistant_setup_id(self, uid)
+                    != assistant_setup_id
+                    or self._model_uid_to_replica_info.get(model_uid)
+                    is not replica_info
+                ):
+                    raise AssistantAutostartConflict(
+                        f"Running model {model_uid} does not belong to this assistant setup."
+                    )
+                progress["assistant_setup_verified"] = True
+        return progress
 
     async def get_cache_builtin_model_progress_details(
         self, cache_uid: str
@@ -5810,6 +6208,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     operation and (operation.cancelling or not operation.task.done())
                 ),
             }
+            if info.model_uid in getattr(self, "_pd_model_mapping", {}):
+                SupervisorActor._strip_pd_decision_ability(record)
             if operation is not None and record["can_cancel_launch"]:
                 record["launch_id"] = operation.launch_id
             autoscaling = SupervisorActor.get_replica_autoscaling_status(
@@ -6161,6 +6561,19 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             raise ModelAlreadyAbsent(model_uid)
         raise LaunchDeletePreconditionFailed("The original launch is no longer active")
 
+    async def _replica_assistant_setup_id(self, replica_uid: str) -> Optional[str]:
+        from .worker_registry import call_worker_route
+
+        worker = self._replica_model_uid_to_worker.get(replica_uid)
+        if isinstance(worker, (tuple, list)):
+            worker = worker[0] if worker else None
+        if worker is None:
+            return None
+        args = await call_worker_route(
+            self, replica_uid, worker, "get_launch_args", model_uid=replica_uid
+        )
+        return args.get("_assistant_setup_id") if args else None
+
     @log_async(logger=logger)
     async def terminate_model(
         self,
@@ -6169,8 +6582,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         *,
         launch_id: Optional[str] = None,
         require_launch_id: bool = False,
+        assistant_setup_id: Optional[str] = None,
     ):
         operation = self._initial_model_launches.get(model_uid)
+        if assistant_setup_id is not None and operation is not None:
+            return False
         if (
             operation is not None
             and operation.task is not asyncio.current_task()
@@ -6191,6 +6607,24 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         async with self._get_model_replica_lock(model_uid):
             if launch_id is not None:
                 await self._reject_stale_launch_delete(model_uid)
+            if assistant_setup_id is not None:
+                replica_info = self._model_uid_to_replica_info.get(model_uid)
+                replicas = list(self._iter_active_replica_model_uids(model_uid))
+                if not replicas or self._initial_model_launches.get(model_uid):
+                    return False
+                owners = await asyncio.gather(
+                    *(
+                        SupervisorActor._replica_assistant_setup_id(self, uid)
+                        for uid in replicas
+                    )
+                )
+                if (
+                    any(owner != assistant_setup_id for owner in owners)
+                    or self._model_uid_to_replica_info.get(model_uid)
+                    is not replica_info
+                    or list(self._iter_active_replica_model_uids(model_uid)) != replicas
+                ):
+                    return False
             SupervisorActor._check_manual_replica_drain_idle(self, model_uid)
             if self._initial_model_launches.get(model_uid) is not operation:
                 raise ValueError(f"Model launch ownership changed, uid: {model_uid}")
@@ -6213,7 +6647,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 # Do not await an actor RPC cancellation: a hung engine cannot
                 # acknowledge it. Worker termination forcibly removes the pool.
                 task.cancel()
-            return await self._terminate_model(model_uid, suppress_exception)
+            result = await self._terminate_model(model_uid, suppress_exception)
+            return True if assistant_setup_id is not None else result
 
     async def _terminate_model(self, model_uid: str, suppress_exception=False):
         async def _terminate_one_model(_replica_model_uid):
@@ -6521,6 +6956,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             )
 
         # ---- 6. Resolve target worker / GPU --------------------------------------
+        model_name = launch_args.get("model_name", "")
+        cpu_only = is_cpu_only_model(launch_args.get("model_type"), model_name)
+        if cpu_only:
+            validate_cpu_only_placement(
+                model_name, n_gpu, None, launch_args.get("device")
+            )
         default_replica_uid = f"{model_uid}-{new_replica_id}"
         target_n_gpu: Optional[Union[int, str]]
         if replica_config is not None:
@@ -6532,7 +6973,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     update={"replica_uid": default_replica_uid}
                 )
             _resolved_targets, _replica_uid_map = await self._resolve_replica_config(
-                model_uid, replica=1, replica_config=[scale_config]
+                model_uid,
+                replica=1,
+                replica_config=[scale_config],
+                cpu_only_model=model_name if cpu_only else None,
             )
             target_worker_ref, target_gpu_idx, target_n_gpu = _resolved_targets[0]
             replica_uid_label = _replica_uid_map.get(0)
@@ -6541,6 +6985,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             target_n_gpu = (
                 n_gpu if n_gpu is not None else launch_args.get("n_gpu", "auto")
             )
+            if cpu_only:
+                target_n_gpu = None
             cached_gpu_idx = launch_args.get("gpu_idx")
             if (
                 target_n_gpu == "auto"
@@ -8419,8 +8865,18 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     f"Model {model_uid}'s selected replica is no longer ready"
                 ) from exc
             raise
+        if model_uid in self._pd_model_mapping:
+            SupervisorActor._strip_pd_decision_ability(info)
         info["replica"] = replica_info.replica
         return info
+
+    @staticmethod
+    def _strip_pd_decision_ability(info: Dict[str, Any]) -> None:
+        abilities = info.get("model_ability") or []
+        if "decision" in abilities:
+            info["model_ability"] = [
+                ability for ability in abilities if ability != "decision"
+            ]
 
     def _clear_worker_model_gpu_memory(self, worker_address: str) -> bool:
         removed = self._worker_model_gpu_memory.pop(worker_address, None) is not None
@@ -8618,6 +9074,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             running_model_info = {
                 parse_replica_model_uid(k)[0]: dict(v) for k, v in ret.items()
             }
+
+            for uid in self._pd_model_mapping.keys() & running_model_info.keys():
+                SupervisorActor._strip_pd_decision_ability(running_model_info[uid])
 
             # Aggregate per-process GPU memory (real-time, from
             # nvmlDeviceGetComputeRunningProcesses) into base-model granularity so
@@ -9665,10 +10124,14 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             result[virtual_model_uid] = self._build_token_router_model_info(config)
         return result
 
-    async def get_model_runtime_info(self, model_uid: str) -> Dict[str, Any]:
+    async def get_model_runtime_info(
+        self, model_uid: str, *, require_assistant_admission: bool = False
+    ) -> Dict[str, Any]:
         from .model_runtime import get_model_runtime_info
 
-        return await get_model_runtime_info(self, model_uid)
+        return await get_model_runtime_info(
+            self, model_uid, require_assistant_admission=require_assistant_admission
+        )
 
     @log_async(logger=logger)
     async def describe_running_model(self, model_uid: str) -> Dict[str, Any]:

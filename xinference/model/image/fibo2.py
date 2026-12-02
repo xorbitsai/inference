@@ -13,12 +13,12 @@
 # limitations under the License.
 
 import os
-import re
 from typing import Any, List, Optional, Union
 
 from PIL import Image, ImageFilter
 
 from .stable_diffusion.core import DiffusionModel
+from .utils import parse_image_size
 
 
 class Fibo2ImageModel(DiffusionModel):
@@ -107,7 +107,7 @@ class Fibo2ImageModel(DiffusionModel):
                 references if isinstance(references, list) else [references]
             )
         if size:
-            width, height = map(int, re.split(r"[^\d]+", size))
+            width, height = parse_image_size(size)
             generate_kwargs.update(width=width, height=height)
         # Without an explicit size, the pipeline chooses a trained resolution
         # from the first image's aspect ratio. Its image processor handles masks.

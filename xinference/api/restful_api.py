@@ -32,6 +32,7 @@ import warnings
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from typing import (
+    Annotated,
     Any,
     AsyncIterator,
     Awaitable,
@@ -39,6 +40,7 @@ from typing import (
     Dict,
     List,
     Optional,
+    Tuple,
     Union,
     get_type_hints,
 )
@@ -54,6 +56,7 @@ from fastapi import (
     FastAPI,
     File,
     Form,
+    Header,
     HTTPException,
     Query,
     Request,
@@ -62,8 +65,12 @@ from fastapi import (
 )
 from fastapi.middleware.cors import CORSMiddleware
 from PIL import Image
+from python_multipart.exceptions import MultipartParseError
 from sse_starlette.sse import EventSourceResponse
 from starlette.background import BackgroundTask
+from starlette.datastructures import UploadFile as StarletteUploadFile
+from starlette.formparsers import MultiPartException, MultiPartParser
+from starlette.requests import ClientDisconnect
 from starlette.responses import PlainTextResponse, StreamingResponse
 from starlette.types import Message, Receive, Scope, Send
 from uvicorn import Config, Server
@@ -89,8 +96,13 @@ from ..constants import (
     is_auth_advanced,
     is_metrics_disabled,
 )
+from ..core.assistant_settings import (
+    ASSISTANT_ADMISSION_HEADER,
+    ASSISTANT_RELAUNCH_MODEL,
+)
 from ..core.event import Event, EventCollectorActor, EventType
 from ..core.exceptions import (
+    AssistantModelUnavailableError,
     InvalidAudioInputError,
     InvalidModelRequestError,
     ModelNotReadyError,
@@ -99,6 +111,7 @@ from ..core.exceptions import (
     RequestQueueFullError,
 )
 from ..core.http_protocol import create_hardened_http_protocol
+from ..core.model_runtime import check_assistant_chat_admission
 from ..core.replica_config import ReplicaConfig
 from ..core.rpc_context import actor_call, correlate_model_ref
 from ..core.supervisor import (
@@ -121,6 +134,7 @@ from .model_request_logging import (
     note_inference_request_identity,
     schema_error_fields,
 )
+from .openai_stream_usage import null_choice_usage, nulls_choice_usage
 from .pdf_ocr import (
     DEFAULT_PDF_OCR_DPI,
     PDF_MAGIC,
@@ -263,7 +277,7 @@ async def _read_llm_request_body(request: Request) -> dict:
 
 
 # Nullable in the OpenAI API but typed without ``None`` in our schema (or, for
-# the penalties, forwarded to the engine as an explicit ``None``);
+# the penalties and reasoning_effort, forwarded as an explicit ``None``);
 # ``null`` means "not given".
 _NULLABLE_OPENAI_PARAMS = (
     "temperature",
@@ -272,6 +286,7 @@ _NULLABLE_OPENAI_PARAMS = (
     "echo",
     "presence_penalty",
     "frequency_penalty",
+    "reasoning_effort",
 )
 
 
@@ -482,7 +497,7 @@ async def _run_non_streaming_request(
     *,
     abort_controller: Optional[_SSERequestAbortController] = None,
 ) -> Response:
-    """Race a direct vLLM model call against disconnect and join owned tasks."""
+    """Race a model call against disconnect and join owned tasks."""
 
     async def wait_for_disconnect() -> None:
         while True:
@@ -803,6 +818,254 @@ def _guard_speech_stream_failure(request: Request, response: Response) -> Respon
 
     setattr(response, "body_iterator", body())
     return response
+
+
+class _MeshStreamResponse(StreamingResponse):
+    """Stream a GLB after validating its header and advertised length."""
+
+    def __init__(self, request: Request, model: Any, iterator: AsyncIterator[bytes]):
+        self._request = request
+        self._model = model
+        self._iterator = iterator
+        self._released = False
+        self._prefix = b""
+        self._length = 0
+        super().__init__(
+            self._stream_mesh(),
+            media_type="model/gltf-binary",
+            headers={
+                "Cache-Control": "no-store",
+                "Content-Disposition": 'attachment; filename="mesh.glb"',
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    async def read_header(self) -> None:
+        try:
+            while len(self._prefix) < 12:
+                self._prefix += await anext(self._iterator)
+        except StopAsyncIteration as e:
+            raise RuntimeError("Mesh output has a truncated GLB header") from e
+        magic, version, length = struct.unpack_from("<4sII", self._prefix)
+        if magic != b"glTF" or version != 2 or length < len(self._prefix):
+            raise RuntimeError("Mesh output has an invalid GLB header")
+        self._length = length
+        self.headers["Content-Length"] = str(length)
+
+    async def _chunks(self) -> AsyncIterator[bytes]:
+        size = len(self._prefix)
+        yield self._prefix
+        async for chunk in self._iterator:
+            size += len(chunk)
+            if size > self._length:
+                raise RuntimeError("Mesh output exceeds its GLB length")
+            yield chunk
+        if size != self._length:
+            raise RuntimeError("Mesh output is truncated")
+
+    async def _release(self) -> None:
+        if self._released:
+            return
+        self._released = True
+
+        async def close() -> None:
+            try:
+                await _close_async_iterator(self._iterator)
+            finally:
+                await _release_model_stream(self._model, self._iterator)
+
+        # Keep admission until the actor acknowledges closing its iterator,
+        # even if the HTTP task is repeatedly cancelled in the meantime.
+        cleanup = asyncio.create_task(close())
+        cancellation = None
+        with anyio.CancelScope(shield=True):
+            while True:
+                try:
+                    await asyncio.shield(cleanup)
+                    break
+                except asyncio.CancelledError as exc:
+                    cancellation = exc
+                    if cleanup.cancelled():
+                        raise
+        if cancellation is not None:
+            raise cancellation
+
+    async def _stream_mesh(self) -> AsyncIterator[bytes]:
+        try:
+            async for chunk in observe_stream(
+                self._chunks(),
+                get_stream_outcome_reporter(self._request),
+                failure_origin=FailureOrigin.MODEL_GENERATOR,
+            ):
+                yield chunk
+        finally:
+            await self._release()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            async with anyio.create_task_group() as group:
+
+                def disconnect() -> None:
+                    report_client_disconnect(self._request)
+                    group.cancel_scope.cancel()
+
+                async def send_mesh(message: Message) -> None:
+                    try:
+                        await send(message)
+                    except OSError:
+                        disconnect()
+                        await anyio.lowlevel.checkpoint()
+
+                async def stream() -> None:
+                    await self.stream_response(send_mesh)
+                    group.cancel_scope.cancel()
+
+                group.start_soon(stream)
+                # Confirm disconnect even on ASGI servers that signal send errors.
+                await self.listen_for_disconnect(receive)
+                disconnect()
+        finally:
+            with anyio.CancelScope(shield=True):
+                try:
+                    await _close_async_iterator(self.body_iterator)
+                finally:
+                    # Closing an unstarted generator does not run its finally.
+                    await self._release()
+        if self.background is not None:
+            await self.background()
+
+
+def _guard_mesh_stream_failure(request: Request, response: Response) -> Response:
+    """Prevent middleware from finishing a failed GLB download successfully."""
+    iterator = getattr(response, "body_iterator", None)
+    if iterator is None or not response.headers.get("content-type", "").startswith(
+        "model/gltf-binary"
+    ):
+        return response
+
+    async def body():
+        async for chunk in iterator:
+            yield chunk
+        if get_stream_outcome_reporter(request).outcome.state is StreamState.FAILED:
+            raise RuntimeError("Mesh download did not complete")
+
+    setattr(response, "body_iterator", body())
+    return response
+
+
+class _MeshRequestTooLarge(MultiPartException):
+    pass
+
+
+def _parse_mesh_integer(
+    name: str, value: Any, minimum: int, maximum: int
+) -> Optional[int]:
+    if value is None:
+        return None
+    try:
+        if isinstance(value, str):
+            number = int(value)
+            if minimum <= number <= maximum:
+                return number
+    except ValueError:
+        pass
+    raise HTTPException(
+        status_code=400, detail=f"{name} must be an integer from {minimum} to {maximum}"
+    )
+
+
+async def _read_mesh_generation_form(
+    request: Request,
+) -> Tuple[str, bytes, Optional[int], Optional[int], Optional[str], bool]:
+    from ..model.three_d import MAX_MESH_IMAGE_BYTES, MAX_MESH_INFERENCE_STEPS
+    from ..model.utils import MAX_MEDIA_SEED
+
+    max_body_bytes = MAX_MESH_IMAGE_BYTES + 1024 * 1024
+    content_type = request.headers.get("content-type", "").split(";", 1)[0]
+    if content_type.strip().lower() != "multipart/form-data":
+        raise HTTPException(status_code=415, detail="Expected multipart/form-data")
+    content_length = request.headers.get("content-length")
+    if content_length is not None:
+        try:
+            size = int(content_length)
+        except ValueError:
+            size = -1
+        if size < 0:
+            raise HTTPException(status_code=400, detail="Invalid Content-Length header")
+        if size > max_body_bytes:
+            raise HTTPException(status_code=413, detail="Mesh request is too large")
+
+    async def bounded_stream():
+        size = 0
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > max_body_bytes:
+                raise _MeshRequestTooLarge("Mesh request is too large")
+            yield chunk
+
+    try:
+        form = await MultiPartParser(
+            request.headers, bounded_stream(), max_files=1, max_fields=5
+        ).parse()
+    except _MeshRequestTooLarge as e:
+        raise HTTPException(status_code=413, detail=e.message) from e
+    except (MultiPartException, MultipartParseError) as e:
+        raise HTTPException(
+            status_code=400, detail="Invalid mesh multipart data"
+        ) from e
+    except ClientDisconnect as e:
+        report_client_disconnect(request, e)
+        raise HTTPException(status_code=499, detail="Client disconnected") from e
+
+    try:
+        values = dict(form)
+        if len(values) != len(form.multi_items()) or values.keys() - {
+            "model",
+            "image",
+            "seed",
+            "num_inference_steps",
+            "request_id",
+            "textured",
+        }:
+            raise HTTPException(status_code=400, detail="Unexpected mesh form fields")
+        model_uid = values.get("model")
+        if (
+            not isinstance(model_uid, str)
+            or not model_uid.strip()
+            or len(model_uid) > 100
+        ):
+            raise HTTPException(status_code=400, detail="A valid model UID is required")
+        request_id = values.get("request_id")
+        if request_id is not None and (
+            not isinstance(request_id, str)
+            or not request_id
+            or len(request_id) > 256
+            or any(ord(char) < 32 or ord(char) == 127 for char in request_id)
+        ):
+            raise HTTPException(status_code=400, detail="Invalid request_id")
+        seed = _parse_mesh_integer("seed", values.get("seed"), -1, MAX_MEDIA_SEED)
+        steps = _parse_mesh_integer(
+            "num_inference_steps",
+            values.get("num_inference_steps"),
+            1,
+            MAX_MESH_INFERENCE_STEPS,
+        )
+        textured = values.get("textured")
+        if textured not in (None, "true", "false"):
+            raise HTTPException(
+                status_code=400, detail="textured must be true or false"
+            )
+        image = values.get("image")
+        if not isinstance(image, StarletteUploadFile):
+            raise HTTPException(status_code=400, detail="An image upload is required")
+        image_bytes = await image.read(MAX_MESH_IMAGE_BYTES + 1)
+        if not image_bytes:
+            raise HTTPException(status_code=400, detail="The image upload is empty")
+        if len(image_bytes) > MAX_MESH_IMAGE_BYTES:
+            raise HTTPException(status_code=413, detail="The image upload is too large")
+        return model_uid, image_bytes, seed, steps, request_id, textured == "true"
+    finally:
+        await form.close()
 
 
 def _request_credential(request: Request) -> str:
@@ -1899,6 +2162,8 @@ class RESTfulAPI(CancelMixin):
                 return await ip_restriction_middleware(inner_request, call_next)
 
             response = await self._audit_middleware(request, check_ip)
+            if request.url.path == "/v1/meshes/generations":
+                return _guard_mesh_stream_failure(request, response)
             return _guard_speech_stream_failure(request, response)
 
         # Initialise OpenTelemetry tracing & metrics (no-op when disabled)
@@ -2234,12 +2499,23 @@ class RESTfulAPI(CancelMixin):
             logger.error(e, exc_info=True)
             raise HTTPException(status_code=500, detail=str(e))
 
-    async def get_model_runtime_info(self, model_uid: str) -> JSONResponse:
+    async def get_model_runtime_info(
+        self,
+        model_uid: str,
+        require_assistant_admission: Annotated[
+            bool, Header(alias=ASSISTANT_ADMISSION_HEADER, include_in_schema=False)
+        ] = False,
+    ) -> JSONResponse:
         """Xinference metadata; compatibility model and generation schemas stay unchanged."""
         try:
-            data = await (await self._get_supervisor_ref()).get_model_runtime_info(
-                model_uid
-            )
+            supervisor = await self._get_supervisor_ref()
+            if require_assistant_admission:
+                data = await supervisor.get_model_runtime_info(
+                    model_uid, require_assistant_admission=True
+                )
+            else:
+                # The unadorned call also works with a retained Supervisor.
+                data = await supervisor.get_model_runtime_info(model_uid)
             return JSONResponse(content=data)
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
@@ -2569,11 +2845,32 @@ class RESTfulAPI(CancelMixin):
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return JSONResponse(content=result, status_code=202)
 
-    async def get_launch_model_progress(self, model_uid: str) -> JSONResponse:
+    async def get_launch_model_progress(
+        self,
+        model_uid: str,
+        assistant_setup_id: Annotated[
+            Optional[str],
+            Header(alias="X-Xinference-Assistant-Setup", include_in_schema=False),
+        ] = None,
+    ) -> JSONResponse:
+        from ..core.launch_history_store import AssistantAutostartConflict
+
         try:
-            progress_details = await (
-                await self._get_supervisor_ref()
-            ).get_launch_builtin_model_progress_details(model_uid)
+            supervisor = await self._get_supervisor_ref()
+            if assistant_setup_id is None:
+                progress_details = (
+                    await supervisor.get_launch_builtin_model_progress_details(
+                        model_uid
+                    )
+                )
+            else:
+                progress_details = (
+                    await supervisor.get_launch_builtin_model_progress_details(
+                        model_uid, assistant_setup_id
+                    )
+                )
+        except AssistantAutostartConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except Exception as e:
             logger.error(str(e), exc_info=True)
             raise HTTPException(status_code=500, detail=str(e))
@@ -2587,6 +2884,11 @@ class RESTfulAPI(CancelMixin):
         except InitialModelLaunchStopping as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except Exception as e:
+            # Match the original RPC arguments, which exclude xoscar's prefix.
+            if isinstance(e, ValueError) and e.args == (
+                f"No initial launch in progress for model {model_uid}",
+            ):
+                raise HTTPException(status_code=409, detail=str(e)) from e
             logger.error(str(e), exc_info=True)
             raise HTTPException(status_code=500, detail=str(e))
         return JSONResponse(content=None)
@@ -2622,23 +2924,57 @@ class RESTfulAPI(CancelMixin):
             raise HTTPException(status_code=500, detail=str(e))
 
     async def upsert_autostart_model(
-        self, request: Request, user: Optional[Any] = None
+        self,
+        request: Request,
+        user: Optional[Any] = None,
+        *,
+        assistant_claim: bool = False,
     ) -> JSONResponse:
+        from ..core.launch_history_store import AssistantAutostartConflict
+
         try:
             if isinstance(user, dict):
                 username = user.get("username", "")
             else:
                 username = getattr(user, "username", "") if user else ""
+            entry = await request.json()
+            if isinstance(entry, dict):
+                if assistant_claim:
+                    entry["_assistant_setup_id"] = entry.get("setup_id") or ""
+                    entry["_assistant_previous_launch"] = entry.get("previous_launch")
+                    entry["_assistant_previous_setup_id"] = entry.get(
+                        "previous_setup_id"
+                    )
+                    entry["_assistant_keep_paused"] = entry.get("keep_paused")
+                else:
+                    entry.pop("_assistant_setup_id", None)
             config = await (await self._get_supervisor_ref()).upsert_autostart_model(
-                await request.json(), username=username
+                entry, username=username
             )
             return JSONResponse(content=config)
+        except AssistantAutostartConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as ve:
             logger.error(str(ve), exc_info=True)
             raise HTTPException(status_code=400, detail=str(ve))
         except Exception as e:
             logger.error(str(e), exc_info=True)
             raise HTTPException(status_code=500, detail=str(e))
+
+    async def release_assistant_autostart_model(self, request: Request) -> JSONResponse:
+        try:
+            payload = await request.json()
+            owner = payload.get("owner") if isinstance(payload, dict) else None
+            if not isinstance(owner, str) or not re.fullmatch(
+                r"(?:setup:[a-f0-9]{32}|launch:[a-f0-9]{64})", owner
+            ):
+                raise ValueError("Invalid assistant autostart owner.")
+            config = await (await self._get_supervisor_ref()).remove_autostart_model(
+                payload.get("model_uid"), assistant_owner=owner
+            )
+            return JSONResponse(content=config)
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve)) from ve
 
     async def remove_autostart_model(self, model_uid: str) -> JSONResponse:
         try:
@@ -4579,6 +4915,90 @@ class RESTfulAPI(CancelMixin):
             self.handle_request_limit_error(e)
             raise HTTPException(status_code=500, detail=str(e))
 
+    async def create_systemone(self, request: Request) -> Response:
+        from .schemas.decisions import SystemOneRequest
+
+        payload = await _read_llm_request_body(request)
+        model_uid = payload.get("model")
+        if not isinstance(model_uid, str) or not model_uid.strip():
+            raise HTTPException(
+                status_code=400, detail="model must be a non-empty string"
+            )
+        self._set_trace_model(model_uid)
+        description = await self.describe_model(model_uid)
+        model_type = json.loads(description.body).get("model_type")
+        if isinstance(model_type, str) and model_type.lower() == "llm":
+            return await self._create_llm_systemone(request, model_uid, payload)
+
+        try:
+            body = SystemOneRequest.parse_obj(payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        self._set_trace_model_type("decision")
+        self._check_model_access(request, body.model, "decision")
+        model = await require_model(
+            self._get_supervisor_ref, body.model, self._report_error_event
+        )
+        try:
+            result = await model.decide(body.dict(exclude_none=True))
+            return Response(result, media_type="application/json")
+        except InvalidModelRequestError as exc:
+            raise HTTPException(status_code=400, detail=exc.client_message) from exc
+        except Exception as exc:
+            self.handle_request_limit_error(exc)
+            logger.warning(
+                "Decision inference failed for %s (%s)",
+                body.model,
+                type(exc).__name__,
+            )
+            raise HTTPException(
+                status_code=500, detail="Decision inference failed."
+            ) from exc
+
+    async def _create_llm_systemone(
+        self, request: Request, model_uid: str, payload: Dict[str, Any]
+    ) -> Response:
+        from ..model.llm.decision import DecisionRequest, DecisionScoringError
+
+        self._set_trace_model_type("LLM")
+        self._check_model_access(request, model_uid, "LLM")
+        try:
+            self._apply_cache_salt(request, payload)
+            body = DecisionRequest.model_validate(payload)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        model = await require_model(
+            self._get_supervisor_ref, model_uid, self._report_error_event
+        )
+        request_id = f"decision-{uuid.uuid4().hex}"
+        try:
+            return await _run_non_streaming_request(
+                request,
+                model,
+                request_id,
+                "decision",
+                model.decision(body.model_dump(), request_id=request_id),
+            )
+        except HTTPException:
+            raise
+        except RequestIdConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except NotImplementedError as exc:
+            raise HTTPException(status_code=501, detail=str(exc)) from exc
+        except DecisionScoringError as exc:
+            raise HTTPException(
+                status_code=500,
+                detail="Model returned no usable decision probabilities",
+            ) from exc
+        except ValueError as exc:
+            self.handle_request_limit_error(exc, sanitize=True)
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            self.handle_request_limit_error(exc, sanitize=True)
+            await self._report_error_event(model_uid, str(exc))
+            raise
+
     async def rerank(self, request: Request) -> Response:
         try:
             payload = await request.json()
@@ -4606,6 +5026,8 @@ class RESTfulAPI(CancelMixin):
                 **parsed_kwargs,
             )
             return Response(scores, media_type="application/json")
+        except InvalidModelRequestError as e:
+            raise HTTPException(status_code=400, detail=e.client_message) from e
         except Exception as e:
             e = await self._get_model_last_error(model.uid, e)
             logger.error(e, exc_info=True)
@@ -5197,6 +5619,10 @@ class RESTfulAPI(CancelMixin):
             raise HTTPException(status_code=409, detail=err_str)
         except HTTPException:
             raise
+        except InvalidModelRequestError as e:
+            raise InferenceRequestRejected(
+                400, e.client_message, reason="invalid_model_request"
+            ) from e
         except Exception as e:
             e = await self._get_model_last_error(model_ref.uid, e)
             logger.error(e, exc_info=True)
@@ -5512,7 +5938,15 @@ class RESTfulAPI(CancelMixin):
             }
 
         except Exception as e:
-            report_stream_failure(request, e, FailureOrigin.MODEL_GENERATOR)
+            report_stream_failure(
+                request,
+                e,
+                (
+                    FailureOrigin.CLIENT
+                    if isinstance(e, InvalidModelRequestError)
+                    else FailureOrigin.MODEL_GENERATOR
+                ),
+            )
             yield {
                 "event": "error",
                 "data": json.dumps(
@@ -5686,6 +6120,62 @@ class RESTfulAPI(CancelMixin):
             self.handle_request_limit_error(e)
             raise HTTPException(status_code=500, detail=str(e))
 
+    async def create_mesh(self, request: Request) -> Response:
+        model_uid, image, seed, steps, request_id, textured = (
+            await _read_mesh_generation_form(request)
+        )
+        request_id = request_id or get_model_request_id(request)
+        note_inference_request_identity(
+            request, {"model": model_uid, "request_id": request_id}
+        )
+        self._set_trace_model(model_uid)
+        self._set_trace_model_type("3d")
+        self._check_model_access(request, model_uid, "3d")
+        model = await require_model(
+            self._get_supervisor_ref, model_uid, self._report_error_event
+        )
+
+        stream: Optional[_MeshStreamResponse] = None
+        handed_off = False
+
+        async def generate() -> Response:
+            nonlocal stream
+            iterator = await model.image_to_mesh(
+                image=image,
+                seed=seed,
+                num_inference_steps=steps,
+                request_id=request_id,
+                **({"textured": True} if textured else {}),
+            )
+            stream = _MeshStreamResponse(request, model, iterator)
+            await stream.read_header()
+            return stream
+
+        try:
+            self._add_running_task(request_id)
+            response = await _run_non_streaming_request(
+                request, model, request_id, "mesh generation", generate()
+            )
+            handed_off = response is stream
+            return response
+        except InvalidModelRequestError as e:
+            raise HTTPException(status_code=400, detail=e.client_message) from e
+        except RequestIdConflictError as e:
+            raise HTTPException(status_code=409, detail=e.client_message) from e
+        except asyncio.CancelledError as e:
+            raise HTTPException(
+                status_code=409, detail=f"The request has been cancelled: {request_id}"
+            ) from e
+        except Exception as e:
+            e = await self._get_model_last_error(model.uid, e)
+            logger.error(e, exc_info=True)
+            await self._report_error_event(model_uid, str(e))
+            self.handle_request_limit_error(e)
+            raise HTTPException(status_code=500, detail=str(e))
+        finally:
+            if stream is not None and not handed_off:
+                await stream._release()
+
     async def create_world(self, request: Request) -> Response:
         try:
             content_length = request.headers.get("content-length")
@@ -5797,7 +6287,13 @@ class RESTfulAPI(CancelMixin):
             return await self._create_chat_completion(request, reservations)
 
     async def _create_chat_completion(
-        self, request: Request, reservations: AsyncExitStack
+        self,
+        request: Request,
+        reservations: AsyncExitStack,
+        *,
+        resolve_model: Optional[Callable[[str], Awaitable[str]]] = None,
+        minimum_context_window: Optional[int] = None,
+        expected_assistant_setup_id: Optional[str] = None,
     ) -> Response:
         raw_body = await _read_llm_request_body(request)
         routing_key = raw_body.pop("routing_key", None)
@@ -5871,9 +6367,12 @@ class RESTfulAPI(CancelMixin):
 
         has_tool_message = messages[-1].get("role") == "tool"
         model_uid = body.model
+        if resolve_model is not None:
+            model_uid = await resolve_model(model_uid)
         self._set_trace_model(model_uid)
         self._set_trace_model_type("llm")
-        self._check_model_access(request, model_uid, "LLM")
+        if resolve_model is None:
+            self._check_model_access(request, model_uid, "LLM")
         try:
             expanded_messages = await expand_chat_pdfs(messages)
         except ValueError as exc:
@@ -5905,6 +6404,13 @@ class RESTfulAPI(CancelMixin):
                 model_uid
             )
         if token_router_runtime is not None:
+            if (
+                minimum_context_window is not None
+                or expected_assistant_setup_id is not None
+            ):
+                raise HTTPException(
+                    503, "The selected model's runtime context size is unavailable."
+                )
             if not token_router_runtime.get("available"):
                 return JSONResponse(
                     content={
@@ -5982,6 +6488,23 @@ class RESTfulAPI(CancelMixin):
             model = await require_model(
                 self._get_supervisor_ref, model_uid, self._report_error_event
             )
+        if (
+            minimum_context_window is not None
+            or expected_assistant_setup_id is not None
+        ):
+            try:
+                # The serving actor checks context again after chat admission
+                # pins the generation that will actually handle the request.
+                await xo.wait_for(
+                    check_assistant_chat_admission(model, model_uid), timeout=3
+                )
+            except AttributeError as admission_error:
+                raise HTTPException(503, ASSISTANT_RELAUNCH_MODEL) from admission_error
+            except Exception as admission_error:
+                logger.debug("Assistant chat admission check failed", exc_info=True)
+                raise HTTPException(
+                    503, "The selected assistant model is not ready."
+                ) from admission_error
         is_vllm_backend = await model.is_vllm_backend()
         if cache_session is not None:
             tag = self._cache_session_tag(request, cache_session)
@@ -6005,6 +6528,12 @@ class RESTfulAPI(CancelMixin):
             {"_chat_reservation_id": reservation_id} if reserved else {}
         )
         model_call_kwargs.update(reservation_options)
+        if minimum_context_window is not None:
+            model_call_kwargs["_minimum_context_window"] = minimum_context_window
+        if expected_assistant_setup_id is not None:
+            model_call_kwargs["_expected_assistant_setup_id"] = (
+                expected_assistant_setup_id
+            )
         if is_vllm_backend:
             kwargs.pop("request_id", None)
             raw_kwargs.pop("request_id", None)
@@ -6113,7 +6642,7 @@ class RESTfulAPI(CancelMixin):
             from ..model.llm.utils import MessageRoleOrderError, check_system_role_order
 
             try:
-                check_system_role_order(messages)
+                check_system_role_order(messages or [])
             except MessageRoleOrderError as ve:
                 raise InferenceRequestRejected(
                     400, str(ve), reason="system_role_order"
@@ -6263,6 +6792,7 @@ class RESTfulAPI(CancelMixin):
             abort_controller = _SSERequestAbortController(
                 model, request_id, request, "chat"
             )
+            null_usage = nulls_choice_usage(raw_body)
 
             async def release_stream_reservation() -> None:
                 await stream_reservations.aclose()
@@ -6287,7 +6817,7 @@ class RESTfulAPI(CancelMixin):
                         failure_origin=FailureOrigin.MODEL_GENERATOR,
                     )
                     async for item in observed_iterator:
-                        yield item
+                        yield null_choice_usage(item) if null_usage else item
                     completed = True
                     abort_controller.mark_completed()
                     yield "[DONE]"
@@ -6296,6 +6826,12 @@ class RESTfulAPI(CancelMixin):
                         abort_controller.mark_completed()
                     report_stream_failure(request, ex, FailureOrigin.MODEL_GENERATOR)
                     yield dict(data=json.dumps({"error": ex.client_message}))
+                    return
+                except AssistantModelUnavailableError as ex:
+                    if iterator is None:
+                        abort_controller.mark_completed()
+                    report_stream_failure(request, ex, FailureOrigin.MODEL_GENERATOR)
+                    yield dict(data=json.dumps({"error": ex.detail}))
                     return
                 # Note that asyncio.CancelledError does not inherit from Exception.
                 # When the user uses ctrl+c to cancel the streaming chat, asyncio.CancelledError would be triggered.
@@ -6377,6 +6913,8 @@ class RESTfulAPI(CancelMixin):
                 raise InferenceRequestRejected(
                     409, e.client_message, reason="request_id_conflict"
                 ) from e
+            except AssistantModelUnavailableError as e:
+                raise HTTPException(503, e.detail) from e
             except Exception as e:
                 e = await self._get_model_last_error(model.uid, e)
                 logger.error(e, exc_info=True)
@@ -6504,6 +7042,7 @@ class RESTfulAPI(CancelMixin):
     async def _update_model_catalog(
         self, request: Request, *, single_model: bool
     ) -> JSONResponse:
+        from .._model_catalog import MODEL_KINDS, model_filename
         from ..core.exceptions import (
             ModelCatalogUnavailableError,
             ModelCatalogUpdateError,
@@ -6512,12 +7051,16 @@ class RESTfulAPI(CancelMixin):
         try:
             schema = UpdateModelSpecRequest if single_model else UpdateModelRequest
             body = schema.parse_obj(await request.json())
+            model_type = body.model_type
+            model_name = (
+                body.model_name if isinstance(body, UpdateModelSpecRequest) else None
+            )
+            if model_type.lower() not in MODEL_KINDS:
+                raise ValueError("Unsupported catalog type")
+            if model_name is not None:
+                model_filename(model_name)
         except (ValueError, TypeError):
             raise HTTPException(400, "Invalid request body") from None
-        model_type = body.model_type
-        model_name = (
-            body.model_name if isinstance(body, UpdateModelSpecRequest) else None
-        )
 
         try:
             supervisor_ref = await self._get_supervisor_ref()

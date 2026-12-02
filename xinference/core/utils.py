@@ -74,6 +74,24 @@ def normalize_n_worker(value: Any) -> int:
     return n_worker
 
 
+def is_cpu_only_model(model_type: Optional[str], model_name: str) -> bool:
+    return (model_type or "").lower() == "image" and model_name == "OCRia-nano-1"
+
+
+def validate_cpu_only_placement(
+    model_name: str,
+    n_gpu: Optional[Union[int, str]],
+    gpu_idx: Optional[Union[int, List[int]]],
+    device: Optional[str] = None,
+) -> None:
+    if (
+        (n_gpu not in (None, "auto") and (type(n_gpu) is not int or n_gpu != 0))
+        or gpu_idx not in (None, [])
+        or device not in (None, "cpu")
+    ):
+        raise ValueError(f"{model_name} is CPU-only and cannot use GPU placement")
+
+
 def get_path_size(path: str, follow_file_symlinks: bool = False) -> int:
     """Return disk space allocated to files under *path*.
 
@@ -474,11 +492,30 @@ def parse_model_version(model_version: str, model_type: str) -> Tuple:
         assert len(results) > 0, "Rerank model_version parses failed!"
         return (results[0],)
     elif model_type == "image":
+        if len(results) >= 3:
+            from ..model.image import BUILTIN_IMAGE_MODELS
+            from ..model.image.utils import OCRIA_MODEL_NAMES, get_model_version
+
+            if results[0] in OCRIA_MODEL_NAMES:
+                if any(
+                    get_model_version(spec, None) == model_version
+                    for spec in BUILTIN_IMAGE_MODELS.get(results[0], [])
+                ):
+                    return tuple(results)
+                raise ValueError(f"Invalid OCRia model version: {model_version}")
         assert 2 >= len(results) >= 1, "Image model_version parses failed!"
         return tuple(results)
     elif model_type == "world":
         assert len(results) > 0, "World model_version parses failed!"
         return (results[0],)
+    elif model_type == "decision":
+        if len(results) != 3:
+            raise ValueError(f"Invalid decision model version: {model_version}")
+        return tuple(results)
+    elif model_type == "3d":
+        if len(results) != 2 or results[1] not in ("huggingface", "modelscope"):
+            raise ValueError(f"Invalid 3D model version: {model_version}")
+        return tuple(results)
     else:
         raise ValueError(f"Not supported model_type: {model_type}")
 

@@ -26,6 +26,7 @@ import venv
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, List, Optional, Tuple, Union
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import pytest_asyncio
@@ -1471,6 +1472,38 @@ async def test_launch_ocr_resolves_default_engine_before_virtualenv(
         )
 
     assert captured["model_engine"] == expected
+
+
+@pytest.mark.asyncio
+async def test_ocria_nano_worker_persists_cpu_placement_before_allocation(monkeypatch):
+    import inspect
+
+    launch = inspect.unwrap(WorkerActor.launch_builtin_model)
+    request = dict(
+        model_uid="ocria-nano-rep0",
+        model_name="OCRia-nano-1",
+        model_size_in_billions=None,
+        model_format=None,
+        quantization=None,
+        model_engine=None,
+        model_type="image",
+    )
+
+    class EarlyLaunchStop(Exception):
+        pass
+
+    def check_launch_args(model_type, model_name, envs, launch_args):
+        assert launch_args["n_gpu"] is None
+        assert launch_args["gpu_idx"] is None
+        raise EarlyLaunchStop
+
+    monkeypatch.setattr(
+        worker_module, "_inject_jina_v3_allocator_env", check_launch_args
+    )
+    with pytest.raises(EarlyLaunchStop):
+        await launch(SimpleNamespace(), **request)
+    with pytest.raises(ValueError, match="OCRia-nano-1 is CPU-only"):
+        await launch(SimpleNamespace(), **request, gpu_idx=[0])
 
 
 @pytest.mark.asyncio
@@ -4729,6 +4762,43 @@ async def test_try_recover_models_marks_ready_via_wait_for_load(monkeypatch):
 
     assert worker.launch_called
     assert worker.wait_for_load_called_with == replica_model_uid
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("worker_restart", [False, True])
+async def test_ocria_nano_recovery_drops_legacy_gpu_reservations(worker_restart):
+    model_uid = "nano-rep0"
+    launch_args = {
+        "model_uid": model_uid,
+        "model_name": "OCRia-nano-1",
+        "model_type": "image",
+        "n_gpu": "auto",
+        "gpu_idx": [0],
+    }
+    supervisor = SimpleNamespace(
+        describe_model=AsyncMock(return_value={"model_name": "OCRia-nano-1"}),
+        can_recover_model=AsyncMock(return_value=True),
+    )
+    worker = SimpleNamespace(
+        address="worker-0:9978",
+        _supervisor_ref=supervisor,
+        _load_persisted_launch_args=lambda: {model_uid: launch_args},
+        _persist_launch_args=Mock(),
+        get_supervisor_ref=AsyncMock(return_value=supervisor),
+        launch_builtin_model=AsyncMock(return_value="subpool"),
+        wait_for_load=AsyncMock(),
+    )
+    if worker_restart:
+        await WorkerActor._try_recover_models(worker)
+    else:
+        await WorkerActor.recover_model(worker, launch_args)
+
+    worker.launch_builtin_model.assert_awaited_once_with(
+        **dict(launch_args, n_gpu=None, gpu_idx=None)
+    )
+    worker.wait_for_load.assert_awaited_once_with(model_uid)
+    assert launch_args["n_gpu"] == "auto"
+    assert launch_args["gpu_idx"] == [0]
 
 
 @pytest.mark.asyncio

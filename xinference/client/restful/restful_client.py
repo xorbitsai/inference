@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import json
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Union
 from urllib.parse import quote
 
@@ -19,9 +20,11 @@ import requests
 
 from ..common import (
     IMAGE_DOWNLOAD_TIMEOUT,
+    MESH_DOWNLOAD_CHUNK_SIZE,
     convert_float_to_int_or_str,
     encode_world_reference,
     is_http_url,
+    mesh_output_file,
     normalize_endpoint,
     read_file_input,
     streaming_response_iterator,
@@ -783,6 +786,86 @@ class RESTfulVideoModelHandle(RESTfulModelHandle):
         return response_data
 
 
+class RESTfulMeshModelHandle(RESTfulModelHandle):
+    def image_to_mesh(
+        self,
+        image: Union[str, bytes],
+        *,
+        seed: Optional[int] = None,
+        num_inference_steps: Optional[int] = None,
+        textured: bool = False,
+        request_id: Optional[str] = None,
+        output_path: Optional[Union[str, Path]] = None,
+    ) -> Union[bytes, Path]:
+        """Generate a GLB from image bytes or a local image path.
+
+        Return GLB bytes by default. With output_path, download in chunks and
+        return the destination path.
+        Set textured to generate textures on a model that supports it.
+        """
+        with self.session.post(
+            f"{self._base_url}/v1/meshes/generations",
+            data={
+                "model": self._model_uid,
+                "seed": seed,
+                "num_inference_steps": num_inference_steps,
+                "request_id": request_id,
+                **({"textured": "true"} if textured else {}),
+            },
+            files={
+                "image": ("image", read_file_input(image), "application/octet-stream")
+            },
+            headers=self.auth_headers,
+            stream=output_path is not None,
+        ) as response:
+            if response.status_code != 200:
+                raise RuntimeError(
+                    f"Failed to generate the mesh, detail: {_get_error_string(response)}"
+                )
+            if output_path is None:
+                return response.content
+            destination = Path(output_path)
+            with mesh_output_file(destination) as file:
+                for chunk in response.iter_content(chunk_size=MESH_DOWNLOAD_CHUNK_SIZE):
+                    file.write(chunk)
+            return destination
+
+
+class _RESTfulDecisionMixin(RESTfulModelHandle):
+    def decide(
+        self,
+        state: Union[str, dict, list],
+        questions: Dict[str, dict],
+        *,
+        images: Optional[List[str]] = None,
+        **kwargs,
+    ) -> dict:
+        """Return the answers to named choice, score and noul questions."""
+        payload = {
+            **kwargs,
+            "model": self._model_uid,
+            "state": state,
+            "questions": questions,
+        }
+        if images is not None:
+            payload["images"] = images
+        with self.session.post(
+            f"{self._base_url}/v1/systemone", json=payload, headers=self.auth_headers
+        ) as response:
+            if response.status_code != 200:
+                raise RuntimeError(
+                    f"Decision inference failed: {_get_error_string(response)}"
+                )
+            return response.json()
+
+    def decision(self, state, questions: dict, **kwargs) -> dict:
+        return self.decide(state, questions, **kwargs)
+
+
+class RESTfulDecisionModelHandle(_RESTfulDecisionMixin):
+    pass
+
+
 class RESTfulWorldModelHandle(RESTfulModelHandle):
     def generate(
         self,
@@ -824,7 +907,7 @@ class RESTfulWorldModelHandle(RESTfulModelHandle):
         return response.json()
 
 
-class RESTfulGenerateModelHandle(RESTfulModelHandle):
+class RESTfulGenerateModelHandle(_RESTfulDecisionMixin):
     def generate(
         self,
         prompt: str,
@@ -1789,8 +1872,18 @@ class Client:
             return RESTfulVideoModelHandle(
                 model_uid, self.base_url, auth_headers=self._headers
             )
+        elif desc["model_type"] == "decision":
+            return RESTfulDecisionModelHandle(
+                model_uid, self.base_url, auth_headers=self._headers
+            )
         elif desc["model_type"] == "world":
             return RESTfulWorldModelHandle(
+                model_uid, self.base_url, auth_headers=self._headers
+            )
+        elif desc["model_type"] == "3d":
+            if "image_to_mesh" not in desc["model_ability"]:
+                raise ValueError(f"Unrecognized model ability: {desc['model_ability']}")
+            return RESTfulMeshModelHandle(
                 model_uid, self.base_url, auth_headers=self._headers
             )
         elif desc["model_type"] == "flexible":

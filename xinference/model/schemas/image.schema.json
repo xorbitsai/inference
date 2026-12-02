@@ -16,7 +16,8 @@
           "enum": [
             "pytorch",
             "mlx",
-            "ggufv2"
+            "ggufv2",
+            "onnx"
           ]
         },
         "model_src": {
@@ -32,6 +33,9 @@
         "multimodal_projector": {
           "type": "string",
           "minLength": 1
+        },
+        "ocr_prompt_file": {
+          "$ref": "common.schema.json#/$defs/name"
         }
       },
       "if": {
@@ -67,6 +71,9 @@
         }
       ],
       "properties": {
+        "cache_name": {
+          "$ref": "common.schema.json#/$defs/name"
+        },
         "lightning_model_id": {
           "type": "string",
           "minLength": 1

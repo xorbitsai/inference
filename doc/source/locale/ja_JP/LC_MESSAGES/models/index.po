@@ -1,0 +1,36 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-01 00:00+0000\n"
+"PO-Revision-Date: 2026-12-01 00:00+0000\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: ja_JP\n"
+"Language: ja_JP\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "decision"
+msgstr "decision"
+
+msgid "Models that answer yes-or-no, choice, and scoring questions."
+msgstr "はい・いいえ、選択式、採点式の質問に答えるモデルです。"
+
+msgid "Decision Models"
+msgstr "意思決定モデル"
+
+msgid "Use text or images to answer yes-or-no questions, choose an option, or return a score."
+msgstr "テキストや画像を使って、はい・いいえの質問に答えたり、選択肢を選んだり、スコアを返したりできます。"
+
+msgid "3d"
+msgstr "3d"
+
+msgid "Image-to-mesh models."
+msgstr "画像からメッシュを生成するモデルです。"
+
+msgid "3D Model Generation"
+msgstr "3D モデル生成"
+
+msgid "Generate a GLB mesh from a reference image."
+msgstr "参照画像から GLB メッシュを生成します。"

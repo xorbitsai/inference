@@ -21,7 +21,7 @@ Object.assign(globalThis, {
 });
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: dom.window.navigator });
 const { createRoot } = require('react-dom/client') as typeof import('react-dom/client');
-const State = React.createContext({ open: false, change: (_value: boolean) => {} });
+const State = React.createContext<{ open: boolean; change: (value: boolean) => void }>({ open: false, change: () => {} });
 const wrapper = ({ children }: { children: React.ReactNode }) => <div>{children}</div>;
 for (const [name, exports] of [
   ['@/contexts/i18n-context', { useI18n: () => ({ t: (key: string) => key }) }],

@@ -20,6 +20,8 @@ import threading
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from xinference.core.system_settings_store import SystemSettingsStore
 
 
@@ -60,6 +62,48 @@ def test_defaults_without_saved_file(tmp_path):
         "hub_detect_timeout": 3.0,
         "model_download_workers": 2,
     }
+
+
+def test_assistant_write_serializes_with_download_settings_across_processes(
+    tmp_path, monkeypatch
+):
+    from xinference.core import system_settings_store
+
+    path = tmp_path / "system-settings.json"
+    store = SystemSettingsStore(str(path), environ={})
+    write_document = system_settings_store.write_system_settings_document
+    with subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import sys; from pathlib import Path; "
+            "from xinference.core.assistant_settings import update_assistant_preferences; "
+            "print('ready', flush=True); input(); "
+            "update_assistant_preferences(Path(sys.argv[1]), enabled=False)",
+            str(path),
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as worker:
+        assert worker.stdin is not None and worker.stdout is not None
+        assert worker.stdout.readline().strip() == "ready"
+
+        def write(path, document):
+            worker.stdin.write("\n")
+            worker.stdin.flush()
+            with pytest.raises(subprocess.TimeoutExpired):
+                worker.wait(timeout=0.5)
+            write_document(path, document)
+
+        monkeypatch.setattr(
+            system_settings_store, "write_system_settings_document", write
+        )
+        store.save_public({**store.get_public(), "model_download_workers": 5})
+        assert worker.wait(timeout=10) == 0
+    saved = json.loads(path.read_text())
+    assert saved["assistant"] == {"enabled": False}
+    assert saved["settings"]["model_download_workers"] == 5
 
 
 def test_startup_baseline_uses_environment(tmp_path):

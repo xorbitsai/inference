@@ -215,3 +215,21 @@ msgstr ":fab:`github` Apri una PR su Github"
 
 #~ msgid "Vision"
 #~ msgstr "visione"
+
+msgid "Decision"
+msgstr "Decisione"
+
+msgid "Decision Models"
+msgstr "Modelli decisionali"
+
+msgid "Use text or images to answer yes-or-no questions, choose an option, or return a score."
+msgstr "Usa testo o immagini per rispondere a domande sì/no, scegliere un’opzione o assegnare un punteggio."
+
+msgid "3D"
+msgstr "3D"
+
+msgid "3D Model Generation"
+msgstr "Generazione di modelli 3D"
+
+msgid "Generate a GLB mesh from a reference image."
+msgstr "Genera una mesh GLB a partire da un’immagine di riferimento."

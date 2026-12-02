@@ -3,6 +3,7 @@
 import ast
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -30,6 +31,14 @@ DOCS_STEP = next(step for step in JOBS["changes"]["steps"] if step.get("id") == 
 INSTALL_STEP = next(
     step for step in JOBS["changes"]["steps"] if step.get("id") == "install"
 )
+APPROVAL_STEP = next(
+    step for step in JOBS["lint"]["steps"] if step.get("id") == "approval"
+)
+MATRIX_STEP = next(step for step in JOBS["lint"]["steps"] if step.get("id") == "matrix")
+REVIEWER_STEP = next(
+    step for step in JOBS["changes"]["steps"] if step.get("id") == "reviewer"
+)
+APPROVAL_SCRIPT = Path(".github/scripts/python_ci_approval.py")
 TEST_STEP = next(
     step
     for step in JOBS["build_test_job"]["steps"]
@@ -114,7 +123,13 @@ class TestPythonWorkflow(unittest.TestCase):
             return dict(line.split("=", 1) for line in output.read_text().splitlines())
 
     def test_matrices_are_static_and_preserve_python_endpoints(self):
-        for name in ("build_test_job", "platform_test_job", "metal_test_job"):
+        for name in (
+            "build_test_job",
+            "platform_test_job",
+            "full_matrix_linux_test_job",
+            "full_matrix_platform_test_job",
+            "metal_test_job",
+        ):
             matrix = JOBS[name]["strategy"]["matrix"]
             self.assertIsInstance(matrix, dict)
             for values in matrix.values():
@@ -122,12 +137,364 @@ class TestPythonWorkflow(unittest.TestCase):
                 self.assertTrue(all("${{" not in value for value in values))
         linux = JOBS["build_test_job"]["strategy"]["matrix"]
         self.assertEqual(linux["os"], ["ubuntu-latest"])
-        self.assertEqual(
-            linux["python-version"], ["3.10", "3.11", "3.12", "3.13", "3.14"]
-        )
+        self.assertEqual(linux["python-version"], ["3.14"])
         platform = JOBS["platform_test_job"]["strategy"]["matrix"]
         self.assertEqual(platform["os"], ["macos-latest", "windows-latest"])
-        self.assertEqual(platform["python-version"], ["3.10", "3.14"])
+        self.assertEqual(platform["python-version"], ["3.14"])
+
+    HEAD = "b" * 40
+    TEST_SHA = "c" * 40
+    PYTHON_WORKFLOW_PATH = ".github/workflows/python.yaml"
+
+    def run_gh_step(self, step, responses, **env):
+        if "--jq" in step["run"] and not shutil.which("jq"):
+            self.skipTest("the fake GitHub CLI uses jq")
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            (work / "fixtures.json").write_text(json.dumps(responses))
+            script = work / APPROVAL_SCRIPT
+            script.parent.mkdir(parents=True)
+            shutil.copyfile(ROOT / APPROVAL_SCRIPT, script)
+            fake_gh = work / "gh"
+            fake_gh.write_text(
+                f"#!{sys.executable}\n"
+                "import json, subprocess, sys\n"
+                "from pathlib import Path\n"
+                "fixtures = json.loads(Path('fixtures.json').read_text())\n"
+                "args = sys.argv[1:]\n"
+                "endpoint = next(arg.split('inference/', 1)[1] for arg in args "
+                "if arg.startswith('repos/xorbitsai/inference/'))\n"
+                "if endpoint not in fixtures:\n"
+                "    print('Unexpected GitHub API request:', endpoint, file=sys.stderr)\n"
+                "    Path('unexpected').touch()\n"
+                "    sys.exit(1)\n"
+                "data = fixtures[endpoint]\n"
+                "if data is None:\n"
+                "    sys.exit(1)\n"
+                "if endpoint.startswith('pulls/') and not {'--paginate', '--slurp'}.issubset(args):\n"
+                "    Path('unexpected').touch()\n"
+                "    sys.exit(1)\n"
+                "if '--jq' not in args:\n"
+                "    print(json.dumps(data))\n"
+                "    sys.exit(0)\n"
+                "sys.exit(subprocess.run(['jq', '-r', args[args.index('--jq') + 1]], "
+                "input=json.dumps(data), text=True).returncode)\n"
+            )
+            fake_gh.chmod(0o755)
+            output = work / "output"
+            output.touch()
+            result = subprocess.run(
+                ["bash", "-e", "-o", "pipefail", "-c", step["run"]],
+                cwd=work,
+                env={
+                    **os.environ,
+                    "PATH": str(work) + os.pathsep + os.environ["PATH"],
+                    "GITHUB_OUTPUT": str(output),
+                    "REPO": "xorbitsai/inference",
+                    "PR_NUMBER": "1",
+                    "GITHUB_RUN_ID": "7",
+                    "HEAD_SHA": self.HEAD,
+                    "TEST_SHA": self.TEST_SHA,
+                    **env,
+                },
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertFalse((work / "unexpected").exists(), result.stderr)
+            return output.read_text().strip()
+
+    def approval(self, event, reviews=(), permissions=None):
+        responses = {}
+        if event in ("pull_request", "pull_request_review"):
+            pages = (
+                None
+                if reviews is None
+                else [
+                    [
+                        {
+                            "user": {"login": login},
+                            "state": state,
+                            "author_association": association,
+                            "commit_id": sha,
+                        }
+                    ]
+                    for login, state, association, sha in reviews
+                ]
+            )
+            responses["pulls/1/reviews?per_page=100"] = pages
+            for login, permission in (permissions or {}).items():
+                responses[f"collaborators/{login}/permission"] = (
+                    None if permission is None else {"permission": permission}
+                )
+        return self.run_gh_step(APPROVAL_STEP, responses, EVENT_NAME=event)
+
+    def test_both_events_use_current_repository_permissions(self):
+        approval = ("yes", "APPROVED", "CONTRIBUTOR", self.HEAD)
+        retained = ("yes", "APPROVED", "CONTRIBUTOR", "a" * 40)
+        veto = ("no", "CHANGES_REQUESTED", "CONTRIBUTOR", self.HEAD)
+        read_only = ("outside", "APPROVED", "MEMBER", self.HEAD)
+        reader_veto = ("outside", "CHANGES_REQUESTED", "COLLABORATOR", self.HEAD)
+        cases = [
+            ((), False),
+            (None, False),
+            ((read_only,), False),
+            ((approval,), True),
+            ((retained,), True),
+            ((retained, veto), False),
+            ((approval, veto), False),
+            ((approval, reader_veto), True),
+            ((approval, veto, ("no", "DISMISSED", "CONTRIBUTOR", self.HEAD)), True),
+            ((approval, ("yes", "COMMENTED", "MEMBER", self.HEAD)), True),
+            ((approval, ("yes", "DISMISSED", "MEMBER", self.HEAD)), False),
+        ]
+        permissions = {"yes": "admin", "no": "write", "outside": "read"}
+        for event in ("pull_request", "pull_request_review"):
+            for reviews, approved in cases:
+                with self.subTest(event=event, reviews=reviews):
+                    self.assertEqual(
+                        self.approval(event, reviews, permissions),
+                        f"approved={str(approved).lower()}",
+                    )
+
+    def test_unreadable_permissions_do_not_override_a_possible_veto(self):
+        reviews = (
+            ("yes", "APPROVED", "CONTRIBUTOR", self.HEAD),
+            ("no", "CHANGES_REQUESTED", "CONTRIBUTOR", self.HEAD),
+        )
+        for event in ("pull_request", "pull_request_review"):
+            with self.subTest(event=event):
+                self.assertEqual(
+                    self.approval(event, reviews, {"yes": "write", "no": None}),
+                    "approved=false",
+                )
+
+    def test_submitting_reviewer_must_have_write_permission_to_start_lint(self):
+        for permission, allowed in (
+            ("admin", True),
+            ("write", True),
+            ("read", False),
+            ("none", False),
+            (None, False),
+        ):
+            response = (
+                None
+                if permission is None
+                else {"permission": permission, "role_name": "custom"}
+            )
+            with self.subTest(permission=permission):
+                self.assertEqual(
+                    self.run_gh_step(
+                        REVIEWER_STEP,
+                        {"collaborators/reviewer/permission": response},
+                        REVIEWER="reviewer",
+                    ),
+                    f"approved={str(allowed).lower()}",
+                )
+
+    def test_main_and_manual_runs_test_every_python(self):
+        for event in ("push", "workflow_dispatch"):
+            with self.subTest(event=event):
+                self.assertEqual(self.approval(event), "approved=true")
+                self.assertEqual(
+                    self.run_gh_step(MATRIX_STEP, {}, HEAD_SHA=""), "available=true"
+                )
+
+    def matrix(
+        self,
+        *,
+        app="github-actions",
+        lint_status="completed",
+        lint_conclusion="success",
+        reserve_conclusion="success",
+        run_conclusion=None,
+        test_sha=TEST_SHA,
+        workflow_path=PYTHON_WORKFLOW_PATH,
+        run_id=8,
+        api_failure=None,
+    ):
+        checks = {
+            "check_runs": [
+                {
+                    "id": 1,
+                    "name": "lint (ubuntu-latest, 3.10)",
+                    "status": lint_status,
+                    "conclusion": lint_conclusion,
+                    "app": {"slug": app},
+                    "details_url": "https://github.com/xorbitsai/inference"
+                    f"/actions/runs/{run_id}/job/1",
+                }
+            ]
+        }
+        return self.run_gh_step(
+            MATRIX_STEP,
+            {
+                f"commits/{self.HEAD}/check-runs?filter=all&per_page=100": (
+                    None if api_failure == "checks" else checks
+                ),
+                "actions/jobs/1": (
+                    None
+                    if api_failure == "job"
+                    else {
+                        "steps": [
+                            {
+                                "name": f"Reserve older Python tests for {test_sha}",
+                                "conclusion": reserve_conclusion,
+                            }
+                        ]
+                    }
+                ),
+                f"actions/runs/{run_id}": (
+                    None
+                    if api_failure == "run"
+                    else {"path": workflow_path, "conclusion": run_conclusion}
+                ),
+            },
+        )
+
+    def test_first_successful_lint_can_reserve_older_versions(self):
+        checks = f"commits/{self.HEAD}/check-runs?filter=all&per_page=100"
+        self.assertEqual(
+            self.run_gh_step(MATRIX_STEP, {checks: {"check_runs": []}}),
+            "available=true",
+        )
+        for options in (
+            {"lint_conclusion": "failure"},
+            {"lint_status": "queued"},
+            {"reserve_conclusion": "skipped"},
+            {"run_conclusion": "cancelled"},
+            {"test_sha": "d" * 40},
+            {"app": "codecov"},
+            {"workflow_path": ".github/workflows/other.yaml"},
+            {"run_id": 7},
+        ):
+            with self.subTest(options=options):
+                self.assertEqual(self.matrix(**options), "available=true")
+
+    def test_successful_reservation_blocks_duplicates_before_tests_are_created(self):
+        for conclusion in (None, "success", "failure"):
+            with self.subTest(conclusion=conclusion):
+                self.assertEqual(self.matrix(run_conclusion=conclusion), "")
+
+    def test_unreadable_reservations_skip_only_the_older_versions(self):
+        for failure in ("checks", "job", "run"):
+            with self.subTest(failure=failure):
+                self.assertEqual(self.matrix(api_failure=failure), "")
+
+    def test_only_approved_reviews_enter_the_repository_permission_check(self):
+        self.assertEqual(
+            WORKFLOW[True]["pull_request_review"], {"types": ["submitted"]}
+        )
+        condition = " ".join(JOBS["changes"]["if"].split())
+        self.assertIn(
+            "(github.event_name != 'pull_request_review' ||"
+            " github.event.review.state == 'approved')",
+            condition,
+        )
+        self.assertNotIn("author_association", condition)
+        self.assertEqual(
+            REVIEWER_STEP["if"], "${{ github.event_name == 'pull_request_review' }}"
+        )
+        self.assertEqual(
+            REVIEWER_STEP["env"]["REVIEWER"],
+            "${{ github.event.review.user.login || github.actor }}",
+        )
+        self.assertEqual(
+            JOBS["changes"]["outputs"]["reviewer_can_write"],
+            "${{ steps.reviewer.outputs.approved }}",
+        )
+        self.assertIn(
+            "github.event_name == 'pull_request_review' && github.run_id",
+            WORKFLOW["concurrency"]["group"],
+        )
+        self.assertEqual(
+            WORKFLOW["concurrency"]["cancel-in-progress"],
+            "${{ github.event_name != 'pull_request_review' }}",
+        )
+        # Approval retains the PR diff and bypasses jobs that already ran on push.
+        self.assertIn(
+            '|| [ "${{ github.event_name }}" = "pull_request_review" ]; then',
+            GPU_STEP["run"],
+        )
+        for name in (
+            "build_test_job",
+            "platform_test_job",
+            "metal_test_job",
+            "install_script",
+        ):
+            with self.subTest(name):
+                self.assertIn(
+                    "github.event_name != 'pull_request_review'", JOBS[name]["if"]
+                )
+        self.assertIn(
+            "(github.event_name == 'pull_request' || github.ref == 'refs/heads/main')",
+            JOBS["gpu_test_job"]["if"],
+        )
+
+    def test_push_and_approval_serialize_successful_lint_reservations(self):
+        lint = JOBS["lint"]
+        concurrency = lint["concurrency"]
+        self.assertIn("github.event.pull_request.head.sha", concurrency["group"])
+        self.assertNotIn("github.event_name", concurrency["group"])
+        self.assertIs(concurrency["cancel-in-progress"], False)
+        self.assertEqual(concurrency["queue"], "max")
+        self.assertEqual(
+            " ".join(lint["if"].split()),
+            "${{ github.event_name != 'pull_request_review' ||"
+            " (needs.changes.outputs.reviewer_can_write == 'true' &&"
+            " needs.changes.outputs.docs_only != 'true') }}",
+        )
+        self.assertEqual(
+            lint["outputs"]["full_matrix"], "${{ steps.reserve.outputs.full_matrix }}"
+        )
+        approval, matrix, reserve = lint["steps"][-3:]
+        self.assertEqual((approval, matrix), (APPROVAL_STEP, MATRIX_STEP))
+        self.assertEqual(
+            matrix["if"], "${{ steps.approval.outputs.approved == 'true' }}"
+        )
+        self.assertEqual(
+            reserve["if"], "${{ steps.matrix.outputs.available == 'true' }}"
+        )
+        self.assertEqual(
+            reserve["name"], "Reserve older Python tests for ${{ github.sha }}"
+        )
+        self.assertEqual(lint["permissions"]["checks"], "read")
+        self.assertEqual(lint["permissions"]["actions"], "read")
+
+    def test_full_matrix_jobs_add_the_older_pythons_to_the_same_jobs(self):
+        pairs = {
+            "full_matrix_linux_test_job": (
+                "build_test_job",
+                ["3.10", "3.11", "3.12", "3.13"],
+                "needs.changes.outputs.docs_only != 'true'",
+            ),
+            "full_matrix_platform_test_job": (
+                "platform_test_job",
+                ["3.10"],
+                "needs.changes.outputs.platform == 'true'",
+            ),
+        }
+        for name, (base_name, versions, scope) in pairs.items():
+            with self.subTest(name):
+                job, base = JOBS[name], JOBS[base_name]
+                matrix = job["strategy"]["matrix"]
+                self.assertEqual(matrix["python-version"], versions)
+                for key in ("name", "runs-on", "needs", "env", "defaults", "steps"):
+                    self.assertEqual(job[key], base[key], key)
+                for key in ("os", "module"):
+                    self.assertEqual(matrix[key], base["strategy"]["matrix"][key])
+                self.assertIs(job["strategy"]["fail-fast"], False)
+                self.assertEqual(
+                    " ".join(job["if"].split()),
+                    "${{ needs.lint.result == 'success' &&"
+                    " needs.lint.outputs.full_matrix == 'true' && " + scope + " }}",
+                )
+                self.assertEqual(
+                    base["if"],
+                    "${{ github.event_name != 'pull_request_review' && "
+                    + scope
+                    + " }}",
+                )
 
     def test_documentation_content_uses_lightweight_ci(self):
         paths = [
@@ -188,7 +555,7 @@ class TestPythonWorkflow(unittest.TestCase):
         for step in lint["steps"]:
             if step["name"] == "Install lint and workflow test dependencies":
                 heavy = True
-            if heavy:
+            if heavy and step.get("id") not in ("matrix", "reserve"):
                 self.assertEqual(
                     step["if"], "${{ needs.changes.outputs.docs_only != 'true' }}"
                 )
@@ -199,7 +566,7 @@ class TestPythonWorkflow(unittest.TestCase):
         self.assertTrue(heavy)
         self.assertEqual(
             JOBS["build_test_job"]["if"],
-            "${{ needs.changes.outputs.docs_only != 'true' }}",
+            "${{ github.event_name != 'pull_request_review' && needs.changes.outputs.docs_only != 'true' }}",
         )
 
     def test_docs_validate_only_changed_existing_catalogs(self):
@@ -294,7 +661,8 @@ class TestPythonWorkflow(unittest.TestCase):
     def test_platform_versions_share_one_condition_and_test_step(self):
         platform = JOBS["platform_test_job"]
         self.assertEqual(
-            platform["if"], "${{ needs.changes.outputs.platform == 'true' }}"
+            platform["if"],
+            "${{ github.event_name != 'pull_request_review' && needs.changes.outputs.platform == 'true' }}",
         )
         self.assertEqual(platform["steps"], JOBS["build_test_job"]["steps"])
         self.assertEqual(platform["steps"], JOBS["metal_test_job"]["steps"])
@@ -311,7 +679,10 @@ class TestPythonWorkflow(unittest.TestCase):
     def test_installer_only_runs_after_lint_in_the_parent_workflow(self):
         caller = JOBS["install_script"]
         self.assertEqual(caller["needs"], ["lint", "changes"])
-        self.assertEqual(caller["if"], "${{ needs.changes.outputs.install == 'true' }}")
+        self.assertEqual(
+            caller["if"],
+            "${{ github.event_name != 'pull_request_review' && needs.changes.outputs.install == 'true' }}",
+        )
         self.assertEqual(
             JOBS["changes"]["outputs"]["install"],
             "${{ steps.install.outputs.install }}",

@@ -46,10 +46,13 @@ export const MODEL_ENGINE_TYPES: RequestModelType[] = [
   ModelType.LLM,
   ModelType.Embedding,
   ModelType.Rerank,
+  ModelType.Decision,
   ModelType.Image,
   ModelType.Audio,
   ModelType.Video,
   ModelType.World,
+  ModelType.Decision,
+  ModelType.ThreeD,
 ];
 
 export function normalizeModelSize(value: unknown) {
@@ -598,7 +601,9 @@ const AUTO_DEVICE_MODEL_TYPES: RequestModelType[] = [
   ModelType.Image,
   ModelType.Embedding,
   ModelType.Rerank,
+  ModelType.Decision,
   ModelType.Audio,
+  ModelType.ThreeD,
 ];
 
 function restoreNGPU(value: null | string | number, modelType: RequestModelType) {
