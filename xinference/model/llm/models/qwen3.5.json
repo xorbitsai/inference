@@ -33,6 +33,7 @@
       "zh"
     ],
     "model_ability": [
+      "decision",
       "chat",
       "vision",
       "tools",
@@ -14098,6 +14099,6 @@
     ],
     "tool_parser": "qwen",
     "featured": true,
-    "updated_at": 1786693269
+    "updated_at": 1796010580
   }
 ]

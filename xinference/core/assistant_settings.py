@@ -12,6 +12,11 @@ from .system_settings_store import (
 
 ASSISTANT_INFERENCE_PATH = "/v1/assistant/inference"
 ASSISTANT_MIN_CONTEXT = 8192
+ASSISTANT_ADMISSION_HEADER = "X-Xinference-Assistant-Admission"
+ASSISTANT_RELAUNCH_MODEL = (
+    "The selected model has an older serving process. "
+    "Relaunch it with the current Xinference version before using it for the assistant."
+)
 
 
 def assistant_preferences(path: Path) -> dict[str, Any]:

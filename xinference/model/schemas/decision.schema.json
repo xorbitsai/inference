@@ -28,8 +28,8 @@
         }
       },
       "model_size_in_billions": {
-        "type": "integer",
-        "minimum": 1
+        "type": "number",
+        "exclusiveMinimum": 0
       },
       "model_specs": {
         "type": "array",
@@ -77,6 +77,10 @@
             "model_src": {
               "type": "object",
               "properties": {
+                "modelscope": {
+                  "$ref": "common.schema.json#/$defs/source",
+                  "unevaluatedProperties": false
+                },
                 "huggingface": {
                   "allOf": [
                     {

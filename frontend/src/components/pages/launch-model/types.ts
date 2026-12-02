@@ -51,6 +51,7 @@ export type RouteModelType =
   | ModelType.Audio
   | ModelType.Video
   | ModelType.World
+  | ModelType.Decision
   | ModelType.ThreeD
   | ModelType.Custom;
 export type RequestModelType =
@@ -62,6 +63,7 @@ export type RequestModelType =
   | ModelType.Audio
   | ModelType.Video
   | ModelType.World
+  | ModelType.Decision
   | ModelType.ThreeD
   | ModelType.Flexible;
 

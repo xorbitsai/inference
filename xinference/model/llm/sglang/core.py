@@ -294,7 +294,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         model_path: str,
         model_config: Optional[SGLANGModelConfig],
     ):
-        super().__init__(model_uid, model_family, model_path)
+        LLM.__init__(self, model_uid, model_family, model_path)
         # Every instance needs the base checkpoint checks. Request-specific
         # preflight runs in the factory before caching, with its venv setting.
         SGLANGModel.validate_launch(model_family)
@@ -317,6 +317,14 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         return self._driver_info
 
     def load(self):
+        if self._model_config.get("enable_lmcache") and (
+            self._model_config.get("_xavier_cache_config") is not None
+            or self._model_config.get("_nixl_config") is not None
+        ):
+            raise ValueError(
+                "SGLang native LMCache requires a replica without Xavier or P/D"
+            )
+
         with dependency_import_guard(
             "sglang", install_hint="Install with `pip install 'sglang[all]'`."
         ):
@@ -420,6 +428,9 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
             key: "***" if key in ("api_key", "admin_api_key") else value
             for key, value in self._model_config.items()
         }
+        # Runtime receives native LMCache settings from _model_config. With
+        # SGLang 0.5.23 and LMCache 0.5.6 or 0.5.8, PP>1 can stall when one
+        # stage enters a cache collective while its peer sends pipeline output.
         if self._n_worker > 1:
             # distributed inference
             self._model_config["nnodes"] = self._n_worker

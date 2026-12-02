@@ -188,7 +188,7 @@ def main():
     baseline = asyncio.run(host_request("settings", operation="baseline"))
     apply_system_settings(SystemSettings.from_dict(baseline))
     from ..core.observability_settings_store import (
-        ObservabilitySettings,
+        ObservabilitySettingsStore,
         apply_observability_settings,
     )
 
@@ -200,7 +200,9 @@ def main():
         if str(error) != "Unknown API host command":
             raise
     else:
-        apply_observability_settings(ObservabilitySettings.from_dict(baseline))
+        apply_observability_settings(
+            ObservabilitySettingsStore.startup_from_host(baseline)
+        )
     api = RESTfulAPI(
         configuration["supervisor_address"],
         configuration["host"],

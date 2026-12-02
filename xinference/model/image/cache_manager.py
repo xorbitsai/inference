@@ -28,16 +28,21 @@ class ImageCacheManager(CacheManager):
             suffix_parts.append(quantization)
         if suffix_parts:
             suffix = "-".join(suffix_parts)
-            self._cache_dir = os.path.join(
-                self._v2_cache_dir_prefix,
-                f"{self._model_family.model_name.replace('.', '_')}-{suffix}",
-            )
+            self._cache_dir = f"{self._cache_dir}-{suffix}"
 
     def get_cache_status(self):
         if self._checkpoint_files:
             return all(
                 os.path.isfile(os.path.join(self.get_cache_dir(), filename))
                 for filename in self._checkpoint_files
+            )
+        family = self._model_family
+        if getattr(family, "model_format", None) == "ggufv2" and getattr(
+            family, "ocr_prompt_file", None
+        ):
+            return all(
+                os.path.isfile(os.path.join(self.get_cache_dir(), filename))
+                for filename in self._ocr_gguf_filenames()
             )
         return super().get_cache_status()
 
@@ -60,10 +65,7 @@ class ImageCacheManager(CacheManager):
                 raise FileNotFoundError(f"Missing required checkpoint file: {source}")
             symlink_local_file(source, cache_dir, filename)
 
-    def cache_ocr_gguf(self) -> str:
-        """Download one GGUF quantization and its vision projector."""
-        from ..utils import IS_NEW_HUGGINGFACE_HUB, retry_download, symlink_local_file
-
+    def _ocr_gguf_filenames(self) -> tuple[str, ...]:
         family = self._model_family
         quantization = getattr(family, "quantization", None)
         template = getattr(family, "model_file_name_template", None)
@@ -72,11 +74,19 @@ class ImageCacheManager(CacheManager):
             raise ValueError(
                 "OCR GGUF requires a quantization and multimodal projector"
             )
+        filenames = (template.format(quantization=quantization), projector)
+        prompt = getattr(family, "ocr_prompt_file", None)
+        return (*filenames, prompt) if prompt else filenames
 
+    def cache_ocr_gguf(self) -> str:
+        """Download one OCR GGUF quantization and its companion files."""
+        from ..utils import IS_NEW_HUGGINGFACE_HUB, retry_download, symlink_local_file
+
+        family = self._model_family
+        filenames = self._ocr_gguf_filenames()
         cache_dir = self.get_cache_dir()
         os.makedirs(cache_dir, exist_ok=True)
-        model_filename = template.format(quantization=quantization)
-        for filename in (model_filename, projector):
+        for filename in filenames:
             local_path = os.path.join(cache_dir, filename)
             if os.path.isfile(local_path):
                 continue
@@ -112,7 +122,7 @@ class ImageCacheManager(CacheManager):
                 symlink_local_file(downloaded, cache_dir, filename)
             else:
                 raise ValueError(f"Unsupported model hub: {family.model_hub}")
-        return os.path.join(cache_dir, model_filename)
+        return os.path.join(cache_dir, filenames[0])
 
     def check_gguf(self, quantization: str) -> str:
         """Return the GGUF file name for a supported quantization, else raise."""

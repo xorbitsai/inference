@@ -393,6 +393,43 @@ async def test_assistant_settings_are_admin_only_and_disable_existing_sessions(
         assert (await client.get(model_path, headers=inference_headers)).json()[
             "context_length"
         ] == 32768
+        default_binding = binding.read_text()
+        binding.write_text(
+            json.dumps({**json.loads(default_binding), "verify_default_context": False})
+        )
+        supervisor.get_model_runtime_info.return_value = {
+            "runtime_context_length": None,
+            "assistant_admission_verified": False,
+            "replicas": [
+                {
+                    "replica_uid": "assistant-model-rep0",
+                    "runtime_context_length": 32768,
+                },
+                {"replica_uid": "assistant-model-rep1", "runtime_context_length": None},
+            ],
+        }
+        assert (
+            await client.get(model_path, headers=inference_headers)
+        ).status_code == 200
+        assert (
+            await client.post("/v1/assistant/session", headers=headers["operator"])
+        ).status_code == 200
+
+        supervisor.get_model_runtime_info.return_value = {
+            "runtime_context_length": None,
+            "assistant_admission_unsupported": True,
+            "assistant_admission_verified": False,
+        }
+        retained_default = await client.get(model_path, headers=inference_headers)
+        assert retained_default.status_code == 503
+        assert "Relaunch" in retained_default.json()["detail"]
+        supervisor.get_model_runtime_info.assert_awaited_with(
+            "assistant-model", require_assistant_admission=True
+        )
+        binding.write_text(default_binding)
+        supervisor.get_model_runtime_info.return_value = {
+            "runtime_context_length": 32768
+        }
         assert (
             await client.post(
                 chat_path, headers=inference_headers, json={"model": "other"}

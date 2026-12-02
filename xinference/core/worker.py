@@ -146,6 +146,7 @@ from .utils import (
     find_direct_reference_packages,
     find_remote_direct_reference_packages,
     get_path_size,
+    is_cpu_only_model,
     log_async,
     log_sync,
     merge_virtual_env_packages,
@@ -155,6 +156,7 @@ from .utils import (
     parse_replica_model_uid,
     purge_dir,
     rewrite_direct_url_packages_for_index,
+    validate_cpu_only_placement,
 )
 from .virtual_env_manager import VirtualEnvConflictError
 from .virtual_env_manager import VirtualEnvManager as XinferenceVirtualEnvManager
@@ -704,6 +706,14 @@ def _strip_test_envs(launch_args: dict) -> Tuple[dict, Set[str]]:
     except Exception as e:
         logger.error("_strip_test_envs unexpected error: %s", e, exc_info=True)
         return dict(launch_args), set()
+
+
+def _normalize_recovered_placement(launch_args: Dict[str, Any]) -> None:
+    if is_cpu_only_model(
+        launch_args.get("model_type"), launch_args.get("model_name", "")
+    ):
+        # Older launches could record otherwise unused GPU reservations.
+        launch_args.update(n_gpu=None, gpu_idx=None)
 
 
 def _query_gpu_occupying_pids(device_indices: list) -> Tuple[set, bool]:
@@ -2205,6 +2215,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             register_audio,
             unregister_audio,
         )
+        from ..model.decision.custom import (
+            CustomDecisionFamily,
+            generate_decision_description,
+            register_decision,
+            unregister_decision,
+        )
         from ..model.embedding import (
             CustomEmbeddingModelFamilyV2,
             generate_embedding_description,
@@ -2249,6 +2265,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         )
 
         self._custom_register_type_to_cls: Dict[str, Tuple] = {  # type: ignore
+            "decision": (
+                CustomDecisionFamily,
+                register_decision,
+                unregister_decision,
+                generate_decision_description,
+            ),
             "LLM": (
                 CustomLLMFamilyV2,
                 register_llm,
@@ -3213,6 +3235,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 launch_args.pop("launch_ts", None)
                 # Strip test-injected envs from persisted launch_args
                 launch_args, _stripped = _strip_test_envs(launch_args)
+                _normalize_recovered_placement(launch_args)
                 if _stripped:
                     logger.warning(
                         "Stripped test envs on startup recovery for %s: %s",
@@ -4181,14 +4204,20 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             return ret
         elif model_type == "decision":
             from ..model.decision.core import BUILTIN_DECISION_MODELS
+            from ..model.decision.custom import registry
 
+            families = [items[0] for items in BUILTIN_DECISION_MODELS.values()]
+            families.extend(registry.get_custom_models())
             return [
                 (
-                    families[0].registration()
+                    family.registration()
                     if detailed
-                    else {"model_name": name, "is_builtin": families[0].is_builtin}
+                    else {
+                        "model_name": family.model_name,
+                        "is_builtin": family.is_builtin,
+                    }
                 )
-                for name, families in sorted(BUILTIN_DECISION_MODELS.items())
+                for family in sorted(families, key=lambda family: family.model_name)
             ]
         elif model_type == "3d":
             from ..model.three_d.core import BUILTIN_THREE_D_MODELS, REGISTRY_LOCK
@@ -4371,10 +4400,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     return f
             return None
         elif model_type == "decision":
-            from ..model.decision.core import BUILTIN_DECISION_MODELS
+            from ..model.decision.core import get_decision_family
 
-            families = BUILTIN_DECISION_MODELS.get(model_name, [])
-            return families[0] if families else None
+            return get_decision_family(model_name)
         elif model_type == "3d":
             from ..model.three_d.core import BUILTIN_THREE_D_MODELS, REGISTRY_LOCK
 
@@ -4594,7 +4622,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             return model.model_ability
         assert model_type == "LLM"
         assert isinstance(model, LLM)
-        return model.model_family.model_ability  # type: ignore
+        return [ability for ability in model_ability if ability != "decision"]
 
     @management_operation
     async def update_cache_status(self, model_name: str, version_info: Any):
@@ -4610,7 +4638,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         is_image = isinstance(version_info, list)
         versions = version_info if is_image else [version_info]
         for version in versions:
-            if is_image and version.get("quantization") and not version["cache_status"]:
+            if (
+                is_image
+                and (version.get("quantization") or version.get("model_hub"))
+                and not version["cache_status"]
+            ):
                 continue
             await self._cache_tracker_ref.update_cache_status(
                 self.address,
@@ -5755,9 +5787,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             if upload_progress_task is not None:
                 await upload_progress_task
 
-        model.model_family.multimodal_projector = model_kwargs.get(
-            "multimodal_projector", None
-        )
+        projector = model_kwargs.get("multimodal_projector")
+        if projector is not None:
+            model.model_family.multimodal_projector = projector
         await self.update_cache_status(model_name, model.model_family.to_version_info())
         logger.debug(
             "Model files prepared: request_id=%s, operation_uid=%s",
@@ -5823,7 +5855,15 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             from ..model.decision.core import match_decision_spec
 
             model_engine = match_decision_spec(
-                model_name, model_engine, model_format, quantization
+                model_name,
+                model_engine,
+                model_format,
+                quantization,
+                download_hub=(
+                    resolve_model_download_hub(download_hub)
+                    if model_path is None
+                    else None
+                ),
             ).model_engine
         elif model_type.lower() == "3d":
             from ..model.three_d.core import resolve_three_d_model_engine
@@ -5948,6 +5988,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         launch_args.pop("kwargs")
         launch_args.update(kwargs)
         launch_args["launch_ts"] = int(time.time())
+        if is_cpu_only_model(model_type, model_name):
+            validate_cpu_only_placement(
+                model_name, n_gpu, gpu_idx, kwargs.get("device")
+            )
+            n_gpu = launch_args["n_gpu"] = None
+            gpu_idx = launch_args["gpu_idx"] = None
         # Keep provenance in the persisted replica launch without sending it to the engine.
         assistant_setup_id = kwargs.pop("_assistant_setup_id", None)
         autoscaling = kwargs.pop(
@@ -6006,7 +6052,15 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             from ..model.decision.core import decision_engine_error, match_decision_spec
 
             decision_spec = match_decision_spec(
-                model_name, model_engine, model_format, quantization
+                model_name,
+                model_engine,
+                model_format,
+                quantization,
+                download_hub=(
+                    resolve_model_download_hub(download_hub)
+                    if model_path is None
+                    else None
+                ),
             )
             model_engine = decision_spec.model_engine
             assert model_engine is not None
@@ -6748,6 +6802,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     # engine (shown in the Web UI running-model detail view).
                     if model_engine is not None:
                         model_spec["model_engine"] = model_engine
+                    if model_type == "LLM":
+                        model_spec["model_ability"] = [
+                            ability
+                            for ability in model_spec.get("model_ability", [])
+                            if ability != "decision"
+                        ]
                     self._model_uid_to_model_spec[model_uid] = model_spec
                     self._model_uid_to_model_status[model_uid] = ModelStatus(
                         model_state="loading"
@@ -6871,12 +6931,27 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         model_ref = self._model_uid_to_model[model_uid]
         progressor = getattr(self, "_launch_progressors", {}).get(model_uid)
         try:
-            await model_ref.wait_for_load()
+            supports_decision = await model_ref.wait_for_load()
         except Exception:
             logger.error(f"Failed to load model {model_uid}", exc_info=True)
             await self._clean_up_failed_launch(model_uid, model_ref, progressor)
             raise
         try:
+            description = getattr(self, "_model_uid_to_model_spec", {}).get(model_uid)
+            if (
+                supports_decision
+                and description
+                and description.get("model_type") == "LLM"
+            ):
+                abilities = list(
+                    dict.fromkeys([*description["model_ability"], "decision"])
+                )
+                description["model_ability"] = abilities
+                if self._status_guard_ref is not None:
+                    await self._status_guard_ref.update_instance_info(
+                        parse_replica_model_uid(model_uid)[0],
+                        {"model_ability": abilities},
+                    )
             await self._update_model_state(model_uid, "ready")
         except Exception:
             await WorkerActor._finish_launch_progress(
@@ -7061,7 +7136,13 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             from ..model.decision.core import match_decision_spec
 
             spec = match_decision_spec(
-                model_name, model_engine, model_format, quantization
+                model_name,
+                model_engine,
+                model_format,
+                quantization,
+                download_hub=(
+                    download_hub if download_hub not in ("auto", "none") else None
+                ),
             )
         elif model_type == "3d":
             from ..model.three_d.core import match_three_d_model
@@ -8265,6 +8346,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 "quantization": item.get("quantization"),
                 "model_version": item.get("model_version"),
             }
+            if "model_hub" in item:
+                cached_model["model_hub"] = item["model_hub"]
             path = item.get("model_file_location")
             cached_model["path"] = path
             real_path = get_real_path(path)
@@ -8935,6 +9018,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         # `self._model_uid_to_launch_args` keeps its `launch_ts` (used as created_ts).
         launch_args = dict(launch_args)
         launch_args.pop("launch_ts", None)
+        _normalize_recovered_placement(launch_args)
         rep_model_uid = launch_args.get("model_uid")
         origin_uid, _ = parse_replica_model_uid(rep_model_uid)
         xavier_config: Optional[Dict[str, Any]] = launch_args.get("xavier_config", None)

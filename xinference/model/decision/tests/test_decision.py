@@ -229,6 +229,9 @@ async def test_systemone_route_validates_and_dispatches(monkeypatch):
     api._set_trace_model = Mock()
     api._set_trace_model_type = Mock()
     api._check_model_access = Mock()
+    api.describe_model = AsyncMock(
+        return_value=restful_api.JSONResponse({"model_type": "decision"})
+    )
     model = Mock()
     model.decide = AsyncMock(return_value=b'{"answers": {}}')
     monkeypatch.setattr(restful_api, "require_model", AsyncMock(return_value=model))

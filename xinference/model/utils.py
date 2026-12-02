@@ -1140,6 +1140,30 @@ def retry_snapshot_download(
     download_workers = os.environ.get("HF_HUB_DOWNLOAD_WORKERS")
     if download_workers is not None:
         kwargs.setdefault("max_workers", int(download_workers))
+    downloaders = _cancellable_downloaders_var.get()
+    if downloaders and getattr(download_func, "__module__", "").startswith(
+        "modelscope."
+    ):
+        from inspect import signature
+
+        if "progress_callbacks" in signature(download_func).parameters:
+            downloader = downloaders[-1]
+
+            class CancellationCallback:
+                def __init__(self, filename: str, file_size: int):
+                    self.end()
+
+                def update(self, size: int) -> None:
+                    self.end()
+
+                def end(self) -> None:
+                    if downloader.cancelled:
+                        downloader.raise_error()
+
+            kwargs["progress_callbacks"] = [
+                CancellationCallback,
+                *(kwargs.get("progress_callbacks") or ()),
+            ]
     return retry_download(download_func, model_name, model_info, *args, **kwargs)
 
 

@@ -96,6 +96,10 @@ from ..constants import (
     is_auth_advanced,
     is_metrics_disabled,
 )
+from ..core.assistant_settings import (
+    ASSISTANT_ADMISSION_HEADER,
+    ASSISTANT_RELAUNCH_MODEL,
+)
 from ..core.event import Event, EventCollectorActor, EventType
 from ..core.exceptions import (
     AssistantModelUnavailableError,
@@ -107,6 +111,7 @@ from ..core.exceptions import (
     RequestQueueFullError,
 )
 from ..core.http_protocol import create_hardened_http_protocol
+from ..core.model_runtime import check_assistant_chat_admission
 from ..core.replica_config import ReplicaConfig
 from ..core.rpc_context import actor_call, correlate_model_ref
 from ..core.supervisor import (
@@ -2494,12 +2499,23 @@ class RESTfulAPI(CancelMixin):
             logger.error(e, exc_info=True)
             raise HTTPException(status_code=500, detail=str(e))
 
-    async def get_model_runtime_info(self, model_uid: str) -> JSONResponse:
+    async def get_model_runtime_info(
+        self,
+        model_uid: str,
+        require_assistant_admission: Annotated[
+            bool, Header(alias=ASSISTANT_ADMISSION_HEADER, include_in_schema=False)
+        ] = False,
+    ) -> JSONResponse:
         """Xinference metadata; compatibility model and generation schemas stay unchanged."""
         try:
-            data = await (await self._get_supervisor_ref()).get_model_runtime_info(
-                model_uid
-            )
+            supervisor = await self._get_supervisor_ref()
+            if require_assistant_admission:
+                data = await supervisor.get_model_runtime_info(
+                    model_uid, require_assistant_admission=True
+                )
+            else:
+                # The unadorned call also works with a retained Supervisor.
+                data = await supervisor.get_model_runtime_info(model_uid)
             return JSONResponse(content=data)
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
@@ -4898,11 +4914,21 @@ class RESTfulAPI(CancelMixin):
         from .schemas.decisions import SystemOneRequest
 
         payload = await _read_llm_request_body(request)
+        model_uid = payload.get("model")
+        if not isinstance(model_uid, str) or not model_uid.strip():
+            raise HTTPException(
+                status_code=400, detail="model must be a non-empty string"
+            )
+        self._set_trace_model(model_uid)
+        description = await self.describe_model(model_uid)
+        model_type = json.loads(description.body).get("model_type")
+        if isinstance(model_type, str) and model_type.lower() == "llm":
+            return await self._create_llm_systemone(request, model_uid, payload)
+
         try:
             body = SystemOneRequest.parse_obj(payload)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        self._set_trace_model(body.model)
         self._set_trace_model_type("decision")
         self._check_model_access(request, body.model, "decision")
         model = await require_model(
@@ -4923,6 +4949,50 @@ class RESTfulAPI(CancelMixin):
             raise HTTPException(
                 status_code=500, detail="Decision inference failed."
             ) from exc
+
+    async def _create_llm_systemone(
+        self, request: Request, model_uid: str, payload: Dict[str, Any]
+    ) -> Response:
+        from ..model.llm.decision import DecisionRequest, DecisionScoringError
+
+        self._set_trace_model_type("LLM")
+        self._check_model_access(request, model_uid, "LLM")
+        try:
+            self._apply_cache_salt(request, payload)
+            body = DecisionRequest.model_validate(payload)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        model = await require_model(
+            self._get_supervisor_ref, model_uid, self._report_error_event
+        )
+        request_id = f"decision-{uuid.uuid4().hex}"
+        try:
+            return await _run_non_streaming_request(
+                request,
+                model,
+                request_id,
+                "decision",
+                model.decision(body.model_dump(), request_id=request_id),
+            )
+        except HTTPException:
+            raise
+        except RequestIdConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except NotImplementedError as exc:
+            raise HTTPException(status_code=501, detail=str(exc)) from exc
+        except DecisionScoringError as exc:
+            raise HTTPException(
+                status_code=500,
+                detail="Model returned no usable decision probabilities",
+            ) from exc
+        except ValueError as exc:
+            self.handle_request_limit_error(exc, sanitize=True)
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            self.handle_request_limit_error(exc, sanitize=True)
+            await self._report_error_event(model_uid, str(exc))
+            raise
 
     async def rerank(self, request: Request) -> Response:
         try:
@@ -6401,6 +6471,23 @@ class RESTfulAPI(CancelMixin):
             model = await require_model(
                 self._get_supervisor_ref, model_uid, self._report_error_event
             )
+        if (
+            minimum_context_window is not None
+            or expected_assistant_setup_id is not None
+        ):
+            try:
+                # The serving actor checks context again after chat admission
+                # pins the generation that will actually handle the request.
+                await xo.wait_for(
+                    check_assistant_chat_admission(model, model_uid), timeout=3
+                )
+            except AttributeError as admission_error:
+                raise HTTPException(503, ASSISTANT_RELAUNCH_MODEL) from admission_error
+            except Exception as admission_error:
+                logger.debug("Assistant chat admission check failed", exc_info=True)
+                raise HTTPException(
+                    503, "The selected assistant model is not ready."
+                ) from admission_error
         is_vllm_backend = await model.is_vllm_backend()
         if cache_session is not None:
             tag = self._cache_session_tag(request, cache_session)
@@ -6538,7 +6625,7 @@ class RESTfulAPI(CancelMixin):
             from ..model.llm.utils import MessageRoleOrderError, check_system_role_order
 
             try:
-                check_system_role_order(messages)
+                check_system_role_order(messages or [])
             except MessageRoleOrderError as ve:
                 raise InferenceRequestRejected(
                     400, str(ve), reason="system_role_order"

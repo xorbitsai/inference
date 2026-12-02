@@ -592,3 +592,35 @@ msgstr ""
 
 msgid "By default, Xinference installs the engine dependencies in a per-model virtual environment. For manual installs of Qwen-Image-2.1 or Qwen-Image-2.1-Turbo, use ``pip install 'sglang[diffusion]>=0.5.21,<0.6'`` for SGLang or ``pip install 'vllm-omni==0.32.*' 'vllm==0.32.*'`` for vLLM. Select the engine at launch with ``--model-engine``."
 msgstr "Xinference는 기본적으로 모델별 가상 환경에 엔진 종속성을 설치합니다. Qwen-Image-2.1 또는 Qwen-Image-2.1-Turbo용 엔진을 수동으로 설치하려면 SGLang은 ``pip install 'sglang[diffusion]>=0.5.21,<0.6'`` 명령으로, vLLM은 ``pip install 'vllm-omni==0.32.*' 'vllm==0.32.*'`` 명령으로 설치하세요. 실행할 때 ``--model-engine`` 옵션으로 엔진을 선택하세요."
+
+#: ../../source/models/model_abilities/image.rst:517
+msgid "OCRia-1 and OCRia-nano-1"
+msgstr "OCRia-1 및 OCRia-nano-1"
+
+#: ../../source/models/model_abilities/image.rst:519
+msgid ":ref:`OCRia-1 <models_builtin_ocria-1>` runs on Transformers 5.3 or later. It uses the checkpoint's official system prompt and returns Markdown with HTML tables and LaTeX formulas. :ref:`OCRia-nano-1 <models_builtin_ocria-nano-1>` uses LiteParse with ONNX Runtime on CPU and returns Markdown with structured tables."
+msgstr ":ref:`OCRia-1 <models_builtin_ocria-1>` 은 Transformers 5.3 이상에서 실행됩니다. 체크포인트의 공식 시스템 프롬프트를 사용하며 HTML 표와 LaTeX 수식이 포함된 Markdown을 반환합니다. :ref:`OCRia-nano-1 <models_builtin_ocria-nano-1>` 은 CPU에서 ONNX Runtime과 함께 LiteParse를 사용하며 구조화된 표가 포함된 Markdown을 반환합니다."
+
+#: ../../source/models/model_abilities/image.rst:524
+msgid "Launch either model from ModelScope, or omit ``--download_hub modelscope`` to use the configured default hub::"
+msgstr "두 모델 중 하나를 ModelScope에서 시작합니다. 설정된 기본 허브를 사용하려면 ``--download_hub modelscope`` 를 생략합니다. ::"
+
+#: ../../source/models/model_abilities/image.rst:530
+msgid "To run OCRia-1 with Transformers on CPU, set ``--device cpu`` and keep its default FP32 dtype::"
+msgstr "Transformers로 OCRia-1을 CPU에서 실행하려면 ``--device cpu`` 를 지정하고 기본 FP32 데이터 유형을 유지합니다. ::"
+
+#: ../../source/models/model_abilities/image.rst:535
+msgid "OCRia-1 also runs on llama.cpp with the official ``Q8_0`` and ``BF16`` GGUF checkpoints. ``Q8_0`` is the default when you select llama.cpp. Xinference caches the selected checkpoint, the shared vision projector, and the official ``prompt.txt``. The GGUF path accepts the same image and PDF requests and returns Markdown, HTML tables, and formulas. To run it on CPU, set ``--device cpu``::"
+msgstr "OCRia-1은 공식 GGUF 체크포인트 ``Q8_0`` 및 ``BF16`` 을 사용하여 llama.cpp에서도 실행됩니다. llama.cpp를 선택하면 기본값은 ``Q8_0`` 입니다. Xinference는 선택한 체크포인트, 공용 비전 프로젝터, 공식 ``prompt.txt`` 를 캐시합니다. GGUF 경로는 동일한 이미지 및 PDF 요청을 받아 Markdown, HTML 표, 수식을 반환합니다. CPU에서 실행하려면 ``--device cpu`` 를 지정합니다. ::"
+
+#: ../../source/models/model_abilities/image.rst:544
+msgid "Add ``--download_hub modelscope`` to select the ModelScope GGUF repository. When model virtual environments are disabled, install ``xllamacpp==2026.11.12815`` for the llama.cpp engine. For a local checkpoint, keep the official vision projector and ``prompt.txt`` alongside the GGUF file."
+msgstr "ModelScope GGUF 저장소를 선택하려면 ``--download_hub modelscope`` 를 추가합니다. 모델 가상 환경을 사용하지 않는 경우 llama.cpp 엔진에 ``xllamacpp==2026.11.12815`` 를 설치합니다. 로컬 체크포인트를 사용하는 경우 공식 비전 프로젝터와 ``prompt.txt`` 를 GGUF 파일과 같은 디렉터리에 둡니다."
+
+#: ../../source/models/model_abilities/image.rst:549
+msgid "When model virtual environments are disabled, install ``transformers>=5.3,<6`` and a matching PyTorch and Torchvision for OCRia-1, or ``liteparse==2.21.4`` and ``onnxruntime>=1.24.3,<2`` for OCRia-nano-1 on Python 3.11 or later. On Python 3.10 or a platform without a compatible wheel, install LiteParse and set ``ORT_DYLIB_PATH`` to the official CPU ONNX Runtime shared library (1.24.3 or later), including when using a model virtual environment."
+msgstr "모델 가상 환경을 사용하지 않는 경우 OCRia-1에는 ``transformers>=5.3,<6`` 과 호환되는 PyTorch 및 Torchvision을 설치합니다. Python 3.11 이상에서 OCRia-nano-1을 실행하는 경우 ``liteparse==2.21.4`` 및 ``onnxruntime>=1.24.3,<2`` 를 설치합니다. Python 3.10 또는 호환되는 wheel이 없는 플랫폼에서는 LiteParse를 설치하고 ``ORT_DYLIB_PATH`` 를 공식 CPU용 ONNX Runtime 공유 라이브러리(1.24.3 이상) 경로로 설정합니다. 모델 가상 환경을 사용하는 경우에도 동일합니다."
+
+#: ../../source/models/model_abilities/image.rst:556
+msgid "Xinference downloads and caches the checkpoint from the selected hub. Both models accept images and scanned PDFs at ``/v1/images/ocr``. Xinference sends each PDF page to the model as a separate image and joins the results in page order. Install ``pypdfium2`` in the API server environment for PDF uploads."
+msgstr "Xinference는 선택한 허브에서 체크포인트를 다운로드하여 캐시합니다. 두 모델은 모두 ``/v1/images/ocr`` 에서 이미지와 스캔한 PDF를 받을 수 있습니다. Xinference는 PDF 각 페이지를 별도 이미지로 모델에 전달하고 결과를 페이지 순서대로 합칩니다. PDF를 업로드하려면 API 서버 환경에 ``pypdfium2`` 를 설치합니다."

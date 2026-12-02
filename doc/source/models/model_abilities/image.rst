@@ -513,6 +513,51 @@ We can try OCR API out either via cURL, or Xinference's python client:
 
     <OCR result string>
 
+OCRia-1 and OCRia-nano-1
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+:ref:`OCRia-1 <models_builtin_ocria-1>` runs on Transformers 5.3 or later.
+It uses the checkpoint's official system prompt and returns Markdown with
+HTML tables and LaTeX formulas. :ref:`OCRia-nano-1 <models_builtin_ocria-nano-1>`
+uses LiteParse with ONNX Runtime on CPU and returns Markdown with structured tables.
+
+Launch either model from ModelScope, or omit ``--download_hub modelscope``
+to use the configured default hub::
+
+   xinference launch --model-name OCRia-1 --model-type image --model-engine transformers --download_hub modelscope
+   xinference launch --model-name OCRia-nano-1 --model-type image --model-engine onnxruntime --n-gpu none --download_hub modelscope
+
+To run OCRia-1 with Transformers on CPU, set ``--device cpu`` and keep its
+default FP32 dtype::
+
+   xinference launch --model-name OCRia-1 --model-type image --model-engine transformers --n-gpu none --device cpu --download_hub modelscope
+
+OCRia-1 also runs on llama.cpp with the official ``Q8_0`` and ``BF16``
+GGUF checkpoints. ``Q8_0`` is the default when you select llama.cpp.
+Xinference caches the selected checkpoint, the shared vision projector,
+and the official ``prompt.txt``. The GGUF path accepts the same image and PDF
+requests and returns Markdown, HTML tables, and formulas. To run it on CPU,
+set ``--device cpu``::
+
+   xinference launch --model-name OCRia-1 --model-type image --model-engine llama.cpp --model-format ggufv2 --quantization Q8_0 --n-gpu none --device cpu
+
+Add ``--download_hub modelscope`` to select the ModelScope GGUF repository.
+When model virtual environments are disabled, install
+``xllamacpp==2026.11.12815`` for the llama.cpp engine. For a local checkpoint,
+keep the official vision projector and ``prompt.txt`` alongside the GGUF file.
+
+When model virtual environments are disabled, install ``transformers>=5.3,<6``
+and a matching PyTorch and Torchvision for OCRia-1, or ``liteparse==2.21.4``
+and ``onnxruntime>=1.24.3,<2`` for OCRia-nano-1 on Python 3.11 or later.
+On Python 3.10 or a platform without a compatible wheel, install LiteParse
+and set ``ORT_DYLIB_PATH`` to the official CPU ONNX Runtime shared library
+(1.24.3 or later), including when using a model virtual environment.
+
+Xinference downloads and caches the checkpoint from the selected hub. Both
+models accept images and scanned PDFs at ``/v1/images/ocr``. Xinference sends
+each PDF page to the model as a separate image and joins the results in page
+order. Install ``pypdfium2`` in the API server environment for PDF uploads.
+
 Unlimited-OCR-2 with vLLM
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 

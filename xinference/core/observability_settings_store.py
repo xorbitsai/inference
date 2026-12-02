@@ -41,6 +41,8 @@ logger = logging.getLogger(__name__)
 
 SECRET_MASK = "********"
 OTEL_PROTOCOLS = {"http/protobuf", "grpc"}
+# The settings API uses orjson, which only serializes integers up to this value.
+MAX_OTEL_SETTING_INT = 2**64 - 1
 
 ENV_ENABLE_OTEL = "XINFERENCE_ENABLE_OTEL"
 ENV_OTLP_BASE_ENDPOINT = "XINFERENCE_OTLP_BASE_ENDPOINT"
@@ -55,6 +57,23 @@ ENV_OTEL_MAX_EXPORT_BATCH_SIZE = "XINFERENCE_OTEL_MAX_EXPORT_BATCH_SIZE"
 ENV_OTEL_METRIC_EXPORT_INTERVAL = "XINFERENCE_OTEL_METRIC_EXPORT_INTERVAL"
 ENV_OTEL_BATCH_EXPORT_TIMEOUT = "XINFERENCE_OTEL_BATCH_EXPORT_TIMEOUT"
 ENV_OTEL_METRIC_EXPORT_TIMEOUT = "XINFERENCE_OTEL_METRIC_EXPORT_TIMEOUT"
+
+_OTEL_INT_ENV = {
+    "otel_batch_export_schedule_delay": ENV_OTEL_BATCH_EXPORT_SCHEDULE_DELAY,
+    "otel_max_queue_size": ENV_OTEL_MAX_QUEUE_SIZE,
+    "otel_max_export_batch_size": ENV_OTEL_MAX_EXPORT_BATCH_SIZE,
+    "otel_metric_export_interval": ENV_OTEL_METRIC_EXPORT_INTERVAL,
+    "otel_batch_export_timeout": ENV_OTEL_BATCH_EXPORT_TIMEOUT,
+    "otel_metric_export_timeout": ENV_OTEL_METRIC_EXPORT_TIMEOUT,
+}
+
+
+def _is_oversized_otel_int(value: object) -> bool:
+    return isinstance(value, int) and value > MAX_OTEL_SETTING_INT
+
+
+def has_oversized_otel_ints(settings: Mapping[str, Any]) -> bool:
+    return any(_is_oversized_otel_int(settings.get(field)) for field in _OTEL_INT_ENV)
 
 
 @dataclass(frozen=True)
@@ -127,17 +146,12 @@ class OpenTelemetrySettings:
             )
 
         positive_ints: Dict[str, int] = {}
-        for field in (
-            "otel_batch_export_schedule_delay",
-            "otel_max_queue_size",
-            "otel_max_export_batch_size",
-            "otel_metric_export_interval",
-            "otel_batch_export_timeout",
-            "otel_metric_export_timeout",
-        ):
+        for field in _OTEL_INT_ENV:
             value = data[field]
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"{field} must be an integer greater than 0")
+            if _is_oversized_otel_int(value):
+                raise ValueError(f"{field} must not exceed {MAX_OTEL_SETTING_INT}")
             positive_ints[field] = value
 
         if (
@@ -338,7 +352,7 @@ class ObservabilitySettingsStore:
         except (TypeError, ValueError):
             logger.warning("Invalid %s value; using default %s", name, default)
             return default
-        if value < 1:
+        if value < 1 or _is_oversized_otel_int(value):
             logger.warning("Invalid %s value; using default %s", name, default)
             return default
         return value
@@ -419,6 +433,25 @@ class ObservabilitySettingsStore:
                 ),
             ),
         )
+
+    @classmethod
+    def startup_from_host(cls, data: Mapping[str, Any]) -> ObservabilitySettings:
+        settings = data.get("opentelemetry")
+        if isinstance(settings, Mapping) and has_oversized_otel_ints(settings):
+            # Reuse the environment defaults and queue-size adjustment for the
+            # integer fields of the legacy Host's startup baseline.
+            environ = {
+                name: str(settings[field]) for field, name in _OTEL_INT_ENV.items()
+            }
+            fallback = cls._settings_from_environment(environ).opentelemetry.to_dict()
+            data = {
+                **data,
+                "opentelemetry": {
+                    **settings,
+                    **{field: fallback[field] for field in _OTEL_INT_ENV},
+                },
+            }
+        return ObservabilitySettings.from_dict(data)
 
     def _load_saved(self) -> Optional[ObservabilitySettings]:
         if not self._path.is_file():

@@ -705,6 +705,45 @@ def test_launch_context_rejects_invalid_integer(monkeypatch, value):
     assert "launch_kwargs" not in calls
 
 
+@pytest.mark.parametrize(
+    "engine, engine_args",
+    [
+        ("transformers", ["--download_hub", "modelscope"]),
+        ("llama.cpp", ["--model-format", "ggufv2", "--quantization", "Q8_0"]),
+    ],
+)
+def test_launch_ocria_passes_explicit_cpu_to_client(monkeypatch, engine, engine_args):
+    from unittest.mock import Mock
+
+    client = Mock()
+    client.launch_model.return_value = "ocria"
+    client.get_instance_info.return_value = [{"status": "READY"}]
+    monkeypatch.setattr(cmdline_module, "RESTfulClient", Mock(return_value=client))
+
+    result = CliRunner().invoke(
+        model_launch,
+        [
+            "--api-key",
+            "test-key",
+            "--model-name",
+            "OCRia-1",
+            "--model-type",
+            "image",
+            "--model-engine",
+            engine,
+            *engine_args,
+            "--n-gpu",
+            "none",
+            "--device",
+            "cpu",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert client.launch_model.call_args.kwargs["n_gpu"] is None
+    assert client.launch_model.call_args.kwargs["device"] == "cpu"
+
+
 def _invoke_launch_with_instance_info(monkeypatch, instance_info):
     class DummyRESTfulClient:
         def __init__(self, base_url, api_key=None):
@@ -1553,6 +1592,111 @@ def test_assistant_keeps_model_selection_closed_during_context_validation(
         ensure_agent.assert_not_called()
     assert json.loads(state.read_text())["launch"]["n_ctx"] == 32768
     ensure_model.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "runtime,error",
+    [
+        (
+            {
+                "runtime_context_length": None,
+                "assistant_admission_unsupported": True,
+                "assistant_admission_verified": False,
+            },
+            "Relaunch",
+        ),
+        ({"runtime_context_length": 65536}, "Upgrade the target Xinference API"),
+        (
+            {"runtime_context_length": 65536, "assistant_admission_verified": True},
+            None,
+        ),
+    ],
+    ids=["retained-actor", "old-api", "verified"],
+)
+def test_assistant_setup_verifies_default_before_publication(
+    monkeypatch, tmp_path, runtime, error
+):
+    from unittest.mock import Mock
+
+    import httpx
+
+    from .. import assistant_stack
+
+    settings = assistant_stack.AssistantSettings()
+    launch = settings.launch()
+    uid = launch["model_uid"]
+    setup_id = "a" * 32
+    saved = {"launch": launch, "setup_id": setup_id, "model_key": "model-key"}
+    binding = tmp_path / "binding.json"
+    state = tmp_path / "setup.json"
+    previous = {"ready": True, "agent_id": 7}
+    assistant_stack._write(binding, previous)
+    assistant_stack._write(state, saved)
+
+    def wait(check, _timeout, _processes, description):
+        if description not in {"Xagent", "the Xagent Widget"}:
+            assert check()
+
+    monkeypatch.setattr(assistant_stack, "_wait", wait)
+
+    def publish(*args):
+        args[-1](7)
+        return 7
+
+    ensure_xagent = Mock(side_effect=publish)
+    monkeypatch.setattr(assistant_stack, "_ensure_xagent", ensure_xagent)
+
+    def respond(request):
+        if request.url.path == "/v1/assistant":
+            return httpx.Response(200, json={"enabled": True})
+        if request.url.path == "/v1/autostart/models/summary":
+            return httpx.Response(
+                200, json={"models": [{"model_uid": uid, "enabled": True}]}
+            )
+        if request.url.path == f"/v1/models/{uid}/progress":
+            assert request.headers["X-Xinference-Assistant-Setup"] == setup_id
+            return httpx.Response(
+                200,
+                json={
+                    "stage": "completed",
+                    "progress": 1,
+                    "replicas": [{"status": "READY"}],
+                    "assistant_setup_verified": True,
+                },
+            )
+        assert request.url.path == f"/v1/models/{uid}/runtime"
+        assert request.headers.get(assistant_stack.ASSISTANT_ADMISSION_HEADER) == "true"
+        return httpx.Response(200, json=runtime)
+
+    result = pytest.raises(ClickException, match=error) if error else nullcontext()
+    with (
+        httpx.Client(
+            transport=httpx.MockTransport(respond), base_url="http://xinference"
+        ) as xinf,
+        result,
+    ):
+        assistant_stack._provision_assistant(
+            xinf,
+            settings=settings,
+            launch=launch,
+            saved=saved,
+            state_path=state,
+            binding=binding,
+            xagent_url="http://xagent",
+            xinference_url="http://xinference",
+            widget_probe_url="http://xagent",
+            managed=True,
+            processes=[],
+        )
+    published = json.loads(binding.read_text())
+    if error:
+        ensure_xagent.assert_not_called()
+        assert published == previous
+    else:
+        ensure_xagent.assert_called_once()
+        assert published["ready"] is True
+        assert published["model_setup_id"] == setup_id
+        assert published["context_window"] == 65536
 
 
 def test_assistant_bootstrap_reuses_generated_admin_credentials(monkeypatch, tmp_path):

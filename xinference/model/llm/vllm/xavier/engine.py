@@ -164,6 +164,7 @@ class XavierEngine:
     ) -> None:
         from vllm.config import KVTransferConfig
 
+        # Xavier's snapshot schema tracks TP shards within one pipeline stage.
         if getattr(engine_args, "pipeline_parallel_size", 1) != 1:
             raise ValueError("Xavier V1 currently requires PP=1")
         if getattr(engine_args, "enable_lora", False):

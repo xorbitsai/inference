@@ -54,7 +54,7 @@ PROTOCOL_VERSION = 1
 class CustomModelState:
     """Carry in-memory registrations without rewriting shared registration files."""
 
-    TYPES = ("llm", "embedding", "rerank", "image", "audio", "flexible")
+    TYPES = ("llm", "embedding", "rerank", "image", "audio", "flexible", "decision")
     # Worker placement decorates model instances, not registered definitions.
     RUNTIME_FIELDS = {"address", "accelerators"}
 
@@ -152,8 +152,7 @@ class CustomModelState:
                             generate_engine_config_by_model_family(spec)
             except BaseException:
                 for registry, models in previous:
-                    with registry.lock:
-                        registry.models[:] = models
+                    registry.restore_custom_models(models)
                 for table, entries in engines:
                     table.clear()
                     table.update(entries)
