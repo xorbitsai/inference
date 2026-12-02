@@ -18,8 +18,7 @@ def main():
     path = Path(sys.argv[1])
     configuration = json.loads(path.read_text())
     path.unlink()
-    baseline = SystemSettings.from_dict(configuration["settings"])
-    apply_system_settings(baseline)
+    apply_system_settings(SystemSettings.from_legacy_dict(configuration["settings"]))
     if "observability" in configuration:
         from ..core.observability_settings_store import (
             ObservabilitySettingsStore,

@@ -15,8 +15,9 @@
 # CI: linux
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 from fastapi import APIRouter, FastAPI, Header, HTTPException
@@ -186,6 +187,174 @@ def test_update_and_reset_require_settings_write(scoped_client, store):
     )
     assert response.status_code == 200
     assert response.json()["download_source"] == "auto"
+
+
+def test_put_rejects_oversized_integers_without_changing_settings(
+    scoped_client: TestClient,
+    store: SystemSettingsStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = TestClient(scoped_client.app, raise_server_exceptions=False)
+    apply = Mock()
+    monkeypatch.setattr(store, "apply_to_environment", apply)
+    path = "/v1/cluster/system_settings"
+    writer = _auth_headers("writer")
+    limit = 2**53 - 1
+    fields = ("download_max_attempts", "model_download_workers")
+    accepted = {**store.get_public(), **dict.fromkeys(fields, limit)}
+    response = client.put(path, headers=writer, json=accepted)
+    assert response.status_code == 200, response.text
+    assert response.json() == accepted
+    disk = Path(store.path).read_bytes()
+    current = store.get()
+
+    response = client.put(
+        path, headers=writer, json={**accepted, **dict.fromkeys(fields, limit + 1)}
+    )
+    assert response.status_code == 422, response.text
+    assert [error["loc"] for error in response.json()["detail"]] == [
+        ["body", field] for field in fields
+    ]
+    assert store.get() == current
+    assert Path(store.path).read_bytes() == disk
+    apply.assert_called_once_with(current)
+    scoped_client.app.state.api._get_supervisor_ref.assert_awaited_once()
+    response = client.get(path, headers=_auth_headers("reader"))
+    assert response.status_code == 200, response.text
+    assert response.json() == accepted
+
+
+def test_browser_round_trip_preserves_maximum_system_settings_integers(
+    scoped_client: TestClient,
+    store: SystemSettingsStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(store, "apply_to_environment", Mock())
+    schema = scoped_client.get("/openapi.json").json()
+    properties = schema["components"]["schemas"]["SystemSettingsPayload"]["properties"]
+    fields = ("download_max_attempts", "model_download_workers")
+    description = properties[fields[0]]["description"]
+    limit = int(description.removeprefix("Must be at most ").removesuffix("."))
+    accepted = {**store.get_public(), **dict.fromkeys(fields, limit)}
+    path = "/v1/cluster/system_settings"
+    writer = _auth_headers("writer")
+    scoped_client.put(path, headers=writer, json=accepted).raise_for_status()
+    response = scoped_client.get(path, headers=_auth_headers("reader"))
+    response.raise_for_status()
+
+    # Model JavaScript's IEEE 754 parsing before re-encoding integer fields.
+    settings = json.loads(response.content, parse_int=float)
+    for field in fields:
+        settings[field] = int(settings[field])
+    settings["hub_detect_timeout"] = 4.5
+    saved = scoped_client.put(path, headers=writer, json=settings)
+
+    assert (saved.status_code, saved.json()) == (
+        200,
+        {**accepted, "hub_detect_timeout": 4.5},
+    )
+
+
+@pytest.mark.parametrize("field", ["download_max_attempts", "model_download_workers"])
+def test_openapi_describes_exact_system_settings_integer_limit(
+    scoped_client: TestClient, field: str
+) -> None:
+    schema = scoped_client.get("/openapi.json").json()
+    properties = schema["components"]["schemas"]["SystemSettingsPayload"]["properties"]
+    limit = 2**53 - 1
+    assert (properties[field].get("maximum"), properties[field]["description"]) == (
+        limit,
+        f"Must be at most {limit}.",
+    )
+
+
+@pytest.mark.parametrize("operation", ["get", "reset"])
+def test_hosted_settings_recovers_from_oversized_legacy_values(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    scoped_client: TestClient,
+    legacy_system_settings_store,
+    settings_api_host,
+    operation: str,
+) -> None:
+    settings_file = tmp_path / "legacy-settings.json"
+    saved_token = "legacy-secret"
+    document = {
+        "version": 1,
+        "settings": {
+            "download_max_attempts": 2**64,
+            "download_source": "modelscope",
+            "model_download_workers": 6,
+            "hf_endpoint": "https://mirror.example.com",
+            "hf_token": saved_token,
+            "pip_index_url": "https://pip.example.com/simple",
+        },
+        "assistant": {"enabled": True},
+    }
+    settings_file.write_text(json.dumps(document), encoding="utf-8")
+    disk = settings_file.read_bytes()
+    startup = {
+        "XINFERENCE_DOWNLOAD_MAX_ATTEMPTS": "7",
+        "XINFERENCE_MODEL_DOWNLOAD_WORKERS": str(2**53 if operation == "reset" else 2),
+        "HF_TOKEN": "startup-secret" if operation == "reset" else "",
+    }
+    legacy_store = legacy_system_settings_store(str(settings_file), environ=startup)
+    assert legacy_store.get().download_max_attempts == 2**64
+    monkeypatch.setattr(legacy_store, "apply_to_environment", Mock())
+    supervisor = SimpleNamespace(update_system_settings=AsyncMock())
+    monkeypatch.setattr("xoscar.actor_ref", AsyncMock(return_value=supervisor))
+    scoped_client.app.state.system_settings_store = SystemSettingsStore(
+        str(settings_file), environ=startup
+    )
+
+    path = "/v1/cluster/system_settings"
+    writer = _auth_headers("writer")
+    with settings_api_host(legacy_store):
+        client = TestClient(scoped_client.app, raise_server_exceptions=False)
+        if operation == "get":
+            expected = {**legacy_store.get_public(), "download_max_attempts": 3}
+            response = client.get(path, headers=_auth_headers("reader"))
+        else:
+            expected = {
+                **legacy_store.public_dict(legacy_store.get_startup()),
+                "model_download_workers": 2,
+            }
+            response = client.post(f"{path}/reset", headers=writer)
+        assert response.status_code == 200, response.text
+        settings = response.json()
+
+        if operation == "get":
+            rejected = client.put(
+                path, headers=writer, json={**settings, "download_max_attempts": 2**64}
+            )
+            assert rejected.status_code == 422, rejected.text
+            assert settings_file.read_bytes() == disk
+            supervisor.update_system_settings.assert_not_awaited()
+
+            saved = client.put(
+                path, headers=writer, json={**settings, "hub_detect_timeout": 4.5}
+            )
+            expected_update = {**expected, "hub_detect_timeout": 4.5}
+            assert (
+                settings,
+                saved.status_code,
+                saved.json(),
+                json.loads(settings_file.read_bytes()),
+            ) == (
+                expected,
+                200,
+                expected_update,
+                {**document, "settings": {**expected_update, "hf_token": saved_token}},
+            )
+        else:
+            assert settings == expected
+            assert json.loads(settings_file.read_bytes()) == {
+                **document,
+                "settings": {},
+            }
+            supervisor.update_system_settings.assert_awaited_once_with(
+                legacy_store.get_startup().to_dict()
+            )
 
 
 @pytest.mark.asyncio

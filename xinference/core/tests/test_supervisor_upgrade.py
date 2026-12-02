@@ -15,6 +15,7 @@ from xoscar.utils import get_next_port
 
 from ...isolation import Isolation
 from .. import supervisor as supervisor_module
+from .. import system_settings_store
 from ..replica_config import DeviceConfig, ReplicaConfig
 from ..router_config_store import RouterConfigStore
 from ..router_orchestration import RouterOrchestrationController
@@ -457,6 +458,27 @@ async def test_restore_preserves_history_or_defaults_missing_v1_route(
             {} if legacy else source._xavier_history_mapping
         )
         assert target._worker_status == source._worker_status
+    finally:
+        await target.__pre_destroy__()
+
+
+@pytest.mark.asyncio
+async def test_restore_normalizes_legacy_system_settings(
+    supervisor_snapshot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source, _ = supervisor_snapshot
+    expected = system_settings_store.get_system_settings_from_environment(
+        {"XINFERENCE_MODEL_DOWNLOAD_WORKERS": "6"}
+    ).to_dict()
+    source._system_settings = {**expected, "download_max_attempts": 2**64}
+    apply = MagicMock()
+    monkeypatch.setattr(system_settings_store, "apply_system_settings", apply)
+    target = SupervisorActor(service_address="public:9999", standby=True)
+    try:
+        await target.restore_supervisor(source.get_supervisor_snapshot())
+        assert target._system_settings == expected
+        apply.assert_called_once()
+        assert apply.call_args.args[0].to_dict() == expected
     finally:
         await target.__pre_destroy__()
 
