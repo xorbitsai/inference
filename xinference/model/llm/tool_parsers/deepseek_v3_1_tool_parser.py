@@ -4,7 +4,11 @@ import re
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, Union
 
 from . import register_tool_parser
-from .abstract_tool_parser import ToolParser, find_outside_json_string
+from .abstract_tool_parser import (
+    ToolParser,
+    find_outside_json_string,
+    flush_with_finish_reason,
+)
 from .argument_stream import ArgumentStart, open_block
 
 logger = logging.getLogger(__name__)
@@ -297,6 +301,7 @@ class DeepseekV3_1ToolParser(ToolParser):
             logger.error("Error in DeepSeek V3.1 streaming tool call extraction: %s", e)
             raise
 
+    @flush_with_finish_reason
     def flush_streaming_tool_calls(
         self, current_text: str
     ) -> List[Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]]]:

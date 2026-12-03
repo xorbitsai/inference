@@ -741,19 +741,20 @@ FORMATS = (
 
 
 def _stream_through_chat(
-    parser_name, chunks, tools=None, finish="stop", finish_reasons=None
+    parser_name, chunks, tools=None, finish="stop", finish_reasons=None, last=""
 ):
     """
     Stream ``chunks`` through ChatModelMixin and return the concatenated
     ``delta.content`` and the arguments of each tool call index, then send an
-    empty chunk that ends the stream with ``finish``. The finish reasons of the
-    output choices are appended to ``finish_reasons`` when it is given.
+    chunk that ends the stream with ``finish`` (empty, or holding ``last``).
+    The finish reasons of the output choices are appended to ``finish_reasons``
+    when it is given.
     """
     model = ChatModelMixin()
     model.tool_parser = PARSERS[parser_name][0]()
     history, state = [""], {}
     content, calls = "", {}
-    for text, reason in [(chunk, None) for chunk in chunks] + [("", finish)]:
+    for text, reason in [(chunk, None) for chunk in chunks] + [(last, finish)]:
         chunk = {
             "id": "fixture",
             "model": "fixture",
@@ -968,9 +969,10 @@ def test_end_markers_in_a_closed_json_string_stay_out_of_content_at_the_limit(
         last = ""
     content, calls = _stream_through_chat(
         parser_name,
-        chunks + ([last] if last else []),
+        chunks,
         tools if use_tools else None,
         finish="length",
+        last=last,
     )
     assert content == "A "
     assert "HELLO" not in content
@@ -1008,10 +1010,11 @@ def test_end_markers_in_a_closed_string_stay_skipped_when_a_second_string_is_ope
     reasons = []
     content, calls = _stream_through_chat(
         parser_name,
-        chunks + ([last] if last else []),
+        chunks,
         tools if use_tools else None,
         finish="length",
         finish_reasons=reasons,
+        last=last,
     )
     assert content == "A "
     assert "HELLO" not in content
@@ -1182,3 +1185,197 @@ def test_a_request_does_not_hash_the_text_it_streamed_again_on_every_delta(
     # Each character is hashed a few times (once for each reader), not once for
     # every delta that follows it
     assert sum(hashed) < 8 * len(text)
+
+
+def _block_start_tag(parser_name):
+    """The tag that opens the block of calls, and the start of the call in it."""
+    call = PARSERS[parser_name][1]
+    if parser_name == "deepseek-v3.1":
+        return call.split("<｜tool▁call▁begin｜>")[0], "<｜tool▁call▁begin｜>"
+    wrapper = call[: call.index(">") + 1]
+    first = call[len(wrapper) :]
+    return wrapper, first[: first.index(" ")]
+
+
+@pytest.mark.parametrize("parser_name", FORMATS)
+@pytest.mark.parametrize("size", (1, 17, None))
+@pytest.mark.parametrize("use_tools", (False, True))
+@pytest.mark.parametrize("finish_chunk", (True, False))
+@pytest.mark.parametrize("cut", (0, 1, 5, -1))
+def test_a_partial_call_start_after_a_wrapper_stays_out_of_content_at_the_limit(
+    parser_name, size, use_tools, finish_chunk, cut
+):
+    tools = [{"type": "function", "function": {"name": "get_weather"}}]
+    wrapper, call_start = _block_start_tag(parser_name)
+    # The output ends inside the start of the first call (cut == -1: just
+    # before its last character, cut == 0: right after the wrapper)
+    partial = call_start[: len(call_start) - 1 if cut == -1 else cut]
+    text = "A " + wrapper + partial
+    chunks = [text] if size is None else _chunks_of(text, size)
+    last = ""
+    if not finish_chunk:
+        chunks, last = chunks[:-1], chunks[-1]
+    reasons = []
+    content, calls = _stream_through_chat(
+        parser_name,
+        chunks,
+        tools if use_tools else None,
+        finish="length",
+        finish_reasons=reasons,
+        last=last,
+    )
+    assert content == "A "
+    assert reasons == ["length"]
+    assert _valid_calls(calls) == []
+
+
+@pytest.mark.parametrize("parser_name", FORMATS)
+@pytest.mark.parametrize("size", (1, 17, None))
+@pytest.mark.parametrize("use_tools", (False, True))
+@pytest.mark.parametrize("cut", (0, 1, -1))
+def test_a_wrapper_with_no_call_after_it_is_text_when_the_stream_stops(
+    parser_name, size, use_tools, cut
+):
+    tools = [{"type": "function", "function": {"name": "get_weather"}}]
+    wrapper, call_start = _block_start_tag(parser_name)
+    partial = call_start[: len(call_start) - 1 if cut == -1 else cut]
+    text = "A " + wrapper + partial
+    chunks = [text] if size is None else _chunks_of(text, size)
+    content, calls = _stream_through_chat(
+        parser_name, chunks, tools if use_tools else None, finish="stop"
+    )
+    assert content == text
+    assert _valid_calls(calls) == []
+
+
+@pytest.mark.parametrize("parser_name", FORMATS)
+@pytest.mark.parametrize("size", (1, 17, None))
+@pytest.mark.parametrize("use_tools", (False, True))
+@pytest.mark.parametrize("finish_chunk", (True, False))
+@pytest.mark.parametrize("shape", ("first", "second"))
+def test_end_markers_in_the_first_open_json_string_stay_out_of_content_at_the_limit(
+    parser_name, size, use_tools, finish_chunk, shape
+):
+    tools = [{"type": "function", "function": {"name": "get_weather"}}]
+    # The output ends inside a string that is valid JSON so far and that holds
+    # the markers that would end the parameter, the call and the block
+    raw = '"echo ' if shape == "first" else '["clean", "echo '
+    text = (
+        "A "
+        + _call_start_with_raw_value(parser_name, raw)
+        + _literal_end_markers(parser_name)
+    )
+    chunks = [text] if size is None else _chunks_of(text, size)
+    last = ""
+    if not finish_chunk:
+        chunks, last = chunks[:-1], chunks[-1]
+    reasons = []
+    content, calls = _stream_through_chat(
+        parser_name,
+        chunks,
+        tools if use_tools else None,
+        finish="length",
+        finish_reasons=reasons,
+        last=last,
+    )
+    assert content == "A "
+    assert reasons == ["length"]
+    assert _valid_calls(calls) == []
+    assert not any(args for _, args in calls if args.strip() == '{"location": "echo ')
+
+
+@pytest.mark.parametrize("parser_name", ["deepseek-v3.2", "deepseek-v4"])
+@pytest.mark.parametrize("plain", (False, True))
+@pytest.mark.parametrize("finish", ("stop", "length"))
+def test_a_call_after_malformed_json_is_kept_whatever_ends_the_stream(
+    parser_name, plain, finish
+):
+    name = parser_name + "-plain" if plain else parser_name
+    parser_cls, tool_call = PARSERS[name]
+    malformed = tool_call.replace('string="true">Beijing', 'string="false">{"a": "b}')
+    valid = tool_call.replace("Beijing", "Paris")
+    wrapper_start = valid[: valid.index("<", 1)]
+    text = (
+        "A " + malformed.removesuffix(WRAPPER_END[name]) + valid[len(wrapper_start) :]
+    )
+    content, calls = _stream_through_chat(
+        name, _chunks_of(text, 17), [{"function": {"name": "get_weather"}}], finish
+    )
+    assert content == "A "
+    assert _valid_calls(calls)[-1] == ("get_weather", {"location": "Paris"})
+
+
+@pytest.mark.parametrize(
+    "name", ["deepseek-v3.1", "deepseek-v4", "deepseek-v3.2-plain"]
+)
+def test_the_scan_of_an_open_json_argument_resumes_across_deltas(name, monkeypatch):
+    tools = [{"type": "function", "function": {"name": "get_weather"}}]
+    markers = _literal_end_markers(name)
+    words = ["word" + str(i % 10) for i in range(4000)]
+
+    def run(tail):
+        # The marker is in the last item, which is still open while the text
+        # after it arrives. The items before it are closed strings.
+        value = [*words, markers + "x" * tail]
+        text = "A " + _json_call(name, value) + " B"
+        counter = _Counter(monkeypatch)
+        content, calls = _stream_through_chat(name, _chunks_of(text, 8), tools)
+        assert content == "A  B"
+        assert _valid_calls(calls) == [("get_weather", {"location": value})]
+        return counter.string_reads
+
+    short, long = run(3000), run(6000)
+    # 375 more deltas must not read the 4000 closed strings again each
+    assert long - short < 20 * 375, (short, long)
+    assert long < 4 * 4000, long
+
+
+@pytest.mark.parametrize(
+    "name", ["deepseek-v3.1", "deepseek-v4", "deepseek-v3.2-plain"]
+)
+def test_the_scan_resumes_after_a_string_with_the_markers_and_a_call_start(
+    name, monkeypatch
+):
+    tools = [{"type": "function", "function": {"name": "get_weather"}}]
+    markers = _literal_end_markers(name)
+    call_start = _block_start_tag(name)[1]
+    words = ["word" + str(i % 10) for i in range(4000)]
+
+    def run(tail):
+        # The first item holds the markers and the start of a call, then the
+        # marker is in the last item, which is still open.
+        value = [markers + call_start + "y", *words, markers + "x" * tail]
+        text = "A " + _json_call(name, value) + " B"
+        counter = _Counter(monkeypatch)
+        content, calls = _stream_through_chat(name, _chunks_of(text, 8), tools)
+        assert content == "A  B"
+        assert _valid_calls(calls) == [("get_weather", {"location": value})]
+        return counter.string_reads
+
+    short, long = run(3000), run(6000)
+    assert long - short < 20 * 375, (short, long)
+
+
+def test_a_slice_scan_does_not_leave_progress_for_the_next_invoke():
+    # The first parameter of each invoke is scanned as a slice with the same
+    # position and marker. Only 32 strings are read before progress is kept,
+    # and the second call must not resume from the first one's entry.
+    def call(value):
+        return (
+            '<invoke name="get_weather"><parameter name="location" '
+            'string="false">' + value + "</parameter></invoke>"
+        )
+
+    first = '["</parameter>", ' + '"w", ' * 40 + '"w"]'
+    second = '["xxxxxxxxxxxx", ' + '"w", ' * 41 + '"open'
+    text = "A <tool_calls>" + call(first) + call(second) + "</tool_calls> B"
+    expected = DeepseekV4ToolParser  # placeholder replaced below
+    del expected
+    for size in (8, None):
+        content, calls = _stream_through_chat(
+            "deepseek-v4-plain",
+            [text] if size is None else _chunks_of(text, size),
+        )
+        arguments = [json.loads(args) for _, args in calls if args.strip()]
+        assert len(arguments) == 2
+        assert arguments[1] == {"location": second}, (size, arguments)

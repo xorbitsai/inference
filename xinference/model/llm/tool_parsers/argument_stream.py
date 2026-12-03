@@ -174,7 +174,7 @@ class ArgumentStream:
             # complete too and reconcile with their readers like any other.
             parsed = [
                 *(parsed if isinstance(parsed, list) else [parsed] if parsed else []),
-                *flush(text),
+                *flush(text, finish_reason),
             ]
         events: List[Tuple] = []
         for event in parsed if isinstance(parsed, list) else [parsed] if parsed else ():

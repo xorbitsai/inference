@@ -1433,7 +1433,7 @@ class ChatModelMixin:
                         )
                     )
                 ):
-                    late = flush_calls(current_text)
+                    late = flush_calls(current_text, finish_reason)
                     if late:
                         if isinstance(tool_result, list):
                             tool_result = tool_result + late

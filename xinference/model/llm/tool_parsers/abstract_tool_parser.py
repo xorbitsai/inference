@@ -1,3 +1,4 @@
+import functools
 import hashlib
 import re
 import threading
@@ -32,6 +33,32 @@ request_tools_var: ContextVar[Optional[List[Dict[str, Any]]]] = ContextVar(
 request_state_var: ContextVar[Optional[Dict[str, Any]]] = ContextVar(
     "request_state", default=None
 )
+
+
+# Whether the output being flushed ended at the token limit (finish reason
+# ``length``) and not because the model stopped. A text cut off at the limit may
+# end inside a tool call, and what it holds then is part of that call, not
+# content. Set by the flush that reads the complete output; a caller that does
+# not know why the output ended reads it as stopped.
+output_truncated_var: ContextVar[bool] = ContextVar("output_truncated", default=False)
+
+
+def flush_with_finish_reason(flush: Callable[..., Any]) -> Callable[..., Any]:
+    """
+    Let ``flush(self, text)``, which reads the complete output of a stream,
+    know why the output ended: the wrapper takes the finish reason as well and
+    sets ``output_truncated_var`` while ``flush`` runs.
+    """
+
+    @functools.wraps(flush)
+    def wrapper(self: Any, text: str, finish_reason: Optional[str] = None) -> Any:
+        token = output_truncated_var.set(finish_reason == "length")
+        try:
+            return flush(self, text)
+        finally:
+            output_truncated_var.reset(token)
+
+    return wrapper
 
 
 class ToolArgumentsDelta(NamedTuple):
@@ -360,7 +387,10 @@ class ToolParser:
         again: the text after the mark that is outside the blocks is the rest
         of the content. When the text ends in a block that holds neither
         ``call_start`` nor ``call_begin`` (the text a call starts with, when it
-        is not ``call_start``), the tag that opened the block is text.
+        is not ``call_start``), the tag that opened the block is text, unless the
+        output was cut off at the token limit (``output_truncated_var``) and the
+        block ends in the start of a call: that call was cut off, and the text
+        stays out of the content.
         """
         markers = tuple(held_markers or (start,))
         previous_length = len(current_text) - len(delta_text)
@@ -407,12 +437,24 @@ class ToolParser:
                     progress.save(
                         kind, prefix, current_text, (position, body, resume, released)
                     )
-                elif call_start and not any(
-                    mark and current_text.find(mark, body) != -1
-                    for mark in (call_start, call_begin)
+                elif (
+                    call_start
+                    and not any(
+                        mark and current_text.find(mark, body) != -1
+                        for mark in (call_start, call_begin)
+                    )
+                    and not (
+                        output_truncated_var.get()
+                        and any(
+                            mark and mark.startswith(current_text[body:].lstrip())
+                            for mark in (call_start, call_begin, block_follows)
+                        )
+                    )
                 ):
                     # The output ended in a block that holds no call: the tag
-                    # that opened it is text
+                    # that opened it is text. At the token limit a block that
+                    # ends where a call starts may have been cut in the call's
+                    # first token, so it stays out of the content.
                     parts.append(current_text[released:])
                 return "".join(parts) or None
             position = body_end + len(end)
@@ -487,7 +529,8 @@ def find_block_start(
     block only when a call follows it, or may still follow because the text
     ends first. The same tag in the prose around a block or in an argument is
     text. With ``final`` the text is complete, so a tag that no call follows is
-    text.
+    text, except when the output was cut off at the token limit
+    (``output_truncated_var``) inside the start of a call: that tag opens a block.
     """
     found = text.find(start, position)
     while follows and found != -1:
@@ -495,7 +538,8 @@ def find_block_start(
         while after < len(text) and text[after].isspace():
             after += 1
         if text.startswith(follows, after) or (
-            not final and follows.startswith(text[after:])
+            (not final or output_truncated_var.get())
+            and follows.startswith(text[after:])
         ):
             break
         found = text.find(start, found + 1)
@@ -535,50 +579,91 @@ def find_outside_json_string(
     the end of the output), the markers stay inside its strings. That holds for
     a string still open at the end too once a marker was skipped inside an
     earlier closed string: the output ended inside a JSON value, and the
-    markers that were skipped stay skipped.
+    markers that were skipped stay skipped. So does a string still open at the
+    end when the output was cut off at the token limit (``output_truncated_var``),
+    whether or not a marker was skipped before it.
 
     The marker is looked for once and the quotes are only looked for before
     it, so a value that is still arriving costs little to check again on
     every delta: a text without ``marker`` returns at once, and each string is
-    read with one regular expression.
+    read with one regular expression. When the request keeps state, where the
+    scan of a value got to is kept there, and the next delta continues from it.
     """
-    found = text.find(marker, position)
-    if found == -1:
-        return -1
-    index = position
-    skipped = False
-    while True:
-        quote = text.find('"', index, found)
-        if quote == -1:
-            return found
-        body = _JSON_STRING_BODY.match(text, quote + 1)
-        end = body.end() if body is not None else len(text)
-        if (
-            body is not None
-            and restart
-            and found + len(marker) <= end
-            and text.find(restart, found + 1, end) != -1
-            and _ends_cut_short_string(text, end, marker)
-        ):
-            return found
-        if body is None:
-            # The string is still open. When a marker was skipped inside a closed
-            # string before it, the text is read as JSON up to here: when
-            # it is a JSON prefix, the output was cut off inside this string
-            # and the markers in it stay part of the value too.
-            if final and not (skipped and _is_json_prefix(text[position:])):
-                return text.find(marker, position)
-            return -1
-        index = end
-        if found < index:
-            skipped = True
-            found = text.find(marker, index)
+    cache = _scan_cache()
+    key = (position, marker, restart)
+    index, skipped = position, False
+    saved = cache.get(key) if cache is not None else None
+    if saved is not None:
+        resume, was_skipped, tail = saved
+        if resume <= len(text) and text.startswith(tail, resume - len(tail)):
+            index, skipped = resume, was_skipped
+    resumable = (index, skipped)
+    scanned = 0
+    decided = True
+    found = text.find(marker, index)
+    try:
+        while True:
             if found == -1:
                 # Every marker is inside a string that was closed. It is a
                 # cut-short one only when the text is not JSON up to here.
-                if final and not _is_json_prefix(text[position:]):
+                if skipped and final and not _is_json_prefix(text[position:]):
                     return text.find(marker, position)
                 return -1
+            quote = text.find('"', index, found)
+            if quote == -1:
+                return found
+            body = _JSON_STRING_BODY.match(text, quote + 1)
+            end = body.end() if body is not None else len(text)
+            undecided = (
+                body is not None
+                and restart
+                and found + len(marker) <= end
+                and text.find(restart, found + 1, end) != -1
+            )
+            if undecided and _ends_cut_short_string(text, end, marker):
+                return found
+            if body is None:
+                # The string is still open. When a marker was skipped inside a
+                # closed string before it, or the output was cut off at the
+                # token limit, the text is read as JSON up to here: when it is
+                # a JSON prefix, the output was cut off inside this string and
+                # the markers in it stay part of the value too.
+                if final and not (
+                    (skipped or output_truncated_var.get())
+                    and _is_json_prefix(text[position:])
+                ):
+                    return text.find(marker, position)
+                return -1
+            index = end
+            if found < index:
+                skipped = True
+                found = text.find(marker, index)
+            scanned += 1
+            # What a closed string decided does not change when more text
+            # arrives, unless the check of its end looked past the text
+            decided = decided and (not undecided or end + len(marker) + 32 <= len(text))
+            if decided:
+                resumable = (index, skipped)
+    finally:
+        # A scan of a slice (final) is not of the streamed text, so it keeps
+        # nothing: another scan with the same key would read its entry
+        if cache is not None and not final and scanned >= _RESUME_AFTER:
+            # The next delta of the request continues from here, so a value
+            # that is still arriving is not read from its first string again
+            cache[key] = (
+                *resumable,
+                text[max(position, resumable[0] - 32) : resumable[0]],
+            )
+
+
+# Strings a scan reads before the request keeps where it got to
+_RESUME_AFTER = 32
+
+
+def _scan_cache() -> Optional[Dict[Hashable, Any]]:
+    """Where the request keeps the progress of its JSON scans, if it keeps any."""
+    state = request_state_var.get()
+    return state.setdefault("json_scans", {}) if state is not None else None
 
 
 # A token of a JSON text: a string (the last one may still be open), a number or
