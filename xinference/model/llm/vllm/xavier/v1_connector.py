@@ -1812,17 +1812,21 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         nbytes = sum(read.nbytes for read in reads)
         local = await self._attach_local_read(transfer)
         if local is not None:
-            lease = await transfer.read_request_blocks_local_v1(
-                rank, reads, local.token
-            )
+            with profile_stage("local_read_wait", rank=rank, nbytes=nbytes):
+                lease = await transfer.read_request_blocks_local_v1(
+                    rank, reads, local.token
+                )
             if lease is not None:
                 try:
                     # Copy straight off the leased buffer: page-locking an
                     # intermediate copy would cost more than this upload.
                     shared = local.view(lease, nbytes)
-                    return (
-                        shared.to(device) if device.type == "cuda" else shared.clone()
-                    )
+                    with profile_stage("local_read_upload", device=device):
+                        return (
+                            shared.to(device)
+                            if device.type == "cuda"
+                            else shared.clone()
+                        )
                 finally:
                     await transfer.release_local_read_v1(lease)
         return (await transfer.read_request_blocks_v1(rank, reads)).to(device)

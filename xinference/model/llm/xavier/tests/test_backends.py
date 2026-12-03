@@ -323,6 +323,7 @@ async def test_storage_adapter_releases_every_successful_read_lock():
     storage._remote_keys = None
     storage._key = lambda key: key
     storage._layout = None
+    storage._page_bytes = 16
     storage._group_type = lambda *args: args
     storage._spec_type = lambda *args, **kwargs: args
     released = []
@@ -345,6 +346,34 @@ async def test_storage_adapter_releases_every_successful_read_lock():
     pages, absent, _, _ = storage.load([1, 2])
     assert set(pages) == {1} and absent == {2}
     assert released == [1]
+
+
+def test_storage_adapter_copies_pages_out_in_chunks(monkeypatch):
+    monkeypatch.setattr(module, "_COPY_CHUNK_BYTES", 32)
+    storage = module._LMCacheStorage.__new__(module._LMCacheStorage)
+    storage._page_bytes = 16
+    pool = torch.arange(6, dtype=torch.uint8).repeat_interleave(16)
+    # Adjacent and scattered pages, as LMCache's L1 allocator may return them.
+    slots = [0, 1, 4, 2, 3]
+    objects = [
+        SimpleNamespace(data_ptr=pool[slot * 16 :].data_ptr(), get_size=lambda: 16)
+        for slot in slots
+    ]
+    copies = storage._copy_out(objects)
+    pool.zero_()  # LMCache may reuse its memory once the read ends.
+    assert [int(page[0]) for page in copies] == slots
+    assert all(int(page[-1]) == slot for page, slot in zip(copies, slots))
+    assert all(page.shape == (16,) and page.is_contiguous() for page in copies)
+    assert copies[0].untyped_storage().data_ptr() == (
+        copies[1].untyped_storage().data_ptr()
+    )
+    assert copies[4].untyped_storage().nbytes() == 16
+
+    # Objects that cannot expose exactly one page are copied one by one.
+    source = torch.full((4, 4), 9, dtype=torch.uint8)
+    (copy,) = storage._copy_out([SimpleNamespace(tensor=source)])
+    source.zero_()
+    assert copy.shape == (16,) and int(copy.sum()) == 9 * 16
 
 
 def _require_real_lmcache():

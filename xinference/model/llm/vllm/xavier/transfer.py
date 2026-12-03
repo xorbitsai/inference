@@ -979,10 +979,11 @@ class TransferActor(
         # mutated; the copy into the peer's buffer leaves the loop, so TP ranks
         # are served in parallel.
         nbytes = sum(read.nbytes for read in reads)
-        sources = collect_reads(self._snapshot_store, reads)
-        payload = (
-            None if sources is not None else pack_reads(self._snapshot_store, reads)
-        )
+        with profile_stage("shared_pack_collect", to_rank=to_rank, nbytes=nbytes):
+            sources = collect_reads(self._snapshot_store, reads)
+            payload = (
+                None if sources is not None else pack_reads(self._snapshot_store, reads)
+            )
         logger.debug(
             "Xavier V1 send snapshots: rank=%s, to_rank=%s, layers=%s, blocks=%s, "
             "bytes=%s",
@@ -1002,7 +1003,8 @@ class TransferActor(
 
         # The thread keeps writing after a cancellation: do not return, and let
         # the peer reuse its buffer, before the copy has finished.
-        await finish_before_cancel(asyncio.create_task(asyncio.to_thread(write)))
+        with profile_stage("shared_pack_write", to_rank=to_rank, nbytes=nbytes):
+            await finish_before_cancel(asyncio.create_task(asyncio.to_thread(write)))
         return True
 
     def get_local_read_metadata_v1(self, shard: Optional[int] = None):

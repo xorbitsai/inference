@@ -7,6 +7,7 @@ exports and in-flight reads, independently of recyclable engine GPU pages.
 """
 
 import asyncio
+import ctypes
 import hashlib
 import logging
 import math
@@ -29,6 +30,9 @@ from ..profiling import profile_stage
 from .torch.snapshot import KVSnapshotStore
 
 logger = logging.getLogger(__name__)
+
+# Restored pages are copied out of LMCache in chunks of about this size.
+_COPY_CHUNK_BYTES = 64 << 20
 
 
 def check_lmcache_available() -> None:
@@ -76,6 +80,7 @@ class _LMCacheStorage:
         self._spec_type = PrefetchTaskSpec
         self._namespace = namespace
         self._layout = MemoryLayoutDesc([torch.Size([page_bytes])], [torch.uint8])
+        self._page_bytes = page_bytes
         self._closed = threading.Event()
         self._disk_path = None
         self._remote_keys: Optional[OrderedDict[int, None]] = None
@@ -241,17 +246,14 @@ class _LMCacheStorage:
         if hits:
             # The context releases successful locks on failure. On normal exit
             # release them explicitly, after copying out of LMCache ownership.
-            with (
-                profile_stage("lmcache_copy_out", pages=len(hits)),
-                self.manager.read_prefetched_results(hits) as objects,
-            ):
+            with profile_stage("lmcache_read", pages=len(hits)):
+                with self.manager.read_prefetched_results(hits) as objects:
+                    if objects is not None:
+                        with profile_stage("lmcache_copy_out", pages=len(hits)):
+                            copies = self._copy_out(objects)
+                        pages = {keys[i]: page for i, page in zip(indices, copies)}
                 if objects is not None:
-                    pages = {
-                        keys[i]: obj.tensor.view(torch.uint8).reshape(-1).clone()
-                        for i, obj in zip(indices, objects)
-                    }
-            if objects is not None:
-                self.manager.finish_read_prefetched(hits)
+                    self.manager.finish_read_prefetched(hits)
         found = result.found_cells
         absent = (
             set(keys) - {keys[i] for i in found[0].get_indices_list()}
@@ -266,6 +268,48 @@ class _LMCacheStorage:
                     if key in self._remote_keys:
                         self._remote_keys.move_to_end(key)
         return pages, absent, result.l1_hit_count, result.l2_hit_count
+
+    def _copy_out(self, objects) -> List[torch.Tensor]:
+        """Owned copies of LMCache pages, in order.
+
+        Creating, calling and freeing torch tensors releases the GIL. While
+        other threads of the actor process run Python, each reacquisition can
+        wait a whole switch interval, so tensors per page made long restores
+        take tens of seconds. Wrap the address range of the locked objects as
+        one tensor, slice it into runs of adjacent pages (slicing keeps the
+        GIL) and copy a chunk of pages per call; pages of a chunk share its
+        storage. Only the locked objects' bytes are read.
+        """
+        size = self._page_bytes
+        try:
+            addresses = [obj.data_ptr for obj in objects]
+            exact = all(obj.get_size() == size for obj in objects)
+        except (AttributeError, NotImplementedError):
+            exact = False
+        if not objects or not exact:
+            return self._copy_out_pages(objects)
+        low = min(addresses)
+        span = (ctypes.c_ubyte * (max(addresses) + size - low)).from_address(low)
+        memory = torch.frombuffer(span, dtype=torch.uint8)
+        per_chunk = max(1, _COPY_CHUNK_BYTES // size)
+        copies: List[torch.Tensor] = []
+        for start in range(0, len(addresses), per_chunk):
+            end = min(start + per_chunk, len(addresses))
+            runs = []
+            first = start
+            for index in range(start + 1, end + 1):
+                if index == end or addresses[index] != addresses[index - 1] + size:
+                    offset = addresses[first] - low
+                    runs.append(memory[offset : offset + (index - first) * size])
+                    first = index
+            chunk = torch.empty((end - start, size), dtype=torch.uint8)
+            torch.cat(runs, out=chunk.view(-1))
+            copies.extend(chunk.unbind())
+        return copies
+
+    @staticmethod
+    def _copy_out_pages(objects) -> List[torch.Tensor]:
+        return [obj.tensor.view(torch.uint8).reshape(-1).clone() for obj in objects]
 
     def stop(self) -> None:
         self._closed.set()
