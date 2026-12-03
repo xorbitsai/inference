@@ -2,7 +2,7 @@
 
 **Xinference(Xorbits Inference)는 오픈 소스 분산 추론 플랫폼입니다.**
 
-로컬 머신부터 분산 클러스터까지 이기종 하드웨어에서 모델을 배포하고 실행할 수 있습니다. Xinference는 언어, 비전, 임베딩, 리랭킹, 이미지, 오디오, 비디오, 의사결정 모델(실험적 기능), 3D 생성(실험적 기능), 월드 생성(실험적 기능)을 위한 300개 이상의 내장 모델을 제공합니다. 자체 모델도 등록할 수 있으며 Flexible 유형으로 전통적인 머신러닝 모델도 실행할 수 있습니다. Web UI에서 배포를 관리하고 OpenAI 호환 API, Python SDK 또는 CLI로 모델을 사용하세요.
+로컬 머신부터 분산 클러스터까지 이기종 하드웨어에서 모델을 배포하고 실행할 수 있습니다. Xinference는 언어, 비전, 임베딩, 리랭킹, 이미지, 오디오, 비디오, 의사결정 모델(실험적 기능), 3D 생성(실험적 기능), 월드 생성(실험적 기능)을 위한 400개 이상의 내장 모델을 제공합니다. 자체 모델도 등록할 수 있으며 Flexible 유형으로 전통적인 머신러닝 모델도 실행할 수 있습니다. Web UI에서 배포를 관리하고 OpenAI 호환 API, Python SDK 또는 CLI로 모델을 사용하세요.
 
 [빠른 시작](#빠른-시작) · [주요 기능](#주요-기능) · [플랫폼 비교](#플랫폼-비교) · [자체 호스팅](https://inference.readthedocs.io/en/latest/getting_started/installation.html) · [문서](https://inference.readthedocs.io/en/latest/) · [모델 카탈로그](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [릴리스](https://github.com/xorbitsai/inference/releases) · [Xinference Enterprise](https://xinference.co/enterprise.html)
 
@@ -65,7 +65,7 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 
 | 영역 | Xinference 지원 기능 |
 | --- | --- |
-| 모델 카탈로그 | 언어, 비전, 임베딩, 리랭킹, 이미지, 오디오, 비디오, 의사결정 모델(실험적 기능), 3D 생성(실험적 기능), 월드 생성(실험적 기능)을 위한 300개 이상의 내장 모델을 제공합니다. Flexible 유형의 전통적인 머신러닝 모델을 포함해 자체 모델도 등록할 수 있습니다. [모델 카탈로그](https://inference.readthedocs.io/en/latest/models/builtin/index.html) |
+| 모델 카탈로그 | 언어, 비전, 임베딩, 리랭킹, 이미지, 오디오, 비디오, 의사결정 모델(실험적 기능), 3D 생성(실험적 기능), 월드 생성(실험적 기능)을 위한 400개 이상의 내장 모델을 제공합니다. Flexible 유형의 전통적인 머신러닝 모델을 포함해 자체 모델도 등록할 수 있습니다. [모델 카탈로그](https://inference.readthedocs.io/en/latest/models/builtin/index.html) |
 | 의사결정 모델(실험적 기능) | Clef 및 D3 모델은 텍스트, 구조화된 JSON 또는 이미지에 대한 질문에 예/아니요 확률, 선택지별 확률, 점수로 답합니다. [의사결정 모델 가이드](https://inference.readthedocs.io/en/latest/models/model_abilities/decision.html) |
 | 3D 생성(실험적 기능) | Hunyuan3D-2.1, TRELLIS.2-4B 또는 Pixal3D로 참조 이미지에서 GLB 메시를 생성합니다. 지원 모델은 PBR 텍스처도 생성하며, Web UI에서 결과를 미리 보고 다운로드할 수 있습니다. [3D 생성 가이드](https://inference.readthedocs.io/en/latest/models/model_abilities/3d.html) |
 | 엔진과 하드웨어 | 지원되는 LLM에는 vLLM, SGLang, TRT-LLM, Transformers, llama.cpp 또는 MLX를 선택할 수 있습니다. CPU, GPU, Apple Silicon 및 일부 MLU 구성의 지원 범위는 엔진에 따라 다릅니다. [추론 백엔드](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [MLU 지원](https://github.com/xorbitsai/inference/pull/3693) |
@@ -85,7 +85,7 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 | **CUDA와 Metal 간 프리필 및 디코드** | ![지원][compare-supported] | ![공식 문서에 지원 내용 없음][compare-undocumented] | ![공식 문서에 지원 내용 없음][compare-undocumented] | ![공식 문서에 지원 내용 없음][compare-undocumented] |
 | **하나의 모델 ID에서 서로 다른 엔진의 레플리카 혼용** | ![지원][compare-supported] | ![일부 지원 또는 통합 필요][compare-partial] | ![일부 지원 또는 통합 필요][compare-partial] | ![일부 지원 또는 통합 필요][compare-partial] |
 | **GPU 가중치를 재사용하며 레플리카 설정을 순차 변경** | ![지원][compare-supported] | ![공식 문서에 지원 내용 없음][compare-undocumented] | ![공식 문서에 지원 내용 없음][compare-undocumented] | ![공식 문서에 지원 내용 없음][compare-undocumented] |
-| 모델 카탈로그 | ![지원][compare-supported] 300+ | ![지원][compare-supported] | ![일부 지원 또는 통합 필요][compare-partial] | ![일부 지원 또는 통합 필요][compare-partial] |
+| 모델 카탈로그 | ![지원][compare-supported] 400+ | ![지원][compare-supported] | ![일부 지원 또는 통합 필요][compare-partial] | ![일부 지원 또는 통합 필요][compare-partial] |
 | Web UI에서 모델 배포 | ![지원][compare-supported] | ![지원][compare-supported] | ![일부 지원 또는 통합 필요][compare-partial] | ![공식 문서에 지원 내용 없음][compare-undocumented] |
 | 임베딩 및 리랭킹 | ![지원][compare-supported] | ![지원][compare-supported] | ![지원][compare-supported] | ![지원][compare-supported] |
 | 이미지 및 비디오 생성 | ![지원][compare-supported] | ![지원][compare-supported] | ![공식 문서에 지원 내용 없음][compare-undocumented] | ![지원][compare-supported] |

@@ -2,7 +2,7 @@
 
 **Xinference (Xorbits Inference) is an open-source distributed inference platform.**
 
-Deploy and run models on heterogeneous hardware, from a local machine to a distributed cluster. Xinference includes 300+ built-in models for language, vision, embeddings, reranking, image, audio, video, decision models (experimental), 3D generation (experimental), and experimental world generation. Register your own models, including traditional ML models through the Flexible type. Manage deployments in the Web UI and use models through OpenAI-compatible APIs, the Python SDK, or the CLI.
+Deploy and run models on heterogeneous hardware, from a local machine to a distributed cluster. Xinference includes 400+ built-in models for language, vision, embeddings, reranking, image, audio, video, decision models (experimental), 3D generation (experimental), and experimental world generation. Register your own models, including traditional ML models through the Flexible type. Manage deployments in the Web UI and use models through OpenAI-compatible APIs, the Python SDK, or the CLI.
 
 [Quick start](#quick-start) · [Key features](#key-features) · [Comparison](#how-xinference-compares) · [Self-hosting](https://inference.readthedocs.io/en/latest/getting_started/installation.html) · [Documentation](https://inference.readthedocs.io/en/latest/) · [Model catalog](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [Releases](https://github.com/xorbitsai/inference/releases) · [Xinference Enterprise](https://xinference.co/enterprise.html)
 
@@ -68,7 +68,7 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 
 | Area | What Xinference supports |
 | --- | --- |
-| Model catalog | 300+ built-in models across language, vision, embeddings, reranking, images, audio, video, decision models (experimental), 3D generation (experimental), and experimental world generation. Register your own models, including Flexible models for traditional ML. [Model catalog](https://inference.readthedocs.io/en/latest/models/builtin/index.html) |
+| Model catalog | 400+ built-in models across language, vision, embeddings, reranking, images, audio, video, decision models (experimental), 3D generation (experimental), and experimental world generation. Register your own models, including Flexible models for traditional ML. [Model catalog](https://inference.readthedocs.io/en/latest/models/builtin/index.html) |
 | Decision models (experimental) | Use Clef and D3 models to answer questions about text, structured JSON, or an image with yes/no probabilities, option probabilities, and scores. [Decision guide](https://inference.readthedocs.io/en/latest/models/model_abilities/decision.html) |
 | 3D generation (experimental) | Turn a reference image into a GLB mesh with Hunyuan3D-2.1, TRELLIS.2-4B, or Pixal3D. Supported models also generate PBR textures. Preview and download the result in the Web UI. [3D guide](https://inference.readthedocs.io/en/latest/models/model_abilities/3d.html) |
 | Engines and hardware | Choose vLLM, SGLang, TRT-LLM, Transformers, llama.cpp, or MLX for supported LLMs. Hardware support varies by engine and includes CPU, GPUs, Apple Silicon, and supported MLU configurations. [Backends](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [MLU support](https://github.com/xorbitsai/inference/pull/3693) |
@@ -88,7 +88,7 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 | **CUDA ↔ Metal prefill/decode** | ![Supported][compare-supported] | ![No documented support][compare-undocumented] | ![No documented support][compare-undocumented] | ![No documented support][compare-undocumented] |
 | **Mixed engines under one model ID** | ![Supported][compare-supported] | ![Partial or via integration][compare-partial] | ![Partial or via integration][compare-partial] | ![Partial or via integration][compare-partial] |
 | **Rolling reconfiguration with GPU weight reuse** | ![Supported][compare-supported] | ![No documented support][compare-undocumented] | ![No documented support][compare-undocumented] | ![No documented support][compare-undocumented] |
-| Model catalog | ![Supported][compare-supported] 300+ | ![Supported][compare-supported] | ![Partial or via integration][compare-partial] | ![Partial or via integration][compare-partial] |
+| Model catalog | ![Supported][compare-supported] 400+ | ![Supported][compare-supported] | ![Partial or via integration][compare-partial] | ![Partial or via integration][compare-partial] |
 | Model deployment Web UI | ![Supported][compare-supported] | ![Supported][compare-supported] | ![Partial or via integration][compare-partial] | ![No documented support][compare-undocumented] |
 | Embeddings and reranking | ![Supported][compare-supported] | ![Supported][compare-supported] | ![Supported][compare-supported] | ![Supported][compare-supported] |
 | Image and video generation | ![Supported][compare-supported] | ![Supported][compare-supported] | ![No documented support][compare-undocumented] | ![Supported][compare-supported] |
