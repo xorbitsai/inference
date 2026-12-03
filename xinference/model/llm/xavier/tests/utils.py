@@ -85,7 +85,7 @@ class DiskHistoryCacheActor(XavierHistoryCacheActor):
         assert len(reserved) == count
         for obj in reserved.values():
             obj.tensor.zero_()
-        manager.finish_write(keys)
+        storage.finish_write(reserved)
         deadline = asyncio.get_running_loop().time() + 10
         while any(
             state["pending_keys_count"] or state["in_flight_task_count"]

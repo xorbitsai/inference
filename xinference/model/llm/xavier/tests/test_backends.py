@@ -471,7 +471,7 @@ async def test_lmcache_real_l1_pressure_keeps_disk_candidates(tmp_path):
         assert not await store.prefetch([1, 2])
         assert store.ready_keys([1, 2]) == [1, 2]
         assert store.take_evicted() == []
-        manager.finish_write(list(held))
+        store._storage.finish_write(held)
         await _wait_for_disk_writes(store, tmp_path, 2 + len(held))
         manager.clear()
         assert await store.prefetch([1, 2])
