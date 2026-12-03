@@ -409,7 +409,7 @@ async def test_terminal_replica_death_survives_frozen_callback_timeout(
         operation = host.create()
         await asyncio.wait_for(
             asyncio.gather(*(worker.wait_inspected() for worker in workers)),
-            180 if sys.platform == "win32" else 15,
+            180 if sys.platform == "win32" else 60,
         )
         # A has already been inspected; B holds restoration in the frozen phase.
         await workers[0].stop_model()

@@ -247,11 +247,11 @@ Explore the API
 
 .. grid:: 2
 
-    .. grid-item-card::  Decision Models
+    .. grid-item-card::  Decision
       :link: decision_models
       :link-type: ref
 
-      Use text or images to answer yes-or-no questions, choose an option, or return a score.
+      Learn how to make decisions from text or images.
 
     .. grid-item-card::  3D Model Generation
       :link: 3d
