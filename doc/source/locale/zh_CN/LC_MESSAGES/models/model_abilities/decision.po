@@ -133,3 +133,7 @@ msgstr ""
 #: ../../source/models/model_abilities/decision.rst:46
 msgid "D3 on Apple Silicon uses ``mlx-decision`` 1.4.0 or newer and Python 3.12 or newer. Select MLX with ``pytorch`` and ``none`` to load the original BF16 checkpoint. Xinference installs ``mlx-decision`` in the model's virtual environment when it is enabled."
 msgstr "D3 在 Apple Silicon 上需要 ``mlx-decision`` 1.4.0 或更高版本和 Python 3.12 或更高版本。选择 MLX 引擎、``pytorch`` 格式和 ``none`` 量化即可加载原始 BF16 权重。启用模型虚拟环境时，Xinference 会在其中安装 ``mlx-decision``。"
+
+#: ../../source/models/model_abilities/decision.rst:122
+msgid "A replica processes one decision request at a time. Replica policy extensions can inspect engine load and move waiting requests to an idle replica."
+msgstr "每个副本一次处理一个决策请求。副本策略扩展可以查看引擎负载，并将等待中的请求迁移到空闲副本。"

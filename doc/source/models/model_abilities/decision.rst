@@ -119,4 +119,6 @@ Ask a decision question
 
 For the Python client, use ``client.get_model("d3-edge").decide(state, questions)``. The API returns an ``answers`` object keyed by question name and includes token usage. Each engine's confidence values reflect its decision implementation.
 
+A replica processes one decision request at a time. Replica policy extensions can inspect engine load and move waiting requests to an idle replica.
+
 A running vLLM language model that advertises the ``decision`` ability can also answer text-only questions through ``/v1/systemone``. Use the running model's UID in the request.

@@ -12,19 +12,24 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import asyncio
 import base64
 import importlib.metadata
 import io
 import json
+from threading import Event
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from httpx import Client, MockTransport, Response
 
 from xinference.api.schemas.decisions import SystemOneRequest
-from xinference.core.exceptions import InvalidModelRequestError
+from xinference.core.exceptions import InvalidModelRequestError, RequestQueueFullError
+from xinference.core.model import ModelActor
+from xinference.core.replica_load import EngineLoad, ReplicaLoad
 from xinference.core.utils import parse_model_version
 from xinference.model.core import create_model_instance
-from xinference.model.decision import core
+from xinference.model.decision import core, runtime
 from xinference.model.decision.runtime import (
     GGUFDecisionModel,
     HTTPDecisionModel,
@@ -91,6 +96,8 @@ def test_engine_discovery_and_launch_selection(monkeypatch):
     engines = core.get_decision_engines("clef-flash", True)
     assert len(engines["vLLM"]) == 1
     assert len(engines["SGLang"]) == 1
+    for engine in ("vLLM", "SGLang", "llama.cpp", "Transformers"):
+        assert engines[engine][0]["replica_autoscaling"] is True
     assert "Apple Silicon" in engines["MLX"]
     assert core.match_decision_spec("clef-flash").model_engine == "vLLM"
     with pytest.raises(ValueError, match="no matching engine"):
@@ -153,6 +160,7 @@ def test_d3_quantization_discovery_and_runtime(
     monkeypatch.setattr(core, "version_info", (3, 12))
     engines = core.get_decision_engines(name, True)
     assert [entry["quantization"] for entry in engines["MLX"]] == ["none"]
+    assert engines["MLX"][0]["replica_autoscaling"] is True
     default_spec = core.match_decision_spec(name, download_hub="huggingface")
     assert default_spec.model_engine == "MLX"
     assert default_spec.mlx_backend == "mlx-decision"
@@ -255,6 +263,180 @@ def test_http_engines_use_native_systemone_and_return_public_model_id(tmp_path, 
     model._client = Client(base_url="http://127.0.0.1", transport=MockTransport(handle))
     assert model.decide(REQUEST)["model"] == REQUEST["model"]
     model.stop()
+
+
+@pytest.mark.asyncio
+async def test_vllm_decision_replica_reports_engine_load(tmp_path):
+    pytest.importorskip("prometheus_client")
+    spec = core.match_decision_spec("clef-flash", "vLLM")
+    model = HTTPDecisionModel("replica", str(tmp_path), spec)
+    model._process = Mock()
+    model._process.poll.return_value = None
+    waiting = "vllm:num_requests_waiting"
+    running = "vllm:num_requests_running"
+    metrics = (
+        f'# TYPE {waiting} gauge\n{waiting}{{model_name="replica"}} 2.0\n'
+        f'# TYPE {running} gauge\n{running}{{model_name="replica"}} 1.0\n'
+    )
+
+    def requests(request):
+        assert request.url.path == "/metrics"
+        return Response(200, text=metrics)
+
+    with Client(
+        base_url="http://127.0.0.1", transport=MockTransport(requests)
+    ) as client:
+        model._client = client
+        assert await model.get_engine_load() == EngineLoad(waiting=2, running=1)
+        metrics = f"{waiting} 0\n"
+        assert await model.get_engine_load() is None
+        metrics += f"{running} -1\n"
+        assert await model.get_engine_load() is None
+        model._process.poll.return_value = 1
+        assert await model.get_engine_load() is None
+
+
+@pytest.mark.parametrize("autoscaling", [False, True])
+def test_sglang_decision_waits_for_first_scheduler_snapshot(
+    tmp_path, monkeypatch, autoscaling
+):
+    spec = core.match_decision_spec("clef-flash", "SGLang")
+    model = HTTPDecisionModel("replica", str(tmp_path), spec)
+    monkeypatch.setattr(model, "check_runtime", lambda: None)
+    process = Mock()
+    process.poll.return_value = None
+    monkeypatch.setattr(runtime.subprocess, "Popen", Mock(return_value=process))
+    monkeypatch.setattr(model, "stop", Mock())
+    monkeypatch.setattr(runtime.time, "sleep", Mock())
+    if autoscaling:
+        model.enable_engine_load_reporting()
+
+    paths = []
+
+    loads = [{"num_waiting_reqs": 0, "num_running_reqs": 0}]
+
+    def handle(request):
+        paths.append(request.url.path)
+        if request.url.path == "/v1/models":
+            return Response(200, json={"data": [{"id": "replica"}]})
+        assert request.url.path == "/v1/loads"
+        assert request.url.params["include"] == "core"
+        if autoscaling and paths.count("/v1/loads") == 1:
+            return Response(200, json={"loads": []})
+        return Response(200, json={"loads": loads})
+
+    monkeypatch.setattr(
+        runtime.httpx,
+        "Client",
+        lambda **kwargs: Client(transport=MockTransport(handle), **kwargs),
+    )
+    try:
+        model.load()
+        assert paths == (
+            ["/v1/models", "/v1/loads", "/v1/loads"] if autoscaling else ["/v1/models"]
+        )
+        loads = [
+            {"num_waiting_reqs": 1, "num_running_reqs": 2},
+            {"num_waiting_reqs": 3, "num_running_reqs": 1},
+        ]
+        assert model._read_engine_load() == EngineLoad(waiting=4, running=3)
+        loads = [{"num_waiting_reqs": 1, "num_running_reqs": True}]
+        assert model._read_engine_load() is None
+    finally:
+        if model._client is not None:
+            model._client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name, engine",
+    [
+        ("clef-flash", "vLLM"),
+        ("clef-flash", "SGLang"),
+        ("clef-flash", "llama.cpp"),
+        ("clef-flash", "Transformers"),
+        ("clef-flash", "MLX"),
+        ("d3-edge", "MLX"),
+    ],
+)
+async def test_decision_admission_queues_moves_and_drains_all_engines(
+    tmp_path, monkeypatch, name, engine
+):
+    async def local_actor_call(target, method, *args, **kwargs):
+        kwargs.pop("_rpc_parent_metadata")
+        return await getattr(target, method)(*args, **kwargs)
+
+    monkeypatch.setattr("xinference.core.model.actor_call", local_actor_call)
+    admission = {
+        "concurrency_per_replica": 8,
+        "queue_capacity": 1,
+        "queue_timeout_ms": 2000,
+    }
+    started = asyncio.Event()
+    finish = Event()
+    loop = asyncio.get_running_loop()
+    calls = []
+
+    async def replica(index):
+        model = core.create_decision_model_instance(
+            f"decision-{index}", name, engine, None, None, str(tmp_path), None
+        )
+        if isinstance(model, HTTPDecisionModel):
+            monkeypatch.setattr(
+                model, "get_engine_load", AsyncMock(return_value=EngineLoad())
+            )
+
+        def decide(payload):
+            calls.append((index, payload["state"]))
+            if index == 0:
+                loop.call_soon_threadsafe(started.set)
+                assert finish.wait(5)
+            return {"state": payload["state"]}
+
+        monkeypatch.setattr(model, "decide", decide)
+        actor = ModelActor(
+            "supervisor",
+            "worker",
+            model,
+            f"decision-{index}",
+            replica_admission=admission,
+        )
+        actor.record_metrics = AsyncMock()
+        await actor.wait_for_load()
+        return actor
+
+    donor, receiver = [await replica(index) for index in range(2)]
+    running = asyncio.create_task(donor.decide({"state": "running"}, request_id="r1"))
+    waiting = None
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        waiting = asyncio.create_task(
+            donor.decide({"state": "waiting"}, request_id="r2")
+        )
+
+        async def wait_for_queue():
+            while (await donor.get_replica_load()).queued != 1:
+                await asyncio.sleep(0)
+
+        await asyncio.wait_for(wait_for_queue(), 1)
+        with pytest.raises(RequestQueueFullError, match="queue is full"):
+            await donor.decide({"state": "excess"})
+        await asyncio.sleep(0.02)
+        assert donor.redistribute_replica_requests(receiver, 1) == 1
+        assert json.loads(await asyncio.wait_for(waiting, 1)) == {"state": "waiting"}
+        assert calls == [(0, "running"), (1, "waiting")]
+        running.cancel()
+        await asyncio.sleep(0)
+        assert not await donor.begin_replica_drain(0)
+        assert await donor.get_replica_load() == ReplicaLoad(0, 0, 0, engine_running=1)
+    finally:
+        finish.set()
+        await asyncio.gather(
+            *(task for task in (running, waiting) if task is not None),
+            return_exceptions=True,
+        )
+    assert running.cancelled()
+    assert await donor.begin_replica_drain(0)
 
 
 def test_sglang_static_memory_fraction_can_be_overridden(tmp_path):
@@ -411,6 +593,7 @@ async def test_systemone_route_validates_and_dispatches(monkeypatch):
             "billing": None,
             "shipping": None,
         }
+        assert model.decide.call_args.kwargs["request_id"].startswith("decision-")
         model.decide.side_effect = InvalidModelRequestError("invalid criterion")
         reply = await client.post("/v1/systemone", json=REQUEST)
         assert reply.status_code == 400

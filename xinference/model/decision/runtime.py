@@ -13,6 +13,7 @@
 # limitations under the License.
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import io
@@ -31,6 +32,7 @@ from typing import Any, Dict, Optional
 import httpx
 
 from ...core.exceptions import InvalidModelRequestError
+from ...core.replica_load import EngineLoad
 from .core import DecisionSpec, decision_engine_error
 
 _CLEF_REFERENCE_SHA256 = (
@@ -81,6 +83,8 @@ class DecisionModel:
 class HTTPDecisionModel(DecisionModel):
     """Manage the upstream serving engine inside a normal Xinference replica."""
 
+    replica_autoscaling = "native"
+
     def __init__(self, *args, mem_fraction_static: float = 0.88, **kwargs):
         super().__init__(*args, **kwargs)
         if self.model_family.model_engine == "SGLang" and (
@@ -92,6 +96,57 @@ class HTTPDecisionModel(DecisionModel):
         self._mem_fraction_static = mem_fraction_static
         self._process: Optional[subprocess.Popen] = None
         self._client: Optional[httpx.Client] = None
+        self._report_engine_load = False
+
+    def enable_engine_load_reporting(self) -> None:
+        self._report_engine_load = True
+
+    async def get_engine_load(self) -> Optional[EngineLoad]:
+        return await asyncio.to_thread(self._read_engine_load)
+
+    def _read_engine_load(self) -> Optional[EngineLoad]:
+        client = self._client
+        process = self._process
+        if client is None or process is None or process.poll() is not None:
+            return None
+        if self.model_family.model_engine == "SGLang":
+            # The scheduler publishes snapshots even when no request has run.
+            response = client.get("/v1/loads", params={"include": "core"}, timeout=0.2)
+            response.raise_for_status()
+            body = response.json()
+            loads = body.get("loads") if isinstance(body, dict) else None
+            if not isinstance(loads, list) or not loads:
+                return None
+            waiting_count = running_count = 0
+            for load in loads:
+                if not isinstance(load, dict):
+                    return None
+                queued = load.get("num_waiting_reqs")
+                active = load.get("num_running_reqs")
+                if type(queued) is not int or type(active) is not int:
+                    return None
+                if min(queued, active) < 0:
+                    return None
+                waiting_count += queued
+                running_count += active
+            return EngineLoad(waiting=waiting_count, running=running_count)
+
+        from prometheus_client.parser import text_string_to_metric_families
+
+        waiting = "vllm:num_requests_waiting"
+        running = "vllm:num_requests_running"
+        metrics = client.get("/metrics", timeout=0.2)
+        metrics.raise_for_status()
+        counts: Dict[str, int] = {}
+        for family in text_string_to_metric_families(metrics.text):
+            for sample in family.samples:
+                if sample.name in (waiting, running):
+                    if sample.value < 0 or not float(sample.value).is_integer():
+                        return None
+                    counts[sample.name] = counts.get(sample.name, 0) + int(sample.value)
+        if waiting not in counts or running not in counts:
+            return None
+        return EngineLoad(waiting=counts[waiting], running=counts[running])
 
     def _command(self, port: int, api_key: str) -> list[str]:
         engine = self.model_family.model_engine
@@ -153,29 +208,38 @@ class HTTPDecisionModel(DecisionModel):
         )
         try:
             deadline = time.monotonic() + 900
-            with httpx.Client(headers=headers, trust_env=False, timeout=2) as client:
-                while time.monotonic() < deadline:
-                    code = self._process.poll()
-                    if code is not None:
-                        raise RuntimeError(
-                            f"{self.model_family.model_engine} exited during startup ({code})."
-                        )
-                    try:
-                        response = client.get(f"{url}/v1/models")
-                        if response.is_success and any(
+            waiting_for_metrics = False
+            self._client = httpx.Client(
+                base_url=url, headers=headers, trust_env=False, timeout=300
+            )
+            while time.monotonic() < deadline:
+                code = self._process.poll()
+                if code is not None:
+                    raise RuntimeError(
+                        f"{self.model_family.model_engine} exited during startup ({code})."
+                    )
+                try:
+                    if not waiting_for_metrics:
+                        response = self._client.get("/v1/models", timeout=2)
+                        ready = response.is_success and any(
                             row["id"] == self.model_uid
                             for row in response.json()["data"]
-                        ):
-                            self._client = httpx.Client(
-                                base_url=url,
-                                headers=headers,
-                                trust_env=False,
-                                timeout=300,
-                            )
-                            return
-                    except (httpx.TransportError, ValueError, KeyError, TypeError):
-                        pass
-                    time.sleep(0.25)
+                        )
+                        if ready:
+                            if not self._report_engine_load:
+                                return
+                            # Some engines publish the first sample after HTTP startup.
+                            waiting_for_metrics = True
+                            deadline = min(deadline, time.monotonic() + 30)
+                    if waiting_for_metrics and self._read_engine_load() is not None:
+                        return
+                except (httpx.HTTPError, ValueError, KeyError, TypeError):
+                    pass
+                time.sleep(0.25)
+            if waiting_for_metrics:
+                raise TimeoutError(
+                    f"{self.model_family.model_engine} did not publish replica load metrics."
+                )
             raise TimeoutError(
                 f"{self.model_family.model_engine} did not become ready."
             )
@@ -243,6 +307,8 @@ def _open_images(payload, stack):
 
 
 class GGUFDecisionModel(DecisionModel):
+    replica_autoscaling = "serialized"
+
     def load(self) -> None:
         self.check_runtime()
         from xllamacpp import CommonParams, Server
@@ -292,6 +358,8 @@ class GGUFDecisionModel(DecisionModel):
 
 
 class TransformersDecisionModel(DecisionModel):
+    replica_autoscaling = "serialized"
+
     def load(self) -> None:
         self.check_runtime()
         import torch
@@ -335,6 +403,8 @@ class TransformersDecisionModel(DecisionModel):
 
 
 class MLXDecisionModel(DecisionModel):
+    replica_autoscaling = "serialized"
+
     def load(self) -> None:
         self.check_runtime()
         from mlx_vlm import load, predict
@@ -376,6 +446,8 @@ class MLXDecisionModel(DecisionModel):
 
 
 class MLXDecisionLibraryModel(DecisionModel):
+    replica_autoscaling = "serialized"
+
     def load(self) -> None:
         self.check_runtime()
         from mlx_decision import DecisionError, load
