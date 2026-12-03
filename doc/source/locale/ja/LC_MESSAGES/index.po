@@ -209,11 +209,8 @@ msgstr ":fab:`github` Github で PR を提出する"
 msgid "Decision"
 msgstr "意思決定"
 
-msgid "Decision Models"
-msgstr "意思決定モデル"
-
-msgid "Use text or images to answer yes-or-no questions, choose an option, or return a score."
-msgstr "テキストや画像を使って、はい・いいえの質問に答えたり、選択肢を選んだり、スコアを返したりできます。"
+msgid "Learn how to make decisions from text or images."
+msgstr "テキストや画像に基づいて意思決定する方法を学びます。"
 
 msgid "3D"
 msgstr "3D"
