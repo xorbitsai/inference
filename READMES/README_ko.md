@@ -2,7 +2,7 @@
 
 **Xinference(Xorbits Inference)는 오픈 소스 분산 추론 플랫폼입니다.**
 
-로컬 머신부터 분산 클러스터까지 이기종 하드웨어에서 모델을 배포하고 실행할 수 있습니다. Xinference는 언어, 비전, 임베딩, 리랭킹, 이미지, 오디오, 비디오, 월드 생성(실험적 기능)을 위한 300개 이상의 내장 모델을 제공합니다. 자체 모델도 등록할 수 있으며 Flexible 유형으로 전통적인 머신러닝 모델도 실행할 수 있습니다. Web UI에서 배포를 관리하고 OpenAI 호환 API, Python SDK 또는 CLI로 모델을 사용하세요.
+로컬 머신부터 분산 클러스터까지 이기종 하드웨어에서 모델을 배포하고 실행할 수 있습니다. Xinference는 언어, 비전, 임베딩, 리랭킹, 이미지, 오디오, 비디오, 의사결정 모델(실험적 기능), 3D 생성(실험적 기능), 월드 생성(실험적 기능)을 위한 400개 이상의 내장 모델을 제공합니다. 자체 모델도 등록할 수 있으며 Flexible 유형으로 전통적인 머신러닝 모델도 실행할 수 있습니다. Web UI에서 배포를 관리하고 OpenAI 호환 API, Python SDK 또는 CLI로 모델을 사용하세요.
 
 [빠른 시작](#빠른-시작) · [주요 기능](#주요-기능) · [플랫폼 비교](#플랫폼-비교) · [자체 호스팅](https://inference.readthedocs.io/en/latest/getting_started/installation.html) · [문서](https://inference.readthedocs.io/en/latest/) · [모델 카탈로그](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [릴리스](https://github.com/xorbitsai/inference/releases) · [Xinference Enterprise](https://xinference.co/enterprise.html)
 
@@ -69,7 +69,7 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 
 | 영역 | Xinference 지원 기능 |
 | --- | --- |
-| 모델 카탈로그 | 언어, 비전, 임베딩, 리랭킹, 이미지, 오디오, 비디오, 월드 생성(실험적 기능)을 위한 300개 이상의 내장 모델을 제공합니다. Flexible 유형의 전통적인 머신러닝 모델을 포함해 자체 모델도 등록할 수 있습니다. [모델 카탈로그](https://inference.readthedocs.io/en/latest/models/builtin/index.html) |
+| 모델 카탈로그 | 언어, 비전, 임베딩, 리랭킹, 이미지, 오디오, 비디오, 의사결정 모델(실험적 기능), 3D 생성(실험적 기능), 월드 생성(실험적 기능)을 위한 400개 이상의 내장 모델을 제공합니다. Flexible 유형의 전통적인 머신러닝 모델을 포함해 자체 모델도 등록할 수 있습니다. [모델 카탈로그](https://inference.readthedocs.io/en/latest/models/builtin/index.html) |
 | 엔진과 하드웨어 | 지원되는 LLM에는 vLLM, SGLang, TRT-LLM, Transformers, llama.cpp 또는 MLX를 선택할 수 있습니다. CPU, GPU, Apple Silicon 및 일부 MLU 구성의 지원 범위는 엔진에 따라 다릅니다. [추론 백엔드](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [MLU 지원](https://github.com/xorbitsai/inference/pull/3693) |
 | 분산 추론 | 한 대에서 실행하거나 워커와 레플리카를 추가할 수 있습니다. 지원 엔진을 사용하면 대형 모델을 여러 워커에서 실행할 수 있고, 호환 구성에서는 이기종 하드웨어에 프리필과 디코드를 나눌 수 있습니다. [분산 추론](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [P/D 분리](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html) |
 | API와 도구 | OpenAI 및 Anthropic 호환 엔드포인트를 제공하며, 지원 모델에서 스트리밍과 도구 호출을 사용할 수 있습니다. Web UI, CLI 또는 Python SDK로 모델을 배포하고 관리합니다. [클라이언트 가이드](https://inference.readthedocs.io/en/latest/user_guide/client_api.html) · [도구 호출](https://inference.readthedocs.io/en/latest/models/model_abilities/tools.html) |
@@ -87,25 +87,27 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 | **CUDA와 Metal 간 프리필 및 디코드** | ![지원][compare-supported] | ![공식 문서에 지원 내용 없음][compare-undocumented] | ![공식 문서에 지원 내용 없음][compare-undocumented] | ![공식 문서에 지원 내용 없음][compare-undocumented] |
 | **하나의 모델 ID에서 서로 다른 엔진의 레플리카 혼용** | ![지원][compare-supported] | ![일부 지원 또는 통합 필요][compare-partial] | ![일부 지원 또는 통합 필요][compare-partial] | ![일부 지원 또는 통합 필요][compare-partial] |
 | **GPU 가중치를 재사용하며 레플리카 설정을 순차 변경** | ![지원][compare-supported] | ![공식 문서에 지원 내용 없음][compare-undocumented] | ![공식 문서에 지원 내용 없음][compare-undocumented] | ![공식 문서에 지원 내용 없음][compare-undocumented] |
-| 모델 카탈로그 | ![지원][compare-supported] 300+ | ![지원][compare-supported] | ![일부 지원 또는 통합 필요][compare-partial] | ![일부 지원 또는 통합 필요][compare-partial] |
+| 모델 카탈로그 | ![지원][compare-supported] 400+ | ![지원][compare-supported] | ![일부 지원 또는 통합 필요][compare-partial] | ![일부 지원 또는 통합 필요][compare-partial] |
 | Web UI에서 모델 배포 | ![지원][compare-supported] | ![지원][compare-supported] | ![일부 지원 또는 통합 필요][compare-partial] | ![공식 문서에 지원 내용 없음][compare-undocumented] |
 | 임베딩 및 리랭킹 | ![지원][compare-supported] | ![지원][compare-supported] | ![지원][compare-supported] | ![지원][compare-supported] |
 | 이미지 및 비디오 생성 | ![지원][compare-supported] | ![지원][compare-supported] | ![공식 문서에 지원 내용 없음][compare-undocumented] | ![지원][compare-supported] |
 | 음성 인식 및 합성 | ![지원][compare-supported] | ![지원][compare-supported] | ![공식 문서에 지원 내용 없음][compare-undocumented] | ![일부 지원 또는 통합 필요][compare-partial] |
+| 의사결정 API(선택 / 예·아니요 / 점수) | ![지원][compare-supported] | ![지원][compare-supported] | ![공식 문서에 지원 내용 없음][compare-undocumented] | ![지원][compare-supported] |
+| 이미지에서 3D 메시 생성 | ![지원][compare-supported] | ![지원][compare-supported] | ![공식 문서에 지원 내용 없음][compare-undocumented] | ![공식 문서에 지원 내용 없음][compare-undocumented] |
 
 ![][compare-supported] 지원 · ![][compare-partial] 일부 지원 또는 통합 필요 · ![][compare-undocumented] 공식 문서에 지원 내용 없음
 
 <details>
 <summary>비교 범위와 출처</summary>
 
-오픈 소스 릴리스의 공식 문서에 명시된 기능을 비교합니다. 엔진과 하드웨어 지원은 모델에 따라 다릅니다. CUDA와 Metal 간 P/D 분리에는 호환되는 모델과 엔진 조합이 필요합니다.
+오픈 소스 릴리스의 공식 문서에 명시된 기능을 비교합니다. 엔진과 하드웨어 지원은 모델에 따라 다릅니다. CUDA와 Metal 간 P/D 분리에는 호환되는 모델과 엔진 조합이 필요합니다. 의사결정 및 3D 행은 내장 추론 API를 비교합니다. Xinference의 의사결정 및 3D 모델과 Dynamo v1.7.0의 의사결정 API는 실험적 기능입니다.
 
 Xinference는 같은 모델 ID에서 서로 다른 엔진의 레플리카를 동시에 운영할 수 있습니다. LocalAI는 하나의 모델 이름에 우선순위가 있는 장애 조치 체인을 구성하고 첫 번째로 사용 가능한 대상으로 요청을 보냅니다. KServe와 Dynamo는 별도 배포 사이에서 요청을 라우팅할 수 있습니다. GPU 가중치 재사용은 지원되는 vLLM 및 SGLang 구성에 적용됩니다.
 
-- **Xinference** · [모델 카탈로그](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [백엔드](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [분산 추론](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [CUDA와 Metal 간 교차 엔진 P/D](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html#nvidia-and-mlx-cross-engine-p-d) · [레플리카 엔진 지정](https://inference.readthedocs.io/en/latest/user_guide/launch.html#replica) · [순차 재설정](https://inference.readthedocs.io/en/latest/user_guide/launch.html#reconfigure-and-upgrade-running-models)
-- **LocalAI** · [모델 및 배포 기능](https://localai.io/docs/features/index.html) · [엔진 및 하드웨어](https://localai.io/docs/reference/index.print.html) · [분산 모드](https://localai.io/docs/features/distributed-mode/) · [별칭 및 장애 조치](https://localai.io/docs/features/model-failover/index.html)
-- **KServe** · [배포 및 하드웨어](https://kserve.github.io/website/docs/intro) · [내장 생성형 런타임](https://kserve.github.io/website/docs/model-serving/generative-inference/overview) · [Kubeflow 모델 카탈로그](https://www.kubeflow.org/docs/components/hub/installation/) · [Kubeflow Web UI](https://www.kubeflow.org/docs/ecosystem/kserve/webapp/) · [카나리 배포](https://kserve.github.io/website/docs/model-serving/generative-inference/llmisvc/canary-rollout-observability)
-- **NVIDIA Dynamo** · [배포, 하드웨어 및 엔진](https://docs.dynamo.nvidia.com/dynamo) · [배포 레시피](https://docs.dynamo.nvidia.com/dynamo/recipes/browse) · [이미지, 비디오 및 음성 생성](https://docs.dynamo.nvidia.com/dynamo/diffusion/overview) · [임베딩 및 리랭킹](https://docs.dynamo.nvidia.com/dynamo/reference/releases/v1-6-0) · [배포 간 라우팅](https://docs.dynamo.nvidia.com/dynamo/reference/components/global-router-configuration)
+- **Xinference** · [모델 카탈로그](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [백엔드](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [분산 추론](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [CUDA와 Metal 간 교차 엔진 P/D](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html#nvidia-and-mlx-cross-engine-p-d) · [레플리카 엔진 지정](https://inference.readthedocs.io/en/latest/user_guide/launch.html#replica) · [순차 재설정](https://inference.readthedocs.io/en/latest/user_guide/launch.html#reconfigure-and-upgrade-running-models) · [의사결정 모델 가이드](https://inference.readthedocs.io/en/latest/models/model_abilities/decision.html) · [3D 생성 가이드](https://inference.readthedocs.io/en/latest/models/model_abilities/3d.html)
+- **LocalAI** · [모델 및 배포 기능](https://localai.io/docs/features/index.html) · [엔진 및 하드웨어](https://localai.io/docs/reference/index.print.html) · [분산 모드](https://localai.io/docs/features/distributed-mode/) · [별칭 및 장애 조치](https://localai.io/docs/features/model-failover/index.html) · [의사결정 API](https://localai.io/docs/api/decisions/) · [3D 생성](https://localai.io/docs/models/capabilities/vision/3d-generation/)
+- **KServe** · [배포 및 하드웨어](https://kserve.github.io/website/docs/intro) · [내장 생성형 런타임](https://kserve.github.io/website/docs/model-serving/generative-inference/overview) · [Kubeflow 모델 카탈로그](https://www.kubeflow.org/docs/components/hub/installation/) · [Kubeflow Web UI](https://www.kubeflow.org/docs/ecosystem/kserve/webapp/) · [카나리 배포](https://kserve.github.io/website/docs/model-serving/generative-inference/llmisvc/canary-rollout-observability) · [추론 런타임](https://kserve.github.io/website/docs/concepts/resources/servingruntime)
+- **NVIDIA Dynamo** · [배포, 하드웨어 및 엔진](https://docs.dynamo.nvidia.com/dynamo) · [배포 레시피](https://docs.dynamo.nvidia.com/dynamo/recipes/browse) · [이미지, 비디오 및 음성 생성](https://docs.dynamo.nvidia.com/dynamo/diffusion/overview) · [임베딩 및 리랭킹](https://docs.dynamo.nvidia.com/dynamo/reference/releases/v1-6-0) · [배포 간 라우팅](https://docs.dynamo.nvidia.com/dynamo/reference/components/global-router-configuration) · [의사결정 API(v1.7.0)](https://docs.dynamo.nvidia.com/dynamo/v1.7.0/reference/api/decisions)
 
 </details>
 
