@@ -1350,7 +1350,7 @@ class Client:
         else:
             if response.status_code != 200:
                 raise RuntimeError(
-                    f"Failed to get cluster information, detail: {response.json()['detail']}"
+                    f"Failed to get cluster information, detail: {_get_error_string(response)}"
                 )
             response_data = response.json()
             self._cluster_authed = bool(response_data["auth"])
