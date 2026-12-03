@@ -209,6 +209,7 @@ class HTTPDecisionModel(DecisionModel):
         try:
             deadline = time.monotonic() + 900
             waiting_for_metrics = False
+            load_probe_error: Optional[Exception] = None
             self._client = httpx.Client(
                 base_url=url, headers=headers, trust_env=False, timeout=300
             )
@@ -233,13 +234,14 @@ class HTTPDecisionModel(DecisionModel):
                             deadline = min(deadline, time.monotonic() + 30)
                     if waiting_for_metrics and self._read_engine_load() is not None:
                         return
-                except (httpx.HTTPError, ValueError, KeyError, TypeError):
-                    pass
+                except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+                    if waiting_for_metrics:
+                        load_probe_error = exc
                 time.sleep(0.25)
             if waiting_for_metrics:
                 raise TimeoutError(
                     f"{self.model_family.model_engine} did not publish replica load metrics."
-                )
+                ) from load_probe_error
             raise TimeoutError(
                 f"{self.model_family.model_engine} did not become ready."
             )

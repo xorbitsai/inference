@@ -2838,7 +2838,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 "The requested model does not support decision inference."
             )
         return await self._call_wrapper_json(
-            self._model.decide, payload, _priority_request_id=request_id
+            self._model.decide,
+            payload,
+            _priority_request_id=request_id,
+            _wait_for_sync_on_cancel=True,
         )
 
     @request_limit
