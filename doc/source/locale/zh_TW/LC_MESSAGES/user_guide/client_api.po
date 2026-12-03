@@ -358,6 +358,9 @@ msgstr ""
 msgid "Xinference now checks client-supplied ``request_id`` values for all engines, including requests without ``priority``. IDs must be unique among active requests on a replica. After an abort, the ID is blocked for 30 seconds by default; use a fresh ID for retries, or configure ``block_duration`` in the abort request."
 msgstr "Xinference 現在會為所有引擎檢查用戶端傳入的 ``request_id``，包括未提供 ``priority`` 的請求。同一副本上的作用中請求必須使用唯一 ID。中止請求後，該 ID 預設封鎖 30 秒；重試時請使用新 ID，或透過中止請求中的 ``block_duration`` 設定封鎖時間。"
 
+msgid "Image requests under ``/v1/images`` (generations, variations, inpainting, edits, OCR and document analysis), the ``/sdapi/v1`` image routes, and video, world and mesh generation also return HTTP 409 when the ``request_id`` conflicts, as chat and completion requests do. If the earlier request is still running, retry with a fresh ID or after it finishes; after an abort, retry with a fresh ID or once the ``block_duration`` block expires. A streaming image edit that a replica rejects after the SSE response has started keeps its HTTP 200 status; the stream ends with an ``error`` event whose ``type`` is ``request_id_conflict`` and whose ``error`` holds the conflict message."
+msgstr "``/v1/images`` 下的圖像請求（生成、變體、局部重繪、編輯、OCR 和文件分析）、``/sdapi/v1`` 圖像介面以及影片、世界和網格生成在 ``request_id`` 衝突時同樣傳回 HTTP 409，與聊天和補全請求一致。如果先前的請求仍在執行，請使用新 ID 重試，或等其完成後再重試；中止請求後，請使用新 ID 重試，或等 ``block_duration`` 設定的封鎖結束後再重試。串流圖像編輯如果在 SSE 回應開始後才被副本拒絕，HTTP 狀態仍為 200；資料流會以一個 ``error`` 事件結束，其 ``type`` 為 ``request_id_conflict``，``error`` 欄位為衝突訊息。"
+
 #: user_guide/client_api.rst:10
 msgid "Loaded context length"
 msgstr "已載入模型的上下文長度"

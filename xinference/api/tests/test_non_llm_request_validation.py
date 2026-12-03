@@ -48,6 +48,7 @@ from ...model.video.tests.test_ltx2 import (
 from ...types import Embedding, EmbeddingData, EmbeddingUsage, Video, VideoList
 from ..restful_api import RESTfulAPI
 from ..routers.audio import register_routes as register_audio_routes
+from .test_model_request_logging import _app as _logging_app
 
 JSON_ENDPOINTS = [
     (
@@ -2022,3 +2023,283 @@ async def test_model_validation_message_survives_actor_boundary(api_client):
             )
         }
         api_client.api._report_error_event.assert_not_awaited()
+
+
+REQUEST_ID_KWARGS = json.dumps({"request_id": "r"})
+# (path, handler, model method, request body, where the conflict is raised)
+BOTH = ("api_abort_block", "model_duplicate")
+REQUEST_ID_ROUTES = [
+    (
+        "/v1/images/generations",
+        "create_images",
+        "text_to_image",
+        {"json": {"model": "test", "prompt": "p", "kwargs": REQUEST_ID_KWARGS}},
+        BOTH,
+    ),
+    (
+        "/v1/images/variations",
+        "create_variations",
+        "image_to_image",
+        {
+            "files": _uploads(["image"]),
+            "data": {"model": "test", "kwargs": REQUEST_ID_KWARGS},
+        },
+        BOTH,
+    ),
+    (
+        "/v1/images/inpainting",
+        "create_inpainting",
+        "inpainting",
+        {
+            "files": _uploads(["image", "mask_image"]),
+            "data": {"model": "test", "kwargs": REQUEST_ID_KWARGS},
+        },
+        BOTH,
+    ),
+    (
+        "/v1/images/ocr",
+        "create_ocr",
+        "ocr",
+        {
+            "files": _uploads(["image"]),
+            "data": {"model": "test", "kwargs": REQUEST_ID_KWARGS},
+        },
+        BOTH,
+    ),
+    (
+        "/v1/images/docanalyze",
+        "create_doc_analyze",
+        "docanalyze",
+        {
+            "files": _uploads(["file"]),
+            "data": {"model": "test", "kwargs": REQUEST_ID_KWARGS},
+        },
+        BOTH,
+    ),
+    (
+        "/v1/images/edits",
+        "create_image_edits",
+        "image_to_image",
+        {
+            "files": _uploads(["image"]),
+            "data": {"model": "test", "prompt": "p", "kwargs": REQUEST_ID_KWARGS},
+        },
+        BOTH,
+    ),
+    (
+        # This API instance's own admission runs before the event stream
+        # starts; a replica-side conflict is covered by the test below.
+        "/v1/images/edits",
+        "create_image_edits",
+        "image_to_image",
+        {
+            "files": _uploads(["image"]),
+            "data": {
+                "model": "test",
+                "prompt": "p",
+                "stream": "true",
+                "kwargs": REQUEST_ID_KWARGS,
+            },
+        },
+        ("api_abort_block",),
+    ),
+    (
+        "/v1/video/generations",
+        "create_videos",
+        "text_to_video",
+        {"json": {"model": "test", "prompt": "p", "kwargs": REQUEST_ID_KWARGS}},
+        BOTH,
+    ),
+    (
+        "/v1/video/generations/image",
+        "create_videos_from_images",
+        "image_to_video",
+        {
+            "files": _uploads(["image"]),
+            "data": {"model": "test", "prompt": "p", "kwargs": REQUEST_ID_KWARGS},
+        },
+        BOTH,
+    ),
+    (
+        "/v1/video/generations/flf",
+        "create_videos_from_first_last_frame",
+        "flf_to_video",
+        {
+            "files": _uploads(["first_frame", "last_frame"]),
+            "data": {"model": "test", "prompt": "p", "kwargs": REQUEST_ID_KWARGS},
+        },
+        BOTH,
+    ),
+    (
+        "/v1/worlds/generations",
+        "create_world",
+        "world_generate",
+        {"json": {"model": "test", "prompt": "p", "extra_body": {"request_id": "r"}}},
+        BOTH,
+    ),
+    (
+        "/sdapi/v1/txt2img",
+        "sdapi_txt2img",
+        "txt2img",
+        {"json": {"model": "test", "kwargs": REQUEST_ID_KWARGS}},
+        ("model_duplicate",),
+    ),
+    (
+        "/sdapi/v1/img2img",
+        "sdapi_img2img",
+        "img2img",
+        {"json": {"model": "test", "init_images": ["x"], "kwargs": REQUEST_ID_KWARGS}},
+        ("model_duplicate",),
+    ),
+]
+
+
+def _actor_conflict(message):
+    from xoscar.serialization import deserialize, serialize
+    from xoscar.utils import wrap_exception
+
+    from ...core.exceptions import RequestIdConflictError
+
+    # Exercise xoscar's reducer and diagnostic wrapper, as a remote replica does.
+    error = RequestIdConflictError(message)
+    return deserialize(
+        *serialize(wrap_exception(error, message=f"[address=w:1, pid=2] {message}"))
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path,handler,method,body,admission",
+    [
+        pytest.param(
+            *route[:4],
+            admission,
+            id=f"{route[1]}{'-stream' if 'stream' in str(route[3]) else ''}-{admission}",
+        )
+        for route in REQUEST_ID_ROUTES
+        for admission in route[4]
+    ],
+)
+async def test_media_request_id_conflict_returns_409(
+    caplog, path, handler, method, body, admission
+):
+    import logging
+
+    from ...core.utils import CancelMixin
+    from .. import model_request_logging
+
+    model = SimpleNamespace(uid=b"test-rep0")
+    detail = "Duplicate request id: r"
+    setattr(model, method, AsyncMock(side_effect=_actor_conflict(detail)))
+    api = object.__new__(RESTfulAPI)
+    CancelMixin.__init__(api)
+    api._advanced_auth_service = None
+    api._set_trace_model = Mock()
+    api._set_trace_model_type = Mock()
+    api._check_model_access = Mock()
+    api._report_error_event = AsyncMock()
+    api._get_supervisor_ref = AsyncMock()
+    supervisor = api._get_supervisor_ref.return_value
+    supervisor.describe_model = AsyncMock(return_value={"model_name": "test"})
+    if admission == "api_abort_block":
+        api._cancel_running_task("r", 30)
+        detail = "The request has been aborted: r"
+    # Served through the logging route class, as the real routers are.
+    app = _logging_app(path, getattr(api, handler))
+    caplog.set_level(logging.WARNING, logger=model_request_logging.logger.name)
+    try:
+        with patch(
+            "xinference.api.restful_api.require_model",
+            AsyncMock(return_value=model),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+                base_url="http://test",
+            ) as client:
+                response = await client.post(path, **body)
+        assert response.status_code == 409, response.text
+        assert response.json() == {"detail": detail}
+        # The rejection log names the check, as on the chat and completion routes.
+        rejections = [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == model_request_logging.logger.name
+            and record.getMessage().startswith("Inference request rejected:")
+        ]
+        assert len(rejections) == 1, rejections
+        assert " status=409 " in f"{rejections[0]} "
+        assert " reason=request_id_conflict " in f"{rejections[0]} "
+        api._report_error_event.assert_not_awaited()
+        assert getattr(model, method).await_count == (admission != "api_abort_block")
+    finally:
+        blocks = [
+            task
+            for task in api._running_tasks.values()
+            if task.get_name() == api._CANCEL_TASK_NAME
+        ]
+        for task in blocks:
+            task.cancel()
+        await asyncio.gather(*blocks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_streamed_image_edit_reports_replica_request_id_conflict(monkeypatch):
+    """A shared replica can reject the request_id after the SSE headers are sent."""
+    from ...core.utils import CancelMixin
+    from .. import restful_api as restful_api_module
+    from ..streaming_outcome import FailureOrigin
+
+    model = SimpleNamespace(uid=b"test-rep0")
+    # This API instance has no active request "r"; the replica raises, as it
+    # does when another API instance is running the same request_id.
+    model.image_to_image = AsyncMock(
+        side_effect=_actor_conflict("Duplicate request id: r")
+    )
+    api = object.__new__(RESTfulAPI)
+    CancelMixin.__init__(api)
+    api._advanced_auth_service = None
+    api._set_trace_model = Mock()
+    api._set_trace_model_type = Mock()
+    api._check_model_access = Mock()
+    api._report_error_event = AsyncMock()
+    api._get_supervisor_ref = AsyncMock()
+    supervisor = api._get_supervisor_ref.return_value
+    supervisor.describe_model = AsyncMock(return_value={"model_name": "test"})
+    report = Mock(wraps=restful_api_module.report_stream_failure)
+    monkeypatch.setattr(restful_api_module, "report_stream_failure", report)
+    app = _logging_app("/v1/images/edits", api.create_image_edits)
+    with patch(
+        "xinference.api.restful_api.require_model",
+        AsyncMock(return_value=model),
+    ):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+            base_url="http://test",
+        ) as client:
+            response = await client.post(
+                "/v1/images/edits",
+                files=_uploads(["image"]),
+                data={
+                    "model": "test",
+                    "prompt": "p",
+                    "stream": "true",
+                    "kwargs": REQUEST_ID_KWARGS,
+                },
+            )
+
+    assert response.status_code == 200, response.text
+    model.image_to_image.assert_awaited_once()
+    error_events = [
+        json.loads(line[len("data: ") :])
+        for event in response.text.split("\r\n\r\n")
+        if event.startswith("event: error")
+        for line in event.split("\r\n")
+        if line.startswith("data: ")
+    ]
+    assert len(error_events) == 1, response.text
+    assert error_events[0]["type"] == "request_id_conflict"
+    # The client message, without xoscar's "[address=..., pid=...]" prefix.
+    assert error_events[0]["error"] == "Duplicate request id: r"
+    report.assert_called_once()
+    assert report.call_args.args[2] is FailureOrigin.CLIENT
+    api._report_error_event.assert_not_awaited()

@@ -5263,6 +5263,10 @@ class RESTfulAPI(CancelMixin):
             raise HTTPException(status_code=409, detail=err_str)
         except InvalidModelRequestError as e:
             raise HTTPException(status_code=400, detail=e.client_message) from e
+        except RequestIdConflictError as e:
+            raise InferenceRequestRejected(
+                409, e.client_message, reason="request_id_conflict"
+            ) from e
         except Exception as e:
             e = await self._get_model_last_error(model.uid, e)
             logger.error(e, exc_info=True)
@@ -5369,6 +5373,10 @@ class RESTfulAPI(CancelMixin):
             )
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
+        except RequestIdConflictError as e:
+            raise InferenceRequestRejected(
+                409, e.client_message, reason="request_id_conflict"
+            ) from e
         except Exception as e:
             e = await self._get_model_last_error(model.uid, e)
             logger.error(e, exc_info=True)
@@ -5401,6 +5409,10 @@ class RESTfulAPI(CancelMixin):
             )
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
+        except RequestIdConflictError as e:
+            raise InferenceRequestRejected(
+                409, e.client_message, reason="request_id_conflict"
+            ) from e
         except Exception as e:
             e = await self._get_model_last_error(model.uid, e)
             logger.error(e, exc_info=True)
@@ -5459,6 +5471,10 @@ class RESTfulAPI(CancelMixin):
             raise HTTPException(status_code=409, detail=err_str)
         except InvalidModelRequestError as e:
             raise HTTPException(status_code=400, detail=e.client_message) from e
+        except RequestIdConflictError as e:
+            raise InferenceRequestRejected(
+                409, e.client_message, reason="request_id_conflict"
+            ) from e
         except Exception as e:
             e = await self._get_model_last_error(model_ref.uid, e)
             logger.error(e, exc_info=True)
@@ -5515,6 +5531,10 @@ class RESTfulAPI(CancelMixin):
             raise HTTPException(status_code=409, detail=err_str)
         except InvalidModelRequestError as e:
             raise HTTPException(status_code=400, detail=e.client_message) from e
+        except RequestIdConflictError as e:
+            raise InferenceRequestRejected(
+                409, e.client_message, reason="request_id_conflict"
+            ) from e
         except Exception as e:
             e = await self._get_model_last_error(model_ref.uid, e)
             logger.error(e, exc_info=True)
@@ -5641,6 +5661,10 @@ class RESTfulAPI(CancelMixin):
             raise InferenceRequestRejected(
                 400, e.client_message, reason="invalid_model_request"
             ) from e
+        except RequestIdConflictError as e:
+            raise InferenceRequestRejected(
+                409, e.client_message, reason="request_id_conflict"
+            ) from e
         except Exception as e:
             e = await self._get_model_last_error(model_ref.uid, e)
             logger.error(e, exc_info=True)
@@ -5687,6 +5711,10 @@ class RESTfulAPI(CancelMixin):
             raise HTTPException(status_code=409, detail=err_str)
         except HTTPException:
             raise
+        except RequestIdConflictError as e:
+            raise InferenceRequestRejected(
+                409, e.client_message, reason="request_id_conflict"
+            ) from e
         except Exception as e:
             e = await self._get_model_last_error(model_ref.uid, e)
             logger.error(e, exc_info=True)
@@ -5882,6 +5910,10 @@ class RESTfulAPI(CancelMixin):
             raise HTTPException(status_code=409, detail=err_str)
         except InvalidModelRequestError as e:
             raise HTTPException(status_code=400, detail=e.client_message) from e
+        except RequestIdConflictError as e:
+            raise InferenceRequestRejected(
+                409, e.client_message, reason="request_id_conflict"
+            ) from e
         except Exception as e:
             e = await self._get_model_last_error(model_ref.uid, e)
             logger.error(e, exc_info=True)
@@ -5955,6 +5987,22 @@ class RESTfulAPI(CancelMixin):
                 "data": json.dumps(result_data),
             }
 
+        except RequestIdConflictError as e:
+            # Another API instance can hold the same request_id on a shared
+            # replica, so replica admission can still fail after the SSE
+            # headers are sent. Report it as a conflict without the actor
+            # address that str(e) carries.
+            report_stream_failure(request, e, FailureOrigin.CLIENT)
+            yield {
+                "event": "error",
+                "data": json.dumps(
+                    {
+                        "type": "request_id_conflict",
+                        "timestamp": datetime.now().isoformat(),
+                        "error": e.client_message,
+                    }
+                ),
+            }
         except Exception as e:
             report_stream_failure(
                 request,
@@ -6034,6 +6082,10 @@ class RESTfulAPI(CancelMixin):
         except InvalidModelRequestError as e:
             logger.warning("Invalid video request for model %s: %s", model_uid, e)
             raise HTTPException(status_code=400, detail=e.client_message) from e
+        except RequestIdConflictError as e:
+            raise InferenceRequestRejected(
+                409, e.client_message, reason="request_id_conflict"
+            ) from e
         except Exception as e:
             e = await self._get_model_last_error(model.uid, e)
             logger.error(e, exc_info=True)
@@ -6083,6 +6135,10 @@ class RESTfulAPI(CancelMixin):
         except InvalidModelRequestError as e:
             logger.warning("Invalid video request for model %s: %s", model_uid, e)
             raise HTTPException(status_code=400, detail=e.client_message) from e
+        except RequestIdConflictError as e:
+            raise InferenceRequestRejected(
+                409, e.client_message, reason="request_id_conflict"
+            ) from e
         except Exception as e:
             e = await self._get_model_last_error(model_ref.uid, e)
             logger.error(e, exc_info=True)
@@ -6131,6 +6187,10 @@ class RESTfulAPI(CancelMixin):
         except InvalidModelRequestError as e:
             logger.warning("Invalid video request for model %s: %s", model_uid, e)
             raise HTTPException(status_code=400, detail=e.client_message) from e
+        except RequestIdConflictError as e:
+            raise InferenceRequestRejected(
+                409, e.client_message, reason="request_id_conflict"
+            ) from e
         except Exception as e:
             e = await self._get_model_last_error(model_ref.uid, e)
             logger.error(e, exc_info=True)
@@ -6280,6 +6340,10 @@ class RESTfulAPI(CancelMixin):
             logger.error(e, exc_info=True)
             await self._report_error_event(model_uid, str(e))
             raise HTTPException(status_code=400, detail=str(e))
+        except RequestIdConflictError as e:
+            raise InferenceRequestRejected(
+                409, e.client_message, reason="request_id_conflict"
+            ) from e
         except Exception as e:
             e = await self._get_model_last_error(model_ref.uid, e)
             logger.error(e, exc_info=True)

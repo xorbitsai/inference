@@ -121,6 +121,7 @@ _MODEL_INFERENCE_PATHS = frozenset(
         "/v1/images/variations",
         "/v1/images/inpainting",
         "/v1/images/ocr",
+        "/v1/images/docanalyze",
         "/v1/images/edits",
         "/v1/video/generations",
         "/v1/video/generations/image",
