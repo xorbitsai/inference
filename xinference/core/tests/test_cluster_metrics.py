@@ -295,6 +295,119 @@ def test_nvml_memory_v2_used_when_v1_is_unsupported(monkeypatch):
     assert info["total_memory_mib"] == 8192
 
 
+def _fake_mig_nvml(monkeypatch, mig_uuids, mig_mode=None):
+    """Fake NVML with one parent GPU and reachable MIG devices by UUID.
+
+    Parent memory and process queries fail like they do on a GPU in MIG mode.
+    """
+    if mig_mode is None:
+        mig_mode = pynvml.NVML_DEVICE_MIG_ENABLE
+    mib = 1024**2
+    slots = {2 * i + 1: mig_uuid for i, mig_uuid in enumerate(mig_uuids)}
+
+    def get_mig_mode(handle):
+        assert handle == "parent"
+        if mig_mode == "unsupported":
+            raise pynvml.NVMLError_NotSupported()
+        return mig_mode, mig_mode
+
+    def get_mig_handle(handle, index):
+        assert handle == "parent"
+        if index not in slots:
+            raise pynvml.NVMLError_NotFound()
+        return slots[index]
+
+    def get_memory(handle, version=None):
+        if handle == "parent":
+            raise pynvml.NVMLError_NoPermission()
+        return SimpleNamespace(total=16384 * mib, used=4096 * mib, free=12288 * mib)
+
+    def get_utilization(handle):
+        raise pynvml.NVMLError_NotSupported()
+
+    def get_processes(handle):
+        if handle == "parent":
+            raise pynvml.NVMLError_NoPermission()
+        return [SimpleNamespace(pid=4242, usedGpuMemory=3 * 1024**3)]
+
+    monkeypatch.setattr(pynvml, "nvmlInit", lambda: None)
+    monkeypatch.setattr(pynvml, "nvmlShutdown", lambda: None)
+    monkeypatch.setattr(pynvml, "nvmlDeviceGetCount", lambda: 1)
+    monkeypatch.setattr(pynvml, "nvmlDeviceGetHandleByIndex", lambda index: "parent")
+    monkeypatch.setattr(pynvml, "nvmlDeviceGetMigMode", get_mig_mode)
+    monkeypatch.setattr(pynvml, "nvmlDeviceGetMaxMigDeviceCount", lambda handle: 7)
+    monkeypatch.setattr(pynvml, "nvmlDeviceGetMigDeviceHandleByIndex", get_mig_handle)
+    monkeypatch.setattr(pynvml, "nvmlDeviceGetUUID", lambda handle: handle.encode())
+    monkeypatch.setattr(
+        pynvml,
+        "nvmlDeviceGetName",
+        lambda handle: (
+            "NVIDIA H200 NVL" if handle == "parent" else "NVIDIA H200 NVL MIG 1g.18gb"
+        ),
+    )
+    monkeypatch.setattr(pynvml, "nvmlDeviceGetMemoryInfo", get_memory)
+    monkeypatch.setattr(pynvml, "nvmlDeviceGetUtilizationRates", get_utilization)
+    monkeypatch.setattr(pynvml, "nvmlDeviceGetComputeRunningProcesses", get_processes)
+
+
+def test_gpu_info_queries_the_mig_slice_of_a_container(monkeypatch, caplog):
+    # A container given one MIG slice: NVML enumerates the parent GPU, which
+    # refuses memory and process queries, and reaches only that slice.
+    _fake_mig_nvml(monkeypatch, ["MIG-a"])
+    monkeypatch.setenv("NVIDIA_VISIBLE_DEVICES", "MIG-a")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    monkeypatch.setattr(
+        device_utils,
+        "_find_device",
+        lambda: SimpleNamespace(get_gpu_info_fn=device_utils.get_nvidia_gpu_info),
+    )
+    monkeypatch.setattr(device_utils, "_unqueryable_device_ids", set())
+
+    info = device_utils.get_gpu_info()
+
+    assert info["gpu-0"]["name"] == "NVIDIA H200 NVL MIG 1g.18gb"
+    assert info["gpu-0"]["total_memory_mib"] == 16384
+    assert info["gpu-0"]["free_memory_mib"] == 12288
+    # Utilization is not reported per MIG device.
+    assert info["gpu-0"]["util"] == 0
+    assert "Skipping GPU" not in caplog.text
+    assert device_utils.get_per_process_gpu_memory(strict=True) == {
+        4242: {0: 3 * 1024**3}
+    }
+
+
+@pytest.mark.parametrize(
+    "visible, expected",
+    [
+        ("MIG-b", "MIG-b"),
+        ("0,MIG-b", "MIG-b"),
+        # Several slices of one GPU cannot be mapped to one NVML index.
+        ("MIG-a,MIG-b", "parent"),
+        # Nothing names a slice and more than one is reachable.
+        (None, "parent"),
+    ],
+)
+def test_nvml_device_handle_picks_the_visible_mig_device(
+    monkeypatch, visible, expected
+):
+    _fake_mig_nvml(monkeypatch, ["MIG-a", "MIG-b"])
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    if visible is None:
+        monkeypatch.delenv("NVIDIA_VISIBLE_DEVICES", raising=False)
+    else:
+        monkeypatch.setenv("NVIDIA_VISIBLE_DEVICES", visible)
+
+    assert device_utils.nvml_device_handle(0) == expected
+
+
+@pytest.mark.parametrize("mig_mode", [pynvml.NVML_DEVICE_MIG_DISABLE, "unsupported"])
+def test_nvml_device_handle_keeps_the_gpu_without_mig(monkeypatch, mig_mode):
+    _fake_mig_nvml(monkeypatch, ["MIG-a"], mig_mode=mig_mode)
+    monkeypatch.setenv("NVIDIA_VISIBLE_DEVICES", "MIG-a")
+
+    assert device_utils.nvml_device_handle(0) == "parent"
+
+
 @pytest.mark.asyncio
 async def test_supervisor_cluster_device_info_includes_worker_software_versions():
     supervisor = DummySupervisor(

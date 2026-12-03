@@ -180,16 +180,81 @@ def is_gcu_available() -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _visible_mig_uuids() -> Set[str]:
+    """MIG device UUIDs named in the CUDA or NVIDIA visible-devices variables."""
+    uuids = set()
+    for env_name in ("CUDA_VISIBLE_DEVICES", "NVIDIA_VISIBLE_DEVICES"):
+        for item in (os.getenv(env_name) or "").split(","):
+            item = item.strip()
+            if item.startswith("MIG-"):
+                uuids.add(item)
+    return uuids
+
+
+def nvml_device_handle(index: int):
+    """NVML handle to query for the GPU at NVML ``index``.
+
+    Inside a container that is given a single MIG slice, NVML enumerates the
+    parent GPU, and memory and process queries on a parent in MIG mode fail
+    with NVML_ERROR_NO_PERMISSION. Return the handle of the MIG device this
+    process can use instead: the one whose UUID is in CUDA_VISIBLE_DEVICES or
+    NVIDIA_VISIBLE_DEVICES, or else the only MIG device NVML can reach on that
+    GPU. Without MIG, or when the MIG device is ambiguous, return the GPU's own
+    handle. The caller must have initialized NVML.
+    """
+    import pynvml
+
+    handle = pynvml.nvmlDeviceGetHandleByIndex(index)
+    try:
+        current_mode, _ = pynvml.nvmlDeviceGetMigMode(handle)
+        if current_mode != pynvml.NVML_DEVICE_MIG_ENABLE:
+            return handle
+        max_count = pynvml.nvmlDeviceGetMaxMigDeviceCount(handle)
+    except Exception:
+        # Not MIG capable, or an NVML without the MIG API.
+        return handle
+
+    mig_handles = []
+    for mig_index in range(max_count):
+        try:
+            mig_handles.append(
+                pynvml.nvmlDeviceGetMigDeviceHandleByIndex(handle, mig_index)
+            )
+        except pynvml.NVMLError:
+            # Unused slot, or a MIG device outside this container.
+            continue
+
+    visible = _visible_mig_uuids()
+    if visible:
+        matched = []
+        for mig_handle in mig_handles:
+            try:
+                mig_uuid = pynvml.nvmlDeviceGetUUID(mig_handle)
+            except pynvml.NVMLError:
+                continue
+            if isinstance(mig_uuid, bytes):
+                mig_uuid = mig_uuid.decode()
+            if mig_uuid in visible:
+                matched.append(mig_handle)
+        if len(matched) == 1:
+            return matched[0]
+        if matched:
+            # Several visible slices of one GPU cannot be told apart by index.
+            return handle
+    if len(mig_handles) == 1:
+        return mig_handles[0]
+    return handle
+
+
 def _get_info_by_pynvml(gpu_id: int) -> Dict[str, Union[str, int, float]]:
     import pynvml
     from pynvml import (
-        nvmlDeviceGetHandleByIndex,
         nvmlDeviceGetMemoryInfo,
         nvmlDeviceGetName,
         nvmlDeviceGetUtilizationRates,
     )
 
-    handler = nvmlDeviceGetHandleByIndex(gpu_id)
+    handler = nvml_device_handle(gpu_id)
     gpu_name = nvmlDeviceGetName(handler)
     try:
         mem_info = nvmlDeviceGetMemoryInfo(handler)
@@ -711,7 +776,6 @@ def get_per_process_gpu_memory(*, strict: bool = False) -> Dict[int, Dict[int, i
             NVMLError,
             nvmlDeviceGetComputeRunningProcesses,
             nvmlDeviceGetCount,
-            nvmlDeviceGetHandleByIndex,
             nvmlInit,
             nvmlShutdown,
         )
@@ -727,7 +791,7 @@ def get_per_process_gpu_memory(*, strict: bool = False) -> Dict[int, Dict[int, i
         device_count = nvmlDeviceGetCount()
         for i in range(device_count):
             try:
-                handle = nvmlDeviceGetHandleByIndex(i)
+                handle = nvml_device_handle(i)
                 processes = nvmlDeviceGetComputeRunningProcesses(handle)
             except NVMLError:
                 if strict:
