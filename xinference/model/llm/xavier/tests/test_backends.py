@@ -13,7 +13,12 @@ import torch
 from ..backends import lmcache as module
 from ..backends.config import normalize_cache_backend
 from ..backends.torch.backend import create_snapshot_backend
-from ..backends.torch.request_transfer import LayerRead, pack_reads
+from ..backends.torch.request_transfer import (
+    LayerRead,
+    gather_host_rows,
+    pack_reads,
+    write_reads,
+)
 from ..backends.torch.snapshot import KVSnapshotStore
 from .utils import DiskCacheActor, MemoryStorage, mock_lmcache_backend
 
@@ -374,6 +379,53 @@ def test_storage_adapter_copies_pages_out_in_chunks(monkeypatch):
     (copy,) = storage._copy_out([SimpleNamespace(tensor=source)])
     source.zero_()
     assert copy.shape == (16,) and int(copy.sum()) == 9 * 16
+
+
+def test_gather_host_rows_reads_only_the_given_rows():
+    pool = torch.arange(6, dtype=torch.uint8).repeat_interleave(16)
+    out = torch.empty(4 * 16, dtype=torch.uint8)
+    gather_host_rows([pool[s * 16 :].data_ptr() for s in (4, 0, 5, 2)], 16, out)
+    assert out.view(4, 16)[:, 0].tolist() == [4, 0, 5, 2]
+    assert out.view(4, 16).min(dim=1).values.tolist() == [4, 0, 5, 2]
+
+    # Layer slices of pages: rows of 4 bytes, 16 bytes apart, from two storages.
+    pages = [torch.arange(32, dtype=torch.uint8).view(2, 16) + 100 * i for i in (0, 1)]
+    blocks = [pages[1][1, 4:8], pages[0][0, 4:8], pages[0][1, 4:8]]
+    out = torch.empty(12, dtype=torch.uint8)
+    gather_host_rows([block.data_ptr() for block in blocks], 4, out)
+    assert out.tolist() == torch.cat(blocks).tolist()
+
+    # Overlapping strides and a single row are plain copies too.
+    out = torch.empty(16, dtype=torch.uint8)
+    gather_host_rows([pool.data_ptr() + 3, pool.data_ptr() + 1], 8, out)
+    assert out.tolist() == pool[3:11].tolist() + pool[1:9].tolist()
+    out = torch.empty(16, dtype=torch.uint8)
+    gather_host_rows([pool[16:].data_ptr()], 16, out)
+    assert out.tolist() == [1] * 16
+    with pytest.raises(ValueError):
+        gather_host_rows([pool.data_ptr()], 8, torch.empty(16, dtype=torch.uint8))
+
+
+def test_write_reads_gathers_blocks_in_read_order():
+    pages = torch.arange(3 * 24, dtype=torch.int16).view(3, 24)
+    # Two layers per page with different block sizes, as staged LMCache pages.
+    first = [pages[i, :8].view(2, 4) for i in (2, 0)]
+    second = [pages[i, 8:].view(4, 4) for i in (1, 2)]
+    reads = [
+        LayerRead("a", [1, 2], [0, 1], (2, 4), torch.int16),
+        LayerRead("b", [3, 4], [0, 1], (4, 4), torch.int16),
+    ]
+    out = torch.empty(sum(read.nbytes for read in reads), dtype=torch.uint8)
+    write_reads([first, second], reads, out)
+    expected = torch.cat([block.reshape(-1) for block in first + second])
+    assert torch.equal(out.view(torch.int16), expected)
+
+    # Non-contiguous blocks keep the torch copy.
+    strided = [pages[i, ::3] for i in (0, 1)]
+    read = LayerRead("c", [5, 6], [0, 1], (8,), torch.int16)
+    out = torch.empty(read.nbytes, dtype=torch.uint8)
+    write_reads([strided], [read], out)
+    assert torch.equal(out.view(torch.int16), torch.cat(strided))
 
 
 def _require_real_lmcache():

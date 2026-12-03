@@ -7,7 +7,6 @@ exports and in-flight reads, independently of recyclable engine GPU pages.
 """
 
 import asyncio
-import ctypes
 import hashlib
 import logging
 import math
@@ -27,6 +26,7 @@ from packaging.version import Version
 
 from ..contract import fingerprint_metadata
 from ..profiling import profile_stage
+from .torch.request_transfer import gather_host_rows
 from .torch.snapshot import KVSnapshotStore
 
 logger = logging.getLogger(__name__)
@@ -272,13 +272,10 @@ class _LMCacheStorage:
     def _copy_out(self, objects) -> List[torch.Tensor]:
         """Owned copies of LMCache pages, in order.
 
-        Creating, calling and freeing torch tensors releases the GIL. While
-        other threads of the actor process run Python, each reacquisition can
-        wait a whole switch interval, so tensors per page made long restores
-        take tens of seconds. Wrap the address range of the locked objects as
-        one tensor, slice it into runs of adjacent pages (slicing keeps the
-        GIL) and copy a chunk of pages per call; pages of a chunk share its
-        storage. Only the locked objects' bytes are read.
+        Copies a chunk of pages per single-threaded call from the locked
+        objects' addresses; pages of a chunk share its storage. A torch call
+        per page made long restores take tens of seconds in the busy actor
+        process (see ``gather_host_rows``).
         """
         size = self._page_bytes
         try:
@@ -288,22 +285,12 @@ class _LMCacheStorage:
             exact = False
         if not objects or not exact:
             return self._copy_out_pages(objects)
-        low = min(addresses)
-        span = (ctypes.c_ubyte * (max(addresses) + size - low)).from_address(low)
-        memory = torch.frombuffer(span, dtype=torch.uint8)
         per_chunk = max(1, _COPY_CHUNK_BYTES // size)
         copies: List[torch.Tensor] = []
         for start in range(0, len(addresses), per_chunk):
-            end = min(start + per_chunk, len(addresses))
-            runs = []
-            first = start
-            for index in range(start + 1, end + 1):
-                if index == end or addresses[index] != addresses[index - 1] + size:
-                    offset = addresses[first] - low
-                    runs.append(memory[offset : offset + (index - first) * size])
-                    first = index
-            chunk = torch.empty((end - start, size), dtype=torch.uint8)
-            torch.cat(runs, out=chunk.view(-1))
+            part = addresses[start : start + per_chunk]
+            chunk = torch.empty((len(part), size), dtype=torch.uint8)
+            gather_host_rows(part, size, chunk.view(-1))
             copies.extend(chunk.unbind())
         return copies
 
