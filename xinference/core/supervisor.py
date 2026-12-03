@@ -6631,6 +6631,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 await self._reject_stale_launch_delete(model_uid)
             if assistant_setup_id is not None:
                 replica_info = self._model_uid_to_replica_info.get(model_uid)
+                if replica_info is None:
+                    return False
                 replicas = list(self._iter_active_replica_model_uids(model_uid))
                 if not replicas or self._initial_model_launches.get(model_uid):
                     return False
