@@ -4,6 +4,7 @@
 
 import asyncio
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -391,6 +392,72 @@ def test_storage_adapter_copies_pages_out_in_chunks(monkeypatch):
     assert copy.shape == (16,) and int(copy.sum()) == 9 * 16
 
 
+def test_lmcache_copy_failure_keeps_read_lock_until_other_copies_finish(monkeypatch):
+    monkeypatch.setattr(module, "_COPY_CHUNK_BYTES", 16)
+    monkeypatch.setattr(module, "_COPY_THREADS", 2)
+    monkeypatch.setattr(module.os, "cpu_count", lambda: 2)
+    storage = LMCacheStorage.__new__(LMCacheStorage)
+    storage._closed = threading.Event()
+    storage._remote_keys = None
+    storage._key = lambda key: key
+    storage._layout = None
+    storage._page_bytes = 16
+    storage._alignment = 1
+    storage._copy_executor = None
+    storage._group_type = lambda *args: args
+    storage._spec_type = lambda *args, **kwargs: args
+    buffers = torch.empty((2, 16), dtype=torch.uint8)
+    objects = [
+        SimpleNamespace(data_ptr=row.data_ptr(), get_size=row.numel) for row in buffers
+    ]
+    slow_started = threading.Event()
+    slow_finished = threading.Event()
+    finish_slow = threading.Event()
+    fast_failed = threading.Event()
+    read_unlocked = threading.Event()
+
+    def gather(addresses, nbytes, out):
+        if addresses[0] == objects[0].data_ptr:
+            assert slow_started.wait(5)
+            fast_failed.set()
+            raise RuntimeError("copy failed")
+        slow_started.set()
+        assert finish_slow.wait(5)
+        slow_finished.set()
+
+    @contextmanager
+    def read(keys):
+        try:
+            yield objects
+        finally:
+            read_unlocked.set()
+            assert slow_finished.is_set()
+
+    monkeypatch.setattr(module, "gather_host_rows", gather)
+    storage.manager = SimpleNamespace(
+        submit_prefetch_task=lambda spec: "task",
+        wait_prefetch_status=lambda *args: True,
+        query_prefetch_status=lambda task: SimpleNamespace(
+            hit_cells=[SimpleNamespace(get_indices_list=lambda: [0, 1])]
+        ),
+        read_prefetched_results=read,
+    )
+    try:
+        with ThreadPoolExecutor(max_workers=1) as caller:
+            read_task = caller.submit(storage.load, [1, 2])
+            try:
+                assert fast_failed.wait(5)
+                assert not read_unlocked.wait(0.1)
+            finally:
+                finish_slow.set()
+            with pytest.raises(RuntimeError, match="copy failed"):
+                read_task.result(timeout=5)
+        assert read_unlocked.is_set()
+    finally:
+        if storage._copy_executor is not None:
+            storage._copy_executor.shutdown(wait=True)
+
+
 def lmcache_backend(monkeypatch, schema, **config):
     monkeypatch.setattr(module, "_LMCacheStorage", MemoryStorage)
     return create_snapshot_backend(
@@ -501,6 +568,40 @@ async def test_lmcache_charges_restored_chunks_until_every_page_is_released(
     backend.release("3:read")
     assert not backend.blocks and not backend._packed_slabs
     assert backend._used_slots() == 0
+
+
+@pytest.mark.asyncio
+async def test_lmcache_restore_replaces_partially_staged_page(backend):
+    copy_out_like_lmcache(backend, alignment=2)
+    keys = [1, 2]
+    accepted, k, v = publish(backend, keys)
+    assert accepted == keys
+
+    backend.stage("K", [keys[0]], k[:1])
+    assert await backend.prefetch(keys)
+    assert backend.reserve("read", keys)
+    assert live_bytes(backend) == backend.capacity * backend._page_bytes
+    assert torch.equal(backend.read("K", keys), k)
+    assert torch.equal(backend.read("V", keys).view(torch.bfloat16), v)
+    backend.release("read")
+    assert not backend.blocks and backend._used_slots() == 0
+    await backend.close()
+
+
+@pytest.mark.asyncio
+async def test_lmcache_admission_charges_chunks_pinned_by_the_next_restore(monkeypatch):
+    schema = {"K": ((4,), torch.float16), "V": ((4,), torch.bfloat16)}
+    backend = lmcache_backend(monkeypatch, schema, cpu_bytes=4 * 4096)
+    copy_out_like_lmcache(backend, alignment=2)
+    assert publish(backend, [1, 2, 3, 4])[0] == [1, 2, 3, 4]
+    assert publish(backend, [5])[0] == [5]
+
+    assert await backend.prefetch([1, 2, 3])
+    assert not await backend.prefetch([1, 4, 5])
+    assert backend.ready == {1, 2, 3}
+    assert live_bytes(backend) == 3 * backend._page_bytes
+    assert backend._used_slots() == 3
+    await backend.close()
 
 
 def test_gather_host_rows_reads_only_the_given_rows():

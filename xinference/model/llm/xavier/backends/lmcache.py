@@ -17,7 +17,7 @@ import sys
 import threading
 import time
 from collections import OrderedDict
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
@@ -316,8 +316,18 @@ class _LMCacheStorage:
                     max_workers=min(_COPY_THREADS, os.cpu_count() or 1),
                     thread_name_prefix="xavier-lmcache-copy",
                 )
-            # Every chunk finishes before the read locks are released.
-            chunks = list(self._copy_executor.map(copy, parts))
+            executor = self._copy_executor
+            try:
+                copies = [executor.submit(copy, part) for part in parts]
+            except BaseException:
+                # Submission can fail after queuing work. Drain running
+                # copies before their source read locks can be released.
+                executor.shutdown(wait=True, cancel_futures=True)
+                self._copy_executor = None
+                raise
+            # A failed copy must not release the read locks for its peers.
+            wait(copies)
+            chunks = [future.result() for future in copies]
         return [page for chunk in chunks for page in chunk.unbind()]
 
     @staticmethod
@@ -456,14 +466,14 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
                 self._block_slabs[key] = slab
 
     def can_stage(self, keys: Set[int]) -> bool:
-        pinned = set().union(*self.leases.values())
-        held = set(pinned)
-        extra = 0
+        requested = keys | set().union(*self.leases.values())
+        slots = len(requested)
         for slab, members in self._packed_slabs.items():
-            if members & pinned:
-                held |= members
-                extra += self._packed_slab_slots[slab] - len(members)
-        return len(keys | held) + extra <= self.capacity
+            overlap = len(members & requested)
+            if overlap:
+                # Staging will pin the requested keys and their whole chunks.
+                slots += self._packed_slab_slots[slab] - overlap
+        return slots <= self.capacity
 
     def _evict_one(self, pinned):
         evicted = super()._evict_one(pinned)
@@ -616,9 +626,30 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
             for page in pages.values()
         ):
             raise ValueError("Invalid Xavier LMCache page")
+        ready_during_read = pages.keys() & self.ready
+        if ready_during_read:
+            # Preserve pages published during the read. Detach the remaining
+            # rows of those chunks so unused rows don't count against capacity.
+            shared = {
+                pages[key].untyped_storage().data_ptr() for key in ready_during_read
+            }
+            pages = {
+                key: (
+                    page.clone()
+                    if page.untyped_storage().data_ptr() in shared
+                    else page
+                )
+                for key, page in pages.items()
+                if key not in ready_during_read
+            }
         reservation = f"_prefetch:{id(task)}"
         self.leases[reservation] = set(keys)
         try:
+            # Replace any partial exports for the restoring keys. Mixing
+            # their old layers with views of a new chunk retains two buffers
+            # for those pages, but admission charges storage by the chunk.
+            for key in pages.keys() & self.blocks.keys():
+                self._discard_resident(key)
             # Each page is already an owned copy out of LMCache. Stage views of
             # it without copying again, one call per layer: the lease pins every
             # key, so layer-major staging cannot evict a partially staged page.
@@ -640,7 +671,7 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
             self._retain_chunks(pages)
             super().publish(order, set(self._schema))
         except BaseException:
-            for key in missing:
+            for key in pages:
                 self._discard_resident(key)
             raise
         finally:
