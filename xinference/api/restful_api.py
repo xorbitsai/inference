@@ -5969,9 +5969,9 @@ class RESTfulAPI(CancelMixin):
             }
 
     async def create_flexible_infer(self, request: Request) -> Response:
-        payload = await request.json()
+        payload = await _read_llm_request_body(request)
 
-        model_uid = payload.get("model")
+        model_uid: Any = payload.get("model")
         self._set_trace_model(model_uid)
         self._set_trace_model_type("flexible")
         self._check_model_access(request, model_uid, None)

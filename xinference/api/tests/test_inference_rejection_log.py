@@ -19,15 +19,17 @@ import json
 import logging
 from types import MethodType, SimpleNamespace
 from typing import Dict, List, TypedDict
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
-from fastapi import HTTPException, Request
+from fastapi import APIRouter, FastAPI, HTTPException, Request
 from starlette.responses import JSONResponse, Response
 
+from ...core.model import ModelActor
 from .. import model_request_logging, restful_api
 from ..model_request_logging import schema_error_fields
+from ..routers import llm
 from .test_llm_request_abort import _new_api
 from .test_model_request_logging import _app
 
@@ -71,7 +73,7 @@ def _api(monkeypatch, *, token_router_runtime=None):
 
 
 async def _post(app, path, content, headers=None):
-    if not isinstance(content, str):
+    if not isinstance(content, (str, bytes)):
         content = json.dumps(content)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
@@ -227,6 +229,74 @@ async def test_completion_rejection_is_tagged(monkeypatch, caplog, content, reas
     assert len(records) == 1
     assert _fields(records[0])["reason"] == reason
     assert SENTINEL not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content,reason",
+    [
+        pytest.param('{"option": "' + SENTINEL, "invalid_json", id="malformed-json"),
+        pytest.param(b'"\xff"', "invalid_json", id="invalid-utf8"),
+        pytest.param([SENTINEL], "body_not_object", id="array"),
+    ],
+)
+async def test_flexible_infer_rejects_invalid_body_before_lookup(
+    caplog, content, reason
+):
+    def echo(*args, **kwargs):
+        return {"args": list(args), "options": kwargs}
+
+    model_uid = "flexible-body-test"
+    backend = SimpleNamespace(
+        model_uid=model_uid,
+        model_family=SimpleNamespace(to_description=lambda: {"model_type": "flexible"}),
+        infer=Mock(side_effect=echo),
+    )
+    actor = ModelActor("test:123", "test:456", backend, f"{model_uid}-0")  # type: ignore[arg-type]
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
+    model = SimpleNamespace(uid=b"flexible-body-test-0", infer=actor.infer)
+    supervisor = SimpleNamespace(get_model=AsyncMock(return_value=model))
+    api = _new_api()
+    api._get_supervisor_ref = AsyncMock(return_value=supervisor)
+    api._auth_service = api._advanced_auth_service = None
+    api._router = APIRouter(route_class=model_request_logging.ModelRequestLoggingRoute)
+    llm.register_routes(api)
+    app = FastAPI()
+    app.include_router(api._router)
+    path = "/v1/flexible/infers"
+
+    options = {
+        "engine_options": {"labels": ["positive"], "threshold": 0},
+        "batch": False,
+    }
+    for args in ([], ["sample", 2]):
+        valid = await _post(app, path, {"model": model_uid, "args": args, **options})
+        assert valid.status_code == 200, valid.text
+        assert valid.json() == {"args": args, "options": options}
+
+    api._check_model_access.reset_mock()
+    api._get_supervisor_ref.reset_mock()
+    supervisor.get_model.reset_mock()
+    backend.infer.reset_mock()
+    caplog.set_level(logging.WARNING, logger=LOGGER)
+
+    response = await _post(app, path, content)
+
+    assert response.status_code == 400, response.text
+    details = {
+        "invalid_json": "Request body must be valid JSON",
+        "body_not_object": "Request body must be a JSON object",
+    }
+    assert response.json() == {"detail": details[reason]}
+    api._check_model_access.assert_not_called()
+    api._get_supervisor_ref.assert_not_awaited()
+    supervisor.get_model.assert_not_awaited()
+    backend.infer.assert_not_called()
+    api._report_error_event.assert_not_awaited()
+    [record] = _rejections(caplog)
+    assert _fields(record)["reason"] == reason
+    assert SENTINEL not in record.getMessage()
 
 
 @pytest.mark.asyncio
