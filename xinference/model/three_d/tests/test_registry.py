@@ -58,6 +58,8 @@ def test_shape_sources_and_cache_are_independent(tmp_path, monkeypatch):
         "master",
     )
     for family in (hf, ms):
+        assert family.virtualenv is not None
+        assert {"numpy==1.26.4", "pandas<3"}.issubset(family.virtualenv.packages)
         description = family.to_description()
         assert description["model_type"] == "3d"
         assert family.supports_mesh_texture is False
