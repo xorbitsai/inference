@@ -127,17 +127,18 @@ class FunASRModel:
             "segments": [],
         }
         for sentence in input_data.get("sentence_info") or []:
-            seg_start = sentence["start"] / 1000
-            seg_end = sentence["end"] / 1000
-            output["segments"].append(
-                {
-                    "id": len(output["segments"]),
-                    "start": seg_start,
-                    "end": seg_end,
-                    "text": sentence["text"],
-                    "speaker": sentence["spk"],
-                }
-            )
+            segment = {
+                "id": len(output["segments"]),
+                "start": sentence["start"] / 1000,
+                "end": sentence["end"] / 1000,
+                # ``spk_mode="vad_segment"`` names the text "sentence".
+                "text": sentence.get("text", sentence.get("sentence", "")),
+            }
+            # Only a speaker model assigns speakers. ``sentence_timestamp``
+            # also returns sentences for a model without one.
+            if "spk" in sentence:
+                segment["speaker"] = sentence["spk"]
+            output["segments"].append(segment)
 
         return output
 
