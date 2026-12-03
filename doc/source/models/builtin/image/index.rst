@@ -111,6 +111,8 @@ The following is a list of built-in image models in Xinference:
   
    paddleocr-vl-1.6
   
+   paddleocr-vl-1.8
+
    qwen-image
   
    qwen-image-2.1
