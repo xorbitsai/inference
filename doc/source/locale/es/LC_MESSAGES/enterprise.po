@@ -233,8 +233,8 @@ msgid "Hosting location"
 msgstr "Ubicación del alojamiento"
 
 #: ../../source/enterprise.rst:107
-msgid "`Xinference Model API <https://xinference.co>`_"
-msgstr "`Xinference Model API <https://xinference.co>`_"
+msgid "`Xinference Model API <https://cloud.xinference.co/en/hosted-models>`_"
+msgstr "`Xinference Model API <https://cloud.xinference.co/en/hosted-models>`_"
 
 #: ../../source/enterprise.rst:108
 msgid "Operated by the Xinference team."

@@ -203,7 +203,7 @@ Use a hosted OpenAI-compatible API when you want to call models without operatin
 
 | Service | Operator | Hosting location |
 | --- | --- | --- |
-| [Xinference Model API](https://xinference.co) | Operated by the Xinference team. | Australia |
+| [Xinference Model API](https://cloud.xinference.co/en/hosted-models) | Operated by the Xinference team. | Australia |
 | [Tuas AI](https://tuas.ai) | Operated and managed by Tuas AI, powered by Xinference. | Singapore |
 
 Xinference Cloud also offers managed dedicated deployments. Contact the Xinference team to discuss a dedicated deployment and its hosting location.

@@ -104,7 +104,7 @@ infrastructure. The following services have different operators and hosting loca
       * - Service
         - Operator
         - Hosting location
-      * - `Xinference Model API <https://xinference.co>`_
+      * - `Xinference Model API <https://cloud.xinference.co/en/hosted-models>`_
         - Operated by the Xinference team.
         - Australia
       * - `Tuas AI <https://tuas.ai>`_

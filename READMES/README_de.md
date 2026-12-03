@@ -200,7 +200,7 @@ Nutzen Sie eine gehostete OpenAI-kompatible API, um Modelle ohne eigene Inferenz
 
 | Dienst | Betreiber | Hosting-Standort |
 | --- | --- | --- |
-| [Xinference Model API](https://xinference.co) | Vom Xinference-Team betrieben. | Australien |
+| [Xinference Model API](https://cloud.xinference.co/en/hosted-models) | Vom Xinference-Team betrieben. | Australien |
 | [Tuas AI](https://tuas.ai) | Von Tuas AI betrieben und verwaltet, powered by Xinference. | Singapur |
 
 Xinference Cloud bietet auch verwaltete dedizierte Bereitstellungen. Besprechen Sie eine dedizierte Bereitstellung und deren Hosting-Standort mit dem Xinference-Team.

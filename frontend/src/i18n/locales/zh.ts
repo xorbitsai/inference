@@ -88,7 +88,6 @@ const zh = {
     systemSettings: '系统设置',
     auditCenter: '审计中心',
     xagent: 'Xagent 平台',
-    contactUs: '联系我们',
     documentation: '文档',
     website: '官网',
   },

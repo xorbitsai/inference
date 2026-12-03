@@ -200,7 +200,7 @@ Xinference 企業版面向正式營運環境，重點提供主備高可用性、
 
 | 服務 | 營運方 | 託管地區 |
 | --- | --- | --- |
-| [Xinference Model API](https://xinference.co) | 由 Xinference 團隊自行營運。 | 澳洲 |
+| [Xinference Model API](https://cloud.xinference.co/en/hosted-models) | 由 Xinference 團隊自行營運。 | 澳洲 |
 | [Tuas AI](https://tuas.ai) | 由 Tuas AI 營運與管理，powered by Xinference。 | 新加坡 |
 
 Xinference Cloud 也提供託管的專屬部署。請聯絡 Xinference 團隊，討論專屬部署方案及其託管地區。

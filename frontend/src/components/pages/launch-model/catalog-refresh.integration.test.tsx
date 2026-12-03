@@ -72,7 +72,11 @@ require.cache[require.resolve('next/navigation')]!.exports = {
   ...navigation,
   useRouter: () => ({ push: (path: string) => navigated.push(path) }),
 };
-// Keep the page/list integration real; engine launch and cache dialogs are unrelated.
+type LaunchDialogProps = React.ComponentProps<
+  typeof import('./launch-dialog/launch-dialog').default
+>;
+let launchDialogProps: LaunchDialogProps | undefined;
+// Keep the page/list integration real and capture the launch dialog's route-specific options.
 for (const path of [
   './launch-dialog/launch-dialog',
   './cache-management.dialog',
@@ -84,7 +88,16 @@ for (const path of [
     id: filename,
     filename,
     loaded: true,
-    exports: { __esModule: true, default: () => null },
+    exports: {
+      __esModule: true,
+      default:
+        path === './launch-dialog/launch-dialog'
+          ? (props: LaunchDialogProps) => {
+              launchDialogProps = props;
+              return null;
+            }
+          : () => null,
+    },
   } as NodeModule;
 }
 const LaunchModel = require('./index').default as typeof import('./index').default;
@@ -102,6 +115,7 @@ const originalPost = request.post,
   originalGet = request.get,
   originalSuccess = toast.success;
 beforeEach(() => {
+  launchDialogProps = undefined;
   translateChinese = false;
   permissions = ['models:register'];
   authenticated = true;
@@ -200,6 +214,12 @@ it('offers Cloud API on supported built-in cards while keeping local Launch and 
   assert.equal(host.querySelectorAll('button[aria-pressed]').length, 4);
   assert.equal(posts.length, 0);
   assert.ok(gets.every((url) => !url.includes('cloud.xinference.co')));
+  const launch = [...host.querySelectorAll('button')].find(
+    (button) => button.textContent === 'launchModel.launch'
+  )!;
+  await act(async () => launch.click());
+  assert.equal(launchDialogProps?.allowCloudApi, true);
+  assert.equal(launchDialogProps?.model?.model_name, 'DeepSeek-V4.1-Flash-1017');
 });
 
 it('does not advertise a hosted model for a custom registration with the same name', async () => {
@@ -208,9 +228,13 @@ it('does not advertise a hosted model for a custom registration with the same na
     root.render(<LaunchModel routeType={ModelType.Custom} initialCustomType={ModelType.LLM} />)
   );
   assert.equal(host.querySelector('a[href*="hosted-models?"]'), null);
-  assert.ok(
-    [...host.querySelectorAll('button')].some((b) => b.textContent === 'launchModel.launch')
-  );
+  const launch = [...host.querySelectorAll('button')].find(
+    (button) => button.textContent === 'launchModel.launch'
+  )!;
+  assert.ok(launch);
+  await act(async () => launch.click());
+  assert.equal(launchDialogProps?.allowCloudApi, false);
+  assert.equal(launchDialogProps?.model?.model_name, 'DeepSeek-V4.1-Flash-1017');
 });
 
 function singleButton() {

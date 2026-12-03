@@ -90,7 +90,6 @@ const ja = {
     systemSettings: 'システム設定',
     auditCenter: '監査センター',
     xagent: 'Xagent プラットフォーム',
-    contactUs: 'お問い合わせ',
     documentation: 'ドキュメント',
     website: '公式サイト',
   },

@@ -200,7 +200,7 @@ Enterprise의 보안 및 접근 권한 관리는 중앙 관리 역할, 페이지
 
 | 서비스 | 운영 주체 | 호스팅 지역 |
 | --- | --- | --- |
-| [Xinference Model API](https://xinference.co) | Xinference 팀이 직접 운영합니다. | 호주 |
+| [Xinference Model API](https://cloud.xinference.co/en/hosted-models) | Xinference 팀이 직접 운영합니다. | 호주 |
 | [Tuas AI](https://tuas.ai) | Tuas AI가 운영·관리하며 Xinference가 기술 기반을 제공합니다(powered by Xinference). | 싱가포르 |
 
 Xinference Cloud는 관리형 전용 배포도 제공합니다. 전용 배포와 호스팅 지역은 Xinference 팀에 문의하세요.

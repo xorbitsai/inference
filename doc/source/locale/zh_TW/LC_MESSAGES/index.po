@@ -38,13 +38,13 @@ msgstr ""
 msgid ""
 "For self-hosted team operations, explore :ref:`Xinference Enterprise "
 "<enterprise>`. For hosted inference, the Xinference team operates the `Model"
-" API <https://xinference.co>`_ in Australia. `Tuas AI <https://tuas.ai>`_ "
+" API <https://cloud.xinference.co/en/hosted-models>`_ in Australia. `Tuas AI <https://tuas.ai>`_ "
 "operates and manages a separate service in Singapore, powered by Xinference."
 " See :ref:`Enterprise and hosted services <enterprise>` for the core edition"
 " differences, managed dedicated deployments, and service options."
 msgstr ""
 "自託管團隊維運可參閱 :ref:`Xinference 企業版 <enterprise>`。託管推論方面，Xinference 團隊在澳洲營運 "
-"`Model API <https://xinference.co>`_；`Tuas AI <https://tuas.ai>`_ "
+"`Model API <https://cloud.xinference.co/en/hosted-models>`_；`Tuas AI <https://tuas.ai>`_ "
 "在新加坡營運與管理獨立服務，powered by Xinference。版本核心差異、託管專屬部署及服務選項請見 :ref:`企業版與託管服務 "
 "<enterprise>`。"
 
@@ -222,6 +222,6 @@ msgstr "3D 模型生成"
 msgid "Generate a GLB mesh from a reference image."
 msgstr "根據參考圖片產生 GLB 網格。"
 
-#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/index.rst:7
+#: ../../source/index.rst:14
 msgid "Enterprise"
 msgstr "企業版"

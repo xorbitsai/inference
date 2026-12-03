@@ -200,7 +200,7 @@ Enterprise のセキュリティ管理とアクセス制御は、ロール、ペ
 
 | サービス | 運営者 | ホスティング地域 |
 | --- | --- | --- |
-| [Xinference Model API](https://xinference.co) | Xinference チームが直接運営。 | オーストラリア |
+| [Xinference Model API](https://cloud.xinference.co/en/hosted-models) | Xinference チームが直接運営。 | オーストラリア |
 | [Tuas AI](https://tuas.ai) | Tuas AI が運営・管理し、Xinference が技術基盤を提供します（powered by Xinference）。 | シンガポール |
 
 Xinference Cloud はマネージド専用環境も提供します。専用環境とそのホスティング地域については Xinference チームにお問い合わせください。

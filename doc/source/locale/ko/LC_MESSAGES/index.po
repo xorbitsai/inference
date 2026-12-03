@@ -39,13 +39,13 @@ msgstr ""
 msgid ""
 "For self-hosted team operations, explore :ref:`Xinference Enterprise "
 "<enterprise>`. For hosted inference, the Xinference team operates the `Model"
-" API <https://xinference.co>`_ in Australia. `Tuas AI <https://tuas.ai>`_ "
+" API <https://cloud.xinference.co/en/hosted-models>`_ in Australia. `Tuas AI <https://tuas.ai>`_ "
 "operates and manages a separate service in Singapore, powered by Xinference."
 " See :ref:`Enterprise and hosted services <enterprise>` for the core edition"
 " differences, managed dedicated deployments, and service options."
 msgstr ""
 "셀프 호스팅 팀 운영은 :ref:`Xinference Enterprise <enterprise>` 를 참고하세요. 호스팅 추론 서비스로는"
-" Xinference 팀이 호주에서 운영하는 `Model API <https://xinference.co>`_ 가 있습니다. `Tuas "
+" Xinference 팀이 호주에서 운영하는 `Model API <https://cloud.xinference.co/en/hosted-models>`_ 가 있습니다. `Tuas "
 "AI <https://tuas.ai>`_ 는 Xinference를 기반으로 한 별도 서비스를 싱가포르에서 운영·관리합니다. 버전 간 핵심"
 " 차이, 관리형 전용 배포 및 서비스 옵션은 :ref:`Enterprise 및 호스팅 서비스 <enterprise>` 를 참고하세요."
 
@@ -223,6 +223,6 @@ msgstr "3D 모델 생성"
 msgid "Generate a GLB mesh from a reference image."
 msgstr "참조 이미지에서 GLB 메시를 생성합니다."
 
-#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/index.rst:7
+#: ../../source/index.rst:14
 msgid "Enterprise"
 msgstr "Enterprise"

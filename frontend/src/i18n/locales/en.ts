@@ -89,7 +89,6 @@ const en = {
     systemSettings: 'System Settings',
     auditCenter: 'Audit Center',
     xagent: 'Xagent Platform',
-    contactUs: 'Contact Us',
     documentation: 'Documentation',
     website: 'Official Website',
   },

@@ -200,7 +200,7 @@ Use uma API hospedada compatível com OpenAI para chamar modelos sem operar a in
 
 | Serviço | Operador | Local de hospedagem |
 | --- | --- | --- |
-| [Xinference Model API](https://xinference.co) | Operado pela equipe Xinference. | Austrália |
+| [Xinference Model API](https://cloud.xinference.co/en/hosted-models) | Operado pela equipe Xinference. | Austrália |
 | [Tuas AI](https://tuas.ai) | Operado e gerenciado pela Tuas AI, powered by Xinference. | Singapura |
 
 Xinference Cloud também oferece implantações dedicadas gerenciadas. Entre em contato com a equipe Xinference para discutir uma implantação dedicada e seu local de hospedagem.

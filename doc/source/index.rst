@@ -22,7 +22,7 @@ embedding models, and multimodal models either in the cloud or on your own premi
 AI-driven applications.   
 
 For self-hosted team operations, explore :ref:`Xinference Enterprise <enterprise>`.
-For hosted inference, the Xinference team operates the `Model API <https://xinference.co>`_
+For hosted inference, the Xinference team operates the `Model API <https://cloud.xinference.co/en/hosted-models>`_
 in Australia. `Tuas AI <https://tuas.ai>`_ operates and manages a separate service in Singapore,
 powered by Xinference. See :ref:`Enterprise and hosted services <enterprise>` for the core
 edition differences, managed dedicated deployments, and service options.
