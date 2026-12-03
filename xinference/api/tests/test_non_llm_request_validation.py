@@ -46,8 +46,8 @@ from ...model.video.tests.test_ltx2 import (
     _model,
 )
 from ...types import Embedding, EmbeddingData, EmbeddingUsage, Video, VideoList
-from ..model_request_logging import InferenceRequestRejected
 from ..restful_api import RESTfulAPI
+from .test_model_request_logging import _app as _logging_app
 
 JSON_ENDPOINTS = [
     (
@@ -2009,7 +2009,8 @@ REQUEST_ID_ROUTES = [
         BOTH,
     ),
     (
-        # Admission runs before the event stream starts.
+        # This API instance's own admission runs before the event stream
+        # starts; a replica-side conflict is covered by the test below.
         "/v1/images/edits",
         "create_image_edits",
         "image_to_image",
@@ -2102,9 +2103,12 @@ def _actor_conflict(message):
     ],
 )
 async def test_media_request_id_conflict_returns_409(
-    path, handler, method, body, admission
+    caplog, path, handler, method, body, admission
 ):
+    import logging
+
     from ...core.utils import CancelMixin
+    from .. import model_request_logging
 
     model = SimpleNamespace(uid=b"test-rep0")
     detail = "Duplicate request id: r"
@@ -2122,16 +2126,13 @@ async def test_media_request_id_conflict_returns_409(
     if admission == "api_abort_block":
         api._cancel_running_task("r", 30)
         detail = "The request has been aborted: r"
-    app = FastAPI()
-    app.add_api_route(path, getattr(api, handler), methods=["POST"])
-    rejected = Mock(wraps=InferenceRequestRejected)
+    # Served through the logging route class, as the real routers are.
+    app = _logging_app(path, getattr(api, handler))
+    caplog.set_level(logging.WARNING, logger=model_request_logging.logger.name)
     try:
-        with (
-            patch(
-                "xinference.api.restful_api.require_model",
-                AsyncMock(return_value=model),
-            ),
-            patch("xinference.api.restful_api.InferenceRequestRejected", rejected),
+        with patch(
+            "xinference.api.restful_api.require_model",
+            AsyncMock(return_value=model),
         ):
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
@@ -2141,7 +2142,15 @@ async def test_media_request_id_conflict_returns_409(
         assert response.status_code == 409, response.text
         assert response.json() == {"detail": detail}
         # The rejection log names the check, as on the chat and completion routes.
-        assert rejected.call_args.kwargs == {"reason": "request_id_conflict"}
+        rejections = [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == model_request_logging.logger.name
+            and record.getMessage().startswith("Inference request rejected:")
+        ]
+        assert len(rejections) == 1, rejections
+        assert " status=409 " in f"{rejections[0]} "
+        assert " reason=request_id_conflict " in f"{rejections[0]} "
         api._report_error_event.assert_not_awaited()
         assert getattr(model, method).await_count == (admission != "api_abort_block")
     finally:
@@ -2153,3 +2162,66 @@ async def test_media_request_id_conflict_returns_409(
         for task in blocks:
             task.cancel()
         await asyncio.gather(*blocks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_streamed_image_edit_reports_replica_request_id_conflict(monkeypatch):
+    """A shared replica can reject the request_id after the SSE headers are sent."""
+    from ...core.utils import CancelMixin
+    from .. import restful_api as restful_api_module
+    from ..streaming_outcome import FailureOrigin
+
+    model = SimpleNamespace(uid=b"test-rep0")
+    # This API instance has no active request "r"; the replica raises, as it
+    # does when another API instance is running the same request_id.
+    model.image_to_image = AsyncMock(
+        side_effect=_actor_conflict("Duplicate request id: r")
+    )
+    api = object.__new__(RESTfulAPI)
+    CancelMixin.__init__(api)
+    api._advanced_auth_service = None
+    api._set_trace_model = Mock()
+    api._set_trace_model_type = Mock()
+    api._check_model_access = Mock()
+    api._report_error_event = AsyncMock()
+    api._get_supervisor_ref = AsyncMock()
+    supervisor = api._get_supervisor_ref.return_value
+    supervisor.describe_model = AsyncMock(return_value={"model_name": "test"})
+    report = Mock(wraps=restful_api_module.report_stream_failure)
+    monkeypatch.setattr(restful_api_module, "report_stream_failure", report)
+    app = _logging_app("/v1/images/edits", api.create_image_edits)
+    with patch(
+        "xinference.api.restful_api.require_model",
+        AsyncMock(return_value=model),
+    ):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+            base_url="http://test",
+        ) as client:
+            response = await client.post(
+                "/v1/images/edits",
+                files=_uploads(["image"]),
+                data={
+                    "model": "test",
+                    "prompt": "p",
+                    "stream": "true",
+                    "kwargs": REQUEST_ID_KWARGS,
+                },
+            )
+
+    assert response.status_code == 200, response.text
+    model.image_to_image.assert_awaited_once()
+    error_events = [
+        json.loads(line[len("data: ") :])
+        for event in response.text.split("\r\n\r\n")
+        if event.startswith("event: error")
+        for line in event.split("\r\n")
+        if line.startswith("data: ")
+    ]
+    assert len(error_events) == 1, response.text
+    assert error_events[0]["type"] == "request_id_conflict"
+    # The client message, without xoscar's "[address=..., pid=...]" prefix.
+    assert error_events[0]["error"] == "Duplicate request id: r"
+    report.assert_called_once()
+    assert report.call_args.args[2] is FailureOrigin.CLIENT
+    api._report_error_event.assert_not_awaited()

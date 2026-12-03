@@ -5969,6 +5969,22 @@ class RESTfulAPI(CancelMixin):
                 "data": json.dumps(result_data),
             }
 
+        except RequestIdConflictError as e:
+            # Another API instance can hold the same request_id on a shared
+            # replica, so replica admission can still fail after the SSE
+            # headers are sent. Report it as a conflict without the actor
+            # address that str(e) carries.
+            report_stream_failure(request, e, FailureOrigin.CLIENT)
+            yield {
+                "event": "error",
+                "data": json.dumps(
+                    {
+                        "type": "request_id_conflict",
+                        "timestamp": datetime.now().isoformat(),
+                        "error": e.client_message,
+                    }
+                ),
+            }
         except Exception as e:
             report_stream_failure(
                 request,
