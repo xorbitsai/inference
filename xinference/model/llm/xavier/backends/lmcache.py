@@ -25,6 +25,7 @@ import torch
 from packaging.version import Version
 
 from ..contract import fingerprint_metadata
+from ..profiling import profile_stage
 from .torch.snapshot import KVSnapshotStore
 
 logger = logging.getLogger(__name__)
@@ -226,11 +227,12 @@ class _LMCacheStorage:
         )
         handle = self.manager.submit_prefetch_task(spec)
         result = None
-        while not self._closed.is_set():
-            if self.manager.wait_prefetch_status(handle, 0.1):
-                result = self.manager.query_prefetch_status(handle)
-                if result is not None:
-                    break
+        with profile_stage("lmcache_prefetch", pages=len(keys)):
+            while not self._closed.is_set():
+                if self.manager.wait_prefetch_status(handle, 0.1):
+                    result = self.manager.query_prefetch_status(handle)
+                    if result is not None:
+                        break
         if result is None:
             return {}, set(), 0, 0
         indices = result.hit_cells[0].get_indices_list()
@@ -239,7 +241,10 @@ class _LMCacheStorage:
         if hits:
             # The context releases successful locks on failure. On normal exit
             # release them explicitly, after copying out of LMCache ownership.
-            with self.manager.read_prefetched_results(hits) as objects:
+            with (
+                profile_stage("lmcache_copy_out", pages=len(hits)),
+                self.manager.read_prefetched_results(hits) as objects,
+            ):
                 if objects is not None:
                     pages = {
                         keys[i]: obj.tensor.view(torch.uint8).reshape(-1).clone()
@@ -333,9 +338,11 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
                 for name, (shape, dtype) in self._schema.items()
             }
         )
-        self._storage = _LMCacheStorage(
-            config, namespace + "-" + identity[:16], self._page_bytes
-        )
+        # Eager LMCache L1 allocation pins cpu_bytes of host memory here.
+        with profile_stage("lmcache_init", cpu_bytes=config["cpu_bytes"]):
+            self._storage = _LMCacheStorage(
+                config, namespace + "-" + identity[:16], self._page_bytes
+            )
         self._pending: Optional[asyncio.Task] = None
         self._prefetch_idle = asyncio.Event()
         self._prefetch_idle.set()
@@ -371,28 +378,30 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
         if layers != self._schema.keys():
             raise ValueError("Xavier LMCache publication differs from its KV schema")
         accepted = self.ready_keys(keys)
-        for key in super().publish(keys, layers):
-            parts = []
-            for layer, (shape, dtype) in self._schema.items():
-                tensor = self.blocks[key][layer]
-                if (
-                    tuple(tensor.shape) != tuple(shape)
-                    or self.logical_dtypes[key][layer] != dtype
-                ):
-                    raise ValueError(
-                        "Xavier LMCache payload differs from its KV schema"
-                    )
-                parts.append(tensor.reshape(-1).view(torch.uint8))
-            # L2 can evict an object without updating our directory. Let
-            # LMCache admit complete new payloads even for known keys.
-            if self._storage.store(key, torch.cat(parts)):
-                self._counts["stored_pages"] += 1
-                self._known[key] = object()
-                self._known.move_to_end(key)
-                if key not in accepted:
-                    accepted.append(key)
-            if not any(key in pinned for pinned in self.leases.values()):
-                self._discard_resident(key)
+        published = super().publish(keys, layers)
+        with profile_stage("lmcache_publish", pages=len(published)):
+            for key in published:
+                parts = []
+                for layer, (shape, dtype) in self._schema.items():
+                    tensor = self.blocks[key][layer]
+                    if (
+                        tuple(tensor.shape) != tuple(shape)
+                        or self.logical_dtypes[key][layer] != dtype
+                    ):
+                        raise ValueError(
+                            "Xavier LMCache payload differs from its KV schema"
+                        )
+                    parts.append(tensor.reshape(-1).view(torch.uint8))
+                # L2 can evict an object without updating our directory. Let
+                # LMCache admit complete new payloads even for known keys.
+                if self._storage.store(key, torch.cat(parts)):
+                    self._counts["stored_pages"] += 1
+                    self._known[key] = object()
+                    self._known.move_to_end(key)
+                    if key not in accepted:
+                        accepted.append(key)
+                if not any(key in pinned for pinned in self.leases.values()):
+                    self._discard_resident(key)
         # Bound the optimistic directory independently of LMCache's actual
         # residency. A stale candidate becomes a miss during prefetch/reserve.
         while len(self._known) > self._directory_capacity:
@@ -498,17 +507,25 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
         reservation = f"_prefetch:{id(task)}"
         self.leases[reservation] = set(keys)
         try:
-            for key, page in pages.items():
-                offset = 0
-                for layer, (shape, dtype) in self._schema.items():
-                    nbytes = math.prod(shape) * dtype.itemsize
-                    carrier = torch.float16 if dtype == torch.bfloat16 else dtype
-                    tensor = page[offset : offset + nbytes].view(carrier).reshape(shape)
-                    super().stage(
-                        layer, [key], tensor.unsqueeze(0), logical_dtype=dtype
-                    )
-                    offset += nbytes
-                super().publish([key], set(self._schema))
+            # Each page is already an owned copy out of LMCache. Stage views of
+            # it without copying again, one call per layer: the lease pins every
+            # key, so layer-major staging cannot evict a partially staged page.
+            order = list(pages)
+            offset = 0
+            for layer, (shape, dtype) in self._schema.items():
+                nbytes = math.prod(shape) * dtype.itemsize
+                carrier = torch.float16 if dtype == torch.bfloat16 else dtype
+                super().stage_owned(
+                    layer,
+                    order,
+                    [
+                        pages[key][offset : offset + nbytes].view(carrier).view(shape)
+                        for key in order
+                    ],
+                    dtype,
+                )
+                offset += nbytes
+            super().publish(order, set(self._schema))
         except BaseException:
             for key in missing:
                 self._discard_resident(key)

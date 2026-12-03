@@ -1024,7 +1024,11 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             lease=f"{self._rank}:{uuid.uuid4().hex}",
             local_hit_tokens=num_computed_tokens,
         )
-        if not self._call(self._reserve_load_request(load)):
+        with profile_stage(
+            "reserve_load", request_id=request.request_id, blocks=matched_blocks
+        ):
+            reserved = self._call(self._reserve_load_request(load))
+        if not reserved:
             return 0, False
         self._requests_need_load[request.request_id] = load
         self._leased_requests[request.request_id] = load
@@ -1518,7 +1522,13 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         )
 
         if getattr(self, "_shard_rows", None) is not None:
-            self._call(self._load_shard_rows(request))
+            with profile_stage(
+                "load_shard_rows",
+                request_id=request.request_id,
+                rank=self._rank,
+                tp_rank=self._tp_rank,
+            ):
+                self._call(self._load_shard_rows(request))
             logger.debug(
                 "Loaded Xavier V1 snapshots: request=%s, rank=%s, tp_rank=%s, "
                 "from_ranks=%s",
