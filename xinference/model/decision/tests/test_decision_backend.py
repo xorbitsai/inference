@@ -1,4 +1,5 @@
 # CI: linux
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -66,6 +67,97 @@ async def test_custom_decision_registration_and_lookup(monkeypatch, tmp_path):
     assert not list(tmp_path.glob("*.json"))
     with pytest.raises(ValueError, match="not registered"):
         match_decision_spec("dedicated")
+
+
+def test_persisted_decision_cache_survives_restart(monkeypatch, tmp_path):
+    import json
+    import os
+    import shutil
+    from contextlib import contextmanager
+
+    import httpx
+
+    from xinference.conftest import _setup_cluster
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("XINFERENCE_HOME", str(home))
+    monkeypatch.setenv("XINFERENCE_AUTH_ADVANCED", "false")
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.setenv("TRANSFORMERS_OFFLINE", "1")
+
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "config.json").write_text("{}", encoding="utf-8")
+    family = _custom_decision_row()
+    family["model_specs"][0]["model_uri"] = str(source)
+    name = family["model_name"]
+
+    cache_dir = home / "cache" / "v2"
+    builtin_path = cache_dir / "d3-edge--pytorch--none"
+    builtin_path.mkdir(parents=True)
+    (builtin_path / "config.json").write_text("{}", encoding="utf-8")
+
+    cache_url = "/v1/cache/models"
+    registration_url = "/v1/model_registrations/decision"
+    cluster = contextmanager(_setup_cluster)
+
+    def versions(client, model_name):
+        response = client.get(f"/v1/models/decision/{model_name}/versions")
+        return response.raise_for_status().json()
+
+    def listing(client, model_name):
+        response = client.get(cache_url, params={"model_name": model_name})
+        rows = response.raise_for_status().json()["list"]
+        return sorted((row["model_version"], Path(row["path"])) for row in rows)
+
+    with (
+        cluster(use_test_pool=False) as (endpoint, _),
+        httpx.Client(base_url=endpoint, timeout=60) as client,
+    ):
+        client.post(
+            registration_url, json={"model": json.dumps(family), "persist": True}
+        ).raise_for_status()
+        registered = versions(client, name)
+        ids = sorted(row["model_version"] for row in registered)
+        assert len(ids) == len(set(ids)) == 2
+        assert all(not row["cache_status"] for row in registered)
+        entries = [(version, cache_dir / version) for version in ids]
+        if os.name == "nt":
+            # Exercise ordinary cache directories without requiring symlink privileges.
+            for _, path in entries:
+                shutil.copytree(source, path)
+        for hub in ("huggingface", "modelscope"):
+            client.post(
+                cache_url,
+                json={
+                    "model_name": name,
+                    "model_type": "decision",
+                    "model_engine": "vLLM",
+                    "download_hub": hub,
+                },
+            ).raise_for_status()
+        assert listing(client, name) == entries
+        assert all((path / "config.json").is_file() for _, path in entries)
+
+    with (
+        cluster(use_test_pool=False) as (endpoint, _),
+        httpx.Client(base_url=endpoint, timeout=60) as client,
+    ):
+        restored = client.get(f"{registration_url}/{name}").raise_for_status().json()
+        assert restored["model_name"] == name
+        for model_name, expected in (
+            ("d3-edge", [(builtin_path.name, builtin_path)]),
+            (name, entries),
+        ):
+            rows = versions(client, model_name)
+            cached = sorted(row["model_version"] for row in rows if row["cache_status"])
+            assert cached == [version for version, _ in expected]
+            assert listing(client, model_name) == expected
+            for version, path in expected:
+                removed = client.delete(cache_url, params={"model_version": version})
+                assert removed.raise_for_status().json()["result"] is True
+                assert not os.path.lexists(path)
+        assert (source / "config.json").is_file()
 
 
 def test_llm_decision_request_contract():
