@@ -39,6 +39,9 @@ msgstr "ネイティブの ``priority`` 引数を備えた TRT-LLM は、通常�
 msgid "Xinference now checks client-supplied ``request_id`` values for all engines, including requests without ``priority``. IDs must be unique among active requests on a replica. After an abort, the ID is blocked for 30 seconds by default; use a fresh ID for retries, or configure ``block_duration`` in the abort request."
 msgstr "Xinference は、``priority`` のない要求も含め、すべてのエンジンでクライアント指定の ``request_id`` を検証します。同じレプリカ上で実行中の要求には一意の ID が必要です。中止後、その ID は既定で 30 秒間ブロックされます。再試行には新しい ID を使うか、中止要求の ``block_duration`` で時間を設定してください。"
 
+msgid "Image requests under ``/v1/images`` (generations, variations, inpainting, edits, OCR and document analysis), the ``/sdapi/v1`` image routes, and video, world and mesh generation also return HTTP 409 when the ``request_id`` conflicts, as chat and completion requests do. If the earlier request is still running, retry with a fresh ID or after it finishes; after an abort, retry with a fresh ID or once the ``block_duration`` block expires. A streaming image edit that a replica rejects after the SSE response has started keeps its HTTP 200 status; the stream ends with an ``error`` event whose ``type`` is ``request_id_conflict`` and whose ``error`` holds the conflict message."
+msgstr "``/v1/images`` 配下の画像要求（生成、バリエーション、インペインティング、編集、OCR、ドキュメント解析）、``/sdapi/v1`` の画像ルート、および動画・ワールド・メッシュ生成も、チャットや補完の要求と同様に、``request_id`` が競合すると HTTP 409 を返します。以前の要求がまだ実行中の場合は、新しい ID で再試行するか、その完了後に再試行してください。中止後は、新しい ID で再試行するか、``block_duration`` によるブロックが終了してから再試行してください。ストリーミングの画像編集が SSE 応答の開始後にレプリカで拒否された場合、HTTP ステータスは 200 のままです。ストリームは ``type`` が ``request_id_conflict`` で、``error`` に競合メッセージを含む ``error`` イベントで終了します。"
+
 #: user_guide/client_api.rst:10
 msgid "Loaded context length"
 msgstr "ロード済みモデルのコンテキスト長"
