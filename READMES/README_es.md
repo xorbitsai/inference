@@ -151,18 +151,38 @@ En **Performance Tests**, elige un modelo de chat en ejecución y define los niv
 
 ### Xinference Enterprise
 
-Xinference Enterprise es la edición comercial para equipos que operan modelos en su propia nube o centro de datos. Se basa en el entorno de inferencia de código abierto y añade administración compartida, alta disponibilidad y flujos de trabajo gestionados de procesamiento por lotes y ajuste fino.
+Xinference Enterprise añade escalado automático, alta disponibilidad y flujos de trabajo para equipos a la plataforma de inferencia de código abierto. Se puede desplegar en su propia nube o centro de datos.
 
 Enterprise incluye la edición SaaS como opción de entrega para despliegues de mayor escala.
 
-| Área | Enterprise |
-| --- | --- |
-| Escalado automático | Ajustar las réplicas automáticamente según la presión de la cola y el tiempo de inactividad, con grupos de recursos GPU y cantidades mínima y máxima de réplicas configurables. |
-| Identidad y acceso | Roles reutilizables, pertenencia de cuentas, permisos de página y vinculación de cuentas SSO de Google/Feilian. |
-| Almacenamiento de gestión | Almacenamiento de gestión compartido con MySQL, PostgreSQL o Dameng DM8, además de SQLite. |
-| Disponibilidad del Supervisor | Conmutación automática por error del Supervisor y cambios planificados coordinados por la base de datos, conservando los procesos de modelos compatibles en Workers sanos. |
-| Inferencia por lotes | Trabajos JSONL persistentes por lotes con progreso, cancelación, descarga de resultados y API Batch y Files compatibles con OpenAI. |
-| Ajuste fino | Gestionar conjuntos de datos y trabajos de entrenamiento, consultar registros, cancelar trabajos, reanudar desde puntos de control y descargar resultados. |
+| Función | Código abierto | **Enterprise** |
+| --- | :---: | :---: |
+| **Escalado automático con grupos GPU y límites de réplicas** | ![No incluido][compare-undocumented] | ![Incluido][compare-supported] |
+| **Conmutación automática por error del Supervisor** | ![No incluido][compare-undocumented] | ![Incluido][compare-supported] |
+| **Roles y permisos de página** | ![No incluido][compare-undocumented] | ![Incluido][compare-supported] |
+| **Vinculación de cuentas SSO de Google/Feilian** | ![No incluido][compare-undocumented] | ![Incluido][compare-supported] |
+| **MySQL / PostgreSQL / DM8** | ![No incluido][compare-undocumented] | ![Incluido][compare-supported] |
+| **API Batch / Files compatibles con OpenAI** | ![No incluido][compare-undocumented] | ![Incluido][compare-supported] |
+| **Ajuste fino y reanudación desde puntos de control** | ![No incluido][compare-undocumented] | ![Incluido][compare-supported] |
+| Múltiples motores, hardware heterogéneo e inferencia distribuida | ![Incluido][compare-supported] | ![Incluido][compare-supported] |
+| Web UI / CLI / API compatibles con OpenAI | ![Incluido][compare-supported] | ![Incluido][compare-supported] |
+| Cuentas / claves API / OIDC / registros de auditoría | ![Incluido][compare-supported] | ![Incluido][compare-supported] |
+| Escalado manual de réplicas en línea | ![Incluido][compare-supported] | ![Incluido][compare-supported] |
+
+![Incluido][compare-supported] Incluido · ![No incluido][compare-undocumented] No incluido
+
+<details>
+<summary>Alcance y requisitos de despliegue</summary>
+
+Se comparan las funciones integradas en cada edición. Los modelos, motores y hardware disponibles dependen del despliegue.
+
+El escalado automático está disponible para combinaciones compatibles de modelos y motores de embeddings, reclasificación, imagen, vídeo y audio. Configure recursos GPU, límites de réplicas y umbrales de escalado. La política actual utiliza asignación automática y una GPU por réplica.
+
+La alta disponibilidad debe activarse y requiere candidatos configurados, una base de datos compartida y un balanceador de carga o una IP virtual. Cubre el relevo del Supervisor en despliegues compatibles; no repite solicitudes ni recupera un Worker averiado.
+
+El ajuste fino requiere un entorno de entrenamiento configurado por separado en los Workers seleccionados. Los métodos y el hardware compatibles dependen del despliegue. Las extensiones Enterprise requieren una licencia comercial.
+
+</details>
 
 [Comparación completa de Community y Enterprise](https://inference.readthedocs.io/es/latest/enterprise.html) · [Información sobre Enterprise](https://xinference.co/enterprise.html)
 

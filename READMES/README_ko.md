@@ -151,18 +151,38 @@ Xinference는 같은 모델 ID에서 서로 다른 엔진의 레플리카를 동
 
 ### Xinference Enterprise
 
-Xinference Enterprise는 자체 클라우드나 데이터 센터에서 모델을 운영하는 팀을 위한 상용 버전입니다. 오픈 소스 추론 런타임을 기반으로 공동 관리, 고가용성, 관리형 배치 및 파인튜닝 워크플로를 추가합니다.
+Xinference Enterprise는 오픈 소스 추론 플랫폼에 자동 확장·축소, 고가용성, 팀 워크플로를 추가합니다. 자체 클라우드나 데이터 센터에 배포할 수 있습니다.
 
 Enterprise에는 대규모 배포를 위한 제공 방식으로 SaaS 버전도 포함됩니다.
 
-| 영역 | Enterprise |
-| --- | --- |
-| 자동 확장·축소 | 큐 부하와 유휴 시간에 따라 레플리카를 자동 조정하며, GPU 리소스 풀과 최소·최대 레플리카 수를 설정할 수 있습니다. |
-| ID 및 접근 관리 | 재사용 가능한 역할, 계정의 역할 소속, 페이지 권한 및 Google/Feilian SSO 계정 연결. |
-| 관리 데이터 저장소 | SQLite 외에 MySQL, PostgreSQL 또는 Dameng DM8을 통한 공유 관리 데이터 저장소. |
-| Supervisor 가용성 | 데이터베이스가 조정하는 Supervisor 자동 장애 조치와 계획된 전환. 정상 Worker에서 지원되는 실행 중 모델 프로세스를 유지합니다. |
-| 배치 추론 | 진행 상황, 취소, 결과 다운로드 및 OpenAI 호환 Batch와 Files API를 제공하는 영속적 JSONL 배치 작업. |
-| 파인튜닝 | 데이터셋과 학습 작업 관리, 로그 확인, 작업 취소, 체크포인트에서 재개 및 결과물 다운로드. |
+| 기능 | 오픈 소스 | **Enterprise** |
+| --- | :---: | :---: |
+| **자동 확장·축소(GPU 풀／레플리카 수 범위)** | ![미포함][compare-undocumented] | ![포함][compare-supported] |
+| **Supervisor 자동 장애 조치** | ![미포함][compare-undocumented] | ![포함][compare-supported] |
+| **역할 및 페이지 권한 관리** | ![미포함][compare-undocumented] | ![포함][compare-supported] |
+| **Google／Feilian SSO 계정 연결** | ![미포함][compare-undocumented] | ![포함][compare-supported] |
+| **MySQL / PostgreSQL / DM8** | ![미포함][compare-undocumented] | ![포함][compare-supported] |
+| **OpenAI 호환 Batch／Files API** | ![미포함][compare-undocumented] | ![포함][compare-supported] |
+| **파인튜닝 작업 및 체크포인트 재개** | ![미포함][compare-undocumented] | ![포함][compare-supported] |
+| 다중 엔진／이기종 하드웨어／분산 추론 | ![포함][compare-supported] | ![포함][compare-supported] |
+| Web UI／CLI／OpenAI 호환 API | ![포함][compare-supported] | ![포함][compare-supported] |
+| 계정／API 키／OIDC／감사 로그 | ![포함][compare-supported] | ![포함][compare-supported] |
+| 온라인 수동 레플리카 증감 | ![포함][compare-supported] | ![포함][compare-supported] |
+
+![포함][compare-supported] 포함 · ![미포함][compare-undocumented] 미포함
+
+<details>
+<summary>비교 범위 및 배포 조건</summary>
+
+각 버전에 내장된 기능을 비교합니다. 지원 모델, 엔진 및 하드웨어는 배포 구성에 따라 다릅니다.
+
+자동 확장·축소는 지원되는 임베딩, 리랭킹, 이미지, 비디오 및 오디오 모델·엔진 조합에서 사용할 수 있습니다. GPU 리소스, 레플리카 수의 범위와 확장·축소 임계값을 구성해야 합니다. 현재 정책은 자동 배치를 사용하며 레플리카당 GPU 한 개를 사용합니다.
+
+고가용성은 명시적으로 활성화해야 하며 후보 노드, 공유 데이터베이스, 로드 밸런서 또는 가상 IP를 구성해야 합니다. 지원 배포의 Supervisor 인계를 담당하며 요청을 재실행하거나 장애 Worker를 복구하지 않습니다.
+
+파인튜닝에는 선택한 Worker에 별도로 구성된 학습 환경이 필요합니다. 지원 학습 방법과 하드웨어는 배포에 따라 다릅니다. Enterprise 확장에는 상용 라이선스가 필요합니다.
+
+</details>
 
 [Community와 Enterprise 상세 비교](https://inference.readthedocs.io/ko/latest/enterprise.html) · [Enterprise 개요](https://xinference.co/enterprise.html)
 

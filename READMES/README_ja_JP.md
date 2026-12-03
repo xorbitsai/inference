@@ -151,18 +151,38 @@ Xinference では、同一モデル ID の下で異なるエンジンのレプ�
 
 ### Xinference Enterprise
 
-Xinference Enterprise は、自社のクラウドやデータセンターでモデルを運用するチーム向けの商用版です。オープンソースの推論ランタイムを基盤に、共同管理、高可用性、バッチ処理とファインチューニングの管理ワークフローを追加します。
+Xinference Enterprise は、オープンソースの推論プラットフォームにオートスケーリング、高可用性、チーム向けワークフローを追加します。自社のクラウドやデータセンターに導入できます。
 
 Enterprise には SaaS 版も含まれ、大規模な導入時の提供形態として選択できます。
 
-| 分野 | Enterprise |
-| --- | --- |
-| オートスケーリング | キューの負荷とアイドル時間に応じてレプリカを自動調整。GPU リソースプールと最小・最大レプリカ数を設定できます。 |
-| ID とアクセス管理 | 再利用可能なロール、アカウントのロール所属、ページ権限、Google／Feilian SSO アカウントの紐付け。 |
-| 管理データの保存 | SQLite に加え、MySQL、PostgreSQL、Dameng DM8 による管理データの共有保存。 |
-| Supervisor の可用性 | データベースが調整する Supervisor の自動フェイルオーバーと計画切り替え。正常な Worker 上の対応済みモデルプロセスを維持します。 |
-| バッチ推論 | 進捗確認、キャンセル、結果のダウンロードに対応した永続的な JSONL バッチジョブと、OpenAI 互換の Batch・Files API。 |
-| ファインチューニング | データセットと学習ジョブの管理、ログ確認、キャンセル、チェックポイントからの再開、出力のダウンロード。 |
+| 機能 | オープンソース版 | **Enterprise** |
+| --- | :---: | :---: |
+| **オートスケーリング（GPU プール／レプリカ数の上下限）** | ![含まれない][compare-undocumented] | ![含まれる][compare-supported] |
+| **Supervisor の自動フェイルオーバー** | ![含まれない][compare-undocumented] | ![含まれる][compare-supported] |
+| **ロールとページ権限の管理** | ![含まれない][compare-undocumented] | ![含まれる][compare-supported] |
+| **Google／Feilian SSO アカウントの紐付け** | ![含まれない][compare-undocumented] | ![含まれる][compare-supported] |
+| **MySQL / PostgreSQL / DM8** | ![含まれない][compare-undocumented] | ![含まれる][compare-supported] |
+| **OpenAI 互換 Batch／Files API** | ![含まれない][compare-undocumented] | ![含まれる][compare-supported] |
+| **学習ジョブとチェックポイントからの再開** | ![含まれない][compare-undocumented] | ![含まれる][compare-supported] |
+| 複数エンジン／異種ハードウェア／分散推論 | ![含まれる][compare-supported] | ![含まれる][compare-supported] |
+| Web UI／CLI／OpenAI 互換 API | ![含まれる][compare-supported] | ![含まれる][compare-supported] |
+| アカウント／API キー／OIDC／監査ログ | ![含まれる][compare-supported] | ![含まれる][compare-supported] |
+| オンラインでの手動レプリカ増減 | ![含まれる][compare-supported] | ![含まれる][compare-supported] |
+
+![含まれる][compare-supported] 含まれる · ![含まれない][compare-undocumented] 含まれない
+
+<details>
+<summary>比較範囲と導入条件</summary>
+
+各エディションの組み込み機能を比較しています。対応するモデル、エンジン、ハードウェアは構成によって異なります。
+
+オートスケーリングは、対応する埋め込み、再ランキング、画像、動画、音声のモデルとエンジンの組み合わせで利用できます。GPU リソース、レプリカ数の上下限、スケーリングのしきい値を設定します。現在のポリシーは自動配置を使用し、各レプリカに GPU を 1 基割り当てます。
+
+高可用性は明示的に有効化し、候補ノード、共有データベース、ロードバランサーまたは仮想 IP を設定する必要があります。対応する構成の Supervisor 引き継ぎを対象とし、リクエストの再実行や故障した Worker の復旧は行いません。
+
+ファインチューニングには、選択した Worker 上に別途設定した学習環境が必要です。対応する学習方法とハードウェアは構成によって異なります。Enterprise 拡張には商用ライセンスが必要です。
+
+</details>
 
 [Community と Enterprise の詳細比較](https://inference.readthedocs.io/ja/latest/enterprise.html) · [Enterprise の概要](https://xinference.co/enterprise.html)
 

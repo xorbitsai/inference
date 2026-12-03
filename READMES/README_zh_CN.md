@@ -152,22 +152,42 @@ Xinference 支持不同引擎的副本在同一模型 ID 下同时提供服务�
 
 ### Xinference 企业版
 
-Xinference 企业版是面向在自有云或数据中心运营模型的团队的商业版本。它基于开源推理运行时，增加统一管理、高可用以及批处理与微调任务管理。
+Xinference 企业版在开源推理平台基础上，增加自动扩缩容、高可用和团队工作流，可部署在自有云或数据中心。
 
 企业版包含 SaaS 版本，可作为较大规模部署的交付形态。
 
-| 领域 | 企业版 |
-| --- | --- |
-| 自动扩缩容 | 根据队列压力和空闲时间自动调整副本，支持 GPU 资源池及可配置的最少／最多副本数。 |
-| 身份与访问管理 | 可复用的角色、账号角色归属、页面权限，以及 Google／飞连 SSO 账号绑定。 |
-| 管理数据存储 | 除 SQLite 外，可使用 MySQL、PostgreSQL 或达梦 DM8 共享存储管理数据。 |
-| Supervisor 可用性 | 由数据库协调 Supervisor 自动故障切换和计划切换，在健康 Worker 上保留受支持的运行中模型进程。 |
-| 批量推理 | 持久化 JSONL 批量任务，支持进度查看、取消、结果下载，以及兼容 OpenAI 的 Batch 和 Files API。 |
-| 模型微调 | 管理数据集和训练任务、查看日志、取消任务、从检查点恢复训练并下载产物。 |
+| 能力 | 开源版 | **企业版** |
+| --- | :---: | :---: |
+| **自动扩缩容（GPU 池／副本上下限）** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **Supervisor 自动故障切换** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **角色与页面权限管理** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **Google／飞连 SSO 账号绑定** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **MySQL／PostgreSQL／达梦 DM8** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **兼容 OpenAI 的 Batch／Files API** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **微调任务与断点续训** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| 多引擎／异构硬件／分布式推理 | ![包含][compare-supported] | ![包含][compare-supported] |
+| Web UI／CLI／OpenAI 兼容 API | ![包含][compare-supported] | ![包含][compare-supported] |
+| 账号／API Key／OIDC／审计日志 | ![包含][compare-supported] | ![包含][compare-supported] |
+| 在线手动增减副本 | ![包含][compare-supported] | ![包含][compare-supported] |
+
+![包含][compare-supported] 包含 · ![未包含][compare-undocumented] 未包含
+
+<details>
+<summary>对比口径与部署条件</summary>
+
+按各版本内置能力对比。模型、引擎和硬件的适用范围取决于部署配置。
+
+自动扩缩容适用于受支持的文本嵌入、重排、图像、视频和音频模型／引擎组合。需配置 GPU 资源、副本上下限和扩缩容阈值。当前策略使用自动调度，每个副本使用一张 GPU。
+
+高可用需主动启用，并配置候选节点、共享数据库和负载均衡器或虚拟 IP。它负责受支持部署中的 Supervisor 接管，不会重放请求或恢复已故障的 Worker。
+
+微调需要在选定 Worker 上单独配置训练环境。支持的训练方法和硬件取决于部署。企业扩展需要商业许可证。
+
+</details>
 
 [查看开源版与企业版完整对比](https://inference.readthedocs.io/zh-cn/latest/enterprise.html) · [企业版官网](https://xinference.cn)
 
-**商务咨询** · [企业微信（扫码联系）](https://xinference.cn/images/WeCom.jpg) · [飞书表单（提交需求）](https://w8v6grm432.feishu.cn/share/base/form/shrcn9u1EBXQxmGMqILEjguuGoh)
+**商务咨询** · [企业微信（扫码联系）](https://xinference.cn/images/WeCom.jpg)
 
 ### 托管推理服务
 

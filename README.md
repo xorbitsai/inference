@@ -154,18 +154,38 @@ Open **Performance Tests**, pick a running chat model, and set the concurrency l
 
 ### Xinference Enterprise
 
-Xinference Enterprise is the commercial edition for teams operating models in their own cloud or data center. It builds on the open-source inference runtime and adds shared administration, high availability, and managed batch and fine-tuning workflows.
+Xinference Enterprise adds autoscaling, high availability, and team workflows to the open-source inference platform. Deploy it in your own cloud or data center.
 
 Enterprise includes the SaaS edition as a delivery option for larger deployments.
 
-| Area | Enterprise |
-| --- | --- |
-| Autoscaling | Automatically scale replicas from queue pressure and idle time, with GPU resource pools and configurable minimum/maximum replica counts. |
-| Identity and access | Reusable roles, account membership, page permissions, and Google/Feilian SSO account bindings. |
-| Management storage | Shared management storage with MySQL, PostgreSQL, or Dameng DM8, in addition to SQLite. |
-| Supervisor availability | Database-coordinated automatic Supervisor failover and planned switching, retaining supported running model processes on healthy Workers. |
-| Batch inference | Persistent JSONL batch jobs with progress, cancellation, result downloads, and OpenAI-compatible Batch and Files APIs. |
-| Fine-tuning | Manage datasets and training jobs, inspect logs, cancel jobs, resume from checkpoints, and download outputs. |
+| Capability | Open source | **Enterprise** |
+| --- | :---: | :---: |
+| **Autoscaling with GPU pools and replica bounds** | ![Not included][compare-undocumented] | ![Included][compare-supported] |
+| **Automatic Supervisor failover** | ![Not included][compare-undocumented] | ![Included][compare-supported] |
+| **Reusable roles and page permissions** | ![Not included][compare-undocumented] | ![Included][compare-supported] |
+| **Google / Feilian SSO account binding** | ![Not included][compare-undocumented] | ![Included][compare-supported] |
+| **MySQL / PostgreSQL / DM8** | ![Not included][compare-undocumented] | ![Included][compare-supported] |
+| **OpenAI-compatible Batch / Files APIs** | ![Not included][compare-undocumented] | ![Included][compare-supported] |
+| **Fine-tuning jobs and checkpoint resume** | ![Not included][compare-undocumented] | ![Included][compare-supported] |
+| Multi-engine, heterogeneous and distributed serving | ![Included][compare-supported] | ![Included][compare-supported] |
+| Web UI / CLI / OpenAI-compatible APIs | ![Included][compare-supported] | ![Included][compare-supported] |
+| Accounts / API keys / OIDC / audit logs | ![Included][compare-supported] | ![Included][compare-supported] |
+| Online manual replica scaling | ![Included][compare-supported] | ![Included][compare-supported] |
+
+![Included][compare-supported] Included · ![Not included][compare-undocumented] Not included
+
+<details>
+<summary>Scope and deployment requirements</summary>
+
+Comparison covers built-in edition features. Model, engine, and hardware availability depends on the deployment.
+
+Autoscaling is available for supported embedding, reranking, image, video, and audio model/engine combinations. Configure GPU resources, replica bounds, and scaling thresholds. The current policy uses automatic placement and one GPU per replica.
+
+High availability is opt-in and requires configured candidates, a shared database, and a load balancer or virtual IP. It covers Supervisor takeover for supported deployments; it does not replay requests or recover a failed Worker.
+
+Fine-tuning requires a separately configured training environment on selected Workers. Supported training methods and hardware depend on the deployment. Enterprise extensions require a commercial license.
+
+</details>
 
 [Compare Community and Enterprise](https://inference.readthedocs.io/en/latest/enterprise.html) · [Enterprise overview](https://xinference.co/enterprise.html)
 

@@ -151,18 +151,38 @@ Xinference kann Replikate mit verschiedenen Engines gleichzeitig unter derselben
 
 ### Xinference Enterprise
 
-Xinference Enterprise ist die kommerzielle Edition für Teams, die Modelle in ihrer eigenen Cloud oder ihrem Rechenzentrum betreiben. Sie baut auf der Open-Source-Inferenzlaufzeit auf und ergänzt gemeinsame Administration, Hochverfügbarkeit sowie verwaltete Batch- und Fine-Tuning-Workflows.
+Xinference Enterprise ergänzt die Open-Source-Inferenzplattform um Autoscaling, Hochverfügbarkeit und Team-Workflows. Die Bereitstellung erfolgt in Ihrer eigenen Cloud oder Ihrem Rechenzentrum.
 
 Enterprise umfasst die SaaS-Edition als Bereitstellungsoption für größere Installationen.
 
-| Bereich | Enterprise |
-| --- | --- |
-| Autoscaling | Replikate anhand von Warteschlangendruck und Leerlaufzeit automatisch anpassen, mit GPU-Ressourcenpools und konfigurierbarer minimaler und maximaler Replikazahl. |
-| Identität und Zugriff | Wiederverwendbare Rollen, Kontozuordnung, Seitenberechtigungen und SSO-Kontoverknüpfungen für Google/Feilian. |
-| Verwaltungsdatenspeicher | Gemeinsamer Verwaltungsdatenspeicher mit MySQL, PostgreSQL oder Dameng DM8, zusätzlich zu SQLite. |
-| Supervisor-Verfügbarkeit | Datenbankkoordiniertes automatisches Supervisor-Failover und geplante Umschaltung, wobei unterstützte laufende Modellprozesse auf intakten Workern erhalten bleiben. |
-| Batch-Inferenz | Persistente JSONL-Batch-Jobs mit Fortschrittsanzeige, Abbruch, Ergebnisdownload und OpenAI-kompatiblen Batch- und Files-APIs. |
-| Fine-Tuning | Datensätze und Trainingsjobs verwalten, Protokolle prüfen, Jobs abbrechen, ab Checkpoints fortsetzen und Ergebnisse herunterladen. |
+| Funktion | Open Source | **Enterprise** |
+| --- | :---: | :---: |
+| **Autoscaling mit GPU-Pools und Replikagrenzen** | ![Nicht enthalten][compare-undocumented] | ![Enthalten][compare-supported] |
+| **Automatisches Supervisor-Failover** | ![Nicht enthalten][compare-undocumented] | ![Enthalten][compare-supported] |
+| **Rollen und Seitenberechtigungen** | ![Nicht enthalten][compare-undocumented] | ![Enthalten][compare-supported] |
+| **Google-/Feilian-SSO-Kontoverknüpfung** | ![Nicht enthalten][compare-undocumented] | ![Enthalten][compare-supported] |
+| **MySQL / PostgreSQL / DM8** | ![Nicht enthalten][compare-undocumented] | ![Enthalten][compare-supported] |
+| **OpenAI-kompatible Batch-/Files-APIs** | ![Nicht enthalten][compare-undocumented] | ![Enthalten][compare-supported] |
+| **Fine-Tuning-Jobs und Checkpoint-Fortsetzung** | ![Nicht enthalten][compare-undocumented] | ![Enthalten][compare-supported] |
+| Mehrere Engines, heterogene Hardware und verteilte Inferenz | ![Enthalten][compare-supported] | ![Enthalten][compare-supported] |
+| Web UI / CLI / OpenAI-kompatible APIs | ![Enthalten][compare-supported] | ![Enthalten][compare-supported] |
+| Konten / API-Schlüssel / OIDC / Audit-Protokolle | ![Enthalten][compare-supported] | ![Enthalten][compare-supported] |
+| Manuelle Replikaskalierung im laufenden Betrieb | ![Enthalten][compare-supported] | ![Enthalten][compare-supported] |
+
+![Enthalten][compare-supported] Enthalten · ![Nicht enthalten][compare-undocumented] Nicht enthalten
+
+<details>
+<summary>Vergleichsumfang und Bereitstellungsbedingungen</summary>
+
+Verglichen werden die integrierten Funktionen der Editionen. Verfügbare Modelle, Engines und Hardware hängen von der Bereitstellung ab.
+
+Autoscaling ist für unterstützte Modell-/Engine-Kombinationen für Embeddings, Reranking, Bild, Video und Audio verfügbar. Konfigurieren Sie GPU-Ressourcen, Replikagrenzen und Skalierungsschwellen. Die aktuelle Richtlinie nutzt automatische Platzierung und eine GPU pro Replikat.
+
+Hochverfügbarkeit muss aktiviert werden und erfordert konfigurierte Kandidaten, eine gemeinsame Datenbank und einen Load Balancer oder eine virtuelle IP. Sie deckt die Supervisor-Übernahme in unterstützten Bereitstellungen ab; Anfragen werden nicht wiederholt und ausgefallene Worker nicht wiederhergestellt.
+
+Fine-Tuning erfordert eine separat konfigurierte Trainingsumgebung auf ausgewählten Workern. Unterstützte Trainingsmethoden und Hardware hängen von der Bereitstellung ab. Enterprise-Erweiterungen erfordern eine kommerzielle Lizenz.
+
+</details>
 
 [Community und Enterprise im Detail](https://inference.readthedocs.io/de/latest/enterprise.html) · [Enterprise-Übersicht](https://xinference.co/enterprise.html)
 

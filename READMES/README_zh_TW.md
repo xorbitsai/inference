@@ -151,18 +151,38 @@ Xinference 支援不同引擎的副本在同一模型 ID 下同時提供服務�
 
 ### Xinference Enterprise
 
-Xinference 企業版是供團隊在自有雲端或資料中心營運模型的商業版本。它以開源推論執行環境為基礎，加入集中管理、高可用性，以及批次處理與微調工作管理。
+Xinference 企業版以開源推論平台為基礎，加入自動擴縮容、高可用性與團隊工作流程，可部署於自有雲端或資料中心。
 
 企業版包含 SaaS 版本，可作為較大規模部署的交付形態。
 
-| 領域 | 企業版 |
-| --- | --- |
-| 自動擴縮容 | 依佇列壓力與閒置時間自動調整副本，支援 GPU 資源池及可設定的最少／最多副本數。 |
-| 身分與存取管理 | 可重複使用的角色、帳號角色歸屬、頁面權限，以及 Google／飛連 SSO 帳號綁定。 |
-| 管理資料儲存 | 除 SQLite 外，可使用 MySQL、PostgreSQL 或達夢 DM8 共用儲存管理資料。 |
-| Supervisor 可用性 | 由資料庫協調 Supervisor 自動容錯移轉與計畫切換，保留健康 Worker 上受支援且執行中的模型程序。 |
-| 批次推論 | 持久化 JSONL 批次工作，支援進度查看、取消、結果下載，以及相容 OpenAI 的 Batch 和 Files API。 |
-| 模型微調 | 管理資料集和訓練工作、查看日誌、取消工作、從檢查點恢復訓練並下載產物。 |
+| 能力 | 開源版 | **企業版** |
+| --- | :---: | :---: |
+| **自動擴縮容（GPU 池／副本上下限）** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **Supervisor 自動容錯移轉** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **角色與頁面權限管理** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **Google／飛連 SSO 帳號綁定** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **MySQL／PostgreSQL／達夢 DM8** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **相容 OpenAI 的 Batch／Files API** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **微調工作與檢查點續訓** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| 多引擎／異質硬體／分散式推論 | ![包含][compare-supported] | ![包含][compare-supported] |
+| Web UI／CLI／OpenAI 相容 API | ![包含][compare-supported] | ![包含][compare-supported] |
+| 帳號／API Key／OIDC／稽核日誌 | ![包含][compare-supported] | ![包含][compare-supported] |
+| 線上手動增減副本 | ![包含][compare-supported] | ![包含][compare-supported] |
+
+![包含][compare-supported] 包含 · ![未包含][compare-undocumented] 未包含
+
+<details>
+<summary>比較範圍與部署條件</summary>
+
+依各版本內建能力比較。模型、引擎與硬體的適用範圍取決於部署設定。
+
+自動擴縮容適用於受支援的嵌入、重排序、影像、影片及音訊模型／引擎組合。須設定 GPU 資源、副本上下限及擴縮容閾值。目前策略使用自動排程，每個副本使用一張 GPU。
+
+高可用性須主動啟用，並設定候選節點、共用資料庫及負載平衡器或虛擬 IP。其範圍是受支援部署中的 Supervisor 接管，不會重播請求或復原故障的 Worker。
+
+微調需要在選定的 Worker 上另行設定訓練環境。支援的訓練方法與硬體取決於部署。企業擴充功能需要商業授權。
+
+</details>
 
 [查看開源版與企業版完整比較](https://inference.readthedocs.io/zh-tw/latest/enterprise.html) · [企業版總覽](https://xinference.co/enterprise.html)
 

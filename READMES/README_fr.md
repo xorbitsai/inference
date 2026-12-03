@@ -151,18 +151,38 @@ Dans **Performance Tests**, choisissez un modèle de chat en service et les nive
 
 ### Xinference Enterprise
 
-Xinference Enterprise est l’édition commerciale destinée aux équipes qui exploitent des modèles dans leur propre cloud ou centre de données. Elle s’appuie sur le moteur d’exécution d’inférence open source et ajoute une administration partagée, la haute disponibilité et des workflows gérés de traitement par lots et d’affinage.
+Xinference Enterprise ajoute la mise à l’échelle automatique, la haute disponibilité et des workflows d’équipe à la plateforme d’inférence open source. Déployez-la dans votre propre cloud ou centre de données.
 
 Enterprise inclut l’édition SaaS comme option de livraison pour les déploiements de grande taille.
 
-| Domaine | Enterprise |
-| --- | --- |
-| Mise à l’échelle automatique | Ajuster automatiquement les répliques selon la pression de la file et le temps d’inactivité, avec des pools de ressources GPU et des nombres minimal et maximal de répliques configurables. |
-| Identité et accès | Rôles réutilisables, appartenance des comptes, autorisations de page et associations de comptes SSO Google/Feilian. |
-| Stockage de gestion | Stockage de gestion partagé avec MySQL, PostgreSQL ou Dameng DM8, en plus de SQLite. |
-| Disponibilité du Supervisor | Basculement automatique du Supervisor et commutations planifiées coordonnés par la base de données, en conservant les processus de modèles compatibles sur les Workers sains. |
-| Inférence par lots | Tâches JSONL persistantes par lots avec suivi, annulation, téléchargement des résultats et API Batch et Files compatibles avec OpenAI. |
-| Affinage | Gérer les jeux de données et les tâches d’entraînement, consulter les journaux, annuler, reprendre depuis les points de contrôle et télécharger les résultats. |
+| Fonctionnalité | Open source | **Enterprise** |
+| --- | :---: | :---: |
+| **Mise à l’échelle automatique avec pools GPU et limites de répliques** | ![Non inclus][compare-undocumented] | ![Inclus][compare-supported] |
+| **Basculement automatique du Supervisor** | ![Non inclus][compare-undocumented] | ![Inclus][compare-supported] |
+| **Rôles et autorisations de page** | ![Non inclus][compare-undocumented] | ![Inclus][compare-supported] |
+| **Association de comptes SSO Google/Feilian** | ![Non inclus][compare-undocumented] | ![Inclus][compare-supported] |
+| **MySQL / PostgreSQL / DM8** | ![Non inclus][compare-undocumented] | ![Inclus][compare-supported] |
+| **API Batch / Files compatibles avec OpenAI** | ![Non inclus][compare-undocumented] | ![Inclus][compare-supported] |
+| **Affinage et reprise depuis un point de contrôle** | ![Non inclus][compare-undocumented] | ![Inclus][compare-supported] |
+| Plusieurs moteurs, matériel hétérogène et inférence distribuée | ![Inclus][compare-supported] | ![Inclus][compare-supported] |
+| Web UI / CLI / API compatibles avec OpenAI | ![Inclus][compare-supported] | ![Inclus][compare-supported] |
+| Comptes / clés API / OIDC / journaux d’audit | ![Inclus][compare-supported] | ![Inclus][compare-supported] |
+| Ajustement manuel des répliques en ligne | ![Inclus][compare-supported] | ![Inclus][compare-supported] |
+
+![Inclus][compare-supported] Inclus · ![Non inclus][compare-undocumented] Non inclus
+
+<details>
+<summary>Périmètre et conditions de déploiement</summary>
+
+La comparaison porte sur les fonctions intégrées aux éditions. Les modèles, moteurs et matériels disponibles dépendent du déploiement.
+
+La mise à l’échelle automatique est disponible pour les combinaisons modèle/moteur compatibles en embeddings, reclassement, image, vidéo et audio. Configurez les ressources GPU, les limites de répliques et les seuils de mise à l’échelle. La politique actuelle utilise un placement automatique et un GPU par réplique.
+
+La haute disponibilité doit être activée et nécessite des candidats configurés, une base de données partagée et un répartiteur de charge ou une IP virtuelle. Elle couvre la reprise du Supervisor pour les déploiements compatibles ; elle ne rejoue pas les requêtes et ne rétablit pas un Worker défaillant.
+
+L’affinage nécessite un environnement d’entraînement configuré séparément sur les Workers sélectionnés. Les méthodes et le matériel pris en charge dépendent du déploiement. Les extensions Enterprise nécessitent une licence commerciale.
+
+</details>
 
 [Comparatif détaillé Community et Enterprise](https://inference.readthedocs.io/fr/latest/enterprise.html) · [Présentation de l’offre Enterprise](https://xinference.co/enterprise.html)
 

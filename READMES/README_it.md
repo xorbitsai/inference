@@ -151,18 +151,38 @@ Apri **Performance Tests**, seleziona un modello di chat attivo e imposta i live
 
 ### Xinference Enterprise
 
-Xinference Enterprise è l’edizione commerciale per i team che gestiscono modelli nel proprio cloud o data center. Si basa sul runtime di inferenza open source e aggiunge amministrazione condivisa, alta disponibilità e flussi gestiti di elaborazione batch e fine-tuning.
+Xinference Enterprise aggiunge scalabilità automatica, alta disponibilità e flussi di lavoro per i team alla piattaforma di inferenza open source. Può essere distribuito nel proprio cloud o data center.
 
 Enterprise include l’edizione SaaS come modalità di fornitura per installazioni di maggiori dimensioni.
 
-| Area | Enterprise |
-| --- | --- |
-| Scalabilità automatica | Regolare automaticamente le repliche in base al carico della coda e al tempo di inattività, con pool di risorse GPU e numeri minimo e massimo di repliche configurabili. |
-| Identità e accesso | Ruoli riutilizzabili, appartenenza degli account, permessi sulle pagine e associazioni di account SSO Google/Feilian. |
-| Archiviazione di gestione | Archiviazione di gestione condivisa con MySQL, PostgreSQL o Dameng DM8, oltre a SQLite. |
-| Disponibilità del Supervisor | Failover automatico del Supervisor e passaggi pianificati coordinati dal database, mantenendo i processi dei modelli supportati sui Worker funzionanti. |
-| Inferenza batch | Job JSONL batch persistenti con avanzamento, annullamento, download dei risultati e API Batch e Files compatibili con OpenAI. |
-| Fine-tuning | Gestire dataset e job di addestramento, consultare log, annullare job, riprendere dai checkpoint e scaricare i risultati. |
+| Funzionalità | Open source | **Enterprise** |
+| --- | :---: | :---: |
+| **Scalabilità automatica con pool GPU e limiti delle repliche** | ![Non incluso][compare-undocumented] | ![Incluso][compare-supported] |
+| **Failover automatico del Supervisor** | ![Non incluso][compare-undocumented] | ![Incluso][compare-supported] |
+| **Ruoli e permessi sulle pagine** | ![Non incluso][compare-undocumented] | ![Incluso][compare-supported] |
+| **Associazione di account SSO Google/Feilian** | ![Non incluso][compare-undocumented] | ![Incluso][compare-supported] |
+| **MySQL / PostgreSQL / DM8** | ![Non incluso][compare-undocumented] | ![Incluso][compare-supported] |
+| **API Batch / Files compatibili con OpenAI** | ![Non incluso][compare-undocumented] | ![Incluso][compare-supported] |
+| **Fine-tuning e ripresa dai checkpoint** | ![Non incluso][compare-undocumented] | ![Incluso][compare-supported] |
+| Più motori, hardware eterogeneo e inferenza distribuita | ![Incluso][compare-supported] | ![Incluso][compare-supported] |
+| Web UI / CLI / API compatibili con OpenAI | ![Incluso][compare-supported] | ![Incluso][compare-supported] |
+| Account / chiavi API / OIDC / log di audit | ![Incluso][compare-supported] | ![Incluso][compare-supported] |
+| Scalabilità manuale delle repliche online | ![Incluso][compare-supported] | ![Incluso][compare-supported] |
+
+![Incluso][compare-supported] Incluso · ![Non incluso][compare-undocumented] Non incluso
+
+<details>
+<summary>Ambito e requisiti di distribuzione</summary>
+
+Il confronto riguarda le funzioni integrate nelle edizioni. Modelli, motori e hardware disponibili dipendono dalla distribuzione.
+
+La scalabilità automatica è disponibile per le combinazioni supportate di modelli e motori per embedding, reranking, immagini, video e audio. Configura risorse GPU, limiti delle repliche e soglie di scalabilità. La politica attuale usa il posizionamento automatico e una GPU per replica.
+
+L’alta disponibilità va attivata e richiede candidati configurati, un database condiviso e un bilanciatore di carico o un IP virtuale. Copre il subentro del Supervisor nelle distribuzioni supportate; non ripete richieste e non ripristina un Worker guasto.
+
+Il fine-tuning richiede un ambiente di addestramento configurato separatamente sui Worker selezionati. Metodi e hardware supportati dipendono dalla distribuzione. Le estensioni Enterprise richiedono una licenza commerciale.
+
+</details>
 
 [Confronto completo tra Community ed Enterprise](https://inference.readthedocs.io/it/latest/enterprise.html) · [Panoramica di Enterprise](https://xinference.co/enterprise.html)
 
