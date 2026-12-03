@@ -2,7 +2,7 @@
 
 **Xinference（Xorbits Inference）是一个开源分布式推理平台。**
 
-从本地单机到分布式集群，Xinference 在异构硬件上部署和运行模型。内置 300 多个模型，覆盖语言、视觉、文本嵌入（Embedding）、重排（Rerank）、图像、音频、视频和世界模型（实验性）。也可以注册自己的模型，包括通过 Flexible 类型运行传统机器学习模型。通过 Web UI 管理部署，使用 OpenAI 兼容接口、Python SDK 或命令行调用模型。
+从本地单机到分布式集群，Xinference 在异构硬件上部署和运行模型。内置 300 多个模型，覆盖语言、视觉、文本嵌入（Embedding）、重排（Rerank）、图像、音频、视频、决策模型（Decision，实验性）、3D 生成（实验性）和世界模型（实验性）。也可以注册自己的模型，包括通过 Flexible 类型运行传统机器学习模型。通过 Web UI 管理部署，使用 OpenAI 兼容接口、Python SDK 或命令行调用模型。
 
 [快速开始](#快速开始) · [主要功能](#主要功能) · [选型对比](#选型对比) · [自托管安装](https://inference.readthedocs.io/zh-cn/latest/getting_started/installation.html) · [文档](https://inference.readthedocs.io/zh-cn/latest/) · [模型目录](https://inference.readthedocs.io/zh-cn/latest/models/builtin/index.html) · [发布记录](https://github.com/xorbitsai/inference/releases) · [Xinference 企业版](https://xinference.cn)
 
@@ -66,7 +66,9 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 
 | 类别 | Xinference 支持的能力 |
 | --- | --- |
-| 模型目录 | 内置 300 多个模型，覆盖语言、视觉、文本嵌入、重排、图像、音频、视频和世界模型（实验性）。也可以注册自己的模型，包括用于传统机器学习的 Flexible 模型。 [内置模型](https://inference.readthedocs.io/zh-cn/latest/models/builtin/index.html) |
+| 模型目录 | 内置 300 多个模型，覆盖语言、视觉、文本嵌入、重排、图像、音频、视频、决策模型（Decision，实验性）、3D 生成（实验性）和世界模型（实验性）。也可以注册自己的模型，包括用于传统机器学习的 Flexible 模型。 [内置模型](https://inference.readthedocs.io/zh-cn/latest/models/builtin/index.html) |
+| 决策模型（实验性） | 使用 Clef 和 D3 模型对文本、结构化 JSON 或图片提问，返回是非概率、选项概率和评分。 [决策模型指南](https://inference.readthedocs.io/zh-cn/latest/models/model_abilities/decision.html) |
+| 3D 生成（实验性） | 通过 Hunyuan3D-2.1、TRELLIS.2-4B 或 Pixal3D，将参考图生成 GLB 网格。支持的模型还可生成 PBR 纹理，并在 Web UI 中预览和下载结果。 [3D 模型指南](https://inference.readthedocs.io/zh-cn/latest/models/model_abilities/3d.html) |
 | 推理引擎与硬件 | 大语言模型可按支持情况选择 vLLM、SGLang、TRT-LLM、Transformers、llama.cpp 或 MLX。不同引擎支持的硬件各有范围，覆盖 CPU、GPU、Apple Silicon 和部分寒武纪 MLU 配置。 [推理后端](https://inference.readthedocs.io/zh-cn/latest/user_guide/backends.html) · [MLU 支持](https://github.com/xorbitsai/inference/pull/3693) |
 | 分布式推理 | 支持单机运行、增加 Worker 和模型副本，也可以让支持的大模型跨 Worker 运行。符合条件的部署可进行异构 Prefill/Decode 分离。 [分布式推理](https://inference.readthedocs.io/zh-cn/latest/user_guide/distributed_inference.html) · [P/D 分离](https://inference.readthedocs.io/zh-cn/latest/user_guide/pd_separation.html) |
 | 接口与工具 | 提供兼容 OpenAI 和 Anthropic 的接口，支持的模型可使用流式输出和工具调用。可以通过 Web UI、CLI 或 Python SDK 部署和管理模型。 [客户端指南](https://inference.readthedocs.io/zh-cn/latest/user_guide/client_api.html) · [工具调用](https://inference.readthedocs.io/zh-cn/latest/models/model_abilities/tools.html) |
@@ -111,6 +113,8 @@ Xinference 支持不同引擎的副本在同一模型 ID 下同时提供服务�
 [compare-undocumented]: ../assets/compare-undocumented.svg
 
 ## 近期更新
+
+**v5.0.0 即将发布** · [决策模型（Decision）](https://inference.readthedocs.io/zh-cn/latest/models/model_abilities/decision.html) · [3D 生成](https://inference.readthedocs.io/zh-cn/latest/models/model_abilities/3d.html)
 
 [查看 v4.3.0 发布说明](https://github.com/xorbitsai/inference/releases/tag/v4.3.0)
 

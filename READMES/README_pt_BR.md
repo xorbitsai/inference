@@ -2,7 +2,7 @@
 
 **Xinference (Xorbits Inference) é uma plataforma de inferência distribuída de código aberto.**
 
-Implante e execute modelos em hardware heterogêneo, de uma máquina local a um cluster distribuído. O Xinference inclui mais de 300 modelos integrados para linguagem, visão, embeddings, reranking, imagens, áudio, vídeo e geração de mundos (experimental). Cadastre seus próprios modelos, incluindo modelos de aprendizado de máquina tradicional por meio do tipo Flexible. Gerencie as implantações na interface web e use os modelos via APIs compatíveis com a OpenAI, SDK Python ou CLI.
+Implante e execute modelos em hardware heterogêneo, de uma máquina local a um cluster distribuído. O Xinference inclui mais de 300 modelos integrados para linguagem, visão, embeddings, reranking, imagens, áudio, vídeo, modelos de decisão (experimentais), geração 3D (experimental) e geração de mundos (experimental). Cadastre seus próprios modelos, incluindo modelos de aprendizado de máquina tradicional por meio do tipo Flexible. Gerencie as implantações na interface web e use os modelos via APIs compatíveis com a OpenAI, SDK Python ou CLI.
 
 [Início rápido](#início-rápido) · [Principais recursos](#principais-recursos) · [Comparação de plataformas](#comparação-de-plataformas) · [Hospedagem própria](https://inference.readthedocs.io/en/latest/getting_started/installation.html) · [Documentação](https://inference.readthedocs.io/en/latest/) · [Catálogo de modelos](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [Versões](https://github.com/xorbitsai/inference/releases) · [Xinference Enterprise](https://xinference.co/enterprise.html)
 
@@ -65,7 +65,9 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 
 | Área | Recursos do Xinference |
 | --- | --- |
-| Catálogo de modelos | Mais de 300 modelos integrados para linguagem, visão, embeddings, reranking, imagens, áudio, vídeo e geração de mundos (experimental). Cadastre modelos próprios, incluindo modelos de ML tradicional por meio do tipo Flexible. [Catálogo de modelos](https://inference.readthedocs.io/en/latest/models/builtin/index.html) |
+| Catálogo de modelos | Mais de 300 modelos integrados para linguagem, visão, embeddings, reranking, imagens, áudio, vídeo, modelos de decisão (experimentais), geração 3D (experimental) e geração de mundos (experimental). Cadastre modelos próprios, incluindo modelos de ML tradicional por meio do tipo Flexible. [Catálogo de modelos](https://inference.readthedocs.io/en/latest/models/builtin/index.html) |
+| Modelos de decisão (experimentais) | Os modelos Clef e D3 respondem a perguntas sobre texto, JSON estruturado ou uma imagem com probabilidades de sim/não, probabilidades por opção e pontuações. [Guia de modelos de decisão](https://inference.readthedocs.io/en/latest/models/model_abilities/decision.html) |
+| Geração 3D (experimental) | Transforme uma imagem de referência em uma malha GLB com Hunyuan3D-2.1, TRELLIS.2-4B ou Pixal3D. Os modelos compatíveis também geram texturas PBR. Visualize e baixe o resultado na interface web. [Guia de geração 3D](https://inference.readthedocs.io/en/latest/models/model_abilities/3d.html) |
 | Motores e hardware | Para LLMs compatíveis, escolha vLLM, SGLang, TRT-LLM, Transformers, llama.cpp ou MLX. O suporte a CPUs, GPUs, Apple Silicon e determinadas configurações MLU varia conforme o motor. [Backends de inferência](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [Suporte a MLU](https://github.com/xorbitsai/inference/pull/3693) |
 | Inferência distribuída | Execute em uma máquina, adicione workers e réplicas ou execute um modelo grande em vários workers com um motor compatível. Implantações compatíveis permitem separar prefill e decodificação em hardware heterogêneo. [Inferência distribuída](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [Separação P/D](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html) |
 | APIs e ferramentas | Endpoints compatíveis com OpenAI e Anthropic, com streaming e chamadas de ferramentas quando disponíveis. Implante e gerencie modelos pela interface web, CLI ou SDK Python. [Guia do cliente](https://inference.readthedocs.io/en/latest/user_guide/client_api.html) · [Chamadas de ferramentas](https://inference.readthedocs.io/en/latest/models/model_abilities/tools.html) |
@@ -110,6 +112,8 @@ O Xinference pode atender requisições com réplicas de motores diferentes em p
 [compare-undocumented]: ../assets/compare-undocumented.svg
 
 ## Novidades
+
+**Em breve na v5.0.0** · [Modelos de decisão](https://inference.readthedocs.io/en/latest/models/model_abilities/decision.html) · [Geração 3D](https://inference.readthedocs.io/en/latest/models/model_abilities/3d.html)
 
 [Notas da versão v4.3.0](https://github.com/xorbitsai/inference/releases/tag/v4.3.0)
 

@@ -2,7 +2,7 @@
 
 **Xinference（Xorbits Inference）是開放原始碼的分散式推論平台。**
 
-從本機到分散式叢集，都能在異質硬體上部署和執行模型。Xinference 內建 300 多個模型，涵蓋語言、視覺、嵌入、重排序、影像、音訊、影片與世界生成（實驗性）。也可註冊自己的模型，並透過 Flexible 類型執行傳統機器學習模型。使用 Web UI 管理部署，並透過相容 OpenAI 的 API、Python SDK 或 CLI 呼叫模型。
+從本機到分散式叢集，都能在異質硬體上部署和執行模型。Xinference 內建 300 多個模型，涵蓋語言、視覺、嵌入、重排序、影像、音訊、影片、決策模型（Decision，實驗性）、3D 生成（實驗性）與世界生成（實驗性）。也可註冊自己的模型，並透過 Flexible 類型執行傳統機器學習模型。使用 Web UI 管理部署，並透過相容 OpenAI 的 API、Python SDK 或 CLI 呼叫模型。
 
 [快速入門](#快速入門) · [主要功能](#主要功能) · [平台比較](#平台比較) · [自行託管](https://inference.readthedocs.io/en/latest/getting_started/installation.html) · [文件](https://inference.readthedocs.io/en/latest/) · [模型目錄](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [版本紀錄](https://github.com/xorbitsai/inference/releases) · [Xinference Enterprise](https://xinference.co/enterprise.html)
 
@@ -65,7 +65,9 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 
 | 類別 | Xinference 支援的功能 |
 | --- | --- |
-| 模型目錄 | 內建 300 多個模型，涵蓋語言、視覺、嵌入、重排序、影像、音訊、影片與世界生成（實驗性）。支援註冊自訂模型，包括透過 Flexible 類型執行的傳統機器學習模型。 [模型目錄](https://inference.readthedocs.io/en/latest/models/builtin/index.html) |
+| 模型目錄 | 內建 300 多個模型，涵蓋語言、視覺、嵌入、重排序、影像、音訊、影片、決策模型（Decision，實驗性）、3D 生成（實驗性）與世界生成（實驗性）。支援註冊自訂模型，包括透過 Flexible 類型執行的傳統機器學習模型。 [模型目錄](https://inference.readthedocs.io/en/latest/models/builtin/index.html) |
+| 決策模型（實驗性） | 使用 Clef 和 D3 模型對文字、結構化 JSON 或影像提問，取得是非機率、選項機率與評分。 [決策模型指南](https://inference.readthedocs.io/en/latest/models/model_abilities/decision.html) |
+| 3D 生成（實驗性） | 使用 Hunyuan3D-2.1、TRELLIS.2-4B 或 Pixal3D，將參考影像轉成 GLB 網格。支援的模型也可產生 PBR 紋理，並在 Web UI 預覽與下載結果。 [3D 模型指南](https://inference.readthedocs.io/en/latest/models/model_abilities/3d.html) |
 | 引擎與硬體 | 大型語言模型可依支援情況使用 vLLM、SGLang、TRT-LLM、Transformers、llama.cpp 或 MLX。CPU、GPU、Apple Silicon 與部分 MLU 組態的支援範圍依引擎而異。 [推論後端](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [MLU 支援](https://github.com/xorbitsai/inference/pull/3693) |
 | 分散式推論 | 可從單機開始，加入 Worker 和模型副本，或讓大型模型透過支援的引擎跨 Worker 執行。相容的部署可在異質硬體上分離 Prefill 和 Decode。 [分散式推論](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [P/D 分離](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html) |
 | API 與工具 | 提供相容 OpenAI 和 Anthropic 的端點，依模型支援串流和工具呼叫。透過 Web UI、CLI 或 Python SDK 部署和管理模型。 [用戶端指南](https://inference.readthedocs.io/en/latest/user_guide/client_api.html) · [工具呼叫](https://inference.readthedocs.io/en/latest/models/model_abilities/tools.html) |
@@ -110,6 +112,8 @@ Xinference 支援不同引擎的副本在同一模型 ID 下同時提供服務�
 [compare-undocumented]: ../assets/compare-undocumented.svg
 
 ## 近期更新
+
+**v5.0.0 即將推出** · [決策模型（Decision）](https://inference.readthedocs.io/en/latest/models/model_abilities/decision.html) · [3D 生成](https://inference.readthedocs.io/en/latest/models/model_abilities/3d.html)
 
 [閱讀 v4.3.0 版本說明](https://github.com/xorbitsai/inference/releases/tag/v4.3.0)
 

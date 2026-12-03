@@ -2,7 +2,7 @@
 
 **Xinference（Xorbits Inference）は、オープンソースの分散推論プラットフォームです。**
 
-ローカルマシンから分散クラスターまで、異なる種類のハードウェアにモデルをデプロイして実行できます。言語、視覚、埋め込み、リランキング、画像、音声、動画、ワールド生成（実験的機能）向けに 300 以上の組み込みモデルを提供します。独自モデルの登録も可能で、Flexible タイプでは従来型の機械学習モデルも扱えます。Web UI でデプロイを管理し、OpenAI 互換 API、Python SDK、CLI からモデルを利用できます。
+ローカルマシンから分散クラスターまで、異なる種類のハードウェアにモデルをデプロイして実行できます。言語、視覚、埋め込み、リランキング、画像、音声、動画、意思決定モデル（実験的機能）、3D 生成（実験的機能）、ワールド生成（実験的機能）向けに 300 以上の組み込みモデルを提供します。独自モデルの登録も可能で、Flexible タイプでは従来型の機械学習モデルも扱えます。Web UI でデプロイを管理し、OpenAI 互換 API、Python SDK、CLI からモデルを利用できます。
 
 [クイックスタート](#クイックスタート) · [主な機能](#主な機能) · [プラットフォーム比較](#プラットフォーム比較) · [セルフホスティング](https://inference.readthedocs.io/en/latest/getting_started/installation.html) · [ドキュメント](https://inference.readthedocs.io/en/latest/) · [モデルカタログ](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [リリース](https://github.com/xorbitsai/inference/releases) · [Xinference Enterprise](https://xinference.co/enterprise.html)
 
@@ -65,7 +65,9 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 
 | 分野 | Xinference でできること |
 | --- | --- |
-| モデルカタログ | 言語、視覚、埋め込み、リランキング、画像、音声、動画、ワールド生成（実験的機能）向けに 300 以上の組み込みモデルを提供します。Flexible タイプの従来型機械学習モデルを含め、独自モデルも登録できます。 [モデルカタログ](https://inference.readthedocs.io/en/latest/models/builtin/index.html) |
+| モデルカタログ | 言語、視覚、埋め込み、リランキング、画像、音声、動画、意思決定モデル（実験的機能）、3D 生成（実験的機能）、ワールド生成（実験的機能）向けに 300 以上の組み込みモデルを提供します。Flexible タイプの従来型機械学習モデルを含め、独自モデルも登録できます。 [モデルカタログ](https://inference.readthedocs.io/en/latest/models/builtin/index.html) |
+| 意思決定モデル（実験的機能） | Clef と D3 モデルは、テキスト、構造化 JSON、画像に関する質問に対し、はい／いいえの確率、選択肢ごとの確率、スコアを返します。 [意思決定モデルガイド](https://inference.readthedocs.io/en/latest/models/model_abilities/decision.html) |
+| 3D 生成（実験的機能） | Hunyuan3D-2.1、TRELLIS.2-4B、Pixal3D で参照画像から GLB メッシュを生成します。対応モデルは PBR テクスチャも生成できます。Web UI で結果をプレビューしてダウンロードできます。 [3D 生成ガイド](https://inference.readthedocs.io/en/latest/models/model_abilities/3d.html) |
 | エンジンとハードウェア | 対応する LLM では vLLM、SGLang、TRT-LLM、Transformers、llama.cpp、MLX を選択できます。CPU、GPU、Apple Silicon、一部の MLU 構成への対応はエンジンによって異なります。 [推論バックエンド](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [MLU 対応](https://github.com/xorbitsai/inference/pull/3693) |
 | 分散推論 | 単一マシンで実行し、ワーカーやレプリカを追加できます。対応エンジンでは大型モデルを複数のワーカーで実行でき、対応構成では異なるハードウェアに Prefill と Decode を分離できます。 [分散推論](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [P/D 分離](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html) |
 | API とツール | OpenAI および Anthropic 互換のエンドポイントを提供し、対応モデルではストリーミングやツール呼び出しを利用できます。Web UI、CLI、Python SDK でデプロイと管理が可能です。 [クライアントガイド](https://inference.readthedocs.io/en/latest/user_guide/client_api.html) · [ツール呼び出し](https://inference.readthedocs.io/en/latest/models/model_abilities/tools.html) |
@@ -110,6 +112,8 @@ Xinference では、同一モデル ID の下で異なるエンジンのレプ�
 [compare-undocumented]: ../assets/compare-undocumented.svg
 
 ## 最近の更新
+
+**v5.0.0 で追加予定** · [意思決定モデル](https://inference.readthedocs.io/en/latest/models/model_abilities/decision.html) · [3D 生成](https://inference.readthedocs.io/en/latest/models/model_abilities/3d.html)
 
 [v4.3.0 リリースノート](https://github.com/xorbitsai/inference/releases/tag/v4.3.0)
 

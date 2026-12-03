@@ -2,7 +2,7 @@
 
 **Xinference(Xorbits Inference)는 오픈 소스 분산 추론 플랫폼입니다.**
 
-로컬 머신부터 분산 클러스터까지 이기종 하드웨어에서 모델을 배포하고 실행할 수 있습니다. Xinference는 언어, 비전, 임베딩, 리랭킹, 이미지, 오디오, 비디오, 월드 생성(실험적 기능)을 위한 300개 이상의 내장 모델을 제공합니다. 자체 모델도 등록할 수 있으며 Flexible 유형으로 전통적인 머신러닝 모델도 실행할 수 있습니다. Web UI에서 배포를 관리하고 OpenAI 호환 API, Python SDK 또는 CLI로 모델을 사용하세요.
+로컬 머신부터 분산 클러스터까지 이기종 하드웨어에서 모델을 배포하고 실행할 수 있습니다. Xinference는 언어, 비전, 임베딩, 리랭킹, 이미지, 오디오, 비디오, 의사결정 모델(실험적 기능), 3D 생성(실험적 기능), 월드 생성(실험적 기능)을 위한 300개 이상의 내장 모델을 제공합니다. 자체 모델도 등록할 수 있으며 Flexible 유형으로 전통적인 머신러닝 모델도 실행할 수 있습니다. Web UI에서 배포를 관리하고 OpenAI 호환 API, Python SDK 또는 CLI로 모델을 사용하세요.
 
 [빠른 시작](#빠른-시작) · [주요 기능](#주요-기능) · [플랫폼 비교](#플랫폼-비교) · [자체 호스팅](https://inference.readthedocs.io/en/latest/getting_started/installation.html) · [문서](https://inference.readthedocs.io/en/latest/) · [모델 카탈로그](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [릴리스](https://github.com/xorbitsai/inference/releases) · [Xinference Enterprise](https://xinference.co/enterprise.html)
 
@@ -65,7 +65,9 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 
 | 영역 | Xinference 지원 기능 |
 | --- | --- |
-| 모델 카탈로그 | 언어, 비전, 임베딩, 리랭킹, 이미지, 오디오, 비디오, 월드 생성(실험적 기능)을 위한 300개 이상의 내장 모델을 제공합니다. Flexible 유형의 전통적인 머신러닝 모델을 포함해 자체 모델도 등록할 수 있습니다. [모델 카탈로그](https://inference.readthedocs.io/en/latest/models/builtin/index.html) |
+| 모델 카탈로그 | 언어, 비전, 임베딩, 리랭킹, 이미지, 오디오, 비디오, 의사결정 모델(실험적 기능), 3D 생성(실험적 기능), 월드 생성(실험적 기능)을 위한 300개 이상의 내장 모델을 제공합니다. Flexible 유형의 전통적인 머신러닝 모델을 포함해 자체 모델도 등록할 수 있습니다. [모델 카탈로그](https://inference.readthedocs.io/en/latest/models/builtin/index.html) |
+| 의사결정 모델(실험적 기능) | Clef 및 D3 모델은 텍스트, 구조화된 JSON 또는 이미지에 대한 질문에 예/아니요 확률, 선택지별 확률, 점수로 답합니다. [의사결정 모델 가이드](https://inference.readthedocs.io/en/latest/models/model_abilities/decision.html) |
+| 3D 생성(실험적 기능) | Hunyuan3D-2.1, TRELLIS.2-4B 또는 Pixal3D로 참조 이미지에서 GLB 메시를 생성합니다. 지원 모델은 PBR 텍스처도 생성하며, Web UI에서 결과를 미리 보고 다운로드할 수 있습니다. [3D 생성 가이드](https://inference.readthedocs.io/en/latest/models/model_abilities/3d.html) |
 | 엔진과 하드웨어 | 지원되는 LLM에는 vLLM, SGLang, TRT-LLM, Transformers, llama.cpp 또는 MLX를 선택할 수 있습니다. CPU, GPU, Apple Silicon 및 일부 MLU 구성의 지원 범위는 엔진에 따라 다릅니다. [추론 백엔드](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [MLU 지원](https://github.com/xorbitsai/inference/pull/3693) |
 | 분산 추론 | 한 대에서 실행하거나 워커와 레플리카를 추가할 수 있습니다. 지원 엔진을 사용하면 대형 모델을 여러 워커에서 실행할 수 있고, 호환 구성에서는 이기종 하드웨어에 프리필과 디코드를 나눌 수 있습니다. [분산 추론](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [P/D 분리](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html) |
 | API와 도구 | OpenAI 및 Anthropic 호환 엔드포인트를 제공하며, 지원 모델에서 스트리밍과 도구 호출을 사용할 수 있습니다. Web UI, CLI 또는 Python SDK로 모델을 배포하고 관리합니다. [클라이언트 가이드](https://inference.readthedocs.io/en/latest/user_guide/client_api.html) · [도구 호출](https://inference.readthedocs.io/en/latest/models/model_abilities/tools.html) |
@@ -110,6 +112,8 @@ Xinference는 같은 모델 ID에서 서로 다른 엔진의 레플리카를 동
 [compare-undocumented]: ../assets/compare-undocumented.svg
 
 ## 최근 업데이트
+
+**v5.0.0 추가 예정** · [의사결정 모델](https://inference.readthedocs.io/en/latest/models/model_abilities/decision.html) · [3D 생성](https://inference.readthedocs.io/en/latest/models/model_abilities/3d.html)
 
 [v4.3.0 릴리스 노트](https://github.com/xorbitsai/inference/releases/tag/v4.3.0)
 
