@@ -63,7 +63,9 @@ def check_lmcache_available() -> None:
 class _LMCacheStorage:
     """The version-specific LMCache API is confined to this adapter."""
 
-    def __init__(self, config: dict, namespace: str, page_bytes: int):
+    def __init__(
+        self, config: dict, namespace: str, page_bytes: int, alignment: int = 1
+    ):
         check_lmcache_available()
         from lmcache.v1.distributed.api import (
             GroupedObjectKeys,
@@ -86,6 +88,9 @@ class _LMCacheStorage:
         self._namespace = namespace
         self._layout = MemoryLayoutDesc([torch.Size([page_bytes])], [torch.uint8])
         self._page_bytes = page_bytes
+        # Pages of a chunk start every page_bytes. They can be viewed as the
+        # page's layer dtypes only if that keeps each dtype aligned.
+        self._alignment = alignment
         self._closed = threading.Event()
         self._disk_path = None
         self._remote_keys: Optional[OrderedDict[int, None]] = None
@@ -279,7 +284,8 @@ class _LMCacheStorage:
         """Owned copies of LMCache pages, in order.
 
         Chunks of pages are gathered from the locked objects' addresses in
-        parallel; pages of a chunk share its storage. A torch call per page
+        parallel; pages of a chunk share its storage, so the caller must charge
+        a chunk in full while any of its pages is alive. A torch call per page
         made long restores take tens of seconds in the busy actor process
         (see ``gather_host_rows``).
         """
@@ -289,7 +295,7 @@ class _LMCacheStorage:
             exact = all(obj.get_size() == size for obj in objects)
         except (AttributeError, NotImplementedError):
             exact = False
-        if not objects or not exact:
+        if not objects or not exact or size % self._alignment:
             return self._copy_out_pages(objects)
         per_chunk = max(1, _COPY_CHUNK_BYTES // size)
         parts = [
@@ -394,7 +400,10 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
         # Eager LMCache L1 allocation pins cpu_bytes of host memory here.
         with profile_stage("lmcache_init", cpu_bytes=config["cpu_bytes"]):
             self._storage = _LMCacheStorage(
-                config, namespace + "-" + identity[:16], self._page_bytes
+                config,
+                namespace + "-" + identity[:16],
+                self._page_bytes,
+                max(dtype.itemsize for _, dtype in self._schema.values()),
             )
         self._pending: Optional[asyncio.Task] = None
         self._prefetch_idle = asyncio.Event()
@@ -404,10 +413,57 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
             stored_pages=0, l1_hits=0, l2_hits=0, misses=0, timeouts=0, read_seconds=0.0
         )
 
+    def _siblings(self, key: int) -> Set[int]:
+        """The resident keys that share ``key``'s host allocation."""
+        slab = self._block_slabs.get(key)
+        return self._packed_slabs[slab] if slab is not None else {key}
+
     def _discard_resident(self, key: int) -> None:
-        self.blocks.pop(key, None)
-        self.logical_dtypes.pop(key, None)
-        self.ready.discard(key)
+        """Drop ``key`` and every page that shares its copy-out chunk."""
+        slab = self._block_slabs.get(key)
+        victims = {key}
+        if slab is not None:
+            victims = self._packed_slabs.pop(slab)
+            self._reserved_slots -= self._packed_slab_slots.pop(slab)
+        for victim in victims:
+            self.blocks.pop(victim, None)
+            self.logical_dtypes.pop(victim, None)
+            self.ready.discard(victim)
+            self._block_slabs.pop(victim, None)
+
+    def _retain_chunks(self, pages: Dict[int, torch.Tensor]) -> None:
+        """Charge each shared copy-out chunk in full while any page is resident.
+
+        Pages copied out together share one allocation. Like a retained packed
+        slab, a chunk is charged for all of its rows and evicted as a whole, so
+        a lease on one page cannot keep memory alive that admission no longer
+        counts.
+        """
+        chunks: Dict[int, Tuple[int, Set[int]]] = {}
+        for key, page in pages.items():
+            storage = page.untyped_storage()
+            if storage.nbytes() > self._page_bytes and key in self.blocks:
+                _, keys = chunks.setdefault(
+                    storage.data_ptr(), (storage.nbytes(), set())
+                )
+                keys.add(key)
+        for slab, (nbytes, keys) in chunks.items():
+            slots = -(-nbytes // self._page_bytes)
+            self._packed_slabs[slab] = keys
+            self._packed_slab_slots[slab] = slots
+            self._reserved_slots += slots
+            for key in keys:
+                self._block_slabs[key] = slab
+
+    def can_stage(self, keys: Set[int]) -> bool:
+        pinned = set().union(*self.leases.values())
+        held = set(pinned)
+        extra = 0
+        for slab, members in self._packed_slabs.items():
+            if members & pinned:
+                held |= members
+                extra += self._packed_slab_slots[slab] - len(members)
+        return len(keys | held) + extra <= self.capacity
 
     def _evict_one(self, pinned):
         evicted = super()._evict_one(pinned)
@@ -432,6 +488,7 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
             raise ValueError("Xavier LMCache publication differs from its KV schema")
         accepted = self.ready_keys(keys)
         published = super().publish(keys, layers)
+        pinned = set().union(*self.leases.values())
         with profile_stage("lmcache_publish", pages=len(published)):
             for key in published:
                 parts = []
@@ -453,7 +510,9 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
                     self._known.move_to_end(key)
                     if key not in accepted:
                         accepted.append(key)
-                if not any(key in pinned for pinned in self.leases.values()):
+            # Store every page first: dropping one may drop its chunk siblings.
+            for key in published:
+                if key in self.blocks and not self._siblings(key) & pinned:
                     self._discard_resident(key)
         # Bound the optimistic directory independently of LMCache's actual
         # residency. A stale candidate becomes a miss during prefetch/reserve.
@@ -578,6 +637,7 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
                     dtype,
                 )
                 offset += nbytes
+            self._retain_chunks(pages)
             super().publish(order, set(self._schema))
         except BaseException:
             for key in missing:
@@ -591,7 +651,8 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
         super().release(lease)
         pinned = set().union(*self.leases.values())
         for key in list(self.ready - pinned):
-            self._discard_resident(key)
+            if key in self.ready and not self._siblings(key) & pinned:
+                self._discard_resident(key)
 
     def get_stats(self) -> dict:
         return {

@@ -22,6 +22,9 @@ from ..backends.torch.request_transfer import (
 from ..backends.torch.snapshot import KVSnapshotStore
 from .utils import DiskCacheActor, MemoryStorage, mock_lmcache_backend
 
+# Fixtures replace the adapter in the module; tests of its copy-out use this.
+LMCacheStorage = module._LMCacheStorage
+
 
 def options(**overrides):
     return dict(
@@ -329,6 +332,7 @@ async def test_storage_adapter_releases_every_successful_read_lock():
     storage._key = lambda key: key
     storage._layout = None
     storage._page_bytes = 16
+    storage._alignment = 1
     storage._copy_executor = None
     storage._group_type = lambda *args: args
     storage._spec_type = lambda *args, **kwargs: args
@@ -358,6 +362,7 @@ def test_storage_adapter_copies_pages_out_in_chunks(monkeypatch):
     monkeypatch.setattr(module, "_COPY_CHUNK_BYTES", 32)
     storage = module._LMCacheStorage.__new__(module._LMCacheStorage)
     storage._page_bytes = 16
+    storage._alignment = 1
     storage._copy_executor = None
     pool = torch.arange(6, dtype=torch.uint8).repeat_interleave(16)
     # Adjacent and scattered pages, as LMCache's L1 allocator may return them.
@@ -384,6 +389,118 @@ def test_storage_adapter_copies_pages_out_in_chunks(monkeypatch):
     (copy,) = storage._copy_out([SimpleNamespace(tensor=source)])
     source.zero_()
     assert copy.shape == (16,) and int(copy.sum()) == 9 * 16
+
+
+def lmcache_backend(monkeypatch, schema, **config):
+    monkeypatch.setattr(module, "_LMCacheStorage", MemoryStorage)
+    return create_snapshot_backend(
+        8, "lmcache", {**options(), **config}, namespace="deployment", schema=schema
+    )
+
+
+def copy_out_like_lmcache(backend, alignment):
+    """Serve the backend's reads through the real chunked copy-out."""
+    adapter = LMCacheStorage.__new__(LMCacheStorage)
+    adapter._page_bytes = backend._page_bytes
+    adapter._alignment = alignment
+    adapter._copy_executor = None
+    load = backend._storage.load
+
+    def chunked(keys):
+        pages, absent, l1, l2 = load(keys)
+        objects = [
+            SimpleNamespace(data_ptr=page.data_ptr(), get_size=page.numel, tensor=page)
+            for page in pages.values()
+        ]
+        return dict(zip(pages, adapter._copy_out(objects))), absent, l1, l2
+
+    backend._storage.load = chunked
+
+
+def live_bytes(store):
+    storages = {
+        tensor.untyped_storage().data_ptr(): tensor.untyped_storage().nbytes()
+        for layers in store.blocks.values()
+        for tensor in layers.values()
+    }
+    return sum(storages.values())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("width", [1, 4])
+async def test_lmcache_restores_mixed_dtype_pages_byte_for_byte(monkeypatch, width):
+    # A 5-byte page cannot keep float32 aligned at every page of a chunk.
+    schema = {"K": ((1,), torch.float32), "V": ((width,), torch.uint8)}
+    backend = lmcache_backend(monkeypatch, schema)
+    copy_out_like_lmcache(backend, alignment=4)
+    keys = [1, 2]
+    k = torch.tensor([[1.5], [-2.25]])
+    v = torch.arange(2 * width, dtype=torch.uint8).view(2, width) + 7
+    backend.stage("K", keys, k)
+    backend.stage("V", keys, v)
+    assert backend.publish(keys, {"K", "V"}) == keys
+
+    assert await backend.prefetch(keys)
+    assert backend.reserve("1:read", keys)
+    assert torch.equal(backend.read("K", keys), k)
+    assert torch.equal(backend.read("V", keys), v)
+    shared = len(
+        {backend.blocks[key]["K"].untyped_storage().data_ptr() for key in keys}
+    )
+    assert shared == (2 if width == 1 else 1)
+    backend.release("1:read")
+    assert not backend.blocks
+
+
+@pytest.mark.asyncio
+async def test_lmcache_charges_restored_chunks_until_every_page_is_released(
+    monkeypatch,
+):
+    schema = {"K": ((4,), torch.float16), "V": ((4,), torch.bfloat16)}
+    backend = lmcache_backend(monkeypatch, schema, cpu_bytes=4 * 4096)
+    copy_out_like_lmcache(backend, alignment=2)
+    assert backend.capacity == 4
+    limit = backend.capacity * backend._page_bytes
+    batches = [[0, 1, 2, 3], [4, 5, 6], [7, 8], [9]]
+    data = {}
+    for keys in batches:
+        accepted, k, v = publish(backend, keys)
+        assert accepted == keys
+        data[tuple(keys)] = k, v
+
+    # Unleased chunks are evicted whole to admit another restore.
+    assert await backend.prefetch(batches[0])
+    assert await backend.prefetch(batches[2])
+    assert backend.ready == set(batches[2])
+    assert live_bytes(backend) == 2 * backend._page_bytes
+    # Republishing restored pages drops their chunk only after storing all.
+    assert backend.publish(batches[2], {"K", "V"}) == batches[2]
+    assert not backend.blocks and not backend._packed_slabs
+
+    assert await backend.prefetch(batches[0])
+    assert backend.reserve("1:all", batches[0])
+    assert backend.reserve("2:first", batches[0][:1])
+    backend.release("1:all")
+    # The remaining lease keeps the whole chunk alive, so it stays charged.
+    assert backend.ready == set(batches[0])
+    assert backend._used_slots() == backend.capacity
+    for keys in batches[1:]:
+        assert not await backend.prefetch(keys)
+        assert live_bytes(backend) <= limit
+        assert backend._used_slots() <= backend.capacity
+    assert backend.ready == set(batches[0])
+
+    backend.release("2:first")
+    assert not backend.blocks and backend._used_slots() == 0
+    assert await backend.prefetch(batches[1])
+    assert backend.reserve("3:read", batches[1])
+    k, v = data[tuple(batches[1])]
+    assert torch.equal(backend.read("K", batches[1]), k)
+    assert torch.equal(backend.read("V", batches[1]).view(torch.bfloat16), v)
+    assert live_bytes(backend) == 3 * backend._page_bytes
+    backend.release("3:read")
+    assert not backend.blocks and not backend._packed_slabs
+    assert backend._used_slots() == 0
 
 
 def test_gather_host_rows_reads_only_the_given_rows():
