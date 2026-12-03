@@ -151,22 +151,24 @@ En **Performance Tests**, elige un modelo de chat en ejecución y define los niv
 
 ### Xinference Enterprise
 
-Xinference Enterprise añade escalado automático, alta disponibilidad y flujos de trabajo para equipos a la plataforma de inferencia de código abierto. Se puede desplegar en su propia nube o centro de datos.
+Xinference Enterprise añade alta disponibilidad activa/en espera, gestión centralizada de seguridad y acceso, y observabilidad integrada a la plataforma de inferencia de código abierto. Se puede desplegar en su propia nube o centro de datos.
 
 Enterprise incluye la edición SaaS como opción de entrega para despliegues de mayor escala.
 
 | Función | Código abierto | **Enterprise** |
 | --- | :---: | :---: |
+| **Plano de control activo/en espera y conmutación automática** | ![No incluido][compare-undocumented] | ![Incluido][compare-supported] |
+| **Gestión centralizada de roles y permisos de página/API** | ![No incluido][compare-undocumented] | ![Incluido][compare-supported] |
+| **SSO empresarial y vinculación de cuentas** | ![No incluido][compare-undocumented] | ![Incluido][compare-supported] |
+| **Consola de trazas de inferencia y análisis de uso** | ![No incluido][compare-undocumented] | ![Incluido][compare-supported] |
 | **Escalado automático con grupos GPU y límites de réplicas** | ![No incluido][compare-undocumented] | ![Incluido][compare-supported] |
-| **Conmutación automática por error del Supervisor** | ![No incluido][compare-undocumented] | ![Incluido][compare-supported] |
-| **Roles y permisos de página** | ![No incluido][compare-undocumented] | ![Incluido][compare-supported] |
-| **Vinculación de cuentas SSO de Google/Feilian** | ![No incluido][compare-undocumented] | ![Incluido][compare-supported] |
 | **MySQL / PostgreSQL / DM8** | ![No incluido][compare-undocumented] | ![Incluido][compare-supported] |
 | **API Batch / Files compatibles con OpenAI** | ![No incluido][compare-undocumented] | ![Incluido][compare-supported] |
 | **Ajuste fino y reanudación desde puntos de control** | ![No incluido][compare-undocumented] | ![Incluido][compare-supported] |
 | Múltiples motores, hardware heterogéneo e inferencia distribuida | ![Incluido][compare-supported] | ![Incluido][compare-supported] |
 | Web UI / CLI / API compatibles con OpenAI | ![Incluido][compare-supported] | ![Incluido][compare-supported] |
-| Cuentas / claves API / OIDC / registros de auditoría | ![Incluido][compare-supported] | ![Incluido][compare-supported] |
+| Cuentas / claves API / inicio de sesión OIDC | ![Incluido][compare-supported] | ![Incluido][compare-supported] |
+| Métricas / registros / auditoría / exportación OpenTelemetry | ![Incluido][compare-supported] | ![Incluido][compare-supported] |
 | Escalado manual de réplicas en línea | ![Incluido][compare-supported] | ![Incluido][compare-supported] |
 
 ![Incluido][compare-supported] Incluido · ![No incluido][compare-undocumented] No incluido
@@ -178,7 +180,11 @@ Se comparan las funciones integradas en cada edición. Los modelos, motores y ha
 
 El escalado automático está disponible para combinaciones compatibles de modelos y motores de embeddings, reclasificación, imagen, vídeo y audio. Configure recursos GPU, límites de réplicas y umbrales de escalado. La política actual utiliza asignación automática y una GPU por réplica.
 
-La alta disponibilidad debe activarse y requiere candidatos configurados, una base de datos compartida y un balanceador de carga o una IP virtual. Cubre el relevo del Supervisor en despliegues compatibles; no repite solicitudes ni recupera un Worker averiado.
+La alta disponibilidad utiliza candidatos activos/en espera con elección de líder y aislamiento coordinados por la base de datos. Los modelos compatibles en Workers sanos pueden permanecer cargados durante el relevo. Actívela con una base de datos compartida y un balanceador de carga o una IP virtual. No repite solicitudes ni recupera un Worker averiado.
+
+La gestión de seguridad y acceso de Enterprise combina roles centralizados, permisos de página/API y vinculación de cuentas SSO. Las credenciales de conexión de monitorización y trazas se almacenan cifradas y el acceso requiere comprobación de permisos.
+
+La observabilidad integrada añade un visor de trazas de inferencia y paneles de latencia, errores y uso de tokens reportado. Configure las integraciones de monitorización y trazas compatibles para habilitar estas vistas.
 
 El ajuste fino requiere un entorno de entrenamiento configurado por separado en los Workers seleccionados. Los métodos y el hardware compatibles dependen del despliegue. Las extensiones Enterprise requieren una licencia comercial.
 

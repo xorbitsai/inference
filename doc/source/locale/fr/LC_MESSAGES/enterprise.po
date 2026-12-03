@@ -5,7 +5,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Xinference\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-03 17:02+0800\n"
+"POT-Creation-Date: 2026-12-03 22:15+0800\n"
 "PO-Revision-Date: 2026-12-03 18:00+0800\n"
 "Last-Translator: Xinference contributors\n"
 "Language-Team: fr <LL@li.org>\n"
@@ -16,21 +16,22 @@ msgstr ""
 "Plural-Forms: nplurals=2; plural=(n > 1);\n"
 "Generated-By: Babel 2.18.0\n"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:4
+#: ../../source/enterprise.rst:4
 msgid "Enterprise and hosted services"
 msgstr "Enterprise et services hébergés"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:6
+#: ../../source/enterprise.rst:6
 msgid ""
-"Xinference Enterprise adds autoscaling, high availability, and team workflows "
-"to the open-source inference platform. Deploy it in your own cloud or data "
-"center."
+"Xinference Enterprise adds active/standby high availability, centralized "
+"security and access governance, and integrated observability to the open-"
+"source inference platform. Deploy it in your own cloud or data center."
 msgstr ""
-"Xinference Enterprise ajoute la mise à l’échelle automatique, la haute "
-"disponibilité et des workflows d’équipe à la plateforme d’inférence open "
-"source. Déployez-la dans votre propre cloud ou centre de données."
+"Xinference Enterprise ajoute la haute disponibilité actif/secours, une gestion"
+" centralisée de la sécurité et des accès, et une observabilité intégrée à la "
+"plateforme d’inférence open source. Déployez-la dans votre propre cloud ou "
+"centre de données."
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:9
+#: ../../source/enterprise.rst:10
 msgid ""
 "Enterprise includes the SaaS edition as a delivery option for larger "
 "deployments."
@@ -38,111 +39,110 @@ msgstr ""
 "Enterprise inclut l’édition SaaS comme option de livraison pour les "
 "déploiements de grande taille."
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:12
+#: ../../source/enterprise.rst:13
 msgid "Open source and Enterprise"
 msgstr "Open source et Enterprise"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:21
+#: ../../source/enterprise.rst:22
 msgid "Capability"
 msgstr "Fonctionnalité"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:22
+#: ../../source/enterprise.rst:23
 msgid "Open source"
 msgstr "Open source"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:23
+#: ../../source/enterprise.rst:24
 msgid "Enterprise"
 msgstr "Enterprise"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:24
-msgid "Autoscaling with GPU pools and replica bounds"
-msgstr "Mise à l’échelle automatique avec pools GPU et limites de répliques"
+#: ../../source/enterprise.rst:25
+msgid "Active/standby control plane and automatic failover"
+msgstr "Plan de contrôle actif/secours et basculement automatique"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:25
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:28
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:31
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:34
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:37
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:40
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:43
+#: ../../source/enterprise.rst:26 ../../source/enterprise.rst:29
+#: ../../source/enterprise.rst:32 ../../source/enterprise.rst:35
+#: ../../source/enterprise.rst:38 ../../source/enterprise.rst:41
+#: ../../source/enterprise.rst:44 ../../source/enterprise.rst:47
 msgid "|not-included|"
 msgstr "|not-included|"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:113
+#: ../../source/enterprise.rst:129
 msgid "Not included"
 msgstr "Non inclus"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:26
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:29
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:32
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:35
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:38
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:41
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:44
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:46
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:47
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:49
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:50
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:52
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:53
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:55
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:56
+#: ../../source/enterprise.rst:27 ../../source/enterprise.rst:30
+#: ../../source/enterprise.rst:33 ../../source/enterprise.rst:36
+#: ../../source/enterprise.rst:39 ../../source/enterprise.rst:42
+#: ../../source/enterprise.rst:45 ../../source/enterprise.rst:48
+#: ../../source/enterprise.rst:50 ../../source/enterprise.rst:51
+#: ../../source/enterprise.rst:53 ../../source/enterprise.rst:54
+#: ../../source/enterprise.rst:56 ../../source/enterprise.rst:57
+#: ../../source/enterprise.rst:59 ../../source/enterprise.rst:60
+#: ../../source/enterprise.rst:62 ../../source/enterprise.rst:63
 msgid "|included|"
 msgstr "|included|"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:107
+#: ../../source/enterprise.rst:123
 msgid "Included"
 msgstr "Inclus"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:27
-msgid "Automatic Supervisor failover"
-msgstr "Basculement automatique du Supervisor"
+#: ../../source/enterprise.rst:28
+msgid "Centralized roles and page/API permissions"
+msgstr "Gestion centralisée des rôles et autorisations de page/API"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:30
-msgid "Reusable roles and page permissions"
-msgstr "Rôles et autorisations de page"
+#: ../../source/enterprise.rst:31
+msgid "Enterprise SSO and account binding"
+msgstr "SSO d’entreprise et association de comptes"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:33
-msgid "Google / Feilian SSO account binding"
-msgstr "Association de comptes SSO Google/Feilian"
+#: ../../source/enterprise.rst:34
+msgid "Inference tracing and usage analytics console"
+msgstr "Console de traces d’inférence et d’analyse de l’utilisation"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:36
+#: ../../source/enterprise.rst:37
+msgid "Autoscaling with GPU pools and replica bounds"
+msgstr "Mise à l’échelle automatique avec pools GPU et limites de répliques"
+
+#: ../../source/enterprise.rst:40
 msgid "MySQL / PostgreSQL / DM8"
 msgstr "MySQL / PostgreSQL / DM8"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:39
+#: ../../source/enterprise.rst:43
 msgid "OpenAI-compatible Batch / Files APIs"
 msgstr "API Batch / Files compatibles avec OpenAI"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:42
+#: ../../source/enterprise.rst:46
 msgid "Fine-tuning jobs and checkpoint resume"
 msgstr "Affinage et reprise depuis un point de contrôle"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:45
+#: ../../source/enterprise.rst:49
 msgid "Multi-engine, heterogeneous and distributed serving"
 msgstr "Plusieurs moteurs, matériel hétérogène et inférence distribuée"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:48
+#: ../../source/enterprise.rst:52
 msgid "Web UI / CLI / OpenAI-compatible APIs"
 msgstr "Web UI / CLI / API compatibles avec OpenAI"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:51
-msgid "Accounts / API keys / OIDC / audit logs"
-msgstr "Comptes / clés API / OIDC / journaux d’audit"
+#: ../../source/enterprise.rst:55
+msgid "Accounts / API keys / OIDC login"
+msgstr "Comptes / clés API / connexion OIDC"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:54
+#: ../../source/enterprise.rst:58
+msgid "Metrics / logs / audit / OpenTelemetry export"
+msgstr "Métriques / journaux / audit / export OpenTelemetry"
+
+#: ../../source/enterprise.rst:61
 msgid "Online manual replica scaling"
 msgstr "Ajustement manuel des répliques en ligne"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:58
+#: ../../source/enterprise.rst:65
 msgid "|included| Included · |not-included| Not included"
 msgstr "|included| Inclus · |not-included| Non inclus"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:0
+#: ../../source/enterprise.rst:0
 msgid "Scope and deployment requirements"
 msgstr "Périmètre et conditions de déploiement"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:62
+#: ../../source/enterprise.rst:69
 msgid ""
 "Comparison covers built-in edition features. Model, engine, and hardware "
 "availability depends on the deployment."
@@ -150,7 +150,7 @@ msgstr ""
 "La comparaison porte sur les fonctions intégrées aux éditions. Les modèles, "
 "moteurs et matériels disponibles dépendent du déploiement."
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:64
+#: ../../source/enterprise.rst:71
 msgid ""
 "Autoscaling is available for supported embedding, reranking, image, video, and"
 " audio model/engine combinations. Configure GPU resources, replica bounds, and"
@@ -163,20 +163,43 @@ msgstr ""
 "à l’échelle. La politique actuelle utilise un placement automatique et un GPU "
 "par réplique."
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:68
+#: ../../source/enterprise.rst:75
 msgid ""
-"High availability is opt-in and requires configured candidates, a shared "
-"database, and a load balancer or virtual IP. It covers Supervisor takeover for"
-" supported deployments; it does not replay requests or recover a failed "
-"Worker."
+"High availability uses active/standby candidates with database-backed leader "
+"election and fencing. Supported running models on healthy Workers can remain "
+"loaded during takeover. Enable it with a shared database and a load balancer "
+"or virtual IP; it does not replay requests or recover a failed Worker."
 msgstr ""
-"La haute disponibilité doit être activée et nécessite des candidats "
-"configurés, une base de données partagée et un répartiteur de charge ou une IP"
-" virtuelle. Elle couvre la reprise du Supervisor pour les déploiements "
-"compatibles ; elle ne rejoue pas les requêtes et ne rétablit pas un Worker "
-"défaillant."
+"La haute disponibilité utilise des candidats actif/secours avec élection du "
+"leader et isolation des anciens contrôleurs coordonnées par la base de "
+"données. Les modèles compatibles sur les Workers sains peuvent rester chargés "
+"pendant la reprise. Activez-la avec une base de données partagée et un "
+"répartiteur de charge ou une IP virtuelle. Elle ne rejoue pas les requêtes et "
+"ne rétablit pas un Worker défaillant."
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:72
+#: ../../source/enterprise.rst:80
+msgid ""
+"Enterprise security and access governance combines centrally managed roles, "
+"page/API permissions and SSO account bindings. Monitoring and tracing "
+"connection credentials are encrypted and access is permission-checked."
+msgstr ""
+"La gestion de la sécurité et des accès Enterprise combine des rôles "
+"centralisés, des autorisations de page/API et des associations de comptes SSO."
+" Les identifiants des connexions de supervision et de traçage sont chiffrés, "
+"et leur accès est soumis à une vérification des autorisations."
+
+#: ../../source/enterprise.rst:84
+msgid ""
+"Integrated observability adds an inference trace browser and dashboards for "
+"request latency, errors and reported token usage. Configure the supported "
+"monitoring and tracing integrations to enable these views."
+msgstr ""
+"L’observabilité intégrée ajoute un navigateur de traces d’inférence et des "
+"tableaux de bord de latence, d’erreurs et d’utilisation déclarée des tokens. "
+"Configurez les intégrations de supervision et de traçage compatibles pour "
+"activer ces vues."
+
+#: ../../source/enterprise.rst:88
 msgid ""
 "Fine-tuning requires a separately configured training environment on selected "
 "Workers. Supported training methods and hardware depend on the deployment. "
@@ -187,11 +210,11 @@ msgstr ""
 " du déploiement. Les extensions Enterprise nécessitent une licence "
 "commerciale."
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:77
+#: ../../source/enterprise.rst:93
 msgid "Hosted inference services"
 msgstr "Services d’inférence hébergés"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:79
+#: ../../source/enterprise.rst:95
 msgid ""
 "Use a hosted OpenAI-compatible API when you want to call models without "
 "operating inference infrastructure. The following services have different "
@@ -201,43 +224,43 @@ msgstr ""
 " exploiter l’infrastructure d’inférence. Les services suivants ont des "
 "opérateurs et des lieux d’hébergement distincts."
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:88
+#: ../../source/enterprise.rst:104
 msgid "Service"
 msgstr "Service"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:89
+#: ../../source/enterprise.rst:105
 msgid "Operator"
 msgstr "Opérateur"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:90
+#: ../../source/enterprise.rst:106
 msgid "Hosting location"
 msgstr "Lieu d’hébergement"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:91
+#: ../../source/enterprise.rst:107
 msgid "`Xinference Model API <https://xinference.co>`_"
 msgstr "`Xinference Model API <https://xinference.co>`_"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:92
+#: ../../source/enterprise.rst:108
 msgid "Operated by the Xinference team."
 msgstr "Exploité par l’équipe Xinference."
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:93
+#: ../../source/enterprise.rst:109
 msgid "Australia"
 msgstr "Australie"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:94
+#: ../../source/enterprise.rst:110
 msgid "`Tuas AI <https://tuas.ai>`_"
 msgstr "`Tuas AI <https://tuas.ai>`_"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:95
+#: ../../source/enterprise.rst:111
 msgid "Operated and managed by Tuas AI, powered by Xinference."
 msgstr "Exploité et géré par Tuas AI, powered by Xinference."
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:96
+#: ../../source/enterprise.rst:112
 msgid "Singapore"
 msgstr "Singapour"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:98
+#: ../../source/enterprise.rst:114
 msgid ""
 "Xinference Cloud also offers managed dedicated deployments. Contact the "
 "Xinference team to discuss a dedicated deployment and its hosting location."
@@ -246,11 +269,11 @@ msgstr ""
 "l’équipe Xinference pour discuter d’un déploiement dédié et de son lieu "
 "d’hébergement."
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:102
+#: ../../source/enterprise.rst:118
 msgid "Contact"
 msgstr "Contact"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:104
+#: ../../source/enterprise.rst:120
 msgid ""
 "For Enterprise licensing, deployment options, and support, visit the "
 "`Enterprise overview <https://xinference.co/enterprise.html>`_ or email "

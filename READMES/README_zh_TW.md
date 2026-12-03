@@ -151,22 +151,24 @@ Xinference 支援不同引擎的副本在同一模型 ID 下同時提供服務�
 
 ### Xinference Enterprise
 
-Xinference 企業版以開源推論平台為基礎，加入自動擴縮容、高可用性與團隊工作流程，可部署於自有雲端或資料中心。
+Xinference 企業版面向正式營運環境，重點提供主備高可用性、安全與權限治理、統一可觀測能力，可部署於自有雲端或資料中心。
 
 企業版包含 SaaS 版本，可作為較大規模部署的交付形態。
 
 | 能力 | 開源版 | **企業版** |
 | --- | :---: | :---: |
+| **控制平面主備高可用性與自動接管** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **角色與頁面／API 權限統一管理** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **企業單一登入（SSO）與帳號綁定** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **推論追蹤與用量分析主控台** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
 | **自動擴縮容（GPU 池／副本上下限）** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
-| **Supervisor 自動容錯移轉** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
-| **角色與頁面權限管理** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
-| **Google／飛連 SSO 帳號綁定** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
 | **MySQL／PostgreSQL／達夢 DM8** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
 | **相容 OpenAI 的 Batch／Files API** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
 | **微調工作與檢查點續訓** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
 | 多引擎／異質硬體／分散式推論 | ![包含][compare-supported] | ![包含][compare-supported] |
 | Web UI／CLI／OpenAI 相容 API | ![包含][compare-supported] | ![包含][compare-supported] |
-| 帳號／API Key／OIDC／稽核日誌 | ![包含][compare-supported] | ![包含][compare-supported] |
+| 帳號／API Key／OIDC 登入 | ![包含][compare-supported] | ![包含][compare-supported] |
+| 指標／日誌／稽核／OpenTelemetry 匯出 | ![包含][compare-supported] | ![包含][compare-supported] |
 | 線上手動增減副本 | ![包含][compare-supported] | ![包含][compare-supported] |
 
 ![包含][compare-supported] 包含 · ![未包含][compare-undocumented] 未包含
@@ -178,7 +180,11 @@ Xinference 企業版以開源推論平台為基礎，加入自動擴縮容、高
 
 自動擴縮容適用於受支援的嵌入、重排序、影像、影片及音訊模型／引擎組合。須設定 GPU 資源、副本上下限及擴縮容閾值。目前策略使用自動排程，每個副本使用一張 GPU。
 
-高可用性須主動啟用，並設定候選節點、共用資料庫及負載平衡器或虛擬 IP。其範圍是受支援部署中的 Supervisor 接管，不會重播請求或復原故障的 Worker。
+高可用性採用主備候選節點，透過資料庫租約選主並隔離失效控制者。接管時，健康 Worker 上受支援的模型程序可維持載入狀態。須主動啟用，並設定共用資料庫及負載平衡器或虛擬 IP；不會重播請求或復原故障的 Worker。
+
+企業安全與權限治理包括集中管理的角色、頁面／API 授權及 SSO 帳號綁定。監控與追蹤連線憑證加密儲存，存取受權限控制。
+
+統一可觀測能力提供推論請求追蹤介面，以及請求耗時、錯誤與模型回報的 Token 用量分析。須設定受支援的監控與追蹤整合。
 
 微調需要在選定的 Worker 上另行設定訓練環境。支援的訓練方法與硬體取決於部署。企業擴充功能需要商業授權。
 

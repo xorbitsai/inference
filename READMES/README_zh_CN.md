@@ -152,22 +152,24 @@ Xinference 支持不同引擎的副本在同一模型 ID 下同时提供服务�
 
 ### Xinference 企业版
 
-Xinference 企业版在开源推理平台基础上，增加自动扩缩容、高可用和团队工作流，可部署在自有云或数据中心。
+Xinference 企业版面向生产环境，重点提供主备高可用、安全与权限治理、统一可观测能力，可部署在自有云或数据中心。
 
 企业版包含 SaaS 版本，可作为较大规模部署的交付形态。
 
 | 能力 | 开源版 | **企业版** |
 | --- | :---: | :---: |
+| **控制平面主备高可用与自动接管** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **角色与页面／API 权限统一管理** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **企业单点登录（SSO）与账号绑定** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **推理追踪与用量分析控制台** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
 | **自动扩缩容（GPU 池／副本上下限）** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
-| **Supervisor 自动故障切换** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
-| **角色与页面权限管理** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
-| **Google／飞连 SSO 账号绑定** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
 | **MySQL／PostgreSQL／达梦 DM8** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
 | **兼容 OpenAI 的 Batch／Files API** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
 | **微调任务与断点续训** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
 | 多引擎／异构硬件／分布式推理 | ![包含][compare-supported] | ![包含][compare-supported] |
 | Web UI／CLI／OpenAI 兼容 API | ![包含][compare-supported] | ![包含][compare-supported] |
-| 账号／API Key／OIDC／审计日志 | ![包含][compare-supported] | ![包含][compare-supported] |
+| 账号／API Key／OIDC 登录 | ![包含][compare-supported] | ![包含][compare-supported] |
+| 指标／日志／审计／OpenTelemetry 导出 | ![包含][compare-supported] | ![包含][compare-supported] |
 | 在线手动增减副本 | ![包含][compare-supported] | ![包含][compare-supported] |
 
 ![包含][compare-supported] 包含 · ![未包含][compare-undocumented] 未包含
@@ -179,7 +181,11 @@ Xinference 企业版在开源推理平台基础上，增加自动扩缩容、高
 
 自动扩缩容适用于受支持的文本嵌入、重排、图像、视频和音频模型／引擎组合。需配置 GPU 资源、副本上下限和扩缩容阈值。当前策略使用自动调度，每个副本使用一张 GPU。
 
-高可用需主动启用，并配置候选节点、共享数据库和负载均衡器或虚拟 IP。它负责受支持部署中的 Supervisor 接管，不会重放请求或恢复已故障的 Worker。
+高可用采用主备候选节点，通过数据库租约选主并隔离失效控制者。接管时，健康 Worker 上受支持的模型进程可保持加载。需主动启用并配置共享数据库及负载均衡器或虚拟 IP；不会重放请求或恢复已故障的 Worker。
+
+企业安全与权限治理包括集中管理的角色、页面／API 授权和 SSO 账号绑定。监控与追踪连接凭据加密保存，访问受权限控制。
+
+统一可观测能力提供推理请求追踪界面，以及请求耗时、错误和模型返回的 Token 用量分析。需要配置受支持的监控与追踪集成。
 
 微调需要在选定 Worker 上单独配置训练环境。支持的训练方法和硬件取决于部署。企业扩展需要商业许可证。
 

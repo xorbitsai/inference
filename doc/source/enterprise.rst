@@ -3,8 +3,9 @@
 Enterprise and hosted services
 ==============================
 
-Xinference Enterprise adds autoscaling, high availability, and team workflows to the
-open-source inference platform. Deploy it in your own cloud or data center.
+Xinference Enterprise adds active/standby high availability, centralized security and access
+governance, and integrated observability to the open-source inference platform. Deploy it in
+your own cloud or data center.
 
 Enterprise includes the SaaS edition as a delivery option for larger deployments.
 
@@ -21,16 +22,19 @@ Open source and Enterprise
       * - Capability
         - Open source
         - Enterprise
+      * - Active/standby control plane and automatic failover
+        - |not-included|
+        - |included|
+      * - Centralized roles and page/API permissions
+        - |not-included|
+        - |included|
+      * - Enterprise SSO and account binding
+        - |not-included|
+        - |included|
+      * - Inference tracing and usage analytics console
+        - |not-included|
+        - |included|
       * - Autoscaling with GPU pools and replica bounds
-        - |not-included|
-        - |included|
-      * - Automatic Supervisor failover
-        - |not-included|
-        - |included|
-      * - Reusable roles and page permissions
-        - |not-included|
-        - |included|
-      * - Google / Feilian SSO account binding
         - |not-included|
         - |included|
       * - MySQL / PostgreSQL / DM8
@@ -48,7 +52,10 @@ Open source and Enterprise
       * - Web UI / CLI / OpenAI-compatible APIs
         - |included|
         - |included|
-      * - Accounts / API keys / OIDC / audit logs
+      * - Accounts / API keys / OIDC login
+        - |included|
+        - |included|
+      * - Metrics / logs / audit / OpenTelemetry export
         - |included|
         - |included|
       * - Online manual replica scaling
@@ -65,9 +72,18 @@ Open source and Enterprise
    model/engine combinations. Configure GPU resources, replica bounds, and scaling thresholds.
    The current policy uses automatic placement and one GPU per replica.
 
-   High availability is opt-in and requires configured candidates, a shared database, and a load
-   balancer or virtual IP. It covers Supervisor takeover for supported deployments; it does not
-   replay requests or recover a failed Worker.
+   High availability uses active/standby candidates with database-backed leader election and
+   fencing. Supported running models on healthy Workers can remain loaded during takeover.
+   Enable it with a shared database and a load balancer or virtual IP; it does not replay
+   requests or recover a failed Worker.
+
+   Enterprise security and access governance combines centrally managed roles, page/API
+   permissions and SSO account bindings. Monitoring and tracing connection credentials are
+   encrypted and access is permission-checked.
+
+   Integrated observability adds an inference trace browser and dashboards for request latency,
+   errors and reported token usage. Configure the supported monitoring and tracing integrations
+   to enable these views.
 
    Fine-tuning requires a separately configured training environment on selected Workers.
    Supported training methods and hardware depend on the deployment. Enterprise extensions require

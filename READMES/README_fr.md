@@ -151,22 +151,24 @@ Dans **Performance Tests**, choisissez un modèle de chat en service et les nive
 
 ### Xinference Enterprise
 
-Xinference Enterprise ajoute la mise à l’échelle automatique, la haute disponibilité et des workflows d’équipe à la plateforme d’inférence open source. Déployez-la dans votre propre cloud ou centre de données.
+Xinference Enterprise ajoute la haute disponibilité actif/secours, une gestion centralisée de la sécurité et des accès, et une observabilité intégrée à la plateforme d’inférence open source. Déployez-la dans votre propre cloud ou centre de données.
 
 Enterprise inclut l’édition SaaS comme option de livraison pour les déploiements de grande taille.
 
 | Fonctionnalité | Open source | **Enterprise** |
 | --- | :---: | :---: |
+| **Plan de contrôle actif/secours et basculement automatique** | ![Non inclus][compare-undocumented] | ![Inclus][compare-supported] |
+| **Gestion centralisée des rôles et autorisations de page/API** | ![Non inclus][compare-undocumented] | ![Inclus][compare-supported] |
+| **SSO d’entreprise et association de comptes** | ![Non inclus][compare-undocumented] | ![Inclus][compare-supported] |
+| **Console de traces d’inférence et d’analyse de l’utilisation** | ![Non inclus][compare-undocumented] | ![Inclus][compare-supported] |
 | **Mise à l’échelle automatique avec pools GPU et limites de répliques** | ![Non inclus][compare-undocumented] | ![Inclus][compare-supported] |
-| **Basculement automatique du Supervisor** | ![Non inclus][compare-undocumented] | ![Inclus][compare-supported] |
-| **Rôles et autorisations de page** | ![Non inclus][compare-undocumented] | ![Inclus][compare-supported] |
-| **Association de comptes SSO Google/Feilian** | ![Non inclus][compare-undocumented] | ![Inclus][compare-supported] |
 | **MySQL / PostgreSQL / DM8** | ![Non inclus][compare-undocumented] | ![Inclus][compare-supported] |
 | **API Batch / Files compatibles avec OpenAI** | ![Non inclus][compare-undocumented] | ![Inclus][compare-supported] |
 | **Affinage et reprise depuis un point de contrôle** | ![Non inclus][compare-undocumented] | ![Inclus][compare-supported] |
 | Plusieurs moteurs, matériel hétérogène et inférence distribuée | ![Inclus][compare-supported] | ![Inclus][compare-supported] |
 | Web UI / CLI / API compatibles avec OpenAI | ![Inclus][compare-supported] | ![Inclus][compare-supported] |
-| Comptes / clés API / OIDC / journaux d’audit | ![Inclus][compare-supported] | ![Inclus][compare-supported] |
+| Comptes / clés API / connexion OIDC | ![Inclus][compare-supported] | ![Inclus][compare-supported] |
+| Métriques / journaux / audit / export OpenTelemetry | ![Inclus][compare-supported] | ![Inclus][compare-supported] |
 | Ajustement manuel des répliques en ligne | ![Inclus][compare-supported] | ![Inclus][compare-supported] |
 
 ![Inclus][compare-supported] Inclus · ![Non inclus][compare-undocumented] Non inclus
@@ -178,7 +180,11 @@ La comparaison porte sur les fonctions intégrées aux éditions. Les modèles, 
 
 La mise à l’échelle automatique est disponible pour les combinaisons modèle/moteur compatibles en embeddings, reclassement, image, vidéo et audio. Configurez les ressources GPU, les limites de répliques et les seuils de mise à l’échelle. La politique actuelle utilise un placement automatique et un GPU par réplique.
 
-La haute disponibilité doit être activée et nécessite des candidats configurés, une base de données partagée et un répartiteur de charge ou une IP virtuelle. Elle couvre la reprise du Supervisor pour les déploiements compatibles ; elle ne rejoue pas les requêtes et ne rétablit pas un Worker défaillant.
+La haute disponibilité utilise des candidats actif/secours avec élection du leader et isolation des anciens contrôleurs coordonnées par la base de données. Les modèles compatibles sur les Workers sains peuvent rester chargés pendant la reprise. Activez-la avec une base de données partagée et un répartiteur de charge ou une IP virtuelle. Elle ne rejoue pas les requêtes et ne rétablit pas un Worker défaillant.
+
+La gestion de la sécurité et des accès Enterprise combine des rôles centralisés, des autorisations de page/API et des associations de comptes SSO. Les identifiants des connexions de supervision et de traçage sont chiffrés, et leur accès est soumis à une vérification des autorisations.
+
+L’observabilité intégrée ajoute un navigateur de traces d’inférence et des tableaux de bord de latence, d’erreurs et d’utilisation déclarée des tokens. Configurez les intégrations de supervision et de traçage compatibles pour activer ces vues.
 
 L’affinage nécessite un environnement d’entraînement configuré séparément sur les Workers sélectionnés. Les méthodes et le matériel pris en charge dépendent du déploiement. Les extensions Enterprise nécessitent une licence commerciale.
 

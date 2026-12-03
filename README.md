@@ -154,22 +154,24 @@ Open **Performance Tests**, pick a running chat model, and set the concurrency l
 
 ### Xinference Enterprise
 
-Xinference Enterprise adds autoscaling, high availability, and team workflows to the open-source inference platform. Deploy it in your own cloud or data center.
+Xinference Enterprise adds active/standby high availability, centralized security and access governance, and integrated observability to the open-source inference platform. Deploy it in your own cloud or data center.
 
 Enterprise includes the SaaS edition as a delivery option for larger deployments.
 
 | Capability | Open source | **Enterprise** |
 | --- | :---: | :---: |
+| **Active/standby control plane and automatic failover** | ![Not included][compare-undocumented] | ![Included][compare-supported] |
+| **Centralized roles and page/API permissions** | ![Not included][compare-undocumented] | ![Included][compare-supported] |
+| **Enterprise SSO and account binding** | ![Not included][compare-undocumented] | ![Included][compare-supported] |
+| **Inference tracing and usage analytics console** | ![Not included][compare-undocumented] | ![Included][compare-supported] |
 | **Autoscaling with GPU pools and replica bounds** | ![Not included][compare-undocumented] | ![Included][compare-supported] |
-| **Automatic Supervisor failover** | ![Not included][compare-undocumented] | ![Included][compare-supported] |
-| **Reusable roles and page permissions** | ![Not included][compare-undocumented] | ![Included][compare-supported] |
-| **Google / Feilian SSO account binding** | ![Not included][compare-undocumented] | ![Included][compare-supported] |
 | **MySQL / PostgreSQL / DM8** | ![Not included][compare-undocumented] | ![Included][compare-supported] |
 | **OpenAI-compatible Batch / Files APIs** | ![Not included][compare-undocumented] | ![Included][compare-supported] |
 | **Fine-tuning jobs and checkpoint resume** | ![Not included][compare-undocumented] | ![Included][compare-supported] |
 | Multi-engine, heterogeneous and distributed serving | ![Included][compare-supported] | ![Included][compare-supported] |
 | Web UI / CLI / OpenAI-compatible APIs | ![Included][compare-supported] | ![Included][compare-supported] |
-| Accounts / API keys / OIDC / audit logs | ![Included][compare-supported] | ![Included][compare-supported] |
+| Accounts / API keys / OIDC login | ![Included][compare-supported] | ![Included][compare-supported] |
+| Metrics / logs / audit / OpenTelemetry export | ![Included][compare-supported] | ![Included][compare-supported] |
 | Online manual replica scaling | ![Included][compare-supported] | ![Included][compare-supported] |
 
 ![Included][compare-supported] Included · ![Not included][compare-undocumented] Not included
@@ -181,7 +183,11 @@ Comparison covers built-in edition features. Model, engine, and hardware availab
 
 Autoscaling is available for supported embedding, reranking, image, video, and audio model/engine combinations. Configure GPU resources, replica bounds, and scaling thresholds. The current policy uses automatic placement and one GPU per replica.
 
-High availability is opt-in and requires configured candidates, a shared database, and a load balancer or virtual IP. It covers Supervisor takeover for supported deployments; it does not replay requests or recover a failed Worker.
+High availability uses active/standby candidates with database-backed leader election and fencing. Supported running models on healthy Workers can remain loaded during takeover. Enable it with a shared database and a load balancer or virtual IP; it does not replay requests or recover a failed Worker.
+
+Enterprise security and access governance combines centrally managed roles, page/API permissions and SSO account bindings. Monitoring and tracing connection credentials are encrypted and access is permission-checked.
+
+Integrated observability adds an inference trace browser and dashboards for request latency, errors and reported token usage. Configure the supported monitoring and tracing integrations to enable these views.
 
 Fine-tuning requires a separately configured training environment on selected Workers. Supported training methods and hardware depend on the deployment. Enterprise extensions require a commercial license.
 

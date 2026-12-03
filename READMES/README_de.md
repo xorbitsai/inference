@@ -151,22 +151,24 @@ Xinference kann Replikate mit verschiedenen Engines gleichzeitig unter derselben
 
 ### Xinference Enterprise
 
-Xinference Enterprise ergänzt die Open-Source-Inferenzplattform um Autoscaling, Hochverfügbarkeit und Team-Workflows. Die Bereitstellung erfolgt in Ihrer eigenen Cloud oder Ihrem Rechenzentrum.
+Xinference Enterprise ergänzt die Open-Source-Inferenzplattform um Active/Standby-Hochverfügbarkeit, zentrale Sicherheits- und Zugriffsverwaltung sowie integrierte Observability. Die Bereitstellung erfolgt in Ihrer eigenen Cloud oder Ihrem Rechenzentrum.
 
 Enterprise umfasst die SaaS-Edition als Bereitstellungsoption für größere Installationen.
 
 | Funktion | Open Source | **Enterprise** |
 | --- | :---: | :---: |
+| **Active/Standby-Steuerungsebene mit automatischem Failover** | ![Nicht enthalten][compare-undocumented] | ![Enthalten][compare-supported] |
+| **Zentrale Rollen und Seiten-/API-Berechtigungen** | ![Nicht enthalten][compare-undocumented] | ![Enthalten][compare-supported] |
+| **Unternehmens-SSO und Kontoverknüpfung** | ![Nicht enthalten][compare-undocumented] | ![Enthalten][compare-supported] |
+| **Konsole für Inferenz-Traces und Nutzungsanalysen** | ![Nicht enthalten][compare-undocumented] | ![Enthalten][compare-supported] |
 | **Autoscaling mit GPU-Pools und Replikagrenzen** | ![Nicht enthalten][compare-undocumented] | ![Enthalten][compare-supported] |
-| **Automatisches Supervisor-Failover** | ![Nicht enthalten][compare-undocumented] | ![Enthalten][compare-supported] |
-| **Rollen und Seitenberechtigungen** | ![Nicht enthalten][compare-undocumented] | ![Enthalten][compare-supported] |
-| **Google-/Feilian-SSO-Kontoverknüpfung** | ![Nicht enthalten][compare-undocumented] | ![Enthalten][compare-supported] |
 | **MySQL / PostgreSQL / DM8** | ![Nicht enthalten][compare-undocumented] | ![Enthalten][compare-supported] |
 | **OpenAI-kompatible Batch-/Files-APIs** | ![Nicht enthalten][compare-undocumented] | ![Enthalten][compare-supported] |
 | **Fine-Tuning-Jobs und Checkpoint-Fortsetzung** | ![Nicht enthalten][compare-undocumented] | ![Enthalten][compare-supported] |
 | Mehrere Engines, heterogene Hardware und verteilte Inferenz | ![Enthalten][compare-supported] | ![Enthalten][compare-supported] |
 | Web UI / CLI / OpenAI-kompatible APIs | ![Enthalten][compare-supported] | ![Enthalten][compare-supported] |
-| Konten / API-Schlüssel / OIDC / Audit-Protokolle | ![Enthalten][compare-supported] | ![Enthalten][compare-supported] |
+| Konten / API-Schlüssel / OIDC-Anmeldung | ![Enthalten][compare-supported] | ![Enthalten][compare-supported] |
+| Metriken / Logs / Audit / OpenTelemetry-Export | ![Enthalten][compare-supported] | ![Enthalten][compare-supported] |
 | Manuelle Replikaskalierung im laufenden Betrieb | ![Enthalten][compare-supported] | ![Enthalten][compare-supported] |
 
 ![Enthalten][compare-supported] Enthalten · ![Nicht enthalten][compare-undocumented] Nicht enthalten
@@ -178,7 +180,11 @@ Verglichen werden die integrierten Funktionen der Editionen. Verfügbare Modelle
 
 Autoscaling ist für unterstützte Modell-/Engine-Kombinationen für Embeddings, Reranking, Bild, Video und Audio verfügbar. Konfigurieren Sie GPU-Ressourcen, Replikagrenzen und Skalierungsschwellen. Die aktuelle Richtlinie nutzt automatische Platzierung und eine GPU pro Replikat.
 
-Hochverfügbarkeit muss aktiviert werden und erfordert konfigurierte Kandidaten, eine gemeinsame Datenbank und einen Load Balancer oder eine virtuelle IP. Sie deckt die Supervisor-Übernahme in unterstützten Bereitstellungen ab; Anfragen werden nicht wiederholt und ausgefallene Worker nicht wiederhergestellt.
+Hochverfügbarkeit nutzt Active/Standby-Kandidaten mit datenbankgestützter Leader-Wahl und Fencing. Unterstützte laufende Modelle auf intakten Workern können während der Übernahme geladen bleiben. Aktivieren Sie die Funktion mit einer gemeinsamen Datenbank und einem Load Balancer oder einer virtuellen IP. Anfragen werden nicht wiederholt und ausgefallene Worker nicht wiederhergestellt.
+
+Die Enterprise-Sicherheits- und Zugriffsverwaltung kombiniert zentral verwaltete Rollen, Seiten-/API-Berechtigungen und SSO-Kontoverknüpfungen. Zugangsdaten für Monitoring- und Tracing-Verbindungen werden verschlüsselt gespeichert; Zugriffe werden auf Berechtigungen geprüft.
+
+Integrierte Observability ergänzt einen Inferenz-Trace-Browser und Dashboards für Anfragelatenz, Fehler und gemeldeten Tokenverbrauch. Konfigurieren Sie die unterstützten Monitoring- und Tracing-Integrationen, um diese Ansichten zu nutzen.
 
 Fine-Tuning erfordert eine separat konfigurierte Trainingsumgebung auf ausgewählten Workern. Unterstützte Trainingsmethoden und Hardware hängen von der Bereitstellung ab. Enterprise-Erweiterungen erfordern eine kommerzielle Lizenz.
 

@@ -5,7 +5,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Xinference\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-03 17:02+0800\n"
+"POT-Creation-Date: 2026-12-03 22:15+0800\n"
 "PO-Revision-Date: 2026-12-03 18:00+0800\n"
 "Last-Translator: Xinference contributors\n"
 "Language-Team: ja <LL@li.org>\n"
@@ -16,136 +16,135 @@ msgstr ""
 "Plural-Forms: nplurals=1; plural=0;\n"
 "Generated-By: Babel 2.18.0\n"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:4
+#: ../../source/enterprise.rst:4
 msgid "Enterprise and hosted services"
 msgstr "Enterprise とホスト型サービス"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:6
+#: ../../source/enterprise.rst:6
 msgid ""
-"Xinference Enterprise adds autoscaling, high availability, and team workflows "
-"to the open-source inference platform. Deploy it in your own cloud or data "
-"center."
+"Xinference Enterprise adds active/standby high availability, centralized "
+"security and access governance, and integrated observability to the open-"
+"source inference platform. Deploy it in your own cloud or data center."
 msgstr ""
 "Xinference Enterprise "
-"は、オープンソースの推論プラットフォームにオートスケーリング、高可用性、チーム向けワークフローを追加します。自社のクラウドやデータセンターに導入できます。"
+"は、オープンソースの推論プラットフォームにアクティブ／スタンバイ構成の高可用性、集中型のセキュリティ管理とアクセス制御、統合された可観測性を追加します。自社のクラウドやデータセンターに導入できます。"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:9
+#: ../../source/enterprise.rst:10
 msgid ""
 "Enterprise includes the SaaS edition as a delivery option for larger "
 "deployments."
 msgstr "Enterprise には SaaS 版も含まれ、大規模な導入時の提供形態として選択できます。"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:12
+#: ../../source/enterprise.rst:13
 msgid "Open source and Enterprise"
 msgstr "オープンソース版と Enterprise"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:21
+#: ../../source/enterprise.rst:22
 msgid "Capability"
 msgstr "機能"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:22
+#: ../../source/enterprise.rst:23
 msgid "Open source"
 msgstr "オープンソース版"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:23
+#: ../../source/enterprise.rst:24
 msgid "Enterprise"
 msgstr "Enterprise"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:24
-msgid "Autoscaling with GPU pools and replica bounds"
-msgstr "オートスケーリング（GPU プール／レプリカ数の上下限）"
+#: ../../source/enterprise.rst:25
+msgid "Active/standby control plane and automatic failover"
+msgstr "制御系のアクティブ／スタンバイ構成と自動フェイルオーバー"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:25
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:28
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:31
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:34
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:37
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:40
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:43
+#: ../../source/enterprise.rst:26 ../../source/enterprise.rst:29
+#: ../../source/enterprise.rst:32 ../../source/enterprise.rst:35
+#: ../../source/enterprise.rst:38 ../../source/enterprise.rst:41
+#: ../../source/enterprise.rst:44 ../../source/enterprise.rst:47
 msgid "|not-included|"
 msgstr "|not-included|"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:113
+#: ../../source/enterprise.rst:129
 msgid "Not included"
 msgstr "含まれない"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:26
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:29
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:32
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:35
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:38
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:41
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:44
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:46
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:47
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:49
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:50
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:52
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:53
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:55
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:56
+#: ../../source/enterprise.rst:27 ../../source/enterprise.rst:30
+#: ../../source/enterprise.rst:33 ../../source/enterprise.rst:36
+#: ../../source/enterprise.rst:39 ../../source/enterprise.rst:42
+#: ../../source/enterprise.rst:45 ../../source/enterprise.rst:48
+#: ../../source/enterprise.rst:50 ../../source/enterprise.rst:51
+#: ../../source/enterprise.rst:53 ../../source/enterprise.rst:54
+#: ../../source/enterprise.rst:56 ../../source/enterprise.rst:57
+#: ../../source/enterprise.rst:59 ../../source/enterprise.rst:60
+#: ../../source/enterprise.rst:62 ../../source/enterprise.rst:63
 msgid "|included|"
 msgstr "|included|"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:107
+#: ../../source/enterprise.rst:123
 msgid "Included"
 msgstr "含まれる"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:27
-msgid "Automatic Supervisor failover"
-msgstr "Supervisor の自動フェイルオーバー"
+#: ../../source/enterprise.rst:28
+msgid "Centralized roles and page/API permissions"
+msgstr "ロールとページ／API 権限の集中管理"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:30
-msgid "Reusable roles and page permissions"
-msgstr "ロールとページ権限の管理"
+#: ../../source/enterprise.rst:31
+msgid "Enterprise SSO and account binding"
+msgstr "企業向け SSO とアカウントの紐付け"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:33
-msgid "Google / Feilian SSO account binding"
-msgstr "Google／Feilian SSO アカウントの紐付け"
+#: ../../source/enterprise.rst:34
+msgid "Inference tracing and usage analytics console"
+msgstr "推論トレースと使用量分析コンソール"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:36
+#: ../../source/enterprise.rst:37
+msgid "Autoscaling with GPU pools and replica bounds"
+msgstr "オートスケーリング（GPU プール／レプリカ数の上下限）"
+
+#: ../../source/enterprise.rst:40
 msgid "MySQL / PostgreSQL / DM8"
 msgstr "MySQL / PostgreSQL / DM8"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:39
+#: ../../source/enterprise.rst:43
 msgid "OpenAI-compatible Batch / Files APIs"
 msgstr "OpenAI 互換 Batch／Files API"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:42
+#: ../../source/enterprise.rst:46
 msgid "Fine-tuning jobs and checkpoint resume"
 msgstr "学習ジョブとチェックポイントからの再開"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:45
+#: ../../source/enterprise.rst:49
 msgid "Multi-engine, heterogeneous and distributed serving"
 msgstr "複数エンジン／異種ハードウェア／分散推論"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:48
+#: ../../source/enterprise.rst:52
 msgid "Web UI / CLI / OpenAI-compatible APIs"
 msgstr "Web UI／CLI／OpenAI 互換 API"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:51
-msgid "Accounts / API keys / OIDC / audit logs"
-msgstr "アカウント／API キー／OIDC／監査ログ"
+#: ../../source/enterprise.rst:55
+msgid "Accounts / API keys / OIDC login"
+msgstr "アカウント／API キー／OIDC ログイン"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:54
+#: ../../source/enterprise.rst:58
+msgid "Metrics / logs / audit / OpenTelemetry export"
+msgstr "メトリクス／ログ／監査／OpenTelemetry エクスポート"
+
+#: ../../source/enterprise.rst:61
 msgid "Online manual replica scaling"
 msgstr "オンラインでの手動レプリカ増減"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:58
+#: ../../source/enterprise.rst:65
 msgid "|included| Included · |not-included| Not included"
 msgstr "|included| 含まれる · |not-included| 含まれない"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:0
+#: ../../source/enterprise.rst:0
 msgid "Scope and deployment requirements"
 msgstr "比較範囲と導入条件"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:62
+#: ../../source/enterprise.rst:69
 msgid ""
 "Comparison covers built-in edition features. Model, engine, and hardware "
 "availability depends on the deployment."
 msgstr "各エディションの組み込み機能を比較しています。対応するモデル、エンジン、ハードウェアは構成によって異なります。"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:64
+#: ../../source/enterprise.rst:71
 msgid ""
 "Autoscaling is available for supported embedding, reranking, image, video, and"
 " audio model/engine combinations. Configure GPU resources, replica bounds, and"
@@ -155,17 +154,35 @@ msgstr ""
 "オートスケーリングは、対応する埋め込み、再ランキング、画像、動画、音声のモデルとエンジンの組み合わせで利用できます。GPU "
 "リソース、レプリカ数の上下限、スケーリングのしきい値を設定します。現在のポリシーは自動配置を使用し、各レプリカに GPU を 1 基割り当てます。"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:68
+#: ../../source/enterprise.rst:75
 msgid ""
-"High availability is opt-in and requires configured candidates, a shared "
-"database, and a load balancer or virtual IP. It covers Supervisor takeover for"
-" supported deployments; it does not replay requests or recover a failed "
-"Worker."
+"High availability uses active/standby candidates with database-backed leader "
+"election and fencing. Supported running models on healthy Workers can remain "
+"loaded during takeover. Enable it with a shared database and a load balancer "
+"or virtual IP; it does not replay requests or recover a failed Worker."
 msgstr ""
-"高可用性は明示的に有効化し、候補ノード、共有データベース、ロードバランサーまたは仮想 IP を設定する必要があります。対応する構成の Supervisor "
-"引き継ぎを対象とし、リクエストの再実行や故障した Worker の復旧は行いません。"
+"高可用性はアクティブ／スタンバイの候補ノードを使い、データベースによるリーダー選出とフェンシングを行います。引き継ぎ時も、正常な Worker "
+"上の対応済みモデルは読み込み状態を維持できます。共有データベースとロードバランサーまたは仮想 IP を用意して有効化します。リクエストの再実行や故障した "
+"Worker の復旧は行いません。"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:72
+#: ../../source/enterprise.rst:80
+msgid ""
+"Enterprise security and access governance combines centrally managed roles, "
+"page/API permissions and SSO account bindings. Monitoring and tracing "
+"connection credentials are encrypted and access is permission-checked."
+msgstr ""
+"Enterprise のセキュリティ管理とアクセス制御は、ロール、ページ／API 権限、SSO "
+"アカウントの紐付けを集中管理します。監視・トレース接続の認証情報は暗号化して保存され、アクセス時に権限が確認されます。"
+
+#: ../../source/enterprise.rst:84
+msgid ""
+"Integrated observability adds an inference trace browser and dashboards for "
+"request latency, errors and reported token usage. Configure the supported "
+"monitoring and tracing integrations to enable these views."
+msgstr ""
+"統合された可観測性では、推論トレースの閲覧と、リクエスト遅延、エラー、報告されたトークン使用量のダッシュボードを提供します。利用するには、対応する監視・トレース連携を設定します。"
+
+#: ../../source/enterprise.rst:88
 msgid ""
 "Fine-tuning requires a separately configured training environment on selected "
 "Workers. Supported training methods and hardware depend on the deployment. "
@@ -174,11 +191,11 @@ msgstr ""
 "ファインチューニングには、選択した Worker "
 "上に別途設定した学習環境が必要です。対応する学習方法とハードウェアは構成によって異なります。Enterprise 拡張には商用ライセンスが必要です。"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:77
+#: ../../source/enterprise.rst:93
 msgid "Hosted inference services"
 msgstr "ホスト型推論サービス"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:79
+#: ../../source/enterprise.rst:95
 msgid ""
 "Use a hosted OpenAI-compatible API when you want to call models without "
 "operating inference infrastructure. The following services have different "
@@ -186,43 +203,43 @@ msgid ""
 msgstr ""
 "推論インフラを運用せずにモデルを呼び出すには、ホスト型の OpenAI 互換 API を利用できます。次のサービスは運営者とホスティング地域が異なります。"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:88
+#: ../../source/enterprise.rst:104
 msgid "Service"
 msgstr "サービス"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:89
+#: ../../source/enterprise.rst:105
 msgid "Operator"
 msgstr "運営者"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:90
+#: ../../source/enterprise.rst:106
 msgid "Hosting location"
 msgstr "ホスティング地域"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:91
+#: ../../source/enterprise.rst:107
 msgid "`Xinference Model API <https://xinference.co>`_"
 msgstr "`Xinference Model API <https://xinference.co>`_"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:92
+#: ../../source/enterprise.rst:108
 msgid "Operated by the Xinference team."
 msgstr "Xinference チームが直接運営。"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:93
+#: ../../source/enterprise.rst:109
 msgid "Australia"
 msgstr "オーストラリア"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:94
+#: ../../source/enterprise.rst:110
 msgid "`Tuas AI <https://tuas.ai>`_"
 msgstr "`Tuas AI <https://tuas.ai>`_"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:95
+#: ../../source/enterprise.rst:111
 msgid "Operated and managed by Tuas AI, powered by Xinference."
 msgstr "Tuas AI が運営・管理し、Xinference が技術基盤を提供します（powered by Xinference）。"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:96
+#: ../../source/enterprise.rst:112
 msgid "Singapore"
 msgstr "シンガポール"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:98
+#: ../../source/enterprise.rst:114
 msgid ""
 "Xinference Cloud also offers managed dedicated deployments. Contact the "
 "Xinference team to discuss a dedicated deployment and its hosting location."
@@ -230,11 +247,11 @@ msgstr ""
 "Xinference Cloud はマネージド専用環境も提供します。専用環境とそのホスティング地域については Xinference "
 "チームにお問い合わせください。"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:102
+#: ../../source/enterprise.rst:118
 msgid "Contact"
 msgstr "お問い合わせ"
 
-#: ../../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:104
+#: ../../source/enterprise.rst:120
 msgid ""
 "For Enterprise licensing, deployment options, and support, visit the "
 "`Enterprise overview <https://xinference.co/enterprise.html>`_ or email "

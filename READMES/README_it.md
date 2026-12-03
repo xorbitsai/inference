@@ -151,22 +151,24 @@ Apri **Performance Tests**, seleziona un modello di chat attivo e imposta i live
 
 ### Xinference Enterprise
 
-Xinference Enterprise aggiunge scalabilità automatica, alta disponibilità e flussi di lavoro per i team alla piattaforma di inferenza open source. Può essere distribuito nel proprio cloud o data center.
+Xinference Enterprise aggiunge alta disponibilità attivo/standby, gestione centralizzata di sicurezza e accessi e osservabilità integrata alla piattaforma di inferenza open source. Può essere distribuito nel proprio cloud o data center.
 
 Enterprise include l’edizione SaaS come modalità di fornitura per installazioni di maggiori dimensioni.
 
 | Funzionalità | Open source | **Enterprise** |
 | --- | :---: | :---: |
+| **Piano di controllo attivo/standby e failover automatico** | ![Non incluso][compare-undocumented] | ![Incluso][compare-supported] |
+| **Gestione centralizzata di ruoli e permessi di pagina/API** | ![Non incluso][compare-undocumented] | ![Incluso][compare-supported] |
+| **SSO aziendale e associazione degli account** | ![Non incluso][compare-undocumented] | ![Incluso][compare-supported] |
+| **Console di tracce di inferenza e analisi dell’utilizzo** | ![Non incluso][compare-undocumented] | ![Incluso][compare-supported] |
 | **Scalabilità automatica con pool GPU e limiti delle repliche** | ![Non incluso][compare-undocumented] | ![Incluso][compare-supported] |
-| **Failover automatico del Supervisor** | ![Non incluso][compare-undocumented] | ![Incluso][compare-supported] |
-| **Ruoli e permessi sulle pagine** | ![Non incluso][compare-undocumented] | ![Incluso][compare-supported] |
-| **Associazione di account SSO Google/Feilian** | ![Non incluso][compare-undocumented] | ![Incluso][compare-supported] |
 | **MySQL / PostgreSQL / DM8** | ![Non incluso][compare-undocumented] | ![Incluso][compare-supported] |
 | **API Batch / Files compatibili con OpenAI** | ![Non incluso][compare-undocumented] | ![Incluso][compare-supported] |
 | **Fine-tuning e ripresa dai checkpoint** | ![Non incluso][compare-undocumented] | ![Incluso][compare-supported] |
 | Più motori, hardware eterogeneo e inferenza distribuita | ![Incluso][compare-supported] | ![Incluso][compare-supported] |
 | Web UI / CLI / API compatibili con OpenAI | ![Incluso][compare-supported] | ![Incluso][compare-supported] |
-| Account / chiavi API / OIDC / log di audit | ![Incluso][compare-supported] | ![Incluso][compare-supported] |
+| Account / chiavi API / accesso OIDC | ![Incluso][compare-supported] | ![Incluso][compare-supported] |
+| Metriche / log / audit / esportazione OpenTelemetry | ![Incluso][compare-supported] | ![Incluso][compare-supported] |
 | Scalabilità manuale delle repliche online | ![Incluso][compare-supported] | ![Incluso][compare-supported] |
 
 ![Incluso][compare-supported] Incluso · ![Non incluso][compare-undocumented] Non incluso
@@ -178,7 +180,11 @@ Il confronto riguarda le funzioni integrate nelle edizioni. Modelli, motori e ha
 
 La scalabilità automatica è disponibile per le combinazioni supportate di modelli e motori per embedding, reranking, immagini, video e audio. Configura risorse GPU, limiti delle repliche e soglie di scalabilità. La politica attuale usa il posizionamento automatico e una GPU per replica.
 
-L’alta disponibilità va attivata e richiede candidati configurati, un database condiviso e un bilanciatore di carico o un IP virtuale. Copre il subentro del Supervisor nelle distribuzioni supportate; non ripete richieste e non ripristina un Worker guasto.
+L’alta disponibilità usa candidati attivo/standby con elezione del leader e isolamento coordinati dal database. I modelli supportati sui Worker funzionanti possono rimanere caricati durante il subentro. Attivala con un database condiviso e un bilanciatore di carico o un IP virtuale. Non ripete richieste e non ripristina un Worker guasto.
+
+La gestione di sicurezza e accessi Enterprise combina ruoli centralizzati, permessi di pagina/API e associazioni di account SSO. Le credenziali delle connessioni di monitoraggio e tracciamento sono cifrate e l’accesso è soggetto a verifica dei permessi.
+
+L’osservabilità integrata aggiunge un visualizzatore di tracce di inferenza e dashboard per latenza, errori e utilizzo dei token riportato. Configura le integrazioni di monitoraggio e tracciamento supportate per abilitare queste viste.
 
 Il fine-tuning richiede un ambiente di addestramento configurato separatamente sui Worker selezionati. Metodi e hardware supportati dipendono dalla distribuzione. Le estensioni Enterprise richiedono una licenza commerciale.
 

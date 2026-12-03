@@ -151,22 +151,24 @@ Em **Performance Tests**, selecione um modelo de chat em execução e defina os 
 
 ### Xinference Enterprise
 
-Xinference Enterprise adiciona escalonamento automático, alta disponibilidade e fluxos de equipe à plataforma de inferência de código aberto. Implante em sua própria nuvem ou data center.
+Xinference Enterprise adiciona alta disponibilidade ativo/em espera, gestão centralizada de segurança e acesso e observabilidade integrada à plataforma de inferência de código aberto. Implante em sua própria nuvem ou data center.
 
 Enterprise inclui a edição SaaS como opção de entrega para implantações de maior escala.
 
 | Recurso | Código aberto | **Enterprise** |
 | --- | :---: | :---: |
+| **Plano de controle ativo/em espera e failover automático** | ![Não incluído][compare-undocumented] | ![Incluído][compare-supported] |
+| **Gestão centralizada de papéis e permissões de página/API** | ![Não incluído][compare-undocumented] | ![Incluído][compare-supported] |
+| **SSO empresarial e vinculação de contas** | ![Não incluído][compare-undocumented] | ![Incluído][compare-supported] |
+| **Console de rastreamento de inferência e análise de uso** | ![Não incluído][compare-undocumented] | ![Incluído][compare-supported] |
 | **Escalonamento automático com pools GPU e limites de réplicas** | ![Não incluído][compare-undocumented] | ![Incluído][compare-supported] |
-| **Failover automático do Supervisor** | ![Não incluído][compare-undocumented] | ![Incluído][compare-supported] |
-| **Papéis e permissões de página** | ![Não incluído][compare-undocumented] | ![Incluído][compare-supported] |
-| **Vinculação de contas SSO Google/Feilian** | ![Não incluído][compare-undocumented] | ![Incluído][compare-supported] |
 | **MySQL / PostgreSQL / DM8** | ![Não incluído][compare-undocumented] | ![Incluído][compare-supported] |
 | **APIs Batch / Files compatíveis com OpenAI** | ![Não incluído][compare-undocumented] | ![Incluído][compare-supported] |
 | **Ajuste fino e retomada de checkpoints** | ![Não incluído][compare-undocumented] | ![Incluído][compare-supported] |
 | Vários mecanismos, hardware heterogêneo e inferência distribuída | ![Incluído][compare-supported] | ![Incluído][compare-supported] |
 | Web UI / CLI / APIs compatíveis com OpenAI | ![Incluído][compare-supported] | ![Incluído][compare-supported] |
-| Contas / chaves API / OIDC / logs de auditoria | ![Incluído][compare-supported] | ![Incluído][compare-supported] |
+| Contas / chaves API / login OIDC | ![Incluído][compare-supported] | ![Incluído][compare-supported] |
+| Métricas / logs / auditoria / exportação OpenTelemetry | ![Incluído][compare-supported] | ![Incluído][compare-supported] |
 | Escalonamento manual de réplicas online | ![Incluído][compare-supported] | ![Incluído][compare-supported] |
 
 ![Incluído][compare-supported] Incluído · ![Não incluído][compare-undocumented] Não incluído
@@ -178,7 +180,11 @@ A comparação abrange os recursos integrados às edições. Os modelos, mecanis
 
 O escalonamento automático está disponível para combinações compatíveis de modelos e mecanismos de embeddings, reranqueamento, imagem, vídeo e áudio. Configure recursos GPU, limites de réplicas e limiares de escalonamento. A política atual usa posicionamento automático e uma GPU por réplica.
 
-A alta disponibilidade deve ser ativada e requer candidatos configurados, banco de dados compartilhado e balanceador de carga ou IP virtual. Ela cobre a transferência do Supervisor em implantações compatíveis; não repete solicitações nem recupera um Worker com falha.
+A alta disponibilidade usa candidatos ativo/em espera com eleição de líder e isolamento coordenados pelo banco de dados. Modelos compatíveis em Workers saudáveis podem permanecer carregados durante a transferência. Ative com um banco de dados compartilhado e um balanceador de carga ou IP virtual. Não repete solicitações nem recupera um Worker com falha.
+
+A gestão de segurança e acesso Enterprise combina papéis centralizados, permissões de página/API e vinculação de contas SSO. As credenciais de conexão de monitoramento e rastreamento são armazenadas com criptografia, e o acesso exige verificação de permissões.
+
+A observabilidade integrada adiciona um visualizador de rastreamento de inferência e painéis de latência, erros e uso de tokens informado. Configure as integrações de monitoramento e rastreamento compatíveis para habilitar essas visualizações.
 
 O ajuste fino requer um ambiente de treinamento configurado separadamente nos Workers selecionados. Os métodos e o hardware compatíveis dependem da implantação. As extensões Enterprise exigem licença comercial.
 
