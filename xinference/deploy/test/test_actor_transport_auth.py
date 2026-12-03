@@ -160,7 +160,8 @@ async def test_actor_transport_authentication(authenticated_cluster):
     response = requests.get(f"{endpoint}/v1/models", timeout=10)
     response.raise_for_status()
     assert response.json()["data"] == []
-    worker = await xo.actor_ref(address=worker_address, uid=WorkerActor.default_uid())
+    # Use TCP even if an in-process test previously used the same address.
+    worker = xo.ActorRef(worker_address, WorkerActor.default_uid())
     if mode == "distributed":
         pid, configured = await worker.launch_probe()
         assert pid != os.getpid()

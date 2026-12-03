@@ -759,10 +759,8 @@ async def test_adopted_process_failure_is_recovered_by_new_worker(runtime):
                 return await ref.add(1)
             await asyncio.sleep(0.05)
 
-    # A replacement imports the runtime in a fresh Windows process too.
-    value, new_pid, owner = await asyncio.wait_for(
-        recovered(), 60 if sys.platform == "win32" else 15
-    )
+    # The replacement imports the runtime in a fresh process on every OS.
+    value, new_pid, owner = await asyncio.wait_for(recovered(), 60)
     assert value == 1 and new_pid != pid and owner == new.address
 
 

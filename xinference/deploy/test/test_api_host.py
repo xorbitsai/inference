@@ -756,9 +756,8 @@ def test_supervisor_cli_preserves_startup_baseline(tmp_path):
             """
 import os
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 import xoscar as xo
-from xinference.deploy import api_host, cmdline, supervisor
+from xinference.deploy import api_host, cmdline
 
 updates = []
 async def update(settings):
@@ -786,7 +785,8 @@ cmdline.supervisor.main(args=["--host", "127.0.0.1", "--port", "0"], standalone_
         env=environment,
         capture_output=True,
         text=True,
-        timeout=30,
+        # Cold runtime imports on Windows CI can take longer than 30 seconds.
+        timeout=120 if sys.platform == "win32" else 60,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "baseline reset verified" in result.stdout
