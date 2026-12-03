@@ -162,7 +162,7 @@ Enterprise에는 대규모 배포를 위한 제공 방식으로 SaaS 버전도 �
 | **기업용 SSO 및 계정 연결** | ![미포함][compare-undocumented] | ![포함][compare-supported] |
 | **추론 추적 및 사용량 분석 콘솔** | ![미포함][compare-undocumented] | ![포함][compare-supported] |
 | **자동 확장·축소(GPU 풀／레플리카 수 범위)** | ![미포함][compare-undocumented] | ![포함][compare-supported] |
-| **MySQL / PostgreSQL / DM8** | ![미포함][compare-undocumented] | ![포함][compare-supported] |
+| **다양한 데이터베이스 백엔드 지원** | ![미포함][compare-undocumented] | ![포함][compare-supported] |
 | **OpenAI 호환 Batch／Files API** | ![미포함][compare-undocumented] | ![포함][compare-supported] |
 | **파인튜닝 작업 및 체크포인트 재개** | ![미포함][compare-undocumented] | ![포함][compare-supported] |
 | 다중 엔진／이기종 하드웨어／분산 추론 | ![포함][compare-supported] | ![포함][compare-supported] |

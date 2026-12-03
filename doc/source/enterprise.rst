@@ -37,7 +37,7 @@ Open source and Enterprise
       * - Autoscaling with GPU pools and replica bounds
         - |not-included|
         - |included|
-      * - MySQL / PostgreSQL / DM8
+      * - Multiple database backends
         - |not-included|
         - |included|
       * - OpenAI-compatible Batch / Files APIs

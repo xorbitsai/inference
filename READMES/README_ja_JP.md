@@ -162,7 +162,7 @@ Enterprise には SaaS 版も含まれ、大規模な導入時の提供形態と
 | **企業向け SSO とアカウントの紐付け** | ![含まれない][compare-undocumented] | ![含まれる][compare-supported] |
 | **推論トレースと使用量分析コンソール** | ![含まれない][compare-undocumented] | ![含まれる][compare-supported] |
 | **オートスケーリング（GPU プール／レプリカ数の上下限）** | ![含まれない][compare-undocumented] | ![含まれる][compare-supported] |
-| **MySQL / PostgreSQL / DM8** | ![含まれない][compare-undocumented] | ![含まれる][compare-supported] |
+| **複数のデータベースバックエンド** | ![含まれない][compare-undocumented] | ![含まれる][compare-supported] |
 | **OpenAI 互換 Batch／Files API** | ![含まれない][compare-undocumented] | ![含まれる][compare-supported] |
 | **学習ジョブとチェックポイントからの再開** | ![含まれない][compare-undocumented] | ![含まれる][compare-supported] |
 | 複数エンジン／異種ハードウェア／分散推論 | ![含まれる][compare-supported] | ![含まれる][compare-supported] |

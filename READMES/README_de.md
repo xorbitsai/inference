@@ -162,7 +162,7 @@ Enterprise umfasst die SaaS-Edition als Bereitstellungsoption für größere Ins
 | **Unternehmens-SSO und Kontoverknüpfung** | ![Nicht enthalten][compare-undocumented] | ![Enthalten][compare-supported] |
 | **Konsole für Inferenz-Traces und Nutzungsanalysen** | ![Nicht enthalten][compare-undocumented] | ![Enthalten][compare-supported] |
 | **Autoscaling mit GPU-Pools und Replikagrenzen** | ![Nicht enthalten][compare-undocumented] | ![Enthalten][compare-supported] |
-| **MySQL / PostgreSQL / DM8** | ![Nicht enthalten][compare-undocumented] | ![Enthalten][compare-supported] |
+| **Unterstützung mehrerer Datenbank-Backends** | ![Nicht enthalten][compare-undocumented] | ![Enthalten][compare-supported] |
 | **OpenAI-kompatible Batch-/Files-APIs** | ![Nicht enthalten][compare-undocumented] | ![Enthalten][compare-supported] |
 | **Fine-Tuning-Jobs und Checkpoint-Fortsetzung** | ![Nicht enthalten][compare-undocumented] | ![Enthalten][compare-supported] |
 | Mehrere Engines, heterogene Hardware und verteilte Inferenz | ![Enthalten][compare-supported] | ![Enthalten][compare-supported] |

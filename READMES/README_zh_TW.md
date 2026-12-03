@@ -162,7 +162,7 @@ Xinference 企業版面向正式營運環境，重點提供主備高可用性、
 | **企業單一登入（SSO）與帳號綁定** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
 | **推論追蹤與用量分析主控台** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
 | **自動擴縮容（GPU 池／副本上下限）** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
-| **MySQL／PostgreSQL／達夢 DM8** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **多種資料庫後端支援** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
 | **相容 OpenAI 的 Batch／Files API** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
 | **微調工作與檢查點續訓** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
 | 多引擎／異質硬體／分散式推論 | ![包含][compare-supported] | ![包含][compare-supported] |

@@ -97,8 +97,8 @@ msgid "Autoscaling with GPU pools and replica bounds"
 msgstr "自动扩缩容（GPU 池／副本上下限）"
 
 #: ../../source/enterprise.rst:40
-msgid "MySQL / PostgreSQL / DM8"
-msgstr "MySQL／PostgreSQL／达梦 DM8"
+msgid "Multiple database backends"
+msgstr "多种数据库后端支持"
 
 #: ../../source/enterprise.rst:43
 msgid "OpenAI-compatible Batch / Files APIs"

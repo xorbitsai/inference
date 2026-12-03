@@ -102,8 +102,8 @@ msgid "Autoscaling with GPU pools and replica bounds"
 msgstr "Escalonamento automático com pools GPU e limites de réplicas"
 
 #: ../../source/enterprise.rst:40
-msgid "MySQL / PostgreSQL / DM8"
-msgstr "MySQL / PostgreSQL / DM8"
+msgid "Multiple database backends"
+msgstr "Suporte a vários bancos de dados"
 
 #: ../../source/enterprise.rst:43
 msgid "OpenAI-compatible Batch / Files APIs"

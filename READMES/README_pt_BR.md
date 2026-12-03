@@ -162,7 +162,7 @@ Enterprise inclui a edição SaaS como opção de entrega para implantações de
 | **SSO empresarial e vinculação de contas** | ![Não incluído][compare-undocumented] | ![Incluído][compare-supported] |
 | **Console de rastreamento de inferência e análise de uso** | ![Não incluído][compare-undocumented] | ![Incluído][compare-supported] |
 | **Escalonamento automático com pools GPU e limites de réplicas** | ![Não incluído][compare-undocumented] | ![Incluído][compare-supported] |
-| **MySQL / PostgreSQL / DM8** | ![Não incluído][compare-undocumented] | ![Incluído][compare-supported] |
+| **Suporte a vários bancos de dados** | ![Não incluído][compare-undocumented] | ![Incluído][compare-supported] |
 | **APIs Batch / Files compatíveis com OpenAI** | ![Não incluído][compare-undocumented] | ![Incluído][compare-supported] |
 | **Ajuste fino e retomada de checkpoints** | ![Não incluído][compare-undocumented] | ![Incluído][compare-supported] |
 | Vários mecanismos, hardware heterogêneo e inferência distribuída | ![Incluído][compare-supported] | ![Incluído][compare-supported] |

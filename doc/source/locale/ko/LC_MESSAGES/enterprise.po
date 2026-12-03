@@ -99,8 +99,8 @@ msgid "Autoscaling with GPU pools and replica bounds"
 msgstr "자동 확장·축소(GPU 풀／레플리카 수 범위)"
 
 #: ../../source/enterprise.rst:40
-msgid "MySQL / PostgreSQL / DM8"
-msgstr "MySQL / PostgreSQL / DM8"
+msgid "Multiple database backends"
+msgstr "다양한 데이터베이스 백엔드 지원"
 
 #: ../../source/enterprise.rst:43
 msgid "OpenAI-compatible Batch / Files APIs"

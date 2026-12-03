@@ -165,7 +165,7 @@ Enterprise includes the SaaS edition as a delivery option for larger deployments
 | **Enterprise SSO and account binding** | ![Not included][compare-undocumented] | ![Included][compare-supported] |
 | **Inference tracing and usage analytics console** | ![Not included][compare-undocumented] | ![Included][compare-supported] |
 | **Autoscaling with GPU pools and replica bounds** | ![Not included][compare-undocumented] | ![Included][compare-supported] |
-| **MySQL / PostgreSQL / DM8** | ![Not included][compare-undocumented] | ![Included][compare-supported] |
+| **Multiple database backends** | ![Not included][compare-undocumented] | ![Included][compare-supported] |
 | **OpenAI-compatible Batch / Files APIs** | ![Not included][compare-undocumented] | ![Included][compare-supported] |
 | **Fine-tuning jobs and checkpoint resume** | ![Not included][compare-undocumented] | ![Included][compare-supported] |
 | Multi-engine, heterogeneous and distributed serving | ![Included][compare-supported] | ![Included][compare-supported] |

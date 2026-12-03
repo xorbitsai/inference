@@ -163,7 +163,7 @@ Xinference 企业版面向生产环境，重点提供主备高可用、安全与
 | **企业单点登录（SSO）与账号绑定** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
 | **推理追踪与用量分析控制台** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
 | **自动扩缩容（GPU 池／副本上下限）** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
-| **MySQL／PostgreSQL／达梦 DM8** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **多种数据库后端支持** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
 | **兼容 OpenAI 的 Batch／Files API** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
 | **微调任务与断点续训** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
 | 多引擎／异构硬件／分布式推理 | ![包含][compare-supported] | ![包含][compare-supported] |
