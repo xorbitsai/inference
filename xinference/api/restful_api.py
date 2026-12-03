@@ -2204,11 +2204,9 @@ class RESTfulAPI(CancelMixin):
         if self._advanced_auth_service:
             from .oauth2.advanced.routes import register_advanced_auth_routes
 
+            # Security/rate-limit admin routes are registered by
+            # register_advanced_auth_routes; do not register them twice.
             register_advanced_auth_routes(self)
-
-            from .oauth2.advanced.security_routes import register_security_routes
-
-            register_security_routes(self)
 
             from ..constants import XINFERENCE_OIDC_ENABLED
 
@@ -5156,9 +5154,21 @@ class RESTfulAPI(CancelMixin):
             None, media_type="application/octet-stream"
         ),
     ) -> Response:
+        content_type = request.headers.get("content-type", "").split(";", 1)[0]
+        media_type = content_type.strip().lower()
         try:
-            if prompt_speech or prompt_latent:
+            if media_type == "multipart/form-data":
+                if prompt_speech is None and prompt_latent is None:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Upload a prompt_speech or prompt_latent file",
+                    )
                 f = await request.form()
+            elif media_type == "application/x-www-form-urlencoded":
+                raise HTTPException(
+                    status_code=415,
+                    detail="Expected application/json or multipart/form-data",
+                )
             else:
                 f = await request.json()
             body = SpeechRequest.parse_obj(f)
@@ -6007,9 +6017,9 @@ class RESTfulAPI(CancelMixin):
             }
 
     async def create_flexible_infer(self, request: Request) -> Response:
-        payload = await request.json()
+        payload = await _read_llm_request_body(request)
 
-        model_uid = payload.get("model")
+        model_uid: Any = payload.get("model")
         self._set_trace_model(model_uid)
         self._set_trace_model_type("flexible")
         self._check_model_access(request, model_uid, None)
@@ -7387,7 +7397,9 @@ class RESTfulAPI(CancelMixin):
             }
             return JSONResponse(content=result)
         except KeyError as e:
-            raise HTTPException(status_code=400, detail=str(e))
+            raise HTTPException(
+                status_code=404, detail=f"Request operation {request_id} not found"
+            ) from e
         except Exception as e:
             logger.error(e, exc_info=True)
             raise HTTPException(status_code=500, detail=str(e))

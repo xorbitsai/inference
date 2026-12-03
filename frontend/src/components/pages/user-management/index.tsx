@@ -19,7 +19,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { useI18n } from '@/contexts/i18n-context';
-import { getAccessToken, getRefreshToken } from '@/lib/auth-storage';
+import { getAccessToken, getRefreshToken, getAuthSnapshot } from '@/lib/auth-storage';
 import request from '@/lib/request';
 import { cn, decodeJwtPayload } from '@/lib/utils';
 import type { UserItem } from '@/types/services';
@@ -28,6 +28,11 @@ import { CreateUserDialog } from './create-user-dialog';
 import { EditPermissionsDialog } from './edit-permissions-dialog';
 import { PermissionBadges } from './permissions';
 import type { UserManagementProps } from './authorization';
+
+function userIdFromToken(token?: string): number | null {
+  const userId = Number(decodeJwtPayload(token)?.user_id);
+  return Number.isSafeInteger(userId) && userId > 0 ? userId : null;
+}
 
 export default function UserManagement({ authorization }: UserManagementProps) {
   const { t } = useI18n();
@@ -53,13 +58,30 @@ export default function UserManagement({ authorization }: UserManagementProps) {
 
   useEffect(() => {
     const updateCurrentUser = () => {
-      const payload = decodeJwtPayload(getAccessToken()) || decodeJwtPayload(getRefreshToken());
-      const userId = Number(payload?.user_id);
-      setCurrentUserId(Number.isSafeInteger(userId) && userId > 0 ? userId : null);
+      setCurrentUserId(userIdFromToken(getAccessToken()) ?? userIdFromToken(getRefreshToken()));
     };
     updateCurrentUser();
+    const updateVisibleUser = () => {
+      if (document.visibilityState === 'visible') updateCurrentUser();
+    };
+    const updateSharedUser = (event: StorageEvent) => {
+      if (event.storageArea && event.storageArea !== window.localStorage) return;
+      if (
+        event.key === null ||
+        ['token', 'refresh_token', 'xinference_auth_session'].includes(event.key)
+      )
+        updateCurrentUser();
+    };
     window.addEventListener('xinference-auth-change', updateCurrentUser);
-    return () => window.removeEventListener('xinference-auth-change', updateCurrentUser);
+    window.addEventListener('focus', updateCurrentUser);
+    window.addEventListener('storage', updateSharedUser);
+    document.addEventListener('visibilitychange', updateVisibleUser);
+    return () => {
+      window.removeEventListener('xinference-auth-change', updateCurrentUser);
+      window.removeEventListener('focus', updateCurrentUser);
+      window.removeEventListener('storage', updateSharedUser);
+      document.removeEventListener('visibilitychange', updateVisibleUser);
+    };
   }, []);
 
   useEffect(() => {
@@ -72,13 +94,21 @@ export default function UserManagement({ authorization }: UserManagementProps) {
   );
 
   const handleToggle = async (user: UserItem) => {
-    if (user.id === currentUserId) {
-      return;
-    }
+    const auth = getAuthSnapshot();
+    const actorId = userIdFromToken(auth.accessToken);
+    setCurrentUserId(actorId);
+    if (actorId === null || user.id === actorId) return;
 
     setTogglingId(user.id);
     try {
-      await request.put(`/v1/admin/users/${user.id}`, { enabled: !user.enabled });
+      await request.put(
+        `/v1/admin/users/${user.id}`,
+        { enabled: !user.enabled },
+        {
+          _auth: auth,
+          expectedUserId: actorId,
+        }
+      );
       setUsers((prev) =>
         prev.map((item) => (item.id === user.id ? { ...item, enabled: !user.enabled } : item))
       );
@@ -221,7 +251,7 @@ export default function UserManagement({ authorization }: UserManagementProps) {
                       ) : (
                         <Switch
                           checked={user.enabled}
-                          disabled={togglingId === user.id}
+                          disabled={togglingId === user.id || currentUserId === null}
                           onChange={() => handleToggle(user)}
                         />
                       )}

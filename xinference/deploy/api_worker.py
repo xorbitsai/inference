@@ -186,7 +186,7 @@ def main():
     from .api_host import host_request
 
     baseline = asyncio.run(host_request("settings", operation="baseline"))
-    apply_system_settings(SystemSettings.from_dict(baseline))
+    apply_system_settings(SystemSettings.from_legacy_dict(baseline))
     from ..core.observability_settings_store import (
         ObservabilitySettingsStore,
         apply_observability_settings,

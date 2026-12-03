@@ -1017,3 +1017,11 @@ msgstr ""
 #: ../../source/user_guide/auth_system.rst:267
 msgid "Administrators can choose **Restart and apply** in **System Settings > Observability** to save the form and restart Supervisor followed by API while retaining model processes. The button disappears after both components have loaded the saved configuration; a failed replacement keeps the previous component serving."
 msgstr "Les administrateurs peuvent choisir **Redémarrer et appliquer** dans **Paramètres système > Observabilité** pour enregistrer le formulaire et redémarrer Supervisor puis API, tout en conservant les processus des modèles. Le bouton disparaît lorsque les deux composants ont chargé la configuration enregistrée ; si un remplacement échoue, le composant précédent continue de servir les requêtes."
+
+#: ../../source/user_guide/auth_system.rst
+msgid "Browser login sessions"
+msgstr "Sessions de connexion du navigateur"
+
+#: ../../source/user_guide/auth_system.rst
+msgid "Password and OIDC logins store credentials in ``localStorage``. Tabs on the same browser origin share them, and browser storage policy determines persistence across browser sessions. Signing out clears these shared credentials. Other tabs return to login on focus, navigation, or authenticated requests. Token lifetimes and server validation still apply; clearing browser credentials does not itself revoke other server sessions. After upgrading from ``sessionStorage``, sign in once again because existing credentials are not migrated."
+msgstr "Les connexions par mot de passe et OIDC stockent les identifiants dans ``localStorage``. Les onglets de même origine les partagent et la politique de stockage du navigateur détermine leur conservation entre sessions. La déconnexion efface ces identifiants partagés. Les autres onglets reviennent à la connexion lors du retour du focus, de la navigation ou des requêtes authentifiées. La durée de validité des jetons et la validation serveur restent applicables ; effacer les identifiants du navigateur ne révoque pas en soi les autres sessions serveur. Après la mise à niveau depuis ``sessionStorage``, reconnectez-vous une fois car les identifiants existants ne sont pas migrés."

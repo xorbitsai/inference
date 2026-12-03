@@ -211,11 +211,8 @@ msgstr ":fab:`github` Github에서 PR 제출"
 msgid "Decision"
 msgstr "의사결정"
 
-msgid "Decision Models"
-msgstr "의사결정 모델"
-
-msgid "Use text or images to answer yes-or-no questions, choose an option, or return a score."
-msgstr "텍스트나 이미지를 바탕으로 예·아니요 질문에 답하고, 옵션을 선택하거나 점수를 반환합니다."
+msgid "Learn how to make decisions from text or images."
+msgstr "텍스트나 이미지를 바탕으로 의사결정하는 방법을 알아보세요."
 
 msgid "3D"
 msgstr "3D"

@@ -6,6 +6,6 @@ d3
 d3 answers choice, yes/no, and score questions about text and up to one image through System One.
 
 
-* vLLM (pytorch, none): `vllm-sr/d3 <https://huggingface.co/vllm-sr/d3>`_
+* vLLM, MLX (pytorch, none): `vllm-sr/d3 <https://huggingface.co/vllm-sr/d3>`_
 
 * vLLM (pytorch, fp8): `vllm-sr/d3-FP8 <https://huggingface.co/vllm-sr/d3-FP8>`_

@@ -222,11 +222,8 @@ msgstr ":fab:`github` Soumettez une PR sur Github"
 msgid "Decision"
 msgstr "Décision"
 
-msgid "Decision Models"
-msgstr "Modèles de décision"
-
-msgid "Use text or images to answer yes-or-no questions, choose an option, or return a score."
-msgstr "À partir de texte ou d’images, répondez à des questions oui/non, sélectionnez une option ou attribuez un score."
+msgid "Learn how to make decisions from text or images."
+msgstr "Découvrez comment prendre des décisions à partir de texte ou d’images."
 
 msgid "3D"
 msgstr "3D"

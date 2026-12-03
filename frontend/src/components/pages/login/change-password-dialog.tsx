@@ -1,8 +1,8 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { isAxiosError } from 'axios';
+import { isAxiosError, isCancel } from 'axios';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -18,14 +18,20 @@ import { Input } from '@/components/ui/input';
 import { useI18n } from '@/contexts/i18n-context';
 import { useForm } from '@/hooks/use-form';
 import request from '@/lib/request';
-import { getApiUrl } from '@/lib/utils';
+import { getAuthSnapshot } from '@/lib/auth-storage';
+import { decodeJwtPayload, getApiUrl } from '@/lib/utils';
+
+interface DialogOwner {
+  session?: string;
+  userId: number | null;
+}
 
 interface ChangePasswordDialogProps {
   open: boolean;
   userId: number | null;
-  onChanged: () => void;
+  onChanged: (session: string | undefined) => void | Promise<void>;
   forced?: boolean;
-  onCancel?: () => void;
+  onCancel?: (session: string | undefined) => void;
 }
 
 export function ChangePasswordDialog({
@@ -37,14 +43,65 @@ export function ChangePasswordDialog({
 }: ChangePasswordDialogProps) {
   const { t } = useI18n();
   const [form] = useForm();
-  const [loading, setLoading] = useState(false);
+  const [loadingOwner, setLoadingOwner] = useState<DialogOwner | null>(null);
   const [passwordMinLength, setPasswordMinLength] = useState(8);
+
+  const ownerRef = useRef<DialogOwner | null>(null);
+  const loading = loadingOwner !== null && loadingOwner === ownerRef.current;
+  const onCancelRef = useRef(onCancel);
+  onCancelRef.current = onCancel;
+  const ownsSession = useCallback((owner: DialogOwner) => {
+    const auth = getAuthSnapshot();
+    return (
+      Boolean(auth.accessToken) &&
+      auth.session === owner.session &&
+      Number(decodeJwtPayload(auth.accessToken)?.user_id) === owner.userId
+    );
+  }, []);
+  const dismiss = useCallback(
+    (owner: DialogOwner) => {
+      // An old response must not close or reset a newly opened form.
+      if (ownerRef.current !== owner) return;
+      ownerRef.current = null;
+      setLoadingOwner((current) => (current === owner ? null : current));
+      form.resetFields();
+      onCancelRef.current?.(owner.session);
+    },
+    [form]
+  );
+  useEffect(() => {
+    if (!open) {
+      ownerRef.current = null;
+      setLoadingOwner(null);
+      return;
+    }
+    const owner = (ownerRef.current ??= { session: getAuthSnapshot().session, userId });
+    setLoadingOwner((current) => (current === owner ? current : null));
+    const reconcile = () => {
+      if (owner.userId !== userId || !ownsSession(owner)) dismiss(owner);
+    };
+    const reconcileVisible = () => {
+      if (document.visibilityState === 'visible') reconcile();
+    };
+    reconcile();
+    window.addEventListener('focus', reconcile);
+    window.addEventListener('xinference-auth-change', reconcile);
+    window.addEventListener('storage', reconcile);
+    document.addEventListener('visibilitychange', reconcileVisible);
+    return () => {
+      if (ownerRef.current === owner) ownerRef.current = null;
+      window.removeEventListener('focus', reconcile);
+      window.removeEventListener('xinference-auth-change', reconcile);
+      window.removeEventListener('storage', reconcile);
+      document.removeEventListener('visibilitychange', reconcileVisible);
+    };
+  }, [open, userId, ownsSession, dismiss]);
 
   useEffect(() => {
     if (open) {
       form.resetFields();
     }
-  }, [form, open]);
+  }, [form, open, userId]);
 
   useEffect(() => {
     if (!open) return;
@@ -65,9 +122,14 @@ export function ChangePasswordDialog({
   }, [open]);
 
   const handleChangePassword = async (values: Record<string, unknown>) => {
-    if (userId == null) return;
+    const owner = ownerRef.current;
+    if (userId == null || !owner) return;
+    if (owner.userId !== userId || !ownsSession(owner)) {
+      dismiss(owner);
+      return;
+    }
 
-    setLoading(true);
+    setLoadingOwner(owner);
     try {
       await request.put(
         `/v1/admin/users/${userId}/password`,
@@ -75,22 +137,37 @@ export function ChangePasswordDialog({
           new_password: values.new_password,
           current_password: values.current_password,
         },
-        { suppressGlobalError: true }
+        { suppressGlobalError: true, expectedUserId: userId, _auth: { session: owner.session } }
       );
+      if (!ownsSession(owner)) {
+        dismiss(owner);
+        return;
+      }
       toast.success(t('userManagement.passwordChanged'));
-      onChanged();
+      try {
+        await onChanged(owner.session);
+      } catch {
+        // The server already changed the password. Keep conditional cleanup
+        // fail-closed and return to sign-in instead of submitting it again.
+      }
+      dismiss(owner);
     } catch (error) {
+      if (!ownsSession(owner)) {
+        dismiss(owner);
+        return;
+      }
+      if (isCancel(error)) return;
       const detail = isAxiosError(error) ? error.response?.data?.detail : undefined;
       toast.error(typeof detail === 'string' ? detail : String(error));
     } finally {
-      setLoading(false);
+      setLoadingOwner((current) => (current === owner ? null : current));
     }
   };
   return (
     <Dialog
       open={open}
       onOpenChange={(value) => {
-        if (!value && !forced) onCancel?.();
+        if (!value && !forced && ownerRef.current) dismiss(ownerRef.current);
       }}
     >
       <DialogContent

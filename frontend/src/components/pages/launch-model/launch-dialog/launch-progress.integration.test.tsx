@@ -120,12 +120,13 @@ async function tick() {
 async function renderDialog(
   visibleModel: CatalogModel | null = model,
   locale: Locale = 'en',
-  modelType: RequestModelType = ModelType.LLM
+  modelType: RequestModelType = ModelType.LLM,
+  authenticated = false
 ) {
   localStorage.setItem('app_locale', locale);
   await act(async () => {
     root.render(
-      <GlobalProvider initClusterAuth={{ auth: false }}>
+      <GlobalProvider key={String(authenticated)} initClusterAuth={{ auth: authenticated }}>
         <I18nProvider key={locale} initialLocale={locale}>
           <LaunchDialog
             model={visibleModel ?? undefined}
@@ -711,6 +712,124 @@ for (const locale of ['en', 'zh', 'zh-TW', 'ja', 'ko'] as const) {
     assert.doesNotMatch(document.body.textContent!, /launchModel\.launch/);
   });
 }
+
+for (const transition of ['replacement', 'same-user-login', 'rotation'] as const) {
+  it(
+    'keeps a dispatched launch completion with its originating account: ' + transition,
+    async () => {
+      const token = (id: number) =>
+        'header.' +
+        Buffer.from(JSON.stringify({ user_id: id, sub: 'user-' + id, scopes: ['admin'] })).toString(
+          'base64url'
+        ) +
+        '.signature';
+      window.localStorage.setItem('token', token(1));
+      window.localStorage.setItem('xinference_auth_session', 'launch-A');
+      await renderDialog(model, 'en', ModelType.LLM, true);
+      const history = require('./launch-history') as typeof import('./launch-history');
+      const keyA = history.getLaunchHistoryContext(true).storageKey!;
+      const rows: Record<string, unknown>[] = [];
+      const get = request.get;
+      request.get = ((url: string, config?: import('axios').AxiosRequestConfig) =>
+        url === '/v1/launch_history'
+          ? Promise.resolve(rows)
+          : get(url, config)) as typeof request.get;
+      const writes: { url: string; bearer: unknown; owner?: string }[] = [];
+      request.post = <T,>(
+        url: string,
+        data?: unknown,
+        config?: import('axios').AxiosRequestConfig
+      ) =>
+        originalPost<T>(url, data, {
+          ...config,
+          adapter: async (config) => {
+            if (url === '/v1/models') {
+              writes.push({
+                url,
+                bearer: config.headers.Authorization,
+                owner: config._auth?.session,
+              });
+              const response = await new Promise<{ model_uid: string }>((resolve) => {
+                resolveLaunch = resolve;
+              });
+              return { config, data: response, status: 200, statusText: 'OK', headers: {} };
+            }
+            writes.push({
+              url,
+              bearer: config.headers.Authorization,
+              owner: config._auth?.session,
+            });
+            if (url === '/v1/launch_history')
+              rows.push({
+                ...JSON.parse(config.data),
+                created_by: 'user-1',
+                updated_at: Date.now(),
+                is_owner: true,
+              });
+            return { config, data: {}, status: 200, statusText: 'OK', headers: {} };
+          },
+        });
+      await deploy();
+      assert.equal(writes[0]?.url, '/v1/models');
+      assert.equal(writes[0]?.owner, 'launch-A');
+      window.localStorage.setItem(
+        'token',
+        transition === 'replacement' ? token(2) : token(1) + '-rotated'
+      );
+      if (transition !== 'rotation')
+        window.localStorage.setItem('xinference_auth_session', 'replacement-session');
+      const currentKey = history.getLaunchHistoryContext(true).storageKey!;
+      const before = window.localStorage.getItem(currentKey);
+      await act(async () => resolveLaunch({ model_uid: 'demo' }));
+      if (transition === 'rotation') {
+        assert.ok(writes.some((item) => item.url === '/v1/launch_history'));
+        assert.ok(window.localStorage.getItem(keyA)?.includes('demo'));
+        for (const item of writes.slice(1)) {
+          assert.equal(item.bearer, 'Bearer ' + token(1) + '-rotated');
+          assert.equal(item.owner, 'launch-A');
+        }
+        assert.deepEqual(navigations, ['/running-model']);
+      } else {
+        assert.deepEqual(
+          writes.map((item) => item.url),
+          ['/v1/models']
+        );
+        assert.equal(
+          window.localStorage.getItem(currentKey),
+          before,
+          'replacement cache must remain unchanged'
+        );
+        assert.deepEqual(navigations, []);
+      }
+    }
+  );
+}
+
+it('shows the full reason when a Decision engine is unavailable', async () => {
+  const get = request.get;
+  const reason = 'The mlx-decision backend requires Python 3.12 or newer.';
+  request.get = (async (url: string) => {
+    if (url.startsWith('/v1/engines/decision/')) {
+      return { MLX: reason };
+    }
+    return get(url);
+  }) as typeof request.get;
+  await renderDialog(
+    { ...model, model_name: 'd3-nano', abilities: ['decision'] },
+    'en',
+    ModelType.Decision
+  );
+  const label = Array.from(document.querySelectorAll('label')).find((node) =>
+    node.textContent?.startsWith('Model Engine')
+  );
+  const trigger = label?.parentElement?.querySelector<HTMLElement>('.h-9');
+  assert.ok(trigger);
+  await act(async () => trigger.click());
+  const option = document.querySelector<HTMLButtonElement>('[data-slot="select-option"]');
+  assert.ok(option?.disabled);
+  assert.equal(option.querySelector('span.font-medium')?.textContent, 'MLX');
+  assert.equal(option.querySelector('.whitespace-normal')?.textContent, reason);
+});
 
 it('launches a Decision checkpoint with the selected quantization', async () => {
   const get = request.get;

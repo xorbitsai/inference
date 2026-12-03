@@ -400,7 +400,12 @@ export function Select<T extends SelectValue = SelectValue>({
                   </div>
 
                   {option.description && (
-                    <div className="mt-1 truncate text-xs text-muted-foreground">
+                    <div
+                      className={cn(
+                        'mt-1 text-xs text-muted-foreground',
+                        option.disabled ? 'whitespace-normal break-words' : 'truncate'
+                      )}
+                    >
                       {option.description}
                     </div>
                   )}

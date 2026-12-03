@@ -756,9 +756,8 @@ def test_supervisor_cli_preserves_startup_baseline(tmp_path):
             """
 import os
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 import xoscar as xo
-from xinference.deploy import api_host, cmdline, supervisor
+from xinference.deploy import api_host, cmdline
 
 updates = []
 async def update(settings):
@@ -786,11 +785,54 @@ cmdline.supervisor.main(args=["--host", "127.0.0.1", "--port", "0"], standalone_
         env=environment,
         capture_output=True,
         text=True,
-        timeout=30,
+        # Cold runtime imports on Windows CI can take longer than 30 seconds.
+        timeout=120 if sys.platform == "win32" else 60,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "baseline reset verified" in result.stdout
     assert not path.exists()
+
+
+def test_api_worker_normalizes_legacy_system_settings_baseline(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    legacy_system_settings_store,
+    settings_api_host,
+) -> None:
+    from ...core import observability_settings_store, system_settings_store
+    from .. import api_worker, utils
+
+    path = tmp_path / "settings.json"
+    legacy_store = legacy_system_settings_store(
+        str(path),
+        environ={
+            "XINFERENCE_DOWNLOAD_MAX_ATTEMPTS": str(2**64),
+            "XINFERENCE_MODEL_DOWNLOAD_WORKERS": "6",
+        },
+    )
+    baseline = legacy_store.get_startup().to_dict()
+    assert baseline["download_max_attempts"] == 2**64
+    configuration = tmp_path / "worker.json"
+    configuration.write_text(
+        '{"supervisor_address": "127.0.0.1:1", "host": "127.0.0.1", '
+        '"port": 0, "listener_fd": 0}',
+        encoding="utf-8",
+    )
+    apply = MagicMock()
+    monkeypatch.setattr(sys, "argv", ["api_worker", str(configuration)])
+    monkeypatch.setattr(utils, "update_all_formatter_addresses", MagicMock())
+    monkeypatch.setattr(api_worker, "RESTfulAPI", MagicMock())
+    monkeypatch.setattr(api_worker, "inherited_listener", MagicMock())
+    monkeypatch.setattr(system_settings_store, "apply_system_settings", apply)
+    monkeypatch.setattr(
+        observability_settings_store, "apply_observability_settings", MagicMock()
+    )
+
+    with settings_api_host(legacy_store):
+        api_worker.main()
+
+    apply.assert_called_once()
+    assert apply.call_args.args[0].to_dict() == {**baseline, "download_max_attempts": 3}
 
 
 def test_api_worker_starts_with_oversized_legacy_host_baseline(

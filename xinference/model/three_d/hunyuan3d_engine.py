@@ -13,9 +13,10 @@
 # limitations under the License.
 import importlib.util
 import sys
-from typing import TYPE_CHECKING, List, Literal, Optional, Tuple, Type, Union
+from typing import TYPE_CHECKING, Literal, Tuple, Type, Union
 
 from ..cache_manager import CacheManager
+from .core import configure_native_launch
 from .hunyuan3d_runtime import resolve_shape_runtime
 
 if TYPE_CHECKING:
@@ -44,24 +45,7 @@ class Hunyuan3DNativeEngine:
             return False, str(error)
         return True
 
-    @staticmethod
-    def configure_launch(
-        *,
-        n_worker: Optional[int],
-        n_gpu: Optional[Union[int, str]],
-        gpu_idx: Optional[Union[int, List[int]]],
-        device: Optional[str],
-        request_limits: Optional[int],
-    ) -> int:
-        if n_worker != 1 or (n_gpu not in (1, "auto") and gpu_idx is None):
-            raise ValueError("3D models require one GPU on one worker per replica")
-        if isinstance(gpu_idx, list) and len(gpu_idx) != 1:
-            raise ValueError("3D models require exactly one GPU index per replica")
-        if device not in (None, "auto", "cuda", "cuda:0"):
-            raise ValueError("3D models require an NVIDIA CUDA device")
-        if request_limits not in (None, 1):
-            raise ValueError("3D models support one concurrent request per replica")
-        return 1
+    configure_launch = staticmethod(configure_native_launch)
 
     @classmethod
     def check_lib(cls) -> Union[bool, Tuple[bool, str]]:

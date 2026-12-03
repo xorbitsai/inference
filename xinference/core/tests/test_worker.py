@@ -2007,7 +2007,8 @@ async def test_supervisor_remove_worker_clears_cached_metadata(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_supervisor_propagates_system_settings(monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True], ids=["valid", "legacy-oversized"])
+async def test_supervisor_propagates_system_settings(monkeypatch, legacy):
     supervisor = SupervisorActor()
     workers = {
         "worker-1": DummyReplicaWorkerRef("worker-1"),
@@ -2025,17 +2026,32 @@ async def test_supervisor_propagates_system_settings(monkeypatch):
         "hf_endpoint": "https://hf.example.com",
         "hf_token": "hf_abcdefgh12345678",
         "pip_index_url": "https://pip.example.com/simple",
-        "download_max_attempts": 5,
+        "download_max_attempts": 2**64 if legacy else 5,
         "hub_detect_timeout": 4.5,
         "model_download_workers": 6,
     }
 
     await supervisor.update_system_settings(settings)
 
-    assert applied[0].to_dict() == settings
-    assert supervisor._system_settings == settings
-    assert workers["worker-1"].system_settings_updates == [settings]
-    assert workers["worker-2"].system_settings_updates == [settings]
+    expected = {**settings, "download_max_attempts": 3 if legacy else 5}
+    assert applied[0].to_dict() == expected
+    assert supervisor._system_settings == expected
+    assert workers["worker-1"].system_settings_updates == [expected]
+    assert workers["worker-2"].system_settings_updates == [expected]
+
+
+def test_worker_normalizes_legacy_system_settings(monkeypatch: pytest.MonkeyPatch):
+    worker = WorkerActor("test", None, SimpleNamespace(), gpu_devices=[])
+    apply = Mock()
+    monkeypatch.setattr(system_settings_store_module, "apply_system_settings", apply)
+    settings = system_settings_store_module.get_system_settings_from_environment(
+        {"XINFERENCE_DOWNLOAD_MAX_ATTEMPTS": "7"}
+    ).to_dict()
+
+    worker.update_system_settings({**settings, "model_download_workers": 2**64})
+
+    apply.assert_called_once()
+    assert apply.call_args.args[0].to_dict() == settings
 
 
 @pytest.mark.asyncio

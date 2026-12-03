@@ -28,6 +28,7 @@ from xinference.model.decision import core
 from xinference.model.decision.runtime import (
     GGUFDecisionModel,
     HTTPDecisionModel,
+    MLXDecisionLibraryModel,
     MLXDecisionModel,
     TransformersDecisionModel,
 )
@@ -115,6 +116,7 @@ def test_d3_quantization_discovery_and_runtime(
     monkeypatch.setattr(core, "system", lambda: "Linux")
     monkeypatch.setattr(core, "gpu_count", lambda: 1)
     engines = core.get_decision_engines(name, True)
+    assert "Apple Silicon" in engines["MLX"]
     assert [entry["quantization"] for entry in engines["vLLM"]] == [
         "none",
         quantization,
@@ -145,6 +147,64 @@ def test_d3_quantization_discovery_and_runtime(
             }
     with pytest.raises(ValueError, match="no matching engine"):
         core.match_decision_spec(name, "SGLang", "pytorch", quantization)
+
+    monkeypatch.setattr(core, "system", lambda: "Darwin")
+    monkeypatch.setattr(core, "machine", lambda: "arm64")
+    monkeypatch.setattr(core, "version_info", (3, 12))
+    engines = core.get_decision_engines(name, True)
+    assert [entry["quantization"] for entry in engines["MLX"]] == ["none"]
+    default_spec = core.match_decision_spec(name, download_hub="huggingface")
+    assert default_spec.model_engine == "MLX"
+    assert default_spec.mlx_backend == "mlx-decision"
+    assert default_spec.cache_name == core.match_decision_spec(name, "vLLM").cache_name
+    with pytest.raises(ValueError, match="no matching engine"):
+        core.match_decision_spec(name, "MLX", "pytorch", quantization)
+
+
+def test_d3_mlx_requirements_are_independent_of_clef(monkeypatch):
+    monkeypatch.setattr(core, "system", lambda: "Darwin")
+    monkeypatch.setattr(core, "machine", lambda: "arm64")
+    monkeypatch.setattr(core, "version_info", (3, 11))
+    packages = {"mlx-vlm": "0.8.1", "mlx-decision": "1.3.0"}
+
+    def installed_version(package):
+        if package not in packages:
+            raise importlib.metadata.PackageNotFoundError(package)
+        return packages[package]
+
+    monkeypatch.setattr(core, "version", installed_version)
+
+    assert "Python 3.12" in core.get_decision_engines("d3-edge", True)["MLX"]
+    assert (
+        core.get_decision_engines("clef-flash", False)["MLX"][0]["quantization"]
+        == "8bit"
+    )
+
+    monkeypatch.setattr(core, "version_info", (3, 12))
+    assert "mlx-decision>=1.4.0" in core.get_decision_engines("d3-edge", False)["MLX"]
+    packages["mlx-decision"] = "1.4.0"
+    assert (
+        core.get_decision_engines("d3-edge", False)["MLX"][0]["quantization"] == "none"
+    )
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_mlx_discovery_keeps_available_variant(monkeypatch, reverse):
+    monkeypatch.setattr(core, "system", lambda: "Darwin")
+    monkeypatch.setattr(core, "machine", lambda: "arm64")
+    monkeypatch.setattr(core, "version_info", (3, 11))
+    model = core.get_decision_family("d3-edge")
+    specs = [
+        core.match_decision_spec("d3-edge", "MLX"),
+        core.match_decision_spec("clef-flash", "MLX"),
+    ]
+    if reverse:
+        specs.reverse()
+    monkeypatch.setattr(
+        core, "get_decision_family", lambda _: model.copy(update={"model_specs": specs})
+    )
+    available = core.get_decision_engines("d3-edge", True)["MLX"]
+    assert [entry["quantization"] for entry in available] == ["8bit"]
 
 
 def test_schema_preserves_order_and_null_choice_descriptions():
@@ -263,6 +323,56 @@ def test_mlx_adapter_preserves_native_probabilities(tmp_path, monkeypatch):
         },
         "usage": {"input_tokens": 42, "output_tokens": 0},
     }
+
+
+def test_mlx_decision_library_adapter(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    class DecisionError(ValueError):
+        pass
+
+    response = {
+        "model": "checkpoint",
+        "answers": {
+            "route": {
+                "type": "choice",
+                "choice": "billing",
+                "probabilities": {"billing": 0.8},
+            }
+        },
+        "usage": {"input_tokens": 42, "output_tokens": 0},
+        "truncated": False,
+    }
+    decide_request = Mock(return_value=SimpleNamespace(to_wire=lambda: response))
+    load = Mock(return_value=SimpleNamespace(decide_request=decide_request))
+    monkeypatch.setitem(
+        sys.modules,
+        "mlx_decision",
+        SimpleNamespace(DecisionError=DecisionError, load=load),
+    )
+    model = create_model_instance(
+        "replica",
+        "decision",
+        "d3-edge",
+        "MLX",
+        model_format="pytorch",
+        quantization="none",
+        model_path=str(tmp_path),
+        max_model_len=2048,
+    )
+    assert isinstance(model, MLXDecisionLibraryModel)
+    monkeypatch.setattr(model, "check_runtime", lambda: None)
+    model.load()
+    load.assert_called_once_with(tmp_path, max_input_tokens=2048)
+
+    payload = {**REQUEST, "images": ["data:image/png;base64,AAAA"]}
+    assert model.decide(payload) == {**response, "model": REQUEST["model"]}
+    decide_request.assert_called_once_with(payload)
+    decide_request.side_effect = DecisionError("unsupported question")
+    with pytest.raises(InvalidModelRequestError, match="unsupported question"):
+        model.decide(REQUEST)
 
 
 @pytest.mark.asyncio

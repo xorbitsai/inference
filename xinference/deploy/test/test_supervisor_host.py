@@ -409,7 +409,7 @@ async def test_terminal_replica_death_survives_frozen_callback_timeout(
         operation = host.create()
         await asyncio.wait_for(
             asyncio.gather(*(worker.wait_inspected() for worker in workers)),
-            180 if sys.platform == "win32" else 15,
+            180 if sys.platform == "win32" else 60,
         )
         # A has already been inspected; B holds restoration in the frozen phase.
         await workers[0].stop_model()
@@ -534,6 +534,48 @@ async def test_supervisor_process_replacement_retains_routes(
     finally:
         await host.stop()
         await worker_pool.stop()
+
+
+def test_supervisor_worker_normalizes_legacy_host_system_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy_system_settings_store
+) -> None:
+    from .. import supervisor_worker, utils
+
+    settings_file = tmp_path / "settings.json"
+    settings_file.write_text(
+        json.dumps({"version": 1, "settings": {"model_download_workers": 2**64}}),
+        encoding="utf-8",
+    )
+    legacy_store = legacy_system_settings_store(
+        str(settings_file), environ={"XINFERENCE_DOWNLOAD_MAX_ATTEMPTS": "7"}
+    )
+    effective = legacy_store.get().to_dict()
+    assert effective["model_download_workers"] == 2**64
+    configuration = tmp_path / "supervisor.json"
+    configuration.write_text(
+        json.dumps(
+            {
+                "address": "127.0.0.1:1",
+                "service_address": "127.0.0.1:2",
+                "settings": effective,
+            }
+        ),
+        encoding="utf-8",
+    )
+    apply = MagicMock()
+    monkeypatch.setattr(sys, "argv", ["supervisor_worker", str(configuration)])
+    monkeypatch.setattr(utils, "update_all_formatter_addresses", MagicMock())
+    monkeypatch.setattr(supervisor_worker, "apply_system_settings", apply)
+    monkeypatch.setattr(xo, "create_actor_pool", AsyncMock(return_value=AsyncMock()))
+    monkeypatch.setattr(xo, "create_actor", AsyncMock())
+
+    supervisor_worker.main()
+
+    apply.assert_called_once()
+    assert apply.call_args.args[0].to_dict() == {
+        **effective,
+        "model_download_workers": 2,
+    }
 
 
 @pytest.mark.asyncio

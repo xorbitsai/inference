@@ -85,6 +85,52 @@ def _auth_headers(token):
     return {"Authorization": f"Bearer {token}"}
 
 
+@pytest.mark.parametrize(
+    ("previous_key", "previous_mask", "literal_key", "literal_mask"),
+    [
+        ("plain5678", "plai********5678", "a*b", "********"),
+        ("abcdefgh", "********", "abc********vwxyz", "abc*********wxyz"),
+    ],
+)
+def test_observability_otlp_key_round_trip(
+    scoped_client: TestClient,
+    stores: tuple[SystemSettingsStore, ObservabilitySettingsStore],
+    monkeypatch: pytest.MonkeyPatch,
+    previous_key: str,
+    previous_mask: str,
+    literal_key: str,
+    literal_mask: str,
+) -> None:
+    monkeypatch.setitem(sys.modules, "xinference.constants", SimpleNamespace())
+    _, store = stores
+    settings_file = Path(store.path)
+    path = "/v1/cluster/observability_settings"
+    reader, writer = _auth_headers("reader"), _auth_headers("writer")
+    payload = scoped_client.get(path, headers=reader).json()
+    otel = payload["opentelemetry"]
+
+    def save_key(key: str) -> tuple[str, str]:
+        otel["otlp_api_key"] = key
+        response = scoped_client.put(path, headers=writer, json=payload)
+        assert response.status_code == 200, response.text
+        document = json.loads(settings_file.read_text(encoding="utf-8"))
+        saved = document["observability"]["opentelemetry"]
+        assert saved["otel_sampling_rate"] == otel["otel_sampling_rate"]
+        return saved["otlp_api_key"], response.json()["opentelemetry"]["otlp_api_key"]
+
+    assert save_key(previous_key) == (previous_key, previous_mask)
+    assert save_key(literal_key) == (literal_key, literal_mask)
+    response = scoped_client.get(path, headers=reader)
+    assert response.status_code == 200, response.text
+    readback = response.json()["opentelemetry"]["otlp_api_key"]
+    assert readback == literal_mask
+    assert save_key(readback) == (literal_key, literal_mask)
+    otel["otel_sampling_rate"] = 0.75
+    assert save_key(previous_mask) == (literal_key, literal_mask)
+    assert save_key("") == ("", "")
+    assert save_key(f" {previous_mask} ") == ("", "")
+
+
 def test_old_service_host_keeps_settings_available_without_restart(
     scoped_client, monkeypatch
 ):

@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Dict, Mapping, MutableMapping, Optional
 
 from .system_settings_store import (
+    MAX_SETTINGS_INT,
     SYSTEM_SETTINGS_VERSION,
     get_system_settings_file_lock,
     load_system_settings_document,
@@ -41,8 +42,7 @@ logger = logging.getLogger(__name__)
 
 SECRET_MASK = "********"
 OTEL_PROTOCOLS = {"http/protobuf", "grpc"}
-# The settings API uses orjson, which only serializes integers up to this value.
-MAX_OTEL_SETTING_INT = 2**64 - 1
+MAX_OTEL_SETTING_INT = MAX_SETTINGS_INT
 
 ENV_ENABLE_OTEL = "XINFERENCE_ENABLE_OTEL"
 ENV_OTLP_BASE_ENDPOINT = "XINFERENCE_OTLP_BASE_ENDPOINT"
@@ -536,10 +536,12 @@ class ObservabilitySettingsStore:
             raise ValueError("otlp_api_key must be a string")
 
         with self._lock, lock_system_settings_document(self._path):
+            incoming_key = incoming_key.strip()
             full_opentelemetry = dict(incoming_opentelemetry)
+            # A client may send back a mask from before the last key rotation.
             full_opentelemetry["otlp_api_key"] = (
                 self._current.opentelemetry.otlp_api_key
-                if "*" in incoming_key
+                if incoming_key == SECRET_MASK or incoming_key[4:-4] == SECRET_MASK
                 else incoming_key
             )
             settings = ObservabilitySettings.from_dict(

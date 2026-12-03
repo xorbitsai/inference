@@ -126,6 +126,7 @@ from .exceptions import ModelNotReadyError, ModelReloadInProgress
 from .lifecycle import (
     WorkerLifecycle,
     WorkerPhase,
+    finish_before_cancelling,
     management_cleanup,
     management_operation,
     spawn_management_task,
@@ -836,6 +837,21 @@ def _filter_alive_pids(pids: set) -> set:
     return alive
 
 
+def _descendant_pids(pids: set) -> set:
+    """Return the PIDs of all live descendants of ``pids``."""
+    import psutil
+
+    descendants: set = set()
+    for pid in pids:
+        try:
+            descendants.update(
+                child.pid for child in psutil.Process(pid).children(recursive=True)
+            )
+        except Exception:
+            continue
+    return descendants
+
+
 def _snapshot_replica_gpu_children(pids: set, device_indices: list) -> set:
     """Return the descendants of ``pids`` that occupy the given GPUs.
 
@@ -848,22 +864,83 @@ def _snapshot_replica_gpu_children(pids: set, device_indices: list) -> set:
     of a target GPU failed, or NVML attributes no process on these GPUs to
     the replica at all (no PID visibility, e.g. inside a container).
     """
-    import psutil
-
-    descendants: set = set()
-    for pid in pids:
-        try:
-            descendants.update(
-                child.pid for child in psutil.Process(pid).children(recursive=True)
-            )
-        except Exception:
-            continue
+    descendants = _descendant_pids(pids)
     if not descendants:
         return set()
     gpu_pids, complete = _query_gpu_occupying_pids(device_indices)
     if not complete or not gpu_pids & (descendants | set(pids)):
         return descendants
     return descendants & gpu_pids
+
+
+def _gpu_left_to(processes: list, known: set, free: int, total: int) -> bool:
+    """Return True if a busy GPU is used by the ``known`` processes alone.
+
+    Its process list has to name them and nobody else, and the VRAM they
+    report has to cover the gap to the ready ratio. An empty list (no PID
+    visibility, e.g. inside a container), a usage that NVML does not report
+    and VRAM that nobody accounts for all settle nothing.
+    """
+    if not processes or not {pro.pid for pro in processes} <= known:
+        return False
+    attributed = 0
+    for pro in processes:
+        used = getattr(pro, "usedGpuMemory", None)
+        if not isinstance(used, int) or used < 0:
+            return False
+        attributed += used
+    return (free + attributed) / total >= _VRAM_READY_RATIO
+
+
+def _poll_gpus_for_recover(
+    device_indices: list, pids: set
+) -> Tuple[Optional[bool], float]:
+    """Check whether the given GPUs are ready for a recovered replica.
+
+    Returns ``(ready, min_free_ratio)``. ``ready`` is None if NVML itself is
+    unavailable, so there is nothing to poll. ``min_free_ratio`` covers the
+    GPUs whose memory could be read and is -1 if none could.
+
+    Each GPU is judged on its own and has to give a memory reading. It is
+    ready once it is back at the ready ratio, or once what remains on it
+    belongs to this process, ``pids`` and their descendants, see
+    ``_gpu_left_to``. A failed query on any GPU means not ready.
+    """
+    try:
+        import pynvml
+
+        pynvml.nvmlInit()
+    except Exception:
+        return None, -1
+    ready = True
+    min_ratio = float("inf")
+    known: Optional[set] = None
+    try:
+        for idx in device_indices:
+            try:
+                h = pynvml.nvmlDeviceGetHandleByIndex(int(idx))
+                info = pynvml.nvmlDeviceGetMemoryInfo(h)
+                ratio = info.free / info.total
+            except Exception:
+                ready = False
+                continue
+            min_ratio = min(min_ratio, ratio)
+            if ratio >= _VRAM_READY_RATIO or not ready:
+                continue
+            try:
+                processes = list(pynvml.nvmlDeviceGetComputeRunningProcesses(h))
+            except Exception:
+                ready = False
+                continue
+            if known is None:
+                known = {os.getpid()} | set(pids) | _descendant_pids(pids)
+            ready = _gpu_left_to(processes, known, info.free, info.total)
+    finally:
+        try:
+            pynvml.nvmlShutdown()
+        except Exception:
+            pass
+    return ready, (min_ratio if min_ratio != float("inf") else -1)
 
 
 async def _wait_vram_reclaim_after_terminate(
@@ -1804,11 +1881,40 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                                         model_uid,
                                         _killed,
                                     )
-                            # Poll VRAM until released or timeout
+                            # Poll the GPUs until they are ready or timeout
                             _vram_deadline = time.monotonic() + _VRAM_RECLAIM_TIMEOUT
                             while time.monotonic() < _vram_deadline:
-                                _free_ratio = _snapshot_gpu_free_ratio(_recover_gpu_idx)
-                                if _free_ratio < 0 or _free_ratio >= _VRAM_READY_RATIO:
+                                # The device-wide ratio also counts the VRAM
+                                # of other models on these GPUs. A GPU that
+                                # is left to them alone holds nothing of the
+                                # dead replica to wait for. Models can
+                                # register during the wait.
+                                _other_model_pids = {
+                                    _pid
+                                    for _uid, _pids in (
+                                        self._model_uid_to_subpool_pids.items()
+                                    )
+                                    if _uid != model_uid
+                                    for _pid in _pids
+                                }
+                                _gpus_ready, _free_ratio = await asyncio.to_thread(
+                                    _poll_gpus_for_recover,
+                                    _recover_gpu_idx,
+                                    _other_model_pids,
+                                )
+                                if _gpus_ready is None:
+                                    # NVML is gone, there is nothing to poll.
+                                    break
+                                if _gpus_ready:
+                                    if _free_ratio < _VRAM_READY_RATIO:
+                                        logger.info(
+                                            "Only other models are left on "
+                                            "GPUs %s, recovering %s at "
+                                            "free_ratio=%.2f",
+                                            _recover_gpu_idx,
+                                            model_uid,
+                                            _free_ratio,
+                                        )
                                     break
                                 await asyncio.sleep(1.0)
                             else:
@@ -1817,7 +1923,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                                     "%s, min_free_ratio=%.2f",
                                     _VRAM_RECLAIM_TIMEOUT,
                                     model_uid,
-                                    _snapshot_gpu_free_ratio(_recover_gpu_idx),
+                                    _free_ratio,
                                 )
                         except Exception:
                             logger.debug(
@@ -1943,7 +2049,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         """Apply settings to download tasks created after this call."""
         from .system_settings_store import SystemSettings, apply_system_settings
 
-        apply_system_settings(SystemSettings.from_dict(settings))
+        apply_system_settings(SystemSettings.from_legacy_dict(settings))
 
     def _get_spec_dicts_with_cache_status(
         self, model_family: Any, cache_manager_cls: Type
@@ -3801,18 +3907,34 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             raise ValueError(f"Unsupported catalog type: {model_type}")
 
         module = import_module(f"xinference.model.{model_package_name(model_type)}")
-        try:
-            # Reload publishes process-global registries on the actor loop.
-            # Keeping it with the file transaction also lets us restore the
-            # previous catalog if an engine cannot register a new definition.
+        loop = asyncio.get_running_loop()
+
+        async def publish(reload: Callable[[], None]) -> None:
+            reload()
+
+        def reload_on_actor_loop(reload: Callable[[], None]) -> None:
+            # The installing thread holds the file lock until the reload
+            # returns, so a failed publication can still restore the previous
+            # catalog before another process merges against it.
+            asyncio.run_coroutine_threadsafe(publish(reload), loop).result()
+
+        def install() -> None:
             store_model_catalog(
                 github_catalog_path(model_type),
                 catalog,
                 model_name=model_name,
                 model_type=model_type,
                 reload_catalog=module.register_builtin_model,
+                run_reload=reload_on_actor_loop,
                 github_commit=commit,
             )
+
+        try:
+            # Lock waits, validation and file I/O run off the actor loop so
+            # unrelated RPCs keep progressing. Only the reload publishes the
+            # process-global registries, and it still runs on the loop.
+            # A cancelled caller waits for commit or rollback to finish.
+            await finish_before_cancelling(asyncio.to_thread(install))
         except Exception as e:
             logger.error(
                 "GitHub model catalog installation failed (%s)", type(e).__name__
@@ -5988,14 +6110,17 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             )
             model_engine = decision_spec.model_engine
             assert model_engine is not None
+            uses_default_python = kwargs.get("model_python_executable") is None
             error = decision_engine_error(
                 model_engine,
+                decision_spec,
                 check_package=not (
                     XINFERENCE_ENABLE_VIRTUAL_ENV
                     if enable_virtual_env is None
                     else enable_virtual_env
                 )
-                and kwargs.get("model_python_executable") is None,
+                and uses_default_python,
+                check_python=uses_default_python,
             )
             if error is not None:
                 raise ValueError(error)

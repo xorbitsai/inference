@@ -24,24 +24,26 @@ Built-in Decision models
      - vLLM
    * - :ref:`d3 <models_decision_d3>`
      - 27B
-     - vLLM
+     - vLLM, MLX
    * - :ref:`d3-flash <models_decision_d3-flash>`
      - 9B
-     - vLLM
+     - vLLM, MLX
    * - :ref:`d3-mini <models_decision_d3-mini>`
      - 4B
-     - vLLM
+     - vLLM, MLX
    * - :ref:`d3-nano <models_decision_d3-nano>`
      - 2B
-     - vLLM
+     - vLLM, MLX
    * - :ref:`d3-lite <models_decision_d3-lite>`
      - 0.8B
-     - vLLM
+     - vLLM, MLX
    * - :ref:`d3-edge <models_decision_d3-edge>`
      - 0.6B
-     - vLLM
+     - vLLM, MLX
 
 Clef Omni and the D3 family use vLLM 0.34.x on Linux with one GPU per replica.
+
+D3 on Apple Silicon uses ``mlx-decision`` 1.4.0 or newer and Python 3.12 or newer. Select MLX with ``pytorch`` and ``none`` to load the original BF16 checkpoint. Xinference installs ``mlx-decision`` in the model's virtual environment when it is enabled.
 
 Launch the model
 ----------------
@@ -49,6 +51,7 @@ Launch the model
 .. code-block:: console
 
    xinference launch --model-type decision --model-name d3-edge --model-engine vLLM
+   xinference launch --model-type decision --model-name d3-edge --model-engine MLX --model-format pytorch --quantization none
    xinference launch --model-type decision --model-name clef-omni --model-engine vLLM
 
 Clef Flash supports the following engines. Xinference can install their dependencies in the model's virtual environment.

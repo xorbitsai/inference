@@ -37,6 +37,7 @@ import {
   VideoToWorldPanel,
 } from './panels/form-panels';
 import { ResultPanels } from './panels/result-panels';
+import { decisionCapability } from './panels/decision-panel';
 import {
   EMPTY_INDEX_TTS_EMOTION_VECTOR,
   isIndexTTSEmotionModel,
@@ -330,6 +331,7 @@ function audioEmbeddingFormData(context: TransformContext) {
 }
 
 export const CAPABILITY_CONFIGS: Partial<Record<ModelAbility, CapabilityConfig>> = {
+  [ModelAbility.Decision]: decisionCapability,
   [ModelAbility.Generate]: {
     ability: ModelAbility.Generate,
     label: 'Generate',

@@ -7,7 +7,7 @@ import { toast } from 'sonner';
 import { InfoTooltip } from '@/components/ui/tooltip';
 import { LOGIN_PATH } from '@/constants';
 import { useI18n } from '@/contexts/i18n-context';
-import { getRefreshToken, removeAuthTokens } from '@/lib/auth-storage';
+import { removeAuthTokens } from '@/lib/auth-storage';
 import request from '@/lib/request';
 import { cn } from '@/lib/utils';
 
@@ -19,8 +19,7 @@ const LoginOut = ({ className }: LoginOutProps) => {
   const router = useRouter();
   const { t } = useI18n();
   const loginout = async () => {
-    const refreshToken = getRefreshToken();
-    removeAuthTokens();
+    const { refreshToken } = (await removeAuthTokens()) || {};
     if (refreshToken) {
       try {
         await request.post('/v1/auth/logout', { refresh_token: refreshToken });

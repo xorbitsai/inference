@@ -14,7 +14,8 @@
         "model_format": "pytorch",
         "quantization": "none",
         "engines": [
-          "vLLM"
+          "vLLM",
+          "MLX"
         ],
         "model_src": {
           "huggingface": {
@@ -28,9 +29,11 @@
         },
         "virtualenv": {
           "packages": [
-            "vllm>=0.34,<0.35"
+            "vllm>=0.34,<0.35; sys_platform == 'linux'",
+            "mlx-decision>=1.4.0,<2; sys_platform == 'darwin' and platform_machine == 'arm64'"
           ]
-        }
+        },
+        "mlx_backend": "mlx-decision"
       },
       {
         "model_format": "pytorch",

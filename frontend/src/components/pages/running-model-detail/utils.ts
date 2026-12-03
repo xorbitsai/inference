@@ -18,6 +18,12 @@ export function getPrimaryModelAbilities(abilities: ModelAbility[] = []) {
   );
 }
 
+export function getDefaultModelAbility(abilities: ModelAbility[] = []) {
+  if (abilities.includes(ModelAbility.Chat)) return ModelAbility.Chat;
+  if (abilities.includes(ModelAbility.Decision)) return ModelAbility.Decision;
+  return getPrimaryModelAbilities(abilities)[0];
+}
+
 export function createId(prefix = 'item') {
   if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) {
     return `${prefix}-${crypto.randomUUID()}`;

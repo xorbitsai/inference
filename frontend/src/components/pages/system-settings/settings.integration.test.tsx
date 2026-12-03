@@ -50,9 +50,11 @@ const { ASSISTANT_SETTINGS_CHANGED_EVENT } = require('@/constants') as typeof im
 const Page = require('./index').default as React.ComponentType;
 const originals = { get: request.get, put: request.put, post: request.post };
 const observabilityPath = '/v1/cluster/observability_settings';
+const savedOtlpApiKeyMask = 'plai********5678';
 let root: Root, host: HTMLDivElement, isAdmin: boolean, failRestart: boolean;
 let calls: string[], pending: Array<'api' | 'supervisor'>;
-let otel: Record<string, string | number | boolean>;
+let otel: Record<string, string | number | boolean> & { otlp_api_key: string };
+let submittedOtel: typeof otel | undefined;
 function data() {
   return {
     opentelemetry: { ...otel },
@@ -66,6 +68,7 @@ beforeEach(() => {
   failRestart = false;
   calls = [];
   pending = [];
+  submittedOtel = undefined;
   otel = {
     enable_otel: false,
     otlp_base_endpoint: 'http://localhost:4318',
@@ -99,7 +102,9 @@ beforeEach(() => {
   }) as typeof request.get;
   request.put = (async (url: string, body: { opentelemetry: typeof otel }) => {
     calls.push(`PUT ${url}`);
-    otel = body.opentelemetry;
+    submittedOtel = body.opentelemetry;
+    // Each case supplies the mask the server will return.
+    otel = { ...submittedOtel, otlp_api_key: otel.otlp_api_key };
     pending = ['supervisor', 'api'];
     return data();
   }) as typeof request.put;
@@ -125,6 +130,23 @@ async function render() {
 }
 async function toggle() {
   await act(async () => host.querySelector<HTMLButtonElement>('#enable-otel')!.click());
+}
+async function renderWithSavedOtlpApiKey() {
+  otel.otlp_api_key = savedOtlpApiKeyMask;
+  await render();
+  return host.querySelector<HTMLInputElement>('#otlp-api-key')!;
+}
+async function editKey(input: HTMLInputElement, start: number, end: number, text: string) {
+  await act(async () => {
+    input.setRangeText(text, start, end, 'end');
+    input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  });
+}
+async function save() {
+  const button = [...host.querySelectorAll<HTMLButtonElement>('button')].find(
+    (button) => button.textContent === 'systemSettings.saveChanges'
+  )!;
+  await act(async () => button.click());
 }
 function restart() {
   return [...host.querySelectorAll<HTMLButtonElement>('button')].find((button) =>
@@ -202,6 +224,140 @@ it('keeps the assistant settings tab out of the non-administrator settings view'
   isAdmin = false;
   await act(async () => root.render(<Page />));
   assert.equal(host.querySelector('[role="tab"][id$="assistant"]'), null);
+});
+
+it('sets up the assistant with a running model on an ordinary startup', async () => {
+  const assistantPath = '/v1/assistant/settings';
+  const models = [{ model_uid: 'existing', model_name: 'qwen3.5' }];
+  let settings = {
+    configured: false,
+    manual: true,
+    can_setup: true,
+    enabled: false,
+    model: { status: 'unmanaged' },
+    can_select_model: false,
+    reuse_model_uid: null as string | null,
+    reusable_models: [] as typeof models,
+    xagent_status: 'not_configured',
+  };
+  const originalGet = request.get;
+  request.get = (async (url: string) =>
+    url === assistantPath ? settings : originalGet(url)) as typeof request.get;
+  const calls: unknown[] = [];
+  request.post = (async (url: string, payload: unknown) => {
+    assert.equal(url, '/v1/assistant/setup');
+    calls.push(payload);
+    settings = {
+      ...settings,
+      configured: true,
+      can_setup: false,
+      can_select_model: true,
+      enabled: true,
+      reuse_model_uid: 'existing',
+      model: { status: 'ready' },
+      xagent_status: 'ready',
+    };
+    return settings;
+  }) as typeof request.post;
+
+  await act(async () => root.render(<Page />));
+  await act(async () =>
+    host
+      .querySelector('[role="tab"][id$="assistant"]')!
+      .dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, button: 0 }))
+  );
+  assert.ok(host.querySelector('a[href="/launch-model"]'));
+  settings = { ...settings, reusable_models: models };
+  await act(async () =>
+    host.querySelector<HTMLButtonElement>('[aria-label="assistant.settingsRefresh"]')!.click()
+  );
+  const setup = host.querySelector<HTMLFormElement>('form:has(#assistant-setup-model)')!;
+  (setup.elements.namedItem('xagent_url') as HTMLInputElement).value = 'http://xagent:8000';
+  (setup.elements.namedItem('username') as HTMLInputElement).value = 'admin';
+  (setup.elements.namedItem('password') as HTMLInputElement).value = 'transient';
+  (setup.elements.namedItem('model_uid') as HTMLSelectElement).value = 'existing';
+  await act(async () => setup.dispatchEvent(new dom.window.Event('submit', { bubbles: true })));
+  assert.deepEqual(calls, [
+    {
+      xagent_url: 'http://xagent:8000',
+      widget_url: '',
+      xinference_url: 'http://localhost',
+      username: 'admin',
+      password: 'transient',
+      model_uid: 'existing',
+    },
+  ]);
+  assert.equal(host.querySelector<HTMLSelectElement>('#assistant-model')!.value, 'existing');
+  assert.equal(host.querySelector('#assistant-enabled')!.getAttribute('aria-checked'), 'true');
+});
+
+it('shows the saved OTLP key mask only as a placeholder', async () => {
+  const input = await renderWithSavedOtlpApiKey();
+  assert.deepEqual(
+    { value: input.value, placeholder: input.placeholder },
+    { value: '', placeholder: `systemSettings.otlpApiKeySaved ${savedOtlpApiKeyMask}` }
+  );
+});
+
+it('keeps the saved OTLP key when backspacing at the mask position', async () => {
+  const input = await renderWithSavedOtlpApiKey();
+  input.focus();
+  const maskEnd = savedOtlpApiKeyMask.length - 4;
+  input.setSelectionRange(maskEnd, maskEnd);
+  const caret = input.selectionStart!;
+  await editKey(input, Math.max(0, caret - 1), caret, '');
+  await save();
+  assert.equal(submittedOtel?.otlp_api_key, savedOtlpApiKeyMask);
+});
+
+it('keeps the saved OTLP key when saving another setting after erasing a draft', async () => {
+  const input = await renderWithSavedOtlpApiKey();
+  await editKey(input, 0, input.value.length, 'draft');
+  await editKey(input, 0, input.value.length, '');
+  await toggle();
+  await save();
+  assert.deepEqual(
+    { key: submittedOtel?.otlp_api_key, enableOtel: submittedOtel?.enable_otel },
+    { key: savedOtlpApiKeyMask, enableOtel: true }
+  );
+});
+
+it('keeps a key added after the page loaded without one', async () => {
+  await render();
+  otel.otlp_api_key = savedOtlpApiKeyMask;
+  await toggle();
+  await save();
+  assert.equal(submittedOtel?.otlp_api_key, '********');
+});
+
+it('keeps the saved key when only whitespace is left in the draft', async () => {
+  const input = await renderWithSavedOtlpApiKey();
+  await editKey(input, 0, 0, '  ');
+  await toggle();
+  await save();
+  assert.equal(submittedOtel?.otlp_api_key, savedOtlpApiKeyMask);
+});
+
+it('saves a literal asterisk in an OTLP key replacement and empties the input', async () => {
+  const input = await renderWithSavedOtlpApiKey();
+  input.focus();
+  const end = input.value.length;
+  await editKey(input, end, end, 'a*b');
+  otel.otlp_api_key = '********';
+  await save();
+  assert.equal(input.placeholder, 'systemSettings.otlpApiKeySaved ********');
+  assert.deepEqual(
+    { key: submittedOtel?.otlp_api_key, value: input.value },
+    { key: 'a*b', value: '' }
+  );
+});
+
+it('sends an empty OTLP key when explicitly cleared', async () => {
+  await renderWithSavedOtlpApiKey();
+  await act(async () => host.querySelector<HTMLButtonElement>('#clear-otlp-api-key')?.click());
+  otel.otlp_api_key = '';
+  await save();
+  assert.equal(submittedOtel?.otlp_api_key, '');
 });
 
 it('shows the action only when settings change and hides it when restored', async () => {

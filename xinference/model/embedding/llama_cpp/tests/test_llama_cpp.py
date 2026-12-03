@@ -14,12 +14,15 @@
 
 # CI: linux
 
+import asyncio
 import shutil
 import struct
-from unittest.mock import MagicMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from .... import llama_cpp_load
 from ...cache_manager import EmbeddingCacheManager as CacheManager
 from ...core import (
     EmbeddingModelFamilyV2,
@@ -206,6 +209,10 @@ async def test_embedding_model_with_xllamacpp():
 
 @pytest.mark.asyncio
 async def test_reports_native_deferred_work_with_single_embedding_call(monkeypatch):
+    # Run the fake metrics read inline so thread scheduling cannot time it out.
+    monkeypatch.setattr(
+        asyncio, "to_thread", AsyncMock(side_effect=lambda fn, *a: fn(*a))
+    )
     model = XllamaCppEmbeddingModel("mock", "/unused", TEST_MODEL_SPEC)
     model.enable_engine_load_reporting()
     model._llm = MagicMock()
@@ -222,7 +229,7 @@ async def test_reports_native_deferred_work_with_single_embedding_call(monkeypat
     )
     monotonic = 200.0
     monkeypatch.setattr(
-        "xinference.model.llama_cpp_load.time.monotonic", lambda: monotonic
+        llama_cpp_load, "time", SimpleNamespace(monotonic=lambda: monotonic)
     )
     with model._scheduler_load.request():
         assert await model.get_engine_load() == (7, 0.0, 1)

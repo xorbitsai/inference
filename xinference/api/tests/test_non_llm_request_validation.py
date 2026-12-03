@@ -47,6 +47,7 @@ from ...model.video.tests.test_ltx2 import (
 )
 from ...types import Embedding, EmbeddingData, EmbeddingUsage, Video, VideoList
 from ..restful_api import RESTfulAPI
+from ..routers.audio import register_routes as register_audio_routes
 from .test_model_request_logging import _app as _logging_app
 
 JSON_ENDPOINTS = [
@@ -134,10 +135,14 @@ def api_client(monkeypatch):
     api._report_error_event = AsyncMock()
     api._add_running_task = Mock()
     app = FastAPI()
+    api._router = app.router
+    api._auth_service = api._advanced_auth_service = None
+    register_audio_routes(api)
     for path, handler in {
         (path, handler) for path, handler, *_ in JSON_ENDPOINTS + FORM_ENDPOINTS
     }:
-        app.add_api_route(path, getattr(api, handler), methods=["POST"])
+        if not path.startswith("/v1/audio/"):
+            app.add_api_route(path, getattr(api, handler), methods=["POST"])
     app.add_api_route("/v1/images/edits", api.create_image_edits, methods=["POST"])
     client = httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
@@ -660,11 +665,19 @@ async def test_speech_rejects_worker_local_audio_paths_before_dispatch(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("task", ["tts", "edit"])
-async def test_speech_forwards_uploaded_reference_audio(api_client, task):
+@pytest.mark.parametrize(
+    "task,media_type",
+    [
+        ("tts", "multipart/form-data"),
+        ("edit", "multipart/form-data"),
+        ("tts", "Multipart/Form-Data"),
+    ],
+)
+async def test_speech_forwards_uploaded_reference_audio(api_client, task, media_type):
     reference = b"uploaded reference audio"
     async with api_client.client as client:
-        response = await client.post(
+        request = client.build_request(
+            "POST",
             "/v1/audio/speech",
             data={
                 "model": "test",
@@ -673,7 +686,10 @@ async def test_speech_forwards_uploaded_reference_audio(api_client, task):
                 "kwargs": json.dumps({"task": task}),
             },
             files={"prompt_speech": ("reference.wav", reference, "audio/wav")},
+            headers={"content-type": "multipart/form-data; boundary=SpeechBoundary"},
         )
+        request.headers["content-type"] = f"{media_type}; boundary=SpeechBoundary"
+        response = await client.send(request)
 
     assert response.status_code == 200, response.text
     api_client.model.speech.assert_awaited_once_with(
@@ -685,6 +701,68 @@ async def test_speech_forwards_uploaded_reference_audio(api_client, task):
         prompt_speech=reference,
         task=task,
     )
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "options",
+    [
+        pytest.param(
+            {
+                "data": {"model": "test", "input": "hello"},
+                "files": {"audio": ("reference.wav", b"uploaded audio")},
+            },
+            id="unrecognized-upload",
+        ),
+        pytest.param(
+            {"files": {"model": (None, "test"), "input": (None, "hello")}},
+            id="fields-only",
+        ),
+        pytest.param(
+            {
+                "content": b"--speech-boundary--\r\n",
+                "headers": {
+                    "content-type": "multipart/form-data; boundary=speech-boundary"
+                },
+            },
+            id="empty",
+        ),
+    ],
+)
+async def test_speech_rejects_multipart_without_reference_upload(api_client, options):
+    async with api_client.client as client:
+        response = await client.post("/v1/audio/speech", **options)
+
+    _assert_client_error(response, api_client)
+    detail = response.json()["detail"]
+    assert "prompt_speech" in detail and "prompt_latent" in detail
+    api_client.require_model.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content_type",
+    [
+        "application/x-www-form-urlencoded",
+        "Application/X-Www-Form-Urlencoded; charset=UTF-8",
+    ],
+    ids=["standard", "mixed-case-with-charset"],
+)
+async def test_speech_rejects_urlencoded_body(api_client, content_type):
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/audio/speech",
+            data={"model": "test", "input": "hello"},
+            headers={"content-type": content_type},
+        )
+
+    assert response.status_code == 415, response.text
+    assert response.json() == {
+        "detail": "Expected application/json or multipart/form-data"
+    }
+    api_client.require_model.assert_not_awaited()
+    api_client.model.speech.assert_not_awaited()
     api_client.api._report_error_event.assert_not_awaited()
 
 
