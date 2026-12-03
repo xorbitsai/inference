@@ -1873,7 +1873,14 @@ def _clean_engine_param(param: Dict[str, Any], class_field: str) -> Dict[str, An
     model_class = param.get(class_field)
     if (
         class_field
-        in ("audio_class", "image_class", "video_class", "rerank_class", "ocr_class")
+        in (
+            "audio_class",
+            "image_class",
+            "video_class",
+            "rerank_class",
+            "ocr_class",
+            "decision_class",
+        )
         and model_class
         and _adapter_supports_replica_autoscaling(model_class)
     ):

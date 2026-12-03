@@ -25,7 +25,7 @@ from ..._compat import BaseModel
 from ...device_utils import gpu_count
 from ..cache_manager import CacheManager
 from ..core import CacheableModelSpec, VirtualEnvSettings
-from ..utils import ModelInstanceInfoMixin
+from ..utils import ModelInstanceInfoMixin, _clean_engine_param
 
 BUILTIN_DECISION_MODELS: Dict[str, List["DecisionFamily"]] = {}
 # Engine availability is evaluated on the worker that will run the model.
@@ -222,17 +222,43 @@ def get_decision_engines(
                 entries = []
                 result[engine] = entries
             entries.append(
-                {
-                    "model_name": model_name,
-                    "model_format": spec.model_format,
-                    "model_size_in_billions": family.model_size_in_billions,
-                    "quantization": spec.quantization,
-                    "quantizations": [spec.quantization],
-                }
+                _clean_engine_param(
+                    {
+                        "model_name": model_name,
+                        "model_format": spec.model_format,
+                        "model_size_in_billions": family.model_size_in_billions,
+                        "quantization": spec.quantization,
+                        "quantizations": [spec.quantization],
+                        "decision_class": _decision_adapter(engine, spec.mlx_backend),
+                    },
+                    "decision_class",
+                )
             )
     return {
         engine: result[engine] for engine in _ENGINE_REQUIREMENTS if engine in result
     }
+
+
+def _decision_adapter(engine: str, mlx_backend: str) -> type:
+    from .runtime import (
+        GGUFDecisionModel,
+        HTTPDecisionModel,
+        MLXDecisionLibraryModel,
+        MLXDecisionModel,
+        TransformersDecisionModel,
+    )
+
+    return {
+        "vLLM": HTTPDecisionModel,
+        "SGLang": HTTPDecisionModel,
+        "llama.cpp": GGUFDecisionModel,
+        "Transformers": TransformersDecisionModel,
+        "MLX": (
+            MLXDecisionLibraryModel
+            if mlx_backend == "mlx-decision"
+            else MLXDecisionModel
+        ),
+    }[engine]
 
 
 def create_decision_model_instance(
@@ -245,15 +271,6 @@ def create_decision_model_instance(
     download_hub: Optional[str],
     **kwargs,
 ):
-    from .runtime import (
-        DecisionModel,
-        GGUFDecisionModel,
-        HTTPDecisionModel,
-        MLXDecisionLibraryModel,
-        MLXDecisionModel,
-        TransformersDecisionModel,
-    )
-
     spec = match_decision_spec(
         model_name,
         model_engine,
@@ -265,19 +282,7 @@ def create_decision_model_instance(
         model_path = CacheManager(spec).cache()
     if not Path(model_path).exists():
         raise ValueError("The decision model path does not exist.")
-    adapters: Dict[str, type] = {
-        "vLLM": HTTPDecisionModel,
-        "SGLang": HTTPDecisionModel,
-        "llama.cpp": GGUFDecisionModel,
-        "Transformers": TransformersDecisionModel,
-        "MLX": (
-            MLXDecisionLibraryModel
-            if spec.mlx_backend == "mlx-decision"
-            else MLXDecisionModel
-        ),
-    }
     assert spec.model_engine is not None
-    model: DecisionModel = adapters[spec.model_engine](
+    return _decision_adapter(spec.model_engine, spec.mlx_backend)(
         model_uid, model_path, spec, **kwargs
     )
-    return model

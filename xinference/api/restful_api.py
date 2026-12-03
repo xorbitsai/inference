@@ -4937,9 +4937,17 @@ class RESTfulAPI(CancelMixin):
         model = await require_model(
             self._get_supervisor_ref, body.model, self._report_error_event
         )
+        request_id = f"decision-{uuid.uuid4().hex}"
         try:
-            result = await model.decide(body.dict(exclude_none=True))
-            return Response(result, media_type="application/json")
+            return await _run_non_streaming_request(
+                request,
+                model,
+                request_id,
+                "decision",
+                model.decide(body.dict(exclude_none=True), request_id=request_id),
+            )
+        except HTTPException:
+            raise
         except InvalidModelRequestError as exc:
             raise HTTPException(status_code=400, detail=exc.client_message) from exc
         except Exception as exc:
