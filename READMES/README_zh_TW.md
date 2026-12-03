@@ -88,7 +88,7 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 | 嵌入與重排序 | ![支援][compare-supported] | ![支援][compare-supported] | ![支援][compare-supported] | ![支援][compare-supported] |
 | 影像與影片生成 | ![支援][compare-supported] | ![支援][compare-supported] | ![官方文件未列出支援][compare-undocumented] | ![支援][compare-supported] |
 | 語音辨識與合成 | ![支援][compare-supported] | ![支援][compare-supported] | ![官方文件未列出支援][compare-undocumented] | ![部分支援或需要整合][compare-partial] |
-| 決策 API（選擇／判斷／評分） | ![支援][compare-supported] | ![支援][compare-supported] | ![官方文件未列出支援][compare-undocumented] | ![支援][compare-supported] |
+| 決策 API（選擇／是否／評分） | ![支援][compare-supported] | ![支援][compare-supported] | ![官方文件未列出支援][compare-undocumented] | ![支援][compare-supported] |
 | 影像轉 3D 網格 | ![支援][compare-supported] | ![支援][compare-supported] | ![官方文件未列出支援][compare-undocumented] | ![官方文件未列出支援][compare-undocumented] |
 
 ![][compare-supported] 支援 · ![][compare-partial] 部分支援或需要整合 · ![][compare-undocumented] 官方文件未列出支援

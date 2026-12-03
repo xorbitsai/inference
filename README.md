@@ -2,7 +2,7 @@
 
 **Xinference (Xorbits Inference) is an open-source distributed inference platform.**
 
-Deploy and run models on heterogeneous hardware, from a local machine to a distributed cluster. Xinference includes 400+ built-in models for language, vision, embeddings, reranking, image, audio, video, decision models (experimental), 3D generation (experimental), and experimental world generation. Register your own models, including traditional ML models through the Flexible type. Manage deployments in the Web UI and use models through OpenAI-compatible APIs, the Python SDK, or the CLI.
+Deploy and run models on heterogeneous hardware, from a local machine to a distributed cluster. Xinference includes 400+ built-in models for language, vision, embeddings, reranking, image, audio, video, decision models (experimental), 3D generation (experimental), and world generation (experimental). Register your own models, including traditional ML models through the Flexible type. Manage deployments in the Web UI and use models through OpenAI-compatible APIs, the Python SDK, or the CLI.
 
 [Quick start](#quick-start) · [Key features](#key-features) · [Comparison](#how-xinference-compares) · [Self-hosting](https://inference.readthedocs.io/en/latest/getting_started/installation.html) · [Documentation](https://inference.readthedocs.io/en/latest/) · [Model catalog](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [Releases](https://github.com/xorbitsai/inference/releases) · [Xinference Enterprise](https://xinference.co/enterprise.html)
 
@@ -68,7 +68,7 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 
 | Area | What Xinference supports |
 | --- | --- |
-| Model catalog | 400+ built-in models across language, vision, embeddings, reranking, images, audio, video, decision models (experimental), 3D generation (experimental), and experimental world generation. Register your own models, including Flexible models for traditional ML. [Model catalog](https://inference.readthedocs.io/en/latest/models/builtin/index.html) |
+| Model catalog | 400+ built-in models across language, vision, embeddings, reranking, images, audio, video, decision models (experimental), 3D generation (experimental), and world generation (experimental). Register your own models, including Flexible models for traditional ML. [Model catalog](https://inference.readthedocs.io/en/latest/models/builtin/index.html) |
 | Engines and hardware | Choose vLLM, SGLang, TRT-LLM, Transformers, llama.cpp, or MLX for supported LLMs. Hardware support varies by engine and includes CPU, GPUs, Apple Silicon, and supported MLU configurations. [Backends](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [MLU support](https://github.com/xorbitsai/inference/pull/3693) |
 | Distributed serving | Run on one machine, add workers and replicas, or run a large model across workers with a supported engine. Compatible deployments support heterogeneous prefill/decode separation. [Distributed inference](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [P/D separation](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html) |
 | APIs and tools | OpenAI- and Anthropic-compatible endpoints, with streaming and tool calling where supported. Deploy and manage models through the Web UI, CLI, or Python SDK. [Client guide](https://inference.readthedocs.io/en/latest/user_guide/client_api.html) · [Tool calling](https://inference.readthedocs.io/en/latest/models/model_abilities/tools.html) |

@@ -89,7 +89,7 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 | 向量嵌入与重排 | ![支持][compare-supported] | ![支持][compare-supported] | ![支持][compare-supported] | ![支持][compare-supported] |
 | 图像与视频生成 | ![支持][compare-supported] | ![支持][compare-supported] | ![官方文档未列出支持][compare-undocumented] | ![支持][compare-supported] |
 | 语音识别与合成 | ![支持][compare-supported] | ![支持][compare-supported] | ![官方文档未列出支持][compare-undocumented] | ![部分支持或需集成][compare-partial] |
-| 决策 API（选择／判断／评分） | ![支持][compare-supported] | ![支持][compare-supported] | ![官方文档未列出支持][compare-undocumented] | ![支持][compare-supported] |
+| 决策 API（选择／是否／评分） | ![支持][compare-supported] | ![支持][compare-supported] | ![官方文档未列出支持][compare-undocumented] | ![支持][compare-supported] |
 | 图生 3D 网格 | ![支持][compare-supported] | ![支持][compare-supported] | ![官方文档未列出支持][compare-undocumented] | ![官方文档未列出支持][compare-undocumented] |
 
 ![][compare-supported] 支持 · ![][compare-partial] 部分支持或需集成 · ![][compare-undocumented] 官方文档未列出支持
