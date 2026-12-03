@@ -25,12 +25,11 @@ Deploy and run models on heterogeneous hardware, from a local machine to a distr
 
 ## Quick start
 
+**New in Xinference 5.0.** The one-command installer and Docker Compose with the AI Assistant start Xagent alongside Xinference and automatically launch a dedicated Qwen3.5 0.8B (Q4_K_M) model. [What's new in 5.0](https://inference.readthedocs.io/en/latest/getting_started/release_notes.html#release-5-0-overview)
+
 ### 1. Start the server
 
-For Docker deployments, we recommend [Docker Compose with the AI Assistant](https://inference.readthedocs.io/en/latest/getting_started/installation.html#installation-docker-compose)
-starting with v5.0.0.
-
-Xinference downloads the model and installs any needed engine dependencies on the first launch.
+The pip example below starts Xinference as a standalone server. For Docker deployments, see [Docker Compose with the AI Assistant](https://inference.readthedocs.io/en/latest/getting_started/installation.html#installation-docker-compose).
 
 ```bash
 pip install xinference
@@ -42,6 +41,8 @@ Open [http://127.0.0.1:9997](http://127.0.0.1:9997). On a fresh instance, use th
 ### 2. Launch a chat model
 
 In **Launch Model**, search for `qwen3.5` and open its launch form. Click **Recommend configuration** to fill in settings for your hardware. Review the recommendation and click **Deploy**.
+
+Xinference downloads the model and installs any needed engine dependencies on the first launch.
 
 ![Full Qwen3.5 launch form with the recommended configuration applied](assets/guide-launch-recommend-auto.webp)
 

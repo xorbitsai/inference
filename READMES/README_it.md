@@ -25,9 +25,11 @@ Distribuisci ed esegui modelli su hardware eterogeneo, da una macchina locale a 
 
 ## Avvio rapido
 
+**Novità di Xinference 5.0.** Il programma di installazione a comando singolo e Docker Compose con l’assistente IA avviano Xagent insieme a Xinference e caricano automaticamente un modello Qwen3.5 0.8B (Q4_K_M) dedicato all’assistente. [Novità della versione 5.0](https://inference.readthedocs.io/it/latest/getting_started/release_notes.html#release-5-0-overview)
+
 ### 1. Avviare il server
 
-Al primo avvio, Xinference scarica il modello e installa le dipendenze necessarie per il motore.
+Il seguente esempio con pip avvia Xinference come server autonomo.
 
 ```bash
 pip install xinference
@@ -39,6 +41,8 @@ Apri [http://127.0.0.1:9997](http://127.0.0.1:9997). Su una nuova istanza, usa i
 ### 2. Distribuire un modello di chat
 
 In **Launch Model**, cerca `qwen3.5` e apri il modulo di distribuzione. Seleziona **Recommend configuration** per ottenere impostazioni adatte al tuo hardware. Controllale e fai clic su **Deploy**.
+
+Al primo avvio, Xinference scarica il modello e installa le dipendenze necessarie per il motore.
 
 ![Modulo di distribuzione completo di Qwen3.5 con la configurazione consigliata](../assets/guide-launch-recommend-auto.webp)
 

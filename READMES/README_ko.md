@@ -25,9 +25,11 @@
 
 ## 빠른 시작
 
+**Xinference 5.0에 AI 어시스턴트가 추가되었습니다.** 원클릭 설치 프로그램과 AI 어시스턴트가 포함된 Docker Compose는 Xinference와 함께 Xagent를 시작하고 전용 Qwen3.5 0.8B(Q4_K_M) 모델을 자동으로 로드합니다. [5.0의 새로운 기능](https://inference.readthedocs.io/ko/latest/getting_started/release_notes.html#release-5-0-overview)
+
 ### 1. 서버 시작
 
-처음 배포할 때 Xinference가 모델을 다운로드하고 엔진에 필요한 종속성을 설치합니다.
+아래 pip 예제는 Xinference만 시작합니다.
 
 ```bash
 pip install xinference
@@ -39,6 +41,8 @@ xinference-local --host 127.0.0.1
 ### 2. 채팅 모델 배포
 
 **Launch Model**에서 `qwen3.5`를 검색하고 배포 화면을 엽니다. **Recommend configuration**을 클릭하면 하드웨어에 맞는 설정이 채워집니다. 추천 내용을 확인한 뒤 **Deploy**를 클릭합니다.
+
+처음 배포할 때 Xinference가 모델을 다운로드하고 엔진에 필요한 종속성을 설치합니다.
 
 ![추천 설정을 적용한 Qwen3.5 전체 배포 화면](../assets/guide-launch-recommend-auto.webp)
 

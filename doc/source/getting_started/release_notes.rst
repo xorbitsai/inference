@@ -3,32 +3,22 @@
 Release Notes
 =============
 
-Unreleased
-----------
-
-Custom PyTorch Int4 registrations for compressed-tensors checkpoints, including
-Ling-3.0 and MiniCPM-V-4.7, now require
-``"quantization_method": "compressed-tensors"`` in the corresponding
-``model_specs`` entry to select vLLM. The Web UI registration form does not expose
-this field yet. Add it to the model JSON and register the file through the CLI
-(shown below) or the Python client; see :ref:`models_custom`.
-
-.. code-block:: bash
-
-   xinference register --model-type LLM --file model.json --persist
-
 .. _release_5_0_overview:
 
 New in Xinference 5.0.0
 ------------------------
 
-* **AI Assistant.** Open the Xagent-powered assistant from the Xinference console
-  to inspect running models and manage the cluster. For Docker deployments, the
-  recommended :ref:`Docker Compose configuration <installation_docker_compose>`
-  starts Xinference and Xagent together. You can also use the
-  :ref:`one-command installer <one_line_install>`,
-  :ref:`start both services locally <assistant_local>`, or
-  :ref:`set up the assistant on existing services <assistant_existing_services>`.
+* **AI Assistant.** The :ref:`one-command installer <one_line_install>` and
+  :ref:`Docker Compose with the AI Assistant <installation_docker_compose>`
+  start Xagent alongside Xinference and automatically launch a dedicated
+  Qwen3.5 0.8B (Q4_K_M) model. On first startup, Xinference downloads the
+  model weights if they are not cached. Once the assistant is ready, click
+  **Ask AI Assistant** in the console to inspect running models and manage
+  the cluster.
+* **Starting or upgrading a standalone server.** A regular ``xinference-local``
+  command starts the Xinference server. To enable the assistant, use
+  :ref:`the explicit local startup option <assistant_local>` or
+  :ref:`configure it on existing services <assistant_existing_services>`.
 
 .. _release_4_0_overview:
 

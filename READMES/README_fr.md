@@ -25,9 +25,11 @@ Déployez et exécutez des modèles sur du matériel hétérogène, d’une mach
 
 ## Démarrage rapide
 
+**Nouveauté de Xinference 5.0.** Le programme d’installation en une commande et Docker Compose avec l’assistant IA démarrent Xagent avec Xinference et chargent automatiquement un modèle Qwen3.5 0.8B (Q4_K_M) dédié à l’assistant. [Nouveautés de la version 5.0](https://inference.readthedocs.io/fr/latest/getting_started/release_notes.html#release-5-0-overview)
+
 ### 1. Démarrer le serveur
 
-Au premier lancement, Xinference télécharge le modèle et installe les dépendances nécessaires au moteur.
+L’exemple pip ci-dessous démarre Xinference en tant que serveur autonome.
 
 ```bash
 pip install xinference
@@ -39,6 +41,8 @@ Ouvrez [http://127.0.0.1:9997](http://127.0.0.1:9997). Sur une nouvelle instance
 ### 2. Déployer un modèle de chat
 
 Dans **Launch Model**, recherchez `qwen3.5` et ouvrez son formulaire de déploiement. Cliquez sur **Recommend configuration** pour obtenir une configuration adaptée à votre matériel. Vérifiez-la, puis cliquez sur **Deploy**.
+
+Au premier lancement, Xinference télécharge le modèle et installe les dépendances nécessaires au moteur.
 
 ![Formulaire complet de Qwen3.5 après application de la configuration recommandée](../assets/guide-launch-recommend-auto.webp)
 
