@@ -5154,9 +5154,21 @@ class RESTfulAPI(CancelMixin):
             None, media_type="application/octet-stream"
         ),
     ) -> Response:
+        content_type = request.headers.get("content-type", "").split(";", 1)[0]
+        media_type = content_type.strip().lower()
         try:
-            if prompt_speech or prompt_latent:
+            if media_type == "multipart/form-data":
+                if prompt_speech is None and prompt_latent is None:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Upload a prompt_speech or prompt_latent file",
+                    )
                 f = await request.form()
+            elif media_type == "application/x-www-form-urlencoded":
+                raise HTTPException(
+                    status_code=415,
+                    detail="Expected application/json or multipart/form-data",
+                )
             else:
                 f = await request.json()
             body = SpeechRequest.parse_obj(f)
