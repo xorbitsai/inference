@@ -4,7 +4,7 @@
 
 로컬 머신부터 분산 클러스터까지 이기종 하드웨어에서 모델을 배포하고 실행할 수 있습니다. Xinference는 언어, 비전, 임베딩, 리랭킹, 이미지, 오디오, 비디오, 월드 생성(실험적 기능)을 위한 300개 이상의 내장 모델을 제공합니다. 자체 모델도 등록할 수 있으며 Flexible 유형으로 전통적인 머신러닝 모델도 실행할 수 있습니다. Web UI에서 배포를 관리하고 OpenAI 호환 API, Python SDK 또는 CLI로 모델을 사용하세요.
 
-[빠른 시작](#빠른-시작) · [주요 기능](#주요-기능) · [플랫폼 비교](#플랫폼-비교) · [자체 호스팅](https://inference.readthedocs.io/en/latest/getting_started/installation.html) · [문서](https://inference.readthedocs.io/en/latest/) · [모델 카탈로그](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [릴리스](https://github.com/xorbitsai/inference/releases) · [Xinference Enterprise](https://xinference.co/enterprise.html)
+[빠른 시작](#빠른-시작) · [주요 기능](#주요-기능) · [플랫폼 비교](#플랫폼-비교) · [자체 호스팅](https://inference.readthedocs.io/en/latest/getting_started/installation.html) · [문서](https://inference.readthedocs.io/en/latest/) · [모델 카탈로그](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [릴리스](https://github.com/xorbitsai/inference/releases) · [Enterprise 및 호스팅 서비스](#enterprise-및-호스팅-서비스)
 
 [![GitHub 릴리스](https://img.shields.io/github/v/release/xorbitsai/inference?logo=github&label=release&style=flat-square)](https://github.com/xorbitsai/inference/releases)
 [![PyPI 버전](https://img.shields.io/pypi/v/xinference?logo=pypi&style=flat-square)](https://pypi.org/project/xinference/)
@@ -147,11 +147,37 @@ Xinference는 같은 모델 ID에서 서로 다른 엔진의 레플리카를 동
 
 **앱 및 프레임워크** · [LangChain](https://reference.langchain.com/python/langchain-community/llms/xinference/Xinference) · [LlamaIndex](https://developers.llamaindex.ai/python/framework/integrations/llm/xinference_local_deployment/) · [FastGPT](https://doc.fastgpt.io/en/self-host/custom-models/xinference) · [RAGFlow](https://github.com/infiniflow/ragflow) · [MaxKB](https://github.com/1Panel-dev/MaxKB) · [Chatbox](https://chatboxai.app/)
 
+## Enterprise 및 호스팅 서비스
+
 ### Xinference Enterprise
 
-Xinference Enterprise를 자체 클라우드 또는 데이터 센터에 배포할 수 있습니다. Xinference Cloud는 관리형 전용 배포를 제공하고, Model API는 호스팅 모델 엔드포인트를 제공합니다. [Enterprise 개요](https://xinference.co/enterprise.html)
+Xinference Enterprise는 자체 클라우드나 데이터 센터에서 모델을 운영하는 팀을 위한 상용 버전입니다. 오픈 소스 추론 런타임을 기반으로 공동 관리, 고가용성, 관리형 배치 및 파인튜닝 워크플로를 추가합니다.
+
+Enterprise에는 대규모 배포를 위한 제공 방식으로 SaaS 버전도 포함됩니다.
+
+| 영역 | Enterprise |
+| --- | --- |
+| 자동 확장·축소 | 큐 부하와 유휴 시간에 따라 레플리카를 자동 조정하며, GPU 리소스 풀과 최소·최대 레플리카 수를 설정할 수 있습니다. |
+| ID 및 접근 관리 | 재사용 가능한 역할, 계정의 역할 소속, 페이지 권한 및 Google/Feilian SSO 계정 연결. |
+| 관리 데이터 저장소 | SQLite 외에 MySQL, PostgreSQL 또는 Dameng DM8을 통한 공유 관리 데이터 저장소. |
+| Supervisor 가용성 | 데이터베이스가 조정하는 Supervisor 자동 장애 조치와 계획된 전환. 정상 Worker에서 지원되는 실행 중 모델 프로세스를 유지합니다. |
+| 배치 추론 | 진행 상황, 취소, 결과 다운로드 및 OpenAI 호환 Batch와 Files API를 제공하는 영속적 JSONL 배치 작업. |
+| 파인튜닝 | 데이터셋과 학습 작업 관리, 로그 확인, 작업 취소, 체크포인트에서 재개 및 결과물 다운로드. |
+
+[Community와 Enterprise 상세 비교](https://inference.readthedocs.io/ko/latest/enterprise.html) · [Enterprise 개요](https://xinference.co/enterprise.html)
 
 **비즈니스 문의** · [info@xinference.co](mailto:info@xinference.co?subject=%5BGitHub%5DBusiness%20License%20Inquiry)
+
+### 호스팅 추론 서비스
+
+추론 인프라를 운영하지 않고 모델을 호출하려면 호스팅된 OpenAI 호환 API를 사용할 수 있습니다. 다음 서비스는 운영 주체와 호스팅 지역이 다릅니다.
+
+| 서비스 | 운영 주체 | 호스팅 지역 |
+| --- | --- | --- |
+| [Xinference Model API](https://xinference.co) | Xinference 팀이 직접 운영합니다. | 호주 |
+| [Tuas AI](https://tuas.ai) | Tuas AI가 운영·관리하며 Xinference가 기술 기반을 제공합니다(powered by Xinference). | 싱가포르 |
+
+Xinference Cloud는 관리형 전용 배포도 제공합니다. 전용 배포와 호스팅 지역은 Xinference 팀에 문의하세요.
 
 ## 프로젝트 참여
 

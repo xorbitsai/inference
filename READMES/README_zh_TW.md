@@ -4,7 +4,7 @@
 
 從本機到分散式叢集，都能在異質硬體上部署和執行模型。Xinference 內建 300 多個模型，涵蓋語言、視覺、嵌入、重排序、影像、音訊、影片與世界生成（實驗性）。也可註冊自己的模型，並透過 Flexible 類型執行傳統機器學習模型。使用 Web UI 管理部署，並透過相容 OpenAI 的 API、Python SDK 或 CLI 呼叫模型。
 
-[快速入門](#快速入門) · [主要功能](#主要功能) · [平台比較](#平台比較) · [自行託管](https://inference.readthedocs.io/en/latest/getting_started/installation.html) · [文件](https://inference.readthedocs.io/en/latest/) · [模型目錄](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [版本紀錄](https://github.com/xorbitsai/inference/releases) · [Xinference Enterprise](https://xinference.co/enterprise.html)
+[快速入門](#快速入門) · [主要功能](#主要功能) · [平台比較](#平台比較) · [自行託管](https://inference.readthedocs.io/en/latest/getting_started/installation.html) · [文件](https://inference.readthedocs.io/en/latest/) · [模型目錄](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [版本紀錄](https://github.com/xorbitsai/inference/releases) · [企業版與託管服務](#企業版與託管服務)
 
 [![GitHub 發行版本](https://img.shields.io/github/v/release/xorbitsai/inference?logo=github&label=release&style=flat-square)](https://github.com/xorbitsai/inference/releases)
 [![PyPI 版本](https://img.shields.io/pypi/v/xinference?logo=pypi&style=flat-square)](https://pypi.org/project/xinference/)
@@ -147,11 +147,37 @@ Xinference 支援不同引擎的副本在同一模型 ID 下同時提供服務�
 
 **應用程式與開發框架** · [LangChain](https://reference.langchain.com/python/langchain-community/llms/xinference/Xinference) · [LlamaIndex](https://developers.llamaindex.ai/python/framework/integrations/llm/xinference_local_deployment/) · [FastGPT](https://doc.fastgpt.io/en/self-host/custom-models/xinference) · [RAGFlow](https://github.com/infiniflow/ragflow) · [MaxKB](https://github.com/1Panel-dev/MaxKB) · [Chatbox](https://chatboxai.app/)
 
+## 企業版與託管服務
+
 ### Xinference Enterprise
 
-Xinference Enterprise 可部署於自己的雲端環境或資料中心。Xinference Cloud 提供專用託管部署，Model API 提供託管模型端點。 [企業版總覽](https://xinference.co/enterprise.html)
+Xinference 企業版是供團隊在自有雲端或資料中心營運模型的商業版本。它以開源推論執行環境為基礎，加入集中管理、高可用性，以及批次處理與微調工作管理。
+
+企業版包含 SaaS 版本，可作為較大規模部署的交付形態。
+
+| 領域 | 企業版 |
+| --- | --- |
+| 自動擴縮容 | 依佇列壓力與閒置時間自動調整副本，支援 GPU 資源池及可設定的最少／最多副本數。 |
+| 身分與存取管理 | 可重複使用的角色、帳號角色歸屬、頁面權限，以及 Google／飛連 SSO 帳號綁定。 |
+| 管理資料儲存 | 除 SQLite 外，可使用 MySQL、PostgreSQL 或達夢 DM8 共用儲存管理資料。 |
+| Supervisor 可用性 | 由資料庫協調 Supervisor 自動容錯移轉與計畫切換，保留健康 Worker 上受支援且執行中的模型程序。 |
+| 批次推論 | 持久化 JSONL 批次工作，支援進度查看、取消、結果下載，以及相容 OpenAI 的 Batch 和 Files API。 |
+| 模型微調 | 管理資料集和訓練工作、查看日誌、取消工作、從檢查點恢復訓練並下載產物。 |
+
+[查看開源版與企業版完整比較](https://inference.readthedocs.io/zh-tw/latest/enterprise.html) · [企業版總覽](https://xinference.co/enterprise.html)
 
 **商務洽詢** · [info@xinference.co](mailto:info@xinference.co?subject=%5BGitHub%5DBusiness%20License%20Inquiry)
+
+### 託管推論服務
+
+若希望直接呼叫模型而不維運推論基礎設施，可使用託管的 OpenAI 相容 API。以下服務的營運方與託管地區不同。
+
+| 服務 | 營運方 | 託管地區 |
+| --- | --- | --- |
+| [Xinference Model API](https://xinference.co) | 由 Xinference 團隊自行營運。 | 澳洲 |
+| [Tuas AI](https://tuas.ai) | 由 Tuas AI 營運與管理，powered by Xinference。 | 新加坡 |
+
+Xinference Cloud 也提供託管的專屬部署。請聯絡 Xinference 團隊，討論專屬部署方案及其託管地區。
 
 ## 參與專案
 

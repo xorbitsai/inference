@@ -1,0 +1,296 @@
+# Xinference Enterprise and hosted services.
+# Copyright (C) 2026 Xinference Holdings Pte. Ltd
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-03 16:46+0800\n"
+"PO-Revision-Date: 2026-12-03 18:00+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: de <LL@li.org>\n"
+"Language: de\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+"Generated-By: Babel 2.18.0\n"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:4
+msgid "Enterprise and hosted services"
+msgstr "Enterprise und gehostete Dienste"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:6
+msgid ""
+"Xinference Enterprise is the commercial edition for teams operating models "
+"in their own cloud or data center. It builds on the open-source inference "
+"runtime and adds shared administration, high availability, and managed batch"
+" and fine-tuning workflows."
+msgstr ""
+"Xinference Enterprise ist die kommerzielle Edition für Teams, die Modelle in"
+" ihrer eigenen Cloud oder ihrem Rechenzentrum betreiben. Sie baut auf der "
+"Open-Source-Inferenzlaufzeit auf und ergänzt gemeinsame Administration, "
+"Hochverfügbarkeit sowie verwaltete Batch- und Fine-Tuning-Workflows."
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:10
+msgid ""
+"Enterprise includes the SaaS edition as a delivery option for larger "
+"deployments."
+msgstr ""
+"Enterprise umfasst die SaaS-Edition als Bereitstellungsoption für größere "
+"Installationen."
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:13
+msgid "Community and Enterprise"
+msgstr "Community und Enterprise"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:15
+msgid ""
+"The open-source edition already includes the model catalog, multiple "
+"engines, heterogeneous hardware, distributed serving, a Web UI, accounts, "
+"API keys, per-user permissions, OIDC login, and audit logs. Enterprise "
+"extends these capabilities for team operations."
+msgstr ""
+"Die Open-Source-Edition bietet bereits Modellkatalog, mehrere Engines, "
+"heterogene Hardware, verteilte Inferenz, Web UI, Konten, API-Schlüssel, "
+"benutzerbezogene Berechtigungen, OIDC-Anmeldung und Audit-Protokolle. "
+"Enterprise erweitert diese Funktionen für den Teambetrieb."
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:25
+msgid "Area"
+msgstr "Bereich"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:26
+msgid "Community"
+msgstr "Community"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:27
+msgid "Enterprise"
+msgstr "Enterprise"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:28
+msgid "Inference runtime"
+msgstr "Inferenzlaufzeit"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:29
+msgid ""
+"Model catalog, engines, heterogeneous hardware, and distributed serving."
+msgstr "Modellkatalog, Engines, heterogene Hardware und verteilte Inferenz."
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:30
+msgid "Built on the same open-source runtime."
+msgstr "Baut auf derselben Open-Source-Laufzeit auf."
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:31
+msgid "Autoscaling"
+msgstr "Autoscaling"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:32
+msgid "Online manual replica scale-out and scale-in."
+msgstr "Replikate im laufenden Betrieb manuell hinzufügen und reduzieren."
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:33
+msgid ""
+"Automatically scale replicas from queue pressure and idle time, with GPU "
+"resource pools and configurable minimum/maximum replica counts."
+msgstr ""
+"Replikate anhand von Warteschlangendruck und Leerlaufzeit automatisch "
+"anpassen, mit GPU-Ressourcenpools und konfigurierbarer minimaler und "
+"maximaler Replikazahl."
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:35
+msgid "Identity and access"
+msgstr "Identität und Zugriff"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:36
+msgid "Accounts, API keys, per-user permissions, and OIDC login."
+msgstr ""
+"Konten, API-Schlüssel, benutzerbezogene Berechtigungen und OIDC-Anmeldung."
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:37
+msgid ""
+"Reusable roles, account membership, page permissions, and Google/Feilian SSO"
+" account bindings."
+msgstr ""
+"Wiederverwendbare Rollen, Kontozuordnung, Seitenberechtigungen und SSO-"
+"Kontoverknüpfungen für Google/Feilian."
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:39
+msgid "Management storage"
+msgstr "Verwaltungsdatenspeicher"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:40
+msgid "Local SQLite accounts and API keys, with local management state."
+msgstr ""
+"Lokale SQLite-Konten und API-Schlüssel sowie lokaler Verwaltungszustand."
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:41
+msgid ""
+"Shared management storage with MySQL, PostgreSQL, or Dameng DM8, in addition"
+" to SQLite."
+msgstr ""
+"Gemeinsamer Verwaltungsdatenspeicher mit MySQL, PostgreSQL oder Dameng DM8, "
+"zusätzlich zu SQLite."
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:42
+msgid "Supervisor availability"
+msgstr "Supervisor-Verfügbarkeit"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:43
+msgid "Supervisor/Worker deployment and upgrade/handoff primitives."
+msgstr ""
+"Supervisor/Worker-Bereitstellung und grundlegende Upgrade- und "
+"Übergabemechanismen."
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:44
+msgid ""
+"Database-coordinated automatic Supervisor failover and planned switching, "
+"retaining supported running model processes on healthy Workers."
+msgstr ""
+"Datenbankkoordiniertes automatisches Supervisor-Failover und geplante "
+"Umschaltung, wobei unterstützte laufende Modellprozesse auf intakten Workern"
+" erhalten bleiben."
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:46
+msgid "Batch inference"
+msgstr "Batch-Inferenz"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:47
+msgid "Online inference APIs."
+msgstr "Online-Inferenz-APIs."
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:48
+msgid ""
+"Persistent JSONL batch jobs with progress, cancellation, result downloads, "
+"and OpenAI-compatible Batch and Files APIs."
+msgstr ""
+"Persistente JSONL-Batch-Jobs mit Fortschrittsanzeige, Abbruch, "
+"Ergebnisdownload und OpenAI-kompatiblen Batch- und Files-APIs."
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:50
+msgid "Fine-tuning"
+msgstr "Fine-Tuning"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:51
+msgid "Serve models and externally prepared LoRA adapters."
+msgstr "Modelle und extern vorbereitete LoRA-Adapter bereitstellen."
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:52
+msgid ""
+"Manage datasets and training jobs, inspect logs, cancel jobs, resume from "
+"checkpoints, and download outputs."
+msgstr ""
+"Datensätze und Trainingsjobs verwalten, Protokolle prüfen, Jobs abbrechen, "
+"ab Checkpoints fortsetzen und Ergebnisse herunterladen."
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:55
+msgid ""
+"Autoscaling is available for supported embedding, reranking, image, video, "
+"and audio model/engine combinations. Configure GPU resources, replica "
+"bounds, and scaling thresholds. The current policy uses automatic placement "
+"and one GPU per replica."
+msgstr ""
+"Autoscaling ist für unterstützte Modell-/Engine-Kombinationen für "
+"Embeddings, Reranking, Bild, Video und Audio verfügbar. Konfigurieren Sie "
+"GPU-Ressourcen, Replikagrenzen und Skalierungsschwellen. Die aktuelle "
+"Richtlinie nutzt automatische Platzierung und eine GPU pro Replikat."
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:59
+msgid ""
+"High availability is opt-in and requires configured candidates, a shared "
+"database, and a load balancer or virtual IP. It covers Supervisor takeover "
+"for supported deployments; it does not replay requests or recover a failed "
+"Worker."
+msgstr ""
+"Hochverfügbarkeit muss aktiviert werden und erfordert konfigurierte "
+"Kandidaten, eine gemeinsame Datenbank und einen Load Balancer oder eine "
+"virtuelle IP. Sie deckt die Supervisor-Übernahme in unterstützten "
+"Bereitstellungen ab; Anfragen werden nicht wiederholt und ausgefallene "
+"Worker nicht wiederhergestellt."
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:63
+msgid ""
+"Fine-tuning requires a separately configured training environment on "
+"selected Workers. Supported training methods and hardware depend on the "
+"deployment. Enterprise extensions require a commercial license."
+msgstr ""
+"Fine-Tuning erfordert eine separat konfigurierte Trainingsumgebung auf "
+"ausgewählten Workern. Unterstützte Trainingsmethoden und Hardware hängen von"
+" der Bereitstellung ab. Enterprise-Erweiterungen erfordern eine kommerzielle"
+" Lizenz."
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:68
+msgid "Hosted inference services"
+msgstr "Gehostete Inferenzdienste"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:70
+msgid ""
+"Use a hosted OpenAI-compatible API when you want to call models without "
+"operating inference infrastructure. The following services have different "
+"operators and hosting locations."
+msgstr ""
+"Nutzen Sie eine gehostete OpenAI-kompatible API, um Modelle ohne eigene "
+"Inferenzinfrastruktur aufzurufen. Die folgenden Dienste haben "
+"unterschiedliche Betreiber und Hosting-Standorte."
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:79
+msgid "Service"
+msgstr "Dienst"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:80
+msgid "Operator"
+msgstr "Betreiber"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:81
+msgid "Hosting location"
+msgstr "Hosting-Standort"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:82
+msgid "`Xinference Model API <https://xinference.co>`_"
+msgstr "`Xinference Model API <https://xinference.co>`_"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:83
+msgid "Operated by the Xinference team."
+msgstr "Vom Xinference-Team betrieben."
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:84
+msgid "Australia"
+msgstr "Australien"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:85
+msgid "`Tuas AI <https://tuas.ai>`_"
+msgstr "`Tuas AI <https://tuas.ai>`_"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:86
+msgid "Operated and managed by Tuas AI, powered by Xinference."
+msgstr "Von Tuas AI betrieben und verwaltet, powered by Xinference."
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:87
+msgid "Singapore"
+msgstr "Singapur"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:89
+msgid ""
+"Xinference Cloud also offers managed dedicated deployments. Contact the "
+"Xinference team to discuss a dedicated deployment and its hosting location."
+msgstr ""
+"Xinference Cloud bietet auch verwaltete dedizierte Bereitstellungen. "
+"Besprechen Sie eine dedizierte Bereitstellung und deren Hosting-Standort mit"
+" dem Xinference-Team."
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:93
+msgid "Contact"
+msgstr "Kontakt"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:95
+msgid ""
+"For Enterprise licensing, deployment options, and support, visit the "
+"`Enterprise overview <https://xinference.co/enterprise.html>`_ or email "
+"`info@xinference.co <mailto:info@xinference.co>`_. For the Singapore-hosted "
+"service, contact `Tuas AI <https://tuas.ai>`_."
+msgstr ""
+"Informationen zu Enterprise-Lizenzierung, Bereitstellungsoptionen und "
+"Support finden Sie in der `Enterprise-Übersicht "
+"<https://xinference.co/enterprise.html>`_ oder per E-Mail an "
+"`info@xinference.co <mailto:info@xinference.co>`_. Für den in Singapur "
+"gehosteten Dienst wenden Sie sich an `Tuas AI <https://tuas.ai>`_."

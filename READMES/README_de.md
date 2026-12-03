@@ -4,7 +4,7 @@
 
 Modelle lassen sich auf heterogener Hardware bereitstellen und ausführen, vom einzelnen Rechner bis zum verteilten Cluster. Xinference enthält über 300 integrierte Modelle für Sprache, Bildverständnis, Embeddings, Reranking, Bild, Audio, Video und experimentelle Weltgenerierung. Registrieren Sie eigene Modelle, auch für klassisches maschinelles Lernen über den Typ Flexible. Verwalten Sie Bereitstellungen in der Weboberfläche und greifen Sie über OpenAI-kompatible APIs, das Python-SDK oder die CLI auf Modelle zu.
 
-[Schnellstart](#schnellstart) · [Funktionen](#funktionen) · [Plattformvergleich](#plattformvergleich) · [Selbst hosten](https://inference.readthedocs.io/en/latest/getting_started/installation.html) · [Dokumentation](https://inference.readthedocs.io/en/latest/) · [Modellkatalog](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [Releases](https://github.com/xorbitsai/inference/releases) · [Xinference Enterprise](https://xinference.co/enterprise.html)
+[Schnellstart](#schnellstart) · [Funktionen](#funktionen) · [Plattformvergleich](#plattformvergleich) · [Selbst hosten](https://inference.readthedocs.io/en/latest/getting_started/installation.html) · [Dokumentation](https://inference.readthedocs.io/en/latest/) · [Modellkatalog](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [Releases](https://github.com/xorbitsai/inference/releases) · [Enterprise und gehostete Dienste](#enterprise-und-gehostete-dienste)
 
 [![GitHub-Release](https://img.shields.io/github/v/release/xorbitsai/inference?logo=github&label=release&style=flat-square)](https://github.com/xorbitsai/inference/releases)
 [![PyPI-Version](https://img.shields.io/pypi/v/xinference?logo=pypi&style=flat-square)](https://pypi.org/project/xinference/)
@@ -147,11 +147,37 @@ Xinference kann Replikate mit verschiedenen Engines gleichzeitig unter derselben
 
 **Anwendungen und Frameworks** · [LangChain](https://reference.langchain.com/python/langchain-community/llms/xinference/Xinference) · [LlamaIndex](https://developers.llamaindex.ai/python/framework/integrations/llm/xinference_local_deployment/) · [FastGPT](https://doc.fastgpt.io/en/self-host/custom-models/xinference) · [RAGFlow](https://github.com/infiniflow/ragflow) · [MaxKB](https://github.com/1Panel-dev/MaxKB) · [Chatbox](https://chatboxai.app/)
 
+## Enterprise und gehostete Dienste
+
 ### Xinference Enterprise
 
-Betreiben Sie Xinference Enterprise in Ihrer eigenen Cloud oder Ihrem Rechenzentrum. Xinference Cloud bietet verwaltete dedizierte Bereitstellungen. Die Model API stellt gehostete Modellendpunkte bereit. [Enterprise-Übersicht](https://xinference.co/enterprise.html)
+Xinference Enterprise ist die kommerzielle Edition für Teams, die Modelle in ihrer eigenen Cloud oder ihrem Rechenzentrum betreiben. Sie baut auf der Open-Source-Inferenzlaufzeit auf und ergänzt gemeinsame Administration, Hochverfügbarkeit sowie verwaltete Batch- und Fine-Tuning-Workflows.
+
+Enterprise umfasst die SaaS-Edition als Bereitstellungsoption für größere Installationen.
+
+| Bereich | Enterprise |
+| --- | --- |
+| Autoscaling | Replikate anhand von Warteschlangendruck und Leerlaufzeit automatisch anpassen, mit GPU-Ressourcenpools und konfigurierbarer minimaler und maximaler Replikazahl. |
+| Identität und Zugriff | Wiederverwendbare Rollen, Kontozuordnung, Seitenberechtigungen und SSO-Kontoverknüpfungen für Google/Feilian. |
+| Verwaltungsdatenspeicher | Gemeinsamer Verwaltungsdatenspeicher mit MySQL, PostgreSQL oder Dameng DM8, zusätzlich zu SQLite. |
+| Supervisor-Verfügbarkeit | Datenbankkoordiniertes automatisches Supervisor-Failover und geplante Umschaltung, wobei unterstützte laufende Modellprozesse auf intakten Workern erhalten bleiben. |
+| Batch-Inferenz | Persistente JSONL-Batch-Jobs mit Fortschrittsanzeige, Abbruch, Ergebnisdownload und OpenAI-kompatiblen Batch- und Files-APIs. |
+| Fine-Tuning | Datensätze und Trainingsjobs verwalten, Protokolle prüfen, Jobs abbrechen, ab Checkpoints fortsetzen und Ergebnisse herunterladen. |
+
+[Community und Enterprise im Detail](https://inference.readthedocs.io/de/latest/enterprise.html) · [Enterprise-Übersicht](https://xinference.co/enterprise.html)
 
 **Geschäftliche Anfragen** · [info@xinference.co](mailto:info@xinference.co?subject=%5BGitHub%5DBusiness%20License%20Inquiry)
+
+### Gehostete Inferenzdienste
+
+Nutzen Sie eine gehostete OpenAI-kompatible API, um Modelle ohne eigene Inferenzinfrastruktur aufzurufen. Die folgenden Dienste haben unterschiedliche Betreiber und Hosting-Standorte.
+
+| Dienst | Betreiber | Hosting-Standort |
+| --- | --- | --- |
+| [Xinference Model API](https://xinference.co) | Vom Xinference-Team betrieben. | Australien |
+| [Tuas AI](https://tuas.ai) | Von Tuas AI betrieben und verwaltet, powered by Xinference. | Singapur |
+
+Xinference Cloud bietet auch verwaltete dedizierte Bereitstellungen. Besprechen Sie eine dedizierte Bereitstellung und deren Hosting-Standort mit dem Xinference-Team.
 
 ## Mitmachen
 

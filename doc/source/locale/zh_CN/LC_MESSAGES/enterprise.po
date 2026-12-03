@@ -1,0 +1,254 @@
+# Xinference Enterprise and hosted services.
+# Copyright (C) 2026 Xinference Holdings Pte. Ltd
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-03 16:46+0800\n"
+"PO-Revision-Date: 2026-12-03 18:00+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: zh_CN <LL@li.org>\n"
+"Language: zh_CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"Generated-By: Babel 2.14.0\n"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:4
+msgid "Enterprise and hosted services"
+msgstr "企业版与托管服务"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:6
+msgid ""
+"Xinference Enterprise is the commercial edition for teams operating models "
+"in their own cloud or data center. It builds on the open-source inference "
+"runtime and adds shared administration, high availability, and managed batch"
+" and fine-tuning workflows."
+msgstr ""
+"Xinference 企业版是面向在自有云或数据中心运营模型的团队的商业版本。它基于开源推理运行时，增加统一管理、高可用以及批处理与微调任务管理。"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:10
+msgid ""
+"Enterprise includes the SaaS edition as a delivery option for larger "
+"deployments."
+msgstr "企业版包含 SaaS 版本，可作为较大规模部署的交付形态。"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:13
+msgid "Community and Enterprise"
+msgstr "开源版与企业版"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:15
+msgid ""
+"The open-source edition already includes the model catalog, multiple "
+"engines, heterogeneous hardware, distributed serving, a Web UI, accounts, "
+"API keys, per-user permissions, OIDC login, and audit logs. Enterprise "
+"extends these capabilities for team operations."
+msgstr ""
+"开源版已提供模型目录、多引擎、异构硬件、分布式推理、Web UI、账号、API Key、用户级权限、OIDC "
+"登录和审计日志。企业版在此基础上扩展团队运维能力。"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:25
+msgid "Area"
+msgstr "领域"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:26
+msgid "Community"
+msgstr "开源版"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:27
+msgid "Enterprise"
+msgstr "企业版"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:28
+msgid "Inference runtime"
+msgstr "推理运行时"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:29
+msgid ""
+"Model catalog, engines, heterogeneous hardware, and distributed serving."
+msgstr "模型目录、推理引擎、异构硬件和分布式推理。"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:30
+msgid "Built on the same open-source runtime."
+msgstr "基于同一套开源推理运行时。"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:31
+msgid "Autoscaling"
+msgstr "自动扩缩容"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:32
+msgid "Online manual replica scale-out and scale-in."
+msgstr "在线手动增加和减少副本。"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:33
+msgid ""
+"Automatically scale replicas from queue pressure and idle time, with GPU "
+"resource pools and configurable minimum/maximum replica counts."
+msgstr "根据队列压力和空闲时间自动调整副本，支持 GPU 资源池及可配置的最少／最多副本数。"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:35
+msgid "Identity and access"
+msgstr "身份与访问管理"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:36
+msgid "Accounts, API keys, per-user permissions, and OIDC login."
+msgstr "账号、API Key、用户级权限和 OIDC 登录。"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:37
+msgid ""
+"Reusable roles, account membership, page permissions, and Google/Feilian SSO"
+" account bindings."
+msgstr "可复用的角色、账号角色归属、页面权限，以及 Google／飞连 SSO 账号绑定。"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:39
+msgid "Management storage"
+msgstr "管理数据存储"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:40
+msgid "Local SQLite accounts and API keys, with local management state."
+msgstr "本地 SQLite 账号与 API Key，以及本地管理状态。"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:41
+msgid ""
+"Shared management storage with MySQL, PostgreSQL, or Dameng DM8, in addition"
+" to SQLite."
+msgstr "除 SQLite 外，可使用 MySQL、PostgreSQL 或达梦 DM8 共享存储管理数据。"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:42
+msgid "Supervisor availability"
+msgstr "Supervisor 可用性"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:43
+msgid "Supervisor/Worker deployment and upgrade/handoff primitives."
+msgstr "Supervisor／Worker 部署，以及升级和交接的基础机制。"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:44
+msgid ""
+"Database-coordinated automatic Supervisor failover and planned switching, "
+"retaining supported running model processes on healthy Workers."
+msgstr "由数据库协调 Supervisor 自动故障切换和计划切换，在健康 Worker 上保留受支持的运行中模型进程。"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:46
+msgid "Batch inference"
+msgstr "批量推理"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:47
+msgid "Online inference APIs."
+msgstr "在线推理 API。"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:48
+msgid ""
+"Persistent JSONL batch jobs with progress, cancellation, result downloads, "
+"and OpenAI-compatible Batch and Files APIs."
+msgstr "持久化 JSONL 批量任务，支持进度查看、取消、结果下载，以及兼容 OpenAI 的 Batch 和 Files API。"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:50
+msgid "Fine-tuning"
+msgstr "模型微调"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:51
+msgid "Serve models and externally prepared LoRA adapters."
+msgstr "运行模型及外部准备的 LoRA 适配器。"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:52
+msgid ""
+"Manage datasets and training jobs, inspect logs, cancel jobs, resume from "
+"checkpoints, and download outputs."
+msgstr "管理数据集和训练任务、查看日志、取消任务、从检查点恢复训练并下载产物。"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:55
+msgid ""
+"Autoscaling is available for supported embedding, reranking, image, video, "
+"and audio model/engine combinations. Configure GPU resources, replica "
+"bounds, and scaling thresholds. The current policy uses automatic placement "
+"and one GPU per replica."
+msgstr ""
+"自动扩缩容适用于受支持的文本嵌入、重排、图像、视频和音频模型／引擎组合。需配置 GPU "
+"资源、副本上下限和扩缩容阈值。当前策略使用自动调度，每个副本使用一张 GPU。"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:59
+msgid ""
+"High availability is opt-in and requires configured candidates, a shared "
+"database, and a load balancer or virtual IP. It covers Supervisor takeover "
+"for supported deployments; it does not replay requests or recover a failed "
+"Worker."
+msgstr ""
+"高可用需主动启用，并配置候选节点、共享数据库和负载均衡器或虚拟 IP。它负责受支持部署中的 Supervisor 接管，不会重放请求或恢复已故障的 "
+"Worker。"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:63
+msgid ""
+"Fine-tuning requires a separately configured training environment on "
+"selected Workers. Supported training methods and hardware depend on the "
+"deployment. Enterprise extensions require a commercial license."
+msgstr "微调需要在选定 Worker 上单独配置训练环境。支持的训练方法和硬件取决于部署。企业扩展需要商业许可证。"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:68
+msgid "Hosted inference services"
+msgstr "托管推理服务"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:70
+msgid ""
+"Use a hosted OpenAI-compatible API when you want to call models without "
+"operating inference infrastructure. The following services have different "
+"operators and hosting locations."
+msgstr "如果希望直接调用模型而不运维推理基础设施，可以使用托管的 OpenAI 兼容 API。以下服务的运营方和托管地区不同。"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:79
+msgid "Service"
+msgstr "服务"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:80
+msgid "Operator"
+msgstr "运营方"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:81
+msgid "Hosting location"
+msgstr "托管地区"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:82
+msgid "`Xinference Model API <https://xinference.co>`_"
+msgstr "`Xinference Model API <https://xinference.co>`_"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:83
+msgid "Operated by the Xinference team."
+msgstr "由 Xinference 团队自行运营。"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:84
+msgid "Australia"
+msgstr "澳大利亚"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:85
+msgid "`Tuas AI <https://tuas.ai>`_"
+msgstr "`Tuas AI <https://tuas.ai>`_"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:86
+msgid "Operated and managed by Tuas AI, powered by Xinference."
+msgstr "由 Tuas AI 运营和管理，powered by Xinference。"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:87
+msgid "Singapore"
+msgstr "新加坡"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:89
+msgid ""
+"Xinference Cloud also offers managed dedicated deployments. Contact the "
+"Xinference team to discuss a dedicated deployment and its hosting location."
+msgstr "Xinference Cloud 还提供托管的专属部署。请联系 Xinference 团队，讨论专属部署方案及其托管地区。"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:93
+msgid "Contact"
+msgstr "联系我们"
+
+#: ../../../../Users/xuyeqin/.codex/worktrees/enterprise-services-docs/inference/doc/source/enterprise.rst:95
+msgid ""
+"For Enterprise licensing, deployment options, and support, visit the "
+"`Enterprise overview <https://xinference.co/enterprise.html>`_ or email "
+"`info@xinference.co <mailto:info@xinference.co>`_. For the Singapore-hosted "
+"service, contact `Tuas AI <https://tuas.ai>`_."
+msgstr ""
+"企业版授权、部署方案及支持，请访问 `企业版介绍 <https://xinference.co/enterprise.html>`_ 或发邮件至 "
+"`info@xinference.co <mailto:info@xinference.co>`_。新加坡托管服务请联系 `Tuas AI "
+"<https://tuas.ai>`_。"
