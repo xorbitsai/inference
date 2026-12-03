@@ -25,9 +25,11 @@ Modelle lassen sich auf heterogener Hardware bereitstellen und ausführen, vom e
 
 ## Schnellstart
 
+**Neu in Xinference 5.0.** Das Installationsskript und Docker Compose mit KI-Assistent starten Xagent zusammen mit Xinference und laden automatisch ein eigenes Modell für den Assistenten, Qwen3.5 0.8B (Q4_K_M). [Neuerungen in 5.0](https://inference.readthedocs.io/de/latest/getting_started/release_notes.html#release-5-0-overview)
+
 ### 1. Server starten
 
-Beim ersten Start lädt Xinference das Modell herunter und installiert die benötigten Abhängigkeiten der Engine.
+Das folgende pip-Beispiel startet Xinference als eigenständigen Server.
 
 ```bash
 pip install xinference
@@ -39,6 +41,8 @@ xinference-local --host 127.0.0.1
 ### 2. Chatmodell bereitstellen
 
 Suchen Sie unter **Launch Model** nach `qwen3.5` und öffnen Sie das Bereitstellungsformular. Klicken Sie auf **Recommend configuration**, um Einstellungen für Ihre Hardware zu erhalten. Prüfen Sie den Vorschlag und klicken Sie auf **Deploy**.
+
+Beim ersten Start lädt Xinference das Modell herunter und installiert die benötigten Abhängigkeiten der Engine.
 
 ![Vollständiges Bereitstellungsformular für Qwen3.5 nach Übernahme der empfohlenen Konfiguration](../assets/guide-launch-recommend-auto.webp)
 

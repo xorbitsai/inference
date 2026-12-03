@@ -25,9 +25,11 @@
 
 ## 快速入門
 
+**Xinference 5.0 新增 AI 助理。** 一鍵安裝和搭配 AI 助理的 Docker Compose 部署會隨 Xinference 啟動 Xagent，並自動載入專用的 Qwen3.5 0.8B（Q4_K_M）模型。 [查看 5.0 新功能](https://inference.readthedocs.io/zh-tw/latest/getting_started/release_notes.html#release-5-0-overview)
+
 ### 1. 啟動服務
 
-首次部署時，Xinference 會下載模型，並視需要安裝所選引擎的相依套件。
+下列 pip 範例只會啟動 Xinference。
 
 ```bash
 pip install xinference
@@ -39,6 +41,8 @@ xinference-local --host 127.0.0.1
 ### 2. 部署聊天模型
 
 在 **Launch Model（啟動模型）** 中搜尋 `qwen3.5` 並開啟部署表單。點選 **Recommend configuration（推薦配置）**，讓 Xinference 依據硬體填入建議設定。確認後點選 **Deploy（部署）**。
+
+首次部署時，Xinference 會下載模型，並視需要安裝所選引擎的相依套件。
 
 ![套用建議設定後的完整 Qwen3.5 部署表單](../assets/guide-launch-recommend-auto.webp)
 

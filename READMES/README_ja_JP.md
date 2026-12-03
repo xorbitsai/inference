@@ -25,9 +25,11 @@
 
 ## クイックスタート
 
+**Xinference 5.0 で AI アシスタントが追加されました。** ワンコマンドインストーラーと AI アシスタント付きの Docker Compose は、Xinference とともに Xagent を起動し、専用の Qwen3.5 0.8B（Q4_K_M）モデルを自動で読み込みます。 [5.0 の新機能](https://inference.readthedocs.io/ja/latest/getting_started/release_notes.html#release-5-0-overview)
+
 ### 1. サーバーを起動する
 
-初回起動時に、Xinference がモデルをダウンロードし、エンジンに必要な依存関係をインストールします。
+以下の pip の例では Xinference のみを起動します。
 
 ```bash
 pip install xinference
@@ -39,6 +41,8 @@ xinference-local --host 127.0.0.1
 ### 2. チャットモデルをデプロイする
 
 **Launch Model** で `qwen3.5` を検索し、デプロイ画面を開きます。**Recommend configuration** をクリックすると、ハードウェアに応じた設定が入力されます。内容を確認して **Deploy** をクリックします。
+
+初回起動時に、Xinference がモデルをダウンロードし、エンジンに必要な依存関係をインストールします。
 
 ![推奨設定を適用した Qwen3.5 のデプロイ画面全体](../assets/guide-launch-recommend-auto.webp)
 
