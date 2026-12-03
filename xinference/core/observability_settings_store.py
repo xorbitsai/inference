@@ -25,7 +25,7 @@ import sys
 import threading
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Dict, Mapping, MutableMapping, Optional
+from typing import Any, Dict, Mapping, MutableMapping, Optional, Tuple
 
 from .system_settings_store import (
     MAX_SETTINGS_INT,
@@ -457,16 +457,37 @@ class ObservabilitySettingsStore:
         startup: Optional[ObservabilitySettings] = None,
     ) -> ObservabilitySettings:
         """Normalize a Host snapshot, using defaults for a startup baseline itself."""
+        runtime, _ = cls.repair_host_snapshot(data, startup=startup)
+        return runtime
+
+    @classmethod
+    def repair_host_snapshot(
+        cls,
+        data: Mapping[str, Any],
+        *,
+        startup: Optional[ObservabilitySettings] = None,
+        inherited_environment: Optional[Mapping[str, str]] = None,
+    ) -> Tuple[ObservabilitySettings, Optional[str]]:
+        """Return repaired settings and the saved revision if the repair matches GET."""
         settings = data.get("opentelemetry")
-        if isinstance(settings, Mapping) and has_oversized_otel_ints(settings):
-            baseline = startup or cls._settings_from_environment({})
-            data = {
-                **data,
-                "opentelemetry": cls._replace_oversized_ints(
-                    settings, baseline.opentelemetry
-                ),
-            }
-        return ObservabilitySettings.from_dict(data)
+        if not isinstance(settings, Mapping) or not has_oversized_otel_ints(settings):
+            return ObservabilitySettings.from_dict(data), None
+
+        baseline = startup or cls._settings_from_environment(
+            inherited_environment or {}
+        )
+        repaired = {
+            **data,
+            "opentelemetry": cls._replace_oversized_ints(
+                settings, baseline.opentelemetry
+            ),
+        }
+        runtime = ObservabilitySettings.from_dict(repaired)
+        # A legacy Host may have applied previously saved values before
+        # capturing the inherited environment.
+        if startup is None or runtime.to_dict() != repaired:
+            return runtime, None
+        return runtime, ObservabilitySettings.revision_for(dict(data))
 
     def replace_oversized_ints(self, settings: Mapping[str, Any]) -> Dict[str, Any]:
         """Use startup values for oversized integers from saved or hosted settings."""

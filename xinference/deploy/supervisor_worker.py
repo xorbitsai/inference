@@ -23,25 +23,21 @@ def main():
     snapshot_revision = None
     if "observability" in configuration:
         from ..core.observability_settings_store import (
-            ObservabilitySettings,
             ObservabilitySettingsStore,
             apply_observability_settings,
-            has_oversized_otel_ints,
         )
 
-        snapshot = configuration["observability"]
         baseline = configuration.get("observability_baseline")
-        # Older Hosts can only supply the environment captured when they started.
-        startup = (
-            ObservabilitySettingsStore._settings_from_environment(os.environ)
-            if baseline is None
-            else ObservabilitySettingsStore.startup_from_host(baseline)
+        runtime, snapshot_revision = ObservabilitySettingsStore.repair_host_snapshot(
+            configuration["observability"],
+            startup=(
+                ObservabilitySettingsStore.startup_from_host(baseline)
+                if baseline is not None
+                else None
+            ),
+            inherited_environment=os.environ,
         )
-        apply_observability_settings(
-            ObservabilitySettingsStore.startup_from_host(snapshot, startup=startup)
-        )
-        if has_oversized_otel_ints(snapshot["opentelemetry"]):
-            snapshot_revision = ObservabilitySettings.revision_for(snapshot)
+        apply_observability_settings(runtime)
     logging_conf = configuration.get("logging_conf")
     from .utils import update_all_formatter_addresses, update_logging_config_addresses
 
