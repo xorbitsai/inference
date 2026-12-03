@@ -67,8 +67,6 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 | 类别 | Xinference 支持的能力 |
 | --- | --- |
 | 模型目录 | 内置 400 多个模型，覆盖语言、视觉、文本嵌入、重排、图像、音频、视频、决策模型（Decision，实验性）、3D 生成（实验性）和世界模型（实验性）。也可以注册自己的模型，包括用于传统机器学习的 Flexible 模型。 [内置模型](https://inference.readthedocs.io/zh-cn/latest/models/builtin/index.html) |
-| 决策模型（实验性） | 使用 Clef 和 D3 模型对文本、结构化 JSON 或图片提问，返回是非概率、选项概率和评分。 [决策模型指南](https://inference.readthedocs.io/zh-cn/latest/models/model_abilities/decision.html) |
-| 3D 生成（实验性） | 通过 Hunyuan3D-2.1、TRELLIS.2-4B 或 Pixal3D，将参考图生成 GLB 网格。支持的模型还可生成 PBR 纹理，并在 Web UI 中预览和下载结果。 [3D 模型指南](https://inference.readthedocs.io/zh-cn/latest/models/model_abilities/3d.html) |
 | 推理引擎与硬件 | 大语言模型可按支持情况选择 vLLM、SGLang、TRT-LLM、Transformers、llama.cpp 或 MLX。不同引擎支持的硬件各有范围，覆盖 CPU、GPU、Apple Silicon 和部分寒武纪 MLU 配置。 [推理后端](https://inference.readthedocs.io/zh-cn/latest/user_guide/backends.html) · [MLU 支持](https://github.com/xorbitsai/inference/pull/3693) |
 | 分布式推理 | 支持单机运行、增加 Worker 和模型副本，也可以让支持的大模型跨 Worker 运行。符合条件的部署可进行异构 Prefill/Decode 分离。 [分布式推理](https://inference.readthedocs.io/zh-cn/latest/user_guide/distributed_inference.html) · [P/D 分离](https://inference.readthedocs.io/zh-cn/latest/user_guide/pd_separation.html) |
 | 接口与工具 | 提供兼容 OpenAI 和 Anthropic 的接口，支持的模型可使用流式输出和工具调用。可以通过 Web UI、CLI 或 Python SDK 部署和管理模型。 [客户端指南](https://inference.readthedocs.io/zh-cn/latest/user_guide/client_api.html) · [工具调用](https://inference.readthedocs.io/zh-cn/latest/models/model_abilities/tools.html) |
@@ -91,20 +89,22 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 | 向量嵌入与重排 | ![支持][compare-supported] | ![支持][compare-supported] | ![支持][compare-supported] | ![支持][compare-supported] |
 | 图像与视频生成 | ![支持][compare-supported] | ![支持][compare-supported] | ![官方文档未列出支持][compare-undocumented] | ![支持][compare-supported] |
 | 语音识别与合成 | ![支持][compare-supported] | ![支持][compare-supported] | ![官方文档未列出支持][compare-undocumented] | ![部分支持或需集成][compare-partial] |
+| 决策 API（选择／判断／评分） | ![支持][compare-supported] | ![支持][compare-supported] | ![官方文档未列出支持][compare-undocumented] | ![支持][compare-supported] |
+| 图生 3D 网格 | ![支持][compare-supported] | ![支持][compare-supported] | ![官方文档未列出支持][compare-undocumented] | ![官方文档未列出支持][compare-undocumented] |
 
 ![][compare-supported] 支持 · ![][compare-partial] 部分支持或需集成 · ![][compare-undocumented] 官方文档未列出支持
 
 <details>
 <summary>对比口径与来源</summary>
 
-按开源版本的官方文档对比。具体引擎和硬件支持取决于模型。CUDA ↔ Metal 异构 P/D 需要兼容的模型和引擎组合。
+按开源版本的官方文档对比。具体引擎和硬件支持取决于模型。CUDA ↔ Metal 异构 P/D 需要兼容的模型和引擎组合。决策与 3D 两行按内置服务接口比较。Xinference 的决策模型、3D 模型及 Dynamo v1.7.0 的决策 API 均为实验性功能。
 
 Xinference 支持不同引擎的副本在同一模型 ID 下同时提供服务。LocalAI 在同一模型名下配置有序的故障转移链，将请求发给第一个可用目标。KServe 和 Dynamo 可以在多个独立部署间路由。GPU 权重复用适用于受支持的 vLLM 和 SGLang 配置。
 
-- **Xinference** · [模型目录](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [推理后端](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [分布式部署](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [CUDA 与 Metal 跨引擎 P/D](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html#nvidia-and-mlx-cross-engine-p-d) · [新增副本指定引擎](https://inference.readthedocs.io/en/latest/user_guide/launch.html#replica) · [逐副本更新配置](https://inference.readthedocs.io/en/latest/user_guide/launch.html#reconfigure-and-upgrade-running-models)
-- **LocalAI** · [模型与部署能力](https://localai.io/docs/features/index.html) · [引擎与硬件](https://localai.io/docs/reference/index.print.html) · [分布式部署](https://localai.io/docs/features/distributed-mode/) · [模型别名与故障转移](https://localai.io/docs/features/model-failover/index.html)
-- **KServe** · [部署与硬件](https://kserve.github.io/website/docs/intro) · [内置生成式运行时](https://kserve.github.io/website/docs/model-serving/generative-inference/overview) · [Kubeflow 模型目录](https://www.kubeflow.org/docs/components/hub/installation/) · [Kubeflow Web UI](https://www.kubeflow.org/docs/ecosystem/kserve/webapp/) · [灰度发布](https://kserve.github.io/website/docs/model-serving/generative-inference/llmisvc/canary-rollout-observability)
-- **NVIDIA Dynamo** · [部署、硬件与引擎](https://docs.dynamo.nvidia.com/dynamo) · [部署配方](https://docs.dynamo.nvidia.com/dynamo/recipes/browse) · [图像、视频与语音合成](https://docs.dynamo.nvidia.com/dynamo/diffusion/overview) · [嵌入与重排支持](https://docs.dynamo.nvidia.com/dynamo/reference/releases/v1-6-0) · [多部署路由](https://docs.dynamo.nvidia.com/dynamo/reference/components/global-router-configuration)
+- **Xinference** · [模型目录](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [推理后端](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [分布式部署](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [CUDA 与 Metal 跨引擎 P/D](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html#nvidia-and-mlx-cross-engine-p-d) · [新增副本指定引擎](https://inference.readthedocs.io/en/latest/user_guide/launch.html#replica) · [逐副本更新配置](https://inference.readthedocs.io/en/latest/user_guide/launch.html#reconfigure-and-upgrade-running-models) · [决策模型指南](https://inference.readthedocs.io/zh-cn/latest/models/model_abilities/decision.html) · [3D 模型指南](https://inference.readthedocs.io/zh-cn/latest/models/model_abilities/3d.html)
+- **LocalAI** · [模型与部署能力](https://localai.io/docs/features/index.html) · [引擎与硬件](https://localai.io/docs/reference/index.print.html) · [分布式部署](https://localai.io/docs/features/distributed-mode/) · [模型别名与故障转移](https://localai.io/docs/features/model-failover/index.html) · [决策 API](https://localai.io/docs/api/decisions/) · [3D 生成](https://localai.io/docs/models/capabilities/vision/3d-generation/)
+- **KServe** · [部署与硬件](https://kserve.github.io/website/docs/intro) · [内置生成式运行时](https://kserve.github.io/website/docs/model-serving/generative-inference/overview) · [Kubeflow 模型目录](https://www.kubeflow.org/docs/components/hub/installation/) · [Kubeflow Web UI](https://www.kubeflow.org/docs/ecosystem/kserve/webapp/) · [灰度发布](https://kserve.github.io/website/docs/model-serving/generative-inference/llmisvc/canary-rollout-observability) · [服务运行时](https://kserve.github.io/website/docs/concepts/resources/servingruntime)
+- **NVIDIA Dynamo** · [部署、硬件与引擎](https://docs.dynamo.nvidia.com/dynamo) · [部署配方](https://docs.dynamo.nvidia.com/dynamo/recipes/browse) · [图像、视频与语音合成](https://docs.dynamo.nvidia.com/dynamo/diffusion/overview) · [嵌入与重排支持](https://docs.dynamo.nvidia.com/dynamo/reference/releases/v1-6-0) · [多部署路由](https://docs.dynamo.nvidia.com/dynamo/reference/components/global-router-configuration) · [决策 API（v1.7.0）](https://docs.dynamo.nvidia.com/dynamo/v1.7.0/reference/api/decisions)
 
 </details>
 
@@ -113,8 +113,6 @@ Xinference 支持不同引擎的副本在同一模型 ID 下同时提供服务�
 [compare-undocumented]: ../assets/compare-undocumented.svg
 
 ## 近期更新
-
-**v5.0.0 即将发布** · [决策模型（Decision）](https://inference.readthedocs.io/zh-cn/latest/models/model_abilities/decision.html) · [3D 生成](https://inference.readthedocs.io/zh-cn/latest/models/model_abilities/3d.html)
 
 [查看 v4.3.0 发布说明](https://github.com/xorbitsai/inference/releases/tag/v4.3.0)
 
