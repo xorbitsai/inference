@@ -126,6 +126,7 @@ from .exceptions import ModelNotReadyError, ModelReloadInProgress
 from .lifecycle import (
     WorkerLifecycle,
     WorkerPhase,
+    finish_before_cancelling,
     management_cleanup,
     management_operation,
     spawn_management_task,
@@ -3801,18 +3802,34 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             raise ValueError(f"Unsupported catalog type: {model_type}")
 
         module = import_module(f"xinference.model.{model_package_name(model_type)}")
-        try:
-            # Reload publishes process-global registries on the actor loop.
-            # Keeping it with the file transaction also lets us restore the
-            # previous catalog if an engine cannot register a new definition.
+        loop = asyncio.get_running_loop()
+
+        async def publish(reload: Callable[[], None]) -> None:
+            reload()
+
+        def reload_on_actor_loop(reload: Callable[[], None]) -> None:
+            # The installing thread holds the file lock until the reload
+            # returns, so a failed publication can still restore the previous
+            # catalog before another process merges against it.
+            asyncio.run_coroutine_threadsafe(publish(reload), loop).result()
+
+        def install() -> None:
             store_model_catalog(
                 github_catalog_path(model_type),
                 catalog,
                 model_name=model_name,
                 model_type=model_type,
                 reload_catalog=module.register_builtin_model,
+                run_reload=reload_on_actor_loop,
                 github_commit=commit,
             )
+
+        try:
+            # Lock waits, validation and file I/O run off the actor loop so
+            # unrelated RPCs keep progressing. Only the reload publishes the
+            # process-global registries, and it still runs on the loop.
+            # A cancelled caller waits for commit or rollback to finish.
+            await finish_before_cancelling(asyncio.to_thread(install))
         except Exception as e:
             logger.error(
                 "GitHub model catalog installation failed (%s)", type(e).__name__

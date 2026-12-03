@@ -16,6 +16,7 @@
 
 """GitHub category and single-model refresh."""
 
+import asyncio
 import json
 import os
 import stat
@@ -308,21 +309,149 @@ async def test_worker_rejects_invalid_family_before_publication(
 
 
 @pytest.mark.parametrize("has_previous", [False, True])
-def test_failed_reload_restores_local_catalog(tmp_path, has_previous):
+@pytest.mark.parametrize("threaded", [False, True])
+def test_failed_reload_restores_local_catalog(tmp_path, has_previous, threaded):
     path = tmp_path / "catalog.json"
     previous = [{"model_name": "previous"}]
     if has_previous:
         store_model_catalog(path, previous, github_commit=COMMIT)
     reload = Mock(side_effect=[RuntimeError("reload failed"), None])
-    with pytest.raises(RuntimeError, match="reload failed"):
-        store_model_catalog(
-            path, [{"model_name": "new"}], github_commit=COMMIT, reload_catalog=reload
-        )
+    # A worker reload runs on another thread; its rollback must behave the same.
+    pool = ThreadPoolExecutor(max_workers=1)
+    run_reload = (lambda func: pool.submit(func).result()) if threaded else None
+    try:
+        with pytest.raises(RuntimeError, match="reload failed"):
+            store_model_catalog(
+                path,
+                [{"model_name": "new"}],
+                github_commit=COMMIT,
+                reload_catalog=reload,
+                run_reload=run_reload,
+            )
+    finally:
+        pool.shutdown(wait=True)
     assert model_catalog.read_github_catalog(path) == (
         has_previous,
         previous if has_previous else [],
     )
     assert reload.call_count == 2
+
+
+def pause_llm_validation(monkeypatch):
+    """Hold the real LLM catalog validation until the test releases it."""
+    real_validate = model_catalog._validate_runtime_catalog
+    validating = Event()
+    release = Event()
+
+    def paused_validate(source, model_type):
+        real_validate(source, model_type)
+        validating.set()
+        assert release.wait(10), "validation was never released"
+
+    monkeypatch.setattr(model_catalog, "_validate_runtime_catalog", paused_validate)
+    return validating, release
+
+
+async def wait_for_event(event):
+    deadline = asyncio.get_running_loop().time() + 60
+    while not event.is_set():
+        assert asyncio.get_running_loop().time() < deadline, "validation never ran"
+        await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+async def test_worker_failed_reload_restores_catalog_from_actor_loop(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr("xinference.constants.XINFERENCE_MODEL_DIR", str(tmp_path))
+    module = import_module("xinference.model.llm")
+    previous = catalog_record("llm", "previous")
+    store_model_catalog(
+        model_catalog.github_catalog_path("llm"),
+        [previous],
+        github_commit=COMMIT,
+        model_type="llm",
+    )
+    before = model_catalog.github_catalog_path("llm").read_bytes()
+    reload_loops = []
+    failures = [RuntimeError("reload failed")]
+
+    def reload():
+        if failures:
+            raise failures.pop()
+        reload_loops.append(asyncio.get_running_loop())
+
+    monkeypatch.setattr(module, "register_builtin_model", reload)
+    with pytest.raises(ModelCatalogUpdateError):
+        await WorkerActor.update_model_type(
+            SimpleNamespace(),
+            "llm",
+            COMMIT,
+            catalog=[catalog_record("llm", "unrelated")],
+        )
+    assert model_catalog.github_catalog_path("llm").read_bytes() == before
+    assert reload_loops == [asyncio.get_running_loop()]
+    assert not list(model_catalog.github_catalog_path("llm").parent.glob(".catalog-*"))
+
+
+@pytest.mark.asyncio
+async def test_worker_refresh_keeps_actor_loop_responsive(tmp_path, monkeypatch):
+    monkeypatch.setattr("xinference.constants.XINFERENCE_MODEL_DIR", str(tmp_path))
+    module = import_module("xinference.model.llm")
+    reload_loops = []
+    monkeypatch.setattr(
+        module,
+        "register_builtin_model",
+        lambda: reload_loops.append(asyncio.get_running_loop()),
+    )
+    validating, release = pause_llm_validation(monkeypatch)
+    worker = SimpleNamespace()
+    record = catalog_record("llm", "unrelated")
+    refresh = asyncio.create_task(
+        WorkerActor.update_model_type(worker, "llm", COMMIT, catalog=[record])
+    )
+    try:
+        await wait_for_event(validating)
+        # An unrelated RPC completes while the refresh still validates.
+        await asyncio.wait_for(WorkerActor.list_model_registrations(worker, "LLM"), 30)
+        assert not refresh.done()
+    finally:
+        release.set()
+    await asyncio.wait_for(refresh, 30)
+    assert reload_loops == [asyncio.get_running_loop()]
+    assert model_catalog.read_github_catalog(
+        model_catalog.github_catalog_path("llm")
+    ) == (True, [record])
+
+
+@pytest.mark.asyncio
+async def test_cancelled_worker_refresh_commits_before_propagating(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr("xinference.constants.XINFERENCE_MODEL_DIR", str(tmp_path))
+    module = import_module("xinference.model.llm")
+    reload = Mock()
+    monkeypatch.setattr(module, "register_builtin_model", reload)
+    validating, release = pause_llm_validation(monkeypatch)
+    worker = SimpleNamespace()
+    record = catalog_record("llm", "unrelated")
+    refresh = asyncio.create_task(
+        WorkerActor.update_model_type(worker, "llm", COMMIT, catalog=[record])
+    )
+    try:
+        await wait_for_event(validating)
+        refresh.cancel()
+        await asyncio.sleep(0.05)
+        # The refresh stays admitted until its commit or rollback finishes.
+        assert not refresh.done()
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(refresh, 30)
+    reload.assert_called_once_with()
+    assert model_catalog.read_github_catalog(
+        model_catalog.github_catalog_path("llm")
+    ) == (True, [record])
 
 
 @pytest.mark.asyncio
