@@ -329,6 +329,7 @@ async def test_storage_adapter_releases_every_successful_read_lock():
     storage._key = lambda key: key
     storage._layout = None
     storage._page_bytes = 16
+    storage._copy_executor = None
     storage._group_type = lambda *args: args
     storage._spec_type = lambda *args, **kwargs: args
     released = []
@@ -357,6 +358,7 @@ def test_storage_adapter_copies_pages_out_in_chunks(monkeypatch):
     monkeypatch.setattr(module, "_COPY_CHUNK_BYTES", 32)
     storage = module._LMCacheStorage.__new__(module._LMCacheStorage)
     storage._page_bytes = 16
+    storage._copy_executor = None
     pool = torch.arange(6, dtype=torch.uint8).repeat_interleave(16)
     # Adjacent and scattered pages, as LMCache's L1 allocator may return them.
     slots = [0, 1, 4, 2, 3]
@@ -365,6 +367,9 @@ def test_storage_adapter_copies_pages_out_in_chunks(monkeypatch):
         for slot in slots
     ]
     copies = storage._copy_out(objects)
+    # Chunks are copied by the storage's copy threads.
+    assert storage._copy_executor is not None
+    storage._copy_executor.shutdown(wait=True)
     pool.zero_()  # LMCache may reuse its memory once the read ends.
     assert [int(page[0]) for page in copies] == slots
     assert all(int(page[-1]) == slot for page, slot in zip(copies, slots))

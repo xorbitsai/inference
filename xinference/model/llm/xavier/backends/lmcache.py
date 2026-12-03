@@ -10,6 +10,7 @@ import asyncio
 import hashlib
 import logging
 import math
+import os
 import re
 import shutil
 import sys
@@ -31,8 +32,12 @@ from .torch.snapshot import KVSnapshotStore
 
 logger = logging.getLogger(__name__)
 
-# Restored pages are copied out of LMCache in chunks of about this size.
+# Restored pages are copied out of LMCache in chunks of about this size, by up
+# to this many threads. One thread copies at about 1.5 GB/s into fresh memory,
+# most of it page faults, so a long prefix took seconds while the scheduler
+# waited for it.
 _COPY_CHUNK_BYTES = 64 << 20
+_COPY_THREADS = 8
 
 
 def check_lmcache_available() -> None:
@@ -87,6 +92,7 @@ class _LMCacheStorage:
         self._remote_lock = threading.Lock()
         self._delete_future: Optional[Future] = None
         self._delete_executor: Optional[ThreadPoolExecutor] = None
+        self._copy_executor: Optional[ThreadPoolExecutor] = None
         self._evicting_remote: Optional[int] = None
         self._read_timeout = config["read_timeout"]
         if config.get("l2_backend", "filesystem") == "filesystem":
@@ -272,10 +278,10 @@ class _LMCacheStorage:
     def _copy_out(self, objects) -> List[torch.Tensor]:
         """Owned copies of LMCache pages, in order.
 
-        Copies a chunk of pages per single-threaded call from the locked
-        objects' addresses; pages of a chunk share its storage. A torch call
-        per page made long restores take tens of seconds in the busy actor
-        process (see ``gather_host_rows``).
+        Chunks of pages are gathered from the locked objects' addresses in
+        parallel; pages of a chunk share its storage. A torch call per page
+        made long restores take tens of seconds in the busy actor process
+        (see ``gather_host_rows``).
         """
         size = self._page_bytes
         try:
@@ -286,13 +292,27 @@ class _LMCacheStorage:
         if not objects or not exact:
             return self._copy_out_pages(objects)
         per_chunk = max(1, _COPY_CHUNK_BYTES // size)
-        copies: List[torch.Tensor] = []
-        for start in range(0, len(addresses), per_chunk):
-            part = addresses[start : start + per_chunk]
+        parts = [
+            addresses[start : start + per_chunk]
+            for start in range(0, len(addresses), per_chunk)
+        ]
+
+        def copy(part: List[int]) -> torch.Tensor:
             chunk = torch.empty((len(part), size), dtype=torch.uint8)
             gather_host_rows(part, size, chunk.view(-1))
-            copies.extend(chunk.unbind())
-        return copies
+            return chunk
+
+        if len(parts) == 1:
+            chunks = [copy(parts[0])]
+        else:
+            if self._copy_executor is None:
+                self._copy_executor = ThreadPoolExecutor(
+                    max_workers=min(_COPY_THREADS, os.cpu_count() or 1),
+                    thread_name_prefix="xavier-lmcache-copy",
+                )
+            # Every chunk finishes before the read locks are released.
+            chunks = list(self._copy_executor.map(copy, parts))
+        return [page for chunk in chunks for page in chunk.unbind()]
 
     @staticmethod
     def _copy_out_pages(objects) -> List[torch.Tensor]:
@@ -302,6 +322,8 @@ class _LMCacheStorage:
         self._closed.set()
 
     def close(self) -> None:
+        if self._copy_executor is not None:
+            self._copy_executor.shutdown(wait=True)
         try:
             if self._delete_executor is not None:
                 assert self._remote_keys is not None
