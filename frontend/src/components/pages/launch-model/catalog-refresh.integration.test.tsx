@@ -160,7 +160,7 @@ async function render(modelType: RequestModelType = ModelType.LLM) {
 
 it('maps exact hosted model releases and rejects unrelated families, variants and model types', () => {
   for (const [registered, hosted] of [
-    ['DeepSeek-V4.1-Flash', 'deepseek-v4.1-flash'],
+    ['DeepSeek-V4.1-Flash-1017', 'deepseek-v4.1-flash'],
     ['GLM-5.3', 'glm-5.3'],
   ]) {
     const cloud = getCloudModelApi(ModelType.LLM, registered)!;
@@ -169,17 +169,19 @@ it('maps exact hosted model releases and rejects unrelated families, variants an
     assert.equal(url.pathname, '/en/hosted-models');
     assert.equal(url.searchParams.get('model'), hosted);
   }
-  for (const name of [undefined, '', 'DeepSeek-R1', 'DeepSeek-V4.1-Flash-1017', 'constructor']) {
+  for (const name of [undefined, '', 'DeepSeek-R1', 'DeepSeek-V4.1-Flash', 'constructor']) {
     assert.equal(getCloudModelApi(ModelType.LLM, name), undefined);
   }
   assert.equal(getCloudModelApi(ModelType.Embedding, 'glm-5.3'), undefined);
 });
 
 it('offers Cloud API on supported built-in cards while keeping local Launch and model favorites', async () => {
-  catalog = ['DeepSeek-V4.1-Flash', 'glm-5.3', 'DeepSeek-R1'].map((model_name) => ({
-    model_name,
-    is_builtin: true,
-  }));
+  catalog = ['DeepSeek-V4.1-Flash-1017', 'glm-5.3', 'DeepSeek-V4.1-Flash', 'DeepSeek-R1'].map(
+    (model_name) => ({
+      model_name,
+      is_builtin: true,
+    })
+  );
   await act(async () =>
     root.render(<LaunchModel routeType={ModelType.LLM} initialCustomType={ModelType.LLM} />)
   );
@@ -193,15 +195,15 @@ it('offers Cloud API on supported built-in cards while keeping local Launch and 
   assert.equal(
     [...host.querySelectorAll('button')].filter((b) => b.textContent === 'launchModel.launch')
       .length,
-    3
+    4
   );
-  assert.equal(host.querySelectorAll('button[aria-pressed]').length, 3);
+  assert.equal(host.querySelectorAll('button[aria-pressed]').length, 4);
   assert.equal(posts.length, 0);
   assert.ok(gets.every((url) => !url.includes('cloud.xinference.co')));
 });
 
 it('does not advertise a hosted model for a custom registration with the same name', async () => {
-  catalog = [{ model_name: 'DeepSeek-V4.1-Flash', is_builtin: false }];
+  catalog = [{ model_name: 'DeepSeek-V4.1-Flash-1017', is_builtin: false }];
   await act(async () =>
     root.render(<LaunchModel routeType={ModelType.Custom} initialCustomType={ModelType.LLM} />)
   );
