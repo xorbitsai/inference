@@ -304,7 +304,7 @@ def legacy_observability_host(
 
     module = _load_legacy_settings_module(
         "observability_settings_store",
-        "49e3c9819438cd87d1d20150b19fcbf0d78836ba",
+        "eb7411b40ca08d38830649dd9ccbb18a20fa60ba",
         monkeypatch,
     )
 
