@@ -1,0 +1,46 @@
+# Xinference documentation translation.
+# Copyright (C) 2026 XINFERENCE HOLDINGS PTE. LTD.
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference VERSION\n"
+"Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
+"POT-Creation-Date: 2026-11-29 00:00+0000\n"
+"PO-Revision-Date: 2026-11-29 00:00+0000\n"
+"Last-Translator: Xinference documentation contributors\n"
+"Language: it\n"
+"Language-Team: it <LL@li.org>\n"
+"Plural-Forms: nplurals=3; plural=(n == 1 ? 0 : n != 0 && n % 1000000 == 0"
+" ? 1 : 2);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.19.0\n"
+
+#: ../doc/source/models/builtin/3d/pixal3d.rst:4
+msgid "Pixal3D"
+msgstr "Pixal3D"
+
+#: ../doc/source/models/builtin/3d/pixal3d.rst:6
+msgid "**Model name** ``Pixal3D``"
+msgstr "**Nome del modello** ``Pixal3D``"
+
+#: ../doc/source/models/builtin/3d/pixal3d.rst:7
+msgid "**Model family** ``Pixal3D``"
+msgstr "**Famiglia del modello** ``Pixal3D``"
+
+#: ../doc/source/models/builtin/3d/pixal3d.rst:8
+msgid "**Abilities** ``image_to_mesh``"
+msgstr "**Funzionalità** ``image_to_mesh``"
+
+#: ../doc/source/models/builtin/3d/pixal3d.rst:9
+msgid "**Hugging Face model ID** ``TencentARC/Pixal3D``"
+msgstr "**ID del modello su Hugging Face** ``TencentARC/Pixal3D``"
+
+#: ../doc/source/models/builtin/3d/pixal3d.rst:10
+msgid "**ModelScope model ID** ``TencentARC/Pixal3D``"
+msgstr "**ID del modello su ModelScope** ``TencentARC/Pixal3D``"
+
+#: ../doc/source/models/builtin/3d/pixal3d.rst:12
+msgid "See :ref:`3d` for launch and inference examples."
+msgstr "Consulta :ref:`3d` per esempi di avvio e inferenza."
