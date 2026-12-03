@@ -1,4 +1,17 @@
 const ja = {
+  cloudModelApi: {
+    menu: 'Model API',
+    action: 'クラウドで利用',
+    linkLabel: 'Xinference Cloud で {{model}} を利用（新しいタブで開きます）',
+    dialogTitle: 'Xinference Cloud を利用',
+    description: 'オーストラリアでホスト。デプロイせずに API でこのモデルを利用できます。',
+    noRecommendation:
+      '適合するデプロイ設定が見つかりません。クラウド API でこのモデルを利用できます。',
+  },
+  openSource: {
+    support: 'オープンソースを応援',
+    starProject: 'GitHub で {{project}} に Star を付ける（新しいタブで開きます）',
+  },
   benchmarks: {
     charts: {
       title: '性能曲線',

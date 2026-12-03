@@ -105,7 +105,8 @@ const originalPost = request.post;
 async function render(
   currentModel: CatalogModel | undefined = model,
   modelType = 'LLM',
-  gpuAvailable = 4
+  gpuAvailable = 4,
+  allowCloudApi = true
 ) {
   await act(async () => {
     root.render(
@@ -115,6 +116,7 @@ async function render(
             model={currentModel}
             modelType={modelType as RequestModelType}
             gpuAvailable={gpuAvailable}
+            allowCloudApi={allowCloudApi}
             onOpenChange={() => {}}
           />
         </I18nProvider>
@@ -187,6 +189,31 @@ afterEach(async () => {
   document.body.innerHTML = '';
   request.get = originalGet;
   request.post = originalPost;
+});
+
+it('links to the exact hosted model and offers Cloud API when no deployment configuration fits', async () => {
+  await render({ ...model, model_name: 'DeepSeek-V4.1-Flash' });
+  const cloud = () => document.querySelector<HTMLAnchorElement>('a[href*="hosted-models?"]');
+  assert.equal(
+    cloud()?.href,
+    'https://cloud.xinference.co/en/hosted-models?model=deepseek-v4.1-flash'
+  );
+  assert.match(cloud()!.getAttribute('aria-label')!, /DeepSeek V4.1 Flash/);
+  assert.equal(cloud()!.target, '_blank');
+  assert.equal(cloud()!.rel, 'noopener noreferrer');
+  assert.match(document.body.textContent!, /Hosted in Australia/);
+  assert.equal(posts.length, 0);
+  await start();
+  await finish({ status: 'no_recommendation', config: null, reasons: [], warnings: [] });
+  assert.match(document.body.textContent!, /No matching deployment configuration found/);
+  assert.ok(cloud());
+  assert.ok(document.querySelector('button[type="submit"][form]'));
+});
+
+it('hides Cloud API for unsupported models and custom launches', async () => {
+  assert.equal(document.querySelector('a[href*="hosted-models?"]'), null);
+  await render({ ...model, model_name: 'glm-5.3' }, 'LLM', 4, false);
+  assert.equal(document.querySelector('a[href*="hosted-models?"]'), null);
 });
 
 it('converts only supported constraints and rejects malformed GPU indexes', () => {

@@ -11,6 +11,18 @@
 // All 1240 leaf entries in upstream main zh.ts are present here.
 
 const zhTW = {
+  cloudModelApi: {
+    menu: 'Model API 雲端服務',
+    action: '雲端使用',
+    linkLabel: '在 Xinference Cloud 使用 {{model}}（在新分頁開啟）',
+    dialogTitle: '使用 Xinference Cloud',
+    description: '澳洲本地託管，無需部署，透過 API 即可呼叫此模型。',
+    noRecommendation: '找不到相符的部署設定，可透過雲端 API 使用此模型。',
+  },
+  openSource: {
+    support: '支持開源專案',
+    starProject: '在 GitHub 為 {{project}} 點 Star（在新分頁開啟）',
+  },
   benchmarks: {
     charts: {
       title: '效能曲線',

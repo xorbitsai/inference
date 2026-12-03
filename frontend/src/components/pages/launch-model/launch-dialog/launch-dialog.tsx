@@ -15,6 +15,8 @@ import { useMenuAuth } from '@/hooks/use-menu-auth';
 import { cn } from '@/lib/utils';
 import { Progress } from '@/components/ui/progress';
 import { Button } from '@/components/ui/button';
+import CloudModelApiLink from '@/components/ui/cloud-model-api-link';
+import { getCloudModelApi } from '@/lib/cloud-model-api';
 import { Switch } from '@/components/ui/switch';
 import {
   Dialog,
@@ -85,6 +87,7 @@ interface LaunchDialogProps {
   modelType: RequestModelType;
   gpuAvailable: number;
   allowDownloadOnly?: boolean;
+  allowCloudApi?: boolean;
   onOpenChange: (open: boolean) => void;
   onCacheCompleted?: () => void | Promise<void>;
 }
@@ -136,6 +139,7 @@ export default function LaunchDialog({
   modelType,
   gpuAvailable,
   allowDownloadOnly = true,
+  allowCloudApi = true,
   onOpenChange,
   onCacheCompleted,
 }: LaunchDialogProps) {
@@ -236,6 +240,9 @@ export default function LaunchDialog({
   const recommendationWarnings = recommendation.result
     ? recommendationWarningKeys(recommendation.result)
     : [];
+  const cloudModelApi = allowCloudApi && getCloudModelApi(modelType, model?.model_name);
+  const cloudAlternative =
+    !recommendation.pending && recommendation.result?.status === 'no_recommendation';
 
   const fetchWorkers = useCallback(async () => {
     if (clusterAuth?.auth && !isAdmin) {
@@ -2347,6 +2354,30 @@ export default function LaunchDialog({
               </div>
             </div>
           </DialogHeader>
+          {cloudModelApi && !loading && (
+            <div
+              className={cn(
+                'flex flex-col gap-3 rounded-lg border border-border p-3 sm:flex-row sm:items-center sm:justify-between',
+                cloudAlternative && 'border-primary/30 bg-primary/5'
+              )}
+            >
+              <div className="space-y-1">
+                <p className="text-sm font-medium">{t('cloudModelApi.dialogTitle')}</p>
+                <p className="text-xs leading-5 text-muted-foreground">
+                  {t(
+                    cloudAlternative
+                      ? 'cloudModelApi.noRecommendation'
+                      : 'cloudModelApi.description'
+                  )}
+                </p>
+              </div>
+              <CloudModelApiLink
+                modelType={modelType}
+                modelName={model?.model_name}
+                className="shrink-0 self-start sm:self-auto"
+              />
+            </div>
+          )}
           {supportsRecommendation &&
             (cannotRecommend || recommendation.failed || recommendation.result) && (
               <div className="space-y-2">

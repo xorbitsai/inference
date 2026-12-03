@@ -130,6 +130,9 @@ jobs:
       - name: Test catalog refresh controls
         if: ${{ needs.changes.outputs.docs_only != 'true' }}
         run: cd frontend && npm run test:catalog-refresh
+      - name: Test launch recommendations and hosted API alternatives
+        if: ${{ needs.changes.outputs.docs_only != 'true' }}
+        run: cd frontend && npm run test:recommendation
       - name: Test persistent model favorites
         if: ${{ needs.changes.outputs.docs_only != 'true' }}
         run: cd frontend && npm run test:model-favorites

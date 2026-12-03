@@ -88,6 +88,8 @@ for (const path of [
   } as NodeModule;
 }
 const LaunchModel = require('./index').default as typeof import('./index').default;
+const { getCloudModelApi } =
+  require('@/lib/cloud-model-api') as typeof import('@/lib/cloud-model-api');
 let root: Root;
 let host: HTMLDivElement;
 let posts: { url: string; body: unknown }[];
@@ -155,6 +157,60 @@ async function render(modelType: RequestModelType = ModelType.LLM) {
     )
   );
 }
+
+it('maps exact hosted model releases and rejects unrelated families, variants and model types', () => {
+  for (const [registered, hosted] of [
+    ['DeepSeek-V4.1-Flash', 'deepseek-v4.1-flash'],
+    ['GLM-5.3', 'glm-5.3'],
+  ]) {
+    const cloud = getCloudModelApi(ModelType.LLM, registered)!;
+    const url = new URL(cloud.href);
+    assert.equal(url.origin, 'https://cloud.xinference.co');
+    assert.equal(url.pathname, '/en/hosted-models');
+    assert.equal(url.searchParams.get('model'), hosted);
+  }
+  for (const name of [undefined, '', 'DeepSeek-R1', 'DeepSeek-V4.1-Flash-1017', 'constructor']) {
+    assert.equal(getCloudModelApi(ModelType.LLM, name), undefined);
+  }
+  assert.equal(getCloudModelApi(ModelType.Embedding, 'glm-5.3'), undefined);
+});
+
+it('offers Cloud API on supported built-in cards while keeping local Launch and model favorites', async () => {
+  catalog = ['DeepSeek-V4.1-Flash', 'glm-5.3', 'DeepSeek-R1'].map((model_name) => ({
+    model_name,
+    is_builtin: true,
+  }));
+  await act(async () =>
+    root.render(<LaunchModel routeType={ModelType.LLM} initialCustomType={ModelType.LLM} />)
+  );
+  const links = [...host.querySelectorAll<HTMLAnchorElement>('a[href*="hosted-models?"]')];
+  assert.equal(links.length, 2);
+  for (const link of links) {
+    assert.equal(link.target, '_blank');
+    assert.equal(link.rel, 'noopener noreferrer');
+    assert.equal(link.textContent, 'cloudModelApi.action');
+  }
+  assert.equal(
+    [...host.querySelectorAll('button')].filter((b) => b.textContent === 'launchModel.launch')
+      .length,
+    3
+  );
+  assert.equal(host.querySelectorAll('button[aria-pressed]').length, 3);
+  assert.equal(posts.length, 0);
+  assert.ok(gets.every((url) => !url.includes('cloud.xinference.co')));
+});
+
+it('does not advertise a hosted model for a custom registration with the same name', async () => {
+  catalog = [{ model_name: 'DeepSeek-V4.1-Flash', is_builtin: false }];
+  await act(async () =>
+    root.render(<LaunchModel routeType={ModelType.Custom} initialCustomType={ModelType.LLM} />)
+  );
+  assert.equal(host.querySelector('a[href*="hosted-models?"]'), null);
+  assert.ok(
+    [...host.querySelectorAll('button')].some((b) => b.textContent === 'launchModel.launch')
+  );
+});
+
 function singleButton() {
   return [...host.querySelectorAll<HTMLButtonElement>('button')].find(
     (button) => button.textContent === 'launchModel.updateOneModel'

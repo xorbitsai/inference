@@ -1,4 +1,16 @@
 const zh = {
+  cloudModelApi: {
+    menu: 'Model API 云服务',
+    action: '云端使用',
+    linkLabel: '在 Xinference Cloud 使用 {{model}}（新标签页打开）',
+    dialogTitle: '使用 Xinference Cloud',
+    description: '澳大利亚本地托管，无需部署，通过 API 即可调用此模型。',
+    noRecommendation: '未找到匹配的部署配置，可通过云端 API 使用此模型。',
+  },
+  openSource: {
+    support: '支持开源项目',
+    starProject: '在 GitHub 为 {{project}} 点 Star（新标签页打开）',
+  },
   benchmarks: {
     charts: {
       title: '性能曲线',

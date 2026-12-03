@@ -1,4 +1,16 @@
 const en = {
+  cloudModelApi: {
+    menu: 'Model API',
+    action: 'Use Cloud API',
+    linkLabel: 'Use {{model}} on Xinference Cloud (opens in a new tab)',
+    dialogTitle: 'Use Xinference Cloud',
+    description: 'Hosted in Australia. Use this model via API without deploying it.',
+    noRecommendation: 'No matching deployment configuration found. Use this model via Cloud API.',
+  },
+  openSource: {
+    support: 'Support open source',
+    starProject: 'Star {{project}} on GitHub (opens in a new tab)',
+  },
   benchmarks: {
     charts: {
       title: 'Performance curves',
