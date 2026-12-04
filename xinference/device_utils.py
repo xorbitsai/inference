@@ -180,69 +180,62 @@ def is_gcu_available() -> bool:
 # ---------------------------------------------------------------------------
 
 
-def _visible_mig_uuids() -> Set[str]:
-    """MIG device UUIDs named in the CUDA or NVIDIA visible-devices variables."""
-    uuids = set()
-    for env_name in ("CUDA_VISIBLE_DEVICES", "NVIDIA_VISIBLE_DEVICES"):
-        for item in (os.getenv(env_name) or "").split(","):
-            item = item.strip()
-            if item.startswith("MIG-"):
-                uuids.add(item)
-    return uuids
-
-
 def nvml_device_handle(index: int):
     """NVML handle to query for the GPU at NVML ``index``.
 
-    Inside a container that is given a single MIG slice, NVML enumerates the
-    parent GPU, and memory and process queries on a parent in MIG mode fail
-    with NVML_ERROR_NO_PERMISSION. Return the handle of the MIG device this
-    process can use instead: the one whose UUID is in CUDA_VISIBLE_DEVICES or
-    NVIDIA_VISIBLE_DEVICES, or else the only MIG device NVML can reach on that
-    GPU. Without MIG, or when the MIG device is ambiguous, return the GPU's own
-    handle. The caller must have initialized NVML.
+    A single-slice worker container uses a numeric CUDA_VISIBLE_DEVICES=0 and
+    selects the slice by UUID in NVIDIA_VISIBLE_DEVICES. NVML enumerates the
+    parent GPU, whose memory and process queries can be denied in MIG mode.
+    Query the matching slice, or the sole accessible slice if no MIG UUID was
+    specified and enumeration succeeded. The caller must have initialized NVML.
     """
     import pynvml
 
     handle = pynvml.nvmlDeviceGetHandleByIndex(index)
     try:
         current_mode, _ = pynvml.nvmlDeviceGetMigMode(handle)
-        if current_mode != pynvml.NVML_DEVICE_MIG_ENABLE:
-            return handle
+    except (AttributeError, pynvml.NVMLError):
+        # The optional mode probe must not block ordinary GPU queries.
+        return handle
+    if current_mode != pynvml.NVML_DEVICE_MIG_ENABLE:
+        return handle
+    try:
         max_count = pynvml.nvmlDeviceGetMaxMigDeviceCount(handle)
-    except Exception:
-        # Not MIG capable, or an NVML without the MIG API.
+        get_mig_handle = pynvml.nvmlDeviceGetMigDeviceHandleByIndex
+    except AttributeError:
+        return handle
+    except (pynvml.NVMLError_FunctionNotFound, pynvml.NVMLError_NotSupported):
         return handle
 
+    selectors = os.getenv("NVIDIA_VISIBLE_DEVICES", "").split(",")
+    visible = {item for item in map(str.strip, selectors) if item.startswith("MIG-")}
     mig_handles = []
+    inaccessible = None
     for mig_index in range(max_count):
         try:
-            mig_handles.append(
-                pynvml.nvmlDeviceGetMigDeviceHandleByIndex(handle, mig_index)
-            )
-        except pynvml.NVMLError:
-            # Unused slot, or a MIG device outside this container.
+            mig_handles.append(get_mig_handle(handle, mig_index))
+        except pynvml.NVMLError_NotFound:
             continue
+        except pynvml.NVMLError_NoPermission as error:
+            inaccessible = error
 
-    visible = _visible_mig_uuids()
     if visible:
         matched = []
         for mig_handle in mig_handles:
-            try:
-                mig_uuid = pynvml.nvmlDeviceGetUUID(mig_handle)
-            except pynvml.NVMLError:
-                continue
+            mig_uuid = pynvml.nvmlDeviceGetUUID(mig_handle)
             if isinstance(mig_uuid, bytes):
                 mig_uuid = mig_uuid.decode()
             if mig_uuid in visible:
                 matched.append(mig_handle)
-        if len(matched) == 1:
+        # An explicitly selected single slice identifies the device even when
+        # the container has no permission to access other slices.
+        if len(matched) == 1 and (inaccessible is None or len(visible) == 1):
             return matched[0]
-        if matched:
-            # Several visible slices of one GPU cannot be told apart by index.
-            return handle
-    if len(mig_handles) == 1:
+    elif inaccessible is None and len(mig_handles) == 1:
         return mig_handles[0]
+    if inaccessible is not None:
+        # The worker must treat the sample as incomplete.
+        raise inaccessible
     return handle
 
 

@@ -8,6 +8,7 @@ import pytest
 
 from xinference import device_utils
 from xinference.core import supervisor as supervisor_module
+from xinference.core import worker as worker_module
 from xinference.core.otel import ClusterMetricsCollector
 from xinference.core.resource import GPUStatus, ResourceStatus, gather_node_info
 from xinference.core.supervisor import SupervisorActor, WorkerStatus
@@ -295,7 +296,7 @@ def test_nvml_memory_v2_used_when_v1_is_unsupported(monkeypatch):
     assert info["total_memory_mib"] == 8192
 
 
-def _fake_mig_nvml(monkeypatch, mig_uuids, mig_mode=None):
+def _fake_mig_nvml(monkeypatch, mig_uuids, mig_mode=None, *, slot_errors=None):
     """Fake NVML with one parent GPU and reachable MIG devices by UUID.
 
     Parent memory and process queries fail like they do on a GPU in MIG mode.
@@ -304,6 +305,7 @@ def _fake_mig_nvml(monkeypatch, mig_uuids, mig_mode=None):
         mig_mode = pynvml.NVML_DEVICE_MIG_ENABLE
     mib = 1024**2
     slots = {2 * i + 1: mig_uuid for i, mig_uuid in enumerate(mig_uuids)}
+    slot_errors = slot_errors or {}
 
     def get_mig_mode(handle):
         assert handle == "parent"
@@ -313,6 +315,8 @@ def _fake_mig_nvml(monkeypatch, mig_uuids, mig_mode=None):
 
     def get_mig_handle(handle, index):
         assert handle == "parent"
+        if index in slot_errors:
+            raise slot_errors[index]()
         if index not in slots:
             raise pynvml.NVMLError_NotFound()
         return slots[index]
@@ -350,10 +354,17 @@ def _fake_mig_nvml(monkeypatch, mig_uuids, mig_mode=None):
     monkeypatch.setattr(pynvml, "nvmlDeviceGetComputeRunningProcesses", get_processes)
 
 
-def test_gpu_info_queries_the_mig_slice_of_a_container(monkeypatch, caplog):
+@pytest.mark.parametrize("hidden_slot", [False, True])
+def test_gpu_info_queries_the_mig_slice_of_a_container(
+    monkeypatch, caplog, hidden_slot
+):
     # A container given one MIG slice: NVML enumerates the parent GPU, which
     # refuses memory and process queries, and reaches only that slice.
-    _fake_mig_nvml(monkeypatch, ["MIG-a"])
+    _fake_mig_nvml(
+        monkeypatch,
+        ["MIG-a"],
+        slot_errors={3: pynvml.NVMLError_NoPermission} if hidden_slot else None,
+    )
     monkeypatch.setenv("NVIDIA_VISIBLE_DEVICES", "MIG-a")
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
     monkeypatch.setattr(
@@ -374,6 +385,49 @@ def test_gpu_info_queries_the_mig_slice_of_a_container(monkeypatch, caplog):
     assert device_utils.get_per_process_gpu_memory(strict=True) == {
         4242: {0: 3 * 1024**3}
     }
+
+
+@pytest.mark.parametrize("failed_query", ["handle", "permission", "uuid"])
+def test_worker_does_not_recover_after_incomplete_mig_enumeration(
+    monkeypatch, failed_query
+):
+    # The second slice is free, but an inaccessible first slice leaves the
+    # worker unable to tell which slice belongs to the recovering replica.
+    slot_errors = {
+        "handle": {1: pynvml.NVMLError_Unknown},
+        "permission": {1: pynvml.NVMLError_NoPermission},
+    }
+    _fake_mig_nvml(
+        monkeypatch, ["MIG-a", "MIG-b"], slot_errors=slot_errors.get(failed_query)
+    )
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    monkeypatch.setenv("NVIDIA_VISIBLE_DEVICES", "MIG-a,MIG-b")
+
+    def get_uuid(handle):
+        if handle == "MIG-a" and failed_query == "uuid":
+            raise pynvml.NVMLError_Unknown()
+        return handle.encode()
+
+    original_memory = pynvml.nvmlDeviceGetMemoryInfo
+
+    def get_memory(handle):
+        if handle == "MIG-b":
+            return SimpleNamespace(total=100, free=98)
+        return original_memory(handle)
+
+    monkeypatch.setattr(pynvml, "nvmlDeviceGetUUID", get_uuid)
+    monkeypatch.setattr(pynvml, "nvmlDeviceGetMemoryInfo", get_memory)
+
+    assert worker_module._query_gpu_occupying_pids([0]) == (set(), False)
+    assert worker_module._poll_gpus_for_recover([0], set()) == (False, -1)
+
+
+def test_nvml_device_handle_does_not_substitute_an_unlisted_slice(monkeypatch):
+    _fake_mig_nvml(monkeypatch, ["MIG-b"])
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    monkeypatch.setenv("NVIDIA_VISIBLE_DEVICES", "MIG-a")
+
+    assert device_utils.nvml_device_handle(0) == "parent"
 
 
 @pytest.mark.parametrize(
