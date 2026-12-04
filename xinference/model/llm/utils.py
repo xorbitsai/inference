@@ -61,7 +61,11 @@ from ...utils import dependency_import_guard
 from .core import chat_context_var
 from .media import load_media_bytes
 from .reasoning_parser import ReasoningParser
-from .tool_parsers.abstract_tool_parser import ToolArgumentsDelta, request_tools_var
+from .tool_parsers.abstract_tool_parser import (
+    ToolArgumentsDelta,
+    request_tool_state_var,
+    request_tools_var,
+)
 from .tool_parsers.argument_stream import ArgumentStream
 from .tool_parsers.glm4_tool_parser import Glm4ToolParser
 from .tool_parsers.llama3_tool_parser import Llama3StreamState, Llama3ToolParser
@@ -1360,6 +1364,7 @@ class ChatModelMixin:
         tool_result = None
         finish_reason = None
         token = request_tools_var.set(tools)
+        state_token = request_tool_state_var.set(tool_call_state)
         try:
             if isinstance(self.tool_parser, Glm4ToolParser) and "name" in c:
                 tool_result = self.tool_parser.extract_tool_calls_streaming(
@@ -1455,6 +1460,7 @@ class ChatModelMixin:
                             tool_result = (suffix, None, None)
                 previous_texts[-1] = current_text
         finally:
+            request_tool_state_var.reset(state_token)
             request_tools_var.reset(token)
         if tool_result is None and not finish_reason:
             return None
@@ -1642,10 +1648,9 @@ class ChatModelMixin:
                 if tool_content:
                     failed_contents.append(tool_content)
 
-        # Determine the final content
-        if tool_calls:
-            # For tool calls, the main content should be empty or contain only non-tool parts
-            content = "".join(failed_contents) if failed_contents else ""
+        # Some parsers filter protocol markers even when no call was recovered.
+        if tool_calls or getattr(self.tool_parser, "filters_plain_text", False):
+            content = "".join(failed_contents)
         else:
             # For non-tool calls, use the processed content from reasoning parser
             content = text
