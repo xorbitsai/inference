@@ -16,7 +16,7 @@ import logging
 import tempfile
 from typing import TYPE_CHECKING, List, Optional
 
-from ...core.exceptions import InvalidAudioInputError
+from ...core.exceptions import InvalidAudioInputError, InvalidModelRequestError
 from ...device_utils import get_available_device, is_device_available
 from ...utils import dependency_import_guard
 
@@ -269,4 +269,4 @@ class FunASRModel:
         temperature: float = 0,
         timestamp_granularities: Optional[List[str]] = None,
     ):
-        raise RuntimeError("FunASR does not support translations API")
+        raise InvalidModelRequestError("FunASR does not support translations API")

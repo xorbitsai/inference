@@ -21,6 +21,7 @@ import wave
 from io import BytesIO
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
+from ...core.exceptions import InvalidModelRequestError
 from ...utils import dependency_import_guard, make_hashable
 from .batch import AudioRequestBatcher
 from .utils import MLXModelThreadMixin
@@ -243,7 +244,9 @@ class MLXAudioSTTModel(MLXModelThreadMixin):
         temperature: float = 0,
         timestamp_granularities: Optional[List[str]] = None,
     ):
-        raise RuntimeError("This mlx-audio model does not support translations API")
+        raise InvalidModelRequestError(
+            "This mlx-audio model does not support translations API"
+        )
 
 
 class MLXAudioTTSModel(MLXModelThreadMixin):
