@@ -193,7 +193,7 @@ Xinference 企业版面向生产环境，重点提供主备高可用、安全与
 
 [查看开源版与企业版完整对比](https://inference.readthedocs.io/zh-cn/latest/enterprise.html) · [企业版官网](https://xinference.cn)
 
-**商务咨询** · [企业微信（扫码联系）](https://xinference.cn/images/WeCom.jpg)
+**商务咨询** · [企业版咨询表单](https://docs.google.com/forms/d/e/1FAIpQLSf3f_G6aayz27RMiY8XI2XYXimhlH7H4GpktP6Qq1_7e9VFmQ/viewform) · [企业微信（扫码联系）](https://xinference.cn/images/WeCom.jpg)
 
 ### 托管推理服务
 

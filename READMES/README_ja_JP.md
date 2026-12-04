@@ -192,7 +192,7 @@ Enterprise のセキュリティ管理とアクセス制御は、ロール、ペ
 
 [Community と Enterprise の詳細比較](https://inference.readthedocs.io/ja/latest/enterprise.html) · [Enterprise の概要](https://xinference.co/enterprise.html)
 
-**法人のお問い合わせ** · [info@xinference.co](mailto:info@xinference.co?subject=%5BGitHub%5DBusiness%20License%20Inquiry)
+**法人のお問い合わせ** · [Enterprise のお問い合わせフォーム](https://docs.google.com/forms/d/e/1FAIpQLSf3f_G6aayz27RMiY8XI2XYXimhlH7H4GpktP6Qq1_7e9VFmQ/viewform) · [info@xinference.co](mailto:info@xinference.co?subject=%5BGitHub%5DBusiness%20License%20Inquiry)
 
 ### ホスト型推論サービス
 

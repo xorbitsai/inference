@@ -117,6 +117,8 @@ discuss a dedicated deployment and its hosting location.
 Contact
 -------
 
+`Enterprise enquiry form <https://docs.google.com/forms/d/e/1FAIpQLSf3f_G6aayz27RMiY8XI2XYXimhlH7H4GpktP6Qq1_7e9VFmQ/viewform>`_
+
 For Enterprise licensing, deployment options, and support, visit the `Enterprise overview <https://xinference.co/enterprise.html>`_ or email `info@xinference.co <mailto:info@xinference.co>`_. For the Singapore-hosted service, contact `Tuas AI <https://tuas.ai>`_.
 
 

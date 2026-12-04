@@ -192,7 +192,7 @@ Enterprise의 보안 및 접근 권한 관리는 중앙 관리 역할, 페이지
 
 [Community와 Enterprise 상세 비교](https://inference.readthedocs.io/ko/latest/enterprise.html) · [Enterprise 개요](https://xinference.co/enterprise.html)
 
-**비즈니스 문의** · [info@xinference.co](mailto:info@xinference.co?subject=%5BGitHub%5DBusiness%20License%20Inquiry)
+**비즈니스 문의** · [Enterprise 문의 양식](https://docs.google.com/forms/d/e/1FAIpQLSf3f_G6aayz27RMiY8XI2XYXimhlH7H4GpktP6Qq1_7e9VFmQ/viewform) · [info@xinference.co](mailto:info@xinference.co?subject=%5BGitHub%5DBusiness%20License%20Inquiry)
 
 ### 호스팅 추론 서비스
 

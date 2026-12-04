@@ -66,7 +66,7 @@ msgstr "Piano di controllo attivo/standby e failover automatico"
 msgid "|not-included|"
 msgstr "|not-included|"
 
-#: ../../source/enterprise.rst:129
+#: ../../source/enterprise.rst:131
 msgid "Not included"
 msgstr "Non incluso"
 
@@ -82,7 +82,7 @@ msgstr "Non incluso"
 msgid "|included|"
 msgstr "|included|"
 
-#: ../../source/enterprise.rst:123
+#: ../../source/enterprise.rst:125
 msgid "Included"
 msgstr "Incluso"
 
@@ -271,6 +271,14 @@ msgid "Contact"
 msgstr "Contatti"
 
 #: ../../source/enterprise.rst:120
+msgid ""
+"`Enterprise enquiry form "
+"<https://docs.google.com/forms/d/e/1FAIpQLSf3f_G6aayz27RMiY8XI2XYXimhlH7H4GpktP6Qq1_7e9VFmQ/viewform>`_"
+msgstr ""
+"`Modulo di contatto Enterprise "
+"<https://docs.google.com/forms/d/e/1FAIpQLSf3f_G6aayz27RMiY8XI2XYXimhlH7H4GpktP6Qq1_7e9VFmQ/viewform>`_"
+
+#: ../../source/enterprise.rst:122
 msgid ""
 "For Enterprise licensing, deployment options, and support, visit the "
 "`Enterprise overview <https://xinference.co/enterprise.html>`_ or email "

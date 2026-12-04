@@ -192,7 +192,7 @@ Fine-Tuning erfordert eine separat konfigurierte Trainingsumgebung auf ausgewäh
 
 [Community und Enterprise im Detail](https://inference.readthedocs.io/de/latest/enterprise.html) · [Enterprise-Übersicht](https://xinference.co/enterprise.html)
 
-**Geschäftliche Anfragen** · [info@xinference.co](mailto:info@xinference.co?subject=%5BGitHub%5DBusiness%20License%20Inquiry)
+**Geschäftliche Anfragen** · [Enterprise-Anfrageformular](https://docs.google.com/forms/d/e/1FAIpQLSf3f_G6aayz27RMiY8XI2XYXimhlH7H4GpktP6Qq1_7e9VFmQ/viewform) · [info@xinference.co](mailto:info@xinference.co?subject=%5BGitHub%5DBusiness%20License%20Inquiry)
 
 ### Gehostete Inferenzdienste
 

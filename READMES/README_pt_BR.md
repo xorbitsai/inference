@@ -192,7 +192,7 @@ O ajuste fino requer um ambiente de treinamento configurado separadamente nos Wo
 
 [Comparação completa de Community e Enterprise](https://inference.readthedocs.io/pt-br/latest/enterprise.html) · [Visão geral do Enterprise](https://xinference.co/enterprise.html)
 
-**Contato comercial** · [info@xinference.co](mailto:info@xinference.co?subject=%5BGitHub%5DBusiness%20License%20Inquiry)
+**Contato comercial** · [Formulário de contato Enterprise](https://docs.google.com/forms/d/e/1FAIpQLSf3f_G6aayz27RMiY8XI2XYXimhlH7H4GpktP6Qq1_7e9VFmQ/viewform) · [info@xinference.co](mailto:info@xinference.co?subject=%5BGitHub%5DBusiness%20License%20Inquiry)
 
 ### Serviços de inferência hospedados
 

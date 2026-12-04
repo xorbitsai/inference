@@ -195,7 +195,7 @@ Fine-tuning requires a separately configured training environment on selected Wo
 
 [Compare Community and Enterprise](https://inference.readthedocs.io/en/latest/enterprise.html) · [Enterprise overview](https://xinference.co/enterprise.html)
 
-**Business enquiries** · [info@xinference.co](mailto:info@xinference.co?subject=%5BGitHub%5DBusiness%20License%20Inquiry)
+**Business enquiries** · [Enterprise enquiry form](https://docs.google.com/forms/d/e/1FAIpQLSf3f_G6aayz27RMiY8XI2XYXimhlH7H4GpktP6Qq1_7e9VFmQ/viewform) · [info@xinference.co](mailto:info@xinference.co?subject=%5BGitHub%5DBusiness%20License%20Inquiry)
 
 ### Hosted inference services
 
