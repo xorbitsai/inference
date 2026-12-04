@@ -1,6 +1,7 @@
 # Copyright 2022-2026 Xinference Holdings Pte. Ltd
 # CI: linux
 import sys
+from contextvars import Context
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -81,7 +82,10 @@ def test_mlx_qwen4_chat_passes_native_ids_and_images(monkeypatch):
         model.model_family.reasoning_effort,
     )
     _, config = model._prepare_chat_controls(config)
-    inputs, tools, context, _ = model._prepare_chat_inputs(messages, config)
+    request_context = Context()
+    inputs, tools, context, _ = request_context.run(
+        model._prepare_chat_inputs, messages, config
+    )
 
     assert inputs == {
         "prompt_token_ids": [11, 12, 13],
@@ -89,7 +93,7 @@ def test_mlx_qwen4_chat_passes_native_ids_and_images(monkeypatch):
     }
     assert tools == TOOLS
     assert context["enable_thinking"] is True
-    assert chat_context_var.get() == context
+    assert request_context.get(chat_context_var) == context
     assert tokenizer.apply_chat_template.call_args.kwargs["tokenize"] is True
     assert tokenizer.apply_chat_template.call_args.kwargs["reasoning_effort"] == "high"
     decode.assert_called_once_with("https://example.com/a.png")
