@@ -1024,7 +1024,11 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             lease=f"{self._rank}:{uuid.uuid4().hex}",
             local_hit_tokens=num_computed_tokens,
         )
-        if not self._call(self._reserve_load_request(load)):
+        with profile_stage(
+            "reserve_load", request_id=request.request_id, blocks=matched_blocks
+        ):
+            reserved = self._call(self._reserve_load_request(load))
+        if not reserved:
             return 0, False
         self._requests_need_load[request.request_id] = load
         self._leased_requests[request.request_id] = load
@@ -1518,7 +1522,13 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         )
 
         if getattr(self, "_shard_rows", None) is not None:
-            self._call(self._load_shard_rows(request))
+            with profile_stage(
+                "load_shard_rows",
+                request_id=request.request_id,
+                rank=self._rank,
+                tp_rank=self._tp_rank,
+            ):
+                self._call(self._load_shard_rows(request))
             logger.debug(
                 "Loaded Xavier V1 snapshots: request=%s, rank=%s, tp_rank=%s, "
                 "from_ranks=%s",
@@ -1802,17 +1812,21 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         nbytes = sum(read.nbytes for read in reads)
         local = await self._attach_local_read(transfer)
         if local is not None:
-            lease = await transfer.read_request_blocks_local_v1(
-                rank, reads, local.token
-            )
+            with profile_stage("local_read_wait", rank=rank, nbytes=nbytes):
+                lease = await transfer.read_request_blocks_local_v1(
+                    rank, reads, local.token
+                )
             if lease is not None:
                 try:
                     # Copy straight off the leased buffer: page-locking an
                     # intermediate copy would cost more than this upload.
                     shared = local.view(lease, nbytes)
-                    return (
-                        shared.to(device) if device.type == "cuda" else shared.clone()
-                    )
+                    with profile_stage("local_read_upload", device=device):
+                        return (
+                            shared.to(device)
+                            if device.type == "cuda"
+                            else shared.clone()
+                        )
                 finally:
                     await transfer.release_local_read_v1(lease)
         return (await transfer.read_request_blocks_v1(rank, reads)).to(device)

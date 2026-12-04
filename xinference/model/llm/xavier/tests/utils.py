@@ -13,7 +13,7 @@ from ..backends.torch.storage import XavierCacheActor
 
 
 class MemoryStorage:
-    def __init__(self, config, namespace, page_bytes):
+    def __init__(self, config, namespace, page_bytes, alignment=1):
         self.pages = {}
         self.namespace = namespace
         self.stopped = self.closed = False

@@ -6,6 +6,7 @@ import math
 from dataclasses import dataclass
 from typing import List, Tuple
 
+import numpy as np
 import torch
 
 MAX_REQUEST_BYTES = 16 * 1024 * 1024
@@ -104,6 +105,47 @@ def collect_reads(store, reads):
     return sources
 
 
+class _HostMemory:
+    """Read-only strided rows over host memory that the caller keeps alive."""
+
+    def __init__(self, address: int, rows: int, nbytes: int, stride: int):
+        self.__array_interface__ = {
+            "version": 3,
+            "data": (address, True),
+            "shape": (rows, nbytes),
+            "strides": (stride, 1),
+            "typestr": "|u1",
+        }
+
+
+def gather_host_rows(addresses: List[int], nbytes: int, out: torch.Tensor) -> None:
+    """Copy ``nbytes`` at each host address into consecutive rows of ``out``.
+
+    One single-threaded NumPy copy for all rows. A torch copy per block hands
+    the GIL back once per call, and torch starts an OpenMP team for each
+    calling thread; in a busy actor process both made restores copy at about
+    100 MB/s. The view spans the addresses, but only the given rows are read,
+    so the caller must keep exactly those bytes alive.
+    """
+    if out.dtype != torch.uint8 or out.numel() != len(addresses) * nbytes:
+        raise ValueError("Invalid Xavier host copy size or dtype")
+    if not addresses or nbytes == 0:
+        return
+    target = out.numpy().reshape(len(addresses), nbytes)
+    low = min(addresses)
+    offsets = np.asarray(addresses, dtype=np.int64) - low
+    stride = math.gcd(*offsets.tolist()) or nbytes
+    rows = int(offsets.max()) // stride + 1
+    source = np.asarray(_HostMemory(low, rows, nbytes, stride))
+    index = offsets // stride
+    if stride == nbytes:
+        np.take(source, index, axis=0, out=target, mode="clip")
+    else:
+        # A take from a non-contiguous view first copies all of its rows,
+        # including memory between the blocks. Index only the blocks.
+        np.copyto(target, source[index])
+
+
 def write_reads(sources, reads, out):
     """Copy collected blocks into ``out`` in read order.
 
@@ -112,6 +154,22 @@ def write_reads(sources, reads, out):
     """
     if out.dtype != torch.uint8 or out.numel() != sum(read.nbytes for read in reads):
         raise ValueError("Invalid Xavier cross-layer payload size or dtype")
+    if all(block.is_contiguous() for blocks in sources for block in blocks):
+        # Reads are laid out back to back, so consecutive reads with equal
+        # block sizes are one gather.
+        offset = 0
+        addresses: List[int] = []
+        size = 0
+        for read, blocks in zip(reads, sources):
+            block_bytes = math.prod(read.block_shape) * read.dtype.itemsize
+            if addresses and block_bytes != size:
+                end = offset + len(addresses) * size
+                gather_host_rows(addresses, size, out[offset:end])
+                offset, addresses = end, []
+            size = block_bytes
+            addresses.extend(block.data_ptr() for block in blocks)
+        gather_host_rows(addresses, size, out[offset:])
+        return
     offset = 0
     for read, blocks in zip(reads, sources):
         end = offset + read.nbytes
