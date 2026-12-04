@@ -462,8 +462,8 @@ msgstr ""
 "trocar a chave."
 
 #: ../../getting_started/using_docker_compose.rst:35
-msgid "Sign in at ``http://127.0.0.1:9997``. Xagent listens on ``127.0.0.1:8000`` by default. For remote access, set ``XINFERENCE_ASSISTANT_XAGENT_URL`` to the public HTTPS URL of Xagent and route it through your reverse proxy. Use ``XAGENT_PORT`` to change the local port, ``XAGENT_BIND_HOST`` to change its bind address, and ``XINFERENCE_ASSISTANT_SUBNET`` if the assistant network overlaps an existing network. ``XAGENT_BACKEND_IMAGE`` and ``XAGENT_FRONTEND_IMAGE`` select the images and default to Xagent 0.9.0."
-msgstr "Entre em ``http://127.0.0.1:9997``. O Xagent escuta em ``127.0.0.1:8000`` por padrão. Para acesso remoto, defina ``XINFERENCE_ASSISTANT_XAGENT_URL`` como a URL HTTPS pública por trás do proxy reverso. Use ``XAGENT_PORT``, ``XAGENT_BIND_HOST`` e ``XINFERENCE_ASSISTANT_SUBNET`` para ajustar porta, endereço e sub-rede. ``XAGENT_BACKEND_IMAGE`` e ``XAGENT_FRONTEND_IMAGE`` selecionam as imagens. O padrão é Xagent 0.9.0."
+msgid "Sign in at ``http://127.0.0.1:9997``. Xagent listens on ``127.0.0.1:8000`` by default. For remote access, set ``XINFERENCE_ASSISTANT_XAGENT_URL`` to the public HTTPS URL of Xagent and route it through your reverse proxy. Use ``XAGENT_PORT`` to change the local port, ``XAGENT_BIND_HOST`` to change its bind address, and ``XINFERENCE_ASSISTANT_SUBNET`` if the assistant network overlaps an existing network. ``XAGENT_BACKEND_IMAGE`` and ``XAGENT_FRONTEND_IMAGE`` select the images and default to Xagent 0.9.1."
+msgstr "Entre em ``http://127.0.0.1:9997``. O Xagent escuta em ``127.0.0.1:8000`` por padrão. Para acesso remoto, defina ``XINFERENCE_ASSISTANT_XAGENT_URL`` como a URL HTTPS pública por trás do proxy reverso. Use ``XAGENT_PORT``, ``XAGENT_BIND_HOST`` e ``XINFERENCE_ASSISTANT_SUBNET`` para ajustar porta, endereço e sub-rede. ``XAGENT_BACKEND_IMAGE`` e ``XAGENT_FRONTEND_IMAGE`` selecionam as imagens. O padrão é Xagent 0.9.1."
 
 #: ../../source/getting_started/using_docker_compose.rst:28
 msgid "Quick Start with the AI Assistant"
