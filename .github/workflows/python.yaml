@@ -170,7 +170,24 @@ jobs:
       - name: Serve static export from backend
         if: ${{ needs.changes.outputs.docs_only != 'true' }}
         run: |
-          pip install fastapi httpx pytest xoscar
+          # Use the backend's supported FastAPI range for the static export smoke test.
+          fastapi_requirement="$(python - <<'PY'
+          from packaging.requirements import Requirement
+
+          try:
+              import tomllib
+          except ModuleNotFoundError:
+              import tomli as tomllib
+
+          with open("pyproject.toml", "rb") as project:
+              dependencies = tomllib.load(project)["project"]["dependencies"]
+          fastapi_requirement = next(
+              spec for spec in dependencies if Requirement(spec).name.lower() == "fastapi"
+          )
+          print(fastapi_requirement)
+          PY
+          )"
+          pip install "$fastapi_requirement" httpx pytest xoscar
           pytest --noconftest -vv \
             xinference/api/tests/test_frontend_static.py \
             xinference/api/tests/test_frontend_static_real_export.py
