@@ -474,3 +474,34 @@ def test_prompt_weights_do_not_rescale_the_negative_prompt():
     assert torch.allclose(z[1], raw[1])
     assert torch.allclose(z[0].mean(), raw[0].mean())
     assert not torch.allclose(z[0], raw[0])
+
+
+def test_prompt_weight_mean_falls_back_when_fp16_scale_overflows():
+    from ..prompt_converter import TextConditionalModel
+
+    raw = torch.tensor(
+        [[[1.0], [-0.5], [6e-6], [0.0]], [[1.0], [1.0], [1.0], [1.0]]],
+        dtype=torch.float16,
+    )
+
+    class StubEncoder(TextConditionalModel):
+        def encode_with_transformers(self, tokens):
+            return raw.clone()
+
+    pipeline = SimpleNamespace(
+        tokenizer=SimpleNamespace(model_max_length=6),
+        text_encoder=SimpleNamespace(device="cpu"),
+    )
+    encoder = StubEncoder(pipeline)
+    encoder.id_end = encoder.id_pad = 2
+    tokens = [[0, 5, 6, 2], [0, 7, 2, 2]]
+
+    # The weighted positive row's mean is about 1.5e-6, so restoring the original
+    # mean (about 0.125) would need a scale above the FP16 maximum.
+    z = encoder.process_tokens(tokens, [[1.0, 2.0, 1.0, 1.0], [1.0] * 4])
+
+    assert torch.isfinite(z).all()
+    assert torch.equal(
+        z[0], raw[0] * torch.tensor([[1.0], [2.0], [1.0], [1.0]], dtype=torch.float16)
+    )
+    assert torch.equal(z[1], raw[1])
