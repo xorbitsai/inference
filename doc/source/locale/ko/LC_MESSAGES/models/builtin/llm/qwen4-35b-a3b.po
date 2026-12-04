@@ -1,0 +1,157 @@
+# Korean translations for Xinference.
+# Copyright (C) 2026 ORGANIZATION
+# This file is distributed under the same license as the Xinference project.
+# FIRST AUTHOR <EMAIL@ADDRESS>, 2026.
+#
+#, fuzzy
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference VERSION\n"
+"Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
+"POT-Creation-Date: 2026-12-04 17:27+0800\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language: ko\n"
+"Language-Team: ko <LL@li.org>\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.14.0\n"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:5
+msgid "qwen4-35b-a3b"
+msgstr "qwen4-35b-a3b"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:7
+msgid "**Context Length:** 1048576"
+msgstr "**컨텍스트 길이:** 1048576"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:8
+msgid "**Model Name:** qwen4-35b-a3b"
+msgstr "**모델 이름:** qwen4-35b-a3b"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:9
+msgid "**Languages:** en, zh"
+msgstr "**언어:** 영어, 중국어"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:10
+msgid "**Abilities:** chat, vision, tools, reasoning, hybrid"
+msgstr "**기능:** 채팅, 시각, 도구 호출, 추론, 하이브리드 사고 모드"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:11
+msgid ""
+"**Description:** Qwen4-35B-A3B is a multimodal mixture-of-experts model with 35B main-"
+"model parameters, 3B active per token, a 20B n-gram embedding table, and a 2B multi-"
+"token prediction module. It supports tool calling and configurable reasoning."
+msgstr ""
+"**설명:** Qwen4-35B-A3B는 주 모델의 파라미터가 350억 개이고 토큰마다 30억 개가 활성화되는 멀티모달 전문가 혼합 모델입니다. 200억 "
+"개 파라미터의 n-gram 임베딩 테이블과 20억 개 파라미터의 다중 토큰 예측 모듈을 갖추고 있습니다. 도구 호출과 추론 강도 설정을 지원합니다."
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:15
+msgid "Runtime requirements"
+msgstr "실행 요구 사항"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:17
+msgid ""
+"Both engines require ``XINFERENCE_TRUST_REMOTE_CODE=1`` on the worker to load the "
+"tokenizer shipped with the checkpoint."
+msgstr "두 엔진 모두 체크포인트에 포함된 토크나이저를 로드하려면 워커에서 ``XINFERENCE_TRUST_REMOTE_CODE=1``을 설정해야 합니다."
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:20
+msgid ""
+"For vLLM, run the Xinference worker in a Qwen4-enabled vLLM environment, such as "
+"``vllm/vllm-openai:qwen4``. Install ``qwen-omni-utils`` and ``tiktoken`` in that "
+"environment and add ``--disable-virtual-env`` when launching the model."
+msgstr ""
+"vLLM의 경우 ``vllm/vllm-openai:qwen4``처럼 Qwen4를 지원하는 환경에서 Xinference 워커를 실행합니다. 해당 환경에 "
+"``qwen-omni-utils``와 ``tiktoken``을 설치하고 모델을 시작할 때 ``--disable-virtual-env``를 지정합니다."
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:24
+msgid ""
+"For SGLang, Xinference's model virtual environment uses the upstream Qwen4 source "
+"build and requires Python 3.11 or newer. If the worker already runs in "
+"``lmsysorg/sglang:qwen4``, install ``qwen-vl-utils`` and ``tiktoken`` there and add "
+"``--disable-virtual-env``."
+msgstr ""
+"SGLang의 Xinference 모델 가상 환경은 SGLang의 Qwen4 지원 소스 빌드를 사용하며 Python 3.11 이상이 필요합니다. 워커가 "
+"이미 ``lmsysorg/sglang:qwen4``에서 실행 중이면 그 환경에 ``qwen-vl-utils``와 ``tiktoken``을 설치하고 "
+"``--disable-virtual-env``를 지정합니다."
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:29
+msgid ""
+"Through Xinference, vLLM accepts text, images and video, and SGLang accepts text and "
+"images. Both accept ``reasoning_effort`` values ``off``, ``low``, ``high`` and "
+"``xhigh``. The model defaults to ``high`` with thinking enabled. Use ``--enable-"
+"thinking`` when launching from the CLI."
+msgstr ""
+"Xinference에서 vLLM은 텍스트, 이미지, 동영상을 받으며 SGLang은 텍스트와 이미지를 받습니다. 두 엔진 모두 "
+"``reasoning_effort`` 값 ``off``, ``low``, ``high``, ``xhigh``를 지원합니다. 추론을 활성화하면 기본값은 "
+"``high``입니다. CLI로 시작할 때는 ``--enable-thinking``을 사용합니다."
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:36
+msgid "Specifications"
+msgstr "사양"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:40
+msgid "Model Spec 1 (pytorch, 35 Billion)"
+msgstr "Model Spec 1 (pytorch, 35 Billion)"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:42
+msgid "**Model Format:** pytorch"
+msgstr "**모델 형식:** pytorch"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:43 models/builtin/llm/qwen4-35b-a3b.rst:59
+msgid "**Model Size (in billions):** 35"
+msgstr "**모델 크기(10억 매개변수 단위):** 35"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:44
+msgid "**Quantizations:** none"
+msgstr "**양자화 방식:** none"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:45 models/builtin/llm/qwen4-35b-a3b.rst:61
+msgid "**Engines**: vLLM, SGLang"
+msgstr "**추론 엔진**: vLLM, SGLang"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:46
+msgid "**Model ID:** Qwen/Qwen4-35B-A3B"
+msgstr "**모델 ID:** Qwen/Qwen4-35B-A3B"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:47
+msgid ""
+"**Model Hubs**:  `Hugging Face <https://huggingface.co/Qwen/Qwen4-35B-A3B>`__, "
+"`ModelScope <https://modelscope.cn/models/Qwen/Qwen4-35B-A3B>`__"
+msgstr ""
+"**Model Hubs**:  `Hugging Face <https://huggingface.co/Qwen/Qwen4-35B-A3B>`__, "
+"`ModelScope <https://modelscope.cn/models/Qwen/Qwen4-35B-A3B>`__"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:49 models/builtin/llm/qwen4-35b-a3b.rst:65
+msgid ""
+"Execute the following command to launch the model, remember to replace "
+"``${quantization}`` with your chosen quantization method from the options listed "
+"above::"
+msgstr "다음 명령으로 모델을 실행하세요. ``${quantization}`` 을 위에 나열된 양자화 방식 중 하나로 바꾸세요:"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:56
+msgid "Model Spec 2 (fp8, 35 Billion)"
+msgstr "Model Spec 2 (fp8, 35 Billion)"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:58
+msgid "**Model Format:** fp8"
+msgstr "**모델 형식:** fp8"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:60
+msgid "**Quantizations:** FP8"
+msgstr "**양자화 방식:** FP8"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:62
+msgid "**Model ID:** Qwen/Qwen4-35B-A3B-FP8"
+msgstr "**모델 ID:** Qwen/Qwen4-35B-A3B-FP8"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:63
+msgid ""
+"**Model Hubs**:  `Hugging Face <https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8>`__, "
+"`ModelScope <https://modelscope.cn/models/Qwen/Qwen4-35B-A3B-FP8>`__"
+msgstr ""
+"**Model Hubs**:  `Hugging Face <https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8>`__, "
+"`ModelScope <https://modelscope.cn/models/Qwen/Qwen4-35B-A3B-FP8>`__"

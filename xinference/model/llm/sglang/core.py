@@ -55,6 +55,7 @@ from ...utils import check_dependency_available
 from .. import LLMFamilyV2, LLMSpecV1
 from ..core import LLM, chat_context_var, get_model_speculative_tokens_default
 from ..media import materialize_messages_media, media_workspace
+from ..qwen4 import QWEN4_MOE_ARCHITECTURE, qwen4_chat_context, qwen4_prompt_ids
 from ..tool_controls import (
     convert_forced_completion,
     is_forced_tool_choice,
@@ -194,6 +195,7 @@ SGLANG_SUPPORTED_CHAT_MODELS = [
     "BailingMoeV3ForCausalLM",
 ]
 SGLANG_SUPPORTED_VISION_MODEL_LIST = [
+    QWEN4_MOE_ARCHITECTURE,
     "Qwen4ExpForConditionalGeneration",
     "Qwen2_5_VLForConditionalGeneration",
     "Qwen3VLForConditionalGeneration",
@@ -235,6 +237,22 @@ def _image_data_url(path: str) -> str:
     mime = mimetypes.guess_type(path)[0] or "image/png"
     with open(path, "rb") as stream:
         return f"data:{mime};base64," + base64.b64encode(stream.read()).decode()
+
+
+def _qwen4_runtime_error() -> Optional[str]:
+    if sys.version_info < (3, 11):
+        return "Qwen4's SGLang build requires Python 3.11 or newer."
+    if _virtual_env_allows_missing_sglang():
+        # The built-in model pins the upstream day-zero source build.
+        return None
+    try:
+        from sglang.srt.configs.qwen4_exp import Qwen4MoeConfig
+
+        if Qwen4MoeConfig.model_type == "qwen4_moe":
+            return None
+    except ImportError:
+        pass
+    return "Qwen4 requires a Qwen4-enabled SGLang build (lmsysorg/sglang:qwen4)."
 
 
 def _get_sglang_version() -> Optional[Version]:
@@ -659,8 +677,17 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
             model_config.setdefault("skip_server_warmup", True)
         model_config.setdefault("log_level", "info")
         model_config.setdefault("launch_timeout", self._get_launch_timeout())
+        if (
+            self.model_family.has_architecture(QWEN4_MOE_ARCHITECTURE)
+            and not model_config["trust_remote_code"]
+        ):
+            raise ValueError(
+                "Qwen4's native tokenizer requires XINFERENCE_TRUST_REMOTE_CODE=1"
+            )
         model_config.setdefault("reasoning_content", False)
-        if self.model_family.has_architecture("BailingMoeV3ForCausalLM"):
+        if self.model_family.has_architecture(
+            "BailingMoeV3ForCausalLM", QWEN4_MOE_ARCHITECTURE
+        ):
             model_config.setdefault("enable_thinking", True)
         self._apply_fp4_config(model_config)
 
@@ -1546,7 +1573,11 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
 
             # Send these exact token IDs to SGLang, avoiding a second tokenizer
             # pass with potentially different BOS defaults in its HTTP server.
-            tokens = await asyncio.to_thread(self._get_tokenizer().encode, prompt)
+            tokens = (
+                prompt
+                if isinstance(prompt, list)
+                else await asyncio.to_thread(self._get_tokenizer().encode, prompt)
+            )
             await bind_cache_session(
                 self._xavier_cache_config,
                 cache_session,
@@ -1934,6 +1965,20 @@ class SGLANGChatModel(SGLANGModel):
 class SGLANGVisionModel(SGLANGModel):
     _deepseek_recipe: Any = None
 
+    @classmethod
+    def validate_launch(cls, llm_family: LLMFamilyV2) -> None:
+        super().validate_launch(llm_family)
+        if llm_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
+            if not cls._is_linux() or not cls._has_cuda_device():
+                raise ValueError("Qwen4's SGLang backend requires Linux with CUDA")
+            error = _qwen4_runtime_error()
+            if error:
+                raise ValueError(error)
+            if not XINFERENCE_TRUST_REMOTE_CODE:
+                raise ValueError(
+                    "Qwen4's native tokenizer requires XINFERENCE_TRUST_REMOTE_CODE=1"
+                )
+
     async def _prepare_deepseek_v41_inputs(
         self, messages: List[Dict], generate_config: Dict
     ) -> Tuple[List[int], Optional[List[str]], Optional[List[Dict]], Dict, Dict]:
@@ -2014,6 +2059,10 @@ class SGLANGVisionModel(SGLANGModel):
             return False, "SGLang vision engine requires CUDA GPUs"
         if not cls._is_linux():
             return False, "SGLang vision engine is only supported on Linux"
+        if llm_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
+            error = _qwen4_runtime_error()
+            if error:
+                return False, error
         is_minicpmv47 = llm_family.has_architecture(
             "MiniCPMV4_7ForConditionalGeneration"
         )
@@ -2130,30 +2179,43 @@ class SGLANGVisionModel(SGLANGModel):
             raise ValueError("Not support video input now.")
 
         tools = list(generate_config.pop("tools", [])) if generate_config else None
-        # Handle empty chat_template by falling back to tokenizer's chat_template
-        chat_template = self.model_family.chat_template
-        tokenizer = None
-        if not chat_template:
-            tokenizer = self._get_tokenizer(None)
-            if tokenizer is not None:
-                chat_template = getattr(tokenizer, "chat_template", None)
-        if not chat_template:
-            raise ValueError(
-                f"chat_template is required for model {self.model_uid}, but none was provided."
+        if self.model_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
+            chat_template_kwargs = qwen4_chat_context(
+                self._get_chat_template_kwargs_from_generate_config(generate_config)
+                or {},
+                self.reasoning_parser.enable_thinking,
             )
-        chat_template_kwargs = (
-            self._get_chat_template_kwargs_from_generate_config(
-                generate_config, self.reasoning_parser
+            prompt = await asyncio.to_thread(
+                qwen4_prompt_ids,
+                self._get_tokenizer(),
+                messages,
+                tools,
+                chat_template_kwargs,
             )
-            or {}
-        )
+        else:
+            chat_template = self.model_family.chat_template
+            tokenizer = None
+            if not chat_template:
+                tokenizer = self._get_tokenizer(None)
+                if tokenizer is not None:
+                    chat_template = getattr(tokenizer, "chat_template", None)
+            if not chat_template:
+                raise ValueError(
+                    f"chat_template is required for model {self.model_uid}, but none was provided."
+                )
+            chat_template_kwargs = (
+                self._get_chat_template_kwargs_from_generate_config(
+                    generate_config, self.reasoning_parser
+                )
+                or {}
+            )
+            full_context_kwargs = chat_template_kwargs.copy()
+            if tools:
+                full_context_kwargs["tools"] = tools
+            prompt = self.get_full_context(
+                messages, chat_template, tokenizer=tokenizer, **full_context_kwargs
+            )
         chat_context_var.set(chat_template_kwargs)
-        full_context_kwargs = chat_template_kwargs.copy()
-        if tools:
-            full_context_kwargs["tools"] = tools
-        prompt = self.get_full_context(
-            messages, chat_template, tokenizer=tokenizer, **full_context_kwargs
-        )
 
         base64_images: Optional[List[str]] = None
         if images:

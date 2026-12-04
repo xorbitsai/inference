@@ -86,6 +86,7 @@ from ..llm_family import (
     cache_model_tokenizer_and_config,
 )
 from ..media import materialize_messages_media, media_workspace, validate_messages_media
+from ..qwen4 import QWEN4_MOE_ARCHITECTURE, qwen4_chat_context, qwen4_prompt_ids
 from ..reasoning_controls import has_reasoning_controls
 from ..tool_controls import (
     convert_forced_completion,
@@ -204,6 +205,21 @@ class VLLMMultimodalPreflightResult(TypedDict):
     effective_max_tokens: Optional[int]
 
 
+def _get_vllm_runtime_version(version_string: str) -> version.Version:
+    parsed = version.parse(version_string)
+    if parsed.release == (0, 1) and parsed.is_devrelease:
+        # The Qwen4 launch image was built from a checkout with no release
+        # tags. Its generated 0.1.dev version otherwise selects legacy vLLM APIs.
+        try:
+            from vllm import ModelRegistry
+
+            if QWEN4_MOE_ARCHITECTURE in ModelRegistry.get_supported_archs():
+                return version.parse("0.34.0")
+        except ImportError:
+            pass
+    return parsed
+
+
 _VLLM_IMPORT_ERROR: Optional[str] = None
 try:
     if is_vacc_available():
@@ -218,7 +234,7 @@ try:
         )
 
     VLLM_INSTALLED = True
-    VLLM_VERSION = version.parse(vllm.__version__)
+    VLLM_VERSION = _get_vllm_runtime_version(vllm.__version__)
 except ImportError as exc:
     VLLM_INSTALLED = False
     VLLM_VERSION = None
@@ -273,6 +289,17 @@ def _virtual_env_allows_missing_vllm() -> bool:
             return False
         return bool(XINFERENCE_ENABLE_VIRTUAL_ENV)
     return virtual_env_allows_missing_engine()
+
+
+def _qwen4_runtime_error() -> Optional[str]:
+    try:
+        from vllm import ModelRegistry
+
+        if QWEN4_MOE_ARCHITECTURE in ModelRegistry.get_supported_archs():
+            return None
+    except ImportError:
+        pass
+    return "Qwen4 requires a Qwen4-enabled vLLM build (vllm/vllm-openai:qwen4)."
 
 
 def _get_virtualenv_vllm_version(
@@ -704,6 +731,28 @@ class VLLMModel(WeightCachedModel, LLM):
             config = self._prepare_openai_forced_tool_config(config)
         return config
 
+    async def _close_reasoning_input(
+        self, prompt: Union[str, Dict[str, Any]]
+    ) -> Union[str, Dict[str, Any]]:
+        parser = self.reasoning_parser
+        if isinstance(prompt, str):
+            return ChatModelMixin._close_reasoning_prompt(prompt, parser)
+        if "prompt_token_ids" not in prompt:
+            return {
+                **prompt,
+                "prompt": ChatModelMixin._close_reasoning_prompt(
+                    prompt["prompt"], parser
+                ),
+            }
+        if not parser or not parser.reasoning_end_tag:
+            return prompt
+        # Use the registered token ID, since the Qwen4 tokenizer distinguishes
+        # control tokens from literal user text with the same spelling.
+        tokenizer = await self._get_tokenizer(None)
+        end = tokenizer.convert_tokens_to_ids(parser.reasoning_end_tag)
+        ids = prompt["prompt_token_ids"]
+        return prompt if ids[-1] == end else {**prompt, "prompt_token_ids": [*ids, end]}
+
     def _prepare_structured_reasoning_prompt(
         self, prompt: Union[str, dict], config: Dict, context: Dict
     ) -> Union[str, dict]:
@@ -717,6 +766,9 @@ class VLLMModel(WeightCachedModel, LLM):
             or not parser.reasoning_start_tag
             or not parser.reasoning_end_tag
         ):
+            return prompt
+        if isinstance(prompt, dict) and "prompt_token_ids" in prompt:
+            # The Qwen4 tokenizer already opens the reasoning block.
             return prompt
         text = prompt["prompt"] if isinstance(prompt, dict) else prompt
         if text.rfind(parser.reasoning_start_tag) <= text.rfind(
@@ -1320,9 +1372,6 @@ class VLLMModel(WeightCachedModel, LLM):
 
         return self._get_cuda_count()
 
-    def _is_qwen4_exp(self) -> bool:
-        return self.model_family.has_architecture("Qwen4ExpForConditionalGeneration")
-
     def _native_mp_route(self) -> Tuple[bool, str]:
         backend = self._get_xinference_executor_backend()
         if backend == "xoscar":
@@ -1374,10 +1423,12 @@ class VLLMModel(WeightCachedModel, LLM):
         if self._enable_weight_cache:
             self._get_native_mp_parallelism()
             return True, "persistent GPU weight cache"
-        if self._is_qwen4_exp():
+        if self.model_family.has_architecture(
+            QWEN4_MOE_ARCHITECTURE
+        ) or self.model_family.has_architecture("Qwen4ExpForConditionalGeneration"):
             self._get_native_mp_parallelism()
-            return True, "Qwen4Exp single-worker multi-GPU auto route"
-        return False, "auto route is limited to Qwen4Exp architecture"
+            return True, "Qwen4 single-worker multi-GPU auto route"
+        return False, "auto route is limited to Qwen4 architectures"
 
     def _use_native_mp_executor(self) -> bool:
         use_native_mp, _ = self._native_mp_route()
@@ -1466,7 +1517,7 @@ class VLLMModel(WeightCachedModel, LLM):
             )
         global VLLM_INSTALLED, VLLM_VERSION
         VLLM_INSTALLED = True
-        VLLM_VERSION = version.parse(vllm.__version__)
+        VLLM_VERSION = _get_vllm_runtime_version(vllm.__version__)
         _init_guided_decoding_classes()
         # XINFERENCE_MODEL_UID is injected via the env= dict in
         # xinference.core.worker.WorkerActor._create_subpool so the sub-pool
@@ -1590,9 +1641,10 @@ class VLLMModel(WeightCachedModel, LLM):
                 engine_args, xavier_config=self._xavier_config
             )
         elif use_native_mp:
-            tensor_parallel_size, pipeline_parallel_size = (
-                self._get_native_mp_parallelism()
-            )
+            (
+                tensor_parallel_size,
+                pipeline_parallel_size,
+            ) = self._get_native_mp_parallelism()
             configured_backend = self._model_config.get("distributed_executor_backend")
             if configured_backend not in (None, "mp"):
                 logger.warning(
@@ -2269,7 +2321,10 @@ class VLLMModel(WeightCachedModel, LLM):
             model_config = VLLMModelConfig()
 
         architectures = getattr(self.model_family, "architectures", []) or []
-        if "DeepseekV41ForCausalLM" in architectures:
+        if QWEN4_MOE_ARCHITECTURE in architectures:
+            model_config.setdefault("tokenizer_mode", "qwen4")
+            model_config.setdefault("max_model_len", -1)
+        elif "DeepseekV41ForCausalLM" in architectures:
             model_config.setdefault("tokenizer_mode", "deepseek_v41")
         elif "DeepseekV32ForCausalLM" in architectures:
             model_config.setdefault("tokenizer_mode", "deepseek_v32")
@@ -2315,9 +2370,10 @@ class VLLMModel(WeightCachedModel, LLM):
             default_block_size = 128 if is_npu_available() else 256
         else:
             default_block_size = 16
-        # V4.1 has a different sparse-attention cache layout; let vLLM choose
-        # its block size rather than inheriting the generic or V4 defaults.
-        if "DeepseekV41ForCausalLM" not in architectures:
+        # These sparse-attention backends select their own cache block size.
+        if not {"DeepseekV41ForCausalLM", QWEN4_MOE_ARCHITECTURE}.intersection(
+            architectures
+        ):
             model_config.setdefault("block_size", default_block_size)
         if VLLM_VERSION < version.parse("0.18.0"):
             model_config.setdefault("swap_space", 4)
@@ -2341,9 +2397,19 @@ class VLLMModel(WeightCachedModel, LLM):
                 )
         else:
             model_config.setdefault("quantization", None)
+        if (
+            QWEN4_MOE_ARCHITECTURE in architectures
+            and not model_config["trust_remote_code"]
+        ):
+            raise ValueError(
+                "Qwen4's native tokenizer requires XINFERENCE_TRUST_REMOTE_CODE=1"
+            )
         model_config.setdefault("max_model_len", None)
         model_config.setdefault("reasoning_content", False)
-        if self.model_family.has_architecture("BailingMoeV3ForCausalLM"):
+        if (
+            QWEN4_MOE_ARCHITECTURE in architectures
+            or self.model_family.has_architecture("BailingMoeV3ForCausalLM")
+        ):
             model_config.setdefault("enable_thinking", True)
 
         config_dict_list = [
@@ -2899,17 +2965,7 @@ class VLLMModel(WeightCachedModel, LLM):
         if cache_salt is not None and not use_native_cache_salt:
             sanitized_generate_config["cache_salt"] = cache_salt
         if self._use_legacy_constraints(sanitized_generate_config, anthropic):
-            if isinstance(prompt, str):
-                prompt = ChatModelMixin._close_reasoning_prompt(
-                    prompt, self.reasoning_parser
-                )
-            else:
-                prompt = {
-                    **prompt,
-                    "prompt": ChatModelMixin._close_reasoning_prompt(
-                        prompt["prompt"], self.reasoning_parser
-                    ),
-                }
+            prompt = await self._close_reasoning_input(prompt)
         logger.debug(
             "Enter generate, prompt: %s, generate config: %s",
             prompt,
@@ -3671,9 +3727,12 @@ class VLLMChatModel(VLLMModel, ChatModelMixin):
         plain_json = self._use_legacy_constraints(generate_config, anthropic)
         parallel_tool_calls = generate_config.pop("parallel_tool_calls", True)
         self._normalize_tool_choice_for_prompt(generate_config)
-        full_prompt, tools, chat_template_kwargs, generate_config = (
-            await self._prepare_chat_inputs(messages, generate_config)
-        )
+        (
+            full_prompt,
+            tools,
+            chat_template_kwargs,
+            generate_config,
+        ) = await self._prepare_chat_inputs(messages, generate_config)
         generate_config = generate_config or {}
         if anthropic:
             generate_config["_anthropic_request"] = True
@@ -3765,6 +3824,22 @@ class VLLMChatModel(VLLMModel, ChatModelMixin):
 
 class VLLMMultiModel(VLLMModel, ChatModelMixin):
     @classmethod
+    def validate_launch(cls, llm_family: "LLMFamilyV2") -> None:
+        if llm_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
+            if _virtual_env_allows_missing_vllm():
+                raise ValueError(
+                    "Qwen4 requires a Qwen4-enabled vLLM build in the worker "
+                    "environment. Launch with virtualenv disabled."
+                )
+            error = _qwen4_runtime_error()
+            if error:
+                raise ValueError(error)
+            if not XINFERENCE_TRUST_REMOTE_CODE:
+                raise ValueError(
+                    "Qwen4's native tokenizer requires XINFERENCE_TRUST_REMOTE_CODE=1"
+                )
+
+    @classmethod
     def match_json(
         cls, llm_family: "LLMFamilyV2", llm_spec: "LLMSpecV1", quantization: str
     ) -> Union[bool, Tuple[bool, str]]:
@@ -3799,6 +3874,11 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                 if "4" not in quantization:
                     return False, "gptq quantization must be 4 bit for vLLM <0.3.3"
         supported_architectures = list(VLLM_SUPPORTED_MULTI_MODEL_LIST)
+        if llm_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
+            error = _qwen4_runtime_error()
+            if error:
+                return False, error
+            _append_unique(supported_architectures, QWEN4_MOE_ARCHITECTURE)
         effective_version = _get_effective_vllm_version_for_family(llm_family)
         if llm_family.has_architecture("Qwen4ExpForConditionalGeneration"):
             if effective_version < version.parse("0.30.0.dev0"):
@@ -3985,6 +4065,9 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
         if isinstance(prompt, str):
             return await super()._gen_tokens_prompt(tokenizer, prompt, config)
 
+        if "prompt_token_ids" in prompt:
+            return prompt
+
         prompt_str = prompt["prompt"]
         multi_modal_data = prompt.get("multi_modal_data")
 
@@ -4111,6 +4194,7 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
         chat_template_kwargs: Dict[str, Any] = {}
         is_minicpmv47 = model_family == "MiniCPM-V-4.7"
         generate_config = dict(generate_config or {})
+        is_qwen4 = self.model_family.has_architecture(QWEN4_MOE_ARCHITECTURE)
         processor_kwargs: Dict[str, Any] = dict(
             generate_config.pop("mm_processor_kwargs", None) or {}
         )
@@ -4157,33 +4241,36 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                 )
                 messages = self._transform_messages(messages)
 
-                chat_template_kwargs = (
-                    self._get_chat_template_kwargs_from_generate_config(
-                        generate_config, self.reasoning_parser
+                if is_qwen4:
+                    chat_template_kwargs = qwen4_chat_context(
+                        self._get_chat_template_kwargs_from_generate_config(
+                            generate_config
+                        )
+                        or {},
+                        self.reasoning_parser.enable_thinking,
                     )
-                    or {}
-                )
-                # V4.1's native tokenizer lets effort="none" override both
-                # thinking flags. Keep response parsing in the same mode.
-                if (
-                    self.model_family.has_architecture("DeepseekV41ForCausalLM")
-                    and chat_template_kwargs.get("reasoning_effort") == "none"
-                ):
-                    chat_template_kwargs["enable_thinking"] = False
-                    chat_template_kwargs["thinking"] = False
+                    generate_config["chat_template_kwargs"] = chat_template_kwargs
+                    chat_template = None
+                    tokenizer = await self._get_tokenizer(None)
+                else:
+                    chat_template_kwargs = (
+                        self._get_chat_template_kwargs_from_generate_config(
+                            generate_config, self.reasoning_parser
+                        )
+                        or {}
+                    )
+                    # V4.1 lets effort="none" override both thinking flags.
+                    if (
+                        self.model_family.has_architecture("DeepseekV41ForCausalLM")
+                        and chat_template_kwargs.get("reasoning_effort") == "none"
+                    ):
+                        chat_template_kwargs["enable_thinking"] = False
+                        chat_template_kwargs["thinking"] = False
+                    (
+                        chat_template,
+                        tokenizer,
+                    ) = await self._get_chat_template_and_tokenizer()
                 chat_context_var.set(chat_template_kwargs)
-                full_context_kwargs = chat_template_kwargs.copy()
-                if tools and (
-                    self.model_family.has_architecture("DeepseekV41ForCausalLM")
-                    or self.model_family.chat_tool_parser_group
-                    in _MULTI_TOOL_PARSER_GROUPS
-                ):
-                    full_context_kwargs["tools"] = tools
-                assert self.model_family.chat_template is not None
-
-                # Kimi-K3 has no Jinja template and renders through its tokenizer's
-                # custom Python apply_chat_template implementation.
-                chat_template, tokenizer = await self._get_chat_template_and_tokenizer()
 
                 # These readers open files and fetch URLs; async_chat runs on the
                 # model actor's event loop, so they must not block it.
@@ -4207,12 +4294,28 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                         process_vision_info, messages, return_video_kwargs=True
                     )
 
-                prompt = self.get_full_context(
-                    prompt_messages if prompt_messages is not None else messages,
-                    chat_template,
-                    tokenizer=tokenizer,
-                    **full_context_kwargs,
-                )
+                if is_qwen4:
+                    prompt = await asyncio.to_thread(
+                        qwen4_prompt_ids,
+                        tokenizer,
+                        messages,
+                        tools,
+                        chat_template_kwargs,
+                    )
+                else:
+                    full_context_kwargs = chat_template_kwargs.copy()
+                    if tools and (
+                        self.model_family.has_architecture("DeepseekV41ForCausalLM")
+                        or self.model_family.chat_tool_parser_group
+                        in _MULTI_TOOL_PARSER_GROUPS
+                    ):
+                        full_context_kwargs["tools"] = tools
+                    prompt = self.get_full_context(
+                        prompt_messages if prompt_messages is not None else messages,
+                        chat_template,
+                        tokenizer=tokenizer,
+                        **full_context_kwargs,
+                    )
             else:
                 # get_specific_prompt fetches through load_media_bytes, so the urls
                 # only need gating here.
@@ -4222,8 +4325,8 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                 )
         finally:
             workspace.close()
-        inputs = {
-            "prompt": prompt,
+        inputs: Dict[str, Any] = {
+            ("prompt_token_ids" if is_qwen4 else "prompt"): prompt,
             "multi_modal_data": {},
             "mm_processor_kwargs": processor_kwargs,
         }
@@ -4284,9 +4387,12 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
         plain_json = self._use_legacy_constraints(generate_config, anthropic)
         parallel_tool_calls = generate_config.pop("parallel_tool_calls", True)
         self._normalize_tool_choice_for_prompt(generate_config)
-        inputs, tools, chat_template_kwargs, generate_config = (
-            await self._prepare_chat_inputs(messages, generate_config)
-        )
+        (
+            inputs,
+            tools,
+            chat_template_kwargs,
+            generate_config,
+        ) = await self._prepare_chat_inputs(messages, generate_config)
         generate_config = generate_config or {}
         if anthropic:
             generate_config["_anthropic_request"] = True
@@ -4296,7 +4402,7 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
             "_anthropic_request": anthropic,
         }
         if plain_json:
-            inputs["prompt"] = self._close_reasoning_prompt(inputs["prompt"], parser)
+            inputs = await self._close_reasoning_input(inputs)
             parser = None
         inputs = self._prepare_structured_reasoning_prompt(
             inputs, generate_config, chat_template_kwargs
