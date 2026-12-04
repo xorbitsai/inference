@@ -92,8 +92,8 @@ Open source and Enterprise
 Hosted inference services
 -------------------------
 
-Use a hosted OpenAI-compatible API when you want to call models without operating inference
-infrastructure. The following services have different operators and hosting locations.
+Use the Xinference Model API for LLMs, embeddings, OCR/document parsing, and video generation
+without operating inference infrastructure. The following services have different operators and hosting locations.
 
 .. container:: table-responsive
 

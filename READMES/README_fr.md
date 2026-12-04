@@ -196,7 +196,7 @@ L’affinage nécessite un environnement d’entraînement configuré séparéme
 
 ### Services d’inférence hébergés
 
-Utilisez une API hébergée compatible avec OpenAI pour appeler des modèles sans exploiter l’infrastructure d’inférence. Les services suivants ont des opérateurs et des lieux d’hébergement distincts.
+La Model API de Xinference permet d’utiliser des LLM, des embeddings, l’OCR et l’analyse de documents, ainsi que la génération vidéo, sans exploiter d’infrastructure d’inférence. Les services suivants ont des opérateurs et des lieux d’hébergement distincts.
 
 | Service | Opérateur | Lieu d’hébergement |
 | --- | --- | --- |

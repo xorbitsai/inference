@@ -4,7 +4,7 @@ const en = {
     action: 'Use Cloud API',
     linkLabel: 'Use {{model}} on Xinference Cloud (opens in a new tab)',
     dialogTitle: 'Use Xinference Cloud',
-    description: 'Hosted in Australia. Use this model via API without deploying it.',
+    description: 'Use this model via Model API without deploying it.',
     noRecommendation: 'No matching deployment configuration found. Use this model via Cloud API.',
   },
   openSource: {

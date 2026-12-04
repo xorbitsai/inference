@@ -196,7 +196,7 @@ El ajuste fino requiere un entorno de entrenamiento configurado por separado en 
 
 ### Servicios de inferencia alojados
 
-Use una API alojada compatible con OpenAI para llamar a modelos sin operar la infraestructura de inferencia. Los siguientes servicios tienen distintos operadores y ubicaciones de alojamiento.
+Utilice la Model API de Xinference para LLM, embeddings, OCR y análisis de documentos, y generación de vídeo sin operar infraestructura de inferencia. Los siguientes servicios tienen distintos operadores y ubicaciones de alojamiento.
 
 | Servicio | Operador | Ubicación del alojamiento |
 | --- | --- | --- |

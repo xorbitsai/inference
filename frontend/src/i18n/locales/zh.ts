@@ -4,7 +4,7 @@ const zh = {
     action: '云端使用',
     linkLabel: '在 Xinference Cloud 使用 {{model}}（新标签页打开）',
     dialogTitle: '使用 Xinference Cloud',
-    description: '澳大利亚本地托管，无需部署，通过 API 即可调用此模型。',
+    description: '无需自行部署，通过 Model API 即可调用此模型。',
     noRecommendation: '未找到匹配的部署配置，可通过云端 API 使用此模型。',
   },
   openSource: {

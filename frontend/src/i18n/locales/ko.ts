@@ -4,7 +4,7 @@ const ko = {
     action: '클라우드에서 사용',
     linkLabel: 'Xinference Cloud에서 {{model}} 사용 (새 탭에서 열림)',
     dialogTitle: 'Xinference Cloud 사용',
-    description: '호주에서 호스팅됩니다. 배포 없이 API로 이 모델을 사용할 수 있습니다.',
+    description: '직접 배포하지 않고 Model API로 이 모델을 사용할 수 있습니다.',
     noRecommendation:
       '적합한 배포 구성을 찾지 못했습니다. 클라우드 API로 이 모델을 사용할 수 있습니다.',
   },

@@ -197,11 +197,12 @@ msgstr "ホスト型推論サービス"
 
 #: ../../source/enterprise.rst:95
 msgid ""
-"Use a hosted OpenAI-compatible API when you want to call models without "
-"operating inference infrastructure. The following services have different "
-"operators and hosting locations."
+"Use the Xinference Model API for LLMs, embeddings, OCR/document parsing, and"
+" video generation without operating inference infrastructure. The following "
+"services have different operators and hosting locations."
 msgstr ""
-"推論インフラを運用せずにモデルを呼び出すには、ホスト型の OpenAI 互換 API を利用できます。次のサービスは運営者とホスティング地域が異なります。"
+"Xinference Model API "
+"では、推論基盤を運用せずに、LLM、埋め込み、OCR／文書解析、動画生成を利用できます。以下のサービスは運営主体とホスティング地域が異なります。"
 
 #: ../../source/enterprise.rst:104
 msgid "Service"

@@ -201,7 +201,7 @@ it('links to the exact hosted model and offers Cloud API when no deployment conf
   assert.match(cloud()!.getAttribute('aria-label')!, /DeepSeek V4.1 Flash 1017/);
   assert.equal(cloud()!.target, '_blank');
   assert.equal(cloud()!.rel, 'noopener noreferrer');
-  assert.match(document.body.textContent!, /Hosted in Australia/);
+  assert.match(document.body.textContent!, /Use this model via Model API without deploying it/);
   assert.equal(posts.length, 0);
   await start();
   await finish({ status: 'no_recommendation', config: null, reasons: [], warnings: [] });
@@ -215,6 +215,24 @@ it('hides Cloud API for unsupported models and custom launches', async () => {
   await render({ ...model, model_name: 'glm-5.3' }, 'LLM', 4, false);
   assert.equal(document.querySelector('a[href*="hosted-models?"]'), null);
 });
+
+for (const [type, name, id] of [
+  [ModelType.Embedding, 'Qwen3-Embedding-8B', 'qwen3-embedding-8b'],
+  [ModelType.Image, 'DeepDoc', 'deepdoc'],
+  [ModelType.Video, 'MiniMax-H3', 'minimax-h3'],
+]) {
+  it(`offers the correct Cloud API in the ${name} dialog`, async () => {
+    await render({ ...model, model_name: name }, type);
+    const cloud = document.querySelector<HTMLAnchorElement>('a[href*="hosted-models?"]')!;
+    assert.ok(cloud);
+    assert.equal(new URL(cloud.href).searchParams.get('model'), id);
+    assert.match(cloud.getAttribute('aria-label')!, new RegExp(name));
+    assert.equal(cloud.target, '_blank');
+    assert.equal(posts.length, 0);
+    await render({ ...model, model_name: name }, type, 4, false);
+    assert.equal(document.querySelector('a[href*="hosted-models?"]'), null);
+  });
+}
 
 it('converts only supported constraints and rejects malformed GPU indexes', () => {
   assert.deepEqual(

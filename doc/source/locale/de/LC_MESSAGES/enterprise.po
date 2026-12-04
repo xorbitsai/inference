@@ -215,13 +215,14 @@ msgstr "Gehostete Inferenzdienste"
 
 #: ../../source/enterprise.rst:95
 msgid ""
-"Use a hosted OpenAI-compatible API when you want to call models without "
-"operating inference infrastructure. The following services have different "
-"operators and hosting locations."
+"Use the Xinference Model API for LLMs, embeddings, OCR/document parsing, and"
+" video generation without operating inference infrastructure. The following "
+"services have different operators and hosting locations."
 msgstr ""
-"Nutzen Sie eine gehostete OpenAI-kompatible API, um Modelle ohne eigene "
-"Inferenzinfrastruktur aufzurufen. Die folgenden Dienste haben unterschiedliche"
-" Betreiber und Hosting-Standorte."
+"Nutzen Sie die Xinference Model API für LLMs, Embeddings, "
+"OCR/Dokumentenanalyse und Videogenerierung, ohne eigene "
+"Inferenzinfrastruktur zu betreiben. Die folgenden Dienste haben "
+"unterschiedliche Betreiber und Hosting-Standorte."
 
 #: ../../source/enterprise.rst:104
 msgid "Service"

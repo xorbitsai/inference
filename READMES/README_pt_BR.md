@@ -196,7 +196,7 @@ O ajuste fino requer um ambiente de treinamento configurado separadamente nos Wo
 
 ### Serviços de inferência hospedados
 
-Use uma API hospedada compatível com OpenAI para chamar modelos sem operar a infraestrutura de inferência. Os serviços abaixo têm operadores e locais de hospedagem diferentes.
+Use a Model API do Xinference para LLMs, embeddings, OCR/análise de documentos e geração de vídeo sem operar infraestrutura de inferência. Os serviços a seguir têm operadores e locais de hospedagem distintos.
 
 | Serviço | Operador | Local de hospedagem |
 | --- | --- | --- |

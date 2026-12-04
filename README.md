@@ -199,7 +199,7 @@ Fine-tuning requires a separately configured training environment on selected Wo
 
 ### Hosted inference services
 
-Use a hosted OpenAI-compatible API when you want to call models without operating inference infrastructure. The following services have different operators and hosting locations.
+Use the Xinference Model API for LLMs, embeddings, OCR/document parsing, and video generation without operating inference infrastructure. The following services have different operators and hosting locations.
 
 | Service | Operator | Hosting location |
 | --- | --- | --- |

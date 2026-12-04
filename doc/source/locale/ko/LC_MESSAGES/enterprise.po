@@ -198,12 +198,12 @@ msgstr "호스팅 추론 서비스"
 
 #: ../../source/enterprise.rst:95
 msgid ""
-"Use a hosted OpenAI-compatible API when you want to call models without "
-"operating inference infrastructure. The following services have different "
-"operators and hosting locations."
+"Use the Xinference Model API for LLMs, embeddings, OCR/document parsing, and"
+" video generation without operating inference infrastructure. The following "
+"services have different operators and hosting locations."
 msgstr ""
-"추론 인프라를 운영하지 않고 모델을 호출하려면 호스팅된 OpenAI 호환 API를 사용할 수 있습니다. 다음 서비스는 운영 주체와 호스팅 "
-"지역이 다릅니다."
+"Xinference Model API로 추론 인프라를 직접 운영하지 않고 LLM, 임베딩, OCR/문서 분석, 동영상 생성을 사용할 수 "
+"있습니다. 다음 서비스는 운영 주체와 호스팅 지역이 다릅니다."
 
 #: ../../source/enterprise.rst:104
 msgid "Service"

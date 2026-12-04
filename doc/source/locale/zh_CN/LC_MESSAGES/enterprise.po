@@ -189,10 +189,12 @@ msgstr "托管推理服务"
 
 #: ../../source/enterprise.rst:95
 msgid ""
-"Use a hosted OpenAI-compatible API when you want to call models without "
-"operating inference infrastructure. The following services have different "
-"operators and hosting locations."
-msgstr "如果希望直接调用模型而不运维推理基础设施，可以使用托管的 OpenAI 兼容 API。以下服务的运营方和托管地区不同。"
+"Use the Xinference Model API for LLMs, embeddings, OCR/document parsing, and"
+" video generation without operating inference infrastructure. The following "
+"services have different operators and hosting locations."
+msgstr ""
+"Xinference Model API "
+"支持大语言模型、Embedding、OCR／文档解析和视频生成，无需自行部署和运维推理基础设施。以下服务的运营方和托管地区不同。"
 
 #: ../../source/enterprise.rst:104
 msgid "Service"

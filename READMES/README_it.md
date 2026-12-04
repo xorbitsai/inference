@@ -196,7 +196,7 @@ Il fine-tuning richiede un ambiente di addestramento configurato separatamente s
 
 ### Servizi di inferenza ospitati
 
-Usa un’API ospitata compatibile con OpenAI per chiamare i modelli senza gestire l’infrastruttura di inferenza. I servizi seguenti hanno operatori e sedi di hosting diversi.
+Usa la Model API di Xinference per LLM, embedding, OCR e analisi dei documenti e generazione video, senza gestire l’infrastruttura di inferenza. I seguenti servizi hanno operatori e sedi di hosting diversi.
 
 | Servizio | Operatore | Sede di hosting |
 | --- | --- | --- |

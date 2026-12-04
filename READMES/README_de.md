@@ -196,7 +196,7 @@ Fine-Tuning erfordert eine separat konfigurierte Trainingsumgebung auf ausgewäh
 
 ### Gehostete Inferenzdienste
 
-Nutzen Sie eine gehostete OpenAI-kompatible API, um Modelle ohne eigene Inferenzinfrastruktur aufzurufen. Die folgenden Dienste haben unterschiedliche Betreiber und Hosting-Standorte.
+Nutzen Sie die Xinference Model API für LLMs, Embeddings, OCR/Dokumentenanalyse und Videogenerierung, ohne eigene Inferenzinfrastruktur zu betreiben. Die folgenden Dienste haben unterschiedliche Betreiber und Hosting-Standorte.
 
 | Dienst | Betreiber | Hosting-Standort |
 | --- | --- | --- |
