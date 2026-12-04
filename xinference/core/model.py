@@ -2979,16 +2979,17 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             self._model.register_request(request_id)
         try:
             progressor = await self._get_progressor(request_id)
-            return await self._call_wrapper_binary(
-                generate,
-                image,
-                seed=seed,
-                num_inference_steps=num_inference_steps,
-                progressor=progressor,
-                request_id=request_id,
-                _wait_for_sync_on_cancel=True,
-                **({"textured": True} if textured else {}),
-            )
+            with progressor:
+                return await self._call_wrapper_binary(
+                    generate,
+                    image,
+                    seed=seed,
+                    num_inference_steps=num_inference_steps,
+                    progressor=progressor,
+                    request_id=request_id,
+                    _wait_for_sync_on_cancel=True,
+                    **({"textured": True} if textured else {}),
+                )
         finally:
             if request_id and hasattr(self._model, "unregister_request"):
                 self._model.unregister_request(request_id)
