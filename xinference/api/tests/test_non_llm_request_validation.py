@@ -36,9 +36,10 @@ from ...model.audio.fireredasr2 import FireRedASR2Model
 from ...model.audio.funasr import FunASRModel
 from ...model.audio.melotts import MeloTTSModel
 from ...model.audio.mlx_audio import MLXAudioSTTModel
+from ...model.audio.moss_transcribe_diarize import MossTranscribeDiarizeModel
 from ...model.audio.moss_transcribe_diarize_vllm import VLLMMossTranscribeDiarizeModel
 from ...model.audio.qwen3_asr import Qwen3ASRModel
-from ...model.audio.vllm import VLLMQwen3ASRModel
+from ...model.audio.vllm import VLLMQwen3ASRAudioModel, VLLMQwen3ASRModel
 from ...model.audio.vllm_omni import VLLMOmniTTSModel
 from ...model.audio.whisper import WhisperModel
 from ...model.batch import BatchMixin
@@ -2311,6 +2312,9 @@ async def test_streamed_image_edit_reports_replica_request_id_conflict(monkeypat
     api._report_error_event.assert_not_awaited()
 
 
+_AUDIO_SPEC = SimpleNamespace(to_description=lambda: {"model_type": "audio"})
+
+
 def _whisper_without_translation():
     model = object.__new__(WhisperModel)
     model._model_spec = SimpleNamespace(
@@ -2344,8 +2348,26 @@ def _whisper_without_translation():
             "MOSS-Transcribe-Diarize does not support translations API.",
         ),
         _whisper_without_translation,
+        # Adapters without a translations method: the actor rejects the request.
+        lambda: (
+            VLLMQwen3ASRAudioModel("test", "unused", _AUDIO_SPEC),
+            "Model test does not support translations.",
+        ),
+        lambda: (
+            MossTranscribeDiarizeModel("test", "unused", _AUDIO_SPEC),
+            "Model test does not support translations.",
+        ),
     ],
-    ids=["funasr", "qwen3-asr", "fireredasr2", "mlx-audio", "moss", "whisper"],
+    ids=[
+        "funasr",
+        "qwen3-asr",
+        "fireredasr2",
+        "mlx-audio",
+        "moss",
+        "whisper",
+        "vllm-qwen3-asr-adapter",
+        "moss-transformers",
+    ],
 )
 async def test_translations_unsupported_by_model_returns_400(api_client, make_model):
     model, message = make_model()

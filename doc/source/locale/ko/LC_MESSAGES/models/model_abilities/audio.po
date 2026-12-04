@@ -295,6 +295,10 @@ msgstr ""
 "모방했습니다. cURL, OpenAI Client 또는 Xinference의 Python 클라이언트를 통해 Translation API를"
 " 사용해볼 수 있습니다."
 
+#: ../../source/models/model_abilities/audio.rst:368
+msgid "A model that cannot translate, such as an English-only Whisper model (``*.en``) or a speech recognition model without a translation task, rejects the request with HTTP 400 and a ``detail`` message. Use the Transcription API with these models."
+msgstr "번역할 수 없는 모델(예: 영어 전용 Whisper 모델 ``*.en`` 또는 번역 작업이 없는 음성 인식 모델)은 HTTP 400과 ``detail`` 메시지로 요청을 거부합니다. 이러한 모델에서는 Transcription API를 사용하세요."
+
 #: ../../source/models/model_abilities/audio.rst:213
 msgid "Speech"
 msgstr "음성"

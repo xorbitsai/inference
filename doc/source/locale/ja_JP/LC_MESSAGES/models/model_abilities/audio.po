@@ -193,3 +193,7 @@ msgstr ""
 "に返します。話者ラベル付きの ``segments`` を取得するには ``response_format=diarized_json`` "
 "を指定します。各セグメントには ``id``、``type``、秒単位の ``start`` と ``end``、``text``、および ``S01``"
 " などの匿名話者ラベル ``speaker`` が含まれます。"
+
+#: ../../source/models/model_abilities/audio.rst:368
+msgid "A model that cannot translate, such as an English-only Whisper model (``*.en``) or a speech recognition model without a translation task, rejects the request with HTTP 400 and a ``detail`` message. Use the Transcription API with these models."
+msgstr "英語専用の Whisper モデル（``*.en``）や翻訳タスクを持たない音声認識モデルなど、翻訳できないモデルは HTTP 400 と ``detail`` メッセージでリクエストを拒否します。これらのモデルでは Transcription API を使用してください。"
