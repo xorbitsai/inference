@@ -194,8 +194,9 @@ def nvml_device_handle(index: int):
     handle = pynvml.nvmlDeviceGetHandleByIndex(index)
     try:
         current_mode, _ = pynvml.nvmlDeviceGetMigMode(handle)
-    except (AttributeError, pynvml.NVMLError):
-        # The optional mode probe must not block ordinary GPU queries.
+    except Exception:
+        # The optional mode probe must not block ordinary GPU queries, also
+        # with an NVML binding or stand-in that lacks the MIG API or NVMLError.
         return handle
     if current_mode != pynvml.NVML_DEVICE_MIG_ENABLE:
         return handle
