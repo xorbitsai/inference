@@ -217,6 +217,7 @@ it('hides Cloud API for unsupported models and custom launches', async () => {
 });
 
 for (const [type, name, id] of [
+  [ModelType.Embedding, 'Qwen3-Embedding-0.6B', 'qwen3-embedding-0.6b'],
   [ModelType.Embedding, 'Qwen3-Embedding-8B', 'qwen3-embedding-8b'],
   [ModelType.Image, 'DeepDoc', 'deepdoc'],
   [ModelType.Video, 'MiniMax-H3', 'minimax-h3'],

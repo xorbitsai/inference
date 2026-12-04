@@ -176,6 +176,7 @@ it('maps exact hosted model releases and rejects unrelated families, variants an
   for (const [type, registered, hosted] of [
     [ModelType.LLM, 'DeepSeek-V4.1-Flash-1017', 'deepseek-v4.1-flash'],
     [ModelType.LLM, 'GLM-5.3', 'glm-5.3'],
+    [ModelType.Embedding, 'Qwen3-Embedding-0.6B', 'qwen3-embedding-0.6b'],
     [ModelType.Embedding, 'Qwen3-Embedding-8B', 'qwen3-embedding-8b'],
     [ModelType.Image, 'DeepDoc', 'deepdoc'],
     [ModelType.Video, 'MiniMax-H3', 'minimax-h3'],
@@ -197,6 +198,12 @@ it('maps exact hosted model releases and rejects unrelated families, variants an
 });
 
 for (const { type, name, id, unsupported } of [
+  {
+    type: ModelType.Embedding,
+    name: 'Qwen3-Embedding-0.6B',
+    id: 'qwen3-embedding-0.6b',
+    unsupported: 'Qwen3-Embedding-4B',
+  },
   {
     type: ModelType.Embedding,
     name: 'Qwen3-Embedding-8B',

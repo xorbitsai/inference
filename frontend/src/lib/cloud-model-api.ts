@@ -10,6 +10,10 @@ const hostedModels = new Map([
   ],
   ['glm-5.3', { type: ModelType.LLM, id: 'glm-5.3', name: 'GLM-5.3' }],
   [
+    'qwen3-embedding-0.6b',
+    { type: ModelType.Embedding, id: 'qwen3-embedding-0.6b', name: 'Qwen3-Embedding-0.6B' },
+  ],
+  [
     'qwen3-embedding-8b',
     { type: ModelType.Embedding, id: 'qwen3-embedding-8b', name: 'Qwen3-Embedding-8B' },
   ],
