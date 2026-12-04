@@ -20,7 +20,7 @@ from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import torch
 from packaging.version import Version
@@ -236,6 +236,38 @@ class _LMCacheStorage:
         else:
             self.manager.finish_write(keys, self._l1_owners_of(reserved))
 
+    def abort_write(self, reserved: Dict) -> None:
+        """Discard objects returned by ``reserve_write`` that were not written.
+
+        Their write locks would otherwise keep the keys from being reserved
+        again until the reservation expires.
+        """
+        keys = list(reserved)
+        owners = (
+            self._l1_owners_of(reserved) if self._l1_owners_of is not None else None
+        )
+        abort = getattr(self.manager, "abort_write", None)
+        if abort is not None and owners is not None:
+            abort(keys, owners)  # LMCache 0.5.9 and later.
+            return
+        # Earlier versions discard through the L1 manager that reserved them.
+        managers = getattr(self.manager, "_l1_managers_by_id", None) or {}
+        if owners is None:
+            if len(managers) != 1:
+                raise RuntimeError("Cannot find the L1 manager of a reservation")
+            owners = dict.fromkeys(keys, next(iter(managers)))
+        try:
+            from lmcache.v1.distributed import storage_manager
+
+            tag = getattr(storage_manager, "_L1_WRITE_TAG", "storage_manager")
+        except ImportError:
+            tag = "storage_manager"
+        grouped: Dict[Any, List] = {}
+        for key in keys:
+            grouped.setdefault(owners[key], []).append(key)
+        for owner, group in grouped.items():
+            managers[owner].finish_write_and_delete(group, tag=tag)
+
     def store(self, key: int, page: torch.Tensor) -> bool:
         return bool(self.store_pages([(key, [page])]))
 
@@ -275,6 +307,16 @@ class _LMCacheStorage:
         finally:
             if written:
                 self.finish_write(written)
+            unwritten = {k: v for k, v in reserved.items() if k not in written}
+            if unwritten:
+                # A copy failed: release the reservations it left behind.
+                try:
+                    self.abort_write(unwritten)
+                except Exception:
+                    logger.warning(
+                        "Failed to release Xavier LMCache reservations",
+                        exc_info=True,
+                    )
             # Drop ownership records this call created for pages it did not
             # write: LMCache refused them or a copy failed.
             if self._remote_keys is not None:

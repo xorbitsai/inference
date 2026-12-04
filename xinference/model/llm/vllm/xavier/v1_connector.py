@@ -1309,7 +1309,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 i for i in range(len(block_ids)) if i not in self._recurrent_groups
             )
             return self.request_finished(request, block_ids[full_group], block_ids)
-        drain = self._shard_drain_request(request.request_id, block_ids)
+        drain = self._shard_drain_request(request, block_ids)
         group_id = min(getattr(self, "_store_group_ids", None) or {0})
         delay_free, params = self.request_finished(
             request, block_ids[group_id] if group_id < len(block_ids) else []
@@ -1318,23 +1318,47 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             # Keep the blocks until every TP worker reports the request in
             # finished_sending: its rows were copied off or found stored.
             self.__dict__.setdefault("_shard_drains", []).append(drain)
+            self.__dict__.setdefault("_held_drains", set()).add(request.request_id)
             return True, params
         return delay_free, params
 
+    def has_pending_push_work(self) -> bool:
+        # The scheduler keeps stepping while finished requests hold blocks
+        # for their drains, so workers can stage them and report back.
+        return bool(self.__dict__.get("_held_drains"))
+
+    def update_connector_output(self, connector_output) -> None:
+        held = self.__dict__.get("_held_drains")
+        if held:
+            held.difference_update(connector_output.finished_sending or ())
+
     def _shard_drain_request(
-        self, request_id: str, block_ids: Tuple[List[int], ...]
+        self, request: "Request", block_ids: Tuple[List[int], ...]
     ) -> Optional[XavierStoreRequest]:
         """The computed blocks of a finished request, for its TP workers.
 
         A worker stages a bounded number of blocks per step, so a long prefill
         can finish before all of its blocks were handed to the store. Its
         blocks are still on the device: name them by the hashes of the last
-        store request and by the block IDs the request holds now (a preempted
-        request holds other blocks than it did then).
+        store request and by the block IDs the request holds now, and only
+        blocks it computed completely.
+
+        vLLM keeps stepping for a held request only where the scheduler asks
+        connectors for ``has_pending_push_work``; elsewhere the engine could
+        go idle holding the blocks, so they are freed at once, as before.
         """
+        request_id = request.request_id
         hashes = self.__dict__.get("_store_hashes", {}).pop(request_id, None)
-        if not hashes or getattr(self, "_tp_size", 1) <= 1 or not self._is_producer:
+        if (
+            not hashes
+            or getattr(self, "_tp_size", 1) <= 1
+            or not self._is_producer
+            or not hasattr(KVConnectorBase_V1, "has_pending_push_work")
+        ):
             return None
+        computed = getattr(request, "num_computed_tokens", 0) - getattr(
+            request, "num_in_flight_tokens", 0
+        )
         groups = self._normalize_block_groups(block_ids)
         store_groups = [
             group_id
@@ -1343,7 +1367,11 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         ]
         if not store_groups:
             return None
-        count = min(len(hashes), *(len(groups[i]) for i in store_groups))
+        count = min(
+            len(hashes),
+            computed // self._block_size,
+            *(len(groups[i]) for i in store_groups),
+        )
         if count <= 0:
             return None
         return XavierStoreRequest(
@@ -3184,7 +3212,12 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             self._add_store_request(meta, new_req.req_id, token_ids, block_ids_by_group)
 
         cached_reqs = scheduler_output.scheduled_cached_reqs
+        resumed: Set[str] = getattr(cached_reqs, "resumed_req_ids", set())
         for i, req_id in enumerate(cached_reqs.req_ids):
+            if req_id in resumed:
+                # The request lost its blocks; hashes recorded for them no
+                # longer describe what it holds.
+                self.__dict__.get("_store_hashes", {}).pop(req_id, None)
             if req_id not in self._chunked_prefill:
                 continue
             num_computed_tokens = cached_reqs.num_computed_tokens[i]
@@ -3194,7 +3227,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             existing_block_ids_by_group, prompt_token_ids = self._chunked_prefill[
                 req_id
             ]
-            if req_id in getattr(cached_reqs, "resumed_req_ids", set()):
+            if req_id in resumed:
                 block_ids_by_group = self._normalize_block_groups(new_block_ids)
             else:
                 block_ids_by_group = self._merge_block_groups(

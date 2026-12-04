@@ -8,6 +8,7 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -369,18 +370,21 @@ def page_storage(page_bytes=8, remote_capacity=None):
     storage._page_bytes = page_bytes
     storage._layout = None
     storage._key = lambda key: ("object", key)
-    storage._l1_owners_of = None
+    storage._l1_owners_of = lambda reserved: dict.fromkeys(reserved, 0)
     storage._remote_lock = threading.Lock()
     storage._evicting_remote = None
     storage._remote_keys = None if remote_capacity is None else OrderedDict()
     storage._remote_capacity = remote_capacity
-    calls = SimpleNamespace(reserved=[], finished=[], refuse=set(), objects={})
+    calls = SimpleNamespace(
+        reserved=[], finished=[], refuse=set(), objects={}, locked=set()
+    )
 
     def reserve_write(keys, layout):
         calls.reserved.append(list(keys))
         objects = {}
         for key in keys:
-            if key[1] in calls.refuse:
+            # LMCache refuses keys whose earlier reservation is still locked.
+            if key[1] in calls.refuse or key in calls.locked:
                 continue
             memory = torch.zeros(page_bytes, dtype=torch.uint8)
             # Odd keys expose only a tensor, as some LMCache objects do.
@@ -394,11 +398,22 @@ def page_storage(page_bytes=8, remote_capacity=None):
                 )
             )
         calls.objects.update(objects)
+        calls.locked.update(objects)
         return objects
+
+    def finish_write(keys, owners):
+        assert set(owners) == set(keys)
+        calls.locked.difference_update(keys)
+        calls.finished.append(list(keys))
+
+    def abort_write(keys, owners):
+        assert set(owners) == set(keys)
+        calls.locked.difference_update(keys)
 
     storage.manager = SimpleNamespace(
         reserve_write=reserve_write,
-        finish_write=lambda keys: calls.finished.append(list(keys)),
+        finish_write=finish_write,
+        abort_write=abort_write,
     )
     return storage, calls
 
@@ -448,6 +463,25 @@ def test_storage_adapter_finishes_written_pages_when_a_copy_fails(monkeypatch):
     # The page written before the failure is admitted; the rest leave no trace.
     assert calls.finished == [[("object", 1)]]
     assert list(storage._remote_keys) == [1]
+    assert not calls.locked
+    monkeypatch.setattr(storage, "_write_page", write_page)
+    assert storage.store_pages(pages[1:]) == [2, 3]
+
+    # LMCache before 0.5.9 discards through the L1 manager that reserved them.
+    storage, calls = page_storage()
+    discarded = []
+    storage.manager.abort_write = None
+    storage.manager._l1_managers_by_id = {
+        0: SimpleNamespace(
+            finish_write_and_delete=lambda keys, tag: discarded.append((keys, tag))
+        )
+    }
+    monkeypatch.setattr(
+        storage, "_write_page", Mock(side_effect=RuntimeError("copy failed"))
+    )
+    with pytest.raises(RuntimeError, match="copy failed"):
+        storage.store_pages(pages[:2])
+    assert discarded == [([("object", 1), ("object", 2)], "storage_manager")]
 
 
 def test_host_row_copies_own_their_memory():
