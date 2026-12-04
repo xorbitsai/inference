@@ -22,7 +22,7 @@ import os
 import stat
 import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from importlib import import_module
 from pathlib import Path
 from threading import Event, get_ident
@@ -337,6 +337,46 @@ def test_failed_reload_restores_local_catalog(tmp_path, has_previous, threaded):
     assert reload.call_count == 2
 
 
+@pytest.mark.parametrize("has_previous", [False, True])
+@pytest.mark.parametrize(
+    "failure",
+    [RuntimeError("Event loop is closed"), CancelledError()],
+    ids=["dispatch", "cancelled"],
+)
+def test_reload_that_never_starts_restores_local_catalog(
+    tmp_path, has_previous, failure
+):
+    path = tmp_path / "catalog.json"
+    if has_previous:
+        store_model_catalog(path, [{"model_name": "previous"}], github_commit=COMMIT)
+    before = path.read_bytes() if has_previous else None
+    reload = Mock()
+    queued = []
+
+    def run_reload(func):
+        # The call fails before it starts, like a closed actor loop or a
+        # scheduled coroutine cancelled before its first step.
+        queued.append(func)
+        raise failure
+
+    with pytest.raises(type(failure)):
+        store_model_catalog(
+            path,
+            [{"model_name": "new"}],
+            github_commit=COMMIT,
+            reload_catalog=reload,
+            run_reload=run_reload,
+        )
+    # A call that starts after the rollback must not reload or touch the file.
+    queued[0]()
+    reload.assert_not_called()
+    if has_previous:
+        assert path.read_bytes() == before
+    else:
+        assert not path.exists()
+    assert not list(tmp_path.glob(".catalog-*"))
+
+
 def pause_llm_validation(monkeypatch):
     """Hold the real LLM catalog validation until the test releases it."""
     real_validate = model_catalog._validate_runtime_catalog
@@ -451,6 +491,56 @@ async def test_worker_rolls_back_failed_reload_before_other_rpcs_run(
         await refresh
     assert seen == ["previous"]
     assert registry == ["previous"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_previous", [False, True])
+@pytest.mark.parametrize("dispatch", ["closed", "cancelled"])
+async def test_worker_restores_catalog_when_reload_never_starts(
+    tmp_path, monkeypatch, has_previous, dispatch
+):
+    monkeypatch.setattr("xinference.constants.XINFERENCE_MODEL_DIR", str(tmp_path))
+    module = import_module("xinference.model.llm")
+    path = model_catalog.github_catalog_path("llm")
+    if has_previous:
+        store_model_catalog(
+            path,
+            [catalog_record("llm", "previous")],
+            github_commit=COMMIT,
+            model_type="llm",
+        )
+    before = path.read_bytes() if has_previous else None
+    reload = Mock()
+    monkeypatch.setattr(module, "register_builtin_model", reload)
+
+    def run_coroutine_threadsafe(coro, loop):
+        coro.close()
+        if dispatch == "closed":
+            raise RuntimeError("Event loop is closed")
+        # What the installing thread sees when the scheduled coroutine is
+        # cancelled before its first step.
+        future = Future()
+        future.cancel()
+        return future
+
+    monkeypatch.setattr(asyncio, "run_coroutine_threadsafe", run_coroutine_threadsafe)
+    # asyncio turns the thread's concurrent CancelledError into its own.
+    expected = (
+        ModelCatalogUpdateError if dispatch == "closed" else asyncio.CancelledError
+    )
+    with pytest.raises(expected):
+        await WorkerActor.update_model_type(
+            SimpleNamespace(),
+            "llm",
+            COMMIT,
+            catalog=[catalog_record("llm", "unrelated")],
+        )
+    if has_previous:
+        assert path.read_bytes() == before
+    else:
+        assert not path.exists()
+    reload.assert_not_called()
+    assert not list(path.parent.glob(".catalog-*"))
 
 
 @pytest.mark.asyncio
