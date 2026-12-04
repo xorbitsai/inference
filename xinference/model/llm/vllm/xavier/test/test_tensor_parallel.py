@@ -881,6 +881,58 @@ def test_finished_request_keeps_its_blocks_for_tp_staging(
         scheduler.shutdown()
 
 
+def test_drain_skips_blocks_that_were_cached_when_scheduled(
+    connector_module, shared_config, monkeypatch
+):
+    monkeypatch.setattr(
+        connector_module.KVConnectorBase_V1,
+        "has_pending_push_work",
+        lambda self: False,
+        raising=False,
+    )
+    shared_config.parallel_config.tensor_parallel_size = 2
+    scheduler = connector_module.XavierConnector(
+        shared_config, None, _groups((["layer"], _spec()))
+    )
+    try:
+        # The first block came from the prefix cache or the store.
+        new = SimpleNamespace(
+            req_id="r",
+            prompt_token_ids=list(range(50)),
+            block_ids=([1, 2, 3, 4],),
+            num_computed_tokens=16,
+        )
+        meta = connector_module.XavierConnectorMetadata()
+        scheduler._build_store_meta(
+            SimpleNamespace(
+                scheduled_new_reqs=[new],
+                scheduled_cached_reqs=SimpleNamespace(req_ids=[]),
+                num_scheduled_tokens={"r": 34},
+            ),
+            meta,
+        )
+        hashes = meta.store_requests[0].block_hashes
+        request = SimpleNamespace(request_id="r", num_computed_tokens=50)
+        assert scheduler.request_finished_all_groups(request, ([1, 2, 3, 4],)) == (
+            True,
+            None,
+        )
+        drains = scheduler.build_connector_meta(
+            SimpleNamespace(
+                scheduled_new_reqs=[],
+                scheduled_cached_reqs=SimpleNamespace(req_ids=[]),
+                num_scheduled_tokens={},
+            )
+        ).drain_requests
+        assert drains == [
+            # The last, partial block is not offered either.
+            connector_module.XavierStoreRequest("r", [2, 3], hashes[1:3], [[2, 3]])
+        ]
+        assert not scheduler.__dict__.get("_drain_from")
+    finally:
+        scheduler.shutdown()
+
+
 def test_resumed_request_never_drains_blocks_it_did_not_compute(
     connector_module, shared_config, monkeypatch
 ):

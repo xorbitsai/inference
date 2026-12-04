@@ -1180,6 +1180,9 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
     ) -> tuple[bool, dict[str, Any] | None]:
         getattr(self, "_request_cache_salts", {}).pop(request.request_id, None)
         getattr(self, "_request_mm_keys", {}).pop(request.request_id, None)
+        # A TP drain took what it needs in request_finished_all_groups.
+        self.__dict__.get("_store_hashes", {}).pop(request.request_id, None)
+        self.__dict__.get("_drain_from", {}).pop(request.request_id, None)
         if self._direct_handoff:
             pending = self._requests_need_load.get(request.request_id)
             if pending is not None and pending.lease.startswith("history:"):
@@ -1282,7 +1285,6 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 params["do_remote_prefill"] = False
             return False, None
         self._chunked_prefill.pop(request.request_id, None)
-        self.__dict__.get("_store_hashes", {}).pop(request.request_id, None)
         pending = self._requests_need_load.get(request.request_id)
         if (
             self._gpu_budget is not None
@@ -1341,7 +1343,9 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         can finish before all of its blocks were handed to the store. Its
         blocks are still on the device: name them by the hashes of the last
         store request and by the block IDs the request holds now, and only
-        blocks it computed completely.
+        blocks it computed completely. Blocks that were cached when it was
+        scheduled came from the prefix cache or the store: an earlier request
+        staged them, or they were loaded from the store, so they are left out.
 
         vLLM keeps stepping for a held request only where the scheduler asks
         connectors for ``has_pending_push_work``; elsewhere the engine could
@@ -1349,6 +1353,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         """
         request_id = request.request_id
         hashes = self.__dict__.get("_store_hashes", {}).pop(request_id, None)
+        start = self.__dict__.get("_drain_from", {}).pop(request_id, 0)
         if (
             not hashes
             or getattr(self, "_tp_size", 1) <= 1
@@ -1372,14 +1377,14 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             computed // self._block_size,
             *(len(groups[i]) for i in store_groups),
         )
-        if count <= 0:
+        if count <= start:
             return None
         return XavierStoreRequest(
             request_id=request_id,
-            block_ids=list(groups[store_groups[0]][:count]),
-            block_hashes=list(hashes[:count]),
+            block_ids=list(groups[store_groups[0]][start:count]),
+            block_hashes=list(hashes[start:count]),
             block_ids_by_group=[
-                list(ids[:count]) if group_id in store_groups else []
+                list(ids[start:count]) if group_id in store_groups else []
                 for group_id, ids in enumerate(groups)
             ],
         )
@@ -3194,11 +3199,18 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
     def _build_store_meta(
         self, scheduler_output: SchedulerOutput, meta: XavierConnectorMetadata
     ) -> None:
+        drain_from = self.__dict__.setdefault("_drain_from", {})
         for new_req in scheduler_output.scheduled_new_reqs:
             token_ids = list(new_req.prompt_token_ids or [])
             block_ids_by_group = self._normalize_block_groups(new_req.block_ids)
             num_scheduled_tokens = scheduler_output.num_scheduled_tokens[new_req.req_id]
             num_tokens = num_scheduled_tokens + new_req.num_computed_tokens
+            if getattr(self, "_tp_size", 1) > 1:
+                # Blocks cached at scheduling were staged by an earlier
+                # request or loaded from the store: a drain skips them.
+                drain_from[new_req.req_id] = (
+                    new_req.num_computed_tokens // self._block_size
+                )
             if num_tokens < len(token_ids):
                 self._chunked_prefill[new_req.req_id] = (
                     block_ids_by_group,
@@ -3218,6 +3230,10 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 # The request lost its blocks; hashes recorded for them no
                 # longer describe what it holds.
                 self.__dict__.get("_store_hashes", {}).pop(req_id, None)
+                if getattr(self, "_tp_size", 1) > 1:
+                    drain_from[req_id] = (
+                        cached_reqs.num_computed_tokens[i] // self._block_size
+                    )
             if req_id not in self._chunked_prefill:
                 continue
             num_computed_tokens = cached_reqs.num_computed_tokens[i]
