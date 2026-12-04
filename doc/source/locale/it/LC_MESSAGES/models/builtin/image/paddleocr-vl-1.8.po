@@ -1,0 +1,57 @@
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-04 06:01+0800\n"
+"PO-Revision-Date: 2026-12-04 09:58+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language: it\n"
+"Language-Team: it <LL@li.org>\n"
+"Plural-Forms: nplurals=3; plural=(n == 1 ? 0 : n != 0 && n % 1000000 == 0 ? "
+"1 : 2);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:5
+msgid "PaddleOCR-VL-1.8"
+msgstr "PaddleOCR-VL-1.8"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:7
+msgid "**Model Name:** PaddleOCR-VL-1.8"
+msgstr "**Nome del modello:** PaddleOCR-VL-1.8"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:8
+msgid "**Model Family:** ocr"
+msgstr "**Famiglia del modello:** ocr"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:9
+msgid "**Abilities:** ocr"
+msgstr "**Funzionalità:** ocr"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:10
+msgid "**Available ControlNet:** None"
+msgstr "**ControlNet disponibile:** Nessuno"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:13
+msgid "Specifications"
+msgstr "Specifiche"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:15
+msgid "**Model ID:** PaddlePaddle/PaddleOCR-VL-1.8"
+msgstr "**ID del modello:** PaddlePaddle/PaddleOCR-VL-1.8"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:17
+msgid ""
+"PaddleOCR-VL-1.8 uses Transformers 5.25.0 and requires a model interpreter "
+"running Python 3.11 or later. To launch this model through the CLI or REST "
+"API, run the Xinference worker on Python 3.11 or later."
+msgstr ""
+"PaddleOCR-VL-1.8 usa Transformers 5.25.0 e richiede un interprete Python "
+"3.11 o successivo per il modello. Per avviare il modello tramite la CLI o "
+"l’API REST, eseguire il worker di Xinference con Python 3.11 o successivo."
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:21
+msgid "Execute the following command to launch the model::"
+msgstr "Eseguire il comando seguente per avviare il modello::"
