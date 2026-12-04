@@ -14,7 +14,6 @@
 
 """Coordinated publication of full and single-model downloaded catalogs."""
 
-import functools
 import json
 import os
 import re
@@ -155,8 +154,10 @@ def store_model_catalog(
 
     ``run_reload`` executes ``reload_catalog`` when the caller cannot publish
     registries on its own thread, for example a worker storing from a helper
-    thread. It must block until the reload returns and re-raise its failure, so
-    the lock keeps covering the reload and its rollback either way.
+    thread. A failed reload is rolled back inside that same call, so the
+    publishing thread never runs other work against a half-published catalog.
+    It must block until the call returns and re-raise its failure, so the lock
+    keeps covering the reload and its rollback either way.
     """
     validate_catalog_model_name(model_name)
     github = github_commit is not None
@@ -232,18 +233,22 @@ def store_model_catalog(
                 os.link(path, backup)
             _replace_catalog(temporary, path)
             if reload_catalog is not None:
-                reload = reload_catalog
-                if run_reload is not None:
-                    reload = functools.partial(run_reload, reload_catalog)
-                try:
-                    reload()
-                except Exception:
-                    if backup.exists():
-                        _replace_catalog(backup, path)
-                    else:
-                        path.unlink()
-                    reload()
-                    raise
+
+                def reload_or_restore() -> None:
+                    try:
+                        reload_catalog()
+                    except Exception:
+                        if backup.exists():
+                            _replace_catalog(backup, path)
+                        else:
+                            path.unlink()
+                        reload_catalog()
+                        raise
+
+                if run_reload is None:
+                    reload_or_restore()
+                else:
+                    run_reload(reload_or_restore)
         finally:
             temporary.unlink(missing_ok=True)
             backup.unlink(missing_ok=True)

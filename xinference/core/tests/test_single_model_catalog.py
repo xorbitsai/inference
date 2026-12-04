@@ -25,7 +25,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from importlib import import_module
 from pathlib import Path
-from threading import Event
+from threading import Event, get_ident
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -392,6 +392,65 @@ async def test_worker_failed_reload_restores_catalog_from_actor_loop(
     assert model_catalog.github_catalog_path("llm").read_bytes() == before
     assert reload_loops == [asyncio.get_running_loop()]
     assert not list(model_catalog.github_catalog_path("llm").parent.glob(".catalog-*"))
+
+
+@pytest.mark.asyncio
+async def test_worker_rolls_back_failed_reload_before_other_rpcs_run(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr("xinference.constants.XINFERENCE_MODEL_DIR", str(tmp_path))
+    module = import_module("xinference.model.llm")
+    path = model_catalog.github_catalog_path("llm")
+    store_model_catalog(
+        path,
+        [catalog_record("llm", "previous")],
+        github_commit=COMMIT,
+        model_type="llm",
+    )
+    registry = ["previous"]
+    failures = [RuntimeError("reload failed")]
+
+    def reload():
+        # Like the real installers: clear the registry, then rebuild it.
+        registry.clear()
+        if failures:
+            raise failures.pop()
+        _, records = model_catalog.read_github_catalog(path)
+        registry.extend(record["model_name"] for record in records)
+
+    monkeypatch.setattr(module, "register_builtin_model", reload)
+    loop_thread = get_ident()
+    restoring = Event()
+    probed = Event()
+    real_replace = model_catalog._replace_catalog
+
+    def replace(source, target):
+        # A restore on another thread leaves the actor loop free, so hold it
+        # until an unrelated RPC has had its turn there.
+        if source.suffix == ".bak" and get_ident() != loop_thread:
+            restoring.set()
+            assert probed.wait(10), "the actor loop never ran the probe"
+        real_replace(source, target)
+
+    monkeypatch.setattr(model_catalog, "_replace_catalog", replace)
+    refresh = asyncio.create_task(
+        WorkerActor.update_model_type(
+            SimpleNamespace(),
+            "llm",
+            COMMIT,
+            catalog=[catalog_record("llm", "unrelated")],
+        )
+    )
+    deadline = asyncio.get_running_loop().time() + 60
+    while not (restoring.is_set() or refresh.done()):
+        assert asyncio.get_running_loop().time() < deadline, "refresh never ended"
+        await asyncio.sleep(0.01)
+    seen = list(registry)
+    probed.set()
+    with pytest.raises(ModelCatalogUpdateError):
+        await refresh
+    assert seen == ["previous"]
+    assert registry == ["previous"]
 
 
 @pytest.mark.asyncio
