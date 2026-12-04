@@ -526,6 +526,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         self._manual_replica_drains: Dict[str, ManualReplicaDrain] = {}
         self._autostart_task: Optional[asyncio.Task] = None
         self._autostart_requested = False
+        # Entries that finished without a retry in the current autostart pass.
+        self._autostart_completed_uids: Set[str] = set()
         self._autostart_lock = asyncio.Lock()
         self._autostart_store_lock = asyncio.Lock()
         self._autostart_wakeup_event = asyncio.Event()
@@ -1715,7 +1717,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             while True:
                 if next_delay:
                     await self._wait_for_autostart_wakeup(next_delay)
-                next_delay = await self._run_autostart_once()
+                try:
+                    next_delay = await self._run_autostart_once()
+                finally:
+                    self._autostart_completed_uids = set()
                 if self._autostart_requested:
                     self._autostart_requested = False
                     next_delay = 0.0
@@ -1737,12 +1742,15 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 return None
             semaphore = asyncio.Semaphore(1)
             retry_delays: List[float] = []
+            completed = self._autostart_completed_uids
 
             async def _run_entry(entry: Dict[str, Any]):
                 async with semaphore:
                     retry_delay = await self._autostart_one_model(entry)
                     if retry_delay is not None:
                         retry_delays.append(retry_delay)
+                    else:
+                        completed.add(entry["launch"]["model_uid"])
 
             await asyncio.gather(
                 *[
@@ -1759,7 +1767,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             return min(retry_delays) if retry_delays else None
 
     async def _load_autostart_entries(
-        self, username: Optional[str] = None, *, for_launch: bool = False
+        self,
+        username: Optional[str] = None,
+        *,
+        for_launch: bool = False,
+        include_suspended: bool = False,
     ) -> List[Dict[str, Any]]:
         from .assistant_settings import (
             assistant_default_reservations,
@@ -1796,7 +1808,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     and launch["model_uid"] == replacement[0]
                     and assistant_autostart_owner(launch, setup_id) == replacement[1]
                 ):
-                    continue
+                    if not include_suspended:
+                        continue
+                    entry["enabled"] = False
                 if for_launch and setup_id is not None:
                     entry["_assistant_setup_id"] = setup_id
                 entries.append(entry)
@@ -2064,7 +2078,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         entry = next(
             (
                 entry
-                for entry in await self._load_autostart_entries()
+                for entry in await self._load_autostart_entries(
+                    for_launch=True, include_suspended=True
+                )
                 if entry["launch"]["model_uid"] == model_uid
             ),
             None,
@@ -2072,18 +2088,46 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         if entry is None:
             return {"status": "unmanaged"}
         launch = entry["launch"]
+        instance_status = await self._get_autostart_model_status(model_uid)
         state = self._autostart_model_states.get(model_uid, {})
-        status = await self._get_autostart_model_status(model_uid)
+        phase = state.get("status")
+        task = self._autostart_task
+        checked = model_uid in self._autostart_completed_uids
+        pending = (
+            task is not None
+            and not task.done()
+            and (self._autostart_requested or not checked)
+        )
+        operation = self._initial_model_launches.get(model_uid)
+        if phase == "launching" and pending and entry["enabled"]:
+            status = "starting"
+        elif instance_status == LaunchStatus.READY.name:
+            status = "ready"
+        elif instance_status is not None or (
+            model_uid in self._model_uid_to_replica_info
+            and not (operation and operation.cleanup_pending)
+        ):
+            # An ERROR route can belong to worker recovery or to failed launch cleanup.
+            status = "starting"
+        elif not entry["enabled"]:
+            status = "unavailable"
+        elif phase == "error" and (
+            not pending or state["attempts"] >= entry["max_retries"]
+        ):
+            status = "error"
+        elif pending or phase == "waiting_worker":
+            status = "starting"
+        else:
+            status = "unavailable"
+        detail = state.get("last_error") or state.get("message")
+        if status == "unavailable" or (status == "starting" and phase == "active"):
+            detail = None
         return {
             "model_name": launch["model_name"],
             "size": launch.get("model_size_in_billions"),
             "context_window": launch.get("n_ctx"),
-            "status": (
-                "ready"
-                if status == LaunchStatus.READY.name
-                else "error" if state.get("status") == "error" else "starting"
-            ),
-            "detail": state.get("last_error") or state.get("message"),
+            "status": status,
+            "detail": detail,
         }
 
     async def list_assistant_reusable_models(
