@@ -90,7 +90,7 @@ from ..constants import (
 )
 from ..core.model import ModelActor
 from ..core.status_guard import LaunchStatus
-from ..device_utils import get_available_device_env_name, gpu_count
+from ..device_utils import get_available_device_env_name, gpu_count, nvml_device_handle
 from ..model.core import VirtualEnvSettings, create_model_instance
 from ..model.utils import (
     CACHE_SOURCE_MANIFEST,
@@ -735,7 +735,7 @@ def _query_gpu_occupying_pids(device_indices: list) -> Tuple[set, bool]:
     try:
         for idx in device_indices:
             try:
-                h = pynvml.nvmlDeviceGetHandleByIndex(int(idx))
+                h = nvml_device_handle(int(idx))
                 for pro in pynvml.nvmlDeviceGetComputeRunningProcesses(h):
                     if pro.pid:
                         pids.add(pro.pid)
@@ -774,7 +774,7 @@ def _snapshot_gpu_free_ratio(device_indices: list) -> float:
     try:
         for idx in device_indices:
             try:
-                h = pynvml.nvmlDeviceGetHandleByIndex(int(idx))
+                h = nvml_device_handle(int(idx))
                 info = pynvml.nvmlDeviceGetMemoryInfo(h)
                 ratio = info.free / info.total
                 if ratio < min_ratio:
@@ -918,7 +918,7 @@ def _poll_gpus_for_recover(
     try:
         for idx in device_indices:
             try:
-                h = pynvml.nvmlDeviceGetHandleByIndex(int(idx))
+                h = nvml_device_handle(int(idx))
                 info = pynvml.nvmlDeviceGetMemoryInfo(h)
                 ratio = info.free / info.total
             except Exception:
