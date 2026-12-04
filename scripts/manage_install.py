@@ -371,7 +371,7 @@ class Installer:
             "spec = importlib.util.find_spec('xagent.web.xinference_integration'); "
             "assert spec and (Path(spec.origin).parent / 'frontend_dist/index.html').is_file()"
         )
-        spec = self.env.get("XINFERENCE_XAGENT_PACKAGE", "xagent-ai==0.9.1")
+        spec = self.env.get("XINFERENCE_XAGENT_PACKAGE", "xagent-ai>=0.9.1")
         self.assistant_config = root / "assistant.json"
         command_name = "xagent.exe" if os.name == "nt" else "xagent"
 

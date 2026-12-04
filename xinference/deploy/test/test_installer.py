@@ -642,7 +642,7 @@ def test_installer_replaces_an_unpinned_xagent_runtime(installer, monkeypatch):
     (root / "assistant.json").write_text(previous)
 
     def install(spec, python, backend, env):
-        assert spec == "xagent-ai==0.9.1"
+        assert spec == "xagent-ai>=0.9.1"
         create_runtime(Path(env["UV_TOOL_DIR"]).parent)
 
     monkeypatch.setattr(installer, "install_tool", install)
@@ -654,7 +654,7 @@ def test_installer_replaces_an_unpinned_xagent_runtime(installer, monkeypatch):
     assert (root / "assistant.json").read_text() == previous
     assert (
         new_executable.parent.parent / "package.txt"
-    ).read_text() == "xagent-ai==0.9.1\n"
+    ).read_text() == "xagent-ai>=0.9.1\n"
 
 
 @pytest.mark.parametrize("registered", [False, True])
