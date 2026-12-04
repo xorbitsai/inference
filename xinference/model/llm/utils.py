@@ -212,12 +212,20 @@ def _collect_context_length_candidates(
 def _context_length_candidates(
     config: Union[dict, Any], nested_attrs: Iterable[str]
 ) -> List[int]:
-    """Declared context lengths, or the sliding window when none is declared."""
-    return _collect_context_length_candidates(
-        config, nested_attrs
-    ) or _collect_context_length_candidates(
-        config, nested_attrs, _FALLBACK_CONTEXT_LENGTH_KEYS
-    )
+    """Valid declared context lengths, or valid sliding windows when none is declared."""
+    from .context_length import normalize_runtime_positive_int
+
+    # Both passes and the nested recursion walk nested_attrs, so it must be reusable.
+    nested_attrs = tuple(nested_attrs)
+    for keys in (_CONTEXT_LENGTH_KEYS, _FALLBACK_CONTEXT_LENGTH_KEYS):
+        candidates = [
+            value
+            for raw in _collect_context_length_candidates(config, nested_attrs, keys)
+            if (value := normalize_runtime_positive_int(raw)) is not None
+        ]
+        if candidates:
+            return candidates
+    return []
 
 
 def get_context_length_from_config(

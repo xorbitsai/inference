@@ -128,11 +128,7 @@ class LLM(abc.ABC):
             return explicit
         from .utils import _context_length_candidates
 
-        candidates = [
-            value
-            for raw in _context_length_candidates(config, ("text_config",))
-            if (value := normalize_runtime_positive_int(raw)) is not None
-        ]
+        candidates = _context_length_candidates(config, ("text_config",))
         return max(candidates) if candidates else None
 
     def count_tokens(
