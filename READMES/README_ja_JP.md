@@ -4,7 +4,7 @@
 
 ローカルマシンから分散クラスターまで、異なる種類のハードウェアにモデルをデプロイして実行できます。言語、視覚、埋め込み、リランキング、画像、音声、動画、意思決定モデル（実験的機能）、3D 生成（実験的機能）、ワールド生成（実験的機能）向けに 400 以上の組み込みモデルを提供します。独自モデルの登録も可能で、Flexible タイプでは従来型の機械学習モデルも扱えます。Web UI でデプロイを管理し、OpenAI 互換 API、Python SDK、CLI からモデルを利用できます。
 
-[クイックスタート](#クイックスタート) · [主な機能](#主な機能) · [プラットフォーム比較](#プラットフォーム比較) · [セルフホスティング](https://inference.readthedocs.io/en/latest/getting_started/installation.html) · [ドキュメント](https://inference.readthedocs.io/en/latest/) · [モデルカタログ](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [リリース](https://github.com/xorbitsai/inference/releases) · [Xinference Enterprise](https://xinference.co/enterprise.html)
+[クイックスタート](#クイックスタート) · [主な機能](#主な機能) · [プラットフォーム比較](#プラットフォーム比較) · [セルフホスティング](https://inference.readthedocs.io/en/latest/getting_started/installation.html) · [ドキュメント](https://inference.readthedocs.io/en/latest/) · [モデルカタログ](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [リリース](https://github.com/xorbitsai/inference/releases) · [Enterprise とホスト型サービス](#enterprise-とホスト型サービス)
 
 [![GitHub リリース](https://img.shields.io/github/v/release/xorbitsai/inference?logo=github&label=release&style=flat-square)](https://github.com/xorbitsai/inference/releases)
 [![PyPI バージョン](https://img.shields.io/pypi/v/xinference?logo=pypi&style=flat-square)](https://pypi.org/project/xinference/)
@@ -153,11 +153,63 @@ Xinference では、同一モデル ID の下で異なるエンジンのレプ�
 
 **アプリとフレームワーク** · [LangChain](https://reference.langchain.com/python/langchain-community/llms/xinference/Xinference) · [LlamaIndex](https://developers.llamaindex.ai/python/framework/integrations/llm/xinference_local_deployment/) · [FastGPT](https://doc.fastgpt.io/en/self-host/custom-models/xinference) · [RAGFlow](https://github.com/infiniflow/ragflow) · [MaxKB](https://github.com/1Panel-dev/MaxKB) · [Chatbox](https://chatboxai.app/)
 
+## Enterprise とホスト型サービス
+
 ### Xinference Enterprise
 
-Xinference Enterprise は自社のクラウドやデータセンターにデプロイできます。Xinference Cloud はマネージド専用デプロイを提供し、Model API はホスト型のモデルエンドポイントを提供します。 [Enterprise の概要](https://xinference.co/enterprise.html)
+Xinference Enterprise は、オープンソースの推論プラットフォームにアクティブ／スタンバイ構成の高可用性、集中型のセキュリティ管理とアクセス制御、統合された可観測性を追加します。自社のクラウドやデータセンターに導入できます。
 
-**法人のお問い合わせ** · [info@xinference.co](mailto:info@xinference.co?subject=%5BGitHub%5DBusiness%20License%20Inquiry)
+Enterprise には SaaS 版も含まれ、大規模な導入時の提供形態として選択できます。
+
+| 機能 | オープンソース版 | **Enterprise** |
+| --- | :---: | :---: |
+| **制御系のアクティブ／スタンバイ構成と自動フェイルオーバー** | ![含まれない][compare-undocumented] | ![含まれる][compare-supported] |
+| **ロールとページ／API 権限の集中管理** | ![含まれない][compare-undocumented] | ![含まれる][compare-supported] |
+| **企業向け SSO とアカウントの紐付け** | ![含まれない][compare-undocumented] | ![含まれる][compare-supported] |
+| **推論トレースと使用量分析コンソール** | ![含まれない][compare-undocumented] | ![含まれる][compare-supported] |
+| **オートスケーリング（GPU プール／レプリカ数の上下限）** | ![含まれない][compare-undocumented] | ![含まれる][compare-supported] |
+| **複数のデータベースバックエンド** | ![含まれない][compare-undocumented] | ![含まれる][compare-supported] |
+| **OpenAI 互換 Batch／Files API** | ![含まれない][compare-undocumented] | ![含まれる][compare-supported] |
+| **学習ジョブとチェックポイントからの再開** | ![含まれない][compare-undocumented] | ![含まれる][compare-supported] |
+| 複数エンジン／異種ハードウェア／分散推論 | ![含まれる][compare-supported] | ![含まれる][compare-supported] |
+| Web UI／CLI／OpenAI 互換 API | ![含まれる][compare-supported] | ![含まれる][compare-supported] |
+| アカウント／API キー／OIDC ログイン | ![含まれる][compare-supported] | ![含まれる][compare-supported] |
+| メトリクス／ログ／監査／OpenTelemetry エクスポート | ![含まれる][compare-supported] | ![含まれる][compare-supported] |
+| オンラインでの手動レプリカ増減 | ![含まれる][compare-supported] | ![含まれる][compare-supported] |
+
+![含まれる][compare-supported] 含まれる · ![含まれない][compare-undocumented] 含まれない
+
+<details>
+<summary>比較範囲と導入条件</summary>
+
+各エディションの組み込み機能を比較しています。対応するモデル、エンジン、ハードウェアは構成によって異なります。
+
+オートスケーリングは、対応する埋め込み、再ランキング、画像、動画、音声のモデルとエンジンの組み合わせで利用できます。GPU リソース、レプリカ数の上下限、スケーリングのしきい値を設定します。現在のポリシーは自動配置を使用し、各レプリカに GPU を 1 基割り当てます。
+
+高可用性はアクティブ／スタンバイの候補ノードを使い、データベースによるリーダー選出とフェンシングを行います。引き継ぎ時も、正常な Worker 上の対応済みモデルは読み込み状態を維持できます。共有データベースとロードバランサーまたは仮想 IP を用意して有効化します。リクエストの再実行や故障した Worker の復旧は行いません。
+
+Enterprise のセキュリティ管理とアクセス制御は、ロール、ページ／API 権限、SSO アカウントの紐付けを集中管理します。監視・トレース接続の認証情報は暗号化して保存され、アクセス時に権限が確認されます。
+
+統合された可観測性では、推論トレースの閲覧と、リクエスト遅延、エラー、報告されたトークン使用量のダッシュボードを提供します。利用するには、対応する監視・トレース連携を設定します。
+
+ファインチューニングには、選択した Worker 上に別途設定した学習環境が必要です。対応する学習方法とハードウェアは構成によって異なります。Enterprise 拡張には商用ライセンスが必要です。
+
+</details>
+
+[Community と Enterprise の詳細比較](https://inference.readthedocs.io/ja/latest/enterprise.html) · [Enterprise の概要](https://xinference.co/enterprise.html)
+
+**法人のお問い合わせ** · [Enterprise のお問い合わせフォーム](https://docs.google.com/forms/d/e/1FAIpQLSf3f_G6aayz27RMiY8XI2XYXimhlH7H4GpktP6Qq1_7e9VFmQ/viewform) · [info@xinference.co](mailto:info@xinference.co?subject=%5BGitHub%5DBusiness%20License%20Inquiry)
+
+### ホスト型推論サービス
+
+Xinference Model API では、推論基盤を運用せずに、LLM、埋め込み、OCR／文書解析、動画生成を利用できます。以下のサービスは運営主体とホスティング地域が異なります。
+
+| サービス | 運営者 | ホスティング地域 |
+| --- | --- | --- |
+| [Xinference Model API](https://cloud.xinference.co/en/hosted-models) | Xinference チームが直接運営。 | オーストラリア |
+| [Tuas AI](https://tuas.ai) | Tuas AI が運営・管理し、Xinference が技術基盤を提供します（powered by Xinference）。 | シンガポール |
+
+Xinference Cloud はマネージド専用環境も提供します。専用環境とそのホスティング地域については Xinference チームにお問い合わせください。
 
 ## プロジェクトへの参加
 

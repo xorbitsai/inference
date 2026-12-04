@@ -1,4 +1,16 @@
 const zh = {
+  cloudModelApi: {
+    menu: 'Model API 云服务',
+    action: '云端使用',
+    linkLabel: '在 Xinference Cloud 使用 {{model}}（新标签页打开）',
+    dialogTitle: '使用 Xinference Cloud',
+    description: '无需自行部署，通过 Model API 即可调用此模型。',
+    noRecommendation: '未找到匹配的部署配置，可通过云端 API 使用此模型。',
+  },
+  openSource: {
+    support: '支持开源项目',
+    starProject: '在 GitHub 为 {{project}} 点 Star（新标签页打开）',
+  },
   benchmarks: {
     charts: {
       title: '性能曲线',
@@ -76,7 +88,6 @@ const zh = {
     systemSettings: '系统设置',
     auditCenter: '审计中心',
     xagent: 'Xagent 平台',
-    contactUs: '联系我们',
     documentation: '文档',
     website: '官网',
   },

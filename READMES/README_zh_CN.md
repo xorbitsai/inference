@@ -4,7 +4,7 @@
 
 从本地单机到分布式集群，Xinference 在异构硬件上部署和运行模型。内置 400 多个模型，覆盖语言、视觉、文本嵌入（Embedding）、重排（Rerank）、图像、音频、视频、决策模型（Decision，实验性）、3D 生成（实验性）和世界模型（实验性）。也可以注册自己的模型，包括通过 Flexible 类型运行传统机器学习模型。通过 Web UI 管理部署，使用 OpenAI 兼容接口、Python SDK 或命令行调用模型。
 
-[快速开始](#快速开始) · [主要功能](#主要功能) · [选型对比](#选型对比) · [自托管安装](https://inference.readthedocs.io/zh-cn/latest/getting_started/installation.html) · [文档](https://inference.readthedocs.io/zh-cn/latest/) · [模型目录](https://inference.readthedocs.io/zh-cn/latest/models/builtin/index.html) · [发布记录](https://github.com/xorbitsai/inference/releases) · [Xinference 企业版](https://xinference.cn)
+[快速开始](#快速开始) · [主要功能](#主要功能) · [选型对比](#选型对比) · [自托管安装](https://inference.readthedocs.io/zh-cn/latest/getting_started/installation.html) · [文档](https://inference.readthedocs.io/zh-cn/latest/) · [模型目录](https://inference.readthedocs.io/zh-cn/latest/models/builtin/index.html) · [发布记录](https://github.com/xorbitsai/inference/releases) · [企业版与托管服务](#企业版与托管服务)
 
 [![GitHub release](https://img.shields.io/github/v/release/xorbitsai/inference?logo=github&label=release&style=flat-square)](https://github.com/xorbitsai/inference/releases)
 [![PyPI version](https://img.shields.io/pypi/v/xinference?logo=pypi&style=flat-square)](https://pypi.org/project/xinference/)
@@ -154,11 +154,63 @@ Xinference 支持不同引擎的副本在同一模型 ID 下同时提供服务�
 
 **应用与开发框架** · [LangChain](https://reference.langchain.com/python/langchain-community/llms/xinference/Xinference) · [LlamaIndex](https://developers.llamaindex.ai/python/framework/integrations/llm/xinference_local_deployment/) · [FastGPT](https://doc.fastgpt.cn/zh-CN/self-host/custom-models/xinference) · [RAGFlow](https://github.com/infiniflow/ragflow) · [MaxKB](https://github.com/1Panel-dev/MaxKB) · [Chatbox](https://chatboxai.app/)
 
+## 企业版与托管服务
+
 ### Xinference 企业版
 
-Xinference 企业版支持部署到自己的云环境或数据中心。Xinference Cloud 提供托管的独占部署，Model API 提供可直接调用的托管模型接口。 [企业版官网](https://xinference.cn)
+Xinference 企业版面向生产环境，重点提供主备高可用、安全与权限治理、统一可观测能力，可部署在自有云或数据中心。
 
-**商务咨询** · [企业微信（扫码联系）](https://xinference.cn/images/WeCom.jpg) · [飞书表单（提交需求）](https://w8v6grm432.feishu.cn/share/base/form/shrcn9u1EBXQxmGMqILEjguuGoh)
+企业版包含 SaaS 版本，可作为较大规模部署的交付形态。
+
+| 能力 | 开源版 | **企业版** |
+| --- | :---: | :---: |
+| **控制平面主备高可用与自动接管** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **角色与页面／API 权限统一管理** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **企业单点登录（SSO）与账号绑定** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **推理追踪与用量分析控制台** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **自动扩缩容（GPU 池／副本上下限）** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **多种数据库后端支持** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **兼容 OpenAI 的 Batch／Files API** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **微调任务与断点续训** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| 多引擎／异构硬件／分布式推理 | ![包含][compare-supported] | ![包含][compare-supported] |
+| Web UI／CLI／OpenAI 兼容 API | ![包含][compare-supported] | ![包含][compare-supported] |
+| 账号／API Key／OIDC 登录 | ![包含][compare-supported] | ![包含][compare-supported] |
+| 指标／日志／审计／OpenTelemetry 导出 | ![包含][compare-supported] | ![包含][compare-supported] |
+| 在线手动增减副本 | ![包含][compare-supported] | ![包含][compare-supported] |
+
+![包含][compare-supported] 包含 · ![未包含][compare-undocumented] 未包含
+
+<details>
+<summary>对比口径与部署条件</summary>
+
+按各版本内置能力对比。模型、引擎和硬件的适用范围取决于部署配置。
+
+自动扩缩容适用于受支持的文本嵌入、重排、图像、视频和音频模型／引擎组合。需配置 GPU 资源、副本上下限和扩缩容阈值。当前策略使用自动调度，每个副本使用一张 GPU。
+
+高可用采用主备候选节点，通过数据库租约选主并隔离失效控制者。接管时，健康 Worker 上受支持的模型进程可保持加载。需主动启用并配置共享数据库及负载均衡器或虚拟 IP；不会重放请求或恢复已故障的 Worker。
+
+企业安全与权限治理包括集中管理的角色、页面／API 授权和 SSO 账号绑定。监控与追踪连接凭据加密保存，访问受权限控制。
+
+统一可观测能力提供推理请求追踪界面，以及请求耗时、错误和模型返回的 Token 用量分析。需要配置受支持的监控与追踪集成。
+
+微调需要在选定 Worker 上单独配置训练环境。支持的训练方法和硬件取决于部署。企业扩展需要商业许可证。
+
+</details>
+
+[查看开源版与企业版完整对比](https://inference.readthedocs.io/zh-cn/latest/enterprise.html) · [企业版官网](https://xinference.cn)
+
+**商务咨询** · [企业版咨询表单](https://docs.google.com/forms/d/e/1FAIpQLSf3f_G6aayz27RMiY8XI2XYXimhlH7H4GpktP6Qq1_7e9VFmQ/viewform) · [企业微信（扫码联系）](https://xinference.cn/images/WeCom.jpg)
+
+### 托管推理服务
+
+Xinference Model API 支持大语言模型、Embedding、OCR／文档解析和视频生成，无需自行部署和运维推理基础设施。以下服务的运营方和托管地区不同。
+
+| 服务 | 运营方 | 托管地区 |
+| --- | --- | --- |
+| [Xinference Model API](https://cloud.xinference.co/en/hosted-models) | 由 Xinference 团队自行运营。 | 澳大利亚 |
+| [Tuas AI](https://tuas.ai) | 由 Tuas AI 运营和管理，powered by Xinference。 | 新加坡 |
+
+Xinference Cloud 还提供托管的专属部署。请联系 Xinference 团队，讨论专属部署方案及其托管地区。
 
 ## 参与其中
 

@@ -7,6 +7,7 @@ import request from '@/lib/request';
 import PageContainer from '@/components/ui/page-container';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
+import CloudModelApiLink from '@/components/ui/cloud-model-api-link';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { RadioGroup } from '@/components/ui/radio-group';
@@ -380,7 +381,10 @@ const LaunchModel = ({ routeType, initialCustomType }: LaunchModelProps) => {
           </p>
         </div>
 
-        <div className="mt-5 flex items-center justify-end gap-3">
+        <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
+          {!isCustomRoute && (
+            <CloudModelApiLink modelType={requestType} modelName={model.model_name} />
+          )}
           <Button
             size="sm"
             onClick={(event) => {
@@ -531,6 +535,7 @@ const LaunchModel = ({ routeType, initialCustomType }: LaunchModelProps) => {
         modelType={requestType}
         gpuAvailable={gpuAvailable}
         allowDownloadOnly={!isCustomRoute}
+        allowCloudApi={!isCustomRoute}
         onCacheCompleted={() => fetchModels(requestType)}
         onOpenChange={(open) => !open && setSelectedModel(undefined)}
       />

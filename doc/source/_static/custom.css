@@ -154,3 +154,10 @@
   justify-content: center;
   padding: 0.45rem;
 }
+
+/* Keep edition support markers centered while capability labels stay left-aligned. */
+.edition-comparison th:not(:first-child),
+.edition-comparison td:not(:first-child) {
+  text-align: center;
+  vertical-align: middle;
+}

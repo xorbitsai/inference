@@ -1,4 +1,16 @@
 const en = {
+  cloudModelApi: {
+    menu: 'Model API',
+    action: 'Use Cloud API',
+    linkLabel: 'Use {{model}} on Xinference Cloud (opens in a new tab)',
+    dialogTitle: 'Use Xinference Cloud',
+    description: 'Use this model via Model API without deploying it.',
+    noRecommendation: 'No matching deployment configuration found. Use this model via Cloud API.',
+  },
+  openSource: {
+    support: 'Support open source',
+    starProject: 'Star {{project}} on GitHub (opens in a new tab)',
+  },
   benchmarks: {
     charts: {
       title: 'Performance curves',
@@ -77,7 +89,6 @@ const en = {
     systemSettings: 'System Settings',
     auditCenter: 'Audit Center',
     xagent: 'Xagent Platform',
-    contactUs: 'Contact Us',
     documentation: 'Documentation',
     website: 'Official Website',
   },

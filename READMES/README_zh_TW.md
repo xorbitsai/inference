@@ -4,7 +4,7 @@
 
 從本機到分散式叢集，都能在異質硬體上部署和執行模型。Xinference 內建 400 多個模型，涵蓋語言、視覺、嵌入、重排序、影像、音訊、影片、決策模型（Decision，實驗性）、3D 生成（實驗性）與世界生成（實驗性）。也可註冊自己的模型，並透過 Flexible 類型執行傳統機器學習模型。使用 Web UI 管理部署，並透過相容 OpenAI 的 API、Python SDK 或 CLI 呼叫模型。
 
-[快速入門](#快速入門) · [主要功能](#主要功能) · [平台比較](#平台比較) · [自行託管](https://inference.readthedocs.io/en/latest/getting_started/installation.html) · [文件](https://inference.readthedocs.io/en/latest/) · [模型目錄](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [版本紀錄](https://github.com/xorbitsai/inference/releases) · [Xinference Enterprise](https://xinference.co/enterprise.html)
+[快速入門](#快速入門) · [主要功能](#主要功能) · [平台比較](#平台比較) · [自行託管](https://inference.readthedocs.io/en/latest/getting_started/installation.html) · [文件](https://inference.readthedocs.io/en/latest/) · [模型目錄](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [版本紀錄](https://github.com/xorbitsai/inference/releases) · [企業版與託管服務](#企業版與託管服務)
 
 [![GitHub 發行版本](https://img.shields.io/github/v/release/xorbitsai/inference?logo=github&label=release&style=flat-square)](https://github.com/xorbitsai/inference/releases)
 [![PyPI 版本](https://img.shields.io/pypi/v/xinference?logo=pypi&style=flat-square)](https://pypi.org/project/xinference/)
@@ -153,11 +153,63 @@ Xinference 支援不同引擎的副本在同一模型 ID 下同時提供服務�
 
 **應用程式與開發框架** · [LangChain](https://reference.langchain.com/python/langchain-community/llms/xinference/Xinference) · [LlamaIndex](https://developers.llamaindex.ai/python/framework/integrations/llm/xinference_local_deployment/) · [FastGPT](https://doc.fastgpt.io/en/self-host/custom-models/xinference) · [RAGFlow](https://github.com/infiniflow/ragflow) · [MaxKB](https://github.com/1Panel-dev/MaxKB) · [Chatbox](https://chatboxai.app/)
 
+## 企業版與託管服務
+
 ### Xinference Enterprise
 
-Xinference Enterprise 可部署於自己的雲端環境或資料中心。Xinference Cloud 提供專用託管部署，Model API 提供託管模型端點。 [企業版總覽](https://xinference.co/enterprise.html)
+Xinference 企業版面向正式營運環境，重點提供主備高可用性、安全與權限治理、統一可觀測能力，可部署於自有雲端或資料中心。
 
-**商務洽詢** · [info@xinference.co](mailto:info@xinference.co?subject=%5BGitHub%5DBusiness%20License%20Inquiry)
+企業版包含 SaaS 版本，可作為較大規模部署的交付形態。
+
+| 能力 | 開源版 | **企業版** |
+| --- | :---: | :---: |
+| **控制平面主備高可用性與自動接管** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **角色與頁面／API 權限統一管理** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **企業單一登入（SSO）與帳號綁定** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **推論追蹤與用量分析主控台** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **自動擴縮容（GPU 池／副本上下限）** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **多種資料庫後端支援** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **相容 OpenAI 的 Batch／Files API** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **微調工作與檢查點續訓** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| 多引擎／異質硬體／分散式推論 | ![包含][compare-supported] | ![包含][compare-supported] |
+| Web UI／CLI／OpenAI 相容 API | ![包含][compare-supported] | ![包含][compare-supported] |
+| 帳號／API Key／OIDC 登入 | ![包含][compare-supported] | ![包含][compare-supported] |
+| 指標／日誌／稽核／OpenTelemetry 匯出 | ![包含][compare-supported] | ![包含][compare-supported] |
+| 線上手動增減副本 | ![包含][compare-supported] | ![包含][compare-supported] |
+
+![包含][compare-supported] 包含 · ![未包含][compare-undocumented] 未包含
+
+<details>
+<summary>比較範圍與部署條件</summary>
+
+依各版本內建能力比較。模型、引擎與硬體的適用範圍取決於部署設定。
+
+自動擴縮容適用於受支援的嵌入、重排序、影像、影片及音訊模型／引擎組合。須設定 GPU 資源、副本上下限及擴縮容閾值。目前策略使用自動排程，每個副本使用一張 GPU。
+
+高可用性採用主備候選節點，透過資料庫租約選主並隔離失效控制者。接管時，健康 Worker 上受支援的模型程序可維持載入狀態。須主動啟用，並設定共用資料庫及負載平衡器或虛擬 IP；不會重播請求或復原故障的 Worker。
+
+企業安全與權限治理包括集中管理的角色、頁面／API 授權及 SSO 帳號綁定。監控與追蹤連線憑證加密儲存，存取受權限控制。
+
+統一可觀測能力提供推論請求追蹤介面，以及請求耗時、錯誤與模型回報的 Token 用量分析。須設定受支援的監控與追蹤整合。
+
+微調需要在選定的 Worker 上另行設定訓練環境。支援的訓練方法與硬體取決於部署。企業擴充功能需要商業授權。
+
+</details>
+
+[查看開源版與企業版完整比較](https://inference.readthedocs.io/zh-tw/latest/enterprise.html) · [企業版總覽](https://xinference.co/enterprise.html)
+
+**商務洽詢** · [企業版諮詢表單](https://docs.google.com/forms/d/e/1FAIpQLSf3f_G6aayz27RMiY8XI2XYXimhlH7H4GpktP6Qq1_7e9VFmQ/viewform) · [info@xinference.co](mailto:info@xinference.co?subject=%5BGitHub%5DBusiness%20License%20Inquiry)
+
+### 託管推論服務
+
+Xinference Model API 支援大型語言模型、Embedding、OCR／文件解析和影片生成，無需自行部署與維運推理基礎設施。以下服務的營運方與託管地區各不相同。
+
+| 服務 | 營運方 | 託管地區 |
+| --- | --- | --- |
+| [Xinference Model API](https://cloud.xinference.co/en/hosted-models) | 由 Xinference 團隊自行營運。 | 澳洲 |
+| [Tuas AI](https://tuas.ai) | 由 Tuas AI 營運與管理，powered by Xinference。 | 新加坡 |
+
+Xinference Cloud 也提供託管的專屬部署。請聯絡 Xinference 團隊，討論專屬部署方案及其託管地區。
 
 ## 參與專案
 

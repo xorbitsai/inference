@@ -72,7 +72,11 @@ require.cache[require.resolve('next/navigation')]!.exports = {
   ...navigation,
   useRouter: () => ({ push: (path: string) => navigated.push(path) }),
 };
-// Keep the page/list integration real; engine launch and cache dialogs are unrelated.
+type LaunchDialogProps = React.ComponentProps<
+  typeof import('./launch-dialog/launch-dialog').default
+>;
+let launchDialogProps: LaunchDialogProps | undefined;
+// Keep the page/list integration real and capture the launch dialog's route-specific options.
 for (const path of [
   './launch-dialog/launch-dialog',
   './cache-management.dialog',
@@ -84,10 +88,21 @@ for (const path of [
     id: filename,
     filename,
     loaded: true,
-    exports: { __esModule: true, default: () => null },
+    exports: {
+      __esModule: true,
+      default:
+        path === './launch-dialog/launch-dialog'
+          ? (props: LaunchDialogProps) => {
+              launchDialogProps = props;
+              return null;
+            }
+          : () => null,
+    },
   } as NodeModule;
 }
 const LaunchModel = require('./index').default as typeof import('./index').default;
+const { getCloudModelApi } =
+  require('@/lib/cloud-model-api') as typeof import('@/lib/cloud-model-api');
 let root: Root;
 let host: HTMLDivElement;
 let posts: { url: string; body: unknown }[];
@@ -100,6 +115,7 @@ const originalPost = request.post,
   originalGet = request.get,
   originalSuccess = toast.success;
 beforeEach(() => {
+  launchDialogProps = undefined;
   translateChinese = false;
   permissions = ['models:register'];
   authenticated = true;
@@ -155,6 +171,129 @@ async function render(modelType: RequestModelType = ModelType.LLM) {
     )
   );
 }
+
+it('maps exact hosted model releases and rejects unrelated families, variants and model types', () => {
+  for (const [type, registered, hosted] of [
+    [ModelType.LLM, 'DeepSeek-V4.1-Flash-1017', 'deepseek-v4.1-flash'],
+    [ModelType.LLM, 'GLM-5.3', 'glm-5.3'],
+    [ModelType.Embedding, 'Qwen3-Embedding-0.6B', 'qwen3-embedding-0.6b'],
+    [ModelType.Embedding, 'Qwen3-Embedding-8B', 'qwen3-embedding-8b'],
+    [ModelType.Image, 'DeepDoc', 'deepdoc'],
+    [ModelType.Video, 'MiniMax-H3', 'minimax-h3'],
+  ]) {
+    const cloud = getCloudModelApi(type, registered)!;
+    const url = new URL(cloud.href);
+    assert.equal(url.origin, 'https://cloud.xinference.co');
+    assert.equal(url.pathname, '/en/hosted-models');
+    assert.equal(url.searchParams.get('model'), hosted);
+  }
+  for (const name of [undefined, '', 'DeepSeek-R1', 'DeepSeek-V4.1-Flash', 'constructor']) {
+    assert.equal(getCloudModelApi(ModelType.LLM, name), undefined);
+  }
+  assert.equal(getCloudModelApi(ModelType.Embedding, 'glm-5.3'), undefined);
+  assert.equal(getCloudModelApi(ModelType.LLM, 'DeepDoc'), undefined);
+  assert.equal(getCloudModelApi(ModelType.Image, 'MiniMax-H3'), undefined);
+  assert.equal(getCloudModelApi(ModelType.Embedding, 'Qwen3-Embedding-4B'), undefined);
+  assert.equal(getCloudModelApi(ModelType.Image, 'MiniMax-H3-Image'), undefined);
+});
+
+for (const { type, name, id, unsupported } of [
+  {
+    type: ModelType.Embedding,
+    name: 'Qwen3-Embedding-0.6B',
+    id: 'qwen3-embedding-0.6b',
+    unsupported: 'Qwen3-Embedding-4B',
+  },
+  {
+    type: ModelType.Embedding,
+    name: 'Qwen3-Embedding-8B',
+    id: 'qwen3-embedding-8b',
+    unsupported: 'Qwen3-Embedding-4B',
+  },
+  { type: ModelType.Image, name: 'DeepDoc', id: 'deepdoc', unsupported: 'PaddleOCR-VL' },
+  { type: ModelType.Video, name: 'MiniMax-H3', id: 'minimax-h3', unsupported: 'Wan2.2-A14B' },
+]) {
+  it(`offers Cloud API for the built-in ${name} and hides it for custom registrations`, async () => {
+    catalog = [name, unsupported].map((model_name) => ({ model_name, is_builtin: true }));
+    await act(async () =>
+      root.render(<LaunchModel routeType={type} initialCustomType={ModelType.LLM} />)
+    );
+    const links = [...host.querySelectorAll<HTMLAnchorElement>('a[href*="hosted-models?"]')];
+    assert.equal(links.length, 1);
+    assert.equal(new URL(links[0].href).searchParams.get('model'), id);
+    const launch = [...host.querySelectorAll('button')].find(
+      (button) => button.textContent === 'launchModel.launch'
+    )!;
+    await act(async () => launch.click());
+    assert.equal(launchDialogProps?.modelType, type);
+    assert.equal(launchDialogProps?.model?.model_name, name);
+    assert.equal(launchDialogProps?.allowCloudApi, true);
+
+    catalog = [{ model_name: name, is_builtin: false }];
+    await act(async () =>
+      root.render(
+        <LaunchModel key="custom" routeType={ModelType.Custom} initialCustomType={type} />
+      )
+    );
+    assert.equal(host.querySelector('a[href*="hosted-models?"]'), null);
+    const customLaunch = [...host.querySelectorAll('button')].find(
+      (button) => button.textContent === 'launchModel.launch'
+    )!;
+    await act(async () => customLaunch.click());
+    assert.equal(launchDialogProps?.model?.model_name, name);
+    assert.equal(launchDialogProps?.modelType, type);
+    assert.equal(launchDialogProps?.allowCloudApi, false);
+  });
+}
+
+it('offers Cloud API on supported built-in cards while keeping local Launch and model favorites', async () => {
+  catalog = ['DeepSeek-V4.1-Flash-1017', 'glm-5.3', 'DeepSeek-V4.1-Flash', 'DeepSeek-R1'].map(
+    (model_name) => ({
+      model_name,
+      is_builtin: true,
+    })
+  );
+  await act(async () =>
+    root.render(<LaunchModel routeType={ModelType.LLM} initialCustomType={ModelType.LLM} />)
+  );
+  const links = [...host.querySelectorAll<HTMLAnchorElement>('a[href*="hosted-models?"]')];
+  assert.equal(links.length, 2);
+  for (const link of links) {
+    assert.equal(link.target, '_blank');
+    assert.equal(link.rel, 'noopener noreferrer');
+    assert.equal(link.textContent, 'cloudModelApi.action');
+  }
+  assert.equal(
+    [...host.querySelectorAll('button')].filter((b) => b.textContent === 'launchModel.launch')
+      .length,
+    4
+  );
+  assert.equal(host.querySelectorAll('button[aria-pressed]').length, 4);
+  assert.equal(posts.length, 0);
+  assert.ok(gets.every((url) => !url.includes('cloud.xinference.co')));
+  const launch = [...host.querySelectorAll('button')].find(
+    (button) => button.textContent === 'launchModel.launch'
+  )!;
+  await act(async () => launch.click());
+  assert.equal(launchDialogProps?.allowCloudApi, true);
+  assert.equal(launchDialogProps?.model?.model_name, 'DeepSeek-V4.1-Flash-1017');
+});
+
+it('does not advertise a hosted model for a custom registration with the same name', async () => {
+  catalog = [{ model_name: 'DeepSeek-V4.1-Flash-1017', is_builtin: false }];
+  await act(async () =>
+    root.render(<LaunchModel routeType={ModelType.Custom} initialCustomType={ModelType.LLM} />)
+  );
+  assert.equal(host.querySelector('a[href*="hosted-models?"]'), null);
+  const launch = [...host.querySelectorAll('button')].find(
+    (button) => button.textContent === 'launchModel.launch'
+  )!;
+  assert.ok(launch);
+  await act(async () => launch.click());
+  assert.equal(launchDialogProps?.allowCloudApi, false);
+  assert.equal(launchDialogProps?.model?.model_name, 'DeepSeek-V4.1-Flash-1017');
+});
+
 function singleButton() {
   return [...host.querySelectorAll<HTMLButtonElement>('button')].find(
     (button) => button.textContent === 'launchModel.updateOneModel'

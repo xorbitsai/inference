@@ -1,4 +1,17 @@
 const ko = {
+  cloudModelApi: {
+    menu: 'Model API',
+    action: '클라우드에서 사용',
+    linkLabel: 'Xinference Cloud에서 {{model}} 사용 (새 탭에서 열림)',
+    dialogTitle: 'Xinference Cloud 사용',
+    description: '직접 배포하지 않고 Model API로 이 모델을 사용할 수 있습니다.',
+    noRecommendation:
+      '적합한 배포 구성을 찾지 못했습니다. 클라우드 API로 이 모델을 사용할 수 있습니다.',
+  },
+  openSource: {
+    support: '오픈 소스 후원',
+    starProject: 'GitHub에서 {{project}}에 Star 남기기 (새 탭에서 열림)',
+  },
   benchmarks: {
     charts: {
       title: '성능 곡선',
@@ -77,7 +90,6 @@ const ko = {
     systemSettings: '시스템 설정',
     auditCenter: '감사 센터',
     xagent: 'Xagent 플랫폼',
-    contactUs: '문의하기',
     documentation: '문서',
     website: '공식 웹사이트',
   },
