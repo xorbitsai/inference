@@ -4,10 +4,13 @@
 
 import asyncio
 import threading
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from types import SimpleNamespace
+from unittest.mock import Mock
 
+import numpy as np
 import pytest
 import torch
 
@@ -16,8 +19,10 @@ from ..backends.config import normalize_cache_backend
 from ..backends.torch.backend import create_snapshot_backend
 from ..backends.torch.request_transfer import (
     LayerRead,
+    copy_host_rows,
     gather_host_rows,
     pack_reads,
+    write_host_bytes,
     write_reads,
 )
 from ..backends.torch.snapshot import KVSnapshotStore
@@ -323,6 +328,188 @@ def test_packed_export_owns_pages_independently(backend):
     assert not backend.blocks and not backend._packed_slabs
     packed.zero_()
     assert backend._storage.pages[2].sum() > 0
+
+
+def test_publication_stores_pages_in_bounded_batches(monkeypatch):
+    monkeypatch.setattr(module, "_COPY_CHUNK_BYTES", 32)  # Two pages a batch.
+    backend = lmcache_backend(
+        monkeypatch,
+        {"K": ((4,), torch.float16), "V": ((4,), torch.bfloat16)},
+        cpu_bytes=1 << 20,
+    )
+    batches = []
+    store_pages = backend._storage.store_pages
+
+    def record(pages):
+        batches.append([(key, [type(part) for part in parts]) for key, parts in pages])
+        return store_pages(pages)
+
+    backend._storage.store_pages = record
+    packed = torch.arange(48, dtype=torch.uint8).reshape(3, 16)
+    layers = [("K", (4,), torch.float16, 0, 8), ("V", (4,), torch.bfloat16, 8, 8)]
+    backend.stage_packed_blocks([1, 2, 3], packed, layers, retain_storage=True)
+    assert backend.publish([1, 2, 3], {"K", "V"}) == [1, 2, 3]
+    assert [[key for key, _ in batch] for batch in batches] == [[1, 2], [3]]
+    assert all(kinds == [np.ndarray] * 2 for batch in batches for _, kinds in batch)
+    # Packed layers arrive as NumPy views of the shared slab.
+    assert backend._storage.pages[3].tolist() == list(range(32, 48))
+
+    # Staged tensors are stored as they are, in schema order.
+    _, k, v = publish(backend, [4])
+    assert batches[-1] == [(4, [torch.Tensor, torch.Tensor])]
+    assert (
+        backend._storage.pages[4].tolist()
+        == torch.cat(
+            [k.view(torch.uint8).reshape(-1), v.view(torch.uint8).reshape(-1)]
+        ).tolist()
+    )
+
+
+def page_storage(page_bytes=8, remote_capacity=None):
+    storage = LMCacheStorage.__new__(LMCacheStorage)
+    storage._page_bytes = page_bytes
+    storage._layout = None
+    storage._key = lambda key: ("object", key)
+    storage._l1_owners_of = lambda reserved: dict.fromkeys(reserved, 0)
+    storage._remote_lock = threading.Lock()
+    storage._evicting_remote = None
+    storage._remote_keys = None if remote_capacity is None else OrderedDict()
+    storage._remote_capacity = remote_capacity
+    calls = SimpleNamespace(
+        reserved=[], finished=[], refuse=set(), objects={}, locked=set()
+    )
+
+    def reserve_write(keys, layout):
+        calls.reserved.append(list(keys))
+        objects = {}
+        for key in keys:
+            # LMCache refuses keys whose earlier reservation is still locked.
+            if key[1] in calls.refuse or key in calls.locked:
+                continue
+            memory = torch.zeros(page_bytes, dtype=torch.uint8)
+            # Odd keys expose only a tensor, as some LMCache objects do.
+            objects[key] = (
+                SimpleNamespace(tensor=memory)
+                if key[1] % 2
+                else SimpleNamespace(
+                    tensor=memory,
+                    data_ptr=memory.data_ptr(),
+                    get_size=lambda: page_bytes,
+                )
+            )
+        calls.objects.update(objects)
+        calls.locked.update(objects)
+        return objects
+
+    def finish_write(keys, owners):
+        assert set(owners) == set(keys)
+        calls.locked.difference_update(keys)
+        calls.finished.append(list(keys))
+
+    def abort_write(keys, owners):
+        assert set(owners) == set(keys)
+        calls.locked.difference_update(keys)
+
+    storage.manager = SimpleNamespace(
+        reserve_write=reserve_write,
+        finish_write=finish_write,
+        abort_write=abort_write,
+    )
+    return storage, calls
+
+
+def test_storage_adapter_stores_pages_with_one_reservation():
+    storage, calls = page_storage(remote_capacity=8)
+    calls.refuse = {3}
+    pages = [
+        (
+            key,
+            [torch.full((4,), key, dtype=torch.uint8), np.full(4, 10 + key, np.uint8)],
+        )
+        for key in (1, 2, 3, 4)
+    ]
+    assert storage.store_pages(pages) == [1, 2, 4]
+    assert calls.reserved == [[("object", key) for key in (1, 2, 3, 4)]]
+    assert calls.finished == [[("object", key) for key in (1, 2, 4)]]
+    for key in (1, 2, 4):
+        assert (
+            calls.objects[("object", key)].tensor.tolist() == [key] * 4 + [10 + key] * 4
+        )
+    # LMCache refused page 3, so it is not recorded as stored remotely.
+    assert list(storage._remote_keys) == [1, 2, 4]
+
+    # A page whose parts do not fill it exactly is never reserved.
+    with pytest.raises(ValueError):
+        storage.store_pages([(5, [torch.zeros(8, dtype=torch.uint8)]), (6, [])])
+    with pytest.raises(ValueError):
+        storage.store_pages([(5, [torch.zeros((2, 8), dtype=torch.uint8)[:, :4]])])
+    assert len(calls.reserved) == 1
+    assert storage.store(6, torch.ones(8, dtype=torch.uint8))
+
+
+def test_storage_adapter_finishes_written_pages_when_a_copy_fails(monkeypatch):
+    storage, calls = page_storage(remote_capacity=8)
+    write_page = storage._write_page
+
+    def fail_on_second(obj, parts):
+        if calls.finished or obj is calls.objects[("object", 2)]:
+            raise RuntimeError("copy failed")
+        write_page(obj, parts)
+
+    monkeypatch.setattr(storage, "_write_page", fail_on_second)
+    pages = [(key, [torch.full((8,), key, dtype=torch.uint8)]) for key in (1, 2, 3)]
+    with pytest.raises(RuntimeError, match="copy failed"):
+        storage.store_pages(pages)
+    # The page written before the failure is admitted; the rest leave no trace.
+    assert calls.finished == [[("object", 1)]]
+    assert list(storage._remote_keys) == [1]
+    assert not calls.locked
+    monkeypatch.setattr(storage, "_write_page", write_page)
+    assert storage.store_pages(pages[1:]) == [2, 3]
+
+    # LMCache before 0.5.9 discards through the L1 manager that reserved them.
+    storage, calls = page_storage()
+    discarded = []
+    storage.manager.abort_write = None
+    storage.manager._l1_managers_by_id = {
+        0: SimpleNamespace(
+            finish_write_and_delete=lambda keys, tag: discarded.append((keys, tag))
+        )
+    }
+    monkeypatch.setattr(
+        storage, "_write_page", Mock(side_effect=RuntimeError("copy failed"))
+    )
+    with pytest.raises(RuntimeError, match="copy failed"):
+        storage.store_pages(pages[:2])
+    assert discarded == [([("object", 1), ("object", 2)], "storage_manager")]
+
+
+def test_host_row_copies_own_their_memory():
+    packed = torch.arange(24, dtype=torch.uint8)
+    rows = copy_host_rows(packed, 2, 8)
+    packed.zero_()  # The worker reuses its buffer once the copy returns.
+    assert [row.tolist() for row in rows] == [list(range(8)), list(range(8, 16))]
+    assert all(row.untyped_storage().nbytes() == 8 for row in rows)
+    rows = copy_host_rows(np.arange(16, dtype=np.uint8), 1, 16)
+    assert rows[0].tolist() == list(range(16))
+    with pytest.raises(ValueError):
+        copy_host_rows(packed, 4, 8)
+    with pytest.raises(ValueError):
+        copy_host_rows(packed.view(3, 8)[:, :4], 1, 4)
+
+
+def test_host_bytes_fill_a_destination_back_to_back():
+    out = torch.zeros(12, dtype=torch.uint8)
+    parts = [torch.arange(4, dtype=torch.uint8), np.arange(10, 18, dtype=np.uint8)]
+    write_host_bytes(out.data_ptr(), out.nbytes, parts)
+    assert out.tolist() == list(range(4)) + list(range(10, 18))
+    # bfloat16 layers are carried as raw bytes.
+    value = torch.tensor([1.5, -2.0], dtype=torch.bfloat16)
+    out = torch.zeros(4, dtype=torch.uint8)
+    write_host_bytes(out.data_ptr(), 4, [value])
+    assert out.view(torch.bfloat16).tolist() == [1.5, -2.0]
+    with pytest.raises(ValueError):
+        write_host_bytes(out.data_ptr(), 4, [torch.zeros(3, dtype=torch.uint8)])
 
 
 @pytest.mark.asyncio

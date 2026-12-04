@@ -20,15 +20,20 @@ from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import torch
 from packaging.version import Version
 
 from ..contract import fingerprint_metadata
 from ..profiling import profile_stage
-from .torch.request_transfer import gather_host_rows
-from .torch.snapshot import KVSnapshotStore
+from .torch.request_transfer import (
+    HostBytes,
+    gather_host_rows,
+    host_bytes_address,
+    write_host_bytes,
+)
+from .torch.snapshot import KVSnapshotStore, _PackedKVBlock
 
 logger = logging.getLogger(__name__)
 
@@ -231,22 +236,115 @@ class _LMCacheStorage:
         else:
             self.manager.finish_write(keys, self._l1_owners_of(reserved))
 
+    def abort_write(self, reserved: Dict) -> None:
+        """Discard objects returned by ``reserve_write`` that were not written.
+
+        Their write locks would otherwise keep the keys from being reserved
+        again until the reservation expires.
+        """
+        keys = list(reserved)
+        owners = (
+            self._l1_owners_of(reserved) if self._l1_owners_of is not None else None
+        )
+        abort = getattr(self.manager, "abort_write", None)
+        if abort is not None and owners is not None:
+            abort(keys, owners)  # LMCache 0.5.9 and later.
+            return
+        # Earlier versions discard through the L1 manager that reserved them.
+        managers = getattr(self.manager, "_l1_managers_by_id", None) or {}
+        if owners is None:
+            if len(managers) != 1:
+                raise RuntimeError("Cannot find the L1 manager of a reservation")
+            owners = dict.fromkeys(keys, next(iter(managers)))
+        try:
+            from lmcache.v1.distributed import storage_manager
+
+            tag = getattr(storage_manager, "_L1_WRITE_TAG", "storage_manager")
+        except ImportError:
+            tag = "storage_manager"
+        grouped: Dict[Any, List] = {}
+        for key in keys:
+            grouped.setdefault(owners[key], []).append(key)
+        for owner, group in grouped.items():
+            managers[owner].finish_write_and_delete(group, tag=tag)
+
     def store(self, key: int, page: torch.Tensor) -> bool:
-        admitted, new_remote_key = self._admit_remote(key)
+        return bool(self.store_pages([(key, [page])]))
+
+    def store_pages(self, pages: List[Tuple[int, List[HostBytes]]]) -> List[int]:
+        """Write pages, each given as host parts that fill it back to back.
+
+        Returns the keys LMCache admitted. All pages are reserved and finished
+        with one call each, and their bytes are copied without giving up the
+        GIL: a reservation, torch copy and finish per page held long-prefix
+        stores to about 100 MB/s in the busy actor process.
+        """
+        for _, parts in pages:
+            # Validate before reserving: a page must never be admitted with
+            # bytes that were not written.
+            if sum(host_bytes_address(part)[1] for part in parts) != self._page_bytes:
+                raise ValueError("Xavier LMCache page differs from its KV schema")
+        admitted = []
+        for key, parts in pages:
+            ok, new_remote_key = self._admit_remote(key)
+            if ok:
+                admitted.append((key, self._key(key), parts, new_remote_key))
         if not admitted:
-            return False
-        object_key = self._key(key)
-        reserved = self.manager.reserve_write([object_key], self._layout)
-        obj = reserved.get(object_key)
-        if obj is None:
-            if self._remote_keys is not None and new_remote_key:
-                with self._remote_lock:
-                    self._remote_keys.pop(key, None)
-            return False
-        # Both tensors are flat CPU uint8 with exactly the negotiated page size.
+            return []
+        reserved = self.manager.reserve_write(
+            [object_key for _, object_key, _, _ in admitted], self._layout
+        )
+        stored: List[int] = []
+        written = {}
+        try:
+            for key, object_key, parts, _ in admitted:
+                obj = reserved.get(object_key)
+                if obj is None:
+                    continue
+                self._write_page(obj, parts)
+                written[object_key] = obj
+                stored.append(key)
+        finally:
+            if written:
+                self.finish_write(written)
+            unwritten = {k: v for k, v in reserved.items() if k not in written}
+            if unwritten:
+                # A copy failed: release the reservations it left behind.
+                try:
+                    self.abort_write(unwritten)
+                except Exception:
+                    logger.warning(
+                        "Failed to release Xavier LMCache reservations",
+                        exc_info=True,
+                    )
+            # Drop ownership records this call created for pages it did not
+            # write: LMCache refused them or a copy failed.
+            if self._remote_keys is not None:
+                done = set(stored)
+                dropped = [
+                    key
+                    for key, _, _, new_remote_key in admitted
+                    if new_remote_key and key not in done
+                ]
+                if dropped:
+                    with self._remote_lock:
+                        for key in dropped:
+                            self._remote_keys.pop(key, None)
+        return stored
+
+    def _write_page(self, obj, parts: List[HostBytes]) -> None:
+        try:
+            address, size = obj.data_ptr, obj.get_size()
+        except (AttributeError, NotImplementedError):
+            address = None
+        if address is not None and size == self._page_bytes:
+            write_host_bytes(address, size, parts)
+            return
+        # Objects without a host address are filled through their tensor.
+        page = torch.cat(
+            [torch.as_tensor(part).reshape(-1).view(torch.uint8) for part in parts]
+        )
         obj.tensor.view(torch.uint8).reshape(-1).copy_(page)
-        self.finish_write({object_key: obj})
-        return True
 
     def load(
         self, keys: List[int]
@@ -415,6 +513,8 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
         self._directory_capacity = (
             config["cpu_bytes"] + storage_bytes
         ) // allocation_bytes
+        # Pages reserved, written and finished together on publication.
+        self._store_batch = max(1, _COPY_CHUNK_BYTES // self._page_bytes)
         identity = fingerprint_metadata(
             {
                 name: [list(shape), str(dtype)]
@@ -507,6 +607,33 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
         # A transient page must release its allocation independently on publish.
         super().stage_packed_blocks(keys, packed, layers, retain_storage=False)
 
+    def _page_parts(self, key: int) -> List[HostBytes]:
+        """The page's layers as contiguous host bytes, in schema order.
+
+        Packed blocks give their layers as NumPy views: a torch view per layer
+        and page gives up the GIL as a copy does (see ``store_pages``).
+        """
+        block = self.blocks[key]
+        parts: List[HostBytes] = []
+        for layer, (shape, dtype) in self._schema.items():
+            if self.logical_dtypes[key][layer] != dtype:
+                raise ValueError("Xavier LMCache payload differs from its KV schema")
+            packed = (
+                block.packed_layer(layer) if isinstance(block, _PackedKVBlock) else None
+            )
+            if packed is not None:
+                if tuple(packed[0]) != tuple(shape):
+                    raise ValueError(
+                        "Xavier LMCache payload differs from its KV schema"
+                    )
+                parts.append(packed[2])
+                continue
+            tensor = block[layer]
+            if tuple(tensor.shape) != tuple(shape):
+                raise ValueError("Xavier LMCache payload differs from its KV schema")
+            parts.append(tensor if tensor.is_contiguous() else tensor.contiguous())
+        return parts
+
     def publish(self, keys: List[int], layers: Set[str]) -> List[int]:
         if layers != self._schema.keys():
             raise ValueError("Xavier LMCache publication differs from its KV schema")
@@ -514,21 +641,12 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
         published = super().publish(keys, layers)
         pinned = set().union(*self.leases.values())
         with profile_stage("lmcache_publish", pages=len(published)):
-            for key in published:
-                parts = []
-                for layer, (shape, dtype) in self._schema.items():
-                    tensor = self.blocks[key][layer]
-                    if (
-                        tuple(tensor.shape) != tuple(shape)
-                        or self.logical_dtypes[key][layer] != dtype
-                    ):
-                        raise ValueError(
-                            "Xavier LMCache payload differs from its KV schema"
-                        )
-                    parts.append(tensor.reshape(-1).view(torch.uint8))
-                # L2 can evict an object without updating our directory. Let
-                # LMCache admit complete new payloads even for known keys.
-                if self._storage.store(key, torch.cat(parts)):
+            pages = [(key, self._page_parts(key)) for key in published]
+            # L2 can evict an object without updating our directory. Let
+            # LMCache admit complete new payloads even for known keys.
+            for start in range(0, len(pages), self._store_batch):
+                batch = pages[start : start + self._store_batch]
+                for key in self._storage.store_pages(batch):
                     self._counts["stored_pages"] += 1
                     self._known[key] = object()
                     self._known.move_to_end(key)
