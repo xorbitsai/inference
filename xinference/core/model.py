@@ -2236,7 +2236,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
     async def abort_request(
         self,
         request_id: str,
-        block_duration: int = XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
+        block_duration: float = XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
         stream_uid: Optional[str] = None,
     ) -> str:
         from ..model.scheduler.core import AbortRequestMessage

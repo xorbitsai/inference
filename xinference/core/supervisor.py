@@ -9221,7 +9221,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         self,
         model_uid: str,
         request_id: str,
-        block_duration: int = XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
+        block_duration: float = XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
     ) -> Dict:
         from ..model.scheduler.core import AbortRequestMessage
 
