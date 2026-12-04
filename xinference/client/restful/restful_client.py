@@ -1349,8 +1349,15 @@ class Client:
             self._cluster_authed = False
         else:
             if response.status_code != 200:
+                # The server's JSON detail when there is one; otherwise only the
+                # status, because str(HTTPError) includes the URL and any
+                # credentials embedded in it.
+                try:
+                    detail = response.json()["detail"]
+                except Exception:
+                    detail = f"{response.status_code} {response.reason}".strip()
                 raise RuntimeError(
-                    f"Failed to get cluster information, detail: {response.json()['detail']}"
+                    f"Failed to get cluster information, detail: {detail}"
                 )
             response_data = response.json()
             self._cluster_authed = bool(response_data["auth"])
