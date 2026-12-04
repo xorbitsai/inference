@@ -24,7 +24,7 @@ def _response(status: int, body: bytes, content_type: str) -> requests.Response:
     response.status_code = status
     response._content = body
     response.headers["Content-Type"] = content_type
-    response.url = "http://xinference.test/v1/cluster/auth"
+    response.url = "http://user:secret@xinference.test/v1/cluster/auth"
     response.reason = "Bad Gateway" if status == 502 else "Error"
     return response
 
@@ -33,10 +33,10 @@ def _response(status: int, body: bytes, content_type: str) -> requests.Response:
     "status,body,content_type,detail",
     [
         # a proxy or a plain-text error page in front of the server
-        (502, b"<html>Bad Gateway</html>", "text/html", "502 Server Error"),
-        (403, b"Forbidden", "text/plain", "403 Client Error"),
+        (502, b"<html>Bad Gateway</html>", "text/html", "502 Bad Gateway"),
+        (403, b"Forbidden", "text/plain", "403 Error"),
         # a JSON error without "detail"
-        (500, b'{"error": "boom"}', "application/json", "500 Server Error"),
+        (500, b'{"error": "boom"}', "application/json", "500 Error"),
         # the server's own error body
         (403, b'{"detail": "IP not allowed"}', "application/json", "IP not allowed"),
     ],
@@ -50,5 +50,8 @@ def test_cluster_auth_error_raises_runtime_error(
         lambda self, url, **kwargs: _response(status, body, content_type),
     )
     with pytest.raises(RuntimeError, match="Failed to get cluster information") as info:
-        Client("http://xinference.test")
+        Client("http://user:secret@xinference.test")
     assert detail in str(info.value)
+    # credentials in the endpoint URL must not reach the error message
+    assert "secret" not in str(info.value)
+    assert "user:" not in str(info.value)
