@@ -23,6 +23,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from click.testing import CliRunner
+
+from .. import service as service_module
 
 _script = Path(__file__).resolve().parents[3] / "scripts/manage_install.py"
 if not _script.is_file():
@@ -655,3 +658,76 @@ def test_installer_hands_native_assistant_credentials_over_stdin(
         assert "--assistant-config" in args
     assert all(credentials["password"] not in arg for arg in args)
     assert json.loads(payload) == credentials
+
+
+def test_unchanged_install_preserves_running_service_with_disabled_assistant(
+    installer, monkeypatch
+):
+    from ..cmdline import cli
+
+    installer.target = "1.0.0"
+    installer.env["XINFERENCE_ASSISTANT_ADMIN_PASSWORD"] = "supplied-password"
+    root = installer.root / ".xinference-assistant-tools"
+    runtime = root / "runtimes" / "current"
+    executable = (
+        runtime / "bin" / ("xagent.exe" if module.os.name == "nt" else "xagent")
+    )
+    for path in (executable, module.python_path(runtime / "tools/xagent-ai")):
+        path.parent.mkdir(parents=True)
+        path.touch()
+    (runtime / "package.txt").write_text("xagent-ai")
+    assistant_config = root / "assistant.json"
+    assistant_config.write_text(
+        json.dumps({"bootstrap": True, "xagent_executable": str(executable)})
+    )
+
+    installer.find_service()
+    installer.config["command"] = [
+        str(installer.python),
+        "--assistant-config",
+        str(assistant_config),
+    ]
+    monkeypatch.setattr(installer, "find_service", lambda: None)
+    Path(installer.config["home"]).mkdir()
+    monkeypatch.setattr(service_module.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(
+        service_module.ServiceManager, "load", lambda self: installer.config
+    )
+    monkeypatch.setattr(service_module, "_wait_ready", lambda *args: None)
+    monkeypatch.setattr(service_module, "_check_port", lambda *args: None)
+
+    def systemctl(args, check=True):
+        if "start" in args or "stop" in args:
+            installer.running = "start" in args
+        code = 3 if "is-active" in args and not installer.running else 0
+        return subprocess.CompletedProcess(args, code, "", "")
+
+    probes = []
+
+    def open_status(url: str, timeout: float) -> io.BytesIO:
+        probes.append(url)
+        return io.BytesIO(
+            b'{"configured": true, "enabled": false, "initializing": false}'
+        )
+
+    monkeypatch.setattr(service_module, "_run", systemctl)
+    monkeypatch.setattr(
+        service_module.urllib.request,
+        "build_opener",
+        lambda *args: SimpleNamespace(open=open_status),
+    )
+    original_run = module.run
+
+    def run(args, env=None, check=True, input_text=None):
+        if args[5:6] == ["service"]:
+            result = CliRunner().invoke(cli, args[5:], input=input_text)
+            assert result.exit_code == 0, result.output
+            return subprocess.CompletedProcess(args, 0, result.output, "")
+        if args[1:3] == ["-I", "-c"]:
+            return subprocess.CompletedProcess(args, 0, "True\n", "")
+        return original_run(args, env, check)
+
+    monkeypatch.delattr(installer, "service")
+    monkeypatch.setattr(module, "run", run)
+    installer.update()
+    assert probes == ["http://127.0.0.1:19997/v1/assistant"]

@@ -119,7 +119,7 @@ def _assistant_needs_retry(host: str, port: int, timeout: float) -> bool:
                     status.get("enabled") is False
                     and status.get("initializing") is False
                 ):
-                    return True
+                    return status.get("configured") is not True
         except (OSError, ValueError, AttributeError):
             pass
         time.sleep(min(0.5, max(0, deadline - time.monotonic())))

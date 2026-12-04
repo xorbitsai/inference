@@ -111,9 +111,17 @@ def test_service_install_persists_assistant_credentials_from_stdin(
     assert credentials["password"] not in result.output
 
 
-@pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize(
+    "status,should_retry",
+    [
+        ({"enabled": True, "initializing": False}, False),
+        ({"enabled": False, "initializing": False}, True),
+        ({"configured": True, "enabled": False, "initializing": False}, False),
+    ],
+    ids=["ready", "failed", "disabled"],
+)
 def test_registered_assistant_retries_only_after_failed_initialization(
-    manager, monkeypatch, tmp_path, failed
+    manager, monkeypatch, tmp_path, status, should_retry
 ):
     config = _config(tmp_path)
     config["command"] += ["--assistant-config", str(tmp_path / "assistant.yaml")]
@@ -121,35 +129,34 @@ def test_registered_assistant_retries_only_after_failed_initialization(
     home = Path(config["home"])
     admin = home / "assistant/admin.json"
     admin.parent.mkdir(parents=True)
-    original = {"username": "admin", "password": "old-password"}
+    original = b'{"username": "admin", "password": "old-password"}\n'
     corrected = {"username": "admin", "password": "corrected-password"}
-    admin.write_text(json.dumps(original))
+    admin.write_bytes(original)
     monkeypatch.setattr(module, "ServiceManager", lambda system: manager)
     monkeypatch.setattr(module, "_wait_ready", lambda *args: None)
     monkeypatch.setattr(module, "_check_port", lambda *args: None)
     calls = []
     running = True
 
-    def control(action, check=True):
+    def control(action: str, check: bool = True) -> subprocess.CompletedProcess:
         nonlocal running
         calls.append(action)
-        if action == "start":
+        if action == "stop":
+            running = False
+        elif action == "start":
             assert json.loads(admin.read_text()) == corrected
             running = True
-        return subprocess.CompletedProcess([], 0 if running else 3, "", "")
+        return subprocess.CompletedProcess(
+            [], 3 if action == "is-active" and not running else 0, "", ""
+        )
 
-    def stop():
-        nonlocal running
-        calls.append("stop")
-        running = False
-
-    def open_status(url, timeout):
+    def open_status(url: str, timeout: float) -> io.BytesIO:
         assert url.endswith("/v1/assistant")
-        status = {"enabled": not failed or "start" in calls, "initializing": False}
+        if should_retry and "start" in calls:
+            return io.BytesIO(b'{"enabled": true, "initializing": false}')
         return io.BytesIO(json.dumps(status).encode())
 
     monkeypatch.setattr(manager, "_control", control)
-    monkeypatch.setattr(manager, "stop", stop)
     monkeypatch.setattr(
         module.urllib.request,
         "build_opener",
@@ -160,11 +167,15 @@ def test_registered_assistant_retries_only_after_failed_initialization(
         ["start", "--assistant-credentials-stdin"],
         input=json.dumps(corrected),
     )
-    assert result.exit_code == 0, result.output
-    assert calls == (
-        ["is-active", "stop", "is-active", "start"] if failed else ["is-active"]
+    expected = (
+        ["is-active", "stop", "is-active", "start"] if should_retry else ["is-active"]
     )
-    assert json.loads(admin.read_text()) == (corrected if failed else original)
+    assert calls == expected, result.output
+    assert result.exit_code == 0, result.output
+    if should_retry:
+        assert json.loads(admin.read_text()) == corrected
+    else:
+        assert admin.read_bytes() == original
     assert corrected["password"] not in result.output
 
 
