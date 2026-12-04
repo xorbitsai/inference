@@ -218,6 +218,14 @@ _V41_PARTIAL_CODE_SAMPLE = (
     "```xml\n" + _V41_CLOSE + "\n" + _V41_ORPHAN.removesuffix(_V41_END)
 )
 _V41_FENCED_EXAMPLE = '```python\nfence = "```"\n' + _V41_ORPHAN + "\n   ```` \t\n"
+_V41_EXAMPLE_INVOKE = (
+    '<｜DSML｜ invoke name="write">'
+    '<｜DSML｜ parameter name="code" string="true">example</｜DSML｜ parameter>'
+    "</｜DSML｜ invoke>"
+)
+_V41_INDENTED_EXAMPLE = "Here is an example:\n\n    " + _V41_EXAMPLE_INVOKE
+_V41_TAB_INDENTED_EXAMPLE = "Here is an example:\n\n \t" + _V41_EXAMPLE_INVOKE
+_V41_INDENTED_BACKTICK = 'Here is an example:\n\n    fence = "`"\n    '
 _V41_LITERAL_INVOKE = '<｜DSML｜ invoke name="write"></｜DSML｜ invoke>'
 _V41_LITERAL_CLOSER = "before </｜DSML｜ calls> after"
 
@@ -253,6 +261,24 @@ _V41_LITERAL_CLOSER = "before </｜DSML｜ calls> after"
         ),
         (_V41_CODE_SAMPLE, _V41_CODE_SAMPLE, []),
         (_V41_PARTIAL_CODE_SAMPLE, _V41_PARTIAL_CODE_SAMPLE, []),
+        pytest.param(
+            _V41_INDENTED_EXAMPLE,
+            _V41_INDENTED_EXAMPLE,
+            [],
+            id="four-space-indented-example",
+        ),
+        pytest.param(
+            _V41_TAB_INDENTED_EXAMPLE,
+            _V41_TAB_INDENTED_EXAMPLE,
+            [],
+            id="tab-indented-example",
+        ),
+        pytest.param(
+            _V41_INDENTED_BACKTICK + _V41_EXAMPLE_INVOKE + "\n\n" + _V41_ORPHAN,
+            _V41_INDENTED_BACKTICK + _V41_EXAMPLE_INVOKE + "\n\n",
+            [_V41_EXPECTED],
+            id="real-invoke-after-indented-code",
+        ),
         pytest.param(
             _V41_FENCED_EXAMPLE,
             _V41_FENCED_EXAMPLE,

@@ -31,6 +31,8 @@ class DeepseekV41ToolParser(ToolParser):
         + rf"|(?P<parameter>{_PARAMETER_OPEN})"
     )
     _CODE_DELIMITER = re.compile(r"`+|~{3,}")
+    # A tab in the first four columns reaches the Markdown code indentation.
+    _CODE_INDENT = re.compile(r" {4}| {0,3}\t")
     _INVOKE = re.compile(
         r'<｜DSML｜ invoke\s+name="([^"]+)"\s*>(.*?)</｜DSML｜ invoke>',
         re.DOTALL,
@@ -86,13 +88,18 @@ class DeepseekV41ToolParser(ToolParser):
         return self._partial_marker_length(tail, markers)
 
     def _in_code(self, text: str, start: int, end: int) -> bool:
+        line_start = text.rfind("\n", 0, end) + 1
+        if self._CODE_INDENT.match(text, line_start, end):
+            return True
         fence = ""
         inline_length = 0
         for match in self._CODE_DELIMITER.finditer(text, start, end):
+            line_start = text.rfind("\n", 0, match.start()) + 1
+            if self._CODE_INDENT.match(text, line_start, match.start()):
+                continue
             delimiter = match[0]
             length = len(delimiter)
             if length >= 3:
-                line_start = text.rfind("\n", 0, match.start()) + 1
                 indent = text[line_start : match.start()]
                 if len(indent) <= 3 and not indent.strip(" "):
                     line_end = text.find("\n", match.end())
