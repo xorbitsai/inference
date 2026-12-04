@@ -103,7 +103,7 @@ CALLS = {
 }
 
 
-def feed(model, text, history, state, finish=None):
+def feed(model, text, history, state, finish=None, *, tools=TOOLS):
     chunk = {
         "id": "fixture",
         "model": "fixture",
@@ -115,7 +115,7 @@ def feed(model, text, history, state, finish=None):
         chunk,
         previous_texts=history,
         tool_call_state=state,
-        tools=TOOLS,
+        tools=tools,
     )
 
 
@@ -228,6 +228,13 @@ _V41_TAB_INDENTED_EXAMPLE = "Here is an example:\n\n \t" + _V41_EXAMPLE_INVOKE
 _V41_INDENTED_BACKTICK = 'Here is an example:\n\n    fence = "`"\n    '
 _V41_LITERAL_INVOKE = '<｜DSML｜ invoke name="write"></｜DSML｜ invoke>'
 _V41_LITERAL_CLOSER = "before </｜DSML｜ calls> after"
+_V41_LINE_INVOKE = (
+    '<｜DSML｜ invoke name="write">\n'
+    '<｜DSML｜ parameter name="code" string="true">x</｜DSML｜ parameter>\n'
+    "</｜DSML｜ invoke>"
+)
+_V41_STRAY_BACKTICK = "Use ` to quote.\n \t\n"
+_V41_MULTILINE_CODE_SPAN = "Use `this example:\n" + _V41_EXAMPLE_INVOKE + "`."
 
 
 @pytest.mark.parametrize(
@@ -236,6 +243,45 @@ _V41_LITERAL_CLOSER = "before </｜DSML｜ calls> after"
         ("No changes.\n" + _V41_ORPHAN_CLOSERS + "\n\n", "No changes.\n", []),
         (_V41_ORPHAN_CLOSERS.replace("\n", ""), "", []),
         ("Before." + _V41_CLOSE + "\n\nAfter.", "Before.\n\nAfter.", []),
+        pytest.param(
+            _V41_LINE_INVOKE + "\n" + _V41_CLOSE,
+            "",
+            [{"code": "x"}],
+            id="newline-formatted-orphan",
+        ),
+        pytest.param(
+            _V41_LINE_INVOKE + "\n" + _V41_LINE_INVOKE + "\n" + _V41_CLOSE,
+            "",
+            [{"code": "x"}, {"code": "x"}],
+            id="successive-newline-formatted-orphans",
+        ),
+        pytest.param(
+            _V41_LINE_INVOKE + "\n\nNext paragraph.",
+            "\n\nNext paragraph.",
+            [{"code": "x"}],
+            id="prose-whitespace-after-orphan",
+        ),
+        pytest.param(
+            _V41_LINE_INVOKE
+            + "\n\n"
+            + _V41_LINE_INVOKE.replace('name="write"', 'name="unknown"'),
+            "\n\n" + _V41_LINE_INVOKE.replace('name="write"', 'name="unknown"'),
+            [{"code": "x"}],
+            id="preserves-whitespace-before-rejected-invoke",
+        ),
+        pytest.param(
+            _V41_LINE_INVOKE.replace('name="code"', 'name="code>fragment"'),
+            "",
+            [{"code>fragment": "x"}],
+            id="quoted-angle-bracket-in-header",
+        ),
+        pytest.param(
+            _V41_STRAY_BACKTICK + _V41_ORPHAN_CLOSERS + _V41_ORPHAN,
+            _V41_STRAY_BACKTICK,
+            [_V41_EXPECTED],
+            id="unmatched-backtick-ends-at-paragraph",
+        ),
+        (_V41_MULTILINE_CODE_SPAN, _V41_MULTILINE_CODE_SPAN, []),
         ("Checking.\n" + _V41_ORPHAN + " Done.", "Checking.\n Done.", [_V41_EXPECTED]),
         (_V41_ORPHAN.removesuffix(_V41_CLOSE), "", [_V41_EXPECTED]),
         (
@@ -325,13 +371,19 @@ _V41_LITERAL_CLOSER = "before </｜DSML｜ calls> after"
     ],
 )
 def test_deepseek_v41_recovers_orphan_dsml(text, expected_content, expected_calls):
+    _assert_deepseek_v41_response(text, expected_content, expected_calls)
+
+
+def _assert_deepseek_v41_response(
+    text, expected_content, expected_calls, *, tools=TOOLS
+):
     model = ChatModelMixin()
     model.tool_parser = TOOL_PARSERS["deepseek-v4.1"]()
     model.reasoning_parser = None
     completion = {
         "choices": [{"text": text, "finish_reason": "stop"}],
     }
-    choice = model._post_process_completion(None, "fixture", completion, tools=TOOLS)[
+    choice = model._post_process_completion(None, "fixture", completion, tools=tools)[
         "choices"
     ][0]
     finish_reason = "tool_calls" if expected_calls else "stop"
@@ -346,7 +398,9 @@ def test_deepseek_v41_recovers_orphan_dsml(text, expected_content, expected_call
         history, state, calls, contents = [""], {}, {}, []
         for offset in range(0, len(text) + size, size):
             part = text[offset : offset + size]
-            chunk = feed(model, part, history, state, None if part else "stop")
+            chunk = feed(
+                model, part, history, state, None if part else "stop", tools=tools
+            )
             if chunk:
                 contents.append(chunk["choices"][0]["delta"]["content"])
             for call in deltas(chunk):
@@ -356,6 +410,69 @@ def test_deepseek_v41_recovers_orphan_dsml(text, expected_content, expected_call
         assert chunk["choices"][0]["finish_reason"] == finish_reason
         assert "".join(contents) == expected_content
         assert [json.loads("".join(args)) for args in calls.values()] == expected_calls
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    ("duplicate", "between", "trailing", "nan", "infinity", "unknown-type"),
+)
+def test_deepseek_v41_rejects_invalid_orphan_arguments(scenario):
+    parameter = '<｜DSML｜ parameter name="code" string="true">x</｜DSML｜ parameter>'
+    body = {
+        "duplicate": parameter * 2,
+        "between": parameter
+        + "stray"
+        + parameter.replace('name="code"', 'name="line"'),
+        "trailing": parameter + "stray",
+        "nan": parameter.replace('"true">x', '"false">NaN'),
+        "infinity": parameter.replace('"true">x', '"false">Infinity'),
+        "unknown-type": parameter.replace('string="true"', 'string="maybe"'),
+    }[scenario]
+    text = '<｜DSML｜ invoke name="write">' + body + "</｜DSML｜ invoke>"
+    _assert_deepseek_v41_response(text, text, [])
+
+
+def test_deepseek_v41_keeps_orphan_when_parameter_decoding_exhausts_recursion(
+    monkeypatch,
+):
+    def exceeds_recursion_limit(self, body, *, strict=False):
+        assert strict
+        raise RecursionError
+
+    monkeypatch.setattr(
+        TOOL_PARSERS["deepseek-v4.1"], "_parse_parameters", exceeds_recursion_limit
+    )
+    _assert_deepseek_v41_response(_V41_LINE_INVOKE, _V41_LINE_INVOKE, [])
+
+
+def test_deepseek_v41_keeps_orphan_dsml_when_tools_are_unset():
+    text = _V41_LINE_INVOKE + "\n" + _V41_ORPHAN_CLOSERS
+    _assert_deepseek_v41_response(text, text, [], tools=None)
+
+
+def test_deepseek_v41_unterminated_parameter_header_resumes_near_delta(monkeypatch):
+    model = ChatModelMixin()
+    parser = model.tool_parser = TOOL_PARSERS["deepseek-v4.1"]()
+    scan = parser._scan_parameter_header
+    scan_lengths = []
+
+    def measure(text, state, position, end):
+        scan_lengths.append(end - position)
+        return scan(text, state, position, end)
+
+    monkeypatch.setattr(parser, "_scan_parameter_header", measure)
+    history, state = [""], {}
+    prefix = '<｜DSML｜ invoke name="write"><｜DSML｜ parameter name="'
+    assert feed(model, prefix, history, state) is None
+    value = "0123456789abcdef"
+    for _ in range(1024):
+        assert feed(model, value, history, state) is None
+    final = feed(model, "", history, state, "stop")
+    assert not deltas(final)
+    assert final["choices"][0]["finish_reason"] == "stop"
+    assert final["choices"][0]["delta"]["content"] == prefix + value * 1024
+    assert len(scan_lengths) >= 1024
+    assert max(scan_lengths) <= len(value)
 
 
 def test_deepseek_v41_long_orphan_parameter_resumes_near_delta(monkeypatch):

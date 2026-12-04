@@ -8,6 +8,7 @@ from .abstract_tool_parser import ToolParser, request_tool_state_var, request_to
 from .argument_stream import ArgumentStart, dsml_argument_start, requested_tool
 
 ToolCall = Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]]
+_PARAGRAPH_BREAK = re.compile(r"\n[ \t\r]*\n")
 
 
 @dataclass
@@ -18,13 +19,23 @@ class _ScanState:
     fence: str = ""
     inline_length: int = 0
     wrapper_body: Optional[int] = None
+    invoke_start: Optional[int] = None
     invoke_scan: Optional[int] = None
+    parameter_header: Optional[int] = None
+    header_quoted: bool = False
     in_parameter: bool = False
     closer_whitespace: Optional[int] = None
 
-    def advance_code(self, text: str, position: int) -> None:
+    def advance_code(self, text: str, position: int, *, prose: bool = False) -> None:
         newline = text.rfind("\n", self.code_position, position)
         if newline != -1:
+            if prose and self.inline_length:
+                first_newline = text.find("\n", self.code_position, newline + 1)
+                if (
+                    self.line_start > 0
+                    and not text[self.line_start : first_newline].strip(" \t\r")
+                ) or _PARAGRAPH_BREAK.search(text, first_newline, position):
+                    self.inline_length = 0
             self.line_start = newline + 1
         self.code_position = position
 
@@ -54,7 +65,7 @@ class DeepseekV41ToolParser(ToolParser):
     _BOUNDARY_TAGS = (_INVOKE_START, _INVOKE_END, _END, _PARAMETER_PREFIX)
     _INVOKE_BOUNDARY = re.compile("|".join(map(re.escape, _BOUNDARY_TAGS)))
     _PARAMETER_HEADER = re.compile(_PARAMETER_OPEN)
-    _HEADER_END = re.compile(r'(?:"[^"]*"|[^">])*>')
+    _HEADER_DELIMITER = re.compile(r'[<>"]')
     _SPACE = re.compile(r"\s*")
     _CODE_DELIMITER = re.compile(r"`+|~{3,}")
     # A tab in the first four columns reaches the Markdown code indentation.
@@ -99,8 +110,9 @@ class DeepseekV41ToolParser(ToolParser):
     @staticmethod
     def _append_text(results: List[ToolCall], text: str) -> None:
         if text:
-            if results and results[-1][0] is not None:
-                results[-1] = ((results[-1][0] or "") + text, None, None)
+            previous = results[-1][0] if results else None
+            if previous is not None:
+                results[-1] = (previous + text, None, None)
             else:
                 results.append((text, None, None))
 
@@ -115,7 +127,7 @@ class DeepseekV41ToolParser(ToolParser):
 
     def _scan_code(self, text: str, state: _ScanState, end: int) -> bool:
         for match in self._CODE_DELIMITER.finditer(text, state.code_position, end):
-            state.advance_code(text, match.start())
+            state.advance_code(text, match.start(), prose=True)
             line_start = state.line_start
             if self._CODE_INDENT.match(text, line_start, match.start()):
                 continue
@@ -143,12 +155,32 @@ class DeepseekV41ToolParser(ToolParser):
                     state.inline_length = length
                 elif state.inline_length == length:
                     state.inline_length = 0
-        state.advance_code(text, end)
+        state.advance_code(text, end, prose=True)
         return bool(
             state.fence
             or state.inline_length
             or self._CODE_INDENT.match(text, state.line_start, end)
         )
+
+    def _scan_parameter_header(
+        self, text: str, state: _ScanState, position: int, end: int
+    ) -> Optional[int]:
+        start = state.parameter_header
+        assert start is not None
+        for marker in self._HEADER_DELIMITER.finditer(text, position, end):
+            if marker[0] == '"':
+                state.header_quoted = not state.header_quoted
+            elif not state.header_quoted:
+                state.parameter_header = None
+                if marker[0] == "<":
+                    return marker.start()
+                state.in_parameter = (
+                    self._PARAMETER_HEADER.fullmatch(text, start, marker.end())
+                    is not None
+                )
+                return marker.end()
+        state.invoke_scan = end
+        return None
 
     def _find_invoke_boundary(
         self, text: str, state: _ScanState, end: int
@@ -156,6 +188,11 @@ class DeepseekV41ToolParser(ToolParser):
         position = state.invoke_scan
         assert position is not None
         while True:
+            if state.parameter_header is not None:
+                header_end = self._scan_parameter_header(text, state, position, end)
+                if header_end is None:
+                    return None
+                position = header_end
             if state.in_parameter:
                 parameter_end = text.find(self._PARAMETER_END, position, end)
                 if parameter_end == -1:
@@ -173,16 +210,8 @@ class DeepseekV41ToolParser(ToolParser):
                 return None
             if boundary[0] != self._PARAMETER_PREFIX:
                 return boundary
-            header = self._PARAMETER_HEADER.match(text, boundary.start(), end)
-            if header is not None:
-                # Markers in a parameter value are data until its closer arrives.
-                position = header.end()
-                state.in_parameter = True
-            elif self._HEADER_END.match(text, boundary.end(), end) is None:
-                state.invoke_scan = boundary.start()
-                return None
-            else:
-                position = boundary.end()
+            state.parameter_header = boundary.start()
+            position = boundary.end()
 
     def _recover_invoke(self, text: str, start: int, end: int) -> Optional[ToolCall]:
         invoke = self._INVOKE.fullmatch(text, start, end)
@@ -214,16 +243,24 @@ class DeepseekV41ToolParser(ToolParser):
                     if boundary is not None
                     else end
                 )
+                assert state.invoke_start is not None
                 call = (
-                    self._recover_invoke(text, state.position, stop) if closed else None
+                    self._recover_invoke(text, state.invoke_start, stop)
+                    if closed
+                    else None
                 )
                 if call is None:
                     self._append_text(results, text[state.position : stop])
                 else:
                     results.append(call)
                 state.skip_to(text, stop)
+                state.invoke_start = None
                 state.invoke_scan = None
+                state.parameter_header = None
+                state.header_quoted = False
                 state.in_parameter = False
+                if call is not None:
+                    state.closer_whitespace = stop
                 continue
 
             if state.closer_whitespace is not None:
@@ -240,16 +277,17 @@ class DeepseekV41ToolParser(ToolParser):
                 if next_tag is None and not final:
                     if self._partial_tag_length(text, offset, end) == end - offset:
                         return
-                if (
-                    next_tag is not None
-                    and next_tag[0] != self._INVOKE_START
-                    and not self._scan_code(text, state, offset)
-                ):
+                state.closer_whitespace = None
+                if next_tag is not None and not self._scan_code(text, state, offset):
+                    if next_tag[0] == self._INVOKE_START:
+                        # Keep the gap pending until the next invoke is validated.
+                        state.invoke_start = offset
+                        state.invoke_scan = next_tag.end()
+                        continue
                     state.skip_to(text, offset)
                 else:
                     self._append_text(results, text[state.position : offset])
                     state.position = offset
-                state.closer_whitespace = None
 
             marker = (
                 self._OUTSIDE_TAG.search(text, state.position, end)
@@ -270,7 +308,7 @@ class DeepseekV41ToolParser(ToolParser):
                 self._append_text(results, marker[0])
                 state.position = marker.end()
             elif marker[0] == self._INVOKE_START:
-                state.position = marker.start()
+                state.position = state.invoke_start = marker.start()
                 state.invoke_scan = marker.end()
             else:
                 state.skip_to(text, marker.end())
