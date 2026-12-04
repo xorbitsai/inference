@@ -85,6 +85,10 @@ _SHARD_STAGE_GRACE_SECONDS = 5.0
 _SHARD_STAGE_BUFFERS = 8
 _SHARD_STAGE_COPIES = 2
 _SHARD_STAGE_TRUST_SECONDS = 5.0
+# A finished request keeps its blocks on the device until every TP worker has
+# copied its rows of them off, or until its staging stops making progress.
+_SHARD_DRAIN_STALL_SECONDS = 5.0
+_SHARD_DRAIN_MAX_SECONDS = 30.0
 _EXPORT_REFRESH_SECONDS = 1.0
 _MAX_HASH_CACHE_TOKENS = 128 * 1024
 _MAX_HASH_CACHE_ENTRIES = 128
@@ -196,11 +200,25 @@ class _ShardStage:
 
 
 @dataclass
+class _ShardDrain:
+    """A finished request whose blocks the scheduler keeps for staging."""
+
+    request: XavierStoreRequest
+    # Keys this worker has neither copied off the device nor found stored.
+    remaining: Set[int]
+    started: float
+    progress_at: float
+
+
+@dataclass
 class XavierConnectorMetadata(KVConnectorMetadata):
     direct_sends: set[str] = field(default_factory=set)
     direct_store: bool = False
     store_requests: List[XavierStoreRequest] = field(default_factory=list)
     load_requests: List[XavierLoadRequest] = field(default_factory=list)
+    # Finished requests whose blocks stay allocated until every TP worker
+    # reports them in ``finished_sending``.
+    drain_requests: List[XavierStoreRequest] = field(default_factory=list)
 
 
 class XavierConnector(KVConnectorBase_V1, SupportsHMA):
@@ -502,6 +520,8 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         self._poll_ipc_exports()
         if getattr(self, "_shard_stage", None) is not None:
             self._poll_shard_stages()
+        if getattr(self, "_tp_size", 1) > 1 and self._is_producer:
+            sent = self._finish_shard_drains()
         if self._direct_handoff and self._is_producer and self._direct_sends:
             assert self._transfer_ref is not None
             sent = self._call(self._transfer_ref.poll_direct_gpu_v1())
@@ -726,7 +746,11 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         metadata = self._get_connector_metadata()
         assert isinstance(metadata, XavierConnectorMetadata)
         pending = metadata.store_requests
-        if not pending:
+        drains: List[XavierStoreRequest] = []
+        if getattr(self, "_tp_size", 1) > 1:
+            self._accept_shard_drains(metadata)
+            drains = self._shard_drain_requests()
+        if not pending and not drains:
             return
         if getattr(self, "_tp_size", 1) > 1:
             # The replica has no schema, and its snapshot backend may not
@@ -736,8 +760,14 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 self._register_kv_schema()
             ):
                 return
-            if self._save_shard_blocks(pending):
+            self._shard_drain_pass = True
+            # Finished requests first: they hold blocks the scheduler wants
+            # back, while running requests keep theirs.
+            if self._save_shard_blocks(drains + pending):
+                self._note_shard_drains()
                 return
+            if not pending:
+                return  # get_finished releases the drains.
         self._poll_ipc_exports()
         keys = {key for request in pending for key in request.block_hashes}
         pending_keys = {
@@ -1135,6 +1165,9 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             meta.direct_store = bool(scheduler_output.num_scheduled_tokens)
         if self._is_producer and not self._direct_handoff:
             self._build_store_meta(scheduler_output, meta)
+            drains = self.__dict__.pop("_shard_drains", None)
+            if drains:
+                meta.drain_requests = drains
         if self._is_consumer:
             self._build_load_meta(scheduler_output, meta)
         return meta
@@ -1249,6 +1282,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 params["do_remote_prefill"] = False
             return False, None
         self._chunked_prefill.pop(request.request_id, None)
+        self.__dict__.get("_store_hashes", {}).pop(request.request_id, None)
         pending = self._requests_need_load.get(request.request_id)
         if (
             self._gpu_budget is not None
@@ -1275,9 +1309,51 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 i for i in range(len(block_ids)) if i not in self._recurrent_groups
             )
             return self.request_finished(request, block_ids[full_group], block_ids)
+        drain = self._shard_drain_request(request.request_id, block_ids)
         group_id = min(getattr(self, "_store_group_ids", None) or {0})
-        return self.request_finished(
+        delay_free, params = self.request_finished(
             request, block_ids[group_id] if group_id < len(block_ids) else []
+        )
+        if drain is not None and not delay_free:
+            # Keep the blocks until every TP worker reports the request in
+            # finished_sending: its rows were copied off or found stored.
+            self.__dict__.setdefault("_shard_drains", []).append(drain)
+            return True, params
+        return delay_free, params
+
+    def _shard_drain_request(
+        self, request_id: str, block_ids: Tuple[List[int], ...]
+    ) -> Optional[XavierStoreRequest]:
+        """The computed blocks of a finished request, for its TP workers.
+
+        A worker stages a bounded number of blocks per step, so a long prefill
+        can finish before all of its blocks were handed to the store. Its
+        blocks are still on the device: name them by the hashes of the last
+        store request and by the block IDs the request holds now (a preempted
+        request holds other blocks than it did then).
+        """
+        hashes = self.__dict__.get("_store_hashes", {}).pop(request_id, None)
+        if not hashes or getattr(self, "_tp_size", 1) <= 1 or not self._is_producer:
+            return None
+        groups = self._normalize_block_groups(block_ids)
+        store_groups = [
+            group_id
+            for group_id in range(len(groups))
+            if self._is_store_group(group_id)
+        ]
+        if not store_groups:
+            return None
+        count = min(len(hashes), *(len(groups[i]) for i in store_groups))
+        if count <= 0:
+            return None
+        return XavierStoreRequest(
+            request_id=request_id,
+            block_ids=list(groups[store_groups[0]][:count]),
+            block_hashes=list(hashes[:count]),
+            block_ids_by_group=[
+                list(ids[:count]) if group_id in store_groups else []
+                for group_id, ids in enumerate(groups)
+            ],
         )
 
     def take_events(self) -> Iterable:
@@ -2218,6 +2294,117 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 logger.debug("Xavier shard staging buffer is still referenced")
         state.buffers.clear()
 
+    def _accept_shard_drains(self, metadata: XavierConnectorMetadata) -> None:
+        """Track the finished requests this step's metadata hands over."""
+        if metadata is self.__dict__.get("_drain_metadata"):
+            return  # wait_for_save and get_finished both see each step.
+        self._drain_metadata = metadata
+        if not metadata.drain_requests:
+            return
+        now = time.monotonic()
+        draining = self.__dict__.setdefault("_shard_draining", {})
+        for request in metadata.drain_requests:
+            if request.request_id not in draining:
+                draining[request.request_id] = _ShardDrain(
+                    request, set(request.block_hashes), now, now
+                )
+
+    def _shard_drain_requests(self) -> List[XavierStoreRequest]:
+        """The blocks of finished requests this worker has not staged, oldest
+        request first."""
+        requests = []
+        for drain in self.__dict__.get("_shard_draining", {}).values():
+            request = drain.request
+            indices = [
+                i
+                for i, key in enumerate(request.block_hashes)
+                if key in drain.remaining
+            ]
+            if indices:
+                requests.append(
+                    XavierStoreRequest(
+                        request.request_id,
+                        [request.block_ids[i] for i in indices],
+                        [request.block_hashes[i] for i in indices],
+                        [
+                            [group[i] for i in indices] if group else []
+                            for group in request.block_ids_by_group
+                        ],
+                    )
+                )
+        return requests
+
+    def _note_shard_drains(self) -> None:
+        """Mark blocks of finished requests that are gathered or stored.
+
+        A gathered block is done: the gather is ordered before later writes
+        on the model stream. It counts as soon as it is pending, because its
+        key leaves ``pending`` again when the actor replies, and the actor
+        confirms it only once every rank has staged its row.
+        """
+        state = self.__dict__.get("_shard_stage")
+        draining = self.__dict__.get("_shard_draining")
+        if state is None or not draining:
+            return
+        now = time.monotonic()
+        for drain in draining.values():
+            remaining = {
+                key
+                for key in drain.remaining
+                if key not in state.pending and key not in state.known
+            }
+            if len(remaining) < len(drain.remaining):
+                drain.remaining = remaining
+                drain.progress_at = now
+
+    def _finish_shard_drains(self) -> set[str]:
+        """Finished requests whose blocks this worker no longer needs.
+
+        A request is released when all of its blocks are gathered or stored,
+        or when staging made no progress for a while: its remaining blocks
+        then stay optional, as before.
+        """
+        metadata = getattr(self, "_connector_metadata", None)
+        if isinstance(metadata, XavierConnectorMetadata):
+            self._accept_shard_drains(metadata)
+        draining = self.__dict__.get("_shard_draining")
+        staged_here = self.__dict__.pop("_shard_drain_pass", False)
+        if not draining:
+            return set()
+        state = self.__dict__.get("_shard_stage")
+        usable = (
+            state is not None
+            and bool(state.buffers)
+            and getattr(self, "_kv_schema_complete", False)
+        )
+        if usable and not staged_here:
+            # No wait_for_save since the last call, as in steps without a
+            # forward pass on vLLM versions that skip it there.
+            usable = self._save_shard_blocks(self._shard_drain_requests())
+        if usable:
+            self._note_shard_drains()
+        now = time.monotonic()
+        done = set()
+        for request_id, drain in list(draining.items()):
+            if (
+                usable
+                and drain.remaining
+                and now - drain.progress_at < _SHARD_DRAIN_STALL_SECONDS
+                and now - drain.started < _SHARD_DRAIN_MAX_SECONDS
+            ):
+                continue
+            if drain.remaining:
+                logger.debug(
+                    "Xavier released finished request %s with %d of %d blocks "
+                    "not staged",
+                    request_id,
+                    len(drain.remaining),
+                    len(drain.request.block_hashes),
+                )
+            del draining[request_id]
+            done.add(request_id)
+        return done
+
     def _save_shard_blocks(self, pending: List[XavierStoreRequest]) -> bool:
         """Hand this TP rank's rows of new blocks to the actor without waiting.
 
@@ -2289,7 +2476,8 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 sources[name].extend(ids[:count])
         # Every rank sees the same requests and row sizes, so the ranks keep
         # the same leading blocks when a step offers more than the budget.
-        # Blocks left out are staged when a later request repeats them.
+        # Blocks left out are offered again by the next step, and once the
+        # request finishes, by its drain (see ``_finish_shard_drains``).
         total = min(len(keys), max(1, max_bytes // rows.row_bytes))
         return keys[:total], {name: ids[:total] for name, ids in sources.items()}
 
@@ -3096,6 +3284,12 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             ],
         )
         meta.store_requests.append(request)
+        if getattr(self, "_tp_size", 1) > 1:
+            # Hashes of the blocks computed so far, for staging what is left
+            # of them once the request finishes.
+            self.__dict__.setdefault("_store_hashes", {})[
+                request_id
+            ] = request.block_hashes
 
     def _build_layer_group_index(self) -> Dict[str, int]:
         groups: Dict[int, List[str]] = {}
