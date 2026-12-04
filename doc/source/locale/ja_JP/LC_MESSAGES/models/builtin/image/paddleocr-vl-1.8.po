@@ -1,0 +1,56 @@
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-04 06:01+0800\n"
+"PO-Revision-Date: 2026-12-04 09:58+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language: ja_JP\n"
+"Language-Team: ja_JP <LL@li.org>\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:5
+msgid "PaddleOCR-VL-1.8"
+msgstr "PaddleOCR-VL-1.8"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:7
+msgid "**Model Name:** PaddleOCR-VL-1.8"
+msgstr "**モデル名:** PaddleOCR-VL-1.8"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:8
+msgid "**Model Family:** ocr"
+msgstr "**モデルファミリー:** ocr"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:9
+msgid "**Abilities:** ocr"
+msgstr "**機能:** ocr"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:10
+msgid "**Available ControlNet:** None"
+msgstr "**利用可能な ControlNet:** なし"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:13
+msgid "Specifications"
+msgstr "モデル仕様"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:15
+msgid "**Model ID:** PaddlePaddle/PaddleOCR-VL-1.8"
+msgstr "**モデル ID:** PaddlePaddle/PaddleOCR-VL-1.8"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:17
+msgid ""
+"PaddleOCR-VL-1.8 uses Transformers 5.25.0 and requires a model interpreter "
+"running Python 3.11 or later. To launch this model through the CLI or REST "
+"API, run the Xinference worker on Python 3.11 or later."
+msgstr ""
+"PaddleOCR-VL-1.8 は Transformers 5.25.0 を使用し、モデルの実行には Python 3.11 "
+"以降のインタープリターが必要です。CLI または REST API からこのモデルを起動する場合は、Xinference ワーカーを Python "
+"3.11 以降で実行してください。"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:21
+msgid "Execute the following command to launch the model::"
+msgstr "次のコマンドを実行してモデルを起動します::"

@@ -1,0 +1,30 @@
+[
+  {
+    "version": 2,
+    "model_name": "PaddleOCR-VL-1.8",
+    "model_family": "ocr",
+    "model_ability": [
+      "ocr"
+    ],
+    "virtualenv": {
+      "packages": [
+        "pillow==11.3.0",
+        "transformers==5.25.0",
+        "#system_numpy#",
+        "#system_torch#",
+        "#system_torchvision#"
+      ]
+    },
+    "model_src": {
+      "huggingface": {
+        "model_id": "PaddlePaddle/PaddleOCR-VL-1.8",
+        "model_revision": "main"
+      },
+      "modelscope": {
+        "model_id": "PaddlePaddle/PaddleOCR-VL-1.8",
+        "model_revision": "master"
+      }
+    },
+    "updated_at": 1796288108
+  }
+]

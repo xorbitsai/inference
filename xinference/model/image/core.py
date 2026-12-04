@@ -20,6 +20,7 @@ from collections import defaultdict
 from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Tuple, Union, cast
 
 from ...types import PeftModelConfig
+from ...utils import get_model_python_version
 from ..core import CacheableModelSpec, VirtualEnvSettings
 from ..utils import ModelInstanceInfoMixin
 
@@ -306,6 +307,16 @@ def create_ocr_model_instance(
     enable_virtual_env = kwargs.pop("enable_virtual_env", None)
     skip_preflight = kwargs.pop("_xinference_skip_runtime_preflight", False)
     python_executable = kwargs.pop("_xinference_model_python_executable", None)
+    if model_spec.model_name == "PaddleOCR-VL-1.8" and not skip_preflight:
+        version = get_model_python_version(
+            python_executable, model_name=model_spec.model_name
+        )
+        if version < (3, 11):
+            raise ValueError(
+                "PaddleOCR-VL-1.8 requires Python 3.11 or newer "
+                f"(found {version[0]}.{version[1]})."
+            )
+
     if model_engine is None:
         from .ocr.ocr_family import OCR_ENGINES
 
