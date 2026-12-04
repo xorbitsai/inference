@@ -4671,7 +4671,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         return [ability for ability in model_ability if ability != "decision"]
 
     @management_operation
-    async def update_cache_status(self, model_name: str, version_info: Any):
+    async def update_cache_status(
+        self, model_name: str, version_info: Any, model_type: Optional[str] = None
+    ):
         # Defensive: _cache_tracker_ref may be None if get_supervisor_ref's core
         # init failed and cleared all refs. Skip instead of raising AttributeError
         # (which would fail model launch). See list_cached_models.
@@ -4690,12 +4692,17 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 and not version["cache_status"]
             ):
                 continue
-            await self._cache_tracker_ref.update_cache_status(
+            updated = await self._cache_tracker_ref.update_cache_status(
                 self.address,
                 model_name,
                 version["model_version"],
                 version["model_file_location"],
             )
+            if updated is False and model_type is not None:
+                row = {**version, "model_type": model_type, "cache_status": True}
+                await self._cache_tracker_ref.record_model_version(
+                    {model_name: [row]}, self.address
+                )
 
     @classmethod
     def _create_virtual_env_manager(
@@ -5836,7 +5843,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         projector = model_kwargs.get("multimodal_projector")
         if projector is not None:
             model.model_family.multimodal_projector = projector
-        await self.update_cache_status(model_name, model.model_family.to_version_info())
+        await self.update_cache_status(
+            model_name, model.model_family.to_version_info(), model_type
+        )
         logger.debug(
             "Model files prepared: request_id=%s, operation_uid=%s",
             request_id,

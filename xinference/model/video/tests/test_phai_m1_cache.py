@@ -333,7 +333,7 @@ async def test_worker_phai_m1_pre_download_supports_offline_launch(
     )
     assert result["version_info"]["cache_status"] is True
     cache_worker.update_cache_status.assert_awaited_once_with(
-        model_name, result["version_info"]
+        model_name, result["version_info"], "video"
     )
     converter.assert_not_called()
     assert hub_cache.checkpoint_calls == [(hub, _remote_checkpoint(hub, "distilled"))]

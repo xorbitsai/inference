@@ -146,6 +146,15 @@ async def test_remove_cache_reaches_every_worker_after_a_failure():
     supervisor = SupervisorActor.__new__(SupervisorActor)
     supervisor._worker_address_to_worker = {"w1:1": failing, "w2:2": healthy}
 
+    supervisor._cache_tracker_ref = SimpleNamespace(get_deletion_paths=AsyncMock())
+    preflight = supervisor._cache_tracker_ref.get_deletion_paths
+    preflight.side_effect = ValueError("ambiguous version")
+    with pytest.raises(ValueError, match="ambiguous version"):
+        await SupervisorActor.confirm_and_remove_model(supervisor, "demo")
+    failing.confirm_and_remove_model.assert_not_awaited()
+    healthy.confirm_and_remove_model.assert_not_awaited()
+
+    preflight.side_effect = None
     assert not await SupervisorActor.confirm_and_remove_model(supervisor, "demo")
 
     for worker in (failing, healthy):

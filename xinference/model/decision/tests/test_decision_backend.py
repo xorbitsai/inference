@@ -90,12 +90,16 @@ def test_persisted_decision_cache_survives_restart(monkeypatch, tmp_path):
     (source / "config.json").write_text("{}", encoding="utf-8")
     family = _custom_decision_row()
     family["model_specs"][0]["model_uri"] = str(source)
-    name = family["model_name"]
+    name = family["model_name"] = "bge-small-en-v1.5"
 
     cache_dir = home / "cache" / "v2"
     builtin_path = cache_dir / "d3-edge--pytorch--none"
     builtin_path.mkdir(parents=True)
     (builtin_path / "config.json").write_text("{}", encoding="utf-8")
+    embedding_path = cache_dir / f"{name}-pytorch-none"
+    embedding_path.mkdir()
+    (embedding_path / "config.json").write_text("{}", encoding="utf-8")
+    embedding_entry = ("embedding", f"{name}--512--384--pytorch--none", embedding_path)
 
     cache_url = "/v1/cache/models"
     registration_url = "/v1/model_registrations/decision"
@@ -103,12 +107,18 @@ def test_persisted_decision_cache_survives_restart(monkeypatch, tmp_path):
 
     def versions(client, model_name):
         response = client.get(f"/v1/models/decision/{model_name}/versions")
-        return response.raise_for_status().json()
+        return [
+            row
+            for row in response.raise_for_status().json()
+            if row["model_type"] == "decision"
+        ]
 
     def listing(client, model_name):
         response = client.get(cache_url, params={"model_name": model_name})
         rows = response.raise_for_status().json()["list"]
-        return sorted((row["model_version"], Path(row["path"])) for row in rows)
+        return sorted(
+            (row["model_type"], row["model_version"], Path(row["path"])) for row in rows
+        )
 
     with (
         cluster(use_test_pool=False) as (endpoint, _),
@@ -121,10 +131,13 @@ def test_persisted_decision_cache_survives_restart(monkeypatch, tmp_path):
         ids = sorted(row["model_version"] for row in registered)
         assert len(ids) == len(set(ids)) == 2
         assert all(not row["cache_status"] for row in registered)
-        entries = [(version, cache_dir / version) for version in ids]
+        entries = [
+            ("decision", version, cache_dir / version.replace(".", "_"))
+            for version in ids
+        ]
         if os.name == "nt":
             # Exercise ordinary cache directories without requiring symlink privileges.
-            for _, path in entries:
+            for _, _, path in entries:
                 shutil.copytree(source, path)
         for hub in ("huggingface", "modelscope"):
             client.post(
@@ -136,8 +149,8 @@ def test_persisted_decision_cache_survives_restart(monkeypatch, tmp_path):
                     "download_hub": hub,
                 },
             ).raise_for_status()
-        assert listing(client, name) == entries
-        assert all((path / "config.json").is_file() for _, path in entries)
+        assert listing(client, name) == [*entries, embedding_entry]
+        assert all((path / "config.json").is_file() for _, _, path in entries)
 
     with (
         cluster(use_test_pool=False) as (endpoint, _),
@@ -146,17 +159,22 @@ def test_persisted_decision_cache_survives_restart(monkeypatch, tmp_path):
         restored = client.get(f"{registration_url}/{name}").raise_for_status().json()
         assert restored["model_name"] == name
         for model_name, expected in (
-            ("d3-edge", [(builtin_path.name, builtin_path)]),
+            ("d3-edge", [("decision", builtin_path.name, builtin_path)]),
             (name, entries),
         ):
             rows = versions(client, model_name)
             cached = sorted(row["model_version"] for row in rows if row["cache_status"])
-            assert cached == [version for version, _ in expected]
-            assert listing(client, model_name) == expected
-            for version, path in expected:
+            assert cached == [version for _, version, _ in expected]
+            expected_listing = (
+                [*expected, embedding_entry] if model_name == name else expected
+            )
+            assert listing(client, model_name) == expected_listing
+            for _, version, path in expected:
                 removed = client.delete(cache_url, params={"model_version": version})
                 assert removed.raise_for_status().json()["result"] is True
                 assert not os.path.lexists(path)
+        assert listing(client, name) == [embedding_entry]
+        assert (embedding_path / "config.json").is_file()
         assert (source / "config.json").is_file()
 
 
