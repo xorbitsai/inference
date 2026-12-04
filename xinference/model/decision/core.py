@@ -261,6 +261,26 @@ def _decision_adapter(engine: str, mlx_backend: str) -> type:
     }[engine]
 
 
+def _validate_max_model_len(max_model_len: object) -> None:
+    if (
+        isinstance(max_model_len, bool)
+        or not isinstance(max_model_len, int)
+        or not 1 <= max_model_len <= 16384
+    ):
+        raise ValueError("Decision max_model_len must be an integer from 1 to 16384.")
+
+
+def _validate_mem_fraction_static(
+    engine: Optional[str], mem_fraction_static: object
+) -> None:
+    if engine == "SGLang" and (
+        isinstance(mem_fraction_static, bool)
+        or not isinstance(mem_fraction_static, (int, float))
+        or not 0 < mem_fraction_static < 1
+    ):
+        raise ValueError("SGLang mem_fraction_static must be between 0 and 1.")
+
+
 def create_decision_model_instance(
     model_uid: str,
     model_name: str,
@@ -279,6 +299,12 @@ def create_decision_model_instance(
         download_hub=download_hub if model_path is None else None,
     )
     if model_path is None:
+        if "max_model_len" in kwargs:
+            _validate_max_model_len(kwargs["max_model_len"])
+        if "mem_fraction_static" in kwargs:
+            _validate_mem_fraction_static(
+                spec.model_engine, kwargs["mem_fraction_static"]
+            )
         model_path = CacheManager(spec).cache()
     if not Path(model_path).exists():
         raise ValueError("The decision model path does not exist.")
