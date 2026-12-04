@@ -1,5 +1,5 @@
 # Copyright 2022-2026 Xinference Holdings Pte. Ltd
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 QWEN4_MOE_ARCHITECTURE = "Qwen4MoeForConditionalGeneration"
 
@@ -24,7 +24,7 @@ def qwen4_chat_context(
 
 def qwen4_prompt_ids(
     tokenizer: Any,
-    messages: List[Dict],
+    messages: Sequence[Mapping[str, Any]],
     tools: Optional[List[Dict]],
     context: Dict[str, Any],
 ) -> List[int]:
