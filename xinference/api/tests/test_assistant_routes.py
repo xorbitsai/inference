@@ -495,6 +495,57 @@ async def test_assistant_settings_are_admin_only_and_disable_existing_sessions(
         supervisor.reconcile_assistant_default.assert_awaited_once_with(
             "assistant-model", "shared-qwen", "a" * 32
         )
+
+        from xinference.core import supervisor as supervisor_module
+
+        with monkeypatch.context() as patch:
+            for setting, path in (
+                ("XINFERENCE_SYSTEM_SETTINGS_PATH", system_settings_path),
+                ("XINFERENCE_DOWNLOAD_TASK_DB_PATH", tmp_path / "downloads.db"),
+                ("XINFERENCE_LAUNCH_HISTORY_DB_PATH", tmp_path / "history.db"),
+                ("XINFERENCE_TOKEN_ROUTER_DB_PATH", tmp_path / "router.db"),
+            ):
+                patch.setattr(supervisor_module, setting, str(path))
+
+            owner = supervisor_module.SupervisorActor(standby=True)
+            patch.setattr(
+                supervisor.reconcile_assistant_default,
+                "side_effect",
+                owner.reconcile_assistant_default,
+            )
+            reusable = supervisor.list_assistant_reusable_models.return_value
+            patch.setitem(
+                reusable,
+                "second-qwen",
+                {"model_uid": "second-qwen", "model_name": "qwen3.5"},
+            )
+            worker = SimpleNamespace(
+                get_launch_args=AsyncMock(return_value={}), terminate_model=AsyncMock()
+            )
+            for uid in reusable:
+                owner._model_uid_to_replica_info[uid] = owner._build_replica_info(1)
+                owner._replica_model_uid_to_worker[f"{uid}-rep0"] = worker
+
+            # The dedicated model is already stopped after the first selection.
+            for uid in ("second-qwen", "shared-qwen"):
+                response = await client.put(
+                    "/v1/assistant/settings",
+                    headers=headers["admin"],
+                    json={"reuse_model_uid": uid},
+                )
+                assert response.status_code == 200, response.text
+                assert response.json()["reuse_model_uid"] == uid
+                saved = await client.get(
+                    "/v1/assistant/settings", headers=headers["admin"]
+                )
+                assert saved.status_code == 200, saved.text
+                assert saved.json()["reuse_model_uid"] == uid
+                preferences = assistant.assistant_preferences(system_settings_path)
+                assert preferences["reuse_model_uid"] == uid
+
+            worker.terminate_model.assert_not_awaited()
+            assert set(owner._model_uid_to_replica_info) == set(reusable)
+
         ready_binding = binding.read_text()
         binding.write_text(json.dumps({**json.loads(ready_binding), "ready": False}))
         assert (await client.get("/v1/assistant")).json() == {
