@@ -34,7 +34,8 @@ Use ``--enable-thinking`` when launching from the CLI.
 On Apple Silicon, MLX uses ``mlx-vlm>=0.8.3`` for text and image inputs with the
 ``oQ4e`` checkpoint. Set ``XINFERENCE_MODEL_SRC=modelscope`` on the worker to
 download the checkpoint. If you disable the model virtual environment, install
-``mlx-lm``, ``mlx-vlm>=0.8.3`` and ``tiktoken`` in the worker environment.
+``mlx-lm``, ``mlx-vlm>=0.8.3``, ``tiktoken`` and ``xgrammar`` in the worker
+environment.
 
 
 Specifications

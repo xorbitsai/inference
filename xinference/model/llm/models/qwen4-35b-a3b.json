@@ -115,6 +115,7 @@
         "#mlx_dependencies# ; #engine# == \"MLX\"",
         "mlx-vlm>=0.8.3 ; #engine# == \"MLX\"",
         "tiktoken ; #engine# == \"MLX\"",
+        "xgrammar ; #engine# == \"MLX\"",
         "sglang @ git+https://github.com/sgl-project/sglang.git@b69214f35e86050e9e7663fefb0836c2b630b323#subdirectory=python ; #engine# == \"sglang\"",
         "qwen-vl-utils!=0.0.9 ; #engine# == \"sglang\"",
         "tiktoken ; #engine# == \"sglang\""
