@@ -368,10 +368,13 @@ class TextConditionalModel(torch.nn.Module):
         pooled = getattr(z, "pooled", None)
 
         multipliers = torch.asarray(batch_multipliers, device=z.device, dtype=z.dtype)
-        original_mean = z.mean()
+        # Restore the mean per prompt: gen_prompt_embeds encodes the prompt and the
+        # negative prompt in one batch, and a batch-wide mean would let the weights
+        # of one rescale the other (the WebUI encodes them in separate batches).
+        original_mean = z.mean(dim=(1, 2), keepdim=True)
         z = z * multipliers.reshape(multipliers.shape + (1,)).expand(z.shape)
         # restoring original mean is likely not correct, but it seems to work well to prevent artifacts that happen otherwise
-        new_mean = z.mean()
+        new_mean = z.mean(dim=(1, 2), keepdim=True)
         z = z * torch.where(
             new_mean.abs() > 1e-6, original_mean / new_mean, torch.ones_like(new_mean)
         )
