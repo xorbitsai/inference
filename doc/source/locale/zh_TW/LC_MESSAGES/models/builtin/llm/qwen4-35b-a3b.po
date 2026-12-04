@@ -53,10 +53,8 @@ msgid "Runtime requirements"
 msgstr "執行環境需求"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:17
-msgid ""
-"Both engines require ``XINFERENCE_TRUST_REMOTE_CODE=1`` on the worker to load the "
-"tokenizer shipped with the checkpoint."
-msgstr "兩個引擎都必須在 worker 上設定 ``XINFERENCE_TRUST_REMOTE_CODE=1``，以載入權重儲存庫提供的 tokenizer。"
+msgid "Set ``XINFERENCE_TRUST_REMOTE_CODE=1`` on the worker to load the Qwen4 tokenizer shipped with the checkpoint."
+msgstr "在 worker 上設定 ``XINFERENCE_TRUST_REMOTE_CODE=1``，以載入權重儲存庫提供的 Qwen4 tokenizer。"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:20
 msgid ""
@@ -156,3 +154,31 @@ msgid ""
 msgstr ""
 "**Model Hubs**:  `Hugging Face <https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8>`__, "
 "`ModelScope <https://modelscope.cn/models/Qwen/Qwen4-35B-A3B-FP8>`__"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:34
+msgid "On Apple Silicon, MLX uses ``mlx-vlm>=0.8.3`` for text and image inputs with the ``oQ4e`` checkpoint. Set ``XINFERENCE_MODEL_SRC=modelscope`` on the worker to download the checkpoint. If you disable the model virtual environment, install ``mlx-lm``, ``mlx-vlm>=0.8.3`` and ``tiktoken`` in the worker environment."
+msgstr "在 Apple Silicon 上，MLX 使用 ``mlx-vlm>=0.8.3`` 執行 ``oQ4e`` 權重，支援文字和圖片輸入。在 worker 上設定 ``XINFERENCE_MODEL_SRC=modelscope`` 以下載權重。若停用模型虛擬環境，請在 worker 環境中安裝 ``mlx-lm``、``mlx-vlm>=0.8.3`` 和 ``tiktoken``。"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:76
+msgid "Model Spec 3 (mlx, 35 Billion)"
+msgstr "模型規格 3（mlx，350 億）"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:79
+msgid "**Model Format:** mlx"
+msgstr "**模型格式:** mlx"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:81
+msgid "**Quantizations:** oQ4e"
+msgstr "**量化方式:** oQ4e"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:82
+msgid "**Engines**: MLX"
+msgstr "**推論引擎**: MLX"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:83
+msgid "**Model ID:** mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
+msgstr "**模型 ID:** mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:84
+msgid "**Model Hubs**:  `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__"
+msgstr "**模型儲存庫**:  `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__"

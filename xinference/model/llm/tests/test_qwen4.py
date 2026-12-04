@@ -8,6 +8,7 @@ import pytest
 
 from ..core import chat_context_var
 from ..llm_family import match_llm
+from ..mlx import core as mlx
 from ..qwen4 import QWEN4_MOE_ARCHITECTURE
 from ..reasoning_controls import normalize_reasoning_controls
 from ..sglang import core as sglang
@@ -37,6 +38,61 @@ def test_builtin_registration(hub, fmt, quant, suffix):
     assert family.model_specs[0].model_id == f"Qwen/Qwen4-35B-A3B{suffix}"
     assert family.chat_tool_parser_group == "qwen"
     assert PytorchChatModel.match_json(family, family.model_specs[0], quant)[0] is False
+
+
+def test_mlx_registration_matches_vision_engine(monkeypatch):
+    family = match_llm(MODEL, "mlx", 35, "oQ4e", "modelscope")
+    assert family is not None
+    [spec] = family.model_specs
+    assert spec.model_hub == "modelscope"
+    assert spec.model_id == "mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
+    assert family.virtualenv is not None
+    assert 'mlx-vlm>=0.8.3 ; #engine# == "MLX"' in family.virtualenv.packages
+
+    monkeypatch.setattr(mlx.sys, "platform", "darwin")
+    monkeypatch.setattr(mlx.platform, "processor", lambda: "arm")
+    assert mlx.MLXVisionModel.match_json(family, spec, "oQ4e") is True
+
+
+def test_mlx_qwen4_chat_passes_native_ids_and_images(monkeypatch):
+    model = object.__new__(mlx.MLXVisionModel)
+    model.model_family = match_llm(MODEL, "mlx", 35, "oQ4e", "modelscope")
+    model.prepare_parse_reasoning_content(True, enable_thinking=False)
+    tokenizer = SimpleNamespace(apply_chat_template=Mock(return_value=[11, 12, 13]))
+    model._tokenizer = tokenizer
+    image = object()
+    decode = Mock(return_value=image)
+    monkeypatch.setattr(mlx, "_decode_image", decode)
+    monkeypatch.setattr(mlx, "validate_messages_media", Mock())
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "https://example.com/a.png"},
+                },
+                {"type": "text", "text": "Read this."},
+            ],
+        },
+    ]
+    config = normalize_reasoning_controls(
+        {"reasoning_effort": "high", "tools": TOOLS},
+        model.model_family.reasoning_effort,
+    )
+    _, config = model._prepare_chat_controls(config)
+    inputs, tools, context, _ = model._prepare_chat_inputs(messages, config)
+
+    assert inputs == {
+        "prompt_token_ids": [11, 12, 13],
+        "multi_modal_data": {"image": [image]},
+    }
+    assert tools == TOOLS
+    assert context["enable_thinking"] is True
+    assert chat_context_var.get() == context
+    assert tokenizer.apply_chat_template.call_args.kwargs["tokenize"] is True
+    assert tokenizer.apply_chat_template.call_args.kwargs["reasoning_effort"] == "high"
+    decode.assert_called_once_with("https://example.com/a.png")
 
 
 def test_vllm_runtime_gate_checks_architecture_not_version(monkeypatch):

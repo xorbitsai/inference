@@ -53,10 +53,8 @@ msgid "Runtime requirements"
 msgstr "실행 요구 사항"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:17
-msgid ""
-"Both engines require ``XINFERENCE_TRUST_REMOTE_CODE=1`` on the worker to load the "
-"tokenizer shipped with the checkpoint."
-msgstr "두 엔진 모두 체크포인트에 포함된 토크나이저를 로드하려면 워커에서 ``XINFERENCE_TRUST_REMOTE_CODE=1``을 설정해야 합니다."
+msgid "Set ``XINFERENCE_TRUST_REMOTE_CODE=1`` on the worker to load the Qwen4 tokenizer shipped with the checkpoint."
+msgstr "체크포인트에 포함된 Qwen4 토크나이저를 로드하려면 워커에서 ``XINFERENCE_TRUST_REMOTE_CODE=1``\\ 을 설정합니다."
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:20
 msgid ""
@@ -155,3 +153,31 @@ msgid ""
 msgstr ""
 "**Model Hubs**:  `Hugging Face <https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8>`__, "
 "`ModelScope <https://modelscope.cn/models/Qwen/Qwen4-35B-A3B-FP8>`__"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:34
+msgid "On Apple Silicon, MLX uses ``mlx-vlm>=0.8.3`` for text and image inputs with the ``oQ4e`` checkpoint. Set ``XINFERENCE_MODEL_SRC=modelscope`` on the worker to download the checkpoint. If you disable the model virtual environment, install ``mlx-lm``, ``mlx-vlm>=0.8.3`` and ``tiktoken`` in the worker environment."
+msgstr "Apple Silicon에서 MLX는 ``mlx-vlm>=0.8.3``\\ 을 사용해 ``oQ4e`` 체크포인트의 텍스트 및 이미지 입력을 처리합니다. 체크포인트를 다운로드하려면 워커에서 ``XINFERENCE_MODEL_SRC=modelscope``\\ 를 설정합니다. 모델 가상 환경을 비활성화한 경우 워커 환경에 ``mlx-lm``, ``mlx-vlm>=0.8.3``, ``tiktoken``\\ 을 설치합니다."
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:76
+msgid "Model Spec 3 (mlx, 35 Billion)"
+msgstr "모델 사양 3 (mlx, 350억)"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:79
+msgid "**Model Format:** mlx"
+msgstr "**모델 형식:** mlx"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:81
+msgid "**Quantizations:** oQ4e"
+msgstr "**양자화 방식:** oQ4e"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:82
+msgid "**Engines**: MLX"
+msgstr "**추론 엔진**: MLX"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:83
+msgid "**Model ID:** mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
+msgstr "**모델 ID:** mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:84
+msgid "**Model Hubs**:  `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__"
+msgstr "**모델 허브**:  `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__"

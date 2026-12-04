@@ -14,8 +14,8 @@ qwen4-35b-a3b
 Runtime requirements
 ^^^^^^^^^^^^^^^^^^^^
 
-Both engines require ``XINFERENCE_TRUST_REMOTE_CODE=1`` on the worker to load
-the tokenizer shipped with the checkpoint.
+Set ``XINFERENCE_TRUST_REMOTE_CODE=1`` on the worker to load the Qwen4 tokenizer
+shipped with the checkpoint.
 
 For vLLM, run the Xinference worker in a Qwen4-enabled vLLM environment, such
 as ``vllm/vllm-openai:qwen4``. Install ``qwen-omni-utils`` and ``tiktoken`` in
@@ -30,6 +30,11 @@ Through Xinference, vLLM accepts text, images and video, and SGLang accepts
 text and images. Both accept ``reasoning_effort`` values ``off``, ``low``,
 ``high`` and ``xhigh``. The model defaults to ``high`` with thinking enabled.
 Use ``--enable-thinking`` when launching from the CLI.
+
+On Apple Silicon, MLX uses ``mlx-vlm>=0.8.3`` for text and image inputs with the
+``oQ4e`` checkpoint. Set ``XINFERENCE_MODEL_SRC=modelscope`` on the worker to
+download the checkpoint. If you disable the model virtual environment, install
+``mlx-lm``, ``mlx-vlm>=0.8.3`` and ``tiktoken`` in the worker environment.
 
 
 Specifications
@@ -66,3 +71,19 @@ Execute the following command to launch the model, remember to replace ``${quant
 chosen quantization method from the options listed above::
 
    xinference launch --model-engine ${engine} --model-name qwen4-35b-a3b --size-in-billions 35 --model-format fp8 --quantization ${quantization}
+
+
+Model Spec 3 (mlx, 35 Billion)
+++++++++++++++++++++++++++++++++++++++++
+
+- **Model Format:** mlx
+- **Model Size (in billions):** 35
+- **Quantizations:** oQ4e
+- **Engines**: MLX
+- **Model ID:** mlx-community/Qwen4-35B-A3B-oQ4e-mtp
+- **Model Hubs**:  `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__
+
+Execute the following command to launch the model, remember to replace ``${quantization}`` with your
+chosen quantization method from the options listed above::
+
+   xinference launch --model-engine ${engine} --model-name qwen4-35b-a3b --size-in-billions 35 --model-format mlx --quantization ${quantization}
