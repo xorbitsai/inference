@@ -5118,6 +5118,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         else "_replica_autoscaling"
                     )
                     replica_kwargs[policy_key] = policy.dict()
+                launch_n_gpu = n_gpu if replica_n_gpu is None else replica_n_gpu
+                if replica_n_gpu == 0:
+                    launch_n_gpu = None
                 subpool_address = await worker_ref.launch_builtin_model(
                     model_uid=_replica_model_uid,
                     model_name=model_name,
@@ -5126,7 +5129,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     quantization=replica_quantization,
                     model_engine=replica_engine,
                     model_type=model_type,
-                    n_gpu=n_gpu if replica_n_gpu is None else replica_n_gpu,
+                    n_gpu=launch_n_gpu,
                     request_limits=request_limits,
                     peft_model_config=peft_model_config,
                     gpu_idx=replica_gpu_idx,

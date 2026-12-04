@@ -13,6 +13,7 @@ from copy import deepcopy
 from typing import Any, AsyncGenerator, Dict, Optional, Union, cast
 
 from ....constants import XINFERENCE_MAX_TOKENS
+from ....core.replica_load import EngineLoad
 from ....request_priority import (
     TRT_PRIORITY_DISABLED,
     TRT_PRIORITY_VERSION,
@@ -30,9 +31,26 @@ logger = logging.getLogger(__name__)
 
 
 class TRTLLMModel(LLM, ChatModelMixin):
+    replica_autoscaling = "native"
     allow_batch = True
     support_draft_model = True
     supports_request_priority_fallback = False
+
+    def enable_engine_load_reporting(self) -> None:
+        if self._model_config.get("_xavier_cache_config") or self._model_config.get(
+            "_nixl_config"
+        ):
+            raise ValueError("TRT-LLM replica autoscaling requires ordinary replicas")
+        self._retiring_requests: Dict[str, Any] = {}
+
+    def get_engine_load(self) -> Optional[EngineLoad]:
+        if self._engine is None:
+            return None
+        retiring = self._retiring_requests
+        for request_id, request in tuple(retiring.items()):
+            if request.finished:
+                retiring.pop(request_id, None)
+        return EngineLoad(running=len(self._requests) + len(retiring))
 
     def supports_chat_priority(self) -> bool:
         return (
@@ -416,7 +434,9 @@ class TRTLLMModel(LLM, ChatModelMixin):
             raise ValueError("TRT-LLM remote prefill requires explicit P/D roles")
 
         def start():
-            if request_id in self._requests:
+            if request_id in self._requests or request_id in getattr(
+                self, "_retiring_requests", {}
+            ):
                 raise ValueError("A TRT-LLM request with this ID is already active")
             request = (
                 self._pd.submit(
@@ -439,6 +459,9 @@ class TRTLLMModel(LLM, ChatModelMixin):
                     "Could not abort TRT-LLM request during cleanup", exc_info=True
                 )
             finally:
+                retiring = getattr(self, "_retiring_requests", None)
+                if retiring is not None and not request.finished:
+                    retiring[request_id] = request
                 self._requests.pop(request_id, None)
                 if self._pd is not None and self._pd.backend == "xavier":
                     from .pd import forget_request

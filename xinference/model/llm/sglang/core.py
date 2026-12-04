@@ -40,6 +40,7 @@ from xoscar.utils import get_next_port
 
 from ....cache_isolation import redact_cache_salt, validate_cache_salt
 from ....constants import XINFERENCE_MAX_TOKENS, XINFERENCE_TRUST_REMOTE_CODE
+from ....core.replica_load import EngineLoad
 from ....request_priority import SGLANG_PRIORITY_DISABLED, validate_request_priority
 from ....types import (
     ChatCompletion,
@@ -299,6 +300,7 @@ def _minicpmv47_compatibility_error(
 
 
 class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
+    replica_autoscaling = "native"
     supports_native_request_priority = True
     supports_cache_salt = True
     _weight_cache_engine = "sglang"
@@ -356,6 +358,55 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
     def driver_info(self) -> Optional[dict]:
         return self._driver_info
 
+    def enable_engine_load_reporting(self) -> None:
+        config = cast(Dict[str, Any], self._model_config or {})
+        if (
+            self._n_worker != 1
+            or config.get("dp_size", 1) != 1
+            or config.get("pp_size", 1) != 1
+            or config.get("_xavier_cache_config")
+            or config.get("_nixl_config")
+        ):
+            raise ValueError(
+                "SGLang replica autoscaling requires ordinary replicas with DP=PP=1"
+            )
+        self._autoscaling_backlog_since: Optional[float] = None
+
+    async def get_engine_load(self) -> Optional[EngineLoad]:
+        import aiohttp
+        from prometheus_client.parser import text_string_to_metric_families
+
+        if self._engine is None:
+            return None
+        names = (
+            "sglang:num_queue_reqs",
+            "sglang:num_running_reqs",
+            "sglang:num_grammar_queue_reqs",
+        )
+        counts: Dict[str, int] = {}
+        async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=0.2)
+        ) as session:
+            async with session.get(self._engine.url + "/metrics") as response:
+                response.raise_for_status()
+                for family in text_string_to_metric_families(await response.text()):
+                    for sample in family.samples:
+                        if sample.name in names:
+                            counts[sample.name] = counts.get(sample.name, 0) + int(
+                                sample.value
+                            )
+        if names[0] not in counts or names[1] not in counts:
+            return None
+        waiting = counts[names[0]] + counts.get(names[2], 0)
+        running = counts[names[1]]
+        now = time.monotonic()
+        if not waiting:
+            self._autoscaling_backlog_since = None
+        elif self._autoscaling_backlog_since is None:
+            self._autoscaling_backlog_since = now
+        age = now - self._autoscaling_backlog_since if waiting else 0.0
+        return EngineLoad(waiting, age, running)
+
     def load(self):
         if self._model_config.get("enable_lmcache") and (
             self._model_config.get("_xavier_cache_config") is not None
@@ -386,6 +437,8 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         cache_config = self._model_config.pop("_xavier_cache_config", None)  # type: ignore[typeddict-item]
         nixl_config = self._model_config.pop("_nixl_config", None)  # type: ignore[typeddict-item]
         self._model_config = self._sanitize_model_config(self._model_config)
+        if hasattr(self, "_autoscaling_backlog_since"):
+            self._model_config["enable_metrics"] = True
         if nixl_config is not None:
             from .pd import configure_nixl
 
@@ -1878,6 +1931,8 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
 
 
 class SGLANGChatModel(SGLANGModel):
+    replica_autoscaling = "native"
+
     @classmethod
     def validate_launch(cls, model_family: "LLMFamilyV2") -> None:
         super().validate_launch(model_family)
@@ -2002,6 +2057,7 @@ class SGLANGChatModel(SGLANGModel):
 
 
 class SGLANGVisionModel(SGLANGModel):
+    replica_autoscaling = "native"
     _deepseek_recipe: Any = None
 
     @classmethod

@@ -3284,6 +3284,8 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         return (
             self._can_report_replica_load()
             and not _count_replica_work(self)
+            and not self.__dict__.get("_request_streams")
+            and not self.__dict__.get("_native_stream_next")
             and not self.__dict__.get("_realtime_file_streams")
             and (
                 not self._has_redistributable_batch()

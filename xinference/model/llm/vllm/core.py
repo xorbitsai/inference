@@ -52,6 +52,7 @@ from xoscar.utils import get_next_port
 
 from ....cache_isolation import redact_cache_salt, validate_cache_salt
 from ....constants import XINFERENCE_MAX_TOKENS, XINFERENCE_TRUST_REMOTE_CODE
+from ....core.replica_load import EngineLoad
 from ....device_utils import is_npu_available, is_vacc_available
 from ....request_priority import (
     VLLM_PRIORITY_DISABLED,
@@ -631,6 +632,7 @@ _update_vllm_supported_lists()
 
 
 class VLLMModel(WeightCachedModel, LLM):
+    replica_autoscaling = "native"
     supports_native_request_priority = True
     supports_cache_salt = True
     _weight_cache_engine = "vllm"
@@ -1318,6 +1320,27 @@ class VLLMModel(WeightCachedModel, LLM):
             # The supported vLLM build rejects Xinference's IPC loader mode.
             self._weight_cache_option = False
 
+    def enable_engine_load_reporting(self) -> None:
+        if self._xavier_config is not None or self._nixl_config is not None:
+            raise ValueError("vLLM replica autoscaling requires ordinary replicas")
+        self._autoscaling_abort_at = 0.0
+
+    def get_engine_load(self) -> Optional[EngineLoad]:
+        stats = self.__dict__.get("_scheduler_stats", {})
+        if self._engine is None or len(stats) != 1:
+            return None
+        load = next(iter(stats.values()))
+        active = len(self._active_request_ids)
+        # Submitting an abort only notifies the engine core. Wait for a new
+        # scheduler snapshot before considering this replica idle again.
+        if load.updated_at < self._autoscaling_abort_at:
+            return None
+        return EngineLoad(
+            load.waiting,
+            load.backlog_age(time.monotonic()),
+            max(load.running, active - load.waiting),
+        )
+
     def supports_chat_priority(self) -> bool:
         return (
             VLLM_VERSION is not None
@@ -1560,6 +1583,10 @@ class VLLMModel(WeightCachedModel, LLM):
         global VLLM_INSTALLED, VLLM_VERSION
         VLLM_INSTALLED = True
         VLLM_VERSION = _get_vllm_runtime_version(vllm.__version__)
+        if hasattr(self, "_autoscaling_abort_at") and (
+            VLLM_VERSION < version.parse("0.12.0") or is_vacc_available()
+        ):
+            raise ValueError("vLLM replica autoscaling requires vLLM V1 >= 0.12")
         if self.model_family.has_architecture(MINICPM5_MOE_ARCHITECTURE):
             error = _minicpm5_moe_vllm_error(self.model_family, allow_virtual_env=False)
             if error:
@@ -2056,6 +2083,15 @@ class VLLMModel(WeightCachedModel, LLM):
         # starts without samples, and the actor clears the previous series.
         self._scheduler_stats: Dict[int, Any] = {}
         self._scheduler_generation = self.__dict__.get("_scheduler_generation", 0) + 1
+        if hasattr(self, "_autoscaling_abort_at"):
+            if getattr(engine_args, "data_parallel_size", 1) != 1:
+                raise ValueError(
+                    "vLLM replica autoscaling requires data_parallel_size=1"
+                )
+            if engine_args.disable_log_stats:
+                raise ValueError(
+                    "vLLM replica autoscaling requires scheduler statistics"
+                )
         if (
             VLLM_VERSION is None
             or VLLM_VERSION < MIN_VLLM_SCHEDULER_LOGGER_VERSION
@@ -3652,6 +3688,8 @@ class VLLMModel(WeightCachedModel, LLM):
         # engine twice. Restore it if the engine rejects the abort, allowing the
         # stream cleanup path (or a later explicit abort) to retry.
         self._active_request_ids.discard(request_id)
+        if hasattr(self, "_autoscaling_abort_at"):
+            self._autoscaling_abort_at = time.monotonic()
         try:
             result = abort(request_id)
             if inspect.isawaitable(result):
@@ -3665,6 +3703,8 @@ class VLLMModel(WeightCachedModel, LLM):
 
 
 class VLLMChatModel(VLLMModel, ChatModelMixin):
+    replica_autoscaling = "native"
+
     @classmethod
     def validate_launch(cls, llm_family: "LLMFamilyV2") -> None:
         if llm_family.has_architecture(MINICPM5_MOE_ARCHITECTURE):
@@ -3972,6 +4012,8 @@ class VLLMChatModel(VLLMModel, ChatModelMixin):
 
 
 class VLLMMultiModel(VLLMModel, ChatModelMixin):
+    replica_autoscaling = "native"
+
     @classmethod
     def validate_launch(cls, llm_family: "LLMFamilyV2") -> None:
         if llm_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
