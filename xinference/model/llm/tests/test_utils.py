@@ -1648,6 +1648,28 @@ def test_chat_template_kwargs_inherit_model_thinking_default():
     assert kwargs == {"add_vision_id": True, "enable_thinking": False}
 
 
+@pytest.mark.parametrize("enable_thinking", [None, False, True])
+def test_null_chat_template_kwargs_is_treated_as_unset(enable_thinking):
+    reasoning_parser = (
+        None
+        if enable_thinking is None
+        else ReasoningParser(
+            reasoning_content=False,
+            reasoning_start_tag="<think>",
+            reasoning_end_tag="</think>",
+            enable_thinking=enable_thinking,
+        )
+    )
+
+    kwargs = ChatModelMixin._get_chat_template_kwargs_from_generate_config(
+        {"chat_template_kwargs": None, "max_tokens": 16}, reasoning_parser
+    )
+
+    assert kwargs == ChatModelMixin._get_chat_template_kwargs_from_generate_config(
+        {"max_tokens": 16}, reasoning_parser
+    )
+
+
 def test_chat_template_kwargs_keep_request_thinking_override():
     reasoning_parser = ReasoningParser(
         reasoning_content=False,
