@@ -177,8 +177,11 @@ _CONTEXT_LENGTH_KEYS: Tuple[str, ...] = (
     "max_sequence_length",
     "seq_length",
     "max_position_embeddings",
-    "sliding_window",
 )
+# A sliding attention window is not a context length. Use it only when a config
+# declares none of the keys above: Qwen2 and Qwen2.5 set sliding_window=131072
+# (with use_sliding_window=False) next to max_position_embeddings=32768.
+_FALLBACK_CONTEXT_LENGTH_KEYS: Tuple[str, ...] = ("sliding_window",)
 
 
 def _get_config_value(config: Union[dict, Any], key: str) -> Any:
@@ -188,18 +191,33 @@ def _get_config_value(config: Union[dict, Any], key: str) -> Any:
 
 
 def _collect_context_length_candidates(
-    config: Union[dict, Any], nested_attrs: Iterable[str]
+    config: Union[dict, Any],
+    nested_attrs: Iterable[str],
+    keys: Tuple[str, ...] = _CONTEXT_LENGTH_KEYS,
 ) -> List[int]:
     candidates: List[int] = []
-    for key in _CONTEXT_LENGTH_KEYS:
+    for key in keys:
         value = _get_config_value(config, key)
         if value is not None:
             candidates.append(value)
     for nested_attr in nested_attrs:
         nested = _get_config_value(config, nested_attr)
         if nested is not None:
-            candidates.extend(_collect_context_length_candidates(nested, nested_attrs))
+            candidates.extend(
+                _collect_context_length_candidates(nested, nested_attrs, keys)
+            )
     return candidates
+
+
+def _context_length_candidates(
+    config: Union[dict, Any], nested_attrs: Iterable[str]
+) -> List[int]:
+    """Declared context lengths, or the sliding window when none is declared."""
+    return _collect_context_length_candidates(
+        config, nested_attrs
+    ) or _collect_context_length_candidates(
+        config, nested_attrs, _FALLBACK_CONTEXT_LENGTH_KEYS
+    )
 
 
 def get_context_length_from_config(
@@ -217,7 +235,7 @@ def get_context_length_from_config(
 
         validate_context_length(context_length)
         return context_length
-    candidates = _collect_context_length_candidates(config, nested_attrs)
+    candidates = _context_length_candidates(config, nested_attrs)
     if not candidates:
         return 2048
     return max(candidates)

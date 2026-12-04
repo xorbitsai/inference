@@ -145,6 +145,37 @@ def test_mlx_runtime_override_wins_over_nested_architecture_context():
 
 
 @pytest.mark.parametrize(
+    "config,expected",
+    [
+        # Qwen2-7B-Instruct and Qwen2.5-7B-Instruct config.json
+        (
+            {
+                "max_position_embeddings": 32768,
+                "sliding_window": 131072,
+                "use_sliding_window": False,
+            },
+            32768,
+        ),
+        # Mistral-7B-Instruct-v0.1 config.json
+        ({"max_position_embeddings": 32768, "sliding_window": 4096}, 32768),
+        (
+            {
+                "sliding_window": 131072,
+                "text_config": {"max_position_embeddings": 32768},
+            },
+            32768,
+        ),
+        ({"sliding_window": 4096}, 4096),
+        ({}, 2048),
+    ],
+)
+def test_sliding_window_is_not_a_context_length(config, expected):
+    from ..utils import get_context_length_from_config
+
+    assert get_context_length_from_config(config) == expected
+
+
+@pytest.mark.parametrize(
     "name,size",
     [
         ("qwen3.5", 9),

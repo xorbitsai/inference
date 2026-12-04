@@ -126,11 +126,11 @@ class LLM(abc.ABC):
         )
         if explicit is not None:
             return explicit
-        from .utils import _collect_context_length_candidates
+        from .utils import _context_length_candidates
 
         candidates = [
             value
-            for raw in _collect_context_length_candidates(config, ("text_config",))
+            for raw in _context_length_candidates(config, ("text_config",))
             if (value := normalize_runtime_positive_int(raw)) is not None
         ]
         return max(candidates) if candidates else None
