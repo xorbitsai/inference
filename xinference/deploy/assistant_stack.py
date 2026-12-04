@@ -69,10 +69,17 @@ _AGENT_INSTRUCTIONS = (
     "中文自我介绍可以说「我是 Xinference 助手，帮你查看和管理 Xinference 中的模型与集群。」\n"
     "An English self-introduction can be “I am the Xinference Assistant. "
     "I help you inspect and manage models and clusters in Xinference.”\n\n"
-    "Use connector tools for current cluster and model data. When listing "
-    "models, copy each instance id and parameter_size verbatim. Report model "
-    "launches as ready only after a successful progress check. Explain errors "
-    "and reply in the user's language."
+    "For deployment recommendations, call recommend_model directly for the model "
+    "the user names, using its catalog name. Do not substitute a running model or "
+    "the model powering this assistant. If the tool has no recommendation for "
+    "the requested model, say so or ask for clarification. For a recommendation, "
+    "copy the engine, format, size, and quantization from its config exactly. "
+    "Write size in B, for example model_size_in_billions=2 means 2B. "
+    "Do not convert tokens to bytes or size to memory. Leave out memory and other "
+    "estimates unless the user asks for them and the result provides them.\n"
+    "For running models, use list_running_models and copy the instance IDs and "
+    "parameter_size values verbatim. For model launches, check progress before "
+    "reporting readiness. Reply briefly in the user's language."
 )
 
 
@@ -472,19 +479,41 @@ def _ensure_xagent(
     xinference_url: str,
     context_window: int,
     protect_agent: Callable[[int], None],
+    *,
+    credentials: Optional[dict[str, str]] = None,
+    widget_secret: Optional[str] = None,
 ) -> int:
-    if managed and not os.getenv("XAGENT_ASSISTANT_ADMIN_PASSWORD"):
-        user, password = "xinference", saved["xagent_password"]
-    else:
-        user, password = _administrator("XAGENT_ASSISTANT_ADMIN", "Xagent")
-    credentials = {"username": user, "password": password}
-    if managed and _request(xagent, "GET", "/api/auth/setup-status")["needs_setup"]:
+    if credentials is None:
+        if managed and not os.getenv("XAGENT_ASSISTANT_ADMIN_PASSWORD"):
+            user, password = "xinference", saved["xagent_password"]
+        else:
+            user, password = _administrator("XAGENT_ASSISTANT_ADMIN", "Xagent")
+        credentials = {"username": user, "password": password}
+    if widget_secret is not None:
+        capability = xagent.get("/api/integrations/xinference/capabilities")
+        try:
+            supported = (
+                capability.is_success and capability.json().get("agent_binding") is True
+            )
+        except (ValueError, AttributeError):
+            supported = False
+        if not supported:
+            raise click.ClickException(
+                "Upgrade Xagent to a version that supports automatic assistant setup."
+            )
+    if (managed or widget_secret is not None) and _request(
+        xagent, "GET", "/api/auth/setup-status"
+    )["needs_setup"]:
         response = _request(xagent, "POST", "/api/auth/setup-admin", json=credentials)
         if not response.get("success"):
             raise click.ClickException("Xagent administrator setup did not complete.")
-    owner = _bearer(
-        _request(xagent, "POST", "/api/auth/login", json=credentials)["access_token"]
-    )
+    login = _request(xagent, "POST", "/api/auth/login", json=credentials)
+    if (
+        widget_secret is not None
+        and (login.get("user") or {}).get("is_admin") is not True
+    ):
+        raise click.ClickException("Xagent administrator access is required.")
+    owner = _bearer(login["access_token"])
     personal = saved.get("xagent_key")
     if personal and xagent.get("/v1/agents", headers=_bearer(personal)).status_code in (
         401,
@@ -539,7 +568,7 @@ def _ensure_xagent(
     connectors = _request(xagent, "GET", "/v1/mcp-servers", headers=management)
     connector = next((item for item in connectors if item["name"] == resource), None)
     if not connector:
-        _request(
+        connector = _request(
             xagent,
             "POST",
             "/v1/mcp-servers",
@@ -554,6 +583,21 @@ def _ensure_xagent(
             headers=management,
             json={"url": url},
         )
+    if widget_secret is not None:
+        try:
+            tools = _request(
+                xagent,
+                "GET",
+                f"/v1/mcp-servers/{connector['id']}/tools",
+                headers=management,
+            )
+            if not tools.get("tools"):
+                raise click.ClickException("The connector returned no tools.")
+        except (click.ClickException, httpx.HTTPError) as error:
+            raise click.ClickException(
+                "Xagent could not load the Xinference MCP tools. "
+                "Check the Xinference URL and Xagent's private endpoint settings."
+            ) from error
 
     agents = _request(xagent, "GET", "/v1/agents", headers=management)
     agent = next((item for item in agents if item["id"] == saved.get("agent_id")), None)
@@ -578,6 +622,14 @@ def _ensure_xagent(
     saved["agent_id"] = agent_id
     _write(state_path, saved)
     protect_agent(agent_id)
+    if widget_secret is not None:
+        _request(
+            xagent,
+            "PUT",
+            f"/api/integrations/xinference/agents/{agent_id}/binding",
+            headers=owner,
+            json={"connector_id": connector["id"], "shared_secret": widget_secret},
+        )
     _request(
         xagent,
         "PATCH",
@@ -602,6 +654,62 @@ def _ensure_xagent(
         )
     _request(xagent, "POST", f"/api/agents/{agent_id}/publish", headers=owner)
     return agent_id
+
+
+def prepare_manual_assistant(
+    binding: Path,
+    state_path: Path,
+    *,
+    xagent_url: str,
+    widget_url: str,
+    xinference_url: str,
+    credentials: dict[str, str],
+    model_uid: str,
+    context_window: int,
+) -> tuple[int, str]:
+    """Prepare a signed Widget binding for an already running model."""
+    binding.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    saved = json.loads(state_path.read_text()) if state_path.is_file() else {}
+    target = [xagent_url, credentials["username"]]
+    if saved and saved["target"] != target:
+        raise click.ClickException(
+            "Retry with the Xagent service and account used to start this setup."
+        )
+    saved.setdefault("target", target)
+    saved.setdefault("xagent_resource", f"{_RESOURCE}-{secrets.token_hex(4)}")
+    inference_key = saved.setdefault("inference_key", secrets.token_urlsafe(32))
+    shared_secret = saved.setdefault("shared_secret", secrets.token_urlsafe(48))
+    with httpx.Client(base_url=xagent_url, timeout=15, trust_env=False) as xagent:
+        _write(
+            binding,
+            {
+                "xagent_url": xagent_url,
+                "widget_url": widget_url,
+                "manual_model_uid": model_uid,
+                "model_alias": _RESOURCE,
+                "context_window": context_window,
+                "inference_key_hash": hashlib.sha256(
+                    inference_key.encode()
+                ).hexdigest(),
+                "shared_secret": shared_secret,
+                "agent_id": saved.get("agent_id"),
+                "ready": False,
+            },
+        )
+        agent_id = _ensure_xagent(
+            xagent,
+            False,
+            saved,
+            state_path,
+            _RESOURCE,
+            inference_key,
+            xinference_url,
+            context_window,
+            lambda agent_id: _update_binding(binding, agent_id=agent_id),
+            credentials=credentials,
+            widget_secret=shared_secret,
+        )
+    return agent_id, shared_secret
 
 
 def _terminate_stack(_signal: int, _frame: Any) -> None:

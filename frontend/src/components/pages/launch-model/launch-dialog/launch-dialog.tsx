@@ -34,7 +34,12 @@ import type {
 import type { FieldName, FormValues } from '@/types/form';
 import CollapsibleConfig from './advanced-config';
 import ConfigCache from './config-cache';
-import { getLatestModelConfigHistory, saveLaunchConfigHistory } from './launch-history';
+import {
+  getLatestModelConfigHistory,
+  getLaunchHistoryContext,
+  ownsHistory,
+  saveLaunchConfigHistory,
+} from './launch-history';
 import { replaceLaunchHistoryFormSnapshot, useLaunchHistoryForm } from './use-launch-history-form';
 import type { CatalogModel, LaunchFieldConfig, RequestModelType, WorkerOption } from '../types';
 import {
@@ -341,9 +346,10 @@ export default function LaunchDialog({
     return Object.entries(modelEngineMap).map(([key, engineData]) => {
       if (typeof engineData === 'string') {
         return {
-          label: `${key} (${engineData})`,
+          label: key,
           value: key,
           disabled: true,
+          description: engineData,
         };
       }
       const cached = engineData.some((item) => isCachedFormat(key, item.model_format));
@@ -2017,6 +2023,7 @@ export default function LaunchDialog({
       return;
     }
 
+    const launchContext = getLaunchHistoryContext(clusterAuth?.auth);
     const launchRequestValues = getLaunchRequestValues(values);
     if (!launchRequestValues) return;
     const cancellation = { canceled: false };
@@ -2032,10 +2039,14 @@ export default function LaunchDialog({
     setReplicaStatuses([]);
 
     request
-      .post<{ model_uid?: string }>('/v1/models', launchRequestValues, { noTimeout: true })
+      .post<{ model_uid?: string }>('/v1/models', launchRequestValues, {
+        noTimeout: true,
+        _auth: launchContext.auth,
+      })
       .then(async (launchResponse) => {
         // A canceled request can still resolve after a new deployment has started.
-        if (cancellation.canceled) {
+        if (cancellation.canceled || !ownsHistory(launchContext)) {
+          if (isVisibleLaunch()) stopPolling();
           return;
         }
 
@@ -2054,33 +2065,45 @@ export default function LaunchDialog({
             launchRequestValues.model_name,
         };
         const historyValues = buildLaunchHistoryValues(values, launchedValues);
-        void saveLaunchConfigHistory(historyValues.data, clusterAuth?.auth, historyValues.uiData)
+        void saveLaunchConfigHistory(
+          historyValues.data,
+          clusterAuth?.auth,
+          historyValues.uiData,
+          launchContext
+        )
           .then((historySaved) => {
-            if (!historySaved) {
+            if (!historySaved && ownsHistory(launchContext)) {
               toast.warning(t('launchModel.configHistorySyncFailed'));
             }
           })
           .catch((error) => {
+            if (!ownsHistory(launchContext)) return;
             console.error('Failed to save launch config history', error);
             toast.warning(t('launchModel.configHistorySyncFailed'));
           })
           .finally(() => {
-            if (isVisibleLaunch()) setConfigCacheRefreshKey((key) => key + 1);
+            if (isVisibleLaunch() && ownsHistory(launchContext))
+              setConfigCacheRefreshKey((key) => key + 1);
           });
         let autostartSaved = false;
         if (saveAutostart) {
           try {
-            await request.post('/v1/autostart/models', {
-              enabled: true,
-              priority: 100,
-              launch: launchedValues,
-            });
+            await request.post(
+              '/v1/autostart/models',
+              {
+                enabled: true,
+                priority: 100,
+                launch: launchedValues,
+              },
+              { _auth: launchContext.auth }
+            );
             autostartSaved = true;
           } catch (error) {
             console.error(error);
-            toast.error(t('launchModel.autostartSaveFailed'));
+            if (ownsHistory(launchContext)) toast.error(t('launchModel.autostartSaveFailed'));
           }
         }
+        if (!ownsHistory(launchContext)) return;
         if (isVisibleLaunch()) {
           setLoading(false);
           stopPolling();

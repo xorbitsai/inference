@@ -6,6 +6,6 @@ d3-edge
 d3-edge answers choice, yes/no, and score questions about text and up to one image through System One.
 
 
-* vLLM (pytorch, none): `vllm-sr/d3-edge <https://huggingface.co/vllm-sr/d3-edge>`_
+* vLLM, MLX (pytorch, none): `vllm-sr/d3-edge <https://huggingface.co/vllm-sr/d3-edge>`_
 
 * vLLM (pytorch, fp8-online): `vllm-sr/d3-edge <https://huggingface.co/vllm-sr/d3-edge>`_

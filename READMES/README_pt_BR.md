@@ -2,7 +2,7 @@
 
 **Xinference (Xorbits Inference) é uma plataforma de inferência distribuída de código aberto.**
 
-Implante e execute modelos em hardware heterogêneo, de uma máquina local a um cluster distribuído. O Xinference inclui mais de 300 modelos integrados para linguagem, visão, embeddings, reranking, imagens, áudio, vídeo e geração de mundos (experimental). Cadastre seus próprios modelos, incluindo modelos de aprendizado de máquina tradicional por meio do tipo Flexible. Gerencie as implantações na interface web e use os modelos via APIs compatíveis com a OpenAI, SDK Python ou CLI.
+Implante e execute modelos em hardware heterogêneo, de uma máquina local a um cluster distribuído. O Xinference inclui mais de 400 modelos integrados para linguagem, visão, embeddings, reranking, imagens, áudio, vídeo, modelos de decisão (experimentais), geração 3D (experimental) e geração de mundos (experimental). Cadastre seus próprios modelos, incluindo modelos de aprendizado de máquina tradicional por meio do tipo Flexible. Gerencie as implantações na interface web e use os modelos via APIs compatíveis com a OpenAI, SDK Python ou CLI.
 
 [Início rápido](#início-rápido) · [Principais recursos](#principais-recursos) · [Comparação de plataformas](#comparação-de-plataformas) · [Hospedagem própria](https://inference.readthedocs.io/en/latest/getting_started/installation.html) · [Documentação](https://inference.readthedocs.io/en/latest/) · [Catálogo de modelos](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [Versões](https://github.com/xorbitsai/inference/releases) · [Xinference Enterprise](https://xinference.co/enterprise.html)
 
@@ -25,9 +25,11 @@ Implante e execute modelos em hardware heterogêneo, de uma máquina local a um 
 
 ## Início rápido
 
+**Novidade no Xinference 5.0.** O instalador em um único comando e o Docker Compose com o assistente de IA iniciam o Xagent junto com o Xinference e carregam automaticamente um modelo Qwen3.5 0.8B (Q4_K_M) dedicado ao assistente. [Novidades da versão 5.0](https://inference.readthedocs.io/pt-br/latest/getting_started/release_notes.html#release-5-0-overview)
+
 ### 1. Inicie o servidor
 
-Na primeira execução, o Xinference baixa o modelo e instala as dependências necessárias do motor de inferência.
+O exemplo com pip abaixo inicia o Xinference como servidor independente.
 
 ```bash
 pip install xinference
@@ -39,6 +41,8 @@ Abra [http://127.0.0.1:9997](http://127.0.0.1:9997). Em uma nova instância, use
 ### 2. Implante um modelo de chat
 
 Em **Launch Model**, pesquise por `qwen3.5` e abra o formulário de implantação. Clique em **Recommend configuration** para preencher as opções de acordo com o seu hardware. Revise a recomendação e clique em **Deploy**.
+
+Na primeira execução, o Xinference baixa o modelo e instala as dependências necessárias do motor de inferência.
 
 ![Formulário completo do Qwen3.5 com a configuração recomendada aplicada](../assets/guide-launch-recommend-auto.webp)
 
@@ -65,7 +69,7 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 
 | Área | Recursos do Xinference |
 | --- | --- |
-| Catálogo de modelos | Mais de 300 modelos integrados para linguagem, visão, embeddings, reranking, imagens, áudio, vídeo e geração de mundos (experimental). Cadastre modelos próprios, incluindo modelos de ML tradicional por meio do tipo Flexible. [Catálogo de modelos](https://inference.readthedocs.io/en/latest/models/builtin/index.html) |
+| Catálogo de modelos | Mais de 400 modelos integrados para linguagem, visão, embeddings, reranking, imagens, áudio, vídeo, modelos de decisão (experimentais), geração 3D (experimental) e geração de mundos (experimental). Cadastre modelos próprios, incluindo modelos de ML tradicional por meio do tipo Flexible. [Catálogo de modelos](https://inference.readthedocs.io/en/latest/models/builtin/index.html) |
 | Motores e hardware | Para LLMs compatíveis, escolha vLLM, SGLang, TRT-LLM, Transformers, llama.cpp ou MLX. O suporte a CPUs, GPUs, Apple Silicon e determinadas configurações MLU varia conforme o motor. [Backends de inferência](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [Suporte a MLU](https://github.com/xorbitsai/inference/pull/3693) |
 | Inferência distribuída | Execute em uma máquina, adicione workers e réplicas ou execute um modelo grande em vários workers com um motor compatível. Implantações compatíveis permitem separar prefill e decodificação em hardware heterogêneo. [Inferência distribuída](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [Separação P/D](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html) |
 | APIs e ferramentas | Endpoints compatíveis com OpenAI e Anthropic, com streaming e chamadas de ferramentas quando disponíveis. Implante e gerencie modelos pela interface web, CLI ou SDK Python. [Guia do cliente](https://inference.readthedocs.io/en/latest/user_guide/client_api.html) · [Chamadas de ferramentas](https://inference.readthedocs.io/en/latest/models/model_abilities/tools.html) |
@@ -83,25 +87,27 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 | **Prefill e decodificação entre CUDA e Metal** | ![Compatível][compare-supported] | ![Suporte não documentado][compare-undocumented] | ![Suporte não documentado][compare-undocumented] | ![Suporte não documentado][compare-undocumented] |
 | **Motores diferentes sob o mesmo ID de modelo** | ![Compatível][compare-supported] | ![Parcial ou via integração][compare-partial] | ![Parcial ou via integração][compare-partial] | ![Parcial ou via integração][compare-partial] |
 | **Reconfiguração gradual com reaproveitamento de pesos na GPU** | ![Compatível][compare-supported] | ![Suporte não documentado][compare-undocumented] | ![Suporte não documentado][compare-undocumented] | ![Suporte não documentado][compare-undocumented] |
-| Catálogo de modelos | ![Compatível][compare-supported] 300+ | ![Compatível][compare-supported] | ![Parcial ou via integração][compare-partial] | ![Parcial ou via integração][compare-partial] |
+| Catálogo de modelos | ![Compatível][compare-supported] 400+ | ![Compatível][compare-supported] | ![Parcial ou via integração][compare-partial] | ![Parcial ou via integração][compare-partial] |
 | Implantação de modelos pela interface web | ![Compatível][compare-supported] | ![Compatível][compare-supported] | ![Parcial ou via integração][compare-partial] | ![Suporte não documentado][compare-undocumented] |
 | Embeddings e reranking | ![Compatível][compare-supported] | ![Compatível][compare-supported] | ![Compatível][compare-supported] | ![Compatível][compare-supported] |
 | Geração de imagens e vídeos | ![Compatível][compare-supported] | ![Compatível][compare-supported] | ![Suporte não documentado][compare-undocumented] | ![Compatível][compare-supported] |
 | Reconhecimento e síntese de voz | ![Compatível][compare-supported] | ![Compatível][compare-supported] | ![Suporte não documentado][compare-undocumented] | ![Parcial ou via integração][compare-partial] |
+| APIs de decisão (escolha / sim-não / pontuação) | ![Compatível][compare-supported] | ![Compatível][compare-supported] | ![Suporte não documentado][compare-undocumented] | ![Compatível][compare-supported] |
+| Geração de malhas 3D a partir de imagem | ![Compatível][compare-supported] | ![Compatível][compare-supported] | ![Suporte não documentado][compare-undocumented] | ![Suporte não documentado][compare-undocumented] |
 
 ![][compare-supported] Compatível · ![][compare-partial] Parcial ou via integração · ![][compare-undocumented] Suporte não documentado
 
 <details>
 <summary>Escopo e fontes</summary>
 
-A comparação considera os recursos documentados das versões de código aberto. A compatibilidade com motores e hardware varia de acordo com o modelo. A separação entre CUDA e Metal requer um modelo e um par de motores compatíveis.
+A comparação considera os recursos documentados das versões de código aberto. A compatibilidade com motores e hardware varia de acordo com o modelo. A separação entre CUDA e Metal requer um modelo e um par de motores compatíveis. As linhas de decisão e 3D comparam as APIs de inferência integradas. Os modelos de decisão e 3D do Xinference e as APIs de decisão do Dynamo v1.7.0 são experimentais.
 
 O Xinference pode atender requisições com réplicas de motores diferentes em paralelo sob o mesmo ID de modelo. O LocalAI usa uma cadeia ordenada de failover sob um único nome de modelo e envia as requisições ao primeiro destino disponível. KServe e Dynamo podem encaminhar requisições entre implantações separadas. O reaproveitamento dos pesos na GPU se aplica a configurações compatíveis de vLLM e SGLang.
 
-- **Xinference** · [Catálogo de modelos](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [Backends](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [Inferência distribuída](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [Separação P/D entre CUDA e Metal](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html#nvidia-and-mlx-cross-engine-p-d) · [Motor por réplica](https://inference.readthedocs.io/en/latest/user_guide/launch.html#replica) · [Reconfiguração gradual](https://inference.readthedocs.io/en/latest/user_guide/launch.html#reconfigure-and-upgrade-running-models)
-- **LocalAI** · [Modelos e implantação](https://localai.io/docs/features/index.html) · [Backends e hardware](https://localai.io/docs/reference/index.print.html) · [Modo distribuído](https://localai.io/docs/features/distributed-mode/) · [Aliases e failover](https://localai.io/docs/features/model-failover/index.html)
-- **KServe** · [Implantação e hardware](https://kserve.github.io/website/docs/intro) · [Runtimes generativos integrados](https://kserve.github.io/website/docs/model-serving/generative-inference/overview) · [Catálogo do Kubeflow](https://www.kubeflow.org/docs/components/hub/installation/) · [Interface web do Kubeflow](https://www.kubeflow.org/docs/ecosystem/kserve/webapp/) · [Implantações canário](https://kserve.github.io/website/docs/model-serving/generative-inference/llmisvc/canary-rollout-observability)
-- **NVIDIA Dynamo** · [Implantação, hardware e motores](https://docs.dynamo.nvidia.com/dynamo) · [Receitas de implantação](https://docs.dynamo.nvidia.com/dynamo/recipes/browse) · [Geração de imagens, vídeos e voz](https://docs.dynamo.nvidia.com/dynamo/diffusion/overview) · [Embeddings e reranking](https://docs.dynamo.nvidia.com/dynamo/reference/releases/v1-6-0) · [Roteamento entre implantações](https://docs.dynamo.nvidia.com/dynamo/reference/components/global-router-configuration)
+- **Xinference** · [Catálogo de modelos](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [Backends](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [Inferência distribuída](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [Separação P/D entre CUDA e Metal](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html#nvidia-and-mlx-cross-engine-p-d) · [Motor por réplica](https://inference.readthedocs.io/en/latest/user_guide/launch.html#replica) · [Reconfiguração gradual](https://inference.readthedocs.io/en/latest/user_guide/launch.html#reconfigure-and-upgrade-running-models) · [Guia de modelos de decisão](https://inference.readthedocs.io/en/latest/models/model_abilities/decision.html) · [Guia de geração 3D](https://inference.readthedocs.io/en/latest/models/model_abilities/3d.html)
+- **LocalAI** · [Modelos e implantação](https://localai.io/docs/features/index.html) · [Backends e hardware](https://localai.io/docs/reference/index.print.html) · [Modo distribuído](https://localai.io/docs/features/distributed-mode/) · [Aliases e failover](https://localai.io/docs/features/model-failover/index.html) · [API de decisões](https://localai.io/docs/api/decisions/) · [Geração 3D](https://localai.io/docs/models/capabilities/vision/3d-generation/)
+- **KServe** · [Implantação e hardware](https://kserve.github.io/website/docs/intro) · [Runtimes generativos integrados](https://kserve.github.io/website/docs/model-serving/generative-inference/overview) · [Catálogo do Kubeflow](https://www.kubeflow.org/docs/components/hub/installation/) · [Interface web do Kubeflow](https://www.kubeflow.org/docs/ecosystem/kserve/webapp/) · [Implantações canário](https://kserve.github.io/website/docs/model-serving/generative-inference/llmisvc/canary-rollout-observability) · [Runtimes de inferência](https://kserve.github.io/website/docs/concepts/resources/servingruntime)
+- **NVIDIA Dynamo** · [Implantação, hardware e motores](https://docs.dynamo.nvidia.com/dynamo) · [Receitas de implantação](https://docs.dynamo.nvidia.com/dynamo/recipes/browse) · [Geração de imagens, vídeos e voz](https://docs.dynamo.nvidia.com/dynamo/diffusion/overview) · [Embeddings e reranking](https://docs.dynamo.nvidia.com/dynamo/reference/releases/v1-6-0) · [Roteamento entre implantações](https://docs.dynamo.nvidia.com/dynamo/reference/components/global-router-configuration) · [APIs de decisão (v1.7.0)](https://docs.dynamo.nvidia.com/dynamo/v1.7.0/reference/api/decisions)
 
 </details>
 

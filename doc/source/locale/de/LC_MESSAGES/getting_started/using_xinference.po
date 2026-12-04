@@ -765,3 +765,23 @@ msgstr "Xagent verwendet beim Wechsel der Instanz denselben Modellendpunkt. Mit 
 #: getting_started/using_xinference.rst:498
 msgid "If assistant setup or model selection reports an older serving process after a zero-downtime upgrade, relaunch that model with the current Xinference version."
 msgstr "Wenn die Einrichtung des Assistenten oder die Modellauswahl nach einem Upgrade ohne Unterbrechung einen älteren Modellprozess meldet, starten Sie das Modell mit der aktuellen Xinference-Version neu."
+
+#: ../../getting_started/using_xinference.rst:486
+msgid "For a regular Xinference startup with advanced authentication, an administrator can set up the assistant in **System Settings > AI Assistant**. Start a language model with tool calling and run a version of Xagent that supports automatic assistant setup. Enter the service URLs and Xagent administrator credentials, select the running model, and enable the assistant. Xinference uses the Xagent API to configure the Agent, MCP connector, and signed Widget. If Xagent has no administrator, Xinference initializes the account with the submitted credentials. The Xinference URL must be reachable under Xagent's network policy."
+msgstr "Wenn Xinference regulär mit erweiterter Authentifizierung gestartet wurde, können Administratoren den Assistenten unter **Systemeinstellungen > KI-Assistent** einrichten. Starten Sie ein Sprachmodell mit Tool-Aufrufen und eine Xagent-Version mit automatischer Assistenteneinrichtung. Geben Sie die Dienstadressen und Xagent-Administratorzugangsdaten ein, wählen Sie das laufende Modell und aktivieren Sie den Assistenten. Xinference richtet den Agenten, den MCP-Connector und das signierte Widget über die Xagent-API ein. Wenn noch kein Administrator existiert, wird das Konto mit den angegebenen Zugangsdaten eingerichtet. Die Xinference-URL muss gemäß der Xagent-Netzwerkrichtlinie erreichbar sein."
+
+#: ../../source/getting_started/using_xinference.rst:38
+msgid ""
+"To start Xagent and the dedicated assistant model automatically, use "
+":ref:`assistant_local`."
+msgstr ""
+"Informationen zum automatischen Start von Xagent und des Assistentenmodells "
+"finden Sie unter :ref:`assistant_local`."
+
+#: ../../source/getting_started/using_xinference.rst:433
+msgid ""
+"Xinference automatically launches the dedicated Qwen3.5 0.8B (Q4_K_M) model "
+"when the assistant starts."
+msgstr ""
+"Beim Start des Assistenten lädt Xinference automatisch das eigene Modell "
+"Qwen3.5 0.8B (Q4_K_M)."

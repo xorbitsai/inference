@@ -143,3 +143,11 @@ msgstr ""
 "Ein laufendes vLLM-Sprachmodell mit der Fähigkeit ``decision`` kann über "
 "``/v1/systemone`` auch reine Textfragen beantworten. Verwenden Sie die UID "
 "des laufenden Modells in der Anfrage."
+
+#: ../../source/models/model_abilities/decision.rst:46
+msgid "D3 on Apple Silicon uses ``mlx-decision`` 1.4.0 or newer and Python 3.12 or newer. Select MLX with ``pytorch`` and ``none`` to load the original BF16 checkpoint. Xinference installs ``mlx-decision`` in the model's virtual environment when it is enabled."
+msgstr "D3 auf Apple Silicon benötigt ``mlx-decision`` ab Version 1.4.0 und Python ab Version 3.12. Wählen Sie für den ursprünglichen BF16-Checkpoint die Engine MLX, das Format ``pytorch`` und die Quantisierung ``none``. Ist die virtuelle Modellumgebung aktiviert, installiert Xinference darin ``mlx-decision``."
+
+#: ../../source/models/model_abilities/decision.rst:122
+msgid "A replica processes one decision request at a time. Replica policy extensions can inspect engine load and move waiting requests to an idle replica."
+msgstr "Ein Replikat verarbeitet jeweils eine Entscheidungsanfrage. Erweiterungen für Replikatrichtlinien können die Engine-Auslastung prüfen und wartende Anfragen an ein freies Replikat weiterleiten."

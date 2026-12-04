@@ -29,6 +29,10 @@ Set ``XINFERENCE_START=0`` to install without starting. Use ``XINFERENCE_VERSION
 
 For releases with the AI Assistant, the installer also installs Xagent in a separate uv environment. Foreground startup and newly registered services start both components. The first setup on a clean data directory stores the generated administrator login in ``assistant/admin.json`` under ``XINFERENCE_HOME``. For an existing administrator, set ``XINFERENCE_ASSISTANT_ADMIN_USERNAME`` and ``XINFERENCE_ASSISTANT_ADMIN_PASSWORD`` when initializing the assistant. Set ``XINFERENCE_XAGENT_PACKAGE`` to pin a compatible Xagent version or use a candidate wheel. Set ``XINFERENCE_INSTALL_XAGENT=0`` to skip preparing Xagent.
 
+When the installer starts the assistant, Xinference automatically launches a
+dedicated Qwen3.5 0.8B (Q4_K_M) model. The first launch downloads the model weights
+if they are not cached.
+
 On Linux and Windows, ``XINFERENCE_BACKEND=auto`` selects PyTorch for the detected GPU driver or CPU. Override it with ``cpu``, ``cu128``, or another backend supported by uv. macOS uses its native PyTorch wheel. Recent PyTorch wheels require Apple Silicon; Intel Macs may resolve older dependencies or fail installation. Model virtual environments install engine dependencies on demand. Engine platform restrictions still apply, including Linux-only vLLM and Apple-Silicon-only MLX.
 
 To run without a persistent tool installation, use ``uvx``. This requires uv; the first invocation downloads the Python environment and dependencies::
@@ -283,11 +287,14 @@ Docker Compose deployment
 Starting with Xinference 5.0.0, we recommend Docker Compose with the AI Assistant
 for Docker deployments. This configuration starts Xinference and Xagent together.
 
+Xinference automatically launches the dedicated Qwen3.5 0.8B (Q4_K_M) model
+when the assistant starts.
+
 .. code-block:: bash
 
    git clone https://github.com/xorbitsai/inference.git
    cd inference/xinference/deploy/docker
-   docker compose -f docker-compose.yml -f docker-compose.assistant.yml up -d --build
+   docker compose -f docker-compose.yml -f docker-compose.assistant.yml up -d
 
 For CPU-only hosts, add ``-f docker-compose.cpu.yml`` before
 ``-f docker-compose.assistant.yml``. See :ref:`using_docker_compose` for

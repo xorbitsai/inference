@@ -2,7 +2,7 @@
 
 **Xinference（Xorbits Inference）は、オープンソースの分散推論プラットフォームです。**
 
-ローカルマシンから分散クラスターまで、異なる種類のハードウェアにモデルをデプロイして実行できます。言語、視覚、埋め込み、リランキング、画像、音声、動画、ワールド生成（実験的機能）向けに 300 以上の組み込みモデルを提供します。独自モデルの登録も可能で、Flexible タイプでは従来型の機械学習モデルも扱えます。Web UI でデプロイを管理し、OpenAI 互換 API、Python SDK、CLI からモデルを利用できます。
+ローカルマシンから分散クラスターまで、異なる種類のハードウェアにモデルをデプロイして実行できます。言語、視覚、埋め込み、リランキング、画像、音声、動画、意思決定モデル（実験的機能）、3D 生成（実験的機能）、ワールド生成（実験的機能）向けに 400 以上の組み込みモデルを提供します。独自モデルの登録も可能で、Flexible タイプでは従来型の機械学習モデルも扱えます。Web UI でデプロイを管理し、OpenAI 互換 API、Python SDK、CLI からモデルを利用できます。
 
 [クイックスタート](#クイックスタート) · [主な機能](#主な機能) · [プラットフォーム比較](#プラットフォーム比較) · [セルフホスティング](https://inference.readthedocs.io/en/latest/getting_started/installation.html) · [ドキュメント](https://inference.readthedocs.io/en/latest/) · [モデルカタログ](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [リリース](https://github.com/xorbitsai/inference/releases) · [Xinference Enterprise](https://xinference.co/enterprise.html)
 
@@ -25,9 +25,11 @@
 
 ## クイックスタート
 
+**Xinference 5.0 で AI アシスタントが追加されました。** ワンコマンドインストーラーと AI アシスタント付きの Docker Compose は、Xinference とともに Xagent を起動し、専用の Qwen3.5 0.8B（Q4_K_M）モデルを自動で読み込みます。 [5.0 の新機能](https://inference.readthedocs.io/ja/latest/getting_started/release_notes.html#release-5-0-overview)
+
 ### 1. サーバーを起動する
 
-初回起動時に、Xinference がモデルをダウンロードし、エンジンに必要な依存関係をインストールします。
+以下の pip の例では Xinference のみを起動します。
 
 ```bash
 pip install xinference
@@ -39,6 +41,8 @@ xinference-local --host 127.0.0.1
 ### 2. チャットモデルをデプロイする
 
 **Launch Model** で `qwen3.5` を検索し、デプロイ画面を開きます。**Recommend configuration** をクリックすると、ハードウェアに応じた設定が入力されます。内容を確認して **Deploy** をクリックします。
+
+初回起動時に、Xinference がモデルをダウンロードし、エンジンに必要な依存関係をインストールします。
 
 ![推奨設定を適用した Qwen3.5 のデプロイ画面全体](../assets/guide-launch-recommend-auto.webp)
 
@@ -65,7 +69,7 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 
 | 分野 | Xinference でできること |
 | --- | --- |
-| モデルカタログ | 言語、視覚、埋め込み、リランキング、画像、音声、動画、ワールド生成（実験的機能）向けに 300 以上の組み込みモデルを提供します。Flexible タイプの従来型機械学習モデルを含め、独自モデルも登録できます。 [モデルカタログ](https://inference.readthedocs.io/en/latest/models/builtin/index.html) |
+| モデルカタログ | 言語、視覚、埋め込み、リランキング、画像、音声、動画、意思決定モデル（実験的機能）、3D 生成（実験的機能）、ワールド生成（実験的機能）向けに 400 以上の組み込みモデルを提供します。Flexible タイプの従来型機械学習モデルを含め、独自モデルも登録できます。 [モデルカタログ](https://inference.readthedocs.io/en/latest/models/builtin/index.html) |
 | エンジンとハードウェア | 対応する LLM では vLLM、SGLang、TRT-LLM、Transformers、llama.cpp、MLX を選択できます。CPU、GPU、Apple Silicon、一部の MLU 構成への対応はエンジンによって異なります。 [推論バックエンド](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [MLU 対応](https://github.com/xorbitsai/inference/pull/3693) |
 | 分散推論 | 単一マシンで実行し、ワーカーやレプリカを追加できます。対応エンジンでは大型モデルを複数のワーカーで実行でき、対応構成では異なるハードウェアに Prefill と Decode を分離できます。 [分散推論](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [P/D 分離](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html) |
 | API とツール | OpenAI および Anthropic 互換のエンドポイントを提供し、対応モデルではストリーミングやツール呼び出しを利用できます。Web UI、CLI、Python SDK でデプロイと管理が可能です。 [クライアントガイド](https://inference.readthedocs.io/en/latest/user_guide/client_api.html) · [ツール呼び出し](https://inference.readthedocs.io/en/latest/models/model_abilities/tools.html) |
@@ -83,25 +87,27 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 | **CUDA と Metal をまたぐ Prefill/Decode** | ![対応][compare-supported] | ![公式文書に対応の記載なし][compare-undocumented] | ![公式文書に対応の記載なし][compare-undocumented] | ![公式文書に対応の記載なし][compare-undocumented] |
 | **同一モデル ID に異なるエンジンのレプリカを混在** | ![対応][compare-supported] | ![一部対応または追加連携が必要][compare-partial] | ![一部対応または追加連携が必要][compare-partial] | ![一部対応または追加連携が必要][compare-partial] |
 | **GPU 上の重みを再利用したレプリカの順次再設定** | ![対応][compare-supported] | ![公式文書に対応の記載なし][compare-undocumented] | ![公式文書に対応の記載なし][compare-undocumented] | ![公式文書に対応の記載なし][compare-undocumented] |
-| モデルカタログ | ![対応][compare-supported] 300+ | ![対応][compare-supported] | ![一部対応または追加連携が必要][compare-partial] | ![一部対応または追加連携が必要][compare-partial] |
+| モデルカタログ | ![対応][compare-supported] 400+ | ![対応][compare-supported] | ![一部対応または追加連携が必要][compare-partial] | ![一部対応または追加連携が必要][compare-partial] |
 | Web UI からモデルをデプロイ | ![対応][compare-supported] | ![対応][compare-supported] | ![一部対応または追加連携が必要][compare-partial] | ![公式文書に対応の記載なし][compare-undocumented] |
 | 埋め込みとリランキング | ![対応][compare-supported] | ![対応][compare-supported] | ![対応][compare-supported] | ![対応][compare-supported] |
 | 画像・動画生成 | ![対応][compare-supported] | ![対応][compare-supported] | ![公式文書に対応の記載なし][compare-undocumented] | ![対応][compare-supported] |
 | 音声認識と音声合成 | ![対応][compare-supported] | ![対応][compare-supported] | ![公式文書に対応の記載なし][compare-undocumented] | ![一部対応または追加連携が必要][compare-partial] |
+| 意思決定 API（選択／はい・いいえ／スコア） | ![対応][compare-supported] | ![対応][compare-supported] | ![公式文書に対応の記載なし][compare-undocumented] | ![対応][compare-supported] |
+| 画像からの 3D メッシュ生成 | ![対応][compare-supported] | ![対応][compare-supported] | ![公式文書に対応の記載なし][compare-undocumented] | ![公式文書に対応の記載なし][compare-undocumented] |
 
 ![][compare-supported] 対応 · ![][compare-partial] 一部対応または追加連携が必要 · ![][compare-undocumented] 公式文書に対応の記載なし
 
 <details>
 <summary>比較の範囲と出典</summary>
 
-オープンソース版の公式文書に記載された機能を比較しています。エンジンとハードウェアの対応はモデルによって異なります。CUDA と Metal 間の P/D 分離には、対応するモデルとエンジンの組み合わせが必要です。
+オープンソース版の公式文書に記載された機能を比較しています。エンジンとハードウェアの対応はモデルによって異なります。CUDA と Metal 間の P/D 分離には、対応するモデルとエンジンの組み合わせが必要です。意思決定と 3D の行は組み込みの推論 API を比較しています。Xinference の意思決定・3D モデルと Dynamo v1.7.0 の意思決定 API は実験的機能です。
 
 Xinference では、同一モデル ID の下で異なるエンジンのレプリカを同時に稼働させることができます。LocalAI では、単一のモデル名に優先順位付きのフェイルオーバーチェーンを設定し、最初に利用できる宛先へリクエストを送ります。KServe と Dynamo は別々のデプロイ間でリクエストをルーティングできます。GPU 上の重みの再利用は対応する vLLM と SGLang の構成が対象です。
 
-- **Xinference** · [モデルカタログ](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [バックエンド](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [分散推論](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [CUDA と Metal 間のクロスエンジン P/D](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html#nvidia-and-mlx-cross-engine-p-d) · [レプリカのエンジン指定](https://inference.readthedocs.io/en/latest/user_guide/launch.html#replica) · [順次再設定](https://inference.readthedocs.io/en/latest/user_guide/launch.html#reconfigure-and-upgrade-running-models)
-- **LocalAI** · [モデルとデプロイ](https://localai.io/docs/features/index.html) · [エンジンとハードウェア](https://localai.io/docs/reference/index.print.html) · [分散モード](https://localai.io/docs/features/distributed-mode/) · [エイリアスとフェイルオーバー](https://localai.io/docs/features/model-failover/index.html)
-- **KServe** · [デプロイとハードウェア](https://kserve.github.io/website/docs/intro) · [組み込みの生成ランタイム](https://kserve.github.io/website/docs/model-serving/generative-inference/overview) · [Kubeflow モデルカタログ](https://www.kubeflow.org/docs/components/hub/installation/) · [Kubeflow Web UI](https://www.kubeflow.org/docs/ecosystem/kserve/webapp/) · [カナリアデプロイ](https://kserve.github.io/website/docs/model-serving/generative-inference/llmisvc/canary-rollout-observability)
-- **NVIDIA Dynamo** · [デプロイ、ハードウェア、エンジン](https://docs.dynamo.nvidia.com/dynamo) · [デプロイレシピ](https://docs.dynamo.nvidia.com/dynamo/recipes/browse) · [画像・動画・音声生成](https://docs.dynamo.nvidia.com/dynamo/diffusion/overview) · [埋め込みとリランキング](https://docs.dynamo.nvidia.com/dynamo/reference/releases/v1-6-0) · [デプロイ間のルーティング](https://docs.dynamo.nvidia.com/dynamo/reference/components/global-router-configuration)
+- **Xinference** · [モデルカタログ](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [バックエンド](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [分散推論](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [CUDA と Metal 間のクロスエンジン P/D](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html#nvidia-and-mlx-cross-engine-p-d) · [レプリカのエンジン指定](https://inference.readthedocs.io/en/latest/user_guide/launch.html#replica) · [順次再設定](https://inference.readthedocs.io/en/latest/user_guide/launch.html#reconfigure-and-upgrade-running-models) · [意思決定モデルガイド](https://inference.readthedocs.io/en/latest/models/model_abilities/decision.html) · [3D 生成ガイド](https://inference.readthedocs.io/en/latest/models/model_abilities/3d.html)
+- **LocalAI** · [モデルとデプロイ](https://localai.io/docs/features/index.html) · [エンジンとハードウェア](https://localai.io/docs/reference/index.print.html) · [分散モード](https://localai.io/docs/features/distributed-mode/) · [エイリアスとフェイルオーバー](https://localai.io/docs/features/model-failover/index.html) · [意思決定 API](https://localai.io/docs/api/decisions/) · [3D 生成](https://localai.io/docs/models/capabilities/vision/3d-generation/)
+- **KServe** · [デプロイとハードウェア](https://kserve.github.io/website/docs/intro) · [組み込みの生成ランタイム](https://kserve.github.io/website/docs/model-serving/generative-inference/overview) · [Kubeflow モデルカタログ](https://www.kubeflow.org/docs/components/hub/installation/) · [Kubeflow Web UI](https://www.kubeflow.org/docs/ecosystem/kserve/webapp/) · [カナリアデプロイ](https://kserve.github.io/website/docs/model-serving/generative-inference/llmisvc/canary-rollout-observability) · [推論ランタイム](https://kserve.github.io/website/docs/concepts/resources/servingruntime)
+- **NVIDIA Dynamo** · [デプロイ、ハードウェア、エンジン](https://docs.dynamo.nvidia.com/dynamo) · [デプロイレシピ](https://docs.dynamo.nvidia.com/dynamo/recipes/browse) · [画像・動画・音声生成](https://docs.dynamo.nvidia.com/dynamo/diffusion/overview) · [埋め込みとリランキング](https://docs.dynamo.nvidia.com/dynamo/reference/releases/v1-6-0) · [デプロイ間のルーティング](https://docs.dynamo.nvidia.com/dynamo/reference/components/global-router-configuration) · [意思決定 API（v1.7.0）](https://docs.dynamo.nvidia.com/dynamo/v1.7.0/reference/api/decisions)
 
 </details>
 

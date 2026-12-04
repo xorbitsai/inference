@@ -20,7 +20,7 @@ import os
 from typing import TYPE_CHECKING, Annotated, Any, Dict, List, Literal, Optional
 
 from fastapi import Body, HTTPException, Request, Security
-from pydantic import BaseModel, Field, WithJsonSchema
+from pydantic import BaseModel, Field
 
 from ...core.observability_settings_store import (
     MAX_OTEL_SETTING_INT,
@@ -33,16 +33,12 @@ if TYPE_CHECKING:
     from ..restful_api import RESTfulAPI
 
 
-# FastAPI encodes OpenAPI bounds as floats. Describe this exact limit in text.
 OpenTelemetrySettingInt = Annotated[
     int,
-    Field(ge=1, le=MAX_OTEL_SETTING_INT),
-    WithJsonSchema(
-        {
-            "type": "integer",
-            "minimum": 1,
-            "description": f"Must be at most {MAX_OTEL_SETTING_INT}.",
-        }
+    Field(
+        ge=1,
+        le=MAX_OTEL_SETTING_INT,
+        description=f"Must be at most {MAX_OTEL_SETTING_INT}.",
     ),
 ]
 
@@ -109,8 +105,12 @@ async def _settings_operation(request: Request, operation: str, data=None):
         else:
             if has_oversized_otel_ints(settings.get("opentelemetry", {})):
                 store = request.app.state.observability_settings_store
-                # Match the local store's fallback for an invalid saved section.
-                return {**settings, **store.public_dict(store.get_startup())}
+                return {
+                    **settings,
+                    "opentelemetry": store.replace_oversized_ints(
+                        settings["opentelemetry"]
+                    ),
+                }
             return settings
     store = request.app.state.observability_settings_store
     if operation == "get":

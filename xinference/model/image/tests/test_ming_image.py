@@ -23,6 +23,7 @@ from ..ming_image import MingImageModel
         ("Ming-Image-0.1-Design", ["text2image", "image2image"], 1.0),
         ("Ming-Image-0.1-Design-Layer", ["image2image"], 2.0),
         ("Ming-Image-0.2-Design", ["text2image"], 1.0),
+        ("Ming-Image-0.2-Design-Layer", ["image2image"], 2.0),
     ],
 )
 def test_ming_image_catalog(name, abilities, cfg):
@@ -38,6 +39,8 @@ def test_ming_image_catalog(name, abilities, cfg):
         assert spec.model_ability == abilities
         assert spec.default_generate_config["num_inference_steps"] == 12
         assert spec.default_generate_config["guidance_scale"] == cfg
+        if name.endswith("-Layer"):
+            assert spec.default_generate_config["resolution"] == 1024
         assert (
             'flash-attn==2.8.3 ; #engine# == "diffusers" and sys_platform == '
             '"linux" and platform_machine == "x86_64"' in spec.virtualenv.packages
@@ -64,7 +67,14 @@ def _spec(name):
     )
 
 
-def test_ming_image_load_uses_upstream_contract(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "name,task",
+    [
+        ("Ming-Image-0.1-Design", "text-to-image"),
+        ("Ming-Image-0.2-Design-Layer", "layer-decompose"),
+    ],
+)
+def test_ming_image_load_uses_upstream_contract(monkeypatch, tmp_path, name, task):
     from .. import ming_image
 
     calls = {}
@@ -72,6 +82,7 @@ def test_ming_image_load_uses_upstream_contract(monkeypatch, tmp_path):
     class Profile:
         def validate_task(self, task, **kwargs):
             calls["task"] = task
+            calls["has_reference_image"] = kwargs["has_reference_image"]
 
     upstream = SimpleNamespace(
         load_checkpoint_capabilities=lambda path: Profile(),
@@ -89,12 +100,11 @@ def test_ming_image_load_uses_upstream_contract(monkeypatch, tmp_path):
         return upstream
 
     monkeypatch.setattr(ming_image.importlib, "import_module", import_upstream)
-    model = MingImageModel(
-        "ming", str(tmp_path), _spec("Ming-Image-0.1-Design"), torch_dtype="bfloat16"
-    )
+    model = MingImageModel("ming", str(tmp_path), _spec(name), torch_dtype="bfloat16")
     model.load()
 
-    assert calls["task"] == "text-to-image"
+    assert calls["task"] == task
+    assert calls["has_reference_image"] is (task == "layer-decompose")
     assert calls["args"].device == "cuda:0"
     assert calls["args"].attn_implementation == "eager"
     assert model._dtype == torch.bfloat16
@@ -187,6 +197,7 @@ def _require_ming_image_attention_dependencies():
     [
         ("Ming-Image-0.1-Design", "image-edit", 1),
         ("Ming-Image-0.1-Design-Layer", "layer-decompose", 2),
+        ("Ming-Image-0.2-Design-Layer", "layer-decompose", 2),
     ],
 )
 def test_ming_image_edit_outputs(monkeypatch, name, expected_task, expected_count):
@@ -231,7 +242,10 @@ def test_ming_image_edit_outputs(monkeypatch, name, expected_task, expected_coun
         seed=7,
     )
     assert len(images) == expected_count
+    if expected_task == "layer-decompose":
+        assert all(image.mode == "RGBA" for image in images)
     assert calls[0]["task"] == expected_task
+    assert calls[0]["num_layers"] == expected_count
     assert calls[0]["prompt"] == "Decompose this image into 2 layers."
     assert calls[0]["resolution"] == 1024
     assert calls[0].get("width") is None

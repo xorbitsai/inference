@@ -108,6 +108,7 @@ celerybeat.pid
 # Environments
 .env
 offline.env
+/xinference/deploy/docker/xagent.env
 .venv
 .inference_home
 env/

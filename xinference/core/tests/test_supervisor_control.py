@@ -12,6 +12,7 @@ import xoscar as xo
 
 from xinference import extensions
 
+from .. import system_settings_store
 from ..control_session import CONTROL_CONTEXT_KEY, ControlSessionRejected
 from ..model import ModelActor
 from ..replica_config import DeviceConfig, ReplicaConfig
@@ -1095,6 +1096,23 @@ async def test_extension_port_only_applies_requested_local_primitives():
     owner._upgrade_state.resume.assert_called_once()
     port.close_admission()
     assert not port.status()["ready"]
+
+
+def test_control_port_restores_legacy_system_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, _, port = controlled_owner()
+    apply = Mock()
+    monkeypatch.setattr(system_settings_store, "apply_system_settings", apply)
+    expected = system_settings_store.get_system_settings_from_environment(
+        {"XINFERENCE_DOWNLOAD_MAX_ATTEMPTS": "7"}
+    ).to_dict()
+
+    port.restore_settings({**expected, "model_download_workers": 2**64})
+
+    assert port.settings() == expected
+    apply.assert_called_once()
+    assert apply.call_args.args[0].to_dict() == expected
 
 
 @pytest.mark.asyncio

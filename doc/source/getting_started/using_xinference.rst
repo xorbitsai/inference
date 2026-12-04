@@ -35,6 +35,9 @@ To start a local instance of Xinference, run the following command:
       INFO     Starting Xinference at endpoint: http://0.0.0.0:9997
       INFO     Uvicorn running on http://0.0.0.0:9997 (Press CTRL+C to quit)
 
+To start Xagent and the dedicated assistant model automatically, use
+:ref:`assistant_local`.
+
 .. note::
   By default, Xinference uses ``<HOME>/.xinference`` as home path to store necessary files such as logs and models,
   where ``<HOME>`` is the home path of current user.
@@ -427,6 +430,9 @@ Install an assistant-compatible Xagent build with its bundled web UI and make th
 
    xinference-local --with-assistant
 
+Xinference automatically launches the dedicated Qwen3.5 0.8B (Q4_K_M) model
+when the assistant starts.
+
 On first use, enter the Xinference administrator credentials in the terminal. For
 unattended setup, set ``XINFERENCE_ASSISTANT_ADMIN_USERNAME`` and
 ``XINFERENCE_ASSISTANT_ADMIN_PASSWORD``. The launcher loads the assistant model and
@@ -482,6 +488,8 @@ Set ``model.worker_ip`` to select a Worker, ``xinference_url`` for the address
 Xagent uses to reach Xinference, and ``xagent_widget_url`` when the Widget has
 its own public address. Run setup again with the same binding file and endpoints
 to reuse the resources.
+
+For a regular Xinference startup with advanced authentication, an administrator can set up the assistant in **System Settings > AI Assistant**. Start a language model with tool calling and run a version of Xagent that supports automatic assistant setup. Enter the service URLs and Xagent administrator credentials, select the running model, and enable the assistant. Xinference uses the Xagent API to configure the Agent, MCP connector, and signed Widget. If Xagent has no administrator, Xinference initializes the account with the submitted credentials. The Xinference URL must be reachable under Xagent's network policy.
 
 After setup, open **System Settings > AI Assistant** as an administrator. The
 default model is Qwen3.5 0.8B (Q4_K_M). You can also select a running language

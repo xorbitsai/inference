@@ -2,7 +2,7 @@
 
 **Xinference（Xorbits Inference）是開放原始碼的分散式推論平台。**
 
-從本機到分散式叢集，都能在異質硬體上部署和執行模型。Xinference 內建 300 多個模型，涵蓋語言、視覺、嵌入、重排序、影像、音訊、影片與世界生成（實驗性）。也可註冊自己的模型，並透過 Flexible 類型執行傳統機器學習模型。使用 Web UI 管理部署，並透過相容 OpenAI 的 API、Python SDK 或 CLI 呼叫模型。
+從本機到分散式叢集，都能在異質硬體上部署和執行模型。Xinference 內建 400 多個模型，涵蓋語言、視覺、嵌入、重排序、影像、音訊、影片、決策模型（Decision，實驗性）、3D 生成（實驗性）與世界生成（實驗性）。也可註冊自己的模型，並透過 Flexible 類型執行傳統機器學習模型。使用 Web UI 管理部署，並透過相容 OpenAI 的 API、Python SDK 或 CLI 呼叫模型。
 
 [快速入門](#快速入門) · [主要功能](#主要功能) · [平台比較](#平台比較) · [自行託管](https://inference.readthedocs.io/en/latest/getting_started/installation.html) · [文件](https://inference.readthedocs.io/en/latest/) · [模型目錄](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [版本紀錄](https://github.com/xorbitsai/inference/releases) · [Xinference Enterprise](https://xinference.co/enterprise.html)
 
@@ -25,9 +25,11 @@
 
 ## 快速入門
 
+**Xinference 5.0 新增 AI 助理。** 一鍵安裝和搭配 AI 助理的 Docker Compose 部署會隨 Xinference 啟動 Xagent，並自動載入專用的 Qwen3.5 0.8B（Q4_K_M）模型。 [查看 5.0 新功能](https://inference.readthedocs.io/zh-tw/latest/getting_started/release_notes.html#release-5-0-overview)
+
 ### 1. 啟動服務
 
-首次部署時，Xinference 會下載模型，並視需要安裝所選引擎的相依套件。
+下列 pip 範例只會啟動 Xinference。
 
 ```bash
 pip install xinference
@@ -39,6 +41,8 @@ xinference-local --host 127.0.0.1
 ### 2. 部署聊天模型
 
 在 **Launch Model（啟動模型）** 中搜尋 `qwen3.5` 並開啟部署表單。點選 **Recommend configuration（推薦配置）**，讓 Xinference 依據硬體填入建議設定。確認後點選 **Deploy（部署）**。
+
+首次部署時，Xinference 會下載模型，並視需要安裝所選引擎的相依套件。
 
 ![套用建議設定後的完整 Qwen3.5 部署表單](../assets/guide-launch-recommend-auto.webp)
 
@@ -65,7 +69,7 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 
 | 類別 | Xinference 支援的功能 |
 | --- | --- |
-| 模型目錄 | 內建 300 多個模型，涵蓋語言、視覺、嵌入、重排序、影像、音訊、影片與世界生成（實驗性）。支援註冊自訂模型，包括透過 Flexible 類型執行的傳統機器學習模型。 [模型目錄](https://inference.readthedocs.io/en/latest/models/builtin/index.html) |
+| 模型目錄 | 內建 400 多個模型，涵蓋語言、視覺、嵌入、重排序、影像、音訊、影片、決策模型（Decision，實驗性）、3D 生成（實驗性）與世界生成（實驗性）。支援註冊自訂模型，包括透過 Flexible 類型執行的傳統機器學習模型。 [模型目錄](https://inference.readthedocs.io/en/latest/models/builtin/index.html) |
 | 引擎與硬體 | 大型語言模型可依支援情況使用 vLLM、SGLang、TRT-LLM、Transformers、llama.cpp 或 MLX。CPU、GPU、Apple Silicon 與部分 MLU 組態的支援範圍依引擎而異。 [推論後端](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [MLU 支援](https://github.com/xorbitsai/inference/pull/3693) |
 | 分散式推論 | 可從單機開始，加入 Worker 和模型副本，或讓大型模型透過支援的引擎跨 Worker 執行。相容的部署可在異質硬體上分離 Prefill 和 Decode。 [分散式推論](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [P/D 分離](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html) |
 | API 與工具 | 提供相容 OpenAI 和 Anthropic 的端點，依模型支援串流和工具呼叫。透過 Web UI、CLI 或 Python SDK 部署和管理模型。 [用戶端指南](https://inference.readthedocs.io/en/latest/user_guide/client_api.html) · [工具呼叫](https://inference.readthedocs.io/en/latest/models/model_abilities/tools.html) |
@@ -83,25 +87,27 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 | **CUDA ↔ Metal 異質 P/D** | ![支援][compare-supported] | ![官方文件未列出支援][compare-undocumented] | ![官方文件未列出支援][compare-undocumented] | ![官方文件未列出支援][compare-undocumented] |
 | **同一模型 ID 混用不同引擎的副本** | ![支援][compare-supported] | ![部分支援或需要整合][compare-partial] | ![部分支援或需要整合][compare-partial] | ![部分支援或需要整合][compare-partial] |
 | **重複使用 GPU 權重並逐一更新副本設定** | ![支援][compare-supported] | ![官方文件未列出支援][compare-undocumented] | ![官方文件未列出支援][compare-undocumented] | ![官方文件未列出支援][compare-undocumented] |
-| 模型目錄 | ![支援][compare-supported] 300+ | ![支援][compare-supported] | ![部分支援或需要整合][compare-partial] | ![部分支援或需要整合][compare-partial] |
+| 模型目錄 | ![支援][compare-supported] 400+ | ![支援][compare-supported] | ![部分支援或需要整合][compare-partial] | ![部分支援或需要整合][compare-partial] |
 | 模型部署 Web UI | ![支援][compare-supported] | ![支援][compare-supported] | ![部分支援或需要整合][compare-partial] | ![官方文件未列出支援][compare-undocumented] |
 | 嵌入與重排序 | ![支援][compare-supported] | ![支援][compare-supported] | ![支援][compare-supported] | ![支援][compare-supported] |
 | 影像與影片生成 | ![支援][compare-supported] | ![支援][compare-supported] | ![官方文件未列出支援][compare-undocumented] | ![支援][compare-supported] |
 | 語音辨識與合成 | ![支援][compare-supported] | ![支援][compare-supported] | ![官方文件未列出支援][compare-undocumented] | ![部分支援或需要整合][compare-partial] |
+| 決策 API（選擇／是否／評分） | ![支援][compare-supported] | ![支援][compare-supported] | ![官方文件未列出支援][compare-undocumented] | ![支援][compare-supported] |
+| 影像轉 3D 網格 | ![支援][compare-supported] | ![支援][compare-supported] | ![官方文件未列出支援][compare-undocumented] | ![官方文件未列出支援][compare-undocumented] |
 
 ![][compare-supported] 支援 · ![][compare-partial] 部分支援或需要整合 · ![][compare-undocumented] 官方文件未列出支援
 
 <details>
 <summary>比較範圍與來源</summary>
 
-以開放原始碼版本的官方文件為準。引擎與硬體支援情況依模型而異。CUDA ↔ Metal 異質 P/D 需要相容的模型與引擎組合。
+以開放原始碼版本的官方文件為準。引擎與硬體支援情況依模型而異。CUDA ↔ Metal 異質 P/D 需要相容的模型與引擎組合。決策與 3D 兩列依內建服務介面比較。Xinference 的決策模型、3D 模型及 Dynamo v1.7.0 的決策 API 均為實驗性功能。
 
 Xinference 支援不同引擎的副本在同一模型 ID 下同時提供服務。LocalAI 在同一模型名稱下設定有順序的容錯移轉鏈，將請求送往第一個可用的目標。KServe 和 Dynamo 可在獨立部署之間路由。GPU 權重重複使用適用於支援的 vLLM 和 SGLang 組態。
 
-- **Xinference** · [模型目錄](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [推論後端](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [分散式推論](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [CUDA 與 Metal 跨引擎 P/D](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html#nvidia-and-mlx-cross-engine-p-d) · [為副本指定引擎](https://inference.readthedocs.io/en/latest/user_guide/launch.html#replica) · [逐一更新副本設定](https://inference.readthedocs.io/en/latest/user_guide/launch.html#reconfigure-and-upgrade-running-models)
-- **LocalAI** · [模型與部署功能](https://localai.io/docs/features/index.html) · [引擎與硬體](https://localai.io/docs/reference/index.print.html) · [分散式模式](https://localai.io/docs/features/distributed-mode/) · [別名與容錯移轉](https://localai.io/docs/features/model-failover/index.html)
-- **KServe** · [部署與硬體](https://kserve.github.io/website/docs/intro) · [內建生成式執行環境](https://kserve.github.io/website/docs/model-serving/generative-inference/overview) · [Kubeflow 模型目錄](https://www.kubeflow.org/docs/components/hub/installation/) · [Kubeflow Web UI](https://www.kubeflow.org/docs/ecosystem/kserve/webapp/) · [漸進式部署](https://kserve.github.io/website/docs/model-serving/generative-inference/llmisvc/canary-rollout-observability)
-- **NVIDIA Dynamo** · [部署、硬體與引擎](https://docs.dynamo.nvidia.com/dynamo) · [部署範例](https://docs.dynamo.nvidia.com/dynamo/recipes/browse) · [影像、影片與語音生成](https://docs.dynamo.nvidia.com/dynamo/diffusion/overview) · [嵌入與重排序](https://docs.dynamo.nvidia.com/dynamo/reference/releases/v1-6-0) · [跨部署路由](https://docs.dynamo.nvidia.com/dynamo/reference/components/global-router-configuration)
+- **Xinference** · [模型目錄](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [推論後端](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [分散式推論](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [CUDA 與 Metal 跨引擎 P/D](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html#nvidia-and-mlx-cross-engine-p-d) · [為副本指定引擎](https://inference.readthedocs.io/en/latest/user_guide/launch.html#replica) · [逐一更新副本設定](https://inference.readthedocs.io/en/latest/user_guide/launch.html#reconfigure-and-upgrade-running-models) · [決策模型指南](https://inference.readthedocs.io/en/latest/models/model_abilities/decision.html) · [3D 模型指南](https://inference.readthedocs.io/en/latest/models/model_abilities/3d.html)
+- **LocalAI** · [模型與部署功能](https://localai.io/docs/features/index.html) · [引擎與硬體](https://localai.io/docs/reference/index.print.html) · [分散式模式](https://localai.io/docs/features/distributed-mode/) · [別名與容錯移轉](https://localai.io/docs/features/model-failover/index.html) · [決策 API](https://localai.io/docs/api/decisions/) · [3D 生成](https://localai.io/docs/models/capabilities/vision/3d-generation/)
+- **KServe** · [部署與硬體](https://kserve.github.io/website/docs/intro) · [內建生成式執行環境](https://kserve.github.io/website/docs/model-serving/generative-inference/overview) · [Kubeflow 模型目錄](https://www.kubeflow.org/docs/components/hub/installation/) · [Kubeflow Web UI](https://www.kubeflow.org/docs/ecosystem/kserve/webapp/) · [漸進式部署](https://kserve.github.io/website/docs/model-serving/generative-inference/llmisvc/canary-rollout-observability) · [服務執行環境](https://kserve.github.io/website/docs/concepts/resources/servingruntime)
+- **NVIDIA Dynamo** · [部署、硬體與引擎](https://docs.dynamo.nvidia.com/dynamo) · [部署範例](https://docs.dynamo.nvidia.com/dynamo/recipes/browse) · [影像、影片與語音生成](https://docs.dynamo.nvidia.com/dynamo/diffusion/overview) · [嵌入與重排序](https://docs.dynamo.nvidia.com/dynamo/reference/releases/v1-6-0) · [跨部署路由](https://docs.dynamo.nvidia.com/dynamo/reference/components/global-router-configuration) · [決策 API（v1.7.0）](https://docs.dynamo.nvidia.com/dynamo/v1.7.0/reference/api/decisions)
 
 </details>
 

@@ -33,6 +33,9 @@ from filelock import FileLock
 logger = logging.getLogger(__name__)
 
 SYSTEM_SETTINGS_VERSION = 1
+# Settings integers must round-trip through JavaScript numbers in the Web UI.
+MAX_SETTINGS_INT = 2**53 - 1
+MAX_DOWNLOAD_SETTING_INT = MAX_SETTINGS_INT
 TOKEN_MASK = "********"
 DOWNLOAD_SOURCES = {
     "auto",
@@ -51,6 +54,7 @@ ENV_DOWNLOAD_MAX_ATTEMPTS = "XINFERENCE_DOWNLOAD_MAX_ATTEMPTS"
 ENV_HUB_DETECT_TIMEOUT = "XINFERENCE_HUB_DETECT_TIMEOUT"
 ENV_MODEL_DOWNLOAD_WORKERS = "XINFERENCE_MODEL_DOWNLOAD_WORKERS"
 
+_INT_DEFAULTS = {"download_max_attempts": 3, "model_download_workers": 2}
 _file_locks: Dict[str, threading.RLock] = {}
 _file_locks_lock = threading.Lock()
 
@@ -141,6 +145,17 @@ def write_or_remove_system_settings_document(
         pass
 
 
+def normalize_legacy_system_settings(settings: Mapping[str, Any]) -> Dict[str, Any]:
+    """Use field defaults for oversized integers in legacy settings."""
+    defaults = {
+        field: default
+        for field, default in _INT_DEFAULTS.items()
+        if isinstance(value := settings.get(field), int)
+        and value > MAX_DOWNLOAD_SETTING_INT
+    }
+    return {**settings, **defaults}
+
+
 @dataclass(frozen=True)
 class SystemSettings:
     download_source: str
@@ -153,6 +168,11 @@ class SystemSettings:
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
+
+    @classmethod
+    def from_legacy_dict(cls, data: Mapping[str, Any]) -> "SystemSettings":
+        """Use field defaults for oversized integers from an older process."""
+        return cls.from_dict(normalize_legacy_system_settings(data))
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "SystemSettings":
@@ -188,6 +208,10 @@ class SystemSettings:
             or download_max_attempts < 1
         ):
             raise ValueError("download_max_attempts must be an integer greater than 0")
+        if download_max_attempts > MAX_DOWNLOAD_SETTING_INT:
+            raise ValueError(
+                f"download_max_attempts must not exceed {MAX_DOWNLOAD_SETTING_INT}"
+            )
 
         hub_detect_timeout = data["hub_detect_timeout"]
         if isinstance(hub_detect_timeout, bool) or not isinstance(
@@ -207,6 +231,10 @@ class SystemSettings:
             or model_download_workers < 1
         ):
             raise ValueError("model_download_workers must be an integer greater than 0")
+        if model_download_workers > MAX_DOWNLOAD_SETTING_INT:
+            raise ValueError(
+                f"model_download_workers must not exceed {MAX_DOWNLOAD_SETTING_INT}"
+            )
 
         return cls(
             download_source=download_source,
@@ -341,7 +369,7 @@ class SystemSettingsStore:
         except (TypeError, ValueError):
             logger.warning("Invalid %s value; using default %s", name, default)
             return default
-        if value < 1:
+        if not 1 <= value <= MAX_DOWNLOAD_SETTING_INT:
             logger.warning("Invalid %s value; using default %s", name, default)
             return default
         return value
@@ -378,13 +406,17 @@ class SystemSettingsStore:
             ).strip(),
             pip_index_url=environ.get(ENV_PIP_INDEX_URL, "").strip(),
             download_max_attempts=cls._parse_positive_int(
-                environ, ENV_DOWNLOAD_MAX_ATTEMPTS, 3
+                environ,
+                ENV_DOWNLOAD_MAX_ATTEMPTS,
+                _INT_DEFAULTS["download_max_attempts"],
             ),
             hub_detect_timeout=cls._parse_positive_float(
                 environ, ENV_HUB_DETECT_TIMEOUT, 3.0
             ),
             model_download_workers=cls._parse_positive_int(
-                environ, ENV_MODEL_DOWNLOAD_WORKERS, 2
+                environ,
+                ENV_MODEL_DOWNLOAD_WORKERS,
+                _INT_DEFAULTS["model_download_workers"],
             ),
         )
 
@@ -401,7 +433,7 @@ class SystemSettingsStore:
             if unknown:
                 raise ValueError(f"Unknown system setting fields: {sorted(unknown)}")
             startup_settings.update(settings)
-            return SystemSettings.from_dict(startup_settings)
+            return SystemSettings.from_legacy_dict(startup_settings)
         except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
             logger.warning(
                 "Ignoring invalid system settings file %s: %s", self._path, exc

@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# CI: linux
+
 import json
 import os
 import shutil
@@ -405,24 +407,27 @@ def test_register_fault_embedding():
 
 
 def test_convert_ids_to_tokens():
-    from ..core import create_embedding_model_instance
+    from tokenizers import Tokenizer, models
+    from transformers import PreTrainedTokenizerFast
 
-    model_path = CacheManager(TEST_MODEL_SPEC_FROM_MODELSCOPE).cache()
-    model = create_embedding_model_instance(
-        "mock",
-        "bge-small-zh-v1.5",
-        "sentence_transformers",
-        model_path=model_path,
+    from ..sentence_transformers.core import SentenceTransformerEmbeddingModel
+
+    vocab = {token: index for index, token in enumerate(["[UNK]", *"ｘｉｎｆberp"])}
+    model = SentenceTransformerEmbeddingModel(
+        "mock", "/unused", TEST_MODEL_SPEC_FROM_MODELSCOPE
     )
-    model.load()
+    # Token conversion needs a tokenizer and a loaded-model marker.
+    model._model = object()
+    model._tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=Tokenizer(models.WordLevel(vocab, unk_token="[UNK]")),
+        unk_token="[UNK]",
+    )
 
-    ids = [[8074, 8059, 8064, 8056], [144, 147, 160, 160, 158]]
+    ids = [[1, 2, 3, 4], [5, 6, 7, 7, 8]]
     tokens = model.convert_ids_to_tokens(ids)
 
     assert isinstance(tokens, list)
     assert tokens == [["ｘ", "ｉ", "ｎ", "ｆ"], ["b", "e", "r", "r", "p"]]
-
-    shutil.rmtree(model_path, ignore_errors=True)
 
 
 def test_register_builtin_model_is_idempotent():

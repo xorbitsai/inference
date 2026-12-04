@@ -28,11 +28,12 @@ import {
   Database,
   ArrowUpCircle,
 } from 'lucide-react';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 
 import { useI18n } from '@/contexts/i18n-context';
 import { useGlobal } from '@/contexts/global-context';
-import { getAccessToken, removeAuthTokens } from '@/lib/auth-storage';
+import { getAuthSnapshot, isAuthStorageEvent, removeAuthTokens } from '@/lib/auth-storage';
+import { withAuthMutation } from '@/lib/auth-refresh-lock';
 import { ChangePasswordDialog } from '@/components/pages/login/change-password-dialog';
 import { navigationExtensions, navigationGroupExtensions } from '@/lib/ui-extensions';
 import { cn, decodeJwtPayload } from '@/lib/utils';
@@ -153,6 +154,7 @@ const NavGroupSection: FC<NavGroup & { collapsed: boolean; showDivider: boolean 
 };
 
 export function Sidebar() {
+  const router = useRouter();
   const { t, locale } = useI18n();
   const [collapsed, setCollapsed] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
@@ -203,7 +205,39 @@ export function Sidebar() {
   }, [showLoginOut, token]);
 
   useEffect(() => {
-    setToken(getAccessToken());
+    let session = getAuthSnapshot().session;
+    const syncIdentity = () => {
+      const current = getAuthSnapshot();
+      if (current.session !== session) {
+        session = current.session;
+        setPasswordOpen(false);
+      }
+      setToken(current.accessToken);
+    };
+    const syncVisibleIdentity = () => {
+      if (document.visibilityState === 'visible') syncIdentity();
+    };
+    let active = true;
+    const syncSharedIdentity = (event: StorageEvent) => {
+      if (!isAuthStorageEvent(event)) return;
+      void withAuthMutation(() => {
+        if (active) syncIdentity();
+      }).catch(() => {
+        if (active) syncIdentity();
+      });
+    };
+    syncIdentity();
+    window.addEventListener('storage', syncSharedIdentity);
+    window.addEventListener('focus', syncIdentity);
+    window.addEventListener('xinference-auth-change', syncIdentity);
+    document.addEventListener('visibilitychange', syncVisibleIdentity);
+    return () => {
+      active = false;
+      window.removeEventListener('storage', syncSharedIdentity);
+      window.removeEventListener('focus', syncIdentity);
+      window.removeEventListener('xinference-auth-change', syncIdentity);
+      document.removeEventListener('visibilitychange', syncVisibleIdentity);
+    };
   }, []);
 
   const navGroups = useMemo<NavGroup[]>(() => {
@@ -541,8 +575,16 @@ export function Sidebar() {
           userId={Number(decodeJwtPayload(token ?? '')?.user_id)}
           forced={false}
           onCancel={() => setPasswordOpen(false)}
-          onChanged={() => {
-            removeAuthTokens();
+          onChanged={async (session) => {
+            try {
+              if (!(await removeAuthTokens({ session }, 'session'))) return;
+            } catch {
+              // Cleanup can fail after the server commits. Recover only this login.
+              if (getAuthSnapshot().session === session) {
+                router.replace('/login?reauthenticate=' + encodeURIComponent(session ?? ''));
+              }
+              return;
+            }
             window.location.assign('/login');
           }}
         />

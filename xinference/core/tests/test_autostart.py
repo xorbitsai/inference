@@ -975,18 +975,16 @@ async def test_health_check_releases_abandoned_handoff_without_autostart(
     )
     owner._worker_ownership = worker_registry.WorkerOwnership(registry.path)
 
-    check = asyncio.create_task(owner._check_dead_nodes())
-    try:
-        for _ in range(100):
-            if source not in owner._worker_ownership.pending:
-                break
-            await asyncio.sleep(0.01)
-        assert source not in worker_registry.WorkerOwnership(registry.path).pending
-        owner._schedule_autostart.assert_called_once()
-    finally:
-        check.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await check
+    # Inspect the result after the whole iteration, including the wakeup.
+    with patch(
+        "xinference.core.supervisor.asyncio.sleep",
+        AsyncMock(side_effect=_StopCheckLoop),
+    ):
+        with pytest.raises(_StopCheckLoop):
+            await asyncio.wait_for(owner._check_dead_nodes(), 5)
+
+    assert source not in worker_registry.WorkerOwnership(registry.path).pending
+    owner._schedule_autostart.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -1038,7 +1036,6 @@ async def test_hung_handoff_status_update_does_not_stop_other_worker_checks(
     )
     owner._worker_ownership = registry
     monkeypatch.setattr(worker_handoff, "worker_handoff_process_exited", lambda _: True)
-    monkeypatch.setattr(worker_registry, "XINFERENCE_HEALTH_CHECK_TIMEOUT", 0.02)
 
     attempted = []
     cancelled = asyncio.Queue()
@@ -1054,22 +1051,26 @@ async def test_hung_handoff_status_update_does_not_stop_other_worker_checks(
 
     owner._status_guard_ref.update_instance_info = update
 
-    with patch(
-        "xinference.core.supervisor.asyncio.sleep",
-        AsyncMock(side_effect=_StopCheckLoop),
-    ):
-        with pytest.raises(_StopCheckLoop):
-            await asyncio.wait_for(owner._check_dead_nodes(), 1)
+    # Shorten only the scans exercising cancellation. The final scan has to
+    # persist both removals within a normal health-check budget.
+    with monkeypatch.context() as timing:
+        timing.setattr(worker_registry, "XINFERENCE_HEALTH_CHECK_TIMEOUT", 0.1)
+        with patch(
+            "xinference.core.supervisor.asyncio.sleep",
+            AsyncMock(side_effect=_StopCheckLoop),
+        ):
+            with pytest.raises(_StopCheckLoop):
+                await asyncio.wait_for(owner._check_dead_nodes(), 5)
 
-    assert attempted == ["counter"]
-    assert await asyncio.wait_for(cancelled.get(), 1) == "counter"
-    assert other not in owner._worker_address_to_worker
-    assert source in worker_registry.WorkerOwnership(registry.path).pending
+        assert attempted == ["counter"]
+        assert await asyncio.wait_for(cancelled.get(), 5) == "counter"
+        assert other not in owner._worker_address_to_worker
+        assert source in worker_registry.WorkerOwnership(registry.path).pending
 
-    await owner._check_abandoned_worker_handoffs()
-    assert attempted == ["counter", "second"]
-    assert await asyncio.wait_for(cancelled.get(), 1) == "second"
-    assert set(registry.pending) == {source, second}
+        await owner._check_abandoned_worker_handoffs()
+        assert attempted == ["counter", "second"]
+        assert await asyncio.wait_for(cancelled.get(), 5) == "second"
+        assert set(registry.pending) == {source, second}
 
     owner._status_guard_ref.update_instance_info = AsyncMock()
     await owner._check_abandoned_worker_handoffs()

@@ -50,6 +50,7 @@ export enum ModelType {
 export enum ModelAbility {
   Generate = 'generate',
   Chat = 'chat',
+  Decision = 'decision',
   Vision = 'vision',
   Tools = 'tools',
   Reasoning = 'reasoning',

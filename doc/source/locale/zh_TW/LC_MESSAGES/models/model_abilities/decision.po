@@ -129,3 +129,11 @@ msgid ""
 msgstr ""
 "執行中的 vLLM 語言模型如果宣告了 ``decision`` 能力，也可以透過 ``/v1/systemone`` "
 "回答純文字問題。在請求中填入該執行模型的 UID。"
+
+#: ../../source/models/model_abilities/decision.rst:46
+msgid "D3 on Apple Silicon uses ``mlx-decision`` 1.4.0 or newer and Python 3.12 or newer. Select MLX with ``pytorch`` and ``none`` to load the original BF16 checkpoint. Xinference installs ``mlx-decision`` in the model's virtual environment when it is enabled."
+msgstr "D3 在 Apple Silicon 上需要 ``mlx-decision`` 1.4.0 或更新版本和 Python 3.12 或更新版本。選擇 MLX 引擎、``pytorch`` 格式和 ``none`` 量化即可載入原始 BF16 權重。啟用模型虛擬環境時，Xinference 會在其中安裝 ``mlx-decision``。"
+
+#: ../../source/models/model_abilities/decision.rst:122
+msgid "A replica processes one decision request at a time. Replica policy extensions can inspect engine load and move waiting requests to an idle replica."
+msgstr "每個副本一次處理一個決策請求。副本策略擴充功能可查看引擎負載，並將等候中的請求移至閒置副本。"

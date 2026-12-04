@@ -163,6 +163,7 @@ export function AssistantWidget({
       const url = new URL(widget_url);
       if (url.protocol !== 'http:' && url.protocol !== 'https:')
         throw new Error('Invalid iframe URL');
+      url.searchParams.set('process_view', 'tools');
       if (!controller.signal.aborted) setWidget({ url, sessionId: session_id });
     } catch {
       if (!controller.signal.aborted) setError(true);

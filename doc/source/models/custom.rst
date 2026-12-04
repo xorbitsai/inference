@@ -347,6 +347,11 @@ Or via CLI:
 
 Note that replace the ``<model_type>`` above with ``LLM``, ``embedding`` or ``rerank``. The same as below.
 
+To run a custom PyTorch INT4 checkpoint with vLLM, set
+``"quantization_method": "compressed-tensors"`` in the corresponding
+``model_specs`` entry if the checkpoint uses that quantization method. Register
+the model JSON through the CLI or the Python client.
+
 
 List the Built-in and Custom Models
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

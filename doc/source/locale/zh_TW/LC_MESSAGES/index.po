@@ -209,11 +209,8 @@ msgstr ":fab:`github` 在 Github 上提 PR"
 msgid "Decision"
 msgstr "決策"
 
-msgid "Decision Models"
-msgstr "決策模型"
-
-msgid "Use text or images to answer yes-or-no questions, choose an option, or return a score."
-msgstr "根據文字或圖片回答是非問題、選擇選項或給出評分。"
+msgid "Learn how to make decisions from text or images."
+msgstr "了解如何根據文字或圖片做出決策。"
 
 msgid "3D"
 msgstr "3D"

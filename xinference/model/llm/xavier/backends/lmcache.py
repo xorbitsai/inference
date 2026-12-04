@@ -70,6 +70,12 @@ class _LMCacheStorage:
         from lmcache.v1.distributed.l2_adapters.config import L2AdaptersConfig
         from lmcache.v1.distributed.storage_manager import StorageManager
 
+        try:
+            # LMCache 0.5.7 requires the reserving L1 manager to finish a write.
+            from lmcache.v1.distributed.storage_manager import l1_owners_of
+        except ImportError:
+            l1_owners_of = None
+        self._l1_owners_of = l1_owners_of
         self._key_type = ObjectKey
         self._group_type = GroupedObjectKeys
         self._spec_type = PrefetchTaskSpec
@@ -200,6 +206,14 @@ class _LMCacheStorage:
         digest = hashlib.sha256(str(key).encode("ascii")).digest()
         return self._key_type(chunk_hash=digest, model_name=self._namespace, kv_rank=0)
 
+    def finish_write(self, reserved: Dict) -> None:
+        """Admit objects returned by ``reserve_write`` on every supported LMCache."""
+        keys = list(reserved)
+        if self._l1_owners_of is None:
+            self.manager.finish_write(keys)
+        else:
+            self.manager.finish_write(keys, self._l1_owners_of(reserved))
+
     def store(self, key: int, page: torch.Tensor) -> bool:
         admitted, new_remote_key = self._admit_remote(key)
         if not admitted:
@@ -214,7 +228,7 @@ class _LMCacheStorage:
             return False
         # Both tensors are flat CPU uint8 with exactly the negotiated page size.
         obj.tensor.view(torch.uint8).reshape(-1).copy_(page)
-        self.manager.finish_write([object_key])
+        self.finish_write({object_key: obj})
         return True
 
     def load(

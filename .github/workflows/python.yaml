@@ -118,6 +118,12 @@ jobs:
       - name: Test live account permissions
         if: ${{ needs.changes.outputs.docs_only != 'true' }}
         run: cd frontend && npm run test:permissions
+      - name: Test browser authentication lifecycle
+        if: ${{ needs.changes.outputs.docs_only != 'true' }}
+        run: cd frontend && npm run test:auth-bans
+      - name: Test launch history ownership
+        if: ${{ needs.changes.outputs.docs_only != 'true' }}
+        run: cd frontend && npm run test:launch-history
       - name: Test user management authorization
         if: ${{ needs.changes.outputs.docs_only != 'true' }}
         run: cd frontend && npm run test:user-management
@@ -569,7 +575,7 @@ jobs:
           pip install -e ".[dev]"
           pip install "xllamacpp>=0.2.0"
           if [ "$OS" == "ubuntu-latest" ]; then
-            pip install "soundfile>=0.13.1"
+            pip install "soundfile>=0.13.1" trimesh
           fi
           if [ "$MODULE" == "metal" ]; then
             conda install -c conda-forge "ffmpeg<7"
@@ -658,6 +664,7 @@ jobs:
           # CLI/services, and one small llama.cpp inference smoke test.
           PLATFORM_TEST_PATHS: >-
             xinference/api/tests/test_auth_store_provider.py
+            xinference/api/tests/test_security_routes.py
             xinference/api/tests/test_launch_history.py
             xinference/api/tests/test_launch_history_provider.py
             xinference/api/tests/test_model_favorites.py
@@ -667,6 +674,7 @@ jobs:
             xinference/api/tests/test_realtime_api.py
             xinference/client/tests
             xinference/core/tests/test_download_task_store.py
+            xinference/core/tests/test_download_management.py
             xinference/core/tests/test_monitor_config_store.py
             xinference/core/tests/test_router_assignment_store.py
             xinference/core/tests/test_router_config_store.py

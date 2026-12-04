@@ -47,6 +47,8 @@ from ...model.video.tests.test_ltx2 import (
 )
 from ...types import Embedding, EmbeddingData, EmbeddingUsage, Video, VideoList
 from ..restful_api import RESTfulAPI
+from ..routers.audio import register_routes as register_audio_routes
+from .test_model_request_logging import _app as _logging_app
 
 JSON_ENDPOINTS = [
     (
@@ -133,10 +135,14 @@ def api_client(monkeypatch):
     api._report_error_event = AsyncMock()
     api._add_running_task = Mock()
     app = FastAPI()
+    api._router = app.router
+    api._auth_service = api._advanced_auth_service = None
+    register_audio_routes(api)
     for path, handler in {
         (path, handler) for path, handler, *_ in JSON_ENDPOINTS + FORM_ENDPOINTS
     }:
-        app.add_api_route(path, getattr(api, handler), methods=["POST"])
+        if not path.startswith("/v1/audio/"):
+            app.add_api_route(path, getattr(api, handler), methods=["POST"])
     app.add_api_route("/v1/images/edits", api.create_image_edits, methods=["POST"])
     client = httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
@@ -450,6 +456,130 @@ async def test_nemotron_vllm_rerank_rejects_renderer_length_error(
     api_client.api._report_error_event.assert_not_awaited()
 
 
+def _qwen3_vl_vllm_rerank(api_client, model_name):
+    """Route /v1/rerank through a real ModelActor and VLLMRerankModel batch."""
+    from ...model.rerank import _install
+    from ...model.rerank.rerank_family import BUILTIN_RERANK_MODELS
+    from ...model.rerank.vllm.core import VLLMRerankModel
+
+    _install()
+    family = BUILTIN_RERANK_MODELS[model_name][0]
+    model = VLLMRerankModel("test", "unused", family, "none", batch_size=4)
+    model.batch_interval = 0.2
+    model._qwen3_vl_reranker_template = "template"
+    score = model._model = Mock()
+    score.score.return_value = [
+        SimpleNamespace(outputs=SimpleNamespace(score=0.5), prompt_token_ids=[1])
+    ]
+    actor = ModelActor("test:123", "test:345", model, "test-rep0")  # type: ignore
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
+    api_client.model.rerank.side_effect = actor.rerank
+    return score.score
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_name", ["Qwen3-VL-Reranker-2B", "Qwen3-VL-Reranker-8B"])
+async def test_qwen3_vl_vllm_rerank_rejects_only_the_unsupported_request(
+    api_client, model_name
+):
+    score = _qwen3_vl_vllm_rerank(api_client, model_name)
+    image = "https://example.com/page.png"
+
+    async def rerank(client, documents, query="q", **options):
+        body = {"model": "test", "query": query, "documents": documents}
+        return await client.post("/v1/rerank", json={**body, **options})
+
+    async with api_client.client as client:
+        invalid, valid = await asyncio.gather(
+            rerank(client, [{"text": "page", "image": image}]),
+            rerank(client, [{"image": image}]),
+        )
+        both_media = await rerank(client, [{"image": image}], query={"image": image})
+        null_values = [
+            (
+                await rerank(client, [document]),
+                f"Qwen3-VL reranker {content_type} input must be a string",
+            )
+            for document, content_type in (
+                ({"text": None}, "text"),
+                ({"image": None}, "image_url"),
+                ({"content": [{"type": "video_url", "video_url": {}}]}, "video_url"),
+            )
+        ]
+        assert score.call_count == 1
+        # A content type that is not a string fails only its own request, also
+        # next to a valid request with other rerank options.
+        *bad_types, valid_options = await asyncio.gather(
+            rerank(client, [{"content": [{"type": ["image_url"], "image": image}]}]),
+            rerank(client, [{"content": [{"type": {"image_url": 1}}]}]),
+            rerank(client, ["text"], top_n=1),
+        )
+
+    assert invalid.status_code == 400, invalid.text
+    assert invalid.json() == {
+        "detail": "Qwen3-VL reranker with vLLM supports one content item per input"
+    }
+    assert valid.status_code == 200, valid.text
+    assert valid.json()["results"] == [
+        {"index": 0, "relevance_score": 0.5, "document": None}
+    ]
+    assert both_media.status_code == 400, both_media.text
+    assert "media in both query and document" in both_media.json()["detail"]
+    for document, detail in null_values:
+        assert document.status_code == 400, document.text
+        assert document.json() == {"detail": detail}
+    for bad_type in bad_types:
+        assert bad_type.status_code == 400, bad_type.text
+        assert bad_type.json() == {
+            "detail": "Qwen3-VL reranker content type is not supported by vLLM"
+        }
+    assert valid_options.status_code == 200, valid_options.text
+    assert score.call_count == 2
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "media,media_type", [("image", "image_url"), ("video", "video_url")]
+)
+async def test_qwen3_vl_vllm_rerank_forwards_media_as_url_objects(
+    api_client, media, media_type
+):
+    score = _qwen3_vl_vllm_rerank(api_client, "Qwen3-VL-Reranker-2B")
+    url = f"https://example.com/{media}"
+    documents = [
+        {"type": media_type, media_type: url},
+        {"type": media_type, media_type: {"url": url}},
+        {media: url},
+    ]
+
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/rerank",
+            json={
+                "model": "test",
+                "query": "q",
+                "documents": [{"content": [document]} for document in documents[:2]]
+                + documents[2:],
+                "return_documents": True,
+            },
+        )
+
+    assert response.status_code == 200, response.text
+    forwarded = {"content": [{"type": media_type, media_type: {"url": url}}]}
+    assert [call.args[1] for call in score.call_args_list] == [forwarded] * 3
+    # Returned documents keep the caller's input, not the normalized copy.
+    results = sorted(response.json()["results"], key=lambda result: result["index"])
+    returned = [result["document"]["text"] for result in results]
+    assert returned == [
+        {"content": [documents[0]]},
+        {"content": [documents[1]]},
+        documents[2],
+    ]
+    api_client.api._report_error_event.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_nemotron_rerank_reports_only_backend_failure(
     api_client, nemotron_rerank_predict
@@ -535,11 +665,19 @@ async def test_speech_rejects_worker_local_audio_paths_before_dispatch(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("task", ["tts", "edit"])
-async def test_speech_forwards_uploaded_reference_audio(api_client, task):
+@pytest.mark.parametrize(
+    "task,media_type",
+    [
+        ("tts", "multipart/form-data"),
+        ("edit", "multipart/form-data"),
+        ("tts", "Multipart/Form-Data"),
+    ],
+)
+async def test_speech_forwards_uploaded_reference_audio(api_client, task, media_type):
     reference = b"uploaded reference audio"
     async with api_client.client as client:
-        response = await client.post(
+        request = client.build_request(
+            "POST",
             "/v1/audio/speech",
             data={
                 "model": "test",
@@ -548,7 +686,10 @@ async def test_speech_forwards_uploaded_reference_audio(api_client, task):
                 "kwargs": json.dumps({"task": task}),
             },
             files={"prompt_speech": ("reference.wav", reference, "audio/wav")},
+            headers={"content-type": "multipart/form-data; boundary=SpeechBoundary"},
         )
+        request.headers["content-type"] = f"{media_type}; boundary=SpeechBoundary"
+        response = await client.send(request)
 
     assert response.status_code == 200, response.text
     api_client.model.speech.assert_awaited_once_with(
@@ -560,6 +701,68 @@ async def test_speech_forwards_uploaded_reference_audio(api_client, task):
         prompt_speech=reference,
         task=task,
     )
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "options",
+    [
+        pytest.param(
+            {
+                "data": {"model": "test", "input": "hello"},
+                "files": {"audio": ("reference.wav", b"uploaded audio")},
+            },
+            id="unrecognized-upload",
+        ),
+        pytest.param(
+            {"files": {"model": (None, "test"), "input": (None, "hello")}},
+            id="fields-only",
+        ),
+        pytest.param(
+            {
+                "content": b"--speech-boundary--\r\n",
+                "headers": {
+                    "content-type": "multipart/form-data; boundary=speech-boundary"
+                },
+            },
+            id="empty",
+        ),
+    ],
+)
+async def test_speech_rejects_multipart_without_reference_upload(api_client, options):
+    async with api_client.client as client:
+        response = await client.post("/v1/audio/speech", **options)
+
+    _assert_client_error(response, api_client)
+    detail = response.json()["detail"]
+    assert "prompt_speech" in detail and "prompt_latent" in detail
+    api_client.require_model.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content_type",
+    [
+        "application/x-www-form-urlencoded",
+        "Application/X-Www-Form-Urlencoded; charset=UTF-8",
+    ],
+    ids=["standard", "mixed-case-with-charset"],
+)
+async def test_speech_rejects_urlencoded_body(api_client, content_type):
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/audio/speech",
+            data={"model": "test", "input": "hello"},
+            headers={"content-type": content_type},
+        )
+
+    assert response.status_code == 415, response.text
+    assert response.json() == {
+        "detail": "Expected application/json or multipart/form-data"
+    }
+    api_client.require_model.assert_not_awaited()
+    api_client.model.speech.assert_not_awaited()
     api_client.api._report_error_event.assert_not_awaited()
 
 
@@ -1820,3 +2023,283 @@ async def test_model_validation_message_survives_actor_boundary(api_client):
             )
         }
         api_client.api._report_error_event.assert_not_awaited()
+
+
+REQUEST_ID_KWARGS = json.dumps({"request_id": "r"})
+# (path, handler, model method, request body, where the conflict is raised)
+BOTH = ("api_abort_block", "model_duplicate")
+REQUEST_ID_ROUTES = [
+    (
+        "/v1/images/generations",
+        "create_images",
+        "text_to_image",
+        {"json": {"model": "test", "prompt": "p", "kwargs": REQUEST_ID_KWARGS}},
+        BOTH,
+    ),
+    (
+        "/v1/images/variations",
+        "create_variations",
+        "image_to_image",
+        {
+            "files": _uploads(["image"]),
+            "data": {"model": "test", "kwargs": REQUEST_ID_KWARGS},
+        },
+        BOTH,
+    ),
+    (
+        "/v1/images/inpainting",
+        "create_inpainting",
+        "inpainting",
+        {
+            "files": _uploads(["image", "mask_image"]),
+            "data": {"model": "test", "kwargs": REQUEST_ID_KWARGS},
+        },
+        BOTH,
+    ),
+    (
+        "/v1/images/ocr",
+        "create_ocr",
+        "ocr",
+        {
+            "files": _uploads(["image"]),
+            "data": {"model": "test", "kwargs": REQUEST_ID_KWARGS},
+        },
+        BOTH,
+    ),
+    (
+        "/v1/images/docanalyze",
+        "create_doc_analyze",
+        "docanalyze",
+        {
+            "files": _uploads(["file"]),
+            "data": {"model": "test", "kwargs": REQUEST_ID_KWARGS},
+        },
+        BOTH,
+    ),
+    (
+        "/v1/images/edits",
+        "create_image_edits",
+        "image_to_image",
+        {
+            "files": _uploads(["image"]),
+            "data": {"model": "test", "prompt": "p", "kwargs": REQUEST_ID_KWARGS},
+        },
+        BOTH,
+    ),
+    (
+        # This API instance's own admission runs before the event stream
+        # starts; a replica-side conflict is covered by the test below.
+        "/v1/images/edits",
+        "create_image_edits",
+        "image_to_image",
+        {
+            "files": _uploads(["image"]),
+            "data": {
+                "model": "test",
+                "prompt": "p",
+                "stream": "true",
+                "kwargs": REQUEST_ID_KWARGS,
+            },
+        },
+        ("api_abort_block",),
+    ),
+    (
+        "/v1/video/generations",
+        "create_videos",
+        "text_to_video",
+        {"json": {"model": "test", "prompt": "p", "kwargs": REQUEST_ID_KWARGS}},
+        BOTH,
+    ),
+    (
+        "/v1/video/generations/image",
+        "create_videos_from_images",
+        "image_to_video",
+        {
+            "files": _uploads(["image"]),
+            "data": {"model": "test", "prompt": "p", "kwargs": REQUEST_ID_KWARGS},
+        },
+        BOTH,
+    ),
+    (
+        "/v1/video/generations/flf",
+        "create_videos_from_first_last_frame",
+        "flf_to_video",
+        {
+            "files": _uploads(["first_frame", "last_frame"]),
+            "data": {"model": "test", "prompt": "p", "kwargs": REQUEST_ID_KWARGS},
+        },
+        BOTH,
+    ),
+    (
+        "/v1/worlds/generations",
+        "create_world",
+        "world_generate",
+        {"json": {"model": "test", "prompt": "p", "extra_body": {"request_id": "r"}}},
+        BOTH,
+    ),
+    (
+        "/sdapi/v1/txt2img",
+        "sdapi_txt2img",
+        "txt2img",
+        {"json": {"model": "test", "kwargs": REQUEST_ID_KWARGS}},
+        ("model_duplicate",),
+    ),
+    (
+        "/sdapi/v1/img2img",
+        "sdapi_img2img",
+        "img2img",
+        {"json": {"model": "test", "init_images": ["x"], "kwargs": REQUEST_ID_KWARGS}},
+        ("model_duplicate",),
+    ),
+]
+
+
+def _actor_conflict(message):
+    from xoscar.serialization import deserialize, serialize
+    from xoscar.utils import wrap_exception
+
+    from ...core.exceptions import RequestIdConflictError
+
+    # Exercise xoscar's reducer and diagnostic wrapper, as a remote replica does.
+    error = RequestIdConflictError(message)
+    return deserialize(
+        *serialize(wrap_exception(error, message=f"[address=w:1, pid=2] {message}"))
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path,handler,method,body,admission",
+    [
+        pytest.param(
+            *route[:4],
+            admission,
+            id=f"{route[1]}{'-stream' if 'stream' in str(route[3]) else ''}-{admission}",
+        )
+        for route in REQUEST_ID_ROUTES
+        for admission in route[4]
+    ],
+)
+async def test_media_request_id_conflict_returns_409(
+    caplog, path, handler, method, body, admission
+):
+    import logging
+
+    from ...core.utils import CancelMixin
+    from .. import model_request_logging
+
+    model = SimpleNamespace(uid=b"test-rep0")
+    detail = "Duplicate request id: r"
+    setattr(model, method, AsyncMock(side_effect=_actor_conflict(detail)))
+    api = object.__new__(RESTfulAPI)
+    CancelMixin.__init__(api)
+    api._advanced_auth_service = None
+    api._set_trace_model = Mock()
+    api._set_trace_model_type = Mock()
+    api._check_model_access = Mock()
+    api._report_error_event = AsyncMock()
+    api._get_supervisor_ref = AsyncMock()
+    supervisor = api._get_supervisor_ref.return_value
+    supervisor.describe_model = AsyncMock(return_value={"model_name": "test"})
+    if admission == "api_abort_block":
+        api._cancel_running_task("r", 30)
+        detail = "The request has been aborted: r"
+    # Served through the logging route class, as the real routers are.
+    app = _logging_app(path, getattr(api, handler))
+    caplog.set_level(logging.WARNING, logger=model_request_logging.logger.name)
+    try:
+        with patch(
+            "xinference.api.restful_api.require_model",
+            AsyncMock(return_value=model),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+                base_url="http://test",
+            ) as client:
+                response = await client.post(path, **body)
+        assert response.status_code == 409, response.text
+        assert response.json() == {"detail": detail}
+        # The rejection log names the check, as on the chat and completion routes.
+        rejections = [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == model_request_logging.logger.name
+            and record.getMessage().startswith("Inference request rejected:")
+        ]
+        assert len(rejections) == 1, rejections
+        assert " status=409 " in f"{rejections[0]} "
+        assert " reason=request_id_conflict " in f"{rejections[0]} "
+        api._report_error_event.assert_not_awaited()
+        assert getattr(model, method).await_count == (admission != "api_abort_block")
+    finally:
+        blocks = [
+            task
+            for task in api._running_tasks.values()
+            if task.get_name() == api._CANCEL_TASK_NAME
+        ]
+        for task in blocks:
+            task.cancel()
+        await asyncio.gather(*blocks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_streamed_image_edit_reports_replica_request_id_conflict(monkeypatch):
+    """A shared replica can reject the request_id after the SSE headers are sent."""
+    from ...core.utils import CancelMixin
+    from .. import restful_api as restful_api_module
+    from ..streaming_outcome import FailureOrigin
+
+    model = SimpleNamespace(uid=b"test-rep0")
+    # This API instance has no active request "r"; the replica raises, as it
+    # does when another API instance is running the same request_id.
+    model.image_to_image = AsyncMock(
+        side_effect=_actor_conflict("Duplicate request id: r")
+    )
+    api = object.__new__(RESTfulAPI)
+    CancelMixin.__init__(api)
+    api._advanced_auth_service = None
+    api._set_trace_model = Mock()
+    api._set_trace_model_type = Mock()
+    api._check_model_access = Mock()
+    api._report_error_event = AsyncMock()
+    api._get_supervisor_ref = AsyncMock()
+    supervisor = api._get_supervisor_ref.return_value
+    supervisor.describe_model = AsyncMock(return_value={"model_name": "test"})
+    report = Mock(wraps=restful_api_module.report_stream_failure)
+    monkeypatch.setattr(restful_api_module, "report_stream_failure", report)
+    app = _logging_app("/v1/images/edits", api.create_image_edits)
+    with patch(
+        "xinference.api.restful_api.require_model",
+        AsyncMock(return_value=model),
+    ):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+            base_url="http://test",
+        ) as client:
+            response = await client.post(
+                "/v1/images/edits",
+                files=_uploads(["image"]),
+                data={
+                    "model": "test",
+                    "prompt": "p",
+                    "stream": "true",
+                    "kwargs": REQUEST_ID_KWARGS,
+                },
+            )
+
+    assert response.status_code == 200, response.text
+    model.image_to_image.assert_awaited_once()
+    error_events = [
+        json.loads(line[len("data: ") :])
+        for event in response.text.split("\r\n\r\n")
+        if event.startswith("event: error")
+        for line in event.split("\r\n")
+        if line.startswith("data: ")
+    ]
+    assert len(error_events) == 1, response.text
+    assert error_events[0]["type"] == "request_id_conflict"
+    # The client message, without xoscar's "[address=..., pid=...]" prefix.
+    assert error_events[0]["error"] == "Duplicate request id: r"
+    report.assert_called_once()
+    assert report.call_args.args[2] is FailureOrigin.CLIENT
+    api._report_error_event.assert_not_awaited()

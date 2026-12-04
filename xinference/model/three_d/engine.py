@@ -26,6 +26,8 @@ from typing import (
 
 from ..cache_manager import CacheManager
 from .hunyuan3d_engine import Hunyuan3DNativeEngine
+from .pixal3d_engine import Pixal3DNativeEngine
+from .trellis2_engine import Trellis2NativeEngine
 
 if TYPE_CHECKING:
     from .core import ThreeDModelFamilyV1
@@ -45,7 +47,7 @@ class ThreeDEngine(Protocol):
 
 
 SUPPORTED_ENGINES: Dict[str, List[Type[ThreeDEngine]]] = {
-    "native": [Hunyuan3DNativeEngine],
+    "native": [Hunyuan3DNativeEngine, Trellis2NativeEngine, Pixal3DNativeEngine],
 }
 
 

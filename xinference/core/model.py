@@ -625,9 +625,9 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             if mode == "serialized" or (
                 mode == "native"
                 and self._lock is not None
-                and self._model_description.get("model_type") == "rerank"
+                and self._model_description.get("model_type") in {"rerank", "decision"}
             ):
-                # Rerank calls finish under the lock. Keep their waiters movable.
+                # These calls finish under the lock. Keep their waiters movable.
                 self._serialized_replica_admission = SerializedReplicaAdmission(
                     replica_admission["queue_capacity"],
                     replica_admission["queue_timeout_ms"] / 1000,
@@ -2828,7 +2828,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
 
     @rpc_context
     @request_limit
-    async def decide(self, payload: dict) -> bytes:
+    async def decide(self, payload: dict, *, request_id: Optional[str] = None) -> bytes:
         from ..model.decision.runtime import DecisionModel
         from .exceptions import InvalidModelRequestError
 
@@ -2837,7 +2837,12 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             raise InvalidModelRequestError(
                 "The requested model does not support decision inference."
             )
-        return await self._call_wrapper_json(self._model.decide, payload)
+        return await self._call_wrapper_json(
+            self._model.decide,
+            payload,
+            _priority_request_id=request_id,
+            _wait_for_sync_on_cancel=True,
+        )
 
     @request_limit
     @log_async(logger=logger, ignore_kwargs=["image"])

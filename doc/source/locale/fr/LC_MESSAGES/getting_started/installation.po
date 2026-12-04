@@ -971,3 +971,21 @@ msgstr ""
 "compose.cpu.yml`` avant ``-f docker-compose.assistant.yml``. Consultez "
 ":ref:`using_docker_compose` pour connaître les prérequis et les modalités de"
 " première connexion et d’accès à distance."
+
+#: ../../source/getting_started/installation.rst:32
+msgid ""
+"When the installer starts the assistant, Xinference automatically launches a"
+" dedicated Qwen3.5 0.8B (Q4_K_M) model. The first launch downloads the model"
+" weights if they are not cached."
+msgstr ""
+"Lorsque le programme d’installation démarre l’assistant, Xinference charge "
+"automatiquement le modèle dédié Qwen3.5 0.8B (Q4_K_M). Au premier démarrage,"
+" Xinference télécharge les poids du modèle s’ils ne sont pas déjà en cache."
+
+#: ../../source/getting_started/installation.rst:290
+msgid ""
+"Xinference automatically launches the dedicated Qwen3.5 0.8B (Q4_K_M) model "
+"when the assistant starts."
+msgstr ""
+"Xinference charge automatiquement le modèle dédié Qwen3.5 0.8B (Q4_K_M) au "
+"démarrage de l’assistant."

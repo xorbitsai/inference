@@ -228,6 +228,19 @@ def callback_for_async_launch(
     logger.debug(f"Model uid: {model_uid} async launch completes.")
 
 
+def _is_progress_lookup_miss(
+    exc: BaseException, _self: Any, request_id: str, **_kwargs: Any
+) -> bool:
+    """Whether ``exc`` is the progress tracker's lookup miss for ``request_id``.
+
+    ``log_async`` logs such a miss at DEBUG instead of ERROR with a
+    traceback. The ``KeyError`` itself is re-raised unchanged: a dedicated
+    exception class could not be deserialized by a ``SupervisorGateway``
+    from an older release during a rolling upgrade.
+    """
+    return isinstance(exc, KeyError) and exc.args == (request_id,)
+
+
 class WorkerNotRegisteredError(Exception):
     """Raised when a worker reports status but is absent from the supervisor
     registry (``_worker_address_to_worker``). Most commonly happens after a
@@ -405,6 +418,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         standby=False,
         local_deployment=None,
         shared_worker_address=None,
+        *,
+        observability_snapshot_revision=None,
     ):
         from .supervisor_upgrade import SupervisorUpgradeState
 
@@ -413,6 +428,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         self._shared_worker_address = shared_worker_address
         self._local_worker_address = shared_worker_address if local_deployment else None
         self._standby = standby
+        self._observability_snapshot_revision: Optional[str] = (
+            observability_snapshot_revision
+        )
         self._supervisor_prepared = False
         self._supervisor_restored = False
         self._supervisor_activation_prepared = False
@@ -1577,12 +1595,16 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         from .observability_settings_store import observability_runtime_state
         from .supervisor_upgrade import PROTOCOL_VERSION
 
+        observability = observability_runtime_state(self._observability_runtime)
+        if self._observability_snapshot_revision is not None:
+            # The Host compares this with the saved snapshot it sent.
+            observability["revision"] = self._observability_snapshot_revision
         return {
             "protocol": PROTOCOL_VERSION,
             "pid": os.getpid(),
             "version": __version__,
             "ready": self._supervisor_prepared,
-            "observability": observability_runtime_state(self._observability_runtime),
+            "observability": observability,
         }
 
     async def pause_supervisor(self):
@@ -9795,7 +9817,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         """Apply settings locally and fan them out to registered workers."""
         from .system_settings_store import SystemSettings, apply_system_settings
 
-        parsed = SystemSettings.from_dict(settings)
+        parsed = SystemSettings.from_legacy_dict(settings)
         self._system_settings = parsed.to_dict()
         apply_system_settings(parsed)
 
@@ -11586,7 +11608,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     def record_metrics(name, op, kwargs):
         record_metrics(name, op, kwargs)
 
-    @log_async(logger=logger)
+    @log_async(logger=logger, is_expected_exception=_is_progress_lookup_miss)
     async def get_progress(self, request_id: str) -> float:
         return await actor_call(
             self._progress_tracker,
@@ -11595,7 +11617,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             _rpc_operation_request_id=request_id,
         )
 
-    @log_async(logger=logger)
+    @log_async(logger=logger, is_expected_exception=_is_progress_lookup_miss)
     async def get_progress_snapshot(self, request_id: str) -> Dict[str, Any]:
         return await actor_call(
             self._progress_tracker,
