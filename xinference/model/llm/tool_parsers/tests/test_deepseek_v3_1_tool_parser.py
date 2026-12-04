@@ -547,3 +547,58 @@ def test_extract_tool_calls_streaming_long_calls_in_small_deltas():
             calls.append(result)
 
     assert calls == [(None, "write_file", first), (None, "write_file", second)]
+
+
+_CALLS_BEGIN = "<｜tool▁calls▁begin｜>"
+_CALL_BEGIN = "<｜tool▁call▁begin｜>"
+_SEP = "<｜tool▁sep｜>"
+_CALL_END = "<｜tool▁call▁end｜>"
+_CALLS_END = "<｜tool▁calls▁end｜>"
+
+
+def _stream(text, size):
+    parser = DeepseekV3_1ToolParser()
+    previous_texts = [""]
+    content, calls = [], []
+    events = []
+    for index in range(0, len(text), size):
+        delta = text[index : index + size]
+        current_text = previous_texts[-1] + delta
+        result = parser.extract_tool_calls_streaming(
+            previous_texts, current_text, delta
+        )
+        previous_texts[-1] = current_text
+        if result is not None:
+            events += result if isinstance(result, list) else [result]
+    events += parser.flush_streaming_tool_calls(previous_texts[-1])
+    for text_part, name, arguments in events:
+        if name is not None:
+            calls.append((name, arguments))
+        elif text_part:
+            content.append(text_part)
+    return "".join(content), calls
+
+
+@pytest.mark.parametrize("size", [1, 5, 8, 10_000])
+def test_streaming_flush_releases_no_markup_after_a_cut_short_string(size):
+    # The string of the second call is never closed, so the call after it is
+    # read as its tail. The stream must not hand any of that markup back as
+    # text, only the text after the block.
+    text = (
+        f"pre {_CALLS_BEGIN}{_CALL_BEGIN}f0{_SEP}{{}}{_CALL_END}"
+        f'{_CALL_BEGIN}f1{_SEP}{{"a": "x{_CALL_END}'
+        f"{_CALL_BEGIN}z}}{_CALL_END}{_CALLS_END} post"
+    )
+    assert _stream(text, size) == ("pre  post", [("f0", {})])
+
+
+@pytest.mark.parametrize("size", [1, 5, 8, 10_000])
+def test_streaming_flush_keeps_a_call_after_a_cut_short_string(size):
+    text = (
+        f"pre {_CALLS_BEGIN}{_CALL_BEGIN}f0{_SEP}{{}}{_CALL_END}"
+        f'{_CALL_BEGIN}f1{_SEP}{{"a": "x{_CALL_END}'
+        f'{_CALL_BEGIN}f2{_SEP}{{"b": 1}}{_CALL_END}{_CALLS_END} post'
+    )
+    content, calls = _stream(text, size)
+    assert content == "pre  post"
+    assert calls == [("f0", {}), ("f2", {"b": 1})]
