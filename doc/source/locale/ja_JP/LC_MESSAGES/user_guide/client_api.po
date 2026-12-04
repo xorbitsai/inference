@@ -42,6 +42,9 @@ msgstr "Xinference は、``priority`` のない要求も含め、すべてのエ
 msgid "Image requests under ``/v1/images`` (generations, variations, inpainting, edits, OCR and document analysis), the ``/sdapi/v1`` image routes, and video, world and mesh generation also return HTTP 409 when the ``request_id`` conflicts, as chat and completion requests do. If the earlier request is still running, retry with a fresh ID or after it finishes; after an abort, retry with a fresh ID or once the ``block_duration`` block expires. A streaming image edit that a replica rejects after the SSE response has started keeps its HTTP 200 status; the stream ends with an ``error`` event whose ``type`` is ``request_id_conflict`` and whose ``error`` holds the conflict message."
 msgstr "``/v1/images`` 配下の画像要求（生成、バリエーション、インペインティング、編集、OCR、ドキュメント解析）、``/sdapi/v1`` の画像ルート、および動画・ワールド・メッシュ生成も、チャットや補完の要求と同様に、``request_id`` が競合すると HTTP 409 を返します。以前の要求がまだ実行中の場合は、新しい ID で再試行するか、その完了後に再試行してください。中止後は、新しい ID で再試行するか、``block_duration`` によるブロックが終了してから再試行してください。ストリーミングの画像編集が SSE 応答の開始後にレプリカで拒否された場合、HTTP ステータスは 200 のままです。ストリームは ``type`` が ``request_id_conflict`` で、``error`` に競合メッセージを含む ``error`` イベントで終了します。"
 
+msgid "The abort request body is optional, and so is ``block_duration`` in it: without either, the ID is blocked for the default 30 seconds. A body must be a JSON object, and ``block_duration``, when present, must be a number of seconds; otherwise the abort returns HTTP 400 and the request keeps running."
+msgstr "中止要求の本文は省略でき、本文中の ``block_duration`` も省略できます。どちらもない場合、その ID は既定の 30 秒間ブロックされます。本文は JSON オブジェクトである必要があり、``block_duration`` を指定する場合は秒数を表す数値である必要があります。そうでない場合、中止要求は HTTP 400 を返し、元の要求は実行を続けます。"
+
 #: user_guide/client_api.rst:10
 msgid "Loaded context length"
 msgstr "ロード済みモデルのコンテキスト長"

@@ -361,6 +361,9 @@ msgstr "Xinference 現在會為所有引擎檢查用戶端傳入的 ``request_id
 msgid "Image requests under ``/v1/images`` (generations, variations, inpainting, edits, OCR and document analysis), the ``/sdapi/v1`` image routes, and video, world and mesh generation also return HTTP 409 when the ``request_id`` conflicts, as chat and completion requests do. If the earlier request is still running, retry with a fresh ID or after it finishes; after an abort, retry with a fresh ID or once the ``block_duration`` block expires. A streaming image edit that a replica rejects after the SSE response has started keeps its HTTP 200 status; the stream ends with an ``error`` event whose ``type`` is ``request_id_conflict`` and whose ``error`` holds the conflict message."
 msgstr "``/v1/images`` 下的圖像請求（生成、變體、局部重繪、編輯、OCR 和文件分析）、``/sdapi/v1`` 圖像介面以及影片、世界和網格生成在 ``request_id`` 衝突時同樣傳回 HTTP 409，與聊天和補全請求一致。如果先前的請求仍在執行，請使用新 ID 重試，或等其完成後再重試；中止請求後，請使用新 ID 重試，或等 ``block_duration`` 設定的封鎖結束後再重試。串流圖像編輯如果在 SSE 回應開始後才被副本拒絕，HTTP 狀態仍為 200；資料流會以一個 ``error`` 事件結束，其 ``type`` 為 ``request_id_conflict``，``error`` 欄位為衝突訊息。"
 
+msgid "The abort request body is optional, and so is ``block_duration`` in it: without either, the ID is blocked for the default 30 seconds. A body must be a JSON object, and ``block_duration``, when present, must be a number of seconds; otherwise the abort returns HTTP 400 and the request keeps running."
+msgstr "中止請求的請求本文是選用的，其中的 ``block_duration`` 也可以省略：兩者都不提供時，該 ID 依預設值封鎖 30 秒。請求本文必須是 JSON 物件；提供 ``block_duration`` 時，它必須是表示秒數的數字；否則中止請求傳回 HTTP 400，原請求繼續執行。"
+
 #: user_guide/client_api.rst:10
 msgid "Loaded context length"
 msgstr "已載入模型的上下文長度"

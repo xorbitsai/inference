@@ -1031,7 +1031,7 @@ class CancelMixin:
     def _cancel_running_task(
         self,
         request_id: Optional[str],
-        block_duration: int = XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
+        block_duration: float = XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
     ):
         """Cancel the running asyncio task.
         :param request_id: The request id to cancel.
