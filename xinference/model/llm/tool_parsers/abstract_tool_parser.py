@@ -7,6 +7,9 @@ from typing import Any, Dict, Iterable, List, NamedTuple, Optional
 request_tools_var: ContextVar[Optional[List[Dict[str, Any]]]] = ContextVar(
     "request_tools", default=None
 )
+request_tool_state_var: ContextVar[Optional[Dict[str, Any]]] = ContextVar(
+    "request_tool_state", default=None
+)
 
 
 class ToolArgumentsDelta(NamedTuple):

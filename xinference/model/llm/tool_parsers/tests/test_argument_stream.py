@@ -233,8 +233,9 @@ _V41_LITERAL_CLOSER = "before </｜DSML｜ calls> after"
 @pytest.mark.parametrize(
     ("text", "expected_content", "expected_calls"),
     [
-        ("No changes.\n" + _V41_ORPHAN_CLOSERS, "No changes.\n\n\n", []),
+        ("No changes.\n" + _V41_ORPHAN_CLOSERS + "\n\n", "No changes.\n", []),
         (_V41_ORPHAN_CLOSERS.replace("\n", ""), "", []),
+        ("Before." + _V41_CLOSE + "\n\nAfter.", "Before.\n\nAfter.", []),
         ("Checking.\n" + _V41_ORPHAN + " Done.", "Checking.\n Done.", [_V41_EXPECTED]),
         (_V41_ORPHAN.removesuffix(_V41_CLOSE), "", [_V41_EXPECTED]),
         (
@@ -290,6 +291,12 @@ _V41_LITERAL_CLOSER = "before </｜DSML｜ calls> after"
             _V41_FENCED_EXAMPLE,
             [_V41_EXPECTED],
             id="real-invoke-after-fence",
+        ),
+        pytest.param(
+            "```xml\n" + _V41_WRAPPED + "\n" + _V41_ORPHAN + "\n```",
+            "```xml\n\n" + _V41_ORPHAN + "\n```",
+            [_V41_EXPECTED],
+            id="canonical-block-inside-fence-keeps-orphan-literal",
         ),
         pytest.param(
             _V41_ORPHAN.replace(CODE, _V41_LITERAL_INVOKE) + _V41_ORPHAN,
@@ -349,6 +356,34 @@ def test_deepseek_v41_recovers_orphan_dsml(text, expected_content, expected_call
         assert chunk["choices"][0]["finish_reason"] == finish_reason
         assert "".join(contents) == expected_content
         assert [json.loads("".join(args)) for args in calls.values()] == expected_calls
+
+
+def test_deepseek_v41_long_orphan_parameter_resumes_near_delta(monkeypatch):
+    model = ChatModelMixin()
+    parser = model.tool_parser = TOOL_PARSERS["deepseek-v4.1"]()
+    search = parser._find_invoke_boundary
+    scan_lengths = []
+
+    def measure(text, state, end):
+        if state.in_parameter:
+            scan_lengths.append(end - state.invoke_scan)
+        return search(text, state, end)
+
+    monkeypatch.setattr(parser, "_find_invoke_boundary", measure)
+    history, state = [""], {}
+    prefix = _V41_START.removeprefix(_V41_OPEN)
+    assert not deltas(feed(model, prefix, history, state))
+    value = "0123456789abcdef"
+    for _ in range(1024):
+        assert not deltas(feed(model, value, history, state))
+    (call,) = deltas(feed(model, _V41_END, history, state))
+    assert json.loads(call["function"]["arguments"]) == {
+        "code": value * 1024,
+        "line": 7,
+    }
+    assert len(scan_lengths) == 1025
+    overlap = len("</｜DSML｜ parameter>") - 1
+    assert max(scan_lengths) <= max(len(value), len(_V41_END)) + overlap
 
 
 @pytest.mark.parametrize(
