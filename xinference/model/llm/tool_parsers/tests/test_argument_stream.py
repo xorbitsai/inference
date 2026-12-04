@@ -217,6 +217,9 @@ _V41_CODE_SAMPLE = (
 _V41_PARTIAL_CODE_SAMPLE = (
     "```xml\n" + _V41_CLOSE + "\n" + _V41_ORPHAN.removesuffix(_V41_END)
 )
+_V41_FENCED_EXAMPLE = '```python\nfence = "```"\n' + _V41_ORPHAN + "\n   ```` \t\n"
+_V41_LITERAL_INVOKE = '<｜DSML｜ invoke name="write"></｜DSML｜ invoke>'
+_V41_LITERAL_CLOSER = "before </｜DSML｜ calls> after"
 
 
 @pytest.mark.parametrize(
@@ -250,6 +253,36 @@ _V41_PARTIAL_CODE_SAMPLE = (
         ),
         (_V41_CODE_SAMPLE, _V41_CODE_SAMPLE, []),
         (_V41_PARTIAL_CODE_SAMPLE, _V41_PARTIAL_CODE_SAMPLE, []),
+        pytest.param(
+            _V41_FENCED_EXAMPLE,
+            _V41_FENCED_EXAMPLE,
+            [],
+            id="inline-backticks-in-fence",
+        ),
+        pytest.param(
+            _V41_FENCED_EXAMPLE + _V41_ORPHAN,
+            _V41_FENCED_EXAMPLE,
+            [_V41_EXPECTED],
+            id="real-invoke-after-fence",
+        ),
+        pytest.param(
+            _V41_ORPHAN.replace(CODE, _V41_LITERAL_INVOKE) + _V41_ORPHAN,
+            "",
+            [{"code": _V41_LITERAL_INVOKE, "line": 7}, _V41_EXPECTED],
+            id="literal-invoke-inside-parameter",
+        ),
+        pytest.param(
+            _V41_ORPHAN.replace(CODE, _V41_LITERAL_CLOSER),
+            "",
+            [{"code": _V41_LITERAL_CLOSER, "line": 7}],
+            id="literal-wrapper-closer-inside-parameter",
+        ),
+        pytest.param(
+            _V41_START.removeprefix(_V41_OPEN) + _V41_LITERAL_INVOKE,
+            _V41_START.removeprefix(_V41_OPEN) + _V41_LITERAL_INVOKE,
+            [],
+            id="literal-invoke-inside-unclosed-parameter",
+        ),
         (_V41_ORPHAN.removesuffix(_V41_END), _V41_ORPHAN.removesuffix(_V41_END), []),
         (
             _V41_ORPHAN.removesuffix(_V41_END) + _V41_WRAPPED,

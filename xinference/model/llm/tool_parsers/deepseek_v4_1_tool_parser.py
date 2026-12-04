@@ -19,21 +19,24 @@ class DeepseekV41ToolParser(ToolParser):
     _END = "</｜DSML｜ calls>"
     _INVOKE_START = "<｜DSML｜ invoke "
     _INVOKE_END = "</｜DSML｜ invoke>"
+    _PARAMETER_OPEN = (
+        r'<｜DSML｜ parameter\s+name="([^"]+)"\s+string="(true|false)"\s*>'
+    )
     _PARAMETER_END = "</｜DSML｜ parameter>"
     _BLOCK = re.compile(re.escape(_START) + r"(.*?)" + re.escape(_END), re.DOTALL)
     _OUTSIDE_TAGS = (_INVOKE_START, _END, _INVOKE_END, _PARAMETER_END)
     _OUTSIDE_TAG = re.compile("|".join(map(re.escape, _OUTSIDE_TAGS)))
     _INVOKE_BOUNDARY = re.compile(
         "|".join(map(re.escape, (_INVOKE_START, _INVOKE_END, _END)))
+        + rf"|(?P<parameter>{_PARAMETER_OPEN})"
     )
-    _BACKTICKS = re.compile(r"`+")
+    _CODE_DELIMITER = re.compile(r"`+|~{3,}")
     _INVOKE = re.compile(
         r'<｜DSML｜ invoke\s+name="([^"]+)"\s*>(.*?)</｜DSML｜ invoke>',
         re.DOTALL,
     )
     _PARAMETER = re.compile(
-        r'<｜DSML｜ parameter\s+name="([^"]+)"\s+string="(true|false)"\s*>'
-        r"(.*?)</｜DSML｜ parameter>",
+        _PARAMETER_OPEN + r"(.*?)" + re.escape(_PARAMETER_END),
         re.DOTALL,
     )
 
@@ -83,14 +86,47 @@ class DeepseekV41ToolParser(ToolParser):
         return self._partial_marker_length(tail, markers)
 
     def _in_code(self, text: str, start: int, end: int) -> bool:
-        delimiter = 0
-        for match in self._BACKTICKS.finditer(text, start, end):
-            length = match.end() - match.start()
-            if delimiter == 0:
-                delimiter = length
-            elif length == delimiter or length > delimiter >= 3:
-                delimiter = 0
-        return delimiter != 0
+        fence = ""
+        inline_length = 0
+        for match in self._CODE_DELIMITER.finditer(text, start, end):
+            delimiter = match[0]
+            length = len(delimiter)
+            if length >= 3:
+                line_start = text.rfind("\n", 0, match.start()) + 1
+                indent = text[line_start : match.start()]
+                if len(indent) <= 3 and not indent.strip(" "):
+                    line_end = text.find("\n", match.end())
+                    suffix = text[
+                        match.end() : line_end if line_end != -1 else len(text)
+                    ]
+                    if fence:
+                        if delimiter.startswith(fence) and not suffix.strip(" \t\r"):
+                            fence = ""
+                        continue
+                    if delimiter[0] == "~" or "`" not in suffix:
+                        fence = delimiter
+                        inline_length = 0
+                        continue
+            if not fence and delimiter[0] == "`":
+                if inline_length == 0:
+                    inline_length = length
+                elif inline_length == length:
+                    inline_length = 0
+        return bool(fence or inline_length)
+
+    def _find_invoke_boundary(
+        self, text: str, start: int, end: int
+    ) -> Optional[re.Match[str]]:
+        position = start
+        while boundary := self._INVOKE_BOUNDARY.search(text, position, end):
+            if boundary["parameter"] is None:
+                return boundary
+            # Invoke-like text in a value is data until its parameter closes.
+            parameter_end = text.find(self._PARAMETER_END, boundary.end(), end)
+            if parameter_end == -1:
+                return None
+            position = parameter_end + len(self._PARAMETER_END)
+        return None
 
     def _recover_invoke(self, text: str, start: int, end: int) -> Optional[ToolCall]:
         invoke = self._INVOKE.fullmatch(text, start, end)
@@ -134,7 +170,7 @@ class DeepseekV41ToolParser(ToolParser):
                     position = max(position, consumed)
                     continue
 
-                boundary = self._INVOKE_BOUNDARY.search(text, marker.end(), end)
+                boundary = self._find_invoke_boundary(text, marker.end(), end)
                 if boundary is None:
                     if not streaming:
                         self._append_text(results, text[marker.start() : end])
