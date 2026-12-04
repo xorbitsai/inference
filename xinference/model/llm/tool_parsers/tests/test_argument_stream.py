@@ -204,6 +204,94 @@ def test_deepseek_streams_long_second_argument():
     ) == {"path": "main.py", "code": CODE, "line": 7}
 
 
+_V41_OPEN = "<｜DSML｜ calls>"
+_V41_CLOSE = "</｜DSML｜ calls>"
+_V41_ORPHAN_CLOSERS = "</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n" + _V41_CLOSE
+_V41_START, _V41_END, _V41_VALUE = CALLS["deepseek-v4.1"]
+_V41_WRAPPED = _V41_START + _V41_VALUE + _V41_END
+_V41_ORPHAN = _V41_WRAPPED.removeprefix(_V41_OPEN)
+_V41_EXPECTED = {"code": CODE, "line": 7}
+_V41_CODE_SAMPLE = (
+    "DSML example: `" + _V41_CLOSE + "`\n```xml\n" + _V41_ORPHAN + "\n```"
+)
+_V41_PARTIAL_CODE_SAMPLE = (
+    "```xml\n" + _V41_CLOSE + "\n" + _V41_ORPHAN.removesuffix(_V41_END)
+)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_content", "expected_calls"),
+    [
+        ("No changes.\n" + _V41_ORPHAN_CLOSERS, "No changes.\n\n\n", []),
+        (_V41_ORPHAN_CLOSERS.replace("\n", ""), "", []),
+        ("Checking.\n" + _V41_ORPHAN + " Done.", "Checking.\n Done.", [_V41_EXPECTED]),
+        (_V41_ORPHAN.removesuffix(_V41_CLOSE), "", [_V41_EXPECTED]),
+        (
+            _V41_ORPHAN.replace(CODE, "a single `"),
+            "",
+            [{"code": "a single `", "line": 7}],
+        ),
+        (
+            _V41_WRAPPED + "Next.\n" + _V41_ORPHAN + _V41_WRAPPED,
+            "Next.\n",
+            [_V41_EXPECTED] * 3,
+        ),
+        (
+            _V41_ORPHAN.replace('name="write"', 'name="unknown"'),
+            _V41_ORPHAN.replace('name="write"', 'name="unknown"').removesuffix(
+                _V41_CLOSE
+            ),
+            [],
+        ),
+        (
+            _V41_ORPHAN.replace(">7</", ">bad JSON</"),
+            _V41_ORPHAN.replace(">7</", ">bad JSON</").removesuffix(_V41_CLOSE),
+            [],
+        ),
+        (_V41_CODE_SAMPLE, _V41_CODE_SAMPLE, []),
+        (_V41_PARTIAL_CODE_SAMPLE, _V41_PARTIAL_CODE_SAMPLE, []),
+        (_V41_ORPHAN.removesuffix(_V41_END), _V41_ORPHAN.removesuffix(_V41_END), []),
+        (
+            _V41_ORPHAN.removesuffix(_V41_END) + _V41_WRAPPED,
+            _V41_ORPHAN.removesuffix(_V41_END),
+            [_V41_EXPECTED],
+        ),
+    ],
+)
+def test_deepseek_v41_recovers_orphan_dsml(text, expected_content, expected_calls):
+    model = ChatModelMixin()
+    model.tool_parser = TOOL_PARSERS["deepseek-v4.1"]()
+    model.reasoning_parser = None
+    completion = {
+        "choices": [{"text": text, "finish_reason": "stop"}],
+    }
+    choice = model._post_process_completion(None, "fixture", completion, tools=TOOLS)[
+        "choices"
+    ][0]
+    finish_reason = "tool_calls" if expected_calls else "stop"
+    assert choice["finish_reason"] == finish_reason
+    assert choice["message"]["content"] == expected_content
+    assert [
+        json.loads(call["function"]["arguments"])
+        for call in choice["message"]["tool_calls"]
+    ] == expected_calls
+
+    for size in (1, 13, len(text)):
+        history, state, calls, contents = [""], {}, {}, []
+        for offset in range(0, len(text) + size, size):
+            part = text[offset : offset + size]
+            chunk = feed(model, part, history, state, None if part else "stop")
+            if chunk:
+                contents.append(chunk["choices"][0]["delta"]["content"])
+            for call in deltas(chunk):
+                calls.setdefault(call["index"], []).append(
+                    call["function"]["arguments"]
+                )
+        assert chunk["choices"][0]["finish_reason"] == finish_reason
+        assert "".join(contents) == expected_content
+        assert [json.loads("".join(args)) for args in calls.values()] == expected_calls
+
+
 @pytest.mark.parametrize(
     ("parser_name", "wrapper_start", "wrapper_end"),
     [

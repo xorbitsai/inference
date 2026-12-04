@@ -1642,10 +1642,9 @@ class ChatModelMixin:
                 if tool_content:
                     failed_contents.append(tool_content)
 
-        # Determine the final content
-        if tool_calls:
-            # For tool calls, the main content should be empty or contain only non-tool parts
-            content = "".join(failed_contents) if failed_contents else ""
+        # Some parsers filter protocol markers even when no call was recovered.
+        if tool_calls or getattr(self.tool_parser, "filters_plain_text", False):
+            content = "".join(failed_contents)
         else:
             # For non-tool calls, use the processed content from reasoning parser
             content = text

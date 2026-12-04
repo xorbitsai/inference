@@ -3,8 +3,8 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import register_tool_parser
-from .abstract_tool_parser import ToolParser
-from .argument_stream import ArgumentStart, dsml_argument_start
+from .abstract_tool_parser import ToolParser, request_tools_var
+from .argument_stream import ArgumentStart, dsml_argument_start, requested_tool
 
 ToolCall = Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]]
 
@@ -13,9 +13,20 @@ ToolCall = Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]]
 class DeepseekV41ToolParser(ToolParser):
     """Parse V4.1 DSML calls, whose tag names have a leading space."""
 
+    filters_plain_text = True
+
     _START = "<｜DSML｜ calls>"
     _END = "</｜DSML｜ calls>"
+    _INVOKE_START = "<｜DSML｜ invoke "
     _INVOKE_END = "</｜DSML｜ invoke>"
+    _PARAMETER_END = "</｜DSML｜ parameter>"
+    _BLOCK = re.compile(re.escape(_START) + r"(.*?)" + re.escape(_END), re.DOTALL)
+    _OUTSIDE_TAGS = (_INVOKE_START, _END, _INVOKE_END, _PARAMETER_END)
+    _OUTSIDE_TAG = re.compile("|".join(map(re.escape, _OUTSIDE_TAGS)))
+    _INVOKE_BOUNDARY = re.compile(
+        "|".join(map(re.escape, (_INVOKE_START, _INVOKE_END, _END)))
+    )
+    _BACKTICKS = re.compile(r"`+")
     _INVOKE = re.compile(
         r'<｜DSML｜ invoke\s+name="([^"]+)"\s*>(.*?)</｜DSML｜ invoke>',
         re.DOTALL,
@@ -29,50 +40,152 @@ class DeepseekV41ToolParser(ToolParser):
     def __init__(self):
         self.tool_call_start_tokens = [self._START]
 
-    def _parse_parameters(self, body: str) -> Dict[str, Any]:
+    def _parse_parameters(self, body: str, *, strict: bool = False) -> Dict[str, Any]:
         parameters: Dict[str, Any] = {}
-        for name, is_string, value in self._PARAMETER.findall(body):
+        position = 0
+        for parameter in self._PARAMETER.finditer(body):
+            name, is_string, value = parameter.groups()
+            if strict and (
+                body[position : parameter.start()].strip() or name in parameters
+            ):
+                raise ValueError("Malformed or duplicate DSML parameter")
             if is_string == "true":
                 parameters[name] = value
             else:
                 try:
                     parameters[name] = json.loads(value)
                 except json.JSONDecodeError:
+                    if strict:
+                        raise
                     parameters[name] = value
+            position = parameter.end()
+        if strict:
+            if body[position:].strip():
+                raise ValueError("Unparsed DSML parameters")
+            json.dumps(parameters, allow_nan=False)
         return parameters
+
+    @staticmethod
+    def _append_text(results: List[ToolCall], text: str) -> None:
+        if text:
+            if results and results[-1][0] is not None:
+                results[-1] = ((results[-1][0] or "") + text, None, None)
+            else:
+                results.append((text, None, None))
+
+    def _partial_tag_length(self, text: str, start: int, end: int) -> int:
+        markers = (
+            (self._START, *self._OUTSIDE_TAGS)
+            if request_tools_var.get()
+            else self.tool_call_start_tokens
+        )
+        tail = text[max(start, end - max(map(len, markers))) : end]
+        return self._partial_marker_length(tail, markers)
+
+    def _in_code(self, text: str, start: int, end: int) -> bool:
+        delimiter = 0
+        for match in self._BACKTICKS.finditer(text, start, end):
+            length = match.end() - match.start()
+            if delimiter == 0:
+                delimiter = length
+            elif length == delimiter or length > delimiter >= 3:
+                delimiter = 0
+        return delimiter != 0
+
+    def _recover_invoke(self, text: str, start: int, end: int) -> Optional[ToolCall]:
+        invoke = self._INVOKE.fullmatch(text, start, end)
+        if invoke is not None and requested_tool(invoke[1]):
+            try:
+                return None, invoke[1], self._parse_parameters(invoke[2], strict=True)
+            except (ValueError, RecursionError):
+                pass
+        return None
+
+    def _outside_calls(
+        self,
+        results: List[ToolCall],
+        text: str,
+        start: int,
+        end: int,
+        previous_length: int = 0,
+        *,
+        streaming: bool = False,
+    ) -> None:
+        """Read text and complete orphan invokes outside a canonical wrapper."""
+        position = max(
+            start,
+            previous_length - self._partial_tag_length(text, start, previous_length),
+        )
+        content_end = (
+            end - self._partial_tag_length(text, start, end) if streaming else end
+        )
+        if request_tools_var.get() and text.find("｜DSML｜", start, end) != -1:
+            # Search from the interval start to find invokes held across chunks.
+            consumed = start
+            for marker in self._OUTSIDE_TAG.finditer(text, start, end):
+                if marker.start() < consumed or self._in_code(
+                    text, consumed, marker.start()
+                ):
+                    continue
+                self._append_text(results, text[position : marker.start()])
+                tag = marker.group()
+                if tag != self._INVOKE_START:
+                    consumed = marker.end()
+                    position = max(position, consumed)
+                    continue
+
+                boundary = self._INVOKE_BOUNDARY.search(text, marker.end(), end)
+                if boundary is None:
+                    if not streaming:
+                        self._append_text(results, text[marker.start() : end])
+                    return
+
+                closed = boundary.group() == self._INVOKE_END
+                consumed = boundary.end() if closed else boundary.start()
+                if boundary.end() > previous_length:
+                    call = (
+                        self._recover_invoke(text, marker.start(), consumed)
+                        if closed
+                        else None
+                    )
+                    if call is not None:
+                        results.append(call)
+                    else:
+                        self._append_text(results, text[marker.start() : consumed])
+                position = max(position, consumed)
+        self._append_text(results, text[position:content_end])
 
     def extract_tool_calls(self, model_output: str) -> List[ToolCall]:
         results: List[ToolCall] = []
-        blocks = re.finditer(
-            re.escape(self._START) + r"(.*?)" + re.escape(self._END),
-            model_output,
-            re.DOTALL,
-        )
         content_start = 0
-        for block in blocks:
+        for block in self._BLOCK.finditer(model_output):
+            self._outside_calls(results, model_output, content_start, block.start())
             invokes = self._INVOKE.findall(block.group(1))
-            if not invokes:
-                continue
-            content = model_output[content_start : block.start()]
-            if content:
-                results.append((content, None, None))
-            for name, body in invokes:
-                results.append((None, name, self._parse_parameters(body)))
+            if invokes:
+                for name, body in invokes:
+                    results.append((None, name, self._parse_parameters(body)))
+            else:
+                self._append_text(results, block.group())
             content_start = block.end()
-        if results:
-            content = model_output[content_start:]
-            if content:
-                results.append((content, None, None))
-        return results or [(model_output, None, None)]
+
+        unclosed = model_output.find(self._START, content_start)
+        end = len(model_output) if unclosed == -1 else unclosed
+        self._outside_calls(results, model_output, content_start, end)
+        self._append_text(results, model_output[end:])
+        return results or [("", None, None)]
 
     def locate_argument_start(self, text: str) -> Optional[ArgumentStart]:
         return dsml_argument_start(text, "calls", "｜DSML｜ ", self._parse_parameters)
 
     def flush_streaming_content(self, text: str) -> Optional[str]:
-        if text.rfind(self._START) > text.rfind(self._END):
+        start = 0
+        for block in self._BLOCK.finditer(text):
+            start = block.end()
+        if text.find(self._START, start) != -1:
             return None
-        length = self._partial_marker_length(text, self.tool_call_start_tokens)
-        return text[-length:] if length else None
+        events: List[ToolCall] = []
+        self._outside_calls(events, text, start, len(text), len(text))
+        return "".join(content or "" for content, _, _ in events) or None
 
     def extract_tool_calls_streaming(
         self, previous_text: List[str], current_text: str, delta_text: str
@@ -81,11 +194,6 @@ class DeepseekV41ToolParser(ToolParser):
         # from this request's accumulated text and delta, never instance state.
         previous_length = len(current_text) - len(delta_text)
         marker_start = current_text.find(self._START)
-        if marker_start < 0:
-            content = self._plain_text_delta(
-                current_text, delta_text, self.tool_call_start_tokens
-            )
-            return [(content, None, None)] if content else None
 
         results: List[ToolCall] = []
         # The wrapper can contain several calls, and one response can contain
@@ -97,14 +205,12 @@ class DeepseekV41ToolParser(ToolParser):
             != -1
         )
         position = 0
-        held = self._partial_marker_length(
-            current_text[:previous_length], self.tool_call_start_tokens
-        )
         while marker_start != -1:
-            content_start = max(position, previous_length - held)
-            if marker_start > content_start:
-                results.append((current_text[content_start:marker_start], None, None))
             body_start = marker_start + len(self._START)
+            if body_start > previous_length:
+                self._outside_calls(
+                    results, current_text, position, marker_start, previous_length
+                )
             body_end = current_text.find(self._END, body_start)
             end = body_end if body_end != -1 else len(current_text)
             if scan_invokes and end > previous_length:
@@ -118,10 +224,12 @@ class DeepseekV41ToolParser(ToolParser):
                 return results or None
             position = body_end + len(self._END)
             marker_start = current_text.find(self._START, position)
-        content_start = max(position, previous_length - held)
-        content_end = len(current_text) - self._partial_marker_length(
-            current_text, self.tool_call_start_tokens
+        self._outside_calls(
+            results,
+            current_text,
+            position,
+            len(current_text),
+            previous_length,
+            streaming=True,
         )
-        if content_end > content_start:
-            results.append((current_text[content_start:content_end], None, None))
         return results or None
