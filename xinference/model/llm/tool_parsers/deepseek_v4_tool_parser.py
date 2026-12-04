@@ -4,8 +4,8 @@ import re
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from . import register_tool_parser
-from .abstract_tool_parser import ToolParser, request_tool_state_var, request_tools_var
-from .deepseek_v4_stream import DeepseekV4StreamState, ambiguous_parameter_value
+from .abstract_tool_parser import ToolParser, request_tools_var
+from .argument_stream import ArgumentStart, dsml_argument_start
 
 logger = logging.getLogger(__name__)
 
@@ -53,16 +53,6 @@ class DeepseekV4ToolParser(ToolParser):
             self._build_regexes()
         )
 
-    @staticmethod
-    def _request_stream_state():
-        request_state = request_tool_state_var.get()
-        if request_state is None:
-            return None
-        state = request_state.get("deepseek_v4_stream")
-        if state is None:
-            state = request_state["deepseek_v4_stream"] = DeepseekV4StreamState()
-        return state
-
     def _build_regexes(self) -> Tuple[re.Pattern, re.Pattern, re.Pattern]:
         """Compile structural patterns accepting plain and DSML spellings."""
         # Each structural tag may independently use the plain or DSML spelling.
@@ -99,6 +89,10 @@ class DeepseekV4ToolParser(ToolParser):
             except json.JSONDecodeError:
                 param_dict[param_name] = param_val
         return param_dict
+
+    def _detect_format(self, text: str) -> bool:
+        """Return True when DSML-prefixed format is detected, False for plain."""
+        return f"{self._DSML}tool_calls>" in text
 
     def extract_tool_calls(
         self, model_output: str
@@ -205,6 +199,9 @@ class DeepseekV4ToolParser(ToolParser):
             rf'<{prefix}parameter\s+name="[^"]+"'
             rf'(?:\s+string="(?:true|false)")?\s*>'
         )
+        nested_parameter = re.compile(
+            rf"{opening.pattern}\s*<{prefix}parameter\s+name="
+        )
         parameter_end = re.compile(rf"</{prefix}parameter>")
         invoke_end = re.compile(rf"</{prefix}invoke>")
         position = start
@@ -226,7 +223,7 @@ class DeepseekV4ToolParser(ToolParser):
                     if close is None:
                         yield head, len(text), "", False
                         return
-                    if ambiguous_parameter_value(text, param.end(), close.start()):
+                    if nested_parameter.search(text, param.end(), close.start()):
                         valid = False
                     cursor = close.end()
                     continue
@@ -358,13 +355,7 @@ class DeepseekV4ToolParser(ToolParser):
         emit_region(position, pending if pending is not None else len(text), after_call)
         return events or None
 
-    def needs_stream_truncation_signal(self, text: str) -> bool:
-        state = self._request_stream_state()
-        return state is not None and state.needs_truncation_signal(text)
-
     def flush_streaming_content(self, text: str) -> Optional[str]:
-        if (state := self._request_stream_state()) is not None:
-            return state.finish(text)
         if any(tok in text for tok in self.tool_call_start_tokens):
             return None
         frames = list(self._invoke_frames(text))
@@ -391,6 +382,25 @@ class DeepseekV4ToolParser(ToolParser):
         held = self._held_suffix_length(text, markers)
         return text[-held:] if held else None
 
+    def locate_argument_start(self, text: str) -> Optional[ArgumentStart]:
+        dsml = self._detect_format(text)
+        # Tolerant frames are buffered until a complete invoke is validated.
+        # The shared incremental argument reader expects one exact dialect.
+        other = "" if dsml else "｜DSML｜"
+        if not any(tok in text for tok in self.tool_call_start_tokens):
+            return None
+        if re.search(rf"<{re.escape(other)}(?:invoke|parameter)\s", text):
+            return None
+        for parameter in re.finditer(r"<(?:｜DSML｜)?parameter\s+[^>]*>", text):
+            if not re.search(r'\sstring="(?:true|false)"', parameter[0]):
+                return None
+        return dsml_argument_start(
+            text,
+            "tool_calls",
+            self._DSML[1:] if dsml else "",
+            lambda body: self._parse_invoke_params(body, self._parameter_regex),
+        )
+
     def extract_tool_calls_streaming(
         self, previous_text: List[str], current_text: str, delta_text: str
     ) -> Optional[Union[ToolCall, List[ToolCall]]]:
@@ -413,8 +423,6 @@ class DeepseekV4ToolParser(ToolParser):
             invokes.
         """
         try:
-            if (state := self._request_stream_state()) is not None:
-                return state.feed(self, current_text, delta_text)
             if not any(tok in current_text for tok in self.tool_call_start_tokens):
                 return self._stream_orphans(current_text, delta_text)
 

@@ -225,12 +225,6 @@ except ImportError as exc:
     _VLLM_IMPORT_ERROR = dependency_import_message("vllm", exc)
 
 
-def _include_usage_requested(stream_options: Any) -> bool:
-    return isinstance(stream_options, dict) and bool(
-        stream_options.get("include_usage", False)
-    )
-
-
 def _get_transformers_version() -> Optional[version.Version]:
     try:
         import transformers
@@ -1165,7 +1159,7 @@ class VLLMModel(WeightCachedModel, LLM):
         else:
             config = self._prepare_openai_forced_tool_config(config)
         stream = config.get("stream", False)
-        include_usage = _include_usage_requested(config.get("stream_options"))
+        include_usage = (config.get("stream_options") or {}).get("include_usage", False)
         context = self._get_chat_template_kwargs_from_generate_config(config, self.reasoning_parser) or {}  # type: ignore[attr-defined]
         expose_reasoning = context.get(
             "reasoning_content",
@@ -2933,7 +2927,11 @@ class VLLMModel(WeightCachedModel, LLM):
 
         stream = sanitized_generate_config.pop("stream")
         stream_options = sanitized_generate_config.pop("stream_options", None)
-        include_usage = _include_usage_requested(stream_options)
+        include_usage = (
+            stream_options.get("include_usage", False)
+            if isinstance(stream_options, dict)
+            else False
+        )
 
         if VLLM_INSTALLED and VLLM_VERSION >= version.parse("0.6.3"):
             # guided decoding only available for vllm >= 0.6.3;
@@ -3706,9 +3704,6 @@ class VLLMChatModel(VLLMModel, ChatModelMixin):
         )
 
         if stream:
-            include_usage = _include_usage_requested(
-                generate_config.get("stream_options")
-            )
             agen = await self.async_generate(
                 full_prompt, generate_config, tools, request_id=request_id
             )
@@ -3727,7 +3722,7 @@ class VLLMChatModel(VLLMModel, ChatModelMixin):
                 )
             if tools:
                 result_stream = self._async_to_tool_completion_chunks(
-                    agen, stream_ctx, tools, include_usage=include_usage
+                    agen, stream_ctx, tools
                 )
             else:
                 result_stream = self._async_to_chat_completion_chunks(
@@ -4309,9 +4304,6 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
         stream = generate_config.get("stream", False)
 
         if stream:
-            include_usage = _include_usage_requested(
-                generate_config.get("stream_options")
-            )
             agen = await self.async_generate(
                 inputs,
                 generate_config,
@@ -4322,7 +4314,7 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
             stream_ctx = with_continuous_usage(chat_template_kwargs, continuous_usage)
             if tools:
                 result_stream = self._async_to_tool_completion_chunks(
-                    agen, stream_ctx, tools, include_usage=include_usage
+                    agen, stream_ctx, tools
                 )
             else:
                 result_stream = self._async_to_chat_completion_chunks(

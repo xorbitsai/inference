@@ -146,7 +146,7 @@ def test_streams_tool_calls(parser_name, size):
 
     step(opening + value)
     before_close = "".join(call["function"]["arguments"] for call in calls)
-    if parser_name in ("llama3", "minimax_m3", "deepseek-v4"):
+    if parser_name in ("llama3", "minimax_m3"):
         assert not before_close
     else:
         assert "404" in before_close
@@ -176,11 +176,11 @@ def test_truncation_does_not_close_arguments(parser_name, finish_reason):
     model.tool_parser = TOOL_PARSERS[parser_name]()
     history, state = [""], {}
     partial = deltas(feed(model, opening + value, history, state))
-    assert bool(partial) == (parser_name not in ("llama3", "minimax_m3", "deepseek-v4"))
+    assert bool(partial) == (parser_name not in ("llama3", "minimax_m3"))
     chunk = feed(model, "", history, state, finish_reason)
     assert not deltas(chunk)
     assert chunk["choices"][0]["finish_reason"] == (
-        "length" if partial or parser_name == "deepseek-v4" else finish_reason
+        "length" if partial else finish_reason
     )
 
 
