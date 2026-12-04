@@ -383,6 +383,7 @@ class TransferActor(
         a buffer cannot be attached, and the worker then sends tensors instead.
         """
         from ...xavier.backends.torch.local_read import LocalReadBuffer
+        from ...xavier.backends.torch.request_transfer import copy_host_rows
         from ...xavier.backends.torch.snapshot import KVSnapshotStore
 
         store = self._snapshot_store
@@ -410,11 +411,11 @@ class TransferActor(
             # This actor shares its process with the model's request handling.
             # Copy the rows on one dedicated thread, each into storage of its
             # own, and leave only the bookkeeping to the event loop. The
-            # worker reuses the buffer once this call returns.
+            # worker reuses the buffer once this call returns. A torch clone
+            # per row gave up the GIL twice per row and held long prefills'
+            # stores to about 100 MB/s (see ``copy_host_rows``).
             copy = TransferActor._shard_stage_executor_v1(self).submit(
-                lambda: [
-                    row.clone() for row in packed.view(len(staged), row_bytes).unbind(0)
-                ]
+                copy_host_rows, packed, len(staged), row_bytes
             )
             copies.add(copy)
             rows = await asyncio.wrap_future(copy)
