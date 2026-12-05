@@ -35,6 +35,17 @@ The Video API provides the ability to interact with videos:
    * - FirstLastFrame-to-Video API
      - /v1/video/generations/flf
 
+Each endpoint returns the generated videos as ``b64_json`` (the default) or as
+``url``. Pass ``response_format`` inside the JSON-encoded ``kwargs`` string, as
+in the text-to-video request below. The image-to-video and firstlastframe-to-video
+endpoints read the same JSON string from their ``kwargs`` form field, and a
+top-level ``response_format`` field is not read. Any other value is rejected
+with HTTP 400 before generation starts.
+
+.. code-block:: json
+
+    {"model": "<MODEL_UID>", "prompt": "a cat", "kwargs": "{\"response_format\": \"url\"}"}
+
 Supported models
 -------------------
 

@@ -101,8 +101,7 @@ class _NativeVideoModel:
         response_format: str = "b64_json",
         **kwargs: Any,
     ) -> VideoList:
-        if response_format not in ("url", "b64_json"):
-            raise ValueError(f"Unsupported response format: {response_format}")
+        DiffusersVideoModel._check_response_format(response_format)
         if n < 1:
             raise ValueError("n must be at least 1")
         config = (self._model_spec.default_generate_config or {}).copy()

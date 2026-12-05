@@ -59,6 +59,10 @@ msgstr ""
 "A interface firstlastframe-to-video gera um vídeo com base na transição "
 "entre o primeiro e o último quadro."
 
+#: ../../source/models/model_abilities/video.rst:38
+msgid "Each endpoint returns the generated videos as ``b64_json`` (the default) or as ``url``. Pass ``response_format`` inside the JSON-encoded ``kwargs`` string, as in the text-to-video request below. The image-to-video and firstlastframe-to-video endpoints read the same JSON string from their ``kwargs`` form field, and a top-level ``response_format`` field is not read. Any other value is rejected with HTTP 400 before generation starts."
+msgstr "Cada endpoint retorna os vídeos gerados como ``b64_json`` (o padrão) ou como ``url``. Passe ``response_format`` dentro da string JSON de ``kwargs``, como na solicitação de texto para vídeo abaixo. Os endpoints de imagem para vídeo e de primeiro e último quadro leem a mesma string JSON do campo de formulário ``kwargs``, e um campo ``response_format`` de nível superior não é lido. Qualquer outro valor é rejeitado com HTTP 400 antes de a geração começar."
+
 #: ../../source/models/model_abilities/video.rst:39
 msgid "Supported models"
 msgstr "Lista de modelos suportados"

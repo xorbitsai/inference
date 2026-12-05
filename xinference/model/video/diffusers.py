@@ -873,6 +873,7 @@ class DiffusersVideoModel:
     ) -> VideoList:
         assert self._model is not None
         assert callable(self._model)
+        self._check_response_format(response_format)
         if self._is_minimax_h3(self._model_spec):
             return self._minimax_h3_generate(
                 prompt=prompt,
@@ -909,6 +910,7 @@ class DiffusersVideoModel:
     ):
         assert self._model is not None
         assert callable(self._model)
+        self._check_response_format(response_format)
         if self._is_minimax_h3(self._model_spec):
             return self._minimax_h3_generate(
                 prompt=prompt,
@@ -988,6 +990,7 @@ class DiffusersVideoModel:
     ):
         assert self._model is not None
         assert callable(self._model)
+        self._check_response_format(response_format)
         if self._is_minimax_h3(self._model_spec):
             return self._minimax_h3_generate(
                 prompt=prompt,
@@ -1308,6 +1311,14 @@ class DiffusersVideoModel:
             p = export(f, path, fps=fps)
             urls.append(p)
         return self._video_urls_to_response(urls, response_format)
+
+    @staticmethod
+    def _check_response_format(response_format: str) -> None:
+        """Reject an unsupported format as a client error before generating."""
+        if response_format not in ("url", "b64_json"):
+            raise InvalidModelRequestError(
+                f"Unsupported response format: {response_format}"
+            )
 
     @staticmethod
     def _video_urls_to_response(urls: List[str], response_format: str):
