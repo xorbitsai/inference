@@ -146,14 +146,22 @@ class ImageModelFamilyV2(CacheableModelSpec, ModelInstanceInfoMixin):
 def _image_cache_variants(
     image_model: ImageModelFamilyV2,
 ) -> List[Tuple[Optional[str], ImageModelFamilyV2]]:
-    from .minimax_h3 import MINIMAX_H3_IMAGE_NAME, prepare_vllm_model_spec
+    from .minimax_h3 import (
+        MINIMAX_H3_IMAGE_NAME,
+        MINIMAX_H3_IMAGE_NATIVE_CACHE_ENGINES,
+        prepare_native_model_spec,
+    )
 
-    if image_model.model_name == MINIMAX_H3_IMAGE_NAME:
-        return [
-            ("diffusers", image_model),
-            ("vLLM", prepare_vllm_model_spec(image_model)),
-        ]
-    return [(None, image_model)]
+    if image_model.model_name != MINIMAX_H3_IMAGE_NAME:
+        return [(None, image_model)]
+    variants: List[Tuple[Optional[str], ImageModelFamilyV2]] = [
+        ("diffusers", image_model)
+    ]
+    variants.extend(
+        (engine, prepare_native_model_spec(image_model, cache_name))
+        for cache_name, engine in MINIMAX_H3_IMAGE_NATIVE_CACHE_ENGINES.items()
+    )
+    return variants
 
 
 def get_image_registration_specs(
@@ -500,14 +508,21 @@ def create_image_model_instance(
             quantization,
         )
     model_default_config = (model_spec.default_model_config or {}).copy()
-    from .minimax_h3 import MINIMAX_H3_IMAGE_NAME, prepare_vllm_model_spec
+    from .minimax_h3 import (
+        MINIMAX_H3_IMAGE_NAME,
+        MINIMAX_H3_IMAGE_NATIVE_CACHE_ENGINES,
+        prepare_native_model_spec,
+    )
 
-    if (
-        model_spec.model_name == MINIMAX_H3_IMAGE_NAME
-        and model_engine.lower() == "vllm"
-    ):
-        model_spec = prepare_vllm_model_spec(model_spec)
-        if kwargs.get("diffusion_offload_config") is not None:
+    if model_spec.model_name == MINIMAX_H3_IMAGE_NAME:
+        for cache_name, engine in MINIMAX_H3_IMAGE_NATIVE_CACHE_ENGINES.items():
+            if engine.lower() == model_engine.lower():
+                model_spec = prepare_native_model_spec(model_spec, cache_name)
+                break
+        if (
+            model_engine.lower() == "vllm"
+            and kwargs.get("diffusion_offload_config") is not None
+        ):
             # Omni rejects conflicting offload strategies. Drop only the
             # catalog default and let Omni validate explicit launch options.
             model_default_config.pop("cpu_offload", None)

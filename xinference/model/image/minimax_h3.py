@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""MiniMax-H3-Image through the Diffusers modular pipeline."""
+"""MiniMax-H3-Image checkpoint variants and modular Diffusers pipeline."""
 
 from typing import TYPE_CHECKING
 
@@ -23,13 +23,18 @@ if TYPE_CHECKING:
 
 
 MINIMAX_H3_IMAGE_NAME = "MiniMax-H3-Image"
-MINIMAX_H3_IMAGE_VLLM_CACHE = f"{MINIMAX_H3_IMAGE_NAME}-vllm"
+MINIMAX_H3_IMAGE_NATIVE_CACHE_ENGINES = {
+    f"{MINIMAX_H3_IMAGE_NAME}-vllm": "vLLM",
+    f"{MINIMAX_H3_IMAGE_NAME}-sglang": "SGLang",
+}
 
 
-def prepare_vllm_model_spec(model_spec: "ImageModelFamilyV2") -> "ImageModelFamilyV2":
-    """Keep Omni's native checkpoint separate from the modular Diffusers cache."""
+def prepare_native_model_spec(
+    model_spec: "ImageModelFamilyV2", cache_name: str
+) -> "ImageModelFamilyV2":
+    """Use an engine-specific link tree for the native hub snapshot."""
     model_spec = model_spec.copy(deep=True)
-    model_spec.cache_name = MINIMAX_H3_IMAGE_VLLM_CACHE
+    model_spec.cache_name = cache_name
     model_spec.cache_config = {
         **(model_spec.cache_config or {}),
         "allow_patterns": [

@@ -3468,14 +3468,24 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     ):
         from ..model.image.minimax_h3 import (
             MINIMAX_H3_IMAGE_NAME,
-            MINIMAX_H3_IMAGE_VLLM_CACHE,
+            MINIMAX_H3_IMAGE_NATIVE_CACHE_ENGINES,
         )
 
         parse_results: Tuple
-        if model_type == "image" and model_version == MINIMAX_H3_IMAGE_VLLM_CACHE:
-            if model_engine is not None and model_engine.lower() != "vllm":
-                raise ValueError(f"{model_version} requires the vLLM engine")
-            model_engine = "vLLM"
+        native_image_engine = (
+            MINIMAX_H3_IMAGE_NATIVE_CACHE_ENGINES.get(model_version)
+            if model_type == "image"
+            else None
+        )
+        if native_image_engine is not None:
+            if (
+                model_engine is not None
+                and model_engine.lower() != native_image_engine.lower()
+            ):
+                raise ValueError(
+                    f"{model_version} requires the {native_image_engine} engine"
+                )
+            model_engine = native_image_engine
             parse_results = (MINIMAX_H3_IMAGE_NAME,)
         else:
             parse_results = parse_model_version(model_version, model_type)

@@ -17,17 +17,20 @@
 import dataclasses
 import sys
 import types
+from pathlib import Path
 from typing import Any, Optional
 from unittest.mock import patch
 
 import numpy as np
 import pytest
+from PIL import Image
 
 from ....core.exceptions import InvalidModelRequestError
 from .. import BUILTIN_IMAGE_MODELS, _install
 from ..engine import SGLangImageModel
 from ..engine import platform as engine_platform
 from ..sglang.core import SGLANG_SUPPORTED_IMAGE_MODELS, SGLangDiffusionModel
+from ..utils import MAX_IMAGE_SEED
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -124,9 +127,20 @@ def fake_sglang_sampling_params():
         save_output: bool = True
         return_frames: bool = False
         request_id: Optional[str] = None
+        image_path: Optional[list[str]] = None
 
     mod = types.ModuleType("sglang.multimodal_gen.configs.sample.sampling_params")
     mod.SamplingParams = FakeSamplingParams
+    minimax_mod = types.ModuleType(
+        "sglang.multimodal_gen.configs.sample.minimax_h3_image"
+    )
+
+    @dataclasses.dataclass
+    class FakeMiniMaxSamplingParams(FakeSamplingParams):
+        min_generation_area: Optional[int] = None
+        true_cfg_scale: Optional[float] = None
+
+    minimax_mod.MiniMaxH3ImageSamplingParams = FakeMiniMaxSamplingParams
     fake_modules = {
         "sglang": types.ModuleType("sglang"),
         "sglang.multimodal_gen": types.ModuleType("sglang.multimodal_gen"),
@@ -137,6 +151,7 @@ def fake_sglang_sampling_params():
             "sglang.multimodal_gen.configs.sample"
         ),
         "sglang.multimodal_gen.configs.sample.sampling_params": mod,
+        "sglang.multimodal_gen.configs.sample.minimax_h3_image": minimax_mod,
     }
     to_restore = {name: sys.modules.get(name) for name in fake_modules}
     sys.modules.update(fake_modules)
@@ -254,8 +269,6 @@ async def test_concurrent_generations_keep_results_separate(
     import asyncio
     import threading
 
-    from PIL import Image
-
     from ..sglang import core
 
     model = SGLangDiffusionModel("uid", "/path", model_spec=_get_spec("Qwen-Image"))
@@ -319,3 +332,188 @@ def test_load_preserves_native_batching_settings(monkeypatch):
     monkeypatch.setattr("importlib.metadata.version", lambda name: "0.5.9")
     with pytest.raises(ImportError, match="0.5.20"):
         model.load()
+
+
+@pytest.mark.parametrize(
+    "hub,model_id,revision",
+    [
+        ("huggingface", "MiniMaxAI/MiniMax-H3-Image", "main"),
+        ("modelscope", "MiniMax/MiniMax-H3-Image", "master"),
+    ],
+)
+def test_minimax_factory_loads_native_checkpoint(
+    monkeypatch, tmp_path, hub, model_id, revision
+):
+    from ..cache_manager import ImageCacheManager
+    from ..core import create_image_model_instance
+    from ..engine_family import IMAGE_ENGINES, generate_engine_config_by_model_name
+
+    spec = next(
+        item
+        for item in BUILTIN_IMAGE_MODELS["MiniMax-H3-Image"]
+        if item.model_hub == hub
+    )
+    original = spec.dict()
+    monkeypatch.setattr(engine_platform, "system", lambda: "Linux")
+    monkeypatch.setattr(
+        sys.modules[SGLangImageModel.__module__], "has_cuda_device", lambda: True
+    )
+    engines = {}
+    generate_engine_config_by_model_name(spec, target_engines=engines)
+    monkeypatch.setitem(IMAGE_ENGINES, spec.model_name, engines[spec.model_name])
+    cached = []
+
+    def cache(manager):
+        cached.append(manager._model_family)
+        return str(tmp_path)
+
+    monkeypatch.setattr(ImageCacheManager, "cache", cache)
+    monkeypatch.setattr("importlib.metadata.version", lambda name: "1.0.0")
+
+    @dataclasses.dataclass
+    class ServerArgs:
+        dit_layerwise_offload: bool = False
+
+    calls = []
+    generator = types.SimpleNamespace(
+        from_pretrained=lambda **kwargs: calls.append(kwargs)
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "sglang.multimodal_gen",
+        types.SimpleNamespace(DiffGenerator=generator),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "sglang.multimodal_gen.runtime.server_args",
+        types.SimpleNamespace(ServerArgs=ServerArgs),
+    )
+
+    model = create_image_model_instance(
+        "minimax-sglang",
+        spec.model_name,
+        model_engine="SGLang",
+        download_hub=hub,
+        enable_virtual_env=False,
+        dit_layerwise_offload=True,
+    )
+    assert isinstance(model, SGLangImageModel)
+    assert model.model_ability == ["text2image", "image2image"]
+    assert model.model_family.model_engine == "SGLang"
+    assert len(cached) == 1
+    assert cached[0].cache_name == "MiniMax-H3-Image-sglang"
+    assert cached[0].model_hub == hub
+    assert cached[0].model_id == model_id
+    assert cached[0].model_revision == revision
+    assert spec.dict() == original
+
+    model.load()
+    assert calls == [{"model_path": str(tmp_path), "dit_layerwise_offload": True}]
+
+
+@pytest.mark.parametrize("version", ["0.5.23", "1.0.0rc1"])
+def test_minimax_load_requires_stable_sglang(monkeypatch, version):
+    monkeypatch.setattr("importlib.metadata.version", lambda name: version)
+    model = SGLangDiffusionModel(
+        "minimax-sglang", "/native", model_spec=_get_spec("MiniMax-H3-Image")
+    )
+    with pytest.raises(
+        ImportError, match=r"MiniMax-H3-Image requires sglang\[diffusion\]>=1\.0\.0"
+    ):
+        model.load()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "seed,expected",
+    [(42, [42, 43]), ([7, 11], [7, 11]), (MAX_IMAGE_SEED, [MAX_IMAGE_SEED, 0])],
+)
+async def test_minimax_multiple_outputs_use_single_image_requests(
+    fake_sglang_sampling_params, seed, expected
+):
+    model = SGLangDiffusionModel(
+        "minimax-sglang", "/native", model_spec=_get_spec("MiniMax-H3-Image")
+    )
+    calls = []
+
+    def generate(sampling_params_kwargs):
+        params = sampling_params_kwargs
+        assert params["num_outputs_per_prompt"] == 1
+        assert params.get("num_inference_steps", 6) == 6
+        assert params.get("guidance_scale", 1) == 1
+        assert params["min_generation_area"] == 1024**2
+        assert "image_path" not in params
+        calls.append(params)
+        return types.SimpleNamespace(frames=[Image.new("RGB", (8, 8))])
+
+    model._model = types.SimpleNamespace(generate=generate)
+    result = await model.text_to_image(
+        "a teapot",
+        n=2,
+        seed=seed,
+        size="512*768",
+        response_format="b64_json",
+        min_generation_area=1024**2,
+    )
+    assert len(result["data"]) == len(calls) == 2
+    assert [call["seed"] for call in calls] == expected
+    assert all((call["width"], call["height"]) == (512, 768) for call in calls)
+
+
+@pytest.mark.asyncio
+async def test_minimax_edits_ordered_references_and_cleans_up_files(
+    fake_sglang_sampling_params,
+):
+    model = SGLangDiffusionModel(
+        "minimax-sglang", "/native", model_spec=_get_spec("MiniMax-H3-Image")
+    )
+    colors = [(255, 0, 0), (0, 255, 0), (0, 0, 255)]
+    source_images = [Image.new("RGB", (192, 128), color) for color in colors]
+    calls = []
+
+    def generate(sampling_params_kwargs):
+        params = sampling_params_kwargs
+        assert params["prompt"] == "arrange these in order"
+        assert (params["width"], params["height"]) == (192, 128)
+        assert "negative_prompt" not in params
+        paths = [Path(path) for path in params["image_path"]]
+        received_colors = []
+        for path in paths:
+            with Image.open(path) as image:
+                received_colors.append(image.getpixel((0, 0)))
+        assert received_colors == colors
+        calls.append(paths)
+        return types.SimpleNamespace(frames=[Image.new("RGB", (8, 8))])
+
+    model._model = types.SimpleNamespace(generate=generate)
+    result = await model.image_to_image(
+        source_images[:2],
+        "arrange these in order",
+        n=2,
+        response_format="b64_json",
+        reference_images=source_images[2:],
+        negative_prompt=" ",
+    )
+    assert len(result["data"]) == len(calls) == 2
+    assert all(not path.exists() for paths in calls for path in paths)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"num_inference_steps": 7},
+        {"guidance_scale": 2},
+        {"true_cfg_scale": 2},
+        {"negative_prompt": ""},
+    ],
+)
+async def test_minimax_rejects_unsupported_sampling_options(
+    fake_sglang_sampling_params, options
+):
+    model = SGLangDiffusionModel(
+        "minimax-sglang", "/native", model_spec=_get_spec("MiniMax-H3-Image")
+    )
+    model._model = object()
+    with pytest.raises(InvalidModelRequestError, match=next(iter(options))):
+        await model.text_to_image("a teapot", **options)
