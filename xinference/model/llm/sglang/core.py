@@ -54,6 +54,7 @@ from ....utils import dependency_import_guard, dependency_import_message
 from ...utils import check_dependency_available
 from .. import LLMFamilyV2, LLMSpecV1
 from ..core import LLM, chat_context_var, get_model_speculative_tokens_default
+from ..llm_family import MINICPM5_MOE_ARCHITECTURE
 from ..media import materialize_messages_media, media_workspace
 from ..qwen4 import QWEN4_MOE_ARCHITECTURE, qwen4_chat_context, qwen4_prompt_ids
 from ..tool_controls import (
@@ -193,6 +194,7 @@ SGLANG_SUPPORTED_CHAT_MODELS = [
     "HYV3ForCausalLM",
     "Spark2_5ForCausalLM",
     "BailingMoeV3ForCausalLM",
+    MINICPM5_MOE_ARCHITECTURE,
 ]
 SGLANG_SUPPORTED_VISION_MODEL_LIST = [
     QWEN4_MOE_ARCHITECTURE,
@@ -263,6 +265,21 @@ def _get_sglang_version() -> Optional[Version]:
         return None
 
 
+def _minicpm5_moe_runtime_error(*, allow_virtual_env: bool = True) -> Optional[str]:
+    if sys.version_info < (3, 11):
+        return "MiniCPM5 MoE requires Python 3.11 or newer for SGLang."
+    if allow_virtual_env and _virtual_env_allows_missing_sglang():
+        return None
+    try:
+        from sglang.srt.configs.minicpm5 import MiniCPM5Config
+
+        if MiniCPM5Config.model_type == "minicpm5_moe":
+            return None
+    except ImportError:
+        pass
+    return "MiniCPM5 MoE requires a SGLang build with native MiniCPM5 MoE support."
+
+
 def _minicpmv47_compatibility_error(
     llm_family: "LLMFamilyV2", llm_spec: "LLMSpecV1"
 ) -> Optional[str]:
@@ -325,6 +342,11 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         self._loading_thread = None
         self._loading_error = None
         self._init_weight_cache(model_config or {})
+        if getattr(
+            self, "_weight_cache_option", False
+        ) is None and model_family.has_architecture(MINICPM5_MOE_ARCHITECTURE):
+            # On GB10, CUDA IPC weights can fail during the first prefill.
+            self._weight_cache_option = False
         self._xavier_handoff = None
         self._nixl_handoff = None
         self._active_request_ids: set[str] = set()
@@ -342,6 +364,12 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
             raise ValueError(
                 "SGLang native LMCache requires a replica without Xavier or P/D"
             )
+
+        is_minicpm5_moe = self.model_family.has_architecture(MINICPM5_MOE_ARCHITECTURE)
+        if is_minicpm5_moe:
+            error = _minicpm5_moe_runtime_error(allow_virtual_env=False)
+            if error:
+                raise ValueError(error)
 
         with dependency_import_guard(
             "sglang", install_hint="Install with `pip install 'sglang[all]'`."
@@ -400,7 +428,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                 register()
                 HookRegistry.apply_hooks()
         reasoning_content = self._model_config.pop("reasoning_content")
-        enable_thinking = self._model_config.pop("enable_thinking", False)
+        enable_thinking = self._model_config.pop("enable_thinking", is_minicpm5_moe)
         self.prepare_parse_reasoning_content(
             reasoning_content, enable_thinking=enable_thinking
         )
@@ -414,10 +442,11 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         )
 
         # Fix: GH#2169
-        if sgl.__version__ >= "0.2.14":
-            self._model_config.setdefault("triton_attention_reduce_in_fp32", False)
-        else:
-            self._model_config.setdefault("attention_reduce_in_fp32", False)
+        if not is_minicpm5_moe:
+            if sgl.__version__ >= "0.2.14":
+                self._model_config.setdefault("triton_attention_reduce_in_fp32", False)
+            else:
+                self._model_config.setdefault("attention_reduce_in_fp32", False)
 
         # gen port for sgl Runtime,
         # this is useful for sglang service on a same machine.
@@ -1852,6 +1881,10 @@ class SGLANGChatModel(SGLANGModel):
     @classmethod
     def validate_launch(cls, model_family: "LLMFamilyV2") -> None:
         super().validate_launch(model_family)
+        if model_family.has_architecture(MINICPM5_MOE_ARCHITECTURE):
+            error = _minicpm5_moe_runtime_error()
+            if error:
+                raise ValueError(error)
         if (
             model_family.model_name == "Hy-MT3-30B-A3B"
             and not _virtual_env_allows_missing_sglang()
@@ -1891,6 +1924,10 @@ class SGLANGChatModel(SGLANGModel):
             )
         if "chat" not in llm_family.model_ability:
             return False, "SGLang chat engine requires chat ability"
+        if llm_family.has_architecture(MINICPM5_MOE_ARCHITECTURE):
+            error = _minicpm5_moe_runtime_error()
+            if error:
+                return False, error
         if not SGLANG_INSTALLED and not _virtual_env_allows_missing_sglang():
             return False, _SGLANG_IMPORT_ERROR or "SGLang could not be loaded"
         return True
@@ -1955,6 +1992,8 @@ class SGLANGChatModel(SGLANGModel):
             in CHAT_TEMPLATE_TOOL_PARSER_GROUPS
         ):
             full_context_kwargs["tools"] = tools
+        if self.model_family.has_architecture(MINICPM5_MOE_ARCHITECTURE):
+            full_context_kwargs["tokenizer"] = self._get_tokenizer()
         full_prompt = self.get_full_context(
             messages, chat_template, **full_context_kwargs
         )

@@ -496,6 +496,11 @@ The following is a list of built-in LLM in Xinference:
      - 32768
      - MiniCPM4 series are highly efficient large language models (LLMs) designed explicitly for end-side devices, which achieves this efficiency through systematic innovation in four key dimensions: model architecture, training data, training algorithms, and inference systems.
 
+   * - :ref:`minicpm5-15b-a2.5b <models_llm_minicpm5-15b-a2.5b>`
+     - chat, reasoning, hybrid, tools
+     - 524288
+     - MiniCPM5-15B-A2.5B is a text mixture-of-experts model with 15 billion total parameters and 2.5 billion active parameters per token. It supports configurable thinking and XML-style tool calls.
+
    * - :ref:`minicpm5-1b <models_llm_minicpm5-1b>`
      - chat, reasoning, hybrid, tools
      - 131072
@@ -1083,6 +1088,8 @@ The following is a list of built-in LLM in Xinference:
   
    minicpm4
   
+   minicpm5-15b-a2.5b
+
    minicpm5-1b
   
    minimax-m2

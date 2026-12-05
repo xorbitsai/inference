@@ -82,6 +82,7 @@ from ..context_length import (
 from ..core import chat_context_var, get_model_speculative_tokens_default
 from ..llm_family import (
     HY_MT3_MODEL_NAMES,
+    MINICPM5_MOE_ARCHITECTURE,
     PytorchLLMSpecV2,
     cache_model_tokenizer_and_config,
 )
@@ -252,6 +253,7 @@ def _get_transformers_version() -> Optional[version.Version]:
 DEFAULT_VLLM_VERSION = version.parse("0.21.0")
 HY_MT3_MIN_VLLM_VERSION = version.parse("0.21.0")
 MIN_VLLM_REQUEST_PRIORITY_VERSION = version.parse("0.6.3")
+MINICPM5_MOE_MIN_VLLM_VERSION = version.parse("0.35.0rc1.dev304")
 MINICPMV47_MIN_VLLM_VERSION = version.parse("0.32.0")
 
 
@@ -343,6 +345,33 @@ def _get_effective_vllm_version_for_family(
     if VLLM_VERSION is not None:
         return VLLM_VERSION
     return version.parse("0.0.0")
+
+
+def _minicpm5_moe_vllm_error(
+    llm_family: LLMFamilyV2, *, allow_virtual_env: bool = True
+) -> Optional[str]:
+    if sys.version_info < (3, 11):
+        return "MiniCPM5 MoE requires Python 3.11 or newer for vLLM."
+
+    use_virtual_env = allow_virtual_env and _virtual_env_allows_missing_vllm()
+    installed = (
+        _get_effective_vllm_version_for_family(llm_family)
+        if use_virtual_env
+        else VLLM_VERSION
+    )
+    if installed is None or installed < MINICPM5_MOE_MIN_VLLM_VERSION:
+        return f"MiniCPM5 MoE requires vLLM >= {MINICPM5_MOE_MIN_VLLM_VERSION}."
+    if use_virtual_env:
+        return None
+
+    try:
+        from vllm import ModelRegistry
+
+        if MINICPM5_MOE_ARCHITECTURE in ModelRegistry.get_supported_archs():
+            return None
+    except (ImportError, OSError):
+        pass
+    return "MiniCPM5 MoE requires a vLLM build with native MiniCPM5 MoE support."
 
 
 GuidedDecodingParams: Optional[Type[Any]] = None
@@ -1275,6 +1304,11 @@ class VLLMModel(WeightCachedModel, LLM):
         # used to call async
         self._loop = None
         self._init_weight_cache(model_config or {})
+        if getattr(
+            self, "_weight_cache_option", False
+        ) is None and model_family.has_architecture(MINICPM5_MOE_ARCHITECTURE):
+            # The supported vLLM build rejects Xinference's IPC loader mode.
+            self._weight_cache_option = False
 
     def supports_chat_priority(self) -> bool:
         return (
@@ -1518,6 +1552,10 @@ class VLLMModel(WeightCachedModel, LLM):
         global VLLM_INSTALLED, VLLM_VERSION
         VLLM_INSTALLED = True
         VLLM_VERSION = _get_vllm_runtime_version(vllm.__version__)
+        if self.model_family.has_architecture(MINICPM5_MOE_ARCHITECTURE):
+            error = _minicpm5_moe_vllm_error(self.model_family, allow_virtual_env=False)
+            if error:
+                raise ValueError(error)
         _init_guided_decoding_classes()
         # XINFERENCE_MODEL_UID is injected via the env= dict in
         # xinference.core.worker.WorkerActor._create_subpool so the sub-pool
@@ -2409,6 +2447,7 @@ class VLLMModel(WeightCachedModel, LLM):
         if (
             QWEN4_MOE_ARCHITECTURE in architectures
             or self.model_family.has_architecture("BailingMoeV3ForCausalLM")
+            or self.model_family.has_architecture(MINICPM5_MOE_ARCHITECTURE)
         ):
             model_config.setdefault("enable_thinking", True)
 
@@ -3238,7 +3277,7 @@ class VLLMModel(WeightCachedModel, LLM):
                 prompt_tokens=0, completion_tokens=0, total_tokens=0
             )
             complete_response = ""
-            match_tool_call_tmp_results = []
+            match_tool_call_tmp_results: List[CompletionChunk] = []
             is_match_tool_call = False
             chunk = None
             finish_reason = None
@@ -3527,6 +3566,10 @@ class VLLMModel(WeightCachedModel, LLM):
 class VLLMChatModel(VLLMModel, ChatModelMixin):
     @classmethod
     def validate_launch(cls, llm_family: "LLMFamilyV2") -> None:
+        if llm_family.has_architecture(MINICPM5_MOE_ARCHITECTURE):
+            error = _minicpm5_moe_vllm_error(llm_family)
+            if error:
+                raise ValueError(error)
         if llm_family.model_name in HY_MT3_MODEL_NAMES:
             effective_version = _get_effective_vllm_version_for_family(llm_family)
             if effective_version < HY_MT3_MIN_VLLM_VERSION:
@@ -3593,6 +3636,11 @@ class VLLMChatModel(VLLMModel, ChatModelMixin):
         ):
             return False, "Qwen3_5MoeForCausalLM requires vLLM >= 0.27.0"
         supported_architectures = list(VLLM_SUPPORTED_CHAT_MODELS)
+        if llm_family.has_architecture(MINICPM5_MOE_ARCHITECTURE):
+            error = _minicpm5_moe_vllm_error(llm_family)
+            if error:
+                return False, error
+            _append_unique(supported_architectures, MINICPM5_MOE_ARCHITECTURE)
         if is_ling3:
             _append_unique(supported_architectures, "BailingMoeV3ForCausalLM")
         if (

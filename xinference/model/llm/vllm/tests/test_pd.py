@@ -464,6 +464,7 @@ def test_nixl_load_configures_engine_args_or_rejects_multimodal(
     model = object.__new__(core.VLLMMultiModel if multimodal else core.VLLMModel)
     model.model_uid = "pd"
     model.model_path = "unused"
+    model.model_family = SimpleNamespace(has_architecture=lambda _architecture: False)
     model.model_spec = SimpleNamespace()
     model._n_worker = 1
     model._model_config = {}

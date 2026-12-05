@@ -43,6 +43,33 @@ from ..utils import merge_virtual_env_packages
 from ..worker import ModelStatus, WorkerActor, _inject_jina_v3_allocator_env
 
 
+@pytest.mark.parametrize(
+    "package, rust_extensions",
+    [
+        (
+            "sglang @ git+https://github.com/sgl-project/sglang.git@"
+            "2b71d22d6a0acd96b045d87c8e71de2c1cc9a4a7#subdirectory=python",
+            "none",
+        ),
+        (
+            "sglang @ https://github.com/sgl-project/sglang/archive/"
+            "2b71d22d6a0acd96b045d87c8e71de2c1cc9a4a7.zip#subdirectory=python",
+            "none",
+        ),
+        ("sglang>=0.5.6", "all"),
+    ],
+)
+def test_sglang_source_build_environment_restores_env(
+    monkeypatch, package, rust_extensions
+):
+    monkeypatch.setenv("SGLANG_BUILD_RUST_EXTS", "all")
+
+    with worker_module._sglang_source_build_environment([package]):
+        assert os.environ["SGLANG_BUILD_RUST_EXTS"] == rust_extensions
+
+    assert os.environ["SGLANG_BUILD_RUST_EXTS"] == "all"
+
+
 @pytest.mark.parametrize("editable_style", ["path", "finder"])
 def test_model_virtualenv_loads_parent_editable_install(
     tmp_path, monkeypatch, editable_style
