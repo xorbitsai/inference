@@ -1080,6 +1080,48 @@ def test_download_packages_main_orchestration_skips_git(
     assert report["sdist_left"] == []
 
 
+def test_selfcheck_mirror_preserves_hashed_links_with_polling(monkeypatch, tmp_path):
+    cache = pytest.importorskip("pypiserver.cache")
+    config_module = pytest.importorskip("pypiserver.config")
+    pypiserver = pytest.importorskip("pypiserver.__main__")
+    polling = pytest.importorskip("watchdog.observers.polling")
+    selfcheck = _load_script("selfcheck")
+    wheel = tmp_path / "example-1.0-py3-none-any.whl"
+    wheel.write_bytes(b"wheel contents")
+    digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+
+    def check_server() -> None:
+        config = config_module.Config.from_args()
+        observer = config.backend.backend.cache_manager.observer
+        try:
+            assert config.port == 8080
+            assert config.disable_fallback
+            assert isinstance(observer, polling.PollingObserver)
+            (package,) = config.backend.find_project_packages("example")
+            assert package.fname_and_hash == f"{wheel.name}#sha256={digest}"
+        finally:
+            observer.stop()
+            observer.join()
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "-c",
+            "run",
+            "--backend",
+            "cached-dir",
+            "-p",
+            "8080",
+            "--disable-fallback",
+            str(tmp_path),
+        ],
+    )
+    monkeypatch.setattr(cache, "Observer", cache.Observer)
+    monkeypatch.setattr(pypiserver, "main", check_server)
+    selfcheck.serve_mirror()
+
+
 @pytest.mark.parametrize("platform", ["amd64", "arm64"])
 def test_selfcheck_main_orchestration(monkeypatch, tmp_path, capsys, platform):
     selfcheck = _load_script("selfcheck")

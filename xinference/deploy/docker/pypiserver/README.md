@@ -54,7 +54,8 @@ air-gapped.
 3. **`selfcheck.py`** (a dedicated build stage) re-resolves every
    shared runtime constraint, index-compatible engine set, pin and direct wheel
    against the baked mirror alone (`--disable-fallback`). The selfcheck server
-   caches package directory entries and file digests across resolver requests.
+   caches package directory entries and file digests across resolver requests
+   and uses polling to keep read-only file access from invalidating the cache.
    Any resolution gap fails the image build. The selfcheck reports Git and
    non-wheel direct references as unsupported.
 
@@ -81,7 +82,8 @@ image build and offline selfcheck remain required for releases.
 Run the same quick check from the repository root:
 
 ```bash
-python -m pip install pydantic packaging orjson pytest
+python -m pip install pydantic packaging orjson pytest \
+  'pypiserver[cache]==2.3.2' watchdog==7.1.1
 python -m pytest -q --confcutdir=xinference/deploy/docker/pypiserver/tests \
   xinference/deploy/docker/pypiserver/tests
 for arch in amd64 arm64; do
