@@ -35,6 +35,10 @@ The Video API provides the ability to interact with videos:
    * - FirstLastFrame-to-Video API
      - /v1/video/generations/flf
 
+Each endpoint returns the generated videos as ``b64_json`` (the default) or as
+``url``. Any other ``response_format`` is rejected with HTTP 400 before
+generation starts.
+
 Supported models
 -------------------
 

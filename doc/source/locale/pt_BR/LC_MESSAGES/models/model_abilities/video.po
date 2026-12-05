@@ -59,6 +59,10 @@ msgstr ""
 "A interface firstlastframe-to-video gera um vídeo com base na transição "
 "entre o primeiro e o último quadro."
 
+#: ../../source/models/model_abilities/video.rst:38
+msgid "Each endpoint returns the generated videos as ``b64_json`` (the default) or as ``url``. Any other ``response_format`` is rejected with HTTP 400 before generation starts."
+msgstr "Cada endpoint retorna os vídeos gerados como ``b64_json`` (o padrão) ou como ``url``. Qualquer outro ``response_format`` é rejeitado com HTTP 400 antes de a geração começar."
+
 #: ../../source/models/model_abilities/video.rst:39
 msgid "Supported models"
 msgstr "Lista de modelos suportados"

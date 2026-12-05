@@ -471,3 +471,7 @@ msgstr ""
 "ModelScope（``master``）を選択します。Hugging Face 上の LTX-2.5 Diffusers "
 "リポジトリを利用するには、アクセス許可を取得し、ワーカーを認証する必要があります。共有コンポーネントのローカルコピーを使うには "
 "``--base_model_path /path/to/LTX-2.5-Diffusers`` を指定します。"
+
+#: ../../source/models/model_abilities/video.rst:38
+msgid "Each endpoint returns the generated videos as ``b64_json`` (the default) or as ``url``. Any other ``response_format`` is rejected with HTTP 400 before generation starts."
+msgstr "各エンドポイントは、生成した動画を ``b64_json``（デフォルト）または ``url`` として返します。それ以外の ``response_format`` は、生成を開始する前に HTTP 400 で拒否されます。"

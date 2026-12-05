@@ -29,7 +29,7 @@ import xoscar as xo
 from fastapi import FastAPI
 from PIL import Image
 
-from ...core.exceptions import RequestQueueFullError
+from ...core.exceptions import InvalidModelRequestError, RequestQueueFullError
 from ...core.model import ModelActor
 from ...model.audio.ace_step import AceStepModel
 from ...model.audio.core import AudioModelFamilyV2
@@ -1704,6 +1704,63 @@ async def test_minimax_h3_invalid_default_remains_500(
     api_client.api._report_error_event.assert_awaited_once_with(
         "test", "num_inference_steps must be at least 1"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path,files,method",
+    [
+        ("/v1/video/generations", (), "text_to_video"),
+        ("/v1/video/generations/image", ("image",), "image_to_video"),
+        (
+            "/v1/video/generations/flf",
+            ("first_frame", "last_frame"),
+            "firstlastframe_to_video",
+        ),
+    ],
+)
+async def test_unsupported_video_response_format_is_rejected_before_generation(
+    api_client, path, files, method
+):
+    model = DiffusersVideoModel(
+        "test",
+        "unused",
+        SimpleNamespace(
+            model_family="CogVideoX", model_ability=[], default_generate_config={}
+        ),
+    )
+    model._model = Mock()
+    actor_method = "flf_to_video" if method == "firstlastframe_to_video" else method
+    getattr(api_client.model, actor_method).side_effect = getattr(model, method)
+    async with api_client.client as client:
+        body = {
+            "model": "test",
+            "prompt": "hello",
+            "kwargs": '{"response_format": "mp4"}',
+        }
+        if files:
+            response = await client.post(path, data=body, files=_uploads(files))
+        else:
+            response = await client.post(path, json=body)
+    assert response.status_code == 400, response.text
+    assert response.json() == {"detail": "Unsupported response format: mp4"}
+    model._model.assert_not_called()
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_native_and_mlx_video_reject_unsupported_response_format():
+    from ...model.video.mlx_video import MLXVideoModel
+    from ...model.video.native import _NativeVideoModel
+
+    with pytest.raises(InvalidModelRequestError, match="Unsupported response format"):
+        await _NativeVideoModel.text_to_video(
+            object.__new__(_NativeVideoModel), "hello", response_format="mp4"
+        )
+    with pytest.raises(InvalidModelRequestError, match="Unsupported response format"):
+        MLXVideoModel._generate(
+            object.__new__(MLXVideoModel), "hello", 1, None, "mp4", None, None, {}
+        )
 
 
 @pytest.fixture

@@ -53,6 +53,10 @@ msgid ""
 "transition between a first and a last frame."
 msgstr "首尾帧生视频接口根据首帧与尾帧之间的过渡生成视频。"
 
+#: ../../source/models/model_abilities/video.rst:38
+msgid "Each endpoint returns the generated videos as ``b64_json`` (the default) or as ``url``. Any other ``response_format`` is rejected with HTTP 400 before generation starts."
+msgstr "每个端点以 ``b64_json``（默认）或 ``url`` 形式返回生成的视频。其他 ``response_format`` 会在生成开始前以 HTTP 400 拒绝。"
+
 #: ../../source/models/model_abilities/video.rst:39
 msgid "Supported models"
 msgstr "支持的模型列表"

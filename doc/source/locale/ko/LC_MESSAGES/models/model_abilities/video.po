@@ -53,6 +53,10 @@ msgid ""
 "between a first and a last frame."
 msgstr "firstlastframe-to-video 인터페이스는 첫 프레임과 마지막 프레임 간의 전환을 기반으로 비디오를 생성합니다."
 
+#: ../../source/models/model_abilities/video.rst:38
+msgid "Each endpoint returns the generated videos as ``b64_json`` (the default) or as ``url``. Any other ``response_format`` is rejected with HTTP 400 before generation starts."
+msgstr "각 엔드포인트는 생성된 동영상을 ``b64_json`` 형식(기본값) 또는 ``url`` 형식으로 반환합니다. 그 밖의 ``response_format`` 값은 생성을 시작하기 전에 HTTP 400으로 거부됩니다."
+
 #: ../../source/models/model_abilities/video.rst:39
 msgid "Supported models"
 msgstr "지원되는 모델 목록"
