@@ -1814,6 +1814,72 @@ async def test_phai_m1_unsupported_response_format_returns_400(
     api_client.api._report_error_event.assert_not_awaited()
 
 
+_SEED_RANGE = "Seed must be -1 or between 0 and 2147483647"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("family", ["CogVideoX", "MiniMax-H3"])
+@pytest.mark.parametrize(
+    "seed,message",
+    [
+        (2**31, _SEED_RANGE),
+        (-2, _SEED_RANGE),
+        ("42", "Seed must be an integer"),
+        (True, "Seed must be an integer"),
+        (1.5, "Seed must be an integer"),
+    ],
+)
+async def test_invalid_request_video_seed_returns_400(
+    api_client, family, seed, message
+):
+    model = DiffusersVideoModel(
+        "test",
+        "unused",
+        SimpleNamespace(
+            model_family=family, model_ability=[], default_generate_config={}
+        ),
+    )
+    model._model = Mock()
+    api_client.model.text_to_video.side_effect = model.text_to_video
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/video/generations",
+            json={
+                "model": "test",
+                "prompt": "hello",
+                "kwargs": json.dumps({"seed": seed}),
+            },
+        )
+    assert response.status_code == 400, response.text
+    assert response.json() == {"detail": message}
+    model._model.assert_not_called()
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("family", ["CogVideoX", "MiniMax-H3"])
+async def test_invalid_default_video_seed_remains_500(api_client, family):
+    model = DiffusersVideoModel(
+        "test",
+        "unused",
+        SimpleNamespace(
+            model_family=family,
+            model_ability=[],
+            default_generate_config={"seed": 2**31},
+        ),
+    )
+    model._model = Mock()
+    api_client.model.text_to_video.side_effect = model.text_to_video
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/video/generations", json={"model": "test", "prompt": "hello"}
+        )
+    assert response.status_code == 500, response.text
+    assert response.json() == {"detail": _SEED_RANGE}
+    model._model.assert_not_called()
+    api_client.api._report_error_event.assert_awaited_once_with("test", _SEED_RANGE)
+
+
 @pytest.fixture
 def ltx_video(api_client, monkeypatch, model_name):
     _install_ltx_request_test_modules(monkeypatch)

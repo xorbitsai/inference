@@ -46,6 +46,9 @@ with HTTP 400 before generation starts.
 
     {"model": "<MODEL_UID>", "prompt": "a cat", "kwargs": "{\"response_format\": \"url\"}"}
 
+A ``seed`` in ``kwargs`` must be ``-1`` (a random seed) or an integer from 0 to
+2147483647. Other values are rejected with HTTP 400 before generation starts.
+
 Supported models
 -------------------
 

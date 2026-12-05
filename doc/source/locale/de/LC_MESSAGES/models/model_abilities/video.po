@@ -62,6 +62,10 @@ msgstr ""
 msgid "Each endpoint returns the generated videos as ``b64_json`` (the default) or as ``url``. Pass ``response_format`` inside the JSON-encoded ``kwargs`` string, as in the text-to-video request below. The image-to-video and firstlastframe-to-video endpoints read the same JSON string from their ``kwargs`` form field, and a top-level ``response_format`` field is not read. Any other value is rejected with HTTP 400 before generation starts."
 msgstr "Jeder Endpunkt gibt die erzeugten Videos als ``b64_json`` (Standard) oder als ``url`` zurück. Übergeben Sie ``response_format`` im JSON-codierten ``kwargs``-String, wie in der folgenden Text-to-Video-Anfrage. Die Endpunkte für Image-to-Video und FirstLastFrame-to-Video lesen denselben JSON-String aus ihrem ``kwargs``-Formularfeld; ein ``response_format``-Feld auf oberster Ebene wird nicht gelesen. Jeder andere Wert wird vor Beginn der Generierung mit HTTP 400 abgelehnt."
 
+#: ../../source/models/model_abilities/video.rst:49
+msgid "A ``seed`` in ``kwargs`` must be ``-1`` (a random seed) or an integer from 0 to 2147483647. Other values are rejected with HTTP 400 before generation starts."
+msgstr "Ein ``seed`` in ``kwargs`` muss ``-1`` (ein zufälliger Seed) oder eine ganze Zahl von 0 bis 2147483647 sein. Andere Werte werden vor Beginn der Generierung mit HTTP 400 abgelehnt."
+
 #: ../../source/models/model_abilities/video.rst:39
 msgid "Supported models"
 msgstr "Unterstützte Modellliste"
