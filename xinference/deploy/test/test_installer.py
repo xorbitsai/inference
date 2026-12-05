@@ -623,6 +623,40 @@ def test_installer_prepares_an_isolated_xagent_before_stopping_xinference(
     assert sum(call[0] == "xagent" for call in installer.calls) == 1
 
 
+def test_installer_replaces_an_unpinned_xagent_runtime(installer, monkeypatch):
+    command = "xagent.exe" if module.os.name == "nt" else "xagent"
+    root = installer.root / ".xinference-assistant-tools"
+    old_runtime = root / "runtimes" / "candidate-previous"
+
+    def create_runtime(runtime):
+        executable = runtime / "bin" / command
+        python = module.python_path(runtime / "tools/xagent-ai")
+        for path in (executable, python):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        return executable
+
+    old_executable = create_runtime(old_runtime)
+    (old_runtime / "package.txt").write_text("xagent-ai\n")
+    previous = json.dumps({"bootstrap": True, "xagent_executable": str(old_executable)})
+    (root / "assistant.json").write_text(previous)
+
+    def install(spec, python, backend, env):
+        assert spec == "xagent-ai>=0.9.1"
+        create_runtime(Path(env["UV_TOOL_DIR"]).parent)
+
+    monkeypatch.setattr(installer, "install_tool", install)
+    installer.prepare_assistant(True)
+    new_executable = Path(
+        json.loads(installer.assistant_candidate)["xagent_executable"]
+    )
+    assert new_executable != old_executable
+    assert (root / "assistant.json").read_text() == previous
+    assert (
+        new_executable.parent.parent / "package.txt"
+    ).read_text() == "xagent-ai>=0.9.1\n"
+
+
 @pytest.mark.parametrize("registered", [False, True])
 def test_installer_hands_native_assistant_credentials_over_stdin(
     installer, monkeypatch, registered
@@ -675,7 +709,7 @@ def test_unchanged_install_preserves_running_service_with_disabled_assistant(
     for path in (executable, module.python_path(runtime / "tools/xagent-ai")):
         path.parent.mkdir(parents=True)
         path.touch()
-    (runtime / "package.txt").write_text("xagent-ai")
+    (runtime / "package.txt").write_text("xagent-ai>=0.9.1")
     assistant_config = root / "assistant.json"
     assistant_config.write_text(
         json.dumps({"bootstrap": True, "xagent_executable": str(executable)})

@@ -39,7 +39,7 @@ For CPU, add ``-f docker-compose.cpu.yml`` before ``-f docker-compose.assistant.
 
    docker compose -f docker-compose.yml -f docker-compose.assistant.yml exec xinference cat /root/.xinference/assistant/admin.json
 
-Sign in at ``http://127.0.0.1:9997``. Xagent listens on ``127.0.0.1:8000`` by default. For remote access, set ``XINFERENCE_ASSISTANT_XAGENT_URL`` to the public HTTPS URL of Xagent and route it through your reverse proxy. Use ``XAGENT_PORT`` to change the local port, ``XAGENT_BIND_HOST`` to change its bind address, and ``XINFERENCE_ASSISTANT_SUBNET`` if the assistant network overlaps an existing network. ``XAGENT_BACKEND_IMAGE`` and ``XAGENT_FRONTEND_IMAGE`` select the images and default to Xagent 0.9.0.
+Sign in at ``http://127.0.0.1:9997``. Xagent listens on ``127.0.0.1:8000`` by default. For remote access, set ``XINFERENCE_ASSISTANT_XAGENT_URL`` to the public HTTPS URL of Xagent and route it through your reverse proxy. Use ``XAGENT_PORT`` to change the local port, ``XAGENT_BIND_HOST`` to change its bind address, and ``XINFERENCE_ASSISTANT_SUBNET`` if the assistant network overlaps an existing network. ``XAGENT_BACKEND_IMAGE`` and ``XAGENT_FRONTEND_IMAGE`` select the images and default to Xagent 0.9.1.
 
 
 Start Xinference Only (GPU)

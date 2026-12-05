@@ -432,8 +432,8 @@ msgstr ""
 ":ref:`actor_transport_authentication` 的说明。"
 
 #: ../../getting_started/using_docker_compose.rst:35
-msgid "Sign in at ``http://127.0.0.1:9997``. Xagent listens on ``127.0.0.1:8000`` by default. For remote access, set ``XINFERENCE_ASSISTANT_XAGENT_URL`` to the public HTTPS URL of Xagent and route it through your reverse proxy. Use ``XAGENT_PORT`` to change the local port, ``XAGENT_BIND_HOST`` to change its bind address, and ``XINFERENCE_ASSISTANT_SUBNET`` if the assistant network overlaps an existing network. ``XAGENT_BACKEND_IMAGE`` and ``XAGENT_FRONTEND_IMAGE`` select the images and default to Xagent 0.9.0."
-msgstr "在 ``http://127.0.0.1:9997`` 登录。Xagent 默认监听 ``127.0.0.1:8000``。远程访问时，将 ``XINFERENCE_ASSISTANT_XAGENT_URL`` 设为经反向代理提供的公共 HTTPS 地址。使用 ``XAGENT_PORT``、``XAGENT_BIND_HOST`` 和 ``XINFERENCE_ASSISTANT_SUBNET`` 配置端口、监听地址和子网。``XAGENT_BACKEND_IMAGE`` 和 ``XAGENT_FRONTEND_IMAGE`` 用于指定镜像，默认使用 Xagent 0.9.0。"
+msgid "Sign in at ``http://127.0.0.1:9997``. Xagent listens on ``127.0.0.1:8000`` by default. For remote access, set ``XINFERENCE_ASSISTANT_XAGENT_URL`` to the public HTTPS URL of Xagent and route it through your reverse proxy. Use ``XAGENT_PORT`` to change the local port, ``XAGENT_BIND_HOST`` to change its bind address, and ``XINFERENCE_ASSISTANT_SUBNET`` if the assistant network overlaps an existing network. ``XAGENT_BACKEND_IMAGE`` and ``XAGENT_FRONTEND_IMAGE`` select the images and default to Xagent 0.9.1."
+msgstr "在 ``http://127.0.0.1:9997`` 登录。Xagent 默认监听 ``127.0.0.1:8000``。远程访问时，将 ``XINFERENCE_ASSISTANT_XAGENT_URL`` 设为经反向代理提供的公共 HTTPS 地址。使用 ``XAGENT_PORT``、``XAGENT_BIND_HOST`` 和 ``XINFERENCE_ASSISTANT_SUBNET`` 配置端口、监听地址和子网。``XAGENT_BACKEND_IMAGE`` 和 ``XAGENT_FRONTEND_IMAGE`` 用于指定镜像，默认使用 Xagent 0.9.1。"
 
 #: ../../source/getting_started/using_docker_compose.rst:28
 msgid "Quick Start with the AI Assistant"

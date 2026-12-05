@@ -33,7 +33,7 @@ services:
 
   # Xagent Frontend (Next.js)
   frontend:
-    image: ${XAGENT_FRONTEND_IMAGE:-xprobe/xagent-frontend:0.9.0}
+    image: ${XAGENT_FRONTEND_IMAGE:-xprobe/xagent-frontend:0.9.1}
     restart: unless-stopped
     networks:
       - xagent_network
@@ -50,7 +50,7 @@ services:
 
   # Xagent Backend (FastAPI)
   backend:
-    image: ${XAGENT_BACKEND_IMAGE:-xprobe/xagent-backend:0.9.0}
+    image: ${XAGENT_BACKEND_IMAGE:-xprobe/xagent-backend:0.9.1}
     restart: unless-stopped
     # Don't expose ports, only accessible through nginx
     environment:
@@ -109,7 +109,7 @@ services:
 
   # Celery worker for triggers and KB ingestion. Agent execution stays in backend.
   worker:
-    image: ${XAGENT_BACKEND_IMAGE:-xprobe/xagent-backend:0.9.0}
+    image: ${XAGENT_BACKEND_IMAGE:-xprobe/xagent-backend:0.9.1}
     restart: unless-stopped
     command:
       [
@@ -151,7 +151,7 @@ services:
 
   # Celery beat schedules trigger scans. It never runs agent execution.
   scheduler:
-    image: ${XAGENT_BACKEND_IMAGE:-xprobe/xagent-backend:0.9.0}
+    image: ${XAGENT_BACKEND_IMAGE:-xprobe/xagent-backend:0.9.1}
     restart: unless-stopped
     command:
       [

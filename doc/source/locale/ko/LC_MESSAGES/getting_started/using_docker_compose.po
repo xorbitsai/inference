@@ -416,8 +416,8 @@ msgstr ""
 ":ref:`actor_transport_authentication` 을 따르세요."
 
 #: ../../getting_started/using_docker_compose.rst:35
-msgid "Sign in at ``http://127.0.0.1:9997``. Xagent listens on ``127.0.0.1:8000`` by default. For remote access, set ``XINFERENCE_ASSISTANT_XAGENT_URL`` to the public HTTPS URL of Xagent and route it through your reverse proxy. Use ``XAGENT_PORT`` to change the local port, ``XAGENT_BIND_HOST`` to change its bind address, and ``XINFERENCE_ASSISTANT_SUBNET`` if the assistant network overlaps an existing network. ``XAGENT_BACKEND_IMAGE`` and ``XAGENT_FRONTEND_IMAGE`` select the images and default to Xagent 0.9.0."
-msgstr "``http://127.0.0.1:9997`` 에서 로그인합니다. Xagent는 기본적으로 ``127.0.0.1:8000`` 에서 수신합니다. 원격 접속은 역방향 프록시의 공개 HTTPS URL을 ``XINFERENCE_ASSISTANT_XAGENT_URL`` 에 지정합니다. ``XAGENT_PORT``, ``XAGENT_BIND_HOST``, ``XINFERENCE_ASSISTANT_SUBNET`` 으로 포트, 주소, 서브넷을 조정합니다. ``XAGENT_BACKEND_IMAGE`` 및 ``XAGENT_FRONTEND_IMAGE`` 로 이미지를 선택합니다. 기본값은 Xagent 0.9.0입니다."
+msgid "Sign in at ``http://127.0.0.1:9997``. Xagent listens on ``127.0.0.1:8000`` by default. For remote access, set ``XINFERENCE_ASSISTANT_XAGENT_URL`` to the public HTTPS URL of Xagent and route it through your reverse proxy. Use ``XAGENT_PORT`` to change the local port, ``XAGENT_BIND_HOST`` to change its bind address, and ``XINFERENCE_ASSISTANT_SUBNET`` if the assistant network overlaps an existing network. ``XAGENT_BACKEND_IMAGE`` and ``XAGENT_FRONTEND_IMAGE`` select the images and default to Xagent 0.9.1."
+msgstr "``http://127.0.0.1:9997`` 에서 로그인합니다. Xagent는 기본적으로 ``127.0.0.1:8000`` 에서 수신합니다. 원격 접속은 역방향 프록시의 공개 HTTPS URL을 ``XINFERENCE_ASSISTANT_XAGENT_URL`` 에 지정합니다. ``XAGENT_PORT``, ``XAGENT_BIND_HOST``, ``XINFERENCE_ASSISTANT_SUBNET`` 으로 포트, 주소, 서브넷을 조정합니다. ``XAGENT_BACKEND_IMAGE`` 및 ``XAGENT_FRONTEND_IMAGE`` 로 이미지를 선택합니다. 기본값은 Xagent 0.9.1입니다."
 
 #: ../../source/getting_started/using_docker_compose.rst:28
 msgid "Quick Start with the AI Assistant"

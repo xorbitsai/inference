@@ -19,8 +19,8 @@ msgstr ""
 "Generated-By: Babel 2.18.0\n"
 
 #: ../../getting_started/using_docker_compose.rst:35
-msgid "Sign in at ``http://127.0.0.1:9997``. Xagent listens on ``127.0.0.1:8000`` by default. For remote access, set ``XINFERENCE_ASSISTANT_XAGENT_URL`` to the public HTTPS URL of Xagent and route it through your reverse proxy. Use ``XAGENT_PORT`` to change the local port, ``XAGENT_BIND_HOST`` to change its bind address, and ``XINFERENCE_ASSISTANT_SUBNET`` if the assistant network overlaps an existing network. ``XAGENT_BACKEND_IMAGE`` and ``XAGENT_FRONTEND_IMAGE`` select the images and default to Xagent 0.9.0."
-msgstr "``http://127.0.0.1:9997`` でログインします。Xagent の既定の待受先は ``127.0.0.1:8000`` です。リモートアクセスでは逆プロキシの公開 HTTPS URL を ``XINFERENCE_ASSISTANT_XAGENT_URL`` に設定します。ポート、待受アドレス、サブネットは ``XAGENT_PORT``、``XAGENT_BIND_HOST``、``XINFERENCE_ASSISTANT_SUBNET`` で変更できます。``XAGENT_BACKEND_IMAGE`` と ``XAGENT_FRONTEND_IMAGE`` でイメージを指定できます。既定は Xagent 0.9.0 です。"
+msgid "Sign in at ``http://127.0.0.1:9997``. Xagent listens on ``127.0.0.1:8000`` by default. For remote access, set ``XINFERENCE_ASSISTANT_XAGENT_URL`` to the public HTTPS URL of Xagent and route it through your reverse proxy. Use ``XAGENT_PORT`` to change the local port, ``XAGENT_BIND_HOST`` to change its bind address, and ``XINFERENCE_ASSISTANT_SUBNET`` if the assistant network overlaps an existing network. ``XAGENT_BACKEND_IMAGE`` and ``XAGENT_FRONTEND_IMAGE`` select the images and default to Xagent 0.9.1."
+msgstr "``http://127.0.0.1:9997`` でログインします。Xagent の既定の待受先は ``127.0.0.1:8000`` です。リモートアクセスでは逆プロキシの公開 HTTPS URL を ``XINFERENCE_ASSISTANT_XAGENT_URL`` に設定します。ポート、待受アドレス、サブネットは ``XAGENT_PORT``、``XAGENT_BIND_HOST``、``XINFERENCE_ASSISTANT_SUBNET`` で変更できます。``XAGENT_BACKEND_IMAGE`` と ``XAGENT_FRONTEND_IMAGE`` でイメージを指定できます。既定は Xagent 0.9.1 です。"
 
 #: ../../source/getting_started/using_docker_compose.rst:28
 msgid "Quick Start with the AI Assistant"
