@@ -18,9 +18,11 @@ import asyncio
 import json
 from copy import deepcopy
 from types import SimpleNamespace
+from typing import Optional
 
 import pytest
 
+from ....types import ChatCompletion
 from ..core import chat_context_var
 from ..reasoning_parser import ReasoningParser
 from ..tool_parsers.deepseek_v4_tool_parser import DeepseekV4ToolParser
@@ -3565,22 +3567,28 @@ def test_tool_call_response_keeps_a_length_finish_reason(
     assert choices[-1]["finish_reason"] == expected
 
 
+@pytest.mark.parametrize("content", [None, ""])
 @pytest.mark.parametrize("prepare_only", [False, True])
 @pytest.mark.parametrize("auto_insert_start_tag", [False, True])
-def test_chat_completion_reasoning_preserves_null_content(
-    prepare_only: bool, auto_insert_start_tag: bool
+def test_chat_completion_reasoning_preserves_empty_content(
+    content: Optional[str], prepare_only: bool, auto_insert_start_tag: bool
 ) -> None:
+    # A tool-call-only native chat completion has no visible text: content is
+    # None or "" (llama.cpp). Its reasoning_content must be kept as is.
     parser = ReasoningParser(
         True, "<think>", "</think>", auto_insert_start_tag=auto_insert_start_tag
     )
-    completion = {
+    completion: ChatCompletion = {
+        "id": "chatcmpl-1",
         "object": "chat.completion",
+        "created": 0,
+        "model": "test",
         "choices": [
             {
                 "index": 0,
                 "message": {
                     "role": "assistant",
-                    "content": None,
+                    "content": content,
                     "reasoning_content": "plan",
                     "tool_calls": [
                         {
@@ -3593,6 +3601,7 @@ def test_chat_completion_reasoning_preserves_null_content(
                 "finish_reason": "tool_calls",
             }
         ],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
     }
     expected = deepcopy(completion)
 
@@ -3603,6 +3612,10 @@ def test_chat_completion_reasoning_preserves_null_content(
 
     assert result is completion
     assert result == expected
+    message = result["choices"][0]["message"]
+    assert message["content"] == content
+    assert message["reasoning_content"] == "plan"
+    assert message["tool_calls"] == expected["choices"][0]["message"]["tool_calls"]
 
 
 @pytest.mark.parametrize("text", ["The user asks", "<think>\nThe user asks"])

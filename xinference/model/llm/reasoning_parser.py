@@ -606,7 +606,7 @@ class ReasoningParser:
 
         if completion.get("object") == "chat.completion" and completion.get("choices"):
             text = completion["choices"][0]["message"]["content"]
-            if not isinstance(text, str):
+            if not isinstance(text, str) or not text:
                 return completion
             if self.reasoning_start_tag not in text:
                 logger.debug(

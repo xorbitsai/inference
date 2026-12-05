@@ -1281,7 +1281,8 @@ class ChatModelMixin:
 
     @staticmethod
     def _to_chat_completion(
-        completion: Completion, reasoning_parser: Optional[ReasoningParser] = None
+        completion: Union[Completion, ChatCompletion],
+        reasoning_parser: Optional[ReasoningParser] = None,
     ) -> ChatCompletion:
         # prepare reasoning content
         if reasoning_parser:
@@ -1292,7 +1293,9 @@ class ChatModelMixin:
             for choice in completion["choices"]:
                 message = choice["message"]  # type: ignore
                 text = message["content"]  # Original content from the message
-                if not isinstance(text, str):
+                if not isinstance(text, str) or not text:
+                    # No visible text (None or "", e.g. a tool-call-only
+                    # message): keep it, including reasoning_content, as is.
                     continue
 
                 if reasoning_parser and reasoning_parser.check_content_parser():
@@ -1306,6 +1309,7 @@ class ChatModelMixin:
                         message["reasoning_content"] = reasoning_val
             return cast(ChatCompletion, completion)
 
+        completion = cast(Completion, completion)
         choices = []
         for i, choice in enumerate(completion["choices"]):
             content = choice["text"]
