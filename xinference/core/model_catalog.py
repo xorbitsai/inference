@@ -14,12 +14,12 @@
 
 """Coordinated publication of full and single-model downloaded catalogs."""
 
-import functools
 import json
 import os
 import re
 import stat
 import sys
+import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -155,8 +155,11 @@ def store_model_catalog(
 
     ``run_reload`` executes ``reload_catalog`` when the caller cannot publish
     registries on its own thread, for example a worker storing from a helper
-    thread. It must block until the reload returns and re-raise its failure, so
-    the lock keeps covering the reload and its rollback either way.
+    thread. A failed reload is rolled back inside that same call, so the
+    publishing thread never runs other work against a half-published catalog.
+    It must block until the call returns and re-raise its failure, so the lock
+    keeps covering the reload and its rollback either way. If it raises before
+    the call starts, the file is restored here and a late call does nothing.
     """
     validate_catalog_model_name(model_name)
     github = github_commit is not None
@@ -232,18 +235,38 @@ def store_model_catalog(
                 os.link(path, backup)
             _replace_catalog(temporary, path)
             if reload_catalog is not None:
-                reload = reload_catalog
-                if run_reload is not None:
-                    reload = functools.partial(run_reload, reload_catalog)
-                try:
-                    reload()
-                except Exception:
+                # Whoever takes this first owns the rollback: the reload once
+                # it starts, or this thread if the reload never started.
+                rollback = threading.Lock()
+
+                def restore() -> None:
                     if backup.exists():
                         _replace_catalog(backup, path)
                     else:
                         path.unlink()
-                    reload()
-                    raise
+
+                def reload_or_restore() -> None:
+                    if not rollback.acquire(blocking=False):
+                        return
+                    try:
+                        reload_catalog()
+                    except Exception:
+                        restore()
+                        reload_catalog()
+                        raise
+
+                if run_reload is None:
+                    reload_or_restore()
+                else:
+                    try:
+                        run_reload(reload_or_restore)
+                    except BaseException:
+                        # Dispatch failed or was cancelled before the reload
+                        # started, so the registries still hold the previous
+                        # catalog. Restore the file while the lock is held.
+                        if rollback.acquire(blocking=False):
+                            restore()
+                        raise
         finally:
             temporary.unlink(missing_ok=True)
             backup.unlink(missing_ok=True)
