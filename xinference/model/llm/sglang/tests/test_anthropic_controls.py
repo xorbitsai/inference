@@ -23,6 +23,7 @@ def model(cls=SGLANGChatModel):
         stop=None,
         chat_template="template",
         model_ability=["chat", "vision"],
+        has_architecture=lambda architecture: architecture == "Qwen3ForCausalLM",
     )
     instance.reasoning_parser = ReasoningParser(
         reasoning_content=True,

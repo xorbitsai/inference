@@ -4131,11 +4131,12 @@ def test_spark_x2_5_get_full_context_handles_string_arguments():
     assert messages[1]["tool_calls"][0]["function"]["arguments"] == ('{"city":"北京"}')
 
 
-def test_minicpm5_get_full_context_handles_string_arguments():
+@pytest.mark.parametrize("model_name", ["minicpm5-2b", "MiniCPM5-15B-A2.5B"])
+def test_minicpm5_get_full_context_handles_string_arguments(model_name):
     from .. import BUILTIN_LLM_FAMILIES
 
     family = next(
-        family for family in BUILTIN_LLM_FAMILIES if family.model_name == "minicpm5-2b"
+        family for family in BUILTIN_LLM_FAMILIES if family.model_name == model_name
     )
     messages = [
         {"role": "user", "content": "What is the weather in Beijing?"},
@@ -4176,6 +4177,51 @@ def test_minicpm5_get_full_context_handles_string_arguments():
     assert messages[1]["tool_calls"][0]["function"]["arguments"] == (
         '{"city":"Beijing"}'
     )
+
+
+@pytest.mark.parametrize(
+    "enable_thinking,thinking_prefix",
+    [(None, "<think>\n"), (True, "<think>\n"), (False, "<think>\n\n</think>\n\n")],
+)
+def test_minicpm5_moe_chat_template_thinking_switch(enable_thinking, thinking_prefix):
+    from tokenizers import Tokenizer, models
+    from transformers import PreTrainedTokenizerFast
+
+    from .. import BUILTIN_LLM_FAMILIES
+    from ..transformers.minicpm5 import MiniCPM5MoEChatModel
+
+    family = next(
+        f for f in BUILTIN_LLM_FAMILIES if f.model_name == "MiniCPM5-15B-A2.5B"
+    )
+    model = MiniCPM5MoEChatModel("minicpm5-test-0", family, "/unused")
+    assert model._pytorch_model_config["enable_thinking"] is True
+    assert model._pytorch_model_config["torch_dtype"] == "auto"
+    model.prepare_parse_reasoning_content(
+        reasoning_content=True,
+        enable_thinking=model._pytorch_model_config["enable_thinking"],
+    )
+    model._tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=Tokenizer(models.WordLevel({"[UNK]": 0}, unk_token="[UNK]")),
+        unk_token="[UNK]",
+        chat_template=family.chat_template,
+    )
+    generate_config = (
+        {}
+        if enable_thinking is None
+        else {"chat_template_kwargs": {"enable_thinking": enable_thinking}}
+    )
+    context = (
+        model._get_chat_template_kwargs_from_generate_config(generate_config) or {}
+    )
+    messages = [{"role": "user", "content": "What is 2 + 2?"}]
+    raw_prompt = model.get_full_context(messages, family.chat_template, **context)
+    tokenizer_prompt = model._get_full_prompt(messages, None, generate_config)
+    expected_suffix = (
+        "<|im_start|>user\nWhat is 2 + 2?<|im_end|>\n"
+        "<|im_start|>assistant\n" + thinking_prefix
+    )
+    assert raw_prompt.endswith(expected_suffix)
+    assert tokenizer_prompt.endswith(expected_suffix)
 
 
 @pytest.mark.parametrize(
