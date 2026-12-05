@@ -1292,6 +1292,8 @@ class ChatModelMixin:
             for choice in completion["choices"]:
                 message = choice["message"]  # type: ignore
                 text = message["content"]  # Original content from the message
+                if not isinstance(text, str):
+                    continue
 
                 if reasoning_parser and reasoning_parser.check_content_parser():
                     # Parse into reasoning and content parts

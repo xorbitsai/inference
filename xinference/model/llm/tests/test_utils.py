@@ -16,6 +16,7 @@
 
 import asyncio
 import json
+from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
@@ -3562,6 +3563,46 @@ def test_tool_call_response_keeps_a_length_finish_reason(
     ]
     assert "get_weather" in names
     assert choices[-1]["finish_reason"] == expected
+
+
+@pytest.mark.parametrize("prepare_only", [False, True])
+@pytest.mark.parametrize("auto_insert_start_tag", [False, True])
+def test_chat_completion_reasoning_preserves_null_content(
+    prepare_only: bool, auto_insert_start_tag: bool
+) -> None:
+    parser = ReasoningParser(
+        True, "<think>", "</think>", auto_insert_start_tag=auto_insert_start_tag
+    )
+    completion = {
+        "object": "chat.completion",
+        "choices": [
+            {
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "reasoning_content": "plan",
+                    "tool_calls": [
+                        {
+                            "id": "c",
+                            "type": "function",
+                            "function": {"name": "ping", "arguments": "{}"},
+                        }
+                    ],
+                },
+                "finish_reason": "tool_calls",
+            }
+        ],
+    }
+    expected = deepcopy(completion)
+
+    if prepare_only:
+        result = parser.prepare_reasoning_content(completion)
+    else:
+        result = ChatModelMixin._to_chat_completion(completion, parser)
+
+    assert result is completion
+    assert result == expected
 
 
 @pytest.mark.parametrize("text", ["The user asks", "<think>\nThe user asks"])
