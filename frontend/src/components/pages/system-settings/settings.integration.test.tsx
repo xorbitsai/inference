@@ -291,6 +291,84 @@ it('sets up the assistant with a running model on an ordinary startup', async ()
   assert.equal(host.querySelector('#assistant-enabled')!.getAttribute('aria-checked'), 'true');
 });
 
+it('loads the default assistant model, shows progress, and retries a failed model list refresh', async () => {
+  const preset = {
+    model_uid: 'xinference-assistant-default',
+    model_name: 'qwen3.5',
+    model_size_in_billions: '0_8',
+    quantization: 'Q4_K_M',
+    n_ctx: 65536,
+  };
+  let launched = false;
+  let launches = 0;
+  let postLaunchRefreshes = 0;
+  let finishLaunch: () => void = () => assert.fail('Launch was not requested');
+  const originalGet = request.get;
+  request.get = (async (url: string) => {
+    if (url === `/v1/models/${preset.model_uid}/progress`) {
+      return { stage: 'downloading', progress: 0.4 };
+    }
+    if (url === '/v1/assistant/settings') {
+      if (launched && ++postLaunchRefreshes === 1) throw new Error('Settings unavailable');
+      return {
+        can_setup: true,
+        model: { status: 'unmanaged' },
+        setup_model_launch: launched ? undefined : preset,
+        reusable_models: launched ? [preset] : [],
+        xagent_status: 'not_configured',
+      };
+    }
+    return originalGet(url);
+  }) as typeof request.get;
+  request.post = (async (url: string, payload: unknown) => {
+    assert.equal(url, '/v1/models');
+    assert.deepEqual(payload, preset);
+    if (++launches === 1) throw new Error('Launch failed');
+    return new Promise<{ model_uid: string }>((resolve) => {
+      finishLaunch = () => {
+        launched = true;
+        resolve({ model_uid: preset.model_uid });
+      };
+    });
+  }) as typeof request.post;
+
+  await act(async () => root.render(<Page />));
+  await act(async () =>
+    host
+      .querySelector('[role="tab"][id$="assistant"]')!
+      .dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, button: 0 }))
+  );
+  const loadButton = [...host.querySelectorAll('button')].find(
+    (button) => button.textContent === 'assistant.setupLoadDefaultModel'
+  )!;
+  assert.match(host.textContent!, /qwen3\.5\s*0\.8B · Q4_K_M/);
+  assert.equal(
+    host.querySelector('a[href="/launch-model"]')?.textContent,
+    'assistant.setupChooseOtherModel'
+  );
+  await act(async () => loadButton.click());
+  assert.match(host.textContent!, /assistant\.setupLoadDefaultFailed/);
+  assert.equal(loadButton.disabled, false);
+  await act(async () => loadButton.click());
+  assert.equal(loadButton.disabled, true);
+  assert.match(host.querySelector('[role="status"]')!.textContent!, /stageDownloading/);
+  assert.equal(host.querySelector('[role="progressbar"]')!.getAttribute('aria-valuenow'), '40');
+  await act(async () => finishLaunch());
+  assert.match(host.textContent!, /assistant\.setupModelRefreshFailed/);
+  assert.doesNotMatch(host.textContent!, /assistant\.setupLoadDefaultFailed/);
+  const refreshButton = [...host.querySelectorAll('button')].find(
+    (button) => button.textContent === 'assistant.settingsRefresh'
+  )!;
+  await act(async () => refreshButton.click());
+  assert.equal(postLaunchRefreshes, 2);
+  assert.equal(
+    host.querySelector<HTMLSelectElement>('#assistant-setup-model')!.value,
+    preset.model_uid
+  );
+  assert.equal(launches, 2);
+  assert.equal(host.querySelector('[role="alert"]'), null);
+});
+
 it('shows the saved OTLP key mask only as a placeholder', async () => {
   const input = await renderWithSavedOtlpApiKey();
   assert.deepEqual(

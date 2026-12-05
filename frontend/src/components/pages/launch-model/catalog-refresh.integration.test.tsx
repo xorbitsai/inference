@@ -362,7 +362,7 @@ it('keeps the public 3d category visible with an empty catalog', async () => {
     root.render(<LaunchModel routeType={ModelType.ThreeD} initialCustomType={ModelType.LLM} />)
   );
   const tab = [...host.querySelectorAll('[role="tab"]')].find(
-    (element) => element.textContent === '3D 模型'
+    (element) => element.textContent === '3D'
   );
   assert.equal(tab?.getAttribute('aria-selected'), 'true');
   assert.equal(categorySelect().textContent, '3D 模型');

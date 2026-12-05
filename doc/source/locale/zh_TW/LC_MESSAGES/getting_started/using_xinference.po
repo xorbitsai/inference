@@ -643,9 +643,25 @@ msgstr "Xinference 切換執行個體時，Xagent 會使用同一個模型端點
 msgid "If assistant setup or model selection reports an older serving process after a zero-downtime upgrade, relaunch that model with the current Xinference version."
 msgstr "如果零停機升級後設定助手或選擇模型時提示模型程序仍在執行舊版本，請使用目前版本的 Xinference 重新啟動該模型。"
 
-#: ../../getting_started/using_xinference.rst:486
-msgid "For a regular Xinference startup with advanced authentication, an administrator can set up the assistant in **System Settings > AI Assistant**. Start a language model with tool calling and run a version of Xagent that supports automatic assistant setup. Enter the service URLs and Xagent administrator credentials, select the running model, and enable the assistant. Xinference uses the Xagent API to configure the Agent, MCP connector, and signed Widget. If Xagent has no administrator, Xinference initializes the account with the submitted credentials. The Xinference URL must be reachable under Xagent's network policy."
-msgstr "Xinference 一般啟動並啟用進階驗證時，管理員可在 **系統設定 > AI 助理** 中設定助理。啟動支援工具呼叫的語言模型，並執行支援自動設定的 Xagent 版本。填寫服務位址和 Xagent 管理員憑證，選取執行中的模型並啟用助理。Xinference 會透過 Xagent API 設定 Agent、MCP 連線與簽署的 Widget。若 Xagent 尚無管理員，Xinference 會用填寫的憑證初始化該帳號。Xinference 位址須符合 Xagent 的網路存取原則。"
+#: ../../source/getting_started/using_xinference.rst:492
+msgid ""
+"For a regular Xinference startup with advanced authentication, an "
+"administrator can set up the assistant in **System Settings > AI "
+"Assistant**. Run a version of Xagent that supports automatic assistant "
+"setup. If no language model with tool calling is running, click **Load "
+"default model** to launch and select Qwen3.5 0.8B (Q4_K_M). If a compatible "
+"model is already running, select it from the list. Enter the service URLs "
+"and Xagent administrator credentials, then enable the assistant. Xinference "
+"uses the Xagent API to configure the Agent, MCP connector, and signed "
+"Widget. If Xagent has no administrator, Xinference initializes the account "
+"with the submitted credentials. The Xinference URL must be reachable under "
+"Xagent's network policy."
+msgstr ""
+"Xinference 一般啟動並啟用進階驗證時，管理員可在 **系統設定 > AI 助理** 中設定助理。執行支援自動設定的 Xagent "
+"版本。如果目前沒有支援工具呼叫的語言模型在執行，點選 **載入預設模型** 即可啟動並自動選取 Qwen3.5 "
+"0.8B（Q4_K_M）。如果已有相容模型在執行，可以直接從清單選取。填寫服務位址和 Xagent 管理員憑證，再啟用助理。Xinference 會透過"
+" Xagent API 設定 Agent、MCP 連線與簽署的 Widget。若 Xagent 尚無管理員，Xinference "
+"會用填寫的憑證初始化該帳號。Xinference 位址須符合 Xagent 的網路存取原則。"
 
 #: ../../source/getting_started/using_xinference.rst:38
 msgid ""

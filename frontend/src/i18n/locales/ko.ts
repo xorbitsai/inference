@@ -563,6 +563,18 @@ const ko = {
     emptyFile: '빈 파일은 업로드할 수 없습니다.',
   },
   launchModel: {
+    tabs: {
+      llm: '대규모 언어',
+      embedding: '임베딩',
+      rerank: '재순위',
+      decision: '의사 결정',
+      image: '이미지',
+      audio: '오디오',
+      video: '비디오',
+      world: '월드',
+      threeD: '3D',
+      custom: '커스텀',
+    },
     runtimePrecision: '실행 정밀도',
     runtimePrecisionDefault: '엔진 기본값 ({{precision}})',
     runtimePrecisionCustom: '고급 설정 사용',

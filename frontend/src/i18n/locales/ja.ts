@@ -564,6 +564,18 @@ const ja = {
     emptyFile: '空のファイルはアップロードできません。',
   },
   launchModel: {
+    tabs: {
+      llm: '大規模言語',
+      embedding: '埋め込み',
+      rerank: '再ランク',
+      decision: '意思決定',
+      image: '画像',
+      audio: '音声',
+      video: '動画',
+      world: 'ワールド',
+      threeD: '3D',
+      custom: 'カスタム',
+    },
     runtimePrecision: '実行精度',
     runtimePrecisionDefault: 'エンジンの既定値（{{precision}}）',
     runtimePrecisionCustom: '詳細設定を使用',

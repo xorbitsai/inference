@@ -1,16 +1,16 @@
 import { ModelType } from '@/constants';
 
 export const LAUNCH_MODEL_ROUTE_TABS = [
-  { key: ModelType.LLM, path: 'llm', labelKey: 'model.languageModels' },
-  { key: ModelType.Embedding, path: 'embedding', labelKey: 'model.embeddingModels' },
-  { key: ModelType.Rerank, path: 'rerank', labelKey: 'model.rerankModels' },
-  { key: ModelType.Decision, path: 'decision', labelKey: 'model.decisionModels' },
-  { key: ModelType.Image, path: 'image', labelKey: 'model.imageModels' },
-  { key: ModelType.Audio, path: 'audio', labelKey: 'model.audioModels' },
-  { key: ModelType.Video, path: 'video', labelKey: 'model.videoModels' },
-  { key: ModelType.World, path: 'world', labelKey: 'model.worldModels' },
-  { key: ModelType.ThreeD, path: '3d', labelKey: 'model.threeDModels' },
-  { key: ModelType.Custom, path: 'custom', labelKey: 'model.customModels' },
+  { key: ModelType.LLM, path: 'llm', labelKey: 'launchModel.tabs.llm' },
+  { key: ModelType.Embedding, path: 'embedding', labelKey: 'launchModel.tabs.embedding' },
+  { key: ModelType.Rerank, path: 'rerank', labelKey: 'launchModel.tabs.rerank' },
+  { key: ModelType.Decision, path: 'decision', labelKey: 'launchModel.tabs.decision' },
+  { key: ModelType.Image, path: 'image', labelKey: 'launchModel.tabs.image' },
+  { key: ModelType.Audio, path: 'audio', labelKey: 'launchModel.tabs.audio' },
+  { key: ModelType.Video, path: 'video', labelKey: 'launchModel.tabs.video' },
+  { key: ModelType.World, path: 'world', labelKey: 'launchModel.tabs.world' },
+  { key: ModelType.ThreeD, path: '3d', labelKey: 'launchModel.tabs.threeD' },
+  { key: ModelType.Custom, path: 'custom', labelKey: 'launchModel.tabs.custom' },
 ] as const;
 
 export const LAUNCH_MODEL_UPDATE_OPTIONS = [

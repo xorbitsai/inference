@@ -472,6 +472,16 @@ def register_routes(api: RESTfulAPI) -> None:
                 xagent_status = "ready" if _configured_agent_id(binding) else "starting"
             has_agent = _configured_agent_id(binding) is not None
             can_setup = manual_allowed and not has_agent
+            setup_model_launch = None
+            if can_setup and not candidates:
+                from ...deploy.assistant_stack import AssistantSettings
+
+                # The Web UI starts an ordinary reusable instance. Keep its UID
+                # distinct from the model managed by the assistant launcher.
+                setup_model_launch = {
+                    **AssistantSettings().launch(),
+                    "model_uid": "xinference-assistant-default",
+                }
             return JSONResponse(
                 {
                     "configured": active and not can_setup,
@@ -487,6 +497,11 @@ def register_routes(api: RESTfulAPI) -> None:
                         else {}
                     ),
                     "default_model": default_model,
+                    **(
+                        {"setup_model_launch": setup_model_launch}
+                        if setup_model_launch is not None
+                        else {}
+                    ),
                     "model": model,
                     "reuse_model_uid": reuse_model_uid,
                     "reusable_models": list(candidates.values()),

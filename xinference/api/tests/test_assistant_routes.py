@@ -1206,11 +1206,22 @@ async def test_manual_assistant_setup_reuses_models_without_managed_startup(
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=create_app()), base_url="http://test"
     ) as client:
+        reusable_models = supervisor.list_assistant_reusable_models.return_value
+        supervisor.list_assistant_reusable_models.return_value = {}
+        empty = (
+            await client.get("/v1/assistant/settings", headers=headers["admin"])
+        ).json()
+        default_launch = empty["setup_model_launch"]
+        expected_launch = assistant_stack.AssistantSettings().launch()
+        assert default_launch.pop("model_uid") != expected_launch.pop("model_uid")
+        assert default_launch == expected_launch
+        supervisor.list_assistant_reusable_models.return_value = reusable_models
         settings = (
             await client.get("/v1/assistant/settings", headers=headers["admin"])
         ).json()
         assert settings["can_setup"] and not settings["configured"]
         assert "binding_file" not in settings
+        assert "setup_model_launch" not in settings
         assert [item["model_uid"] for item in settings["reusable_models"]] == [
             "existing",
             "replacement",

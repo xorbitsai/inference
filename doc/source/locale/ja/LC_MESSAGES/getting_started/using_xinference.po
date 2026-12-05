@@ -669,9 +669,27 @@ msgstr "Xinference がインスタンスを切り替えても、Xagent は同じ
 msgid "If assistant setup or model selection reports an older serving process after a zero-downtime upgrade, relaunch that model with the current Xinference version."
 msgstr "無停止アップグレード後、アシスタントのセットアップ時やモデル選択時に古いモデルプロセスが報告された場合は、現在のバージョンの Xinference でそのモデルを起動し直してください。"
 
-#: ../../getting_started/using_xinference.rst:486
-msgid "For a regular Xinference startup with advanced authentication, an administrator can set up the assistant in **System Settings > AI Assistant**. Start a language model with tool calling and run a version of Xagent that supports automatic assistant setup. Enter the service URLs and Xagent administrator credentials, select the running model, and enable the assistant. Xinference uses the Xagent API to configure the Agent, MCP connector, and signed Widget. If Xagent has no administrator, Xinference initializes the account with the submitted credentials. The Xinference URL must be reachable under Xagent's network policy."
-msgstr "詳細認証を有効にして Xinference を通常起動した場合、管理者は **システム設定 > AI アシスタント** でアシスタントを設定できます。ツール呼び出しに対応する言語モデルと、自動セットアップに対応するバージョンの Xagent を起動します。サービス URL と Xagent の管理者認証情報を入力し、稼働中のモデルを選んでアシスタントを有効にします。Xinference は Xagent API を使ってエージェント、MCP コネクター、署名付き Widget を設定します。管理者が未設定の場合は、入力した認証情報でアカウントを初期化します。Xagent のネットワークポリシーで Xinference の URL に接続できる必要があります。"
+#: ../../source/getting_started/using_xinference.rst:492
+msgid ""
+"For a regular Xinference startup with advanced authentication, an "
+"administrator can set up the assistant in **System Settings > AI "
+"Assistant**. Run a version of Xagent that supports automatic assistant "
+"setup. If no language model with tool calling is running, click **Load "
+"default model** to launch and select Qwen3.5 0.8B (Q4_K_M). If a compatible "
+"model is already running, select it from the list. Enter the service URLs "
+"and Xagent administrator credentials, then enable the assistant. Xinference "
+"uses the Xagent API to configure the Agent, MCP connector, and signed "
+"Widget. If Xagent has no administrator, Xinference initializes the account "
+"with the submitted credentials. The Xinference URL must be reachable under "
+"Xagent's network policy."
+msgstr ""
+"詳細認証を有効にして Xinference を通常起動した場合、管理者は **システム設定 > AI アシスタント** "
+"でアシスタントを設定できます。自動セットアップに対応するバージョンの Xagent "
+"を起動します。ツール呼び出しに対応する言語モデルが稼働していない場合は、**Load default model** をクリックすると Qwen3.5 "
+"0.8B（Q4_K_M）が起動し、選択されます。対応するモデルが既に稼働している場合は、一覧から選択します。サービス URL と Xagent "
+"の管理者認証情報を入力し、アシスタントを有効にします。Xinference は Xagent API を使ってエージェント、MCP コネクター、署名付き"
+" Widget を設定します。管理者が未設定の場合は、入力した認証情報でアカウントを初期化します。Xagent のネットワークポリシーで "
+"Xinference の URL に接続できる必要があります。"
 
 #: ../../source/getting_started/using_xinference.rst:38
 msgid ""
