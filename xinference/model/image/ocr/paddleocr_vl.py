@@ -192,6 +192,18 @@ class PaddleOCRVLModel(OCRModel):
         else:
             raise ValueError("Input must be a PIL Image or list of PIL Images")
 
+    def _prepare_image(self, image: PIL.Image.Image, task: str) -> PIL.Image.Image:
+        if self._is_vl_18 or image.mode in ("RGBA", "CMYK"):
+            image = image.convert("RGB")
+        width, height = image.size
+        if self._is_vl_18 and task == "spotting" and width < 1500 and height < 1500:
+            image = image.resize((width * 2, height * 2), PIL.Image.Resampling.LANCZOS)
+        return image
+
+    @staticmethod
+    def _max_image_pixels(task: str) -> int:
+        return (2048 if task == "spotting" else 1280) * 28 * 28
+
     def _process_single(
         self, image: PIL.Image.Image, prompt: str, max_new_tokens: int, task: str
     ) -> str:
@@ -200,24 +212,16 @@ class PaddleOCRVLModel(OCRModel):
         assert self._model is not None, "Model not loaded. Call load() first."
         assert self._processor is not None, "Processor not loaded. Call load() first."
 
-        if self._is_vl_18 or image.mode in ["RGBA", "CMYK"]:
-            image = image.convert("RGB")
-
+        image = self._prepare_image(image, task)
         template_kwargs: Dict[str, Any] = {}
         if self._is_vl_18:
-            is_spotting = task == "spotting"
-            width, height = image.size
-            if is_spotting and width < 1500 and height < 1500:
-                image = image.resize(
-                    (width * 2, height * 2), PIL.Image.Resampling.LANCZOS
-                )
             template_kwargs["processor_kwargs"] = {
                 "images_kwargs": {
                     "size": {
                         "shortest_edge": self._processor.image_processor.size[
                             "shortest_edge"
                         ],
-                        "longest_edge": (2048 if is_spotting else 1280) * 28 * 28,
+                        "longest_edge": self._max_image_pixels(task),
                     }
                 }
             }

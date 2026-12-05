@@ -733,7 +733,7 @@ def build_subpool_envs_for_virtual_env(
             parent_site_packages = sysconfig.get_path("purelib")
             nvidia_lib_paths = []
             for site_packages in (child_site_packages, parent_site_packages):
-                for directory in ("cusparselt", "cu13"):
+                for directory in ("cusparselt", "cudnn", "cu13"):
                     path = os.path.join(site_packages, "nvidia", directory, "lib")
                     if path not in nvidia_lib_paths:
                         nvidia_lib_paths.append(path)

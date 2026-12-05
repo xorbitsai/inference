@@ -3,8 +3,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Xinference\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-04 06:01+0800\n"
-"PO-Revision-Date: 2026-12-04 09:58+0800\n"
+"POT-Creation-Date: 2026-12-05 10:21+0800\n"
+"PO-Revision-Date: 2026-12-05 10:23+0800\n"
 "Last-Translator: Xinference contributors\n"
 "Language: zh_CN\n"
 "Language-Team: zh_CN <LL@li.org>\n"
@@ -41,7 +41,11 @@ msgstr "规格"
 msgid "**Model ID:** PaddlePaddle/PaddleOCR-VL-1.8"
 msgstr "**模型 ID：** PaddlePaddle/PaddleOCR-VL-1.8"
 
-#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:17
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:18
+msgid "Transformers"
+msgstr "Transformers"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:20
 msgid ""
 "PaddleOCR-VL-1.8 uses Transformers 5.25.0 and requires a model interpreter "
 "running Python 3.11 or later. To launch this model through the CLI or REST "
@@ -50,6 +54,27 @@ msgstr ""
 "PaddleOCR-VL-1.8 使用 Transformers 5.25.0，模型解释器需要 Python 3.11 或更高版本。通过 CLI 或 "
 "REST API 启动此模型时，请在 Python 3.11 或更高版本上运行 Xinference Worker。"
 
-#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:21
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:24
 msgid "Execute the following command to launch the model::"
 msgstr "执行以下命令启动模型::"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:29
+msgid "vLLM"
+msgstr "vLLM"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:31
+msgid ""
+"Use vLLM 0.34.0 with Transformers 5.22.2 and Python 3.11 or later. Enable "
+"the model virtual environment to install the vLLM dependencies separately::"
+msgstr ""
+"使用 vLLM 0.34.0、Transformers 5.22.2 和 Python 3.11 或更高版本。启用模型虚拟环境，单独安装 vLLM "
+"依赖项::"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:37
+msgid ""
+"Both engines accept region images at ``POST /v1/images/ocr``. Set "
+"``kwargs.task`` to ``ocr`` (default), ``table``, ``formula``, ``chart``, "
+"``spotting``, or ``seal``."
+msgstr ""
+"两个引擎均通过 ``POST /v1/images/ocr`` 接收区域图像。默认使用 ``ocr`` 任务，也可将 ``kwargs.task`` "
+"设为 ``table``、``formula``、``chart``、``spotting`` 或 ``seal``。"

@@ -3,8 +3,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Xinference\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-04 06:01+0800\n"
-"PO-Revision-Date: 2026-12-04 09:58+0800\n"
+"POT-Creation-Date: 2026-12-05 10:21+0800\n"
+"PO-Revision-Date: 2026-12-05 10:22+0800\n"
 "Last-Translator: Xinference contributors\n"
 "Language: it\n"
 "Language-Team: it <LL@li.org>\n"
@@ -42,7 +42,11 @@ msgstr "Specifiche"
 msgid "**Model ID:** PaddlePaddle/PaddleOCR-VL-1.8"
 msgstr "**ID del modello:** PaddlePaddle/PaddleOCR-VL-1.8"
 
-#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:17
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:18
+msgid "Transformers"
+msgstr "Transformers"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:20
 msgid ""
 "PaddleOCR-VL-1.8 uses Transformers 5.25.0 and requires a model interpreter "
 "running Python 3.11 or later. To launch this model through the CLI or REST "
@@ -52,6 +56,29 @@ msgstr ""
 "3.11 o successivo per il modello. Per avviare il modello tramite la CLI o "
 "l’API REST, eseguire il worker di Xinference con Python 3.11 o successivo."
 
-#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:21
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:24
 msgid "Execute the following command to launch the model::"
 msgstr "Eseguire il comando seguente per avviare il modello::"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:29
+msgid "vLLM"
+msgstr "vLLM"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:31
+msgid ""
+"Use vLLM 0.34.0 with Transformers 5.22.2 and Python 3.11 or later. Enable "
+"the model virtual environment to install the vLLM dependencies separately::"
+msgstr ""
+"Usare vLLM 0.34.0 con Transformers 5.22.2 e Python 3.11 o successivo. "
+"Attivare l’ambiente virtuale del modello per installare separatamente le "
+"dipendenze di vLLM::"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:37
+msgid ""
+"Both engines accept region images at ``POST /v1/images/ocr``. Set "
+"``kwargs.task`` to ``ocr`` (default), ``table``, ``formula``, ``chart``, "
+"``spotting``, or ``seal``."
+msgstr ""
+"Entrambi i motori accettano immagini di aree del documento tramite ``POST "
+"/v1/images/ocr``. Impostare ``kwargs.task`` su ``ocr`` (predefinito), "
+"``table``, ``formula``, ``chart``, ``spotting`` o ``seal``."

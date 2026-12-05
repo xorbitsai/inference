@@ -3,8 +3,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Xinference\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-04 06:01+0800\n"
-"PO-Revision-Date: 2026-12-04 09:58+0800\n"
+"POT-Creation-Date: 2026-12-05 10:21+0800\n"
+"PO-Revision-Date: 2026-12-05 10:22+0800\n"
 "Last-Translator: Xinference contributors\n"
 "Language: ko\n"
 "Language-Team: ko <LL@li.org>\n"
@@ -41,7 +41,11 @@ msgstr "모델 사양"
 msgid "**Model ID:** PaddlePaddle/PaddleOCR-VL-1.8"
 msgstr "**모델 ID:** PaddlePaddle/PaddleOCR-VL-1.8"
 
-#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:17
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:18
+msgid "Transformers"
+msgstr "Transformers"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:20
 msgid ""
 "PaddleOCR-VL-1.8 uses Transformers 5.25.0 and requires a model interpreter "
 "running Python 3.11 or later. To launch this model through the CLI or REST "
@@ -51,6 +55,28 @@ msgstr ""
 "인터프리터가 필요합니다. CLI 또는 REST API를 통해 이 모델을 시작하려면 Python 3.11 이상에서 Xinference "
 "워커를 실행하세요."
 
-#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:21
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:24
 msgid "Execute the following command to launch the model::"
 msgstr "다음 명령을 실행하여 모델을 시작하세요::"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:29
+msgid "vLLM"
+msgstr "vLLM"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:31
+msgid ""
+"Use vLLM 0.34.0 with Transformers 5.22.2 and Python 3.11 or later. Enable "
+"the model virtual environment to install the vLLM dependencies separately::"
+msgstr ""
+"vLLM 0.34.0은 Transformers 5.22.2 및 Python 3.11 이상과 함께 사용하세요. vLLM 의존성을 별도로 "
+"설치하려면 모델 가상 환경을 활성화하세요::"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:37
+msgid ""
+"Both engines accept region images at ``POST /v1/images/ocr``. Set "
+"``kwargs.task`` to ``ocr`` (default), ``table``, ``formula``, ``chart``, "
+"``spotting``, or ``seal``."
+msgstr ""
+"두 엔진 모두 ``POST /v1/images/ocr`` 에서 문서 영역 이미지를 받습니다. ``kwargs.task`` 값을 "
+"``ocr`` (기본값), ``table``, ``formula``, ``chart``, ``spotting`` 또는 ``seal`` 중"
+" 하나로 설정하세요."

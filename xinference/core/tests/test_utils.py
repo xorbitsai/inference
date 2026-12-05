@@ -834,7 +834,8 @@ def test_build_subpool_envs_for_virtual_env_disabled():
     assert result is not base_envs
 
 
-def test_build_subpool_envs_for_virtual_env_enabled(monkeypatch):
+@pytest.mark.parametrize("model_engine", ["sglang", "vllm"])
+def test_build_subpool_envs_for_virtual_env_enabled(monkeypatch, model_engine):
     import sysconfig
 
     manager = DummyVirtualEnvManager("/venv/bin/python")
@@ -847,7 +848,7 @@ def test_build_subpool_envs_for_virtual_env_enabled(monkeypatch):
     monkeypatch.setattr(sysconfig, "get_path", lambda name: "/parent/site-packages")
 
     result = build_subpool_envs_for_virtual_env(
-        base_envs, True, manager, model_engine="sglang"
+        base_envs, True, manager, model_engine=model_engine
     )
 
     import os
@@ -858,8 +859,10 @@ def test_build_subpool_envs_for_virtual_env_enabled(monkeypatch):
     assert result["LD_LIBRARY_PATH"] == os.pathsep.join(
         [
             os.path.join("/venv/site-packages", "nvidia", "cusparselt", "lib"),
+            os.path.join("/venv/site-packages", "nvidia", "cudnn", "lib"),
             os.path.join("/venv/site-packages", "nvidia", "cu13", "lib"),
             os.path.join("/parent/site-packages", "nvidia", "cusparselt", "lib"),
+            os.path.join("/parent/site-packages", "nvidia", "cudnn", "lib"),
             os.path.join("/parent/site-packages", "nvidia", "cu13", "lib"),
             "/custom/lib",
         ]

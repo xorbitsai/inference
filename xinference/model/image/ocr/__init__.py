@@ -103,6 +103,7 @@ def register_builtin_ocr_engines() -> None:
         VLLMNaviDCOCRModel,
         VLLMOvisOCR2Model,
         VLLMOvisOCR3Model,
+        VLLMPaddleOCRVLModel,
         VLLMTeleOCRModel,
         VLLMUnlimitedOCR2Model,
     ]
