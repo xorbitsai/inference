@@ -2059,6 +2059,7 @@ const zh = {
     setupChooseOtherModel: '选择其他模型',
     setupLoadDefaultModel: '加载默认模型',
     setupLoadDefaultFailed: '无法加载默认助手模型。',
+    setupModelRefreshFailed: '模型已启动。请刷新模型列表后继续。',
     setupXagentUrl: 'Xagent API 地址',
     setupWidgetUrl: '浏览器访问 Widget 的地址（选填）',
     setupXinferenceUrl: 'Xagent 能访问的 Xinference 地址',

@@ -57,9 +57,11 @@ function AssistantSetupForm({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [selectedModel, setSelectedModel] = useState('');
-  const [launchingUid, setLaunchingUid] = useState<string>();
+  const [loadingModel, setLoadingModel] = useState(false);
+  const [launchedModelUid, setLaunchedModelUid] = useState<string>();
   const [progress, setProgress] = useState<LaunchProgressResponse>();
   const launch = settings.setup_model_launch;
+  const launchingUid = loadingModel && !launchedModelUid ? launch?.model_uid : undefined;
 
   useEffect(() => {
     if (!launchingUid) return;
@@ -86,27 +88,34 @@ function AssistantSetupForm({
   }, [launchingUid]);
 
   async function loadDefaultModel() {
-    if (!launch || launchingUid) return;
+    if (!launch || loadingModel) return;
     setError('');
     setProgress(undefined);
-    setLaunchingUid(launch.model_uid);
+    setLoadingModel(true);
+    let modelUid = launchedModelUid;
     try {
-      const { model_uid } = await request.post<{ model_uid: string }>('/v1/models', launch, {
-        noTimeout: true,
-        suppressGlobalError: true,
-      });
+      if (!modelUid) {
+        const launched = await request.post<{ model_uid: string }>('/v1/models', launch, {
+          noTimeout: true,
+          suppressGlobalError: true,
+        });
+        modelUid = launched.model_uid;
+        // A failed settings refresh must not cause a second launch.
+        setLaunchedModelUid(modelUid);
+        setSelectedModel(modelUid);
+      }
       const updated = await request.get<Settings>(settingsPath, { suppressGlobalError: true });
       onModelLaunched(updated);
-      if (updated.reusable_models.some((model) => model.model_uid === model_uid)) {
-        setSelectedModel(model_uid);
-      } else {
-        setError(t('assistant.setupLoadDefaultFailed'));
+      if (updated.reusable_models.some((model) => model.model_uid === modelUid)) {
+        setLaunchedModelUid(undefined);
       }
     } catch (cause) {
-      const detail = isAxiosError(cause) ? cause.response?.data?.detail : undefined;
-      setError(typeof detail === 'string' ? detail : t('assistant.setupLoadDefaultFailed'));
+      if (!modelUid) {
+        const detail = isAxiosError(cause) ? cause.response?.data?.detail : undefined;
+        setError(typeof detail === 'string' ? detail : t('assistant.setupLoadDefaultFailed'));
+      }
     } finally {
-      setLaunchingUid(undefined);
+      setLoadingModel(false);
     }
   }
 
@@ -144,6 +153,8 @@ function AssistantSetupForm({
   }
 
   if (settings.reusable_models.length === 0) {
+    const modelError =
+      launchedModelUid && !loadingModel ? t('assistant.setupModelRefreshFailed') : error;
     return (
       <div className="max-w-3xl space-y-3 text-sm">
         {launch ? (
@@ -162,11 +173,15 @@ function AssistantSetupForm({
                 </div>
               </div>
               <div className="flex max-w-full flex-wrap items-center gap-2">
-                <Button type="button" onClick={loadDefaultModel} disabled={Boolean(launchingUid)}>
-                  {launchingUid && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
-                  {t('assistant.setupLoadDefaultModel')}
+                <Button type="button" onClick={loadDefaultModel} disabled={loadingModel}>
+                  {loadingModel && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
+                  {t(
+                    launchedModelUid
+                      ? 'assistant.settingsRefresh'
+                      : 'assistant.setupLoadDefaultModel'
+                  )}
                 </Button>
-                {!launchingUid && (
+                {!loadingModel && (
                   <Link
                     href="/launch-model"
                     className={buttonVariants({
@@ -200,9 +215,9 @@ function AssistantSetupForm({
                 />
               </div>
             )}
-            {error && (
+            {modelError && (
               <p role="alert" className="border-t px-4 py-3 text-destructive">
-                {error}
+                {modelError}
               </p>
             )}
           </div>
@@ -212,9 +227,9 @@ function AssistantSetupForm({
             <Link href="/launch-model" className="text-primary underline underline-offset-4">
               {t('assistant.setupLaunchModel')}
             </Link>
-            {error && (
+            {modelError && (
               <p role="alert" className="text-destructive">
-                {error}
+                {modelError}
               </p>
             )}
           </div>

@@ -291,7 +291,7 @@ it('sets up the assistant with a running model on an ordinary startup', async ()
   assert.equal(host.querySelector('#assistant-enabled')!.getAttribute('aria-checked'), 'true');
 });
 
-it('loads the default assistant model, shows progress, and selects it for setup', async () => {
+it('loads the default assistant model, shows progress, and retries a failed model list refresh', async () => {
   const preset = {
     model_uid: 'xinference-assistant-default',
     model_name: 'qwen3.5',
@@ -301,6 +301,7 @@ it('loads the default assistant model, shows progress, and selects it for setup'
   };
   let launched = false;
   let launches = 0;
+  let postLaunchRefreshes = 0;
   let finishLaunch: () => void = () => assert.fail('Launch was not requested');
   const originalGet = request.get;
   request.get = (async (url: string) => {
@@ -308,6 +309,7 @@ it('loads the default assistant model, shows progress, and selects it for setup'
       return { stage: 'downloading', progress: 0.4 };
     }
     if (url === '/v1/assistant/settings') {
+      if (launched && ++postLaunchRefreshes === 1) throw new Error('Settings unavailable');
       return {
         can_setup: true,
         model: { status: 'unmanaged' },
@@ -352,11 +354,19 @@ it('loads the default assistant model, shows progress, and selects it for setup'
   assert.match(host.querySelector('[role="status"]')!.textContent!, /stageDownloading/);
   assert.equal(host.querySelector('[role="progressbar"]')!.getAttribute('aria-valuenow'), '40');
   await act(async () => finishLaunch());
+  assert.match(host.textContent!, /assistant\.setupModelRefreshFailed/);
+  assert.doesNotMatch(host.textContent!, /assistant\.setupLoadDefaultFailed/);
+  const refreshButton = [...host.querySelectorAll('button')].find(
+    (button) => button.textContent === 'assistant.settingsRefresh'
+  )!;
+  await act(async () => refreshButton.click());
+  assert.equal(postLaunchRefreshes, 2);
   assert.equal(
     host.querySelector<HTMLSelectElement>('#assistant-setup-model')!.value,
     preset.model_uid
   );
   assert.equal(launches, 2);
+  assert.equal(host.querySelector('[role="alert"]'), null);
 });
 
 it('shows the saved OTLP key mask only as a placeholder', async () => {

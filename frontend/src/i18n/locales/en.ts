@@ -2149,6 +2149,7 @@ const en = {
     setupChooseOtherModel: 'Choose another model',
     setupLoadDefaultModel: 'Load default model',
     setupLoadDefaultFailed: 'Could not load the default assistant model.',
+    setupModelRefreshFailed: 'The model started. Refresh the model list to continue.',
     setupXagentUrl: 'Xagent API URL',
     setupWidgetUrl: 'Widget URL for the browser (optional)',
     setupXinferenceUrl: 'Xinference URL reachable by Xagent',

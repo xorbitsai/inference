@@ -1869,6 +1869,7 @@ const zhTW = {
     setupChooseOtherModel: '選擇其他模型',
     setupLoadDefaultModel: '載入預設模型',
     setupLoadDefaultFailed: '無法載入預設助理模型。',
+    setupModelRefreshFailed: '模型已啟動。請重新整理模型清單後繼續。',
     setupXagentUrl: 'Xagent API 位址',
     setupWidgetUrl: '瀏覽器存取 Widget 的位址（選填）',
     setupXinferenceUrl: 'Xagent 可存取的 Xinference 位址',
