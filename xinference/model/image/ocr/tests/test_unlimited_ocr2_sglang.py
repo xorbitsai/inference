@@ -3,11 +3,12 @@
 import base64
 import io
 import json
+import socket
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import islice
-from threading import Barrier, Thread
+from threading import Barrier, Event, Thread
 from types import ModuleType, SimpleNamespace
 
 import httpx
@@ -50,6 +51,7 @@ def fake_sglang(monkeypatch, sglang_module):
             self.server_args = SimpleNamespace(
                 served_model_name=config["served_model_name"],
                 api_key=config.get("api_key"),
+                port=calls.get("runtime_port", config["port"]),
             )
 
         def shutdown(self):
@@ -106,11 +108,110 @@ def test_sglang_unlimited_ocr2_load_and_stop(fake_sglang):
     assert model._model is None
 
 
-def test_sglang_unlimited_ocr2_preserves_explicit_port(fake_sglang):
-    model = SGLangUnlimitedOCR2Model("ocr-test", device="cuda", port=32123)
+@pytest.fixture
+def available_sglang_port():
+    for _ in range(30):
+        port = runtime_utils.get_next_port()
+        if port < 40000:
+            return port
+    pytest.fail("No free SGLang port in the test range")
+
+
+def test_sglang_unlimited_ocr2_preserves_explicit_port(
+    fake_sglang, available_sglang_port
+):
+    port = available_sglang_port
+    model = SGLangUnlimitedOCR2Model("ocr-test", device="cuda", port=port)
     try:
         model.load()
-        assert fake_sglang["config"]["port"] == 32123
+        assert fake_sglang["config"]["port"] == port
+    finally:
+        model.stop()
+
+
+@pytest.mark.parametrize("port", [40000, 0, True, "32000", 32000.0])
+def test_sglang_unlimited_ocr2_rejects_invalid_explicit_port(fake_sglang, port):
+    model = SGLangUnlimitedOCR2Model("ocr-test", device="cuda", port=port)
+    try:
+        with pytest.raises(
+            ValueError, match="SGLang port must be an integer between 1 and 39999"
+        ):
+            model.load()
+        assert "config" not in fake_sglang
+    finally:
+        model.stop()
+
+
+def test_sglang_unlimited_ocr2_rejects_bound_explicit_port(
+    fake_sglang, available_sglang_port
+):
+    port = available_sglang_port
+    model = SGLangUnlimitedOCR2Model("ocr-test", device="cuda", port=port)
+    try:
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", port))
+            listener.listen()
+            with pytest.raises(ValueError, match=f"SGLang port {port} is unavailable"):
+                model.load()
+        assert "config" not in fake_sglang
+    finally:
+        model.stop()
+
+
+def test_sglang_unlimited_ocr2_rejects_explicit_port_during_other_replica_startup(
+    sglang_module, available_sglang_port
+):
+    port = available_sglang_port
+    started, ready = Event(), Event()
+    runtime_calls = []
+
+    class Runtime:
+        def __init__(self, *, port, served_model_name, **config):
+            self.server_args = SimpleNamespace(port=port)
+            runtime_calls.append((served_model_name, port))
+            if served_model_name == "ocr-replica-0":
+                started.set()
+                assert ready.wait(timeout=10)
+
+        def shutdown(self):
+            pass
+
+    sglang_module.Runtime = Runtime
+    owner = SGLangUnlimitedOCR2Model("ocr-replica-0", device="cuda", port=port)
+    contender = SGLangUnlimitedOCR2Model("ocr-replica-1", device="cuda", port=port)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            launched = executor.submit(owner.load)
+            try:
+                assert started.wait(timeout=10)
+                rejected = executor.submit(contender.load)
+                with pytest.raises(
+                    ValueError,
+                    match=f"SGLang port {port} is already reserved by another replica",
+                ):
+                    rejected.result(timeout=5)
+            finally:
+                ready.set()
+            launched.result(timeout=5)
+        assert runtime_calls == [("ocr-replica-0", port)]
+    finally:
+        owner.stop()
+        contender.stop()
+
+
+def test_sglang_unlimited_ocr2_stops_runtime_that_changes_reserved_port(
+    fake_sglang, available_sglang_port
+):
+    port = available_sglang_port
+    fake_sglang["runtime_port"] = port + 1
+    model = SGLangUnlimitedOCR2Model("ocr-test", device="cuda", port=port)
+    try:
+        with pytest.raises(
+            ValueError, match=f"SGLang Runtime did not bind to the reserved port {port}"
+        ):
+            model.load()
+        assert fake_sglang["shutdown"] == 1
+        assert model._model is None
     finally:
         model.stop()
 
@@ -128,7 +229,7 @@ def test_sglang_unlimited_ocr2_concurrent_replicas_use_their_own_servers(
     class Runtime:
         def __init__(self, *, host, served_model_name, port=default_port, **config):
             self.server_args = SimpleNamespace(
-                served_model_name=served_model_name, api_key=None
+                served_model_name=served_model_name, api_key=None, port=port
             )
 
             class Handler(BaseHTTPRequestHandler):

@@ -246,12 +246,15 @@ class SGLangUnlimitedOCR2Model(UnlimitedOCR2Model):
         config.setdefault("uocr_max_page_tokens", 20000)
         # The Python Engine API does not expose request-level image modes.
         config.update(host="127.0.0.1", chat_template="unlimited-ocr", device="cuda")
-        if config.get("port") is not None:
-            self._model = Runtime(model_path=self._model_path, **config)
-        else:
-            with reserve_runtime_port() as port:
-                config["port"] = port
-                self._model = Runtime(model_path=self._model_path, **config)
+        requested_port = config.pop("port", None)
+        with reserve_runtime_port(requested_port) as port:
+            model = Runtime(model_path=self._model_path, port=port, **config)
+            if model.server_args.port != port:
+                model.shutdown()
+                raise ValueError(
+                    f"SGLang Runtime did not bind to the reserved port {port}"
+                )
+            self._model = model
 
     def stop(self) -> None:
         model, self._model = self._model, None
