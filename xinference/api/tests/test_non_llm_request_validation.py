@@ -39,6 +39,10 @@ from ...model.batch import BatchMixin
 from ...model.embedding.core import EmbeddingModel
 from ...model.image import load_model_family_from_json
 from ...model.image.engine import Flux3ImageModel, MiniMaxH3DiffusersImageModel
+from ...model.image.sglang.core import SGLangDiffusionModel
+from ...model.image.tests.test_sglang_engine import (
+    fake_sglang_sampling_params as fake_sglang_sampling_params,
+)
 from ...model.video.diffusers import DiffusersVideoModel
 from ...model.video.tests.test_ltx2 import (
     DISTILLED_SIGMAS,
@@ -969,6 +973,117 @@ async def test_modular_image_request_validation(
 
     pipeline.assert_not_called()
     report_error.assert_not_awaited()
+
+
+@pytest.fixture
+def minimax_sglang_generator(api_client, fake_sglang_sampling_params):
+    model_name = "MiniMax-H3-Image"
+    families = {}
+    load_model_family_from_json(f"models/{model_name}.json", families)
+    model = SGLangDiffusionModel("test", "unused", model_spec=families[model_name][0])
+    generate = Mock(return_value=SimpleNamespace(frames=[Image.new("RGB", (1, 1))]))
+    model._model = SimpleNamespace(generate=generate)
+    actor = ModelActor("test:123", "test:345", model, "test-rep0")  # type: ignore
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
+    actor._get_progress_tracker_ref = AsyncMock()
+    for method in ("text_to_image", "image_to_image", "inpainting"):
+        getattr(api_client.model, method).side_effect = getattr(actor, method)
+    supervisor = api_client.api._get_supervisor_ref.return_value
+    supervisor.describe_model.return_value = {
+        "model_name": model_name,
+        "model_engine": "SGLang",
+    }
+    return generate
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ("generations", "edits"))
+async def test_minimax_sglang_limits_client_sampling_options(
+    api_client, minimax_sglang_generator, operation
+):
+    options = {
+        "seed": 7,
+        "min_generation_area": 512 * 512,
+        "quality": "exact",
+        "generator_device": "cpu",
+        "prompt_path": "unused",
+        "output_path": "unused",
+        "output_file_name": "unused",
+        "return_file_paths_only": True,
+        "save_output": True,
+        "return_frames": False,
+    }
+    if operation == "edits":
+        options["image_path"] = ["unused"]
+    body = {
+        "model": "test",
+        "prompt": "a fox",
+        "size": "512x512",
+        "response_format": "b64_json",
+        "kwargs": json.dumps(options),
+    }
+    async with api_client.client as client:
+        if operation == "generations":
+            response = await client.post("/v1/images/generations", json=body)
+        else:
+            response = await client.post(
+                "/v1/images/edits", data=body, files=_uploads(("images",))
+            )
+    assert response.status_code == 200, response.text
+    minimax_sglang_generator.assert_called_once()
+    params = minimax_sglang_generator.call_args.kwargs["sampling_params_kwargs"]
+    assert params["prompt"] == "a fox"
+    assert params["seed"] == 7
+    assert params["min_generation_area"] == 512 * 512
+    assert params["quality"] == "exact"
+    assert params["generator_device"] == "cpu"
+    assert params["save_output"] is False
+    assert params["return_frames"] is True
+    assert {
+        "prompt_path",
+        "output_path",
+        "output_file_name",
+        "return_file_paths_only",
+    }.isdisjoint(params)
+    if operation == "generations":
+        assert "image_path" not in params
+    else:
+        [reference_path] = params["image_path"]
+        assert reference_path.endswith("0.png")
+
+
+@pytest.mark.asyncio
+async def test_minimax_sglang_rejects_output_format_before_generation(
+    api_client, minimax_sglang_generator
+):
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/images/generations",
+            json={"model": "test", "prompt": "a fox", "response_format": "png"},
+        )
+    assert response.status_code == 400, response.text
+    assert response.json() == {"detail": "response_format must be 'url' or 'b64_json'"}
+    minimax_sglang_generator.assert_not_called()
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", ("false", "true"))
+async def test_minimax_sglang_rejects_masked_edits_before_generation(
+    api_client, minimax_sglang_generator, stream
+):
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/images/edits",
+            data={"model": "test", "prompt": "a fox", "stream": stream},
+            files=_uploads(("images", "mask")),
+        )
+    _assert_client_error(response, api_client)
+    assert response.json() == {
+        "detail": "MiniMax-H3-Image does not support masked editing with SGLang"
+    }
+    minimax_sglang_generator.assert_not_called()
 
 
 def _stub_diffusers_model(api_client):

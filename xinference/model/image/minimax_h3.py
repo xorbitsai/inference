@@ -14,7 +14,10 @@
 
 """MiniMax-H3-Image checkpoint variants and modular Diffusers pipeline."""
 
-from typing import TYPE_CHECKING
+import os
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal, Optional, Tuple
+from urllib.parse import quote
 
 from .modular import ModularDiffusionModel
 
@@ -29,12 +32,75 @@ MINIMAX_H3_IMAGE_NATIVE_CACHE_ENGINES = {
 }
 
 
+def get_native_cache_name(model_spec: "ImageModelFamilyV2", cache_name: str) -> str:
+    revision = quote(model_spec.model_revision, safe="").replace(".", "%2E")
+    return f"{cache_name}--{model_spec.model_hub}--{revision}"
+
+
+def parse_native_cache_version(
+    model_version: str,
+) -> Optional[Tuple[str, Optional[Literal["huggingface", "modelscope"]]]]:
+    parts = model_version.split("--", 2)
+    engine = MINIMAX_H3_IMAGE_NATIVE_CACHE_ENGINES.get(parts[0])
+    if engine is None:
+        return None
+    if len(parts) == 1:
+        return engine, None
+    if len(parts) == 3 and parts[2]:
+        if parts[1] == "huggingface":
+            return engine, "huggingface"
+        if parts[1] == "modelscope":
+            return engine, "modelscope"
+    return None
+
+
+def legacy_native_cache_matches(
+    model_spec: "ImageModelFamilyV2", cache_dir: str
+) -> bool:
+    """Check whether an old link tree points into the selected snapshot."""
+    legacy = Path(cache_dir)
+    if not (legacy / "model_index.json").is_file():
+        return False
+    if model_spec.model_hub == "huggingface":
+        from huggingface_hub import try_to_load_from_cache
+
+        cached_index = try_to_load_from_cache(
+            model_spec.model_id, "model_index.json", revision=model_spec.model_revision
+        )
+        if not isinstance(cached_index, str):
+            return False
+        snapshot = Path(cached_index).parent
+    else:
+        root = os.environ.get("MODELSCOPE_CACHE")
+        if not root:
+            return False
+        snapshot = (
+            Path(root)
+            / "models"
+            / model_spec.model_id.replace("/", "--")
+            / "snapshots"
+            / model_spec.model_revision
+        )
+
+    # The same model index may appear in multiple revisions. Verify all links
+    # so a different revision's weights cannot match through its index alone.
+    for path in legacy.rglob("*"):
+        if path.is_dir():
+            continue
+        cached_file = snapshot / path.relative_to(legacy)
+        if not cached_file.is_file() or path.resolve() != cached_file.resolve():
+            return False
+    return True
+
+
 def prepare_native_model_spec(
-    model_spec: "ImageModelFamilyV2", cache_name: str
+    model_spec: "ImageModelFamilyV2", cache_name: str, *, legacy: bool = False
 ) -> "ImageModelFamilyV2":
-    """Use an engine-specific link tree for the native hub snapshot."""
+    """Use an engine- and source-specific link tree for the native hub snapshot."""
     model_spec = model_spec.copy(deep=True)
-    model_spec.cache_name = cache_name
+    model_spec.cache_name = (
+        cache_name if legacy else get_native_cache_name(model_spec, cache_name)
+    )
     model_spec.cache_config = {
         **(model_spec.cache_config or {}),
         "allow_patterns": [

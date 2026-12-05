@@ -61,6 +61,19 @@ SGLANG_SUPPORTED_IMAGE_MODELS = (
 # Most models use the text-to-image adapter. MiniMax also supports image editing.
 SGLANG_SUPPORTED_ABILITIES = ("text2image",)
 
+# Worker paths and output controls are managed by the adapter.
+_MINIMAX_H3_SAMPLING_OPTIONS = frozenset(
+    {
+        "generator_device",
+        "guidance_scale",
+        "min_generation_area",
+        "num_inference_steps",
+        "quality",
+        "request_id",
+        "true_cfg_scale",
+    }
+)
+
 
 def _filter_kwargs_by_dataclass_fields(
     kwargs: Dict[str, Any], dataclass_type: Any, purpose: str
@@ -230,21 +243,29 @@ class SGLangDiffusionModel:
         generate_config: Dict[str, Any],
     ) -> Dict[str, Any]:
         resolve_request_lightning(generate_config.pop("use_lightning", None), False)
-        if self._is_minimax_h3:
-            from sglang.multimodal_gen.configs.sample.minimax_h3_image import (
-                MiniMaxH3ImageSamplingParams as SamplingParams,
-            )
-        else:
-            from sglang.multimodal_gen.configs.sample.sampling_params import (
-                SamplingParams,
-            )
-
         seed = generate_config.pop("seed", None)
         if seed is None or seed == -1:
             # SamplingParams uses a fixed default seed; keep the default
             # xinference behavior of generating a new image every call
             seed = random.randint(0, 2**31 - 1)
-        params = dict(generate_config)
+
+        if self._is_minimax_h3:
+            from sglang.multimodal_gen.configs.sample.minimax_h3_image import (
+                MiniMaxH3ImageSamplingParams as SamplingParams,
+            )
+
+            params = {
+                key: value
+                for key, value in generate_config.items()
+                if key in _MINIMAX_H3_SAMPLING_OPTIONS
+            }
+        else:
+            from sglang.multimodal_gen.configs.sample.sampling_params import (
+                SamplingParams,
+            )
+
+            params = dict(generate_config)
+
         if (
             self._model_spec
             and self._model_spec.model_name in ("Krea-2-Raw", "Krea-2-Turbo")
@@ -394,6 +415,10 @@ class SGLangDiffusionModel:
         generate_config.update({k: v for k, v in kwargs.items() if v is not None})
         seed = generate_config.get("seed")
         if self._is_minimax_h3:
+            if response_format not in ("url", "b64_json"):
+                raise InvalidModelRequestError(
+                    "response_format must be 'url' or 'b64_json'"
+                )
             if not isinstance(prompt, str) or not prompt.strip():
                 raise InvalidModelRequestError("MiniMax-H3-Image requires a prompt")
             if isinstance(n, bool) or not isinstance(n, int) or n < 1:

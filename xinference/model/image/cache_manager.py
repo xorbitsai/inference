@@ -46,6 +46,18 @@ class ImageCacheManager(CacheManager):
             )
         return super().get_cache_status()
 
+    def cache(self) -> str:
+        from .minimax_h3 import parse_native_cache_version
+
+        cache_name = getattr(self._model_family, "cache_name", None)
+        # Both native engines link the same hub snapshot, including on older
+        # Hugging Face Hub releases whose default path uses a local directory.
+        return self._cache(
+            use_shared_hf_snapshot=bool(
+                cache_name and parse_native_cache_version(cache_name)
+            )
+        )
+
     def _link_snapshot(self, download_dir: str, cache_dir: str) -> None:
         from ..utils import create_symlink, symlink_local_file
         from .minimax_h3 import MINIMAX_H3_IMAGE_NAME

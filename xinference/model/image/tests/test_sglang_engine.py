@@ -139,6 +139,12 @@ def fake_sglang_sampling_params():
     class FakeMiniMaxSamplingParams(FakeSamplingParams):
         min_generation_area: Optional[int] = None
         true_cfg_scale: Optional[float] = None
+        quality: Optional[str] = None
+        generator_device: Optional[str] = None
+        prompt_path: Optional[str] = None
+        output_path: Optional[str] = None
+        output_file_name: Optional[str] = None
+        return_file_paths_only: bool = False
 
     minimax_mod.MiniMaxH3ImageSamplingParams = FakeMiniMaxSamplingParams
     fake_modules = {
@@ -355,6 +361,11 @@ def test_minimax_factory_loads_native_checkpoint(
     )
     original = spec.dict()
     monkeypatch.setattr(engine_platform, "system", lambda: "Linux")
+    monkeypatch.setattr(engine_platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(engine_platform, "libc_ver", lambda: ("glibc", "2.34"))
+    monkeypatch.setattr(
+        "xinference.utils.get_model_python_version", lambda *args, **kwargs: (3, 12)
+    )
     monkeypatch.setattr(
         sys.modules[SGLangImageModel.__module__], "has_cuda_device", lambda: True
     )
@@ -401,7 +412,7 @@ def test_minimax_factory_loads_native_checkpoint(
     assert model.model_ability == ["text2image", "image2image"]
     assert model.model_family.model_engine == "SGLang"
     assert len(cached) == 1
-    assert cached[0].cache_name == "MiniMax-H3-Image-sglang"
+    assert cached[0].cache_name == f"MiniMax-H3-Image-sglang--{hub}--{revision}"
     assert cached[0].model_hub == hub
     assert cached[0].model_id == model_id
     assert cached[0].model_revision == revision

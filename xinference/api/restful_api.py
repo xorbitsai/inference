@@ -5813,7 +5813,16 @@ class RESTfulAPI(CancelMixin):
             description = await (await self._get_supervisor_ref()).describe_model(
                 model_uid, selected_replica_uid=model_ref.uid.decode()
             )
-            preserve_alpha = description.get("model_name", "").lower() in {
+            model_name = description.get("model_name", "").lower()
+            if (
+                mask is not None
+                and model_name == "minimax-h3-image"
+                and (description.get("model_engine") or "").lower() == "sglang"
+            ):
+                raise InvalidModelRequestError(
+                    "MiniMax-H3-Image does not support masked editing with SGLang"
+                )
+            preserve_alpha = model_name in {
                 "qwen-image-2.1",
                 "qwen-image-2.1-turbo",
                 "ming-image-0.1-design",
