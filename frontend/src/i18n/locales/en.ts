@@ -2146,6 +2146,9 @@ const en = {
   assistant: {
     setupNoModel: 'Launch a language model with tool calling, then refresh this page.',
     setupLaunchModel: 'Launch model',
+    setupChooseOtherModel: 'Choose another model',
+    setupLoadDefaultModel: 'Load default model',
+    setupLoadDefaultFailed: 'Could not load the default assistant model.',
     setupXagentUrl: 'Xagent API URL',
     setupWidgetUrl: 'Widget URL for the browser (optional)',
     setupXinferenceUrl: 'Xinference URL reachable by Xagent',

@@ -1866,6 +1866,9 @@ const zhTW = {
   assistant: {
     setupNoModel: '請先啟動支援工具呼叫的語言模型，再重新整理此頁。',
     setupLaunchModel: '啟動模型',
+    setupChooseOtherModel: '選擇其他模型',
+    setupLoadDefaultModel: '載入預設模型',
+    setupLoadDefaultFailed: '無法載入預設助理模型。',
     setupXagentUrl: 'Xagent API 位址',
     setupWidgetUrl: '瀏覽器存取 Widget 的位址（選填）',
     setupXinferenceUrl: 'Xagent 可存取的 Xinference 位址',

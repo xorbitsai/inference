@@ -2056,6 +2056,9 @@ const zh = {
   assistant: {
     setupNoModel: '请先启动支持工具调用的语言模型，再刷新此页。',
     setupLaunchModel: '启动模型',
+    setupChooseOtherModel: '选择其他模型',
+    setupLoadDefaultModel: '加载默认模型',
+    setupLoadDefaultFailed: '无法加载默认助手模型。',
     setupXagentUrl: 'Xagent API 地址',
     setupWidgetUrl: '浏览器访问 Widget 的地址（选填）',
     setupXinferenceUrl: 'Xagent 能访问的 Xinference 地址',
