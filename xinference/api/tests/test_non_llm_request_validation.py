@@ -32,9 +32,17 @@ from PIL import Image
 from ...core.exceptions import RequestQueueFullError
 from ...core.model import ModelActor
 from ...model.audio.ace_step import AceStepModel
+from ...model.audio.core import AudioModelFamilyV2
+from ...model.audio.fireredasr2 import FireRedASR2Model
+from ...model.audio.funasr import FunASRModel
 from ...model.audio.melotts import MeloTTSModel
-from ...model.audio.vllm import VLLMQwen3ASRModel
+from ...model.audio.mlx_audio import MLXAudioSTTModel
+from ...model.audio.moss_transcribe_diarize import MossTranscribeDiarizeModel
+from ...model.audio.moss_transcribe_diarize_vllm import VLLMMossTranscribeDiarizeModel
+from ...model.audio.qwen3_asr import Qwen3ASRModel
+from ...model.audio.vllm import VLLMQwen3ASRAudioModel, VLLMQwen3ASRModel
 from ...model.audio.vllm_omni import VLLMOmniTTSModel
+from ...model.audio.whisper import WhisperModel
 from ...model.batch import BatchMixin
 from ...model.embedding.core import EmbeddingModel
 from ...model.image import load_model_family_from_json
@@ -2303,3 +2311,89 @@ async def test_streamed_image_edit_reports_replica_request_id_conflict(monkeypat
     report.assert_called_once()
     assert report.call_args.args[2] is FailureOrigin.CLIENT
     api._report_error_event.assert_not_awaited()
+
+
+def _audio_spec(model_family: str) -> AudioModelFamilyV2:
+    return AudioModelFamilyV2(
+        version=2,
+        model_family=model_family,
+        model_name="test",
+        model_id="test/test",
+        multilingual=True,
+    )
+
+
+def _whisper_without_translation():
+    model = object.__new__(WhisperModel)
+    model._model_spec = SimpleNamespace(
+        model_name="whisper-tiny.en", multilingual=False
+    )
+    return model, "Model whisper-tiny.en is not suitable for translations."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "make_model",
+    [
+        lambda: (
+            object.__new__(FunASRModel),
+            "FunASR does not support translations API",
+        ),
+        lambda: (
+            object.__new__(Qwen3ASRModel),
+            "Qwen3-ASR does not support translations API",
+        ),
+        lambda: (
+            object.__new__(FireRedASR2Model),
+            "FireRedASR2 does not support translations.",
+        ),
+        lambda: (
+            object.__new__(MLXAudioSTTModel),
+            "This mlx-audio model does not support translations API",
+        ),
+        lambda: (
+            object.__new__(VLLMMossTranscribeDiarizeModel),
+            "MOSS-Transcribe-Diarize does not support translations API.",
+        ),
+        _whisper_without_translation,
+        # Adapters without a translations method: the actor rejects the request.
+        lambda: (
+            VLLMQwen3ASRAudioModel("test", "unused", _audio_spec("qwen3_asr")),
+            "Model test does not support translations.",
+        ),
+        lambda: (
+            MossTranscribeDiarizeModel(
+                "test", "unused", _audio_spec("moss_transcribe_diarize")
+            ),
+            "Model test does not support translations.",
+        ),
+    ],
+    ids=[
+        "funasr",
+        "qwen3-asr",
+        "fireredasr2",
+        "mlx-audio",
+        "moss",
+        "whisper",
+        "vllm-qwen3-asr-adapter",
+        "moss-transformers",
+    ],
+)
+async def test_translations_unsupported_by_model_returns_400(api_client, make_model):
+    model, message = make_model()
+    model.model_family = SimpleNamespace(to_description=lambda: {"model_type": "audio"})
+    actor = ModelActor("test:123", "test:345", model, "test-rep0")  # type: ignore
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
+    api_client.model.translations.side_effect = actor.translations
+
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/audio/translations",
+            data={"model": "test"},
+            files={"file": ("test.wav", b"audio", "audio/wav")},
+        )
+
+    assert response.status_code == 400, response.text
+    assert response.json() == {"detail": message}
+    api_client.api._report_error_event.assert_not_awaited()

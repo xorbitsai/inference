@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, List, Optional, Tuple
 
 from xoscar import extensible
 
+from ...core.exceptions import InvalidModelRequestError
 from ...device_utils import (
     get_available_device,
     get_device_preferred_dtype,
@@ -303,4 +304,4 @@ class Qwen3ASRModel(BatchMixin):
         temperature: float = 0,
         timestamp_granularities: Optional[List[str]] = None,
     ):
-        raise RuntimeError("Qwen3-ASR does not support translations API")
+        raise InvalidModelRequestError("Qwen3-ASR does not support translations API")

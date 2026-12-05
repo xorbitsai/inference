@@ -365,6 +365,11 @@ We can try Translation API out either via cURL, OpenAI Client, or Xinference's p
       "text": "Hello, my name is Wolfgang and I come from Germany. Where are you heading today?"
     }
 
+A model that cannot translate, such as an English-only Whisper model (``*.en``)
+or a speech recognition model without a translation task, rejects the request
+with HTTP 400 and a ``detail`` message. Use the Transcription API with these
+models.
+
 
 Speech
 --------------------

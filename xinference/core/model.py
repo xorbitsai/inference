@@ -2577,8 +2577,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 temperature,
                 timestamp_granularities,
             )
-        raise AttributeError(
-            f"Model {self._model.model_spec} is not for creating translations."
+        # A client asking an adapter without a translation method is a request
+        # error, like the models that raise InvalidModelRequestError themselves.
+        raise InvalidModelRequestError(
+            f"Model {self.model_uid()} does not support translations."
         )
 
     @request_limit

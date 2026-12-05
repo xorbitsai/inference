@@ -20,6 +20,7 @@ from typing import Any, Literal, NoReturn, Optional, Tuple, Union
 
 from packaging.version import Version
 
+from ...core.exceptions import InvalidModelRequestError
 from .moss_transcribe_diarize import (
     MossTranscribeDiarizeModel,
     _decode_audio,
@@ -166,4 +167,6 @@ class VLLMMossTranscribeDiarizeModel(NativeAsyncAudioModel):
         return _format_transcription(output.text, response_format, duration)
 
     def translations(self, *args, **kwargs) -> NoReturn:
-        raise RuntimeError("MOSS-Transcribe-Diarize does not support translations API.")
+        raise InvalidModelRequestError(
+            "MOSS-Transcribe-Diarize does not support translations API."
+        )

@@ -302,6 +302,10 @@ msgstr ""
 "d'OpenAI. Vous pouvez essayer d'utiliser l'API de traduction via cURL, le "
 "client OpenAI ou le client Python de Xinference :"
 
+#: ../../source/models/model_abilities/audio.rst:368
+msgid "A model that cannot translate, such as an English-only Whisper model (``*.en``) or a speech recognition model without a translation task, rejects the request with HTTP 400 and a ``detail`` message. Use the Transcription API with these models."
+msgstr "Un modèle qui ne peut pas traduire, comme un modèle Whisper uniquement en anglais (``*.en``) ou un modèle de reconnaissance vocale sans tâche de traduction, rejette la requête avec HTTP 400 et un message ``detail``. Utilisez la Transcription API avec ces modèles."
+
 #: ../../source/models/model_abilities/audio.rst:213
 msgid "Speech"
 msgstr "voix"
