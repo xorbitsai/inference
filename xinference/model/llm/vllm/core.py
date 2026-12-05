@@ -112,6 +112,10 @@ from .utils import vllm_check
 
 logger = logging.getLogger(__name__)
 
+# A scheduler sample older than this is stale: vLLM records stats only while
+# the engine has work (see VLLMModel.scheduler_metrics).
+SCHEDULER_SAMPLE_MAX_AGE = 30.0
+
 _MULTI_TOOL_PARSER_GROUPS = MULTIMODAL_CHAT_TEMPLATE_TOOL_PARSER_GROUPS | {"kimi-k3"}
 
 _PYTORCH_QUANTIZATION_UNSUPPORTED_REASON = (
@@ -1689,7 +1693,9 @@ class VLLMModel(WeightCachedModel, LLM):
                     os.environ.get("CUDA_VISIBLE_DEVICES"),
                 )
                 try:
-                    self._engine = AsyncLLMEngine.from_engine_args(engine_args)
+                    self._engine = AsyncLLMEngine.from_engine_args(
+                        engine_args, **self._scheduler_stat_logger_options()
+                    )
                 except Exception:
                     logger.exception("Creating vllm native mp engine failed")
                     self._loading_error = sys.exc_info()
@@ -1782,7 +1788,9 @@ class VLLMModel(WeightCachedModel, LLM):
                             XinferenceDistributedExecutorV1.configure_engine_args(
                                 engine_args, worker_addresses, self._n_worker
                             )
-                            self._engine = AsyncLLMEngine.from_engine_args(engine_args)
+                            self._engine = AsyncLLMEngine.from_engine_args(
+                                engine_args, **self._scheduler_stat_logger_options()
+                            )
                         else:
                             from vllm.v1.executor.abstract import Executor
 
@@ -1810,7 +1818,9 @@ class VLLMModel(WeightCachedModel, LLM):
                                 executor_cls.supports_async_scheduling = XinferenceDistributedExecutorV1.supports_async_scheduling  # type: ignore
                             # patch vllm Executor.get_class
                             Executor.get_class = lambda vllm_config: executor_cls
-                            self._engine = AsyncLLMEngine.from_engine_args(engine_args)
+                            self._engine = AsyncLLMEngine.from_engine_args(
+                                engine_args, **self._scheduler_stat_logger_options()
+                            )
                 except Exception:
                     logger.exception("Creating vllm engine failed")
                     self._loading_error = sys.exc_info()
@@ -1835,7 +1845,9 @@ class VLLMModel(WeightCachedModel, LLM):
                 # lock state causing deadlock. spawn creates a clean process.
                 os.environ["VLLM_WORKER_MULTIPROC_METHOD"] = "spawn"
                 try:
-                    self._engine = AsyncLLMEngine.from_engine_args(engine_args)
+                    self._engine = AsyncLLMEngine.from_engine_args(
+                        engine_args, **self._scheduler_stat_logger_options()
+                    )
                 except Exception:
                     logger.exception("Creating vllm engine failed")
                     self._loading_error = sys.exc_info()
@@ -1991,6 +2003,49 @@ class VLLMModel(WeightCachedModel, LLM):
                     ),
                 )
             )
+
+    def _scheduler_stat_logger_options(self) -> Dict[str, Any]:
+        """Register a scheduler stat logger per engine core (vLLM v1 only).
+
+        The samples feed ``scheduler_metrics`` (queue gauges exported by the
+        worker). vLLM v0 takes a differently shaped ``stat_loggers`` and is
+        left alone. Requires ``disable_log_stats`` False, vLLM's default.
+        """
+        if not self._is_vllm_v1():
+            return {}
+        self.__dict__.setdefault("_scheduler_stats", {})
+        return {"stat_loggers": [self._scheduler_stat_logger]}
+
+    def _scheduler_stat_logger(self, vllm_config, engine_index: int = 0):
+        from ...vllm_load import VLLMSchedulerLoad
+
+        load = VLLMSchedulerLoad()
+        self.__dict__.setdefault("_scheduler_stats", {})[engine_index] = load
+        return load
+
+    def scheduler_metrics(self) -> List[Dict[str, Any]]:
+        """Latest scheduler queue sample of each engine core.
+
+        ``waiting`` counts requests the scheduler could not start yet,
+        including those it skipped (for example waiting for a structured
+        output grammar); ``skipped_waiting`` is that subset when vLLM reports
+        it. vLLM records stats only while the engine has work, so ``fresh`` is
+        False once a sample is older than ``SCHEDULER_SAMPLE_MAX_AGE``: the
+        engine is idle, or stuck inside a step.
+        """
+        now = time.monotonic()
+        return [
+            {
+                "engine_index": index,
+                "fresh": now - load.updated_at <= SCHEDULER_SAMPLE_MAX_AGE,
+                "waiting": load.waiting,
+                "skipped_waiting": load.skipped_waiting,
+                "running": load.running,
+                "kv_cache_usage": load.kv_cache_usage,
+            }
+            for index, load in sorted(self.__dict__.get("_scheduler_stats", {}).items())
+            if load.updated_at
+        ]
 
     def stop(self):
         try:
