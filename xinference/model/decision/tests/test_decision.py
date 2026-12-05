@@ -83,6 +83,69 @@ def test_model_creation_for_all_native_engines(
     )
 
 
+@pytest.mark.parametrize(
+    "engine, invalid, valid, error",
+    [
+        (
+            "transformers",
+            {"max_model_len": 100000},
+            {"max_model_len": 2048, "mem_fraction_static": 1.5},
+            "Decision max_model_len must be an integer from 1 to 16384.",
+        ),
+        (
+            "sglang",
+            {"mem_fraction_static": 1.5},
+            {"mem_fraction_static": 0.91},
+            "SGLang mem_fraction_static must be between 0 and 1.",
+        ),
+    ],
+    ids=["max-model-len", "sglang-memory-fraction"],
+)
+def test_decision_launch_validates_options_before_caching(
+    tmp_path, monkeypatch, engine, invalid, valid, error
+):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from xinference.api.oauth2.advanced import audit
+    from xinference.api.restful_api import RESTfulAPI
+
+    cache = Mock(return_value=str(tmp_path))
+    monkeypatch.setattr(core.CacheManager, "cache", cache)
+    monkeypatch.setattr(audit, "update_model_cache", Mock())
+
+    async def launch_builtin_model(**kwargs):
+        return create_model_instance(**kwargs).model_uid
+
+    api = object.__new__(RESTfulAPI)
+    api._uid_to_model_name = {}
+    api._get_supervisor_ref = AsyncMock(
+        return_value=Mock(launch_builtin_model=launch_builtin_model)
+    )
+    app = FastAPI()
+    app.post("/v1/models")(api.launch_model)
+    payload = {
+        "model_name": "clef-flash",
+        "model_type": "decision",
+        "model_engine": engine,
+        "download_hub": "huggingface",
+    }
+    with TestClient(app) as client:
+        response = client.post(
+            "/v1/models", json={**payload, "model_uid": "ok", **valid}
+        )
+        assert response.status_code == 200, response.text
+        cache.assert_called_once()
+        cache.reset_mock()
+
+        response = client.post(
+            "/v1/models", json={**payload, "model_uid": "bad", **invalid}
+        )
+        assert response.status_code == 400, response.text
+        assert response.json() == {"detail": error}
+        cache.assert_not_called()
+
+
 def test_engine_discovery_and_launch_selection(monkeypatch):
     monkeypatch.setattr(core, "system", lambda: "Linux")
     monkeypatch.setattr(core, "gpu_count", lambda: 1)

@@ -33,7 +33,12 @@ import httpx
 
 from ...core.exceptions import InvalidModelRequestError
 from ...core.replica_load import EngineLoad
-from .core import DecisionSpec, decision_engine_error
+from .core import (
+    DecisionSpec,
+    _validate_max_model_len,
+    _validate_mem_fraction_static,
+    decision_engine_error,
+)
 
 _CLEF_REFERENCE_SHA256 = (
     "0e304cf7c6500e8bb59bef7e2afd2c6373f82596dfb3b57d1aa93c175e2dc3a3"
@@ -56,14 +61,7 @@ class DecisionModel:
         self.model_family = model_family
         self.max_model_len = max_model_len
         self.device = device
-        if (
-            isinstance(max_model_len, bool)
-            or not isinstance(max_model_len, int)
-            or not 1 <= max_model_len <= 16384
-        ):
-            raise ValueError(
-                "Decision max_model_len must be an integer from 1 to 16384."
-            )
+        _validate_max_model_len(max_model_len)
 
     def load(self) -> None:
         raise NotImplementedError
@@ -87,12 +85,9 @@ class HTTPDecisionModel(DecisionModel):
 
     def __init__(self, *args, mem_fraction_static: float = 0.88, **kwargs):
         super().__init__(*args, **kwargs)
-        if self.model_family.model_engine == "SGLang" and (
-            isinstance(mem_fraction_static, bool)
-            or not isinstance(mem_fraction_static, (int, float))
-            or not 0 < mem_fraction_static < 1
-        ):
-            raise ValueError("SGLang mem_fraction_static must be between 0 and 1.")
+        _validate_mem_fraction_static(
+            self.model_family.model_engine, mem_fraction_static
+        )
         self._mem_fraction_static = mem_fraction_static
         self._process: Optional[subprocess.Popen] = None
         self._client: Optional[httpx.Client] = None
