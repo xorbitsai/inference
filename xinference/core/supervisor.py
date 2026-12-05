@@ -85,7 +85,14 @@ from ..model.utils import (
 )
 from ..types import PeftModelConfig
 from .autostart import ASSISTANT_AUTOSTART_HOLD_ENV, assistant_autostart_owner
-from .cache_metadata import get_model_version_infos, tag_model_type
+from .cache_metadata import (
+    cache_operation_lock,
+    call_typed_cache_tracker,
+    get_model_version_infos,
+    publish_registered_cache,
+    unregister_registered_cache,
+)
+from .cache_tracker import CacheDeletionTarget
 from .download_task_store import (
     ACTIVE_DOWNLOAD_STATUSES,
     RESUMABLE_DOWNLOAD_STATUSES,
@@ -93,6 +100,7 @@ from .download_task_store import (
 )
 from .exceptions import ModelNotReadyError
 from .launch_strategy import IdleFirstLaunchStrategy
+from .lifecycle import finish_before_cancelling
 from .metrics import record_metrics
 from .model_reload import ModelReloadMixin
 from .realtime.protocol import RealtimeError
@@ -1628,11 +1636,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     async def prepare_supervisor_activation(self):
         if self._supervisor_activation_prepared:
             return
-        # record model version
-        model_version_infos = get_model_version_infos()
-        await self._cache_tracker_ref.record_model_version(
-            model_version_infos, self.control_address
-        )
+        address = getattr(self, "_shared_worker_address", None) or self.control_address
+        async with cache_operation_lock(address):
+            await self._cache_tracker_ref.record_model_version(
+                get_model_version_infos(), address
+            )
         if getattr(self, "_supervisor_restored", False):
             self._upgrade_state.refresh_liveness()
 
@@ -2941,7 +2949,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         from ..model.llm.cache_manager import LLMCacheManager
 
         instance_cnt = await self.get_instance_count(llm_family.model_name)
-        version_cnt = await self.get_model_version_count(llm_family.model_name)
+        version_cnt = await self.get_model_version_count(llm_family.model_name, "LLM")
 
         if self._has_inprocess_worker():
             # TODO: does not work when the supervisor and worker are running on separate nodes.
@@ -2965,7 +2973,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         from ..model.embedding.cache_manager import EmbeddingCacheManager
 
         instance_cnt = await self.get_instance_count(model_family.model_name)
-        version_cnt = await self.get_model_version_count(model_family.model_name)
+        version_cnt = await self.get_model_version_count(
+            model_family.model_name, "embedding"
+        )
 
         if self._has_inprocess_worker():
             _family = model_family.copy()
@@ -2992,7 +3002,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         from ..model.rerank.cache_manager import RerankCacheManager
 
         instance_cnt = await self.get_instance_count(model_family.model_name)
-        version_cnt = await self.get_model_version_count(model_family.model_name)
+        version_cnt = await self.get_model_version_count(
+            model_family.model_name, "rerank"
+        )
 
         if self._has_inprocess_worker():
             _family = model_family.copy()
@@ -3019,7 +3031,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         from ..model.image.core import get_image_registration_specs
 
         instance_cnt = await self.get_instance_count(model_family.model_name)
-        version_cnt = await self.get_model_version_count(model_family.model_name)
+        version_cnt = await self.get_model_version_count(
+            model_family.model_name, "image"
+        )
 
         if self._has_inprocess_worker():
             # TODO: does not work when the supervisor and worker are running on separate nodes.
@@ -3044,7 +3058,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         from ..model.cache_manager import CacheManager
 
         instance_cnt = await self.get_instance_count(model_family.model_name)
-        version_cnt = await self.get_model_version_count(model_family.model_name)
+        version_cnt = await self.get_model_version_count(
+            model_family.model_name, "audio"
+        )
 
         if self._has_inprocess_worker():
             # TODO: does not work when the supervisor and worker are running on separate nodes.
@@ -3079,7 +3095,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         from ..model.video.cache_manager import VideoCacheManager
 
         instance_cnt = await self.get_instance_count(model_family.model_name)
-        version_cnt = await self.get_model_version_count(model_family.model_name)
+        version_cnt = await self.get_model_version_count(
+            model_family.model_name, "video"
+        )
 
         if self._has_inprocess_worker():
             # TODO: does not work when the supervisor and worker are running on separate nodes.
@@ -3112,7 +3130,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         self, model_spec: "FlexibleModelSpec", is_builtin: bool
     ) -> Dict[str, Any]:
         instance_cnt = await self.get_instance_count(model_spec.model_name)
-        version_cnt = await self.get_model_version_count(model_spec.model_name)
+        version_cnt = await self.get_model_version_count(
+            model_spec.model_name, "flexible"
+        )
 
         if self._has_inprocess_worker():
             res = {
@@ -3318,7 +3338,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             (
                 model_spec_cls,
                 register_fn,
-                unregister_fn,
+                _,
                 generate_fn,
             ) = self._custom_register_type_to_cls[model_type]
 
@@ -3366,42 +3386,46 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 await target_ip_worker_ref.register_model(model_type, model, persist)
                 return
 
-            try:
-                register_fn(model_spec, persist)
-            except ValueError as e:
-                raise e
-            except Exception as e:
-                unregister_fn(model_spec.model_name, raise_error=False)
-                raise e
-
-            # cache sync is an auxiliary feature; failure must not roll back
-            # the already-successful register_fn. Guard against _cache_tracker_ref
-            # being None (defensive).
-            try:
-                if self._cache_tracker_ref is not None:
-                    await self._cache_tracker_ref.record_model_version(
-                        tag_model_type(generate_fn(model_spec), model_type),
-                        self.control_address,
+            address = (
+                getattr(self, "_shared_worker_address", None) or self.control_address
+            )
+            async with cache_operation_lock(address):
+                try:
+                    register_fn(model_spec, persist)
+                    await publish_registered_cache(
+                        self._cache_tracker_ref,
+                        address,
+                        model_type,
+                        model_spec,
+                        generate_fn,
                     )
-            except Exception:
-                logger.warning(
-                    "Failed to record model version for %s after registration; "
-                    "cache management may be degraded",
-                    model_spec.model_name,
-                    exc_info=True,
-                )
+                except (Exception, asyncio.CancelledError):
+                    await finish_before_cancelling(
+                        unregister_registered_cache(
+                            self._cache_tracker_ref,
+                            address,
+                            self._custom_register_type_to_cls,
+                            model_type,
+                            model_spec.model_name,
+                            expected_spec=model_spec,
+                        )
+                    )
+                    raise
 
-            # _sync_register_model propagates to all workers. If it fails, the
-            # model will not be registered on the workers, so we must roll back
-            # the supervisor-local registration and propagate the error to keep
-            # the cluster state consistent.
             try:
                 await self._sync_register_model(
                     model_type, model, persist, model_spec.model_name
                 )
-            except Exception as e:
-                unregister_fn(model_spec.model_name, raise_error=False)
-                raise e
+            except (Exception, asyncio.CancelledError):
+                await finish_before_cancelling(
+                    SupervisorActor._unregister_local_model(
+                        self,
+                        model_type,
+                        model_spec.model_name,
+                        expected_spec=model_spec,
+                    )
+                )
+                raise
         else:
             raise ValueError(f"Unsupported model type: {model_type}")
 
@@ -3418,10 +3442,42 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     async def _sync_register_model(
         self, model_type: str, model: str, persist: bool, model_name: str
     ):
+        registration_id = uuid.uuid4().hex
+        attempted: List[Tuple[xo.ActorRefType["WorkerActor"], Optional[str]]] = []
+
+        async def register(worker):
+            attempted.append((worker, registration_id))
+            try:
+                await worker.register_model(
+                    model_type, model, persist, registration_id=registration_id
+                )
+            except TypeError as exc:
+                if "unexpected keyword argument 'registration_id'" not in str(exc):
+                    raise
+                attempted.pop()
+                await worker.register_model(model_type, model, persist)
+                attempted.append((worker, None))
+
+        async def rollback():
+            for worker, attempt in attempted:
+                try:
+                    if attempt is None:
+                        await worker.unregister_model(model_type, model_name)
+                    else:
+                        await worker.unregister_model(
+                            model_type, model_name, registration_id=attempt
+                        )
+                except Exception:
+                    logger.warning(
+                        "Could not roll back registration for %s",
+                        model_name,
+                        exc_info=True,
+                    )
+
         logger.info(f"begin sync model: {model_name} to worker")
         try:
             # Sync model to all workers.
-            for name, worker in self._worker_address_to_worker.items():
+            for name, worker in list(self._worker_address_to_worker.items()):
                 logger.info(f"sync model: {model_name} to {name}")
                 if self._shares_model_registry(name):
                     # Ignore: when worker and supervisor at the same node.
@@ -3429,28 +3485,37 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         f"ignore sync model: {model_name} to {name} for same node"
                     )
                 else:
-                    await worker.register_model(model_type, model, persist)
+                    await finish_before_cancelling(register(worker))
                     logger.info(f"success sync model: {model_name} to {name}")
-        except Exception as e:
-            # If sync fails, unregister the model in all workers.
-            for name, worker in self._worker_address_to_worker.items():
-                logger.warning(f"ready to unregister model for {name}")
-                await worker.unregister_model(model_type, model_name)
-                logger.warning(f"finish unregister model: {model} for {name}")
-            raise e
+        except (Exception, asyncio.CancelledError):
+            await finish_before_cancelling(rollback())
+            raise
+
+    async def _unregister_local_model(
+        self, model_type: str, model_name: str, *, expected_spec: Any = None
+    ) -> None:
+        address = getattr(self, "_shared_worker_address", None) or self.control_address
+        async with cache_operation_lock(address):
+            await unregister_registered_cache(
+                self._cache_tracker_ref,
+                address,
+                self._custom_register_type_to_cls,
+                model_type,
+                model_name,
+                expected_spec=expected_spec,
+            )
 
     @log_async(logger=logger)
     @shared_registry_operation
     async def unregister_model(self, model_type: str, model_name: str):
         if model_type in self._custom_register_type_to_cls:
-            _, _, unregister_fn, _ = self._custom_register_type_to_cls[model_type]
-            unregister_fn(model_name, False)
-
             for address, worker in self._worker_address_to_worker.items():
                 if not self._shares_model_registry(address):
                     await worker.unregister_model(model_type, model_name)
 
-            await self._cache_tracker_ref.unregister_model_version(model_name)
+            await finish_before_cancelling(
+                SupervisorActor._unregister_local_model(self, model_type, model_name)
+            )
         else:
             raise ValueError(f"Unsupported model type: {model_type}")
 
@@ -3512,10 +3577,16 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         return f"{model_name}-{gen_random_string(8)}"
 
     async def get_model_versions(self, model_type: str, model_name: str) -> List[Dict]:
-        return await self._cache_tracker_ref.get_model_versions(model_name)
+        return await call_typed_cache_tracker(
+            self._cache_tracker_ref.get_model_versions, model_name, model_type
+        )
 
-    async def get_model_version_count(self, model_name: str) -> int:
-        return await self._cache_tracker_ref.get_model_version_count(model_name)
+    async def get_model_version_count(
+        self, model_name: str, model_type: Optional[str] = None
+    ) -> int:
+        return await call_typed_cache_tracker(
+            self._cache_tracker_ref.get_model_version_count, model_name, model_type
+        )
 
     @log_async(logger=logger)
     async def launch_model_by_version(
@@ -10068,9 +10139,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             # Only update timestamp, not status
             self._worker_status[worker_address].update_time = time.time()
 
-    async def list_deletable_models(
+    async def _preflight_cache_deletion(
         self, model_version: str, worker_ip: Optional[str] = None
-    ) -> List[str]:
+    ) -> List[Tuple[xo.ActorRefType["WorkerActor"], CacheDeletionTarget, List[str]]]:
         target_ip_worker_ref = (
             self._get_worker_ref_by_ip(worker_ip) if worker_ip is not None else None
         )
@@ -10081,41 +10152,56 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         ):
             raise ValueError(f"Worker ip address {worker_ip} is not in the cluster.")
 
-        ret = []
-        if target_ip_worker_ref:
-            ret = await target_ip_worker_ref.list_deletable_models(
-                model_version=model_version,
+        workers = {
+            address: worker
+            for address, worker in self._worker_address_to_worker.items()
+            if target_ip_worker_ref is None or worker is target_ip_worker_ref
+        }
+        try:
+            targets = await self._cache_tracker_ref.get_deletion_targets(
+                model_version, list(workers)
             )
-            return ret
+        except AttributeError as exc:
+            if "has no attribute 'get_deletion_targets'" not in str(exc):
+                raise
+            raise ValueError(
+                "The cache tracker cannot verify cache ownership."
+            ) from exc
+        selected = []
+        for address, target in targets.items():
+            worker = workers[address]
+            try:
+                paths = await worker.list_deletable_models(
+                    model_version, expected_target=target
+                )
+            except TypeError as exc:
+                if "unexpected keyword argument 'expected_target'" not in str(exc):
+                    raise
+                raise ValueError(
+                    f"Worker {address} cannot verify cache ownership."
+                ) from exc
+            selected.append((worker, target, paths))
+        return selected
 
-        for worker in self._worker_address_to_worker.values():
-            path = await worker.list_deletable_models(model_version=model_version)
-            ret.extend(path)
-        return ret
+    async def list_deletable_models(
+        self, model_version: str, worker_ip: Optional[str] = None
+    ) -> List[str]:
+        selected = await SupervisorActor._preflight_cache_deletion(
+            self, model_version, worker_ip
+        )
+        return [path for _, _, paths in selected for path in paths]
 
     async def confirm_and_remove_model(
         self, model_version: str, worker_ip: Optional[str] = None
     ) -> bool:
-        target_ip_worker_ref = (
-            self._get_worker_ref_by_ip(worker_ip) if worker_ip is not None else None
+        selected = await SupervisorActor._preflight_cache_deletion(
+            self, model_version, worker_ip
         )
-        if (
-            worker_ip is not None
-            and not self.is_local_deployment()
-            and target_ip_worker_ref is None
-        ):
-            raise ValueError(f"Worker ip address {worker_ip} is not in the cluster.")
-
-        if target_ip_worker_ref:
-            ret = await target_ip_worker_ref.confirm_and_remove_model(
-                model_version=model_version,
-            )
-            return ret
         ret = True
-        for worker in self._worker_address_to_worker.values():
+        for worker, target, _ in selected:
             # Await every worker: a failure on one must not skip the rest.
             removed = await worker.confirm_and_remove_model(
-                model_version=model_version,
+                model_version=model_version, expected_target=target
             )
             ret = ret and removed
         return ret

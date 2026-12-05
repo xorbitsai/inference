@@ -27,6 +27,7 @@ import pytest
 
 from .... import constants
 from ....core import worker as worker_module
+from ....core.tests.test_cache_removal import remove_test_cache
 from ....core.worker import WorkerActor
 from ...cache_manager import CacheManager
 from .. import BUILTIN_VIDEO_MODELS
@@ -333,7 +334,7 @@ async def test_worker_phai_m1_pre_download_supports_offline_launch(
     )
     assert result["version_info"]["cache_status"] is True
     cache_worker.update_cache_status.assert_awaited_once_with(
-        model_name, result["version_info"]
+        model_name, result["version_info"], model_type="video"
     )
     converter.assert_not_called()
     assert hub_cache.checkpoint_calls == [(hub, _remote_checkpoint(hub, "distilled"))]
@@ -501,15 +502,14 @@ async def test_worker_phai_m1_reclaims_cache_after_last_reference(
         confirm_and_remove_model=AsyncMock(),
     )
     worker = SimpleNamespace(address="127.0.0.1:0", _cache_tracker_ref=tracker)
-    worker.list_deletable_models = partial(WorkerActor.list_deletable_models, worker)
     model_version = f"Phai-M1-{removed}"
     cache_dir = cache_dirs[model_version]
 
-    assert set(await worker.list_deletable_models(model_version)) == {
+    assert set(WorkerActor._discover_cache_removal_paths(model_version, cache_dir)) == {
         cache_dir,
         str(source),
     }
-    assert await WorkerActor.confirm_and_remove_model(worker, model_version)
+    assert await remove_test_cache(worker, model_version)
     tracker.confirm_and_remove_model.assert_awaited_once_with(
         model_version, worker.address
     )
@@ -531,12 +531,16 @@ async def test_worker_phai_m1_reclaims_cache_after_last_reference(
 
     survivor_version = f"Phai-M1-{survivor}"
     reclaimable = set(base_sources.values()) - preserved
-    assert set(await worker.list_deletable_models(survivor_version)) == {
+    assert set(
+        WorkerActor._discover_cache_removal_paths(
+            survivor_version, cache_dirs[survivor_version]
+        )
+    ) == {
         cache_dirs[survivor_version],
         str(sibling_source),
         *(str(path) for path in reclaimable),
     }
-    assert await WorkerActor.confirm_and_remove_model(worker, survivor_version)
+    assert await remove_test_cache(worker, survivor_version)
     assert not sibling_source.exists()
     assert not other_checkpoint.exists()
     assert not other_base.exists()

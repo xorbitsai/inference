@@ -11,12 +11,16 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-from logging import getLogger
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import xoscar as xo
 
-logger = getLogger(__name__)
+CacheDeletionTarget = Tuple[str, str, str, str]  # name, type, version, path
+
+
+def cache_model_type(row: Dict) -> Optional[str]:
+    kind = row.get("model_type")
+    return kind.lower() if kind else None
 
 
 class CacheTrackerActor(xo.Actor):
@@ -29,18 +33,6 @@ class CacheTrackerActor(xo.Actor):
         return "cache_tracker"
 
     @staticmethod
-    def _map_address_to_file_location(
-        model_version: Dict[str, List[Dict]], address: str
-    ):
-        for model_name, model_versions in model_version.items():
-            for info_dict in model_versions:
-                info_dict["model_file_location"] = (
-                    {address: info_dict["model_file_location"]}
-                    if info_dict["cache_status"]
-                    else None
-                )
-
-    @staticmethod
     def _update_file_location(data: Dict, origin_version_info: Dict):
         if origin_version_info["model_file_location"] is None:
             origin_version_info["model_file_location"] = data
@@ -49,32 +41,55 @@ class CacheTrackerActor(xo.Actor):
             origin_version_info["model_file_location"].update(data)
 
     def record_model_version(self, version_info: Dict[str, List[Dict]], address: str):
-        self._map_address_to_file_location(version_info, address)
         for model_name, model_versions in version_info.items():
-            if model_name not in self._model_name_to_version_info:
-                self._model_name_to_version_info[model_name] = model_versions
-            else:
-                existing = self._model_name_to_version_info[model_name]
-                existing_by_version = {
-                    version["model_version"]: version for version in existing
-                }
-                for version in model_versions:
-                    model_version = version["model_version"]
-                    origin_version = existing_by_version.get(model_version)
-                    if origin_version is None:
-                        existing.append(version)
-                        existing_by_version[model_version] = version
-                        continue
-                    if version.get("model_type") is not None:
-                        origin_version["model_type"] = version["model_type"]
-                    if (
-                        version["cache_status"]
-                        and version["model_file_location"] is not None
-                    ):
-                        origin_version["cache_status"] = True
-                        self._update_file_location(
-                            version["model_file_location"], origin_version
-                        )
+            existing = self._model_name_to_version_info.setdefault(model_name, [])
+            by_identity: Dict[Tuple[Optional[str], str, Optional[str]], List[Dict]] = {}
+            for existing_row in existing:
+                identity = (
+                    cache_model_type(existing_row),
+                    existing_row["model_version"],
+                    existing_row.get("multimodal_projector"),
+                )
+                by_identity.setdefault(identity, []).append(existing_row)
+            reported = set()
+            for version in model_versions:
+                identity = (
+                    cache_model_type(version),
+                    version["model_version"],
+                    version.get("multimodal_projector"),
+                )
+                rows = by_identity.setdefault(identity, [])
+                cached = version["cache_status"]
+                path = version["model_file_location"]
+                if rows and not cached:
+                    rows[0].setdefault("_reporting_workers", set()).add(address)
+                    continue
+                local = [r for r in rows if address in (r["model_file_location"] or {})]
+                row = next(
+                    (r for r in local if r["model_file_location"][address] == path),
+                    None,
+                )
+                if row is None and len(local) == 1 and identity not in reported:
+                    # One new report can update a previously unique worker location.
+                    row = local[0]
+                if row is None:
+                    row = next(
+                        (
+                            r
+                            for r in rows
+                            if address not in (r["model_file_location"] or {})
+                        ),
+                        None,
+                    )
+                if row is None:
+                    row = {**version, "model_file_location": None}
+                    existing.append(row)
+                    rows.append(row)
+                row.setdefault("_reporting_workers", set()).add(address)
+                if cached:
+                    self._update_file_location({address: path}, row)
+                    row["cache_status"] = True
+                    reported.add(identity)
 
     def update_cache_status(
         self,
@@ -83,17 +98,28 @@ class CacheTrackerActor(xo.Actor):
         model_version: Optional[str],
         model_path: str,
     ):
-        if model_name not in self._model_name_to_version_info:
-            logger.warning(f"Not record version info for {model_name} for now.")
-        else:
-            for version_info in self._model_name_to_version_info[model_name]:
-                if model_version is None:  # image model
-                    self._update_file_location({address: model_path}, version_info)
-                    version_info["cache_status"] = True
-                else:
-                    if version_info["model_version"] == model_version:
-                        self._update_file_location({address: model_path}, version_info)
-                        version_info["cache_status"] = True
+        # The older publication RPC carries no type. Keep its worker location
+        # unresolved, even if only one typed row is currently known.
+        versions = (
+            {model_version}
+            if model_version is not None
+            else {row["model_version"] for row in self.get_model_versions(model_name)}
+            or {model_name}
+        )
+        self.record_model_version(
+            {
+                model_name: [
+                    {
+                        "model_version": version,
+                        "model_type": None,
+                        "cache_status": True,
+                        "model_file_location": model_path,
+                    }
+                    for version in sorted(versions)
+                ]
+            },
+            address,
+        )
 
     def rebind_worker(self, previous: str, current: str) -> None:
         """Move cache locations with their owner; paths and files stay in place."""
@@ -102,68 +128,148 @@ class CacheTrackerActor(xo.Actor):
                 paths = version.get("model_file_location")
                 if paths is not None and previous in paths:
                     paths[current] = paths.pop(previous)
+                reporters = version.get("_reporting_workers", set())
+                if previous in reporters:
+                    reporters.remove(previous)
+                    reporters.add(current)
 
-    def unregister_model_version(self, model_name: str):
-        self._model_name_to_version_info.pop(model_name, None)
-
-    def get_model_versions(self, model_name: str) -> List[Dict]:
-        if model_name not in self._model_name_to_version_info:
-            logger.warning(f"Not record version info for model_name: {model_name}")
-            return []
+    def unregister_model_version(
+        self, model_name: str, model_type: Optional[str] = None
+    ):
+        if model_type is None:
+            self._model_name_to_version_info.pop(model_name, None)
         else:
-            return self._model_name_to_version_info[model_name]
+            self._model_name_to_version_info[model_name] = [
+                row
+                for row in self._model_name_to_version_info.get(model_name, [])
+                if cache_model_type(row) != model_type.lower()
+            ]
 
-    def get_model_version_count(self, model_name: str) -> int:
-        return len(self.get_model_versions(model_name))
+    def unregister_worker_model_version(
+        self, worker: str, model_name: str, model_type: str
+    ) -> None:
+        remaining = []
+        for row in self._model_name_to_version_info.get(model_name, []):
+            if cache_model_type(row) == model_type.lower():
+                paths = row.get("model_file_location") or {}
+                reporters = row.get("_reporting_workers", set())
+                if worker in paths or worker in reporters:
+                    if worker in paths:
+                        self._clear_worker_location(row, worker)
+                    reporters.discard(worker)
+                    if not reporters and not paths:
+                        continue
+            remaining.append(row)
+        if remaining:
+            self._model_name_to_version_info[model_name] = remaining
+        else:
+            self._model_name_to_version_info.pop(model_name, None)
+
+    @staticmethod
+    def _public_row(row: Dict) -> Dict:
+        return {key: value for key, value in row.items() if key != "_reporting_workers"}
+
+    def get_model_versions(
+        self, model_name: str, model_type: Optional[str] = None
+    ) -> List[Dict]:
+        rows = self._model_name_to_version_info.get(model_name, [])
+        return [
+            self._public_row(row)
+            for row in rows
+            if model_type is None or cache_model_type(row) == model_type.lower()
+        ]
+
+    def get_model_version_count(
+        self, model_name: str, model_type: Optional[str] = None
+    ) -> int:
+        return sum(
+            model_type is None or cache_model_type(row) == model_type.lower()
+            for row in self._model_name_to_version_info.get(model_name, [])
+        )
+
+    def _cached_rows(
+        self, worker_ip: str, model_name: Optional[str] = None
+    ) -> Iterator[Tuple[str, Dict, str]]:
+        for name, versions in self._model_name_to_version_info.items():
+            if model_name and model_name != name:
+                continue
+            for row in versions:
+                paths = row.get("model_file_location") or {}
+                if row.get("cache_status") and worker_ip in paths:
+                    yield name, row, paths[worker_ip]
 
     def list_cached_models(
         self, worker_ip: str, model_name: Optional[str] = None
     ) -> List[Dict[Any, Any]]:
-        cached_models = []
-        for name, versions in self._model_name_to_version_info.items():
-            # only return assigned cached model if model_name is not none
-            # else return all cached model
-            if model_name and model_name != name:
-                continue
-            for version_info in versions:
-                cache_status = version_info.get("cache_status", False)
-                # search cached model
-                if cache_status:
-                    res = version_info.copy()
-                    res["model_name"] = name
-                    paths = res.get("model_file_location", {})
-                    # only return assigned worker's device path
-                    if worker_ip in paths.keys():
-                        res["model_file_location"] = paths[worker_ip]
-                        cached_models.append(res)
-        return cached_models
+        return [
+            {**self._public_row(row), "model_name": name, "model_file_location": path}
+            for name, row, path in self._cached_rows(worker_ip, model_name)
+        ]
 
+    def get_deletion_targets(
+        self, model_version: str, workers: List[str]
+    ) -> Dict[str, CacheDeletionTarget]:
+        targets: Dict[str, CacheDeletionTarget] = {}
+        owner: Optional[Tuple[str, str, str]] = None
+        for worker in workers:
+            for name, row, path in self._cached_rows(worker):
+                if row["model_version"] != model_version:
+                    continue
+                kind = cache_model_type(row)
+                if not kind or not path:
+                    raise ValueError(
+                        f"Cannot verify cache ownership for {model_version!r} on "
+                        f"{worker}: an untyped or incomplete cache report exists."
+                    )
+                target = (name, kind, model_version, path)
+                if targets.get(worker) == target:
+                    continue  # Projector variants can share one removal target.
+                if worker in targets or (owner is not None and target[:3] != owner):
+                    raise ValueError(
+                        f"Cache version {model_version!r} has multiple owners on "
+                        "the selected workers."
+                    )
+                targets[worker] = target
+                owner = target[:3]
+        return targets
+
+    def get_other_cache_paths(
+        self, worker: str, target: CacheDeletionTarget
+    ) -> List[str]:
+        locations = [
+            (name, cache_model_type(row), row["model_version"], path)
+            for name, row, path in self._cached_rows(worker)
+        ]
+        if {location for location in locations if location[2] == target[2]} != {target}:
+            raise ValueError(f"Cache ownership for {target[2]!r} changed on {worker}.")
+        if any(not path for _, _, _, path in locations):
+            raise ValueError(
+                f"Cannot verify cache ownership on {worker}: "
+                "an incomplete cache report exists."
+            )
+        return [location[3] for location in locations if location != target]
+
+    @staticmethod
+    def _clear_worker_location(row: Dict, worker: str) -> None:
+        paths = row["model_file_location"]
+        del paths[worker]
+        row["cache_status"] = bool(paths)
+
+    def remove_cache_location(self, worker: str, target: CacheDeletionTarget) -> None:
+        for name, row, path in self._cached_rows(worker, target[0]):
+            if (name, cache_model_type(row), row["model_version"], path) == target:
+                self._clear_worker_location(row, worker)
+
+    # Older peers still call these methods with a version ID alone.
     def list_deletable_models(self, model_version: str, worker_ip: str) -> str:
-        model_file_location = ""
-        for model, model_versions in self._model_name_to_version_info.items():
-            for version_info in model_versions:
-                # search assign model version
-                if model_version == version_info.get("model_version", None):
-                    # check if exist
-                    if version_info.get("cache_status", False):
-                        paths = version_info.get("model_file_location", {})
-                        # only return assigned worker's device path
-                        if worker_ip in paths.keys():
-                            model_file_location = paths[worker_ip]
-        return model_file_location
+        selected = ""
+        for _, row, path in self._cached_rows(worker_ip):
+            if row["model_version"] == model_version:
+                selected = path
+        return selected
 
     def confirm_and_remove_model(self, model_version: str, worker_ip: str):
-        # find remove path
         rm_path = self.list_deletable_models(model_version, worker_ip)
-        # search _model_name_to_version_info if exist this path, and delete
-        for model, model_versions in self._model_name_to_version_info.items():
-            for version_info in model_versions:
-                # check if exist
-                if version_info.get("cache_status", False):
-                    paths = version_info.get("model_file_location", {})
-                    # only delete assigned worker's device path
-                    if worker_ip in paths.keys() and rm_path == paths[worker_ip]:
-                        del paths[worker_ip]
-                        # if path is empty, update cache status
-                        if not paths:
-                            version_info["cache_status"] = False
+        for _, row, path in self._cached_rows(worker_ip):
+            if path == rm_path:
+                self._clear_worker_location(row, worker_ip)
