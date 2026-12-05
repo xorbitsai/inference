@@ -195,6 +195,8 @@ class SGLangOvisOCR3Model(ThreadedOvisOCR3Model):
 
 class SGLangUnlimitedOCR2Model(UnlimitedOCR2Model):
     required_libs = ("sglang",)
+    # Platform and interpreter checks do not need installed model dependencies.
+    preflight_with_virtualenv = True
 
     @classmethod
     def preflight(
@@ -218,7 +220,7 @@ class SGLangUnlimitedOCR2Model(UnlimitedOCR2Model):
     def load(self) -> None:
         import torch
 
-        from ...llm.sglang.runtime import prepare_jit_cache
+        from ...llm.sglang.runtime import prepare_jit_cache, reserve_runtime_port
 
         self.preflight(self.model_family, "sglang")
         if (
@@ -244,7 +246,12 @@ class SGLangUnlimitedOCR2Model(UnlimitedOCR2Model):
         config.setdefault("uocr_max_page_tokens", 20000)
         # The Python Engine API does not expose request-level image modes.
         config.update(host="127.0.0.1", chat_template="unlimited-ocr", device="cuda")
-        self._model = Runtime(model_path=self._model_path, **config)
+        if config.get("port") is not None:
+            self._model = Runtime(model_path=self._model_path, **config)
+        else:
+            with reserve_runtime_port() as port:
+                config["port"] = port
+                self._model = Runtime(model_path=self._model_path, **config)
 
     def stop(self) -> None:
         model, self._model = self._model, None

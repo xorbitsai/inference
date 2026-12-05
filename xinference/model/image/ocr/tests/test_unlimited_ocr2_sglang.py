@@ -4,6 +4,10 @@ import base64
 import io
 import json
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import islice
+from threading import Barrier, Thread
 from types import ModuleType, SimpleNamespace
 
 import httpx
@@ -11,6 +15,7 @@ import pytest
 from PIL import Image
 
 from .....core.exceptions import InvalidModelRequestError
+from ....llm.sglang import runtime as runtime_utils
 from .. import sglang as adapter
 from ..sglang import SGLangUnlimitedOCR2Model
 
@@ -18,7 +23,20 @@ OCR_TEXT = "<PAGE><BLOCK>Invoice 12345<PAGE><BLOCK>Total 90"
 
 
 @pytest.fixture
-def fake_sglang(monkeypatch, tmp_path):
+def sglang_module(monkeypatch, tmp_path):
+    sglang = ModuleType("sglang")
+    sglang.__version__ = "1.0.0"
+    monkeypatch.setitem(sys.modules, "sglang", sglang)
+    monkeypatch.setenv("SGLANG_JIT_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(runtime_utils, "XINFERENCE_HOME", str(tmp_path))
+    monkeypatch.setattr(
+        adapter, "get_model_python_version", lambda *args, **kwargs: (3, 12)
+    )
+    return sglang
+
+
+@pytest.fixture
+def fake_sglang(monkeypatch, sglang_module):
     calls = {
         "requests": [],
         "response": {"choices": [{"message": {"content": f"  {OCR_TEXT}  "}}]},
@@ -48,14 +66,7 @@ def fake_sglang(monkeypatch, tmp_path):
         "Client",
         lambda **kwargs: client(transport=httpx.MockTransport(respond), **kwargs),
     )
-    sglang = ModuleType("sglang")
-    sglang.Runtime = Runtime
-    sglang.__version__ = "1.0.0"
-    monkeypatch.setitem(sys.modules, "sglang", sglang)
-    monkeypatch.setenv("SGLANG_JIT_CACHE_DIR", str(tmp_path))
-    monkeypatch.setattr(
-        adapter, "get_model_python_version", lambda *args, **kwargs: (3, 12)
-    )
+    sglang_module.Runtime = Runtime
 
     return calls
 
@@ -93,6 +104,90 @@ def test_sglang_unlimited_ocr2_load_and_stop(fake_sglang):
     model.stop()
     assert fake_sglang["shutdown"] == 1
     assert model._model is None
+
+
+def test_sglang_unlimited_ocr2_preserves_explicit_port(fake_sglang):
+    model = SGLangUnlimitedOCR2Model("ocr-test", device="cuda", port=32123)
+    try:
+        model.load()
+        assert fake_sglang["config"]["port"] == 32123
+    finally:
+        model.stop()
+
+
+def test_sglang_unlimited_ocr2_concurrent_replicas_use_their_own_servers(
+    monkeypatch, sglang_module
+):
+    candidates = (runtime_utils.get_next_port() for _ in range(30))
+    default_port, retry_port = islice((port for port in candidates if port < 40000), 2)
+    # Model two workers selecting the same free candidate before either binds.
+    ports = iter((default_port, default_port, retry_port))
+    monkeypatch.setattr(runtime_utils, "get_next_port", lambda: next(ports))
+    selected_ports = Barrier(2)
+
+    class Runtime:
+        def __init__(self, *, host, served_model_name, port=default_port, **config):
+            self.server_args = SimpleNamespace(
+                served_model_name=served_model_name, api_key=None
+            )
+
+            class Handler(BaseHTTPRequestHandler):
+                def reply(self, body):
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(json.dumps(body).encode())
+
+                def do_GET(self):
+                    assert self.path == "/health_generate"
+                    self.reply(served_model_name)
+
+                def do_POST(self):
+                    assert self.path == "/v1/chat/completions"
+                    request = json.loads(
+                        self.rfile.read(int(self.headers["Content-Length"]))
+                    )
+                    assert request["model"] == served_model_name
+                    self.reply(
+                        {"choices": [{"message": {"content": served_model_name}}]}
+                    )
+
+            selected_ports.wait(timeout=10)
+            self.server = ThreadingHTTPServer((host, port), Handler)
+            self.url = f"http://{host}:{port}"
+            self.thread = Thread(target=self.server.serve_forever, daemon=True)
+            self.thread.start()
+            try:
+                response = httpx.get(
+                    f"{self.url}/health_generate", trust_env=False, timeout=5
+                )
+                response.raise_for_status()
+                assert response.json() == served_model_name
+            except Exception:
+                self.shutdown()
+                raise
+
+        def shutdown(self):
+            self.server.shutdown()
+            self.server.server_close()
+            self.thread.join(timeout=5)
+
+    sglang_module.Runtime = Runtime
+    models = [
+        SGLangUnlimitedOCR2Model(uid, device="cuda")
+        for uid in ("ocr-replica-0", "ocr-replica-1")
+    ]
+
+    def ocr(replica):
+        with Image.new("RGB", (8, 8)) as image:
+            return replica.ocr(image)
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            assert list(executor.map(ocr, models)) == ["ocr-replica-0", "ocr-replica-1"]
+        assert models[0]._model.url != models[1]._model.url
+    finally:
+        for replica in models:
+            replica.stop()
 
 
 @pytest.mark.parametrize("multi_page", [False, True])

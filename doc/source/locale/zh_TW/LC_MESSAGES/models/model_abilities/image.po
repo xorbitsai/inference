@@ -612,3 +612,31 @@ msgstr "停用模型虛擬環境時，請為 OCRia-1 安裝 ``transformers>=5.3,
 #: ../../source/models/model_abilities/image.rst:556
 msgid "Xinference downloads and caches the checkpoint from the selected hub. Both models accept images and scanned PDFs at ``/v1/images/ocr``. Xinference sends each PDF page to the model as a separate image and joins the results in page order. Install ``pypdfium2`` in the API server environment for PDF uploads."
 msgstr "Xinference 會從選定的模型來源下載並快取檢查點。兩款模型都可透過 ``/v1/images/ocr`` 接收圖片與掃描版 PDF。Xinference 會將 PDF 每一頁當成獨立圖片交給模型，再依頁序合併結果。上傳 PDF 須在 API 伺服器環境安裝 ``pypdfium2``。"
+
+#: ../../source/models/model_abilities/image.rst:621
+msgid "Unlimited-OCR-2 with SGLang"
+msgstr "使用 SGLang 執行 Unlimited-OCR-2"
+
+#: ../../source/models/model_abilities/image.rst:623
+msgid "Select the ``sglang`` engine to run :ref:`Unlimited-OCR-2 <models_builtin_unlimited-ocr-2>` with the native DASH attention backend in SGLang 1.0.0. The published wheels target Linux x86_64 and aarch64 with glibc 2.34 or newer and CPython 3.11 through 3.13. The NVIDIA installation requires a CUDA 13-compatible driver and CUDA Toolkit 13.0 or newer. Enable per-model virtual environments to install the SGLang engine and its CUDA dependencies alongside the other OCR engines."
+msgstr "選取 ``sglang`` 引擎，使用 SGLang 1.0.0 的原生 DASH 注意力後端執行 :ref:`Unlimited-OCR-2 <models_builtin_unlimited-ocr-2>`。已發布的 wheel 適用於 Linux x86_64 與 aarch64，需要 glibc 2.34 或更新版本以及 CPython 3.11 至 3.13。在 NVIDIA 環境中安裝需要與 CUDA 13 相容的驅動程式和 CUDA Toolkit 13.0 或更新版本。啟用各模型的獨立虛擬環境，即可安裝 SGLang 引擎及其 CUDA 相依套件，並與其他 OCR 引擎共存。"
+
+#: ../../source/models/model_abilities/image.rst:632
+msgid "The SGLang environment uses PyTorch 2.14.1, Torchvision 0.29.1, Transformers 5.19.0, Tokenizers 0.23.2, SGLang Kernel 0.4.11, and FlashInfer Python 0.7.4. The NumPy and pandas bounds keep the environment compatible with packages inherited from the worker."
+msgstr "SGLang 環境使用 PyTorch 2.14.1、Torchvision 0.29.1、Transformers 5.19.0、Tokenizers 0.23.2、SGLang Kernel 0.4.11 及 FlashInfer Python 0.7.4。NumPy 和 pandas 的版本範圍能確保與從 worker 繼承的套件相容。"
+
+#: ../../source/models/model_abilities/image.rst:637
+msgid "For example, download from ModelScope and launch with SGLang::"
+msgstr "例如，從 ModelScope 下載並使用 SGLang 啟動::"
+
+#: ../../source/models/model_abilities/image.rst:641
+msgid "Use the OCR API shown above. The response contains OCR text with its native ``<PAGE>`` and ``<BLOCK>`` markers. Save the returned text on the client. For PDF uploads, install ``pypdfium2`` in the API service environment. Xinference rasterizes and recognizes PDF pages individually and returns their text in page order."
+msgstr "使用上文介紹的 OCR API。回應包含帶有原生 ``<PAGE>`` 和 ``<BLOCK>`` 標記的 OCR 文字。請在用戶端儲存傳回的文字。若要上傳 PDF，請在 API 服務環境中安裝 ``pypdfium2``。Xinference 會逐頁將 PDF 渲染成影像並辨識，依頁面順序傳回文字。"
+
+#: ../../source/models/model_abilities/image.rst:647
+msgid "The adapter uses ``model_size=\"gundam\"`` for a single image and ``model_size=\"base\"`` for a list of page images by default. Set ``model_size`` to ``tiny``, ``small``, ``base``, ``large``, or ``gundam`` to select the image geometry. ``crop_mode=True`` or ``crop_mode=False`` selects ``gundam`` or ``base``, respectively."
+msgstr "對於單張影像，配接器預設使用 ``model_size=\"gundam\"``，對於頁面影像清單則預設使用 ``model_size=\"base\"``。將 ``model_size`` 設為 ``tiny``、``small``、``base``、``large`` 或 ``gundam`` 以選擇影像處理規格。``crop_mode=True`` 對應 ``gundam``，``crop_mode=False`` 對應 ``base``。"
+
+#: ../../source/models/model_abilities/image.rst:653
+msgid "``max_new_tokens`` and ``max_tokens`` set the total output budget, which defaults to 8192 tokens per input page. The launch option ``uocr_max_page_tokens`` defaults to 20000 and can be reduced for a request using ``max_page_tokens``. Document inference uses the whole document by default. Launch with ``uocr_doc_split=True`` to enable SGLang's page-window processing for longer page lists. Page-window processing requires a single data-parallel rank. SGLang rejects speculative decoding, pipeline parallelism, and disaggregated prefill/decode for this model."
+msgstr "``max_new_tokens`` 和 ``max_tokens`` 設定總輸出 token 上限，預設為每個輸入頁面 8192 個 token。啟動選項 ``uocr_max_page_tokens`` 預設為 20000，可使用 ``max_page_tokens`` 針對單次請求調低該上限。預設會對整份文件進行推論。若頁面清單較長，可在啟動時設定 ``uocr_doc_split=True`` 來啟用 SGLang 的頁面視窗處理。頁面視窗處理要求資料平行 rank 數量為 1。SGLang 在此模型上不支援推測解碼、管線平行或分離式預填充與解碼。"
