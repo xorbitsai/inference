@@ -551,6 +551,18 @@ const zh = {
     emptyFile: '上传文件不能为空。',
   },
   launchModel: {
+    tabs: {
+      llm: '大语言',
+      embedding: '嵌入',
+      rerank: '重排序',
+      decision: '决策',
+      image: '图像',
+      audio: '音频',
+      video: '视频',
+      world: '世界',
+      threeD: '3D',
+      custom: '自定义',
+    },
     runtimePrecision: '运行精度',
     runtimePrecisionDefault: '引擎默认（{{precision}}）',
     runtimePrecisionCustom: '使用高级配置',

@@ -563,6 +563,18 @@ const zhTW = {
     emptyFile: '上傳檔案不能為空。',
   },
   launchModel: {
+    tabs: {
+      llm: '大語言',
+      embedding: '嵌入',
+      rerank: '重排序',
+      decision: '決策',
+      image: '影像',
+      audio: '音訊',
+      video: '影片',
+      world: '世界',
+      threeD: '3D',
+      custom: '自定義',
+    },
     runtimePrecision: '執行精度',
     runtimePrecisionDefault: '引擎預設（{{precision}}）',
     runtimePrecisionCustom: '使用進階設定',

@@ -576,6 +576,18 @@ const en = {
     emptyFile: 'The uploaded file cannot be empty.',
   },
   launchModel: {
+    tabs: {
+      llm: 'Large Language',
+      embedding: 'Embedding',
+      rerank: 'Rerank',
+      decision: 'Decision',
+      image: 'Image',
+      audio: 'Audio',
+      video: 'Video',
+      world: 'World',
+      threeD: '3D',
+      custom: 'Custom',
+    },
     runtimePrecision: 'Runtime precision',
     runtimePrecisionDefault: 'Engine default ({{precision}})',
     runtimePrecisionCustom: 'Advanced configuration',
