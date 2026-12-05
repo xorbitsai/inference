@@ -42,6 +42,7 @@ from ...scheduler.request import InferenceRequest
 from ...utils import check_dependency_available, select_device
 from ..core import LLM, chat_context_var
 from ..llm_family import LLMFamilyV2, LLMSpecV1
+from ..qwen4 import QWEN4_MOE_ARCHITECTURE
 from ..utils import CHAT_TEMPLATE_TOOL_PARSER_GROUPS, ChatModelMixin
 from .utils import (
     _get_pad_param,
@@ -1082,6 +1083,11 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
                 False,
                 "Qwen3.8-Max NVFP4 requires vLLM or SGLang; "
                 "the Transformers FPQuant loader does not support ModelOpt weights",
+            )
+        if llm_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
+            return (
+                False,
+                "Qwen4 requires a dedicated multimodal adapter; use vLLM or SGLang",
             )
         if llm_family.has_architecture("Qwen4ExpForConditionalGeneration"):
             return (

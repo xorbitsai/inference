@@ -776,6 +776,11 @@ The following is a list of built-in LLM in Xinference:
      - 262144
      - Qwen3.8-2.4T-A95B is a text-only Mixture-of-Experts model with 2.4 trillion total parameters and 95 billion activated parameters, designed for coding, research, professional work, and long-horizon agentic tasks.
 
+   * - :ref:`qwen4-35b-a3b <models_llm_qwen4-35b-a3b>`
+     - chat, vision, tools, reasoning, hybrid
+     - 1048576
+     - Qwen4-35B-A3B is a multimodal mixture-of-experts model with 35B main-model parameters, 3B active per token, a 20B n-gram embedding table, and a 2B multi-token prediction module. It supports tool calling and configurable reasoning.
+
    * - :ref:`qwenlong-l1 <models_llm_qwenlong-l1>`
      - chat
      - 32768
@@ -1189,6 +1194,7 @@ The following is a list of built-in LLM in Xinference:
   
    qwen3.8-max
   
+   qwen4-35b-a3b
    qwenlong-l1
   
    qwq-32b

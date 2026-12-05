@@ -56,12 +56,16 @@ def native_mp_capable_vllm(monkeypatch):
     monkeypatch.setattr(core.VLLMModel, "_is_vllm_v1", lambda self: True)
 
 
-def test_qwen4_exp_single_worker_multi_gpu_auto_uses_native_mp():
-    model = _model()
+@pytest.mark.parametrize(
+    "architecture",
+    ["Qwen4ExpForConditionalGeneration", "Qwen4MoeForConditionalGeneration"],
+)
+def test_qwen4_single_worker_multi_gpu_auto_uses_native_mp(architecture):
+    model = _model(architecture=architecture)
 
     assert model._native_mp_route() == (
         True,
-        "Qwen4Exp single-worker multi-GPU auto route",
+        "Qwen4 single-worker multi-GPU auto route",
     )
     assert model.need_create_pools is False
     assert model._get_native_mp_parallelism() == (8, 1)
@@ -89,7 +93,7 @@ def test_non_qwen_auto_keeps_xoscar_route():
 
     assert model._native_mp_route() == (
         False,
-        "auto route is limited to Qwen4Exp architecture",
+        "auto route is limited to Qwen4 architectures",
     )
     assert model.need_create_pools is True
 
@@ -246,7 +250,7 @@ def test_allocated_device_count_falls_back_to_cuda_count():
     assert model._get_allocated_device_count() == 8
     assert model._native_mp_route() == (
         True,
-        "Qwen4Exp single-worker multi-GPU auto route",
+        "Qwen4 single-worker multi-GPU auto route",
     )
 
 
