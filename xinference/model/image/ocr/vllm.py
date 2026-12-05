@@ -321,17 +321,7 @@ class VLLMUnlimitedOCR2Model(UnlimitedOCR2Model):
         crop_mode = kwargs.pop(
             "crop_mode", model_size == "gundam" and not isinstance(image, list)
         )
-        text = self._normalize_prompt(prompt)
-        prefix = "<PAGE><image>" * len(images)
-        if "<image>" in text or "<PAGE>" in text:
-            if (
-                not text.startswith(prefix)
-                or text.count("<image>") != len(images)
-                or text.count("<PAGE>") != len(images)
-            ):
-                raise ValueError("Prompt must contain one <PAGE><image> per image")
-        else:
-            text = prefix + text
+        text = self._prepare_page_prompt(prompt, len(images))
 
         from vllm import SamplingParams
 

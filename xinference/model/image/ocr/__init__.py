@@ -29,7 +29,11 @@ from .ocria_nano import OCRiaNanoModel
 from .ovisocr2 import OvisOCR2Model
 from .ovisocr3 import OvisOCR3Model
 from .paddleocr_vl import PaddleOCRVLModel
-from .sglang import SGLangLightOnOCR3Model, SGLangOvisOCR3Model
+from .sglang import (
+    SGLangLightOnOCR3Model,
+    SGLangOvisOCR3Model,
+    SGLangUnlimitedOCR2Model,
+)
 from .teleocr import LlamaCppTeleOCRModel, TeleOCRModel
 from .unlimited_ocr import UnlimitedOCRModel
 from .unlimited_ocr2 import UnlimitedOCR2Model
@@ -116,6 +120,7 @@ def register_builtin_ocr_engines() -> None:
         SGLangOvisOCR3Model,
         SGLangMiniCPMOCRModel,
         SGLangLightOnOCR3Model,
+        SGLangUnlimitedOCR2Model,
     ]
     SUPPORTED_ENGINES["mlx"] = [MLXDeepSeekOCRModel]
     SUPPORTED_ENGINES["onnxruntime"] = [OCRiaNanoModel]

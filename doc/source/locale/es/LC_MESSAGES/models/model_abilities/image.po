@@ -670,3 +670,31 @@ msgstr "Si los entornos virtuales de los modelos están desactivados, instala ``
 #: ../../source/models/model_abilities/image.rst:556
 msgid "Xinference downloads and caches the checkpoint from the selected hub. Both models accept images and scanned PDFs at ``/v1/images/ocr``. Xinference sends each PDF page to the model as a separate image and joins the results in page order. Install ``pypdfium2`` in the API server environment for PDF uploads."
 msgstr "Xinference descarga el punto de control del repositorio seleccionado y lo guarda en caché. Ambos modelos aceptan imágenes y PDF escaneados en ``/v1/images/ocr``. Xinference envía cada página del PDF al modelo como una imagen independiente y combina los resultados en el orden de las páginas. Para subir PDF, instala ``pypdfium2`` en el entorno del servidor de la API."
+
+#: ../../source/models/model_abilities/image.rst:621
+msgid "Unlimited-OCR-2 with SGLang"
+msgstr "Unlimited-OCR-2 con SGLang"
+
+#: ../../source/models/model_abilities/image.rst:623
+msgid "Select the ``sglang`` engine to run :ref:`Unlimited-OCR-2 <models_builtin_unlimited-ocr-2>` with the native DASH attention backend in SGLang 1.0.0. The published wheels target Linux x86_64 and aarch64 with glibc 2.34 or newer and CPython 3.11 through 3.13. The NVIDIA installation requires a CUDA 13-compatible driver and CUDA Toolkit 13.0 or newer. Enable per-model virtual environments to install the SGLang engine and its CUDA dependencies alongside the other OCR engines."
+msgstr "Seleccione el motor ``sglang`` para ejecutar :ref:`Unlimited-OCR-2 <models_builtin_unlimited-ocr-2>` con el backend nativo de atención DASH de SGLang 1.0.0. Los paquetes wheel publicados están destinados a Linux en x86_64 y aarch64 con glibc 2.34 o posterior y CPython de 3.11 a 3.13. La instalación para NVIDIA requiere un controlador compatible con CUDA 13 y CUDA Toolkit 13.0 o posterior. Habilite los entornos virtuales por modelo para instalar el motor SGLang y sus dependencias de CUDA junto a los demás motores de OCR."
+
+#: ../../source/models/model_abilities/image.rst:632
+msgid "The SGLang environment uses PyTorch 2.14.1, Torchvision 0.29.1, Transformers 5.19.0, Tokenizers 0.23.2, SGLang Kernel 0.4.11, and FlashInfer Python 0.7.4. The NumPy and pandas bounds keep the environment compatible with packages inherited from the worker."
+msgstr "El entorno de SGLang usa PyTorch 2.14.1, Torchvision 0.29.1, Transformers 5.19.0, Tokenizers 0.23.2, SGLang Kernel 0.4.11 y FlashInfer Python 0.7.4. Los límites de versión de NumPy y pandas mantienen la compatibilidad del entorno con los paquetes heredados del nodo de trabajo."
+
+#: ../../source/models/model_abilities/image.rst:637
+msgid "For example, download from ModelScope and launch with SGLang::"
+msgstr "Por ejemplo, descargue el modelo de ModelScope e inícielo con SGLang::"
+
+#: ../../source/models/model_abilities/image.rst:641
+msgid "Use the OCR API shown above. The response contains OCR text with its native ``<PAGE>`` and ``<BLOCK>`` markers. Save the returned text on the client. For PDF uploads, install ``pypdfium2`` in the API service environment. Xinference rasterizes and recognizes PDF pages individually and returns their text in page order."
+msgstr "Use la API de OCR que se muestra arriba. La respuesta contiene el texto reconocido con los marcadores nativos ``<PAGE>`` y ``<BLOCK>``. Guarde el texto devuelto en el cliente. Para subir archivos PDF, instale ``pypdfium2`` en el entorno del servicio de la API. Xinference rasteriza y reconoce por separado las páginas del PDF y devuelve el texto en el orden de las páginas."
+
+#: ../../source/models/model_abilities/image.rst:647
+msgid "The adapter uses ``model_size=\"gundam\"`` for a single image and ``model_size=\"base\"`` for a list of page images by default. Set ``model_size`` to ``tiny``, ``small``, ``base``, ``large``, or ``gundam`` to select the image geometry. ``crop_mode=True`` or ``crop_mode=False`` selects ``gundam`` or ``base``, respectively."
+msgstr "De forma predeterminada, el adaptador usa ``model_size=\"gundam\"`` para una sola imagen y ``model_size=\"base\"`` para una lista de imágenes de páginas. Establezca ``model_size`` en ``tiny``, ``small``, ``base``, ``large`` o ``gundam`` para seleccionar la geometría de imagen. ``crop_mode=True`` selecciona ``gundam`` y ``crop_mode=False`` selecciona ``base``."
+
+#: ../../source/models/model_abilities/image.rst:653
+msgid "``max_new_tokens`` and ``max_tokens`` set the total output budget, which defaults to 8192 tokens per input page. The launch option ``uocr_max_page_tokens`` defaults to 20000 and can be reduced for a request using ``max_page_tokens``. Document inference uses the whole document by default. Launch with ``uocr_doc_split=True`` to enable SGLang's page-window processing for longer page lists. Page-window processing requires a single data-parallel rank. SGLang rejects speculative decoding, pipeline parallelism, and disaggregated prefill/decode for this model."
+msgstr "``max_new_tokens`` y ``max_tokens`` fijan el límite total de salida, que de forma predeterminada es de 8192 tokens por página de entrada. La opción de inicio ``uocr_max_page_tokens`` tiene un valor predeterminado de 20000. Puede reducir este límite para una solicitud con ``max_page_tokens``. La inferencia procesa el documento completo de forma predeterminada. Inicie el modelo con ``uocr_doc_split=True`` para activar el procesamiento por ventanas de páginas de SGLang con listas de páginas más largas. Este procesamiento requiere un único rango de paralelismo de datos. SGLang rechaza la decodificación especulativa, el paralelismo de canalización y la separación de prefill y decodificación para este modelo."

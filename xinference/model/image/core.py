@@ -353,8 +353,11 @@ def create_ocr_model_instance(
             model_format,
             quantization,
         )
+    if not skip_preflight and (
+        not enable_virtual_env or getattr(ocr_cls, "preflight_with_virtualenv", False)
+    ):
         preflight = getattr(ocr_cls, "preflight", None)
-        if callable(preflight) and not skip_preflight:
+        if callable(preflight):
             preflight(model_spec, model_engine, python_executable=python_executable)
     if not model_path:
         cache_manager = ImageCacheManager(model_spec)

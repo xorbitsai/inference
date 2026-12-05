@@ -123,3 +123,31 @@ msgstr "モデルの仮想環境を無効にしている場合は、OCRia-1 用�
 #: ../../source/models/model_abilities/image.rst:556
 msgid "Xinference downloads and caches the checkpoint from the selected hub. Both models accept images and scanned PDFs at ``/v1/images/ocr``. Xinference sends each PDF page to the model as a separate image and joins the results in page order. Install ``pypdfium2`` in the API server environment for PDF uploads."
 msgstr "Xinference は選択したハブからチェックポイントをダウンロードしてキャッシュします。両モデルとも ``/v1/images/ocr`` で画像とスキャン済み PDF を受け付けます。Xinference は PDF の各ページを個別の画像としてモデルに渡し、結果をページ順に結合します。PDF をアップロードするには、API サーバーの環境に ``pypdfium2`` をインストールしてください。"
+
+#: ../../source/models/model_abilities/image.rst:621
+msgid "Unlimited-OCR-2 with SGLang"
+msgstr "SGLang で Unlimited-OCR-2 を使用する"
+
+#: ../../source/models/model_abilities/image.rst:623
+msgid "Select the ``sglang`` engine to run :ref:`Unlimited-OCR-2 <models_builtin_unlimited-ocr-2>` with the native DASH attention backend in SGLang 1.0.0. The published wheels target Linux x86_64 and aarch64 with glibc 2.34 or newer and CPython 3.11 through 3.13. The NVIDIA installation requires a CUDA 13-compatible driver and CUDA Toolkit 13.0 or newer. Enable per-model virtual environments to install the SGLang engine and its CUDA dependencies alongside the other OCR engines."
+msgstr "``sglang`` エンジンを選択すると、SGLang 1.0.0 のネイティブ DASH アテンションバックエンドで :ref:`Unlimited-OCR-2 <models_builtin_unlimited-ocr-2>` を実行できます。公開されている wheel は、glibc 2.34 以降と CPython 3.11 から 3.13 を備えた Linux x86_64 および aarch64 向けです。NVIDIA 環境では、CUDA 13 対応のドライバーと CUDA Toolkit 13.0 以降が必要です。モデルごとの仮想環境を有効にすると、他の OCR エンジンを使用しながら、SGLang エンジンとその CUDA 依存関係をインストールできます。"
+
+#: ../../source/models/model_abilities/image.rst:632
+msgid "The SGLang environment uses PyTorch 2.14.1, Torchvision 0.29.1, Transformers 5.19.0, Tokenizers 0.23.2, SGLang Kernel 0.4.11, and FlashInfer Python 0.7.4. The NumPy and pandas bounds keep the environment compatible with packages inherited from the worker."
+msgstr "SGLang 環境では、PyTorch 2.14.1、Torchvision 0.29.1、Transformers 5.19.0、Tokenizers 0.23.2、SGLang Kernel 0.4.11、FlashInfer Python 0.7.4 を使用します。NumPy と pandas のバージョン範囲は、ワーカーから継承されるパッケージとの互換性を保つためのものです。"
+
+#: ../../source/models/model_abilities/image.rst:637
+msgid "For example, download from ModelScope and launch with SGLang::"
+msgstr "たとえば、ModelScope からダウンロードし、SGLang で起動するには次のように実行します::"
+
+#: ../../source/models/model_abilities/image.rst:641
+msgid "Use the OCR API shown above. The response contains OCR text with its native ``<PAGE>`` and ``<BLOCK>`` markers. Save the returned text on the client. For PDF uploads, install ``pypdfium2`` in the API service environment. Xinference rasterizes and recognizes PDF pages individually and returns their text in page order."
+msgstr "上記の OCR API を使用します。レスポンスには、ネイティブの ``<PAGE>`` および ``<BLOCK>`` マーカー付きの OCR テキストが含まれます。返されたテキストはクライアント側で保存してください。PDF をアップロードする場合は、API サービスの環境に ``pypdfium2`` をインストールしてください。Xinference は PDF をページごとに画像化して認識し、ページ順にテキストを返します。"
+
+#: ../../source/models/model_abilities/image.rst:647
+msgid "The adapter uses ``model_size=\"gundam\"`` for a single image and ``model_size=\"base\"`` for a list of page images by default. Set ``model_size`` to ``tiny``, ``small``, ``base``, ``large``, or ``gundam`` to select the image geometry. ``crop_mode=True`` or ``crop_mode=False`` selects ``gundam`` or ``base``, respectively."
+msgstr "アダプターは既定で、単一の画像に ``model_size=\"gundam\"`` を、ページ画像のリストに ``model_size=\"base\"`` を使用します。画像の処理サイズを選ぶには、``model_size`` に ``tiny``、``small``、``base``、``large``、``gundam`` のいずれかを指定します。``crop_mode=True`` は ``gundam`` を、``crop_mode=False`` は ``base`` を選択します。"
+
+#: ../../source/models/model_abilities/image.rst:653
+msgid "``max_new_tokens`` and ``max_tokens`` set the total output budget, which defaults to 8192 tokens per input page. The launch option ``uocr_max_page_tokens`` defaults to 20000 and can be reduced for a request using ``max_page_tokens``. Document inference uses the whole document by default. Launch with ``uocr_doc_split=True`` to enable SGLang's page-window processing for longer page lists. Page-window processing requires a single data-parallel rank. SGLang rejects speculative decoding, pipeline parallelism, and disaggregated prefill/decode for this model."
+msgstr "``max_new_tokens`` と ``max_tokens`` は出力全体のトークン数の上限を設定します。既定値は入力 1 ページあたり 8192 トークンです。起動オプション ``uocr_max_page_tokens`` の既定値は 20000 で、リクエストごとに ``max_page_tokens`` で引き下げられます。既定では文書全体を処理します。ページ画像のリストが長い場合は、``uocr_doc_split=True`` で起動して、SGLang のページウィンドウ処理を有効にできます。ページウィンドウ処理にはデータ並列ランクが 1 つ必要です。SGLang はこのモデルで投機的デコーディング、パイプライン並列、prefill/decode の分離構成をサポートしません。"
