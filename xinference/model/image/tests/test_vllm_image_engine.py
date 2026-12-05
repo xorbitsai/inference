@@ -1137,6 +1137,19 @@ async def test_minimax_legacy_vllm_cache_relaunch_and_removal(
     if layout == "coexisting":
         flat.mkdir(parents=True)
         (flat / index.name).write_text('{"layout":"flat"}')
+    if layout == "flat":
+        from modelscope_hub import config as hub_config
+
+        # The SDK may have initialized its default before the cache root changed.
+        monkeypatch.setattr(
+            hub_config,
+            "_default_config",
+            hub_config.HubConfig(
+                cache_dir=tmp_path / "previous-modelscope",
+                config_dir=tmp_path / "modelscope-config",
+                token="",
+            ),
+        )
     monkeypatch.setenv("MODELSCOPE_CACHE", str(ms_root))
     monkeypatch.setattr(
         huggingface_hub,

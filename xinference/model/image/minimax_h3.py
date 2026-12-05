@@ -83,7 +83,7 @@ def legacy_native_cache_matches(
             legacy, Path(cached_index).parent
         )
 
-    root = os.environ.get("MODELSCOPE_CACHE")
+    root = os.environ.get("MODELSCOPE_CACHE") or None
     if root:
         # The SDK prefers flat caches when both layouts exist. Preserve links
         # that already point into the requested revision's snapshot.
@@ -104,6 +104,7 @@ def legacy_native_cache_matches(
         cached_snapshot = snapshot_download(
             model_spec.model_id,
             revision=model_spec.model_revision,
+            cache_dir=root,
             local_files_only=True,
         )
     except CacheNotFound:
