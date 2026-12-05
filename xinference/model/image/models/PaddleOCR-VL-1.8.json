@@ -8,12 +8,20 @@
     ],
     "virtualenv": {
       "packages": [
-        "pillow==11.3.0",
-        "transformers==5.25.0",
-        "#system_numpy#",
-        "#system_torch#",
-        "#system_torchvision#"
-      ]
+        "pillow==11.3.0 ; #engine# == \"transformers\"",
+        "transformers==5.25.0 ; #engine# == \"transformers\"",
+        "#system_torch# ; #engine# == \"transformers\"",
+        "#system_torchvision# ; #engine# == \"transformers\"",
+        "vllm==0.34.0 ; #engine# == \"vllm\"",
+        "transformers==5.22.2 ; #engine# == \"vllm\"",
+        "flashinfer-cubin==0.7.3 ; #engine# == \"vllm\"",
+        "#system_numpy#"
+      ],
+      "extra_index_url": [
+        "https://download.pytorch.org/whl/cu130",
+        "https://flashinfer.ai/whl"
+      ],
+      "index_strategy": "unsafe-best-match"
     },
     "model_src": {
       "huggingface": {

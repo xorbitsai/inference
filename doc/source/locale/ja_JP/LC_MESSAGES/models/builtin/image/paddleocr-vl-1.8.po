@@ -3,8 +3,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Xinference\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-04 06:01+0800\n"
-"PO-Revision-Date: 2026-12-04 09:58+0800\n"
+"POT-Creation-Date: 2026-12-05 10:21+0800\n"
+"PO-Revision-Date: 2026-12-05 10:23+0800\n"
 "Last-Translator: Xinference contributors\n"
 "Language: ja_JP\n"
 "Language-Team: ja_JP <LL@li.org>\n"
@@ -41,7 +41,11 @@ msgstr "モデル仕様"
 msgid "**Model ID:** PaddlePaddle/PaddleOCR-VL-1.8"
 msgstr "**モデル ID:** PaddlePaddle/PaddleOCR-VL-1.8"
 
-#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:17
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:18
+msgid "Transformers"
+msgstr "Transformers"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:20
 msgid ""
 "PaddleOCR-VL-1.8 uses Transformers 5.25.0 and requires a model interpreter "
 "running Python 3.11 or later. To launch this model through the CLI or REST "
@@ -51,6 +55,28 @@ msgstr ""
 "以降のインタープリターが必要です。CLI または REST API からこのモデルを起動する場合は、Xinference ワーカーを Python "
 "3.11 以降で実行してください。"
 
-#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:21
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:24
 msgid "Execute the following command to launch the model::"
 msgstr "次のコマンドを実行してモデルを起動します::"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:29
+msgid "vLLM"
+msgstr "vLLM"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:31
+msgid ""
+"Use vLLM 0.34.0 with Transformers 5.22.2 and Python 3.11 or later. Enable "
+"the model virtual environment to install the vLLM dependencies separately::"
+msgstr ""
+"vLLM 0.34.0 は Transformers 5.22.2 と Python 3.11 以降で使用します。vLLM "
+"の依存関係を分けてインストールするには、モデルの仮想環境を有効にします::"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:37
+msgid ""
+"Both engines accept region images at ``POST /v1/images/ocr``. Set "
+"``kwargs.task`` to ``ocr`` (default), ``table``, ``formula``, ``chart``, "
+"``spotting``, or ``seal``."
+msgstr ""
+"どちらのエンジンでも、``POST /v1/images/ocr`` で文書内の領域画像を受け付けます。``kwargs.task`` の既定値は "
+"``ocr`` です。ほかに ``table``、``formula``、``chart``、``spotting``、``seal`` "
+"を指定できます。"
