@@ -1090,10 +1090,19 @@ async def test_minimax_native_cache_version_launches_selected_engine(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("hub", ["huggingface", "modelscope"])
+@pytest.mark.parametrize(
+    "hub,layout",
+    [
+        ("huggingface", "snapshot"),
+        ("modelscope", "snapshot"),
+        ("modelscope", "flat"),
+        ("modelscope", "coexisting"),
+    ],
+)
 async def test_minimax_legacy_vllm_cache_relaunch_and_removal(
-    monkeypatch, tmp_path, hub
+    monkeypatch, tmp_path, hub, layout
 ):
+    import socket
     from functools import partial
 
     import huggingface_hub
@@ -1115,19 +1124,19 @@ async def test_minimax_legacy_vllm_cache_relaunch_and_removal(
     legacy = cache_root / "v2" / version
     legacy.mkdir(parents=True)
     ms_root = tmp_path / "modelscope"
+    flat = ms_root / "models" / "MiniMax" / name
     snapshots = {
         "huggingface": tmp_path / "hf" / "snapshots" / "rev",
-        "modelscope": ms_root
-        / "models"
-        / "MiniMax--MiniMax-H3-Image"
-        / "snapshots"
-        / "master",
+        "modelscope": ms_root / "models" / f"MiniMax--{name}" / "snapshots" / "master",
     }
-    snapshot = snapshots[hub]
+    snapshot = flat if layout == "flat" else snapshots[hub]
     snapshot.mkdir(parents=True)
     index = snapshot / "model_index.json"
     index.write_text("{}")
     (legacy / index.name).symlink_to(index)
+    if layout == "coexisting":
+        flat.mkdir(parents=True)
+        (flat / index.name).write_text('{"layout":"flat"}')
     monkeypatch.setenv("MODELSCOPE_CACHE", str(ms_root))
     monkeypatch.setattr(
         huggingface_hub,
@@ -1147,17 +1156,28 @@ async def test_minimax_legacy_vllm_cache_relaunch_and_removal(
     ) == ["vLLM"]
 
     default_hub = "modelscope" if hub == "huggingface" else "huggingface"
-    model = create_image_model_instance(
-        "legacy",
-        name,
-        model_engine="vLLM",
-        download_hub=default_hub,
-        enable_virtual_env=True,
-        _xinference_minimax_legacy_cache=True,
-    )
+    monkeypatch.setenv("XINFERENCE_MODEL_SRC", default_hub)
+    with monkeypatch.context() as offline:
+        deny_network = Mock(
+            side_effect=pytest.fail.Exception("Unexpected network access")
+        )
+        offline.setattr(socket, "getaddrinfo", deny_network)
+        offline.setattr(socket.socket, "connect", deny_network)
+        offline.setattr(socket.socket, "connect_ex", deny_network)
+        model = create_image_model_instance(
+            "legacy",
+            name,
+            model_engine="vLLM",
+            enable_virtual_env=True,
+            _xinference_minimax_legacy_cache=True,
+        )
+    deny_network.assert_not_called()
     assert model._model_path == str(legacy)
     assert model.model_family.model_hub == hub
-    assert model.model_family.to_version_info()[0]["model_version"] == version
+    version_info = model.model_family.to_version_info()[0]
+    assert version_info["model_version"] == version
+    assert "model_revision" not in version_info
+    assert "model_hub" not in version_info
 
     download = Mock(return_value=str(tmp_path / "scoped"))
     monkeypatch.setattr(ImageCacheManager, "cache", download)
@@ -1187,6 +1207,8 @@ async def test_minimax_legacy_vllm_cache_relaunch_and_removal(
     assert await WorkerActor.confirm_and_remove_model(worker, version)
     assert not legacy.exists()
     assert not index.exists()
+    if layout == "coexisting":
+        assert (flat / index.name).read_text() == '{"layout":"flat"}'
     assert tracker.list_cached_models(address, name) == []
 
 
