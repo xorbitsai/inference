@@ -874,6 +874,60 @@ async def test_assistant_settings_report_deleted_default_unavailable(
     assert after["default_model"] == after["model"]
     assert after["model"]["status"] == "unavailable"
     assert after["model"]["detail"] is None
+    assert (await _get_assistant_settings(client))["model"]["status"] == "unavailable"
+
+
+@pytest.mark.asyncio
+async def test_assistant_settings_keep_polling_deleted_default_when_retry_scheduled(
+    managed_assistant, monkeypatch
+):
+    client, supervisor, add_model = managed_assistant
+    uid = "xinference-assistant"
+    add_model(uid)
+    for model_uid, priority in (("retry-first", 50), ("other", 200)):
+        supervisor._launch_history_store.upsert_autostart(
+            {
+                "launch": {"model_uid": model_uid, "model_name": model_uid},
+                "priority": priority,
+                "retry_interval_seconds": 1,
+            },
+            "admin",
+        )
+
+    launching, finish = asyncio.Event(), asyncio.Event()
+    attempts = 0
+
+    async def launch_model(launch: dict) -> str:
+        nonlocal attempts
+        model_uid = launch["model_uid"]
+        if model_uid == "retry-first":
+            attempts += 1
+            if attempts == 1:
+                raise RuntimeError("worker launch failed")
+        elif model_uid == "other":
+            launching.set()
+            await finish.wait()
+        add_model(model_uid)
+        return model_uid
+
+    monkeypatch.setattr(supervisor, "_launch_autostart_model", launch_model)
+    supervisor._schedule_autostart()
+    task = supervisor._autostart_task
+    await asyncio.wait_for(launching.wait(), timeout=10)
+    assert attempts == 1
+    assert uid in supervisor._autostart_completed_uids
+
+    response = await client.delete(f"/v1/models/{uid}")
+    assert response.status_code == 200, response.text
+    after = await _get_assistant_settings(client)
+    assert after["xagent_status"] == "ready"
+    assert after["model"]["status"] == "starting"
+    assert after["default_model"] == after["model"]
+
+    finish.set()
+    await asyncio.wait_for(task, timeout=10)
+    assert attempts == 2
+    assert (await _get_assistant_settings(client))["model"]["status"] == "ready"
 
 
 @pytest.mark.asyncio

@@ -528,6 +528,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         self._autostart_requested = False
         # Entries that finished without a retry in the current autostart pass.
         self._autostart_completed_uids: Set[str] = set()
+        self._autostart_retry_delays: List[float] = []
         self._autostart_lock = asyncio.Lock()
         self._autostart_store_lock = asyncio.Lock()
         self._autostart_wakeup_event = asyncio.Event()
@@ -1721,6 +1722,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     next_delay = await self._run_autostart_once()
                 finally:
                     self._autostart_completed_uids = set()
+                    self._autostart_retry_delays = []
                 if self._autostart_requested:
                     self._autostart_requested = False
                     next_delay = 0.0
@@ -1741,7 +1743,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             if not entries:
                 return None
             semaphore = asyncio.Semaphore(1)
-            retry_delays: List[float] = []
+            retry_delays = self._autostart_retry_delays
             completed = self._autostart_completed_uids
 
             async def _run_entry(entry: Dict[str, Any]):
@@ -2096,7 +2098,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         pending = (
             task is not None
             and not task.done()
-            and (self._autostart_requested or not checked)
+            and (
+                self._autostart_requested
+                or bool(self._autostart_retry_delays)
+                or not checked
+            )
         )
         operation = self._initial_model_launches.get(model_uid)
         if phase == "launching" and pending and entry["enabled"]:
