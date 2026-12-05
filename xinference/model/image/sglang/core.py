@@ -17,13 +17,25 @@ import logging
 import os
 import random
 import sys
+import tempfile
 import uuid
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from functools import partial
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
+from PIL import Image
+
+from ....core.exceptions import InvalidModelRequestError
 from ....types import LoRA
 from ....utils import dependency_import_guard
 from ...lightning import resolve_request_lightning
-from ..utils import handle_image_result, parse_image_size, resolve_image_seed_list
+from ..minimax_h3 import MINIMAX_H3_IMAGE_NAME
+from ..utils import (
+    MAX_IMAGE_SEED,
+    handle_image_result,
+    parse_image_size,
+    resolve_image_seed_list,
+)
 
 if TYPE_CHECKING:
     from ..core import ImageModelFamilyV2
@@ -36,6 +48,7 @@ SGLANG_SUPPORTED_IMAGE_MODELS = (
     "GLM-Image",
     "Krea-2-Raw",
     "Krea-2-Turbo",
+    MINIMAX_H3_IMAGE_NAME,
     "Qwen-Image",
     "Qwen-Image-2512",
     "Qwen-Image-2.1",
@@ -45,10 +58,21 @@ SGLANG_SUPPORTED_IMAGE_MODELS = (
     "FLUX.1-dev",
 )
 
-# Abilities this engine actually implements; the builtin specs of the models
-# above also advertise image2image/inpainting, which only the diffusers
-# engine provides
+# Most models use the text-to-image adapter. MiniMax also supports image editing.
 SGLANG_SUPPORTED_ABILITIES = ("text2image",)
+
+# Worker paths and output controls are managed by the adapter.
+_MINIMAX_H3_SAMPLING_OPTIONS = frozenset(
+    {
+        "generator_device",
+        "guidance_scale",
+        "min_generation_area",
+        "num_inference_steps",
+        "quality",
+        "request_id",
+        "true_cfg_scale",
+    }
+)
 
 
 def _filter_kwargs_by_dataclass_fields(
@@ -107,6 +131,8 @@ class SGLangDiffusionModel:
         # family first to keep the caller's (possibly shared builtin) spec
         # untouched
         if model_spec is not None:
+            if model_spec.model_name == MINIMAX_H3_IMAGE_NAME:
+                self.supported_abilities = (*SGLANG_SUPPORTED_ABILITIES, "image2image")
             restricted_spec = model_spec.copy()
             restricted_spec.model_ability = [
                 ability
@@ -126,6 +152,13 @@ class SGLangDiffusionModel:
     @property
     def model_ability(self):
         return self._abilities
+
+    @property
+    def _is_minimax_h3(self) -> bool:
+        return (
+            self._model_spec is not None
+            and self._model_spec.model_name == MINIMAX_H3_IMAGE_NAME
+        )
 
     def validate_serialized_replica_admission(self) -> None:
         if self._kwargs.get("scheduler_rpc_timeout") is not None:
@@ -152,7 +185,12 @@ class SGLangDiffusionModel:
 
         from packaging.version import Version
 
-        current_version = Version(version("sglang"))
+        with dependency_import_guard(
+            "sglang", install_hint="Install with `pip install 'sglang[diffusion]'`."
+        ):
+            current_version = Version(version("sglang"))
+        if self._is_minimax_h3 and current_version < Version("1.0.0"):
+            raise ImportError("MiniMax-H3-Image requires sglang[diffusion]>=1.0.0")
         if current_version < Version("0.5.20"):
             raise ImportError("Concurrent diffusion requires sglang[diffusion]>=0.5.20")
         if self._model_spec.model_name in (
@@ -205,14 +243,29 @@ class SGLangDiffusionModel:
         generate_config: Dict[str, Any],
     ) -> Dict[str, Any]:
         resolve_request_lightning(generate_config.pop("use_lightning", None), False)
-        from sglang.multimodal_gen.configs.sample.sampling_params import SamplingParams
-
         seed = generate_config.pop("seed", None)
         if seed is None or seed == -1:
             # SamplingParams uses a fixed default seed; keep the default
             # xinference behavior of generating a new image every call
             seed = random.randint(0, 2**31 - 1)
-        params = dict(generate_config)
+
+        if self._is_minimax_h3:
+            from sglang.multimodal_gen.configs.sample.minimax_h3_image import (
+                MiniMaxH3ImageSamplingParams as SamplingParams,
+            )
+
+            params = {
+                key: value
+                for key, value in generate_config.items()
+                if key in _MINIMAX_H3_SAMPLING_OPTIONS
+            }
+        else:
+            from sglang.multimodal_gen.configs.sample.sampling_params import (
+                SamplingParams,
+            )
+
+            params = dict(generate_config)
+
         if (
             self._model_spec
             and self._model_spec.model_name in ("Krea-2-Raw", "Krea-2-Turbo")
@@ -241,7 +294,6 @@ class SGLangDiffusionModel:
     @staticmethod
     def _extract_images(result: Any) -> List[Any]:
         import numpy as np
-        from PIL import Image
 
         if result is None:
             raise RuntimeError(
@@ -281,13 +333,131 @@ class SGLangDiffusionModel:
         response_format: str = "url",
         **kwargs,
     ):
-        assert self._model is not None
         width, height = parse_image_size(size)
+        if self._is_minimax_h3 and kwargs.get("image_path") is not None:
+            raise InvalidModelRequestError(
+                "Send reference images to the image edit API"
+            )
+        return await self._generate_images(
+            prompt, n, width, height, response_format, kwargs
+        )
+
+    async def image_to_image(
+        self,
+        image: Union[Image.Image, List[Image.Image]],
+        prompt: Union[str, List[str]] = "",
+        n: int = 1,
+        size: Optional[str] = None,
+        response_format: str = "url",
+        **kwargs,
+    ):
+        if "image2image" not in self.model_ability:
+            raise InvalidModelRequestError(
+                "This SGLang model does not support image editing"
+            )
+        if isinstance(prompt, list) and len(prompt) == 1:
+            prompt = prompt[0]
+        if not isinstance(prompt, str):
+            raise InvalidModelRequestError("MiniMax-H3-Image requires a string prompt")
+        # The REST edit endpoint sends whitespace when no negative prompt is supplied.
+        negative_prompt = kwargs.get("negative_prompt")
+        if isinstance(negative_prompt, str) and not negative_prompt.strip():
+            kwargs.pop("negative_prompt")
+        images = list(image) if isinstance(image, (list, tuple)) else [image]
+        references = kwargs.pop("reference_images", None)
+        if references is not None:
+            images.extend(
+                references if isinstance(references, (list, tuple)) else [references]
+            )
+        if not 1 <= len(images) <= 16 or not all(
+            isinstance(reference, Image.Image) for reference in images
+        ):
+            raise InvalidModelRequestError(
+                "MiniMax-H3-Image requires 1 to 16 reference images"
+            )
+        width, height = parse_image_size(size) if size else images[0].size
+        return await self._generate_images(
+            prompt, n, width, height, response_format, kwargs, images
+        )
+
+    def _generate_with_references(
+        self, sampling_params_kwargs: Dict[str, Any], references: List[Image.Image]
+    ) -> Any:
+        # The generation thread keeps the reference files alive if the caller cancels.
+        assert self._model is not None
+        with tempfile.TemporaryDirectory() as temp_dir:
+            image_paths = []
+            for index, reference in enumerate(references):
+                path = Path(temp_dir) / f"{index}.png"
+                reference.convert("RGB").save(path)
+                image_paths.append(str(path))
+            return self._model.generate(
+                sampling_params_kwargs={
+                    **sampling_params_kwargs,
+                    "image_path": image_paths,
+                }
+            )
+
+    async def _generate_images(
+        self,
+        prompt: str,
+        n: int,
+        width: int,
+        height: int,
+        response_format: str,
+        kwargs: Dict[str, Any],
+        references: Optional[List[Image.Image]] = None,
+    ):
+        assert self._model is not None
         generate_config: Dict[str, Any] = (
             self._model_spec.default_generate_config or {}  # type: ignore
         ).copy()
         generate_config.update({k: v for k, v in kwargs.items() if v is not None})
-        seeds = resolve_image_seed_list(generate_config.get("seed"), n)
+        seed = generate_config.get("seed")
+        if self._is_minimax_h3:
+            if response_format not in ("url", "b64_json"):
+                raise InvalidModelRequestError(
+                    "response_format must be 'url' or 'b64_json'"
+                )
+            if not isinstance(prompt, str) or not prompt.strip():
+                raise InvalidModelRequestError("MiniMax-H3-Image requires a prompt")
+            if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+                raise InvalidModelRequestError("n must be a positive integer")
+            if width <= 0 or height <= 0:
+                raise InvalidModelRequestError("Image dimensions must be positive")
+            if generate_config.get("negative_prompt") is not None:
+                raise InvalidModelRequestError(
+                    "MiniMax-H3-Image does not support negative_prompt"
+                )
+            steps = generate_config.get("num_inference_steps", 6)
+            if not isinstance(steps, int) or steps != 6:
+                raise InvalidModelRequestError(
+                    "MiniMax-H3-Image requires num_inference_steps=6"
+                )
+            for key in ("guidance_scale", "true_cfg_scale"):
+                scale = generate_config.get(key, 1)
+                if isinstance(scale, bool) or scale != 1:
+                    raise InvalidModelRequestError(f"MiniMax-H3-Image requires {key}=1")
+            # The native sampler generates one image per request.
+            if seed is None or (isinstance(seed, int) and seed == -1):
+                seed = []
+            elif not isinstance(seed, (list, tuple)):
+                if (
+                    isinstance(seed, bool)
+                    or not isinstance(seed, int)
+                    or not (0 <= seed <= MAX_IMAGE_SEED)
+                ):
+                    raise InvalidModelRequestError(
+                        f"Image seeds must be -1 or between 0 and {MAX_IMAGE_SEED}"
+                    )
+                seed = [(seed + index) % (MAX_IMAGE_SEED + 1) for index in range(n)]
+        try:
+            seeds = resolve_image_seed_list(seed, n)
+        except ValueError as exc:
+            if self._is_minimax_h3:
+                raise InvalidModelRequestError(str(exc)) from exc
+            raise
+
         configs = (
             [{**generate_config, "seed": seed} for seed in seeds]
             if seeds is not None
@@ -295,13 +465,17 @@ class SGLangDiffusionModel:
         )
         outputs_per_config = 1 if seeds is not None else n
         images = []
+        generate = (
+            partial(self._generate_with_references, references=references)
+            if references
+            else self._model.generate
+        )
         for config in configs:
             sampling_params_kwargs = self._build_sampling_params(
                 prompt, outputs_per_config, width, height, config
             )
             result = await asyncio.to_thread(
-                self._model.generate,
-                sampling_params_kwargs=sampling_params_kwargs,
+                generate, sampling_params_kwargs=sampling_params_kwargs
             )
             images.extend(self._extract_images(result))
         return handle_image_result(response_format, images)

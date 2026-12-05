@@ -140,14 +140,17 @@ def get_cached_model_engines(
             elif model_type == "image":
                 from ..model.image.minimax_h3 import (
                     MINIMAX_H3_IMAGE_NAME,
-                    MINIMAX_H3_IMAGE_VLLM_CACHE,
+                    parse_native_cache_version,
                 )
                 from ..model.image.utils import OCRIA_MODEL_NAMES
 
                 if model_name == MINIMAX_H3_IMAGE_NAME:
-                    matches = (model_version, engine.lower()) in (
-                        (MINIMAX_H3_IMAGE_NAME, "diffusers"),
-                        (MINIMAX_H3_IMAGE_VLLM_CACHE, "vllm"),
+                    native_version = parse_native_cache_version(model_version)
+                    matches = (
+                        native_version[0].lower() == engine.lower()
+                        if native_version
+                        else model_version == MINIMAX_H3_IMAGE_NAME
+                        and engine.lower() == "diffusers"
                     )
                 elif model_name in OCRIA_MODEL_NAMES and model_version != model_name:
                     from .utils import parse_model_version

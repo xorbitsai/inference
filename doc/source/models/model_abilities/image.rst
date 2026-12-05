@@ -112,7 +112,7 @@ for faster inference:
 * GLM-Image (SGLang only)
 * Krea-2-Raw (SGLang only)
 * Krea-2-Turbo (SGLang only)
-* MiniMax-H3-Image (vLLM only)
+* MiniMax-H3-Image
 * Qwen-Image
 * Qwen-Image-2.1
 * Qwen-Image-2.1-Turbo
@@ -121,8 +121,9 @@ for faster inference:
 * Z-Image-Turbo
 * sd3.5-medium (vLLM only)
 
-The SGLang and vLLM engines support text-to-image only. Use ``diffusers`` for
-image-to-image generation.
+These engines support text-to-image generation. The ``SGLang`` engine also
+supports image editing for MiniMax-H3-Image. Use ``diffusers`` for editing with
+the other models where supported.
 
 On the vLLM engine, models whose vllm-omni pipeline supports request-level
 batching (e.g. sd3.5-medium, Qwen-Image, FLUX.1-dev) can additionally batch
@@ -136,15 +137,23 @@ continuous batching. Batching is opt-in, requires compatible requests and model
 support, and increases GPU memory usage. Send independent API requests
 concurrently. The ``n`` parameter controls the number of outputs within one request.
 
-MiniMax-H3-Image supports text-to-image generation with the ``vLLM`` engine using
-the paired ``vllm-omni==0.34.*`` and ``vllm==0.34.*`` releases. Its virtual environment
-uses the engine's PyTorch dependencies and a separate native-checkpoint cache.
-Generation uses six distilled steps and guidance scale 1. Multiple outputs are
-submitted as separate engine requests. Reference-image editing remains available
-through the ``diffusers`` engine.
+:ref:`MiniMax-H3-Image <models_builtin_minimax-h3-image>` supports text-to-image
+generation and editing with up to 16 ordered reference images on ``SGLang``.
+This engine requires ``sglang[diffusion]>=1.0.0,<2``. PyPI provides SGLang 1.0.0
+Linux wheels for CPython 3.11 through 3.13. On ARM64, installing the diffusion
+extra builds ``xatlas`` from source and needs a C++ compiler. The ``vLLM``
+engine supports text-to-image generation with ``vllm-omni==0.34.*`` and
+``vllm==0.34.*``.
+
+Both engines use the native checkpoint from Hugging Face (``main``) or
+ModelScope (``master``). Generation uses six distilled steps with guidance
+scale 1. The SGLang sampler does not accept negative prompts. Each output
+in a multi-image response is generated in a separate engine request.
 
 .. code-block:: bash
 
+   xinference launch --model-name MiniMax-H3-Image --model-type image --model-engine SGLang --download_hub huggingface
+   xinference launch --model-name MiniMax-H3-Image --model-type image --model-engine SGLang --download_hub modelscope
    xinference launch --model-name MiniMax-H3-Image --model-type image --model-engine vLLM
 
 By default, Xinference installs the engine dependencies in a per-model virtual

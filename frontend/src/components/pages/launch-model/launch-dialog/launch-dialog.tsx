@@ -196,6 +196,7 @@ export default function LaunchDialog({
   const launchFormValues = useFormValues(form);
   const modelEngineValue = toOptionValue(useWatch('model_engine', form));
   const modelFormatValue = toOptionValue(useWatch('model_format', form));
+  const downloadHubValue = toOptionValue(useWatch('download_hub', form));
   const modelSizeInBillionsValue = useWatch('model_size_in_billions', form) as
     | ModelEngineItem['model_size_in_billions']
     | undefined;
@@ -344,9 +345,9 @@ export default function LaunchDialog({
   const isCachedFormat = useCallback(
     (engine: string, format: string) =>
       modelType === ModelType.Image
-        ? isCachedImageFormat(model?.modelSpecs || [], engine, format)
+        ? isCachedImageFormat(model?.modelSpecs || [], engine, format, downloadHubValue)
         : cacheIndex.formats.has(format),
-    [cacheIndex.formats, model?.modelSpecs, modelType]
+    [cacheIndex.formats, downloadHubValue, model?.modelSpecs, modelType]
   );
 
   const modelEngineOptions = useMemo(() => {
@@ -581,7 +582,6 @@ export default function LaunchDialog({
       value: item,
     }));
   }, [decisionHubs, model?.download_hubs, model?.modelSpecs, modelEngineValue]);
-  const downloadHubValue = toOptionValue(useWatch('download_hub', form));
   useEffect(() => {
     if (
       decisionHubs.length &&
