@@ -25,6 +25,23 @@ def test_runtime_context_does_not_fall_back_to_registry_or_launch(value, expecte
     assert LLM.get_runtime_context_length(model) == expected
 
 
+def test_loaded_config_sliding_window_is_not_a_context_length():
+    # Multimodal Transformers loaders bypass _context_length; Qwen2 and Qwen2.5
+    # configs declare sliding_window=131072 next to max_position_embeddings=32768.
+    model = SimpleNamespace(
+        _context_length=None,
+        _pytorch_model_config={},
+        _model=SimpleNamespace(
+            config={
+                "max_position_embeddings": 32768,
+                "sliding_window": 131072,
+                "use_sliding_window": False,
+            }
+        ),
+    )
+    assert LLM.get_runtime_context_length(model) == 32768
+
+
 def test_vllm_resolved_engine_length_changes_after_reload():
     model = VLLMChatModel.__new__(VLLMChatModel)
     model._is_vllm_v1 = lambda: True
