@@ -1091,11 +1091,11 @@ def test_selfcheck_mirror_preserves_hashed_links_with_polling(monkeypatch, tmp_p
     digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
 
     def check_server() -> None:
-        config = config_module.Config.from_args(
-            ["run", "--backend", "cached-dir", "--disable-fallback", str(tmp_path)]
-        )
+        config = config_module.Config.from_args()
         observer = config.backend.backend.cache_manager.observer
         try:
+            assert config.port == 8080
+            assert config.disable_fallback
             assert isinstance(observer, polling.PollingObserver)
             (package,) = config.backend.find_project_packages("example")
             assert package.fname_and_hash == f"{wheel.name}#sha256={digest}"
@@ -1103,6 +1103,20 @@ def test_selfcheck_mirror_preserves_hashed_links_with_polling(monkeypatch, tmp_p
             observer.stop()
             observer.join()
 
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "-c",
+            "run",
+            "--backend",
+            "cached-dir",
+            "-p",
+            "8080",
+            "--disable-fallback",
+            str(tmp_path),
+        ],
+    )
     monkeypatch.setattr(cache, "Observer", cache.Observer)
     monkeypatch.setattr(pypiserver, "main", check_server)
     selfcheck.serve_mirror()
