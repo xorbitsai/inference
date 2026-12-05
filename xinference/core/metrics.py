@@ -90,6 +90,24 @@ model_serve_count = Gauge(
     "xinference:model_serve_count",
     "Number of requests currently being served.",
 )
+vllm_num_requests_waiting = Gauge(
+    "xinference:vllm_num_requests_waiting",
+    "Requests the vLLM scheduler has not started yet, per engine core "
+    "(includes skipped ones, e.g. waiting for a structured output grammar).",
+)
+vllm_num_requests_skipped_waiting = Gauge(
+    "xinference:vllm_num_requests_skipped_waiting",
+    "Waiting requests the vLLM scheduler skipped this step, per engine core "
+    "(0 when the vLLM version does not report it).",
+)
+vllm_num_requests_running = Gauge(
+    "xinference:vllm_num_requests_running",
+    "Requests the vLLM scheduler is running, per engine core.",
+)
+vllm_kv_cache_usage_ratio = Gauge(
+    "xinference:vllm_kv_cache_usage_ratio",
+    "Fraction of the vLLM KV cache in use, per engine core (0..1).",
+)
 model_request_limit_gauge = Gauge(
     "xinference:model_request_limit",
     "Maximum concurrent request limit for the model.",
@@ -443,6 +461,10 @@ _WORKER_ONLY_METRICS = {
     "xinference:model_request_duration_seconds",
     "xinference:model_serve_count",
     "xinference:model_request_limit",
+    "xinference:vllm_num_requests_waiting",
+    "xinference:vllm_num_requests_skipped_waiting",
+    "xinference:vllm_num_requests_running",
+    "xinference:vllm_kv_cache_usage_ratio",
     "xinference:time_to_first_token_seconds",
     "xinference:model_last_load_duration_seconds",
 }
