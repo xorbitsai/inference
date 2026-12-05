@@ -863,11 +863,8 @@ class LTX2VideoModel(DiffusersVideoModel, VideoEngineModel):
             raise RuntimeError("LTX-2.5 model is not loaded")
 
         try:
-            formats = {"url", "b64_json"} if self._is_phai_m1 else ("url", "b64_json")
-            if response_format not in formats:
-                raise self._generation_error(
-                    f"Unsupported response format: {response_format}"
-                )
+            # A tuple check: an unhashable value such as [] or {} must not raise TypeError.
+            DiffusersVideoModel._check_response_format(response_format)
             generate_kwargs, frame_rate, two_stage, progressor = (
                 self._prepare_generate_kwargs(n, num_inference_steps, kwargs)
             )

@@ -473,5 +473,5 @@ msgstr ""
 "``--base_model_path /path/to/LTX-2.5-Diffusers`` を指定します。"
 
 #: ../../source/models/model_abilities/video.rst:38
-msgid "Each endpoint returns the generated videos as ``b64_json`` (the default) or as ``url``. Any other ``response_format`` is rejected with HTTP 400 before generation starts."
-msgstr "各エンドポイントは、生成した動画を ``b64_json``（デフォルト）または ``url`` として返します。それ以外の ``response_format`` は、生成を開始する前に HTTP 400 で拒否されます。"
+msgid "Each endpoint returns the generated videos as ``b64_json`` (the default) or as ``url``. Pass ``response_format`` inside the JSON-encoded ``kwargs`` string, as in the text-to-video request below. The image-to-video and firstlastframe-to-video endpoints read the same JSON string from their ``kwargs`` form field, and a top-level ``response_format`` field is not read. Any other value is rejected with HTTP 400 before generation starts."
+msgstr "各エンドポイントは、生成した動画を ``b64_json``（デフォルト）または ``url`` として返します。``response_format`` は、以下の text-to-video リクエストのように JSON エンコードされた ``kwargs`` 文字列の中で指定してください。image-to-video と firstlastframe-to-video のエンドポイントは同じ JSON 文字列を ``kwargs`` フォームフィールドから読み取り、トップレベルの ``response_format`` フィールドは読み取られません。それ以外の値は、生成を開始する前に HTTP 400 で拒否されます。"

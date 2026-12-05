@@ -60,8 +60,8 @@ msgstr ""
 "transition entre la première et la dernière image."
 
 #: ../../source/models/model_abilities/video.rst:38
-msgid "Each endpoint returns the generated videos as ``b64_json`` (the default) or as ``url``. Any other ``response_format`` is rejected with HTTP 400 before generation starts."
-msgstr "Chaque point de terminaison renvoie les vidéos générées au format ``b64_json`` (par défaut) ou ``url``. Tout autre ``response_format`` est rejeté avec HTTP 400 avant le début de la génération."
+msgid "Each endpoint returns the generated videos as ``b64_json`` (the default) or as ``url``. Pass ``response_format`` inside the JSON-encoded ``kwargs`` string, as in the text-to-video request below. The image-to-video and firstlastframe-to-video endpoints read the same JSON string from their ``kwargs`` form field, and a top-level ``response_format`` field is not read. Any other value is rejected with HTTP 400 before generation starts."
+msgstr "Chaque point de terminaison renvoie les vidéos générées au format ``b64_json`` (par défaut) ou ``url``. Passez ``response_format`` dans la chaîne JSON de ``kwargs``, comme dans la requête texte-vers-vidéo ci-dessous. Les points de terminaison image-vers-vidéo et première/dernière image lisent la même chaîne JSON dans leur champ de formulaire ``kwargs`` ; un champ ``response_format`` de premier niveau n'est pas lu. Toute autre valeur est rejetée avec HTTP 400 avant le début de la génération."
 
 #: ../../source/models/model_abilities/video.rst:39
 msgid "Supported models"

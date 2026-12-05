@@ -1763,6 +1763,57 @@ async def test_native_and_mlx_video_reject_unsupported_response_format():
         )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response_format", [[], {}, "gif"])
+@pytest.mark.parametrize(
+    "path,files,method",
+    [
+        ("/v1/video/generations", (), "text_to_video"),
+        ("/v1/video/generations/image", ("image",), "image_to_video"),
+    ],
+)
+async def test_phai_m1_unsupported_response_format_returns_400(
+    api_client, monkeypatch, path, files, method, response_format
+):
+    from pathlib import Path
+
+    from ...model.utils import flatten_model_src
+    from ...model.video.core import VideoModelFamilyV2
+    from ...model.video.ltx2 import LTX2VideoModel
+
+    _install_ltx_request_test_modules(monkeypatch)
+    with open(
+        Path(__file__).parents[2] / "model" / "video" / "models" / "Phai-M1-dev.json",
+        encoding="utf-8",
+    ) as spec_file:
+        raw_spec = json.load(spec_file)[0]
+    spec = VideoModelFamilyV2(**flatten_model_src(raw_spec)[0])
+    model = LTX2VideoModel("phai-test", "/tmp/phai-m1", spec)
+    pipeline = model._model = Mock(_execution_device="cpu")
+    actor = ModelActor("test:123", "test:345", model, "test-rep0")  # type: ignore
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
+    actor._get_progress_tracker_ref = AsyncMock()
+    getattr(api_client.model, method).side_effect = getattr(actor, method)
+
+    body = {
+        "model": "test",
+        "prompt": "hello",
+        "kwargs": json.dumps({"response_format": response_format}),
+    }
+    async with api_client.client as client:
+        if files:
+            response = await client.post(path, data=body, files=_uploads(files))
+        else:
+            response = await client.post(path, json=body)
+    assert response.status_code == 400, response.text
+    assert response.json() == {
+        "detail": f"Unsupported response format: {response_format}"
+    }
+    pipeline.assert_not_called()
+    api_client.api._report_error_event.assert_not_awaited()
+
+
 @pytest.fixture
 def ltx_video(api_client, monkeypatch, model_name):
     _install_ltx_request_test_modules(monkeypatch)
