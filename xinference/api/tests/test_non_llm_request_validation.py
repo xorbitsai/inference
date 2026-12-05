@@ -32,6 +32,7 @@ from PIL import Image
 from ...core.exceptions import RequestQueueFullError
 from ...core.model import ModelActor
 from ...model.audio.ace_step import AceStepModel
+from ...model.audio.core import AudioModelFamilyV2
 from ...model.audio.fireredasr2 import FireRedASR2Model
 from ...model.audio.funasr import FunASRModel
 from ...model.audio.melotts import MeloTTSModel
@@ -2312,7 +2313,14 @@ async def test_streamed_image_edit_reports_replica_request_id_conflict(monkeypat
     api._report_error_event.assert_not_awaited()
 
 
-_AUDIO_SPEC = SimpleNamespace(to_description=lambda: {"model_type": "audio"})
+def _audio_spec(model_family: str) -> AudioModelFamilyV2:
+    return AudioModelFamilyV2(
+        version=2,
+        model_family=model_family,
+        model_name="test",
+        model_id="test/test",
+        multilingual=True,
+    )
 
 
 def _whisper_without_translation():
@@ -2350,11 +2358,13 @@ def _whisper_without_translation():
         _whisper_without_translation,
         # Adapters without a translations method: the actor rejects the request.
         lambda: (
-            VLLMQwen3ASRAudioModel("test", "unused", _AUDIO_SPEC),
+            VLLMQwen3ASRAudioModel("test", "unused", _audio_spec("qwen3_asr")),
             "Model test does not support translations.",
         ),
         lambda: (
-            MossTranscribeDiarizeModel("test", "unused", _AUDIO_SPEC),
+            MossTranscribeDiarizeModel(
+                "test", "unused", _audio_spec("moss_transcribe_diarize")
+            ),
             "Model test does not support translations.",
         ),
     ],
