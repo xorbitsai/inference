@@ -832,7 +832,9 @@ class ChatModelMixin:
         generate_config: Optional[Union[dict, Any]],
         reasoning_parser: Optional[ReasoningParser] = None,
     ) -> Optional[dict]:
-        if generate_config and "chat_template_kwargs" in generate_config:
+        # An explicit null (sent by clients that serialize unset fields) means unset,
+        # as everywhere else chat_template_kwargs is read.
+        if generate_config and generate_config.get("chat_template_kwargs") is not None:
             kwargs = generate_config["chat_template_kwargs"]
             if isinstance(kwargs, str):
                 try:
