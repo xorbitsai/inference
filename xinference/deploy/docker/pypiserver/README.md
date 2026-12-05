@@ -54,7 +54,8 @@ air-gapped.
 3. **`selfcheck.py`** (a dedicated build stage) re-resolves every
    shared runtime constraint, index-compatible engine set, pin and direct wheel
    against the baked mirror alone (`--disable-fallback`). The selfcheck server
-   caches package directory entries and file digests across resolver requests.
+   caches package directory entries and file digests across resolver requests
+   and uses polling to keep read-only file access from invalidating the cache.
    Any resolution gap fails the image build. The selfcheck reports Git and
    non-wheel direct references as unsupported.
 
