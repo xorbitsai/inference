@@ -32,6 +32,7 @@ import warnings
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from typing import (
+    TYPE_CHECKING,
     Annotated,
     Any,
     AsyncIterator,
@@ -78,6 +79,9 @@ from xoscar.utils import get_next_port
 
 from .._compat import ValidationError
 from ..constants import (
+    MAX_MEDIA_SEED,
+    MAX_MESH_INFERENCE_STEPS,
+    SUPERVISOR_ACTOR_UID,
     XINFERENCE_ALLOWED_IPS,
     XINFERENCE_AUTH_DB_PATH,
     XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
@@ -114,12 +118,6 @@ from ..core.http_protocol import create_hardened_http_protocol
 from ..core.model_runtime import check_assistant_chat_admission
 from ..core.replica_config import ReplicaConfig
 from ..core.rpc_context import actor_call, correlate_model_ref
-from ..core.supervisor import (
-    InitialModelLaunchStopping,
-    LaunchDeletePreconditionFailed,
-    ModelAlreadyAbsent,
-    SupervisorActor,
-)
 from ..core.utils import CancelMixin
 from ..request_priority import CHAT_PRIORITY_HINT, is_interactive_priority_hint
 from ..router.constants import TOKEN_ROUTER_BACKEND_AUTHORIZATION_HEADER
@@ -192,6 +190,9 @@ from .streaming_outcome import (
     report_stream_failure,
 )
 from .utils import get_request_route_path, require_chat_model, require_model
+
+if TYPE_CHECKING:
+    from ..core.supervisor import SupervisorActor
 
 logger = logging.getLogger(__name__)
 
@@ -977,8 +978,7 @@ def _parse_mesh_integer(
 async def _read_mesh_generation_form(
     request: Request,
 ) -> Tuple[str, bytes, Optional[int], Optional[int], Optional[str], bool]:
-    from ..model.three_d import MAX_MESH_IMAGE_BYTES, MAX_MESH_INFERENCE_STEPS
-    from ..model.utils import MAX_MEDIA_SEED
+    from ..model.three_d import MAX_MESH_IMAGE_BYTES
 
     max_body_bytes = MAX_MESH_IMAGE_BYTES + 1024 * 1024
     content_type = request.headers.get("content-type", "").split(";", 1)[0]
@@ -1938,10 +1938,10 @@ class RESTfulAPI(CancelMixin):
         except Exception:
             logger.debug("Failed to attach model type to current trace span.")
 
-    async def _get_supervisor_ref(self) -> xo.ActorRefType[SupervisorActor]:
+    async def _get_supervisor_ref(self) -> xo.ActorRefType["SupervisorActor"]:
         if self._supervisor_ref is None:
             self._supervisor_ref = await xo.actor_ref(
-                address=self._supervisor_address, uid=SupervisorActor.default_uid()
+                address=self._supervisor_address, uid=SUPERVISOR_ACTOR_UID
             )
         return self._supervisor_ref
 
@@ -2875,6 +2875,8 @@ class RESTfulAPI(CancelMixin):
         return JSONResponse(content=progress_details)
 
     async def cancel_launch_model(self, model_uid: str) -> JSONResponse:
+        from ..core.supervisor import InitialModelLaunchStopping
+
         try:
             await (await self._get_supervisor_ref()).cancel_launch_builtin_model(
                 model_uid
@@ -3055,6 +3057,11 @@ class RESTfulAPI(CancelMixin):
     async def terminate_model(
         self, model_uid: str, launch_id: Optional[str] = None
     ) -> JSONResponse:
+        from ..core.supervisor import (
+            InitialModelLaunchStopping,
+            LaunchDeletePreconditionFailed,
+            ModelAlreadyAbsent,
+        )
         from .oauth2.advanced.audit import model_launch_revision
 
         launch_revision = model_launch_revision(model_uid)

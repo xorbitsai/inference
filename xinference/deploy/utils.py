@@ -36,6 +36,7 @@ else:
 import xoscar as xo
 
 from ..constants import (
+    SUPERVISOR_ACTOR_UID,
     XINFERENCE_DEFAULT_LOG_FILE_NAME,
     XINFERENCE_LOG_DIR,
     XINFERENCE_LOG_DOWNLOAD_PROGRESS,
@@ -1236,10 +1237,8 @@ def health_check(address: str, max_attempts: int, sleep_interval: int = 3) -> bo
     async def health_check_internal():
         for attempt in range(max_attempts):
             try:
-                from ..core.supervisor import SupervisorActor
-
-                supervisor_ref: xo.ActorRefType[SupervisorActor] = await xo.actor_ref(  # type: ignore
-                    address=address, uid=SupervisorActor.default_uid()
+                supervisor_ref = await xo.actor_ref(
+                    address=address, uid=SUPERVISOR_ACTOR_UID
                 )
 
                 await supervisor_ref.get_status()

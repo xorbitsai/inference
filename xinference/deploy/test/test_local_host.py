@@ -95,7 +95,7 @@ def alive(pid):
 
 
 @pytest.mark.asyncio
-async def test_slow_supervisor_import_allows_worker_registration(tmp_path, monkeypatch):
+async def test_local_cluster_registers_before_health_check(tmp_path, monkeypatch):
     from .. import local_host, utils
 
     host = LocalHost(
@@ -105,48 +105,23 @@ async def test_slow_supervisor_import_allows_worker_registration(tmp_path, monke
     )
     host.directory = tmp_path
     server, host.worker_socket = await host.owner.serve()
-    registered = tmp_path / "registered"
-    registering = tmp_path / "registering"
-    importing = tmp_path / "importing"
     spawn = local_host.start_process
 
     async def start(args, **kwargs):
         code = (
-            "import asyncio, sys; from pathlib import Path; "
+            "import asyncio, time; "
             "from xinference.deploy.worker_host import register_worker_host; "
-            "Path(sys.argv[1]).touch()\n"
-            "import time\nwhile not Path(sys.argv[3]).exists(): time.sleep(0.01)\n"
-            "asyncio.run(register_worker_host()); "
-            "Path(sys.argv[2]).touch(); time.sleep(60)"
+            "asyncio.run(register_worker_host()); time.sleep(60)"
         )
-        child = await spawn(
-            [
-                sys.executable,
-                "-c",
-                code,
-                str(registering),
-                str(registered),
-                str(importing),
-            ],
-            **kwargs,
-        )
-        host.cluster = child
-        while not registering.exists():
-            if child.poll() is not None:
-                raise AssertionError("registration child exited before handshake")
-            await asyncio.sleep(0.01)
-        return child
+        return await spawn([sys.executable, "-c", code], **kwargs)
 
-    def slow_uid():
-        # Hold the import until the child acknowledges registration. An import
-        # on the event loop would outlast the five-second registration timeout.
-        importing.touch()
-        until(registered.exists, timeout=8)
-        return "supervisor"
+    def check_registered(*args):
+        assert host.cluster is not None
+        assert host.cluster.pid in host.owner.workers
+        return False
 
-    health_check = MagicMock(return_value=False)
+    health_check = MagicMock(side_effect=check_registered)
     monkeypatch.setattr(local_host, "start_process", start)
-    monkeypatch.setattr(local_host, "_supervisor_uid", slow_uid)
     monkeypatch.setattr(utils, "health_check", health_check)
     try:
         async with server:
@@ -170,6 +145,31 @@ def test_local_launcher_import_defers_cluster_actors():
             "assert 'xinference.core.worker' not in sys.modules",
         ],
         check=True,
+    )
+
+
+def test_empty_api_initialization_defers_model_runtime(tmp_path):
+    code = """
+import sys
+from types import SimpleNamespace
+from xinference.api.restful_api import RESTfulAPI
+import xinference.deploy.local_host
+
+api = RESTfulAPI("127.0.0.1:1", "127.0.0.1", 9997)
+api.serve(server_factory=lambda config: SimpleNamespace(run=lambda: None))
+assert "/v1/models" in api._app.openapi()["paths"]
+for name in ("xinference.core.supervisor", "xinference.model", "torch"):
+    assert name not in sys.modules, name
+"""
+    subprocess.run(
+        [sys.executable, "-c", code],
+        env={
+            **os.environ,
+            "XINFERENCE_HOME": str(tmp_path),
+            "XINFERENCE_AUTH_ADVANCED": "0",
+        },
+        check=True,
+        timeout=120,
     )
 
 

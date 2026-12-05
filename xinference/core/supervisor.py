@@ -54,6 +54,7 @@ from typing import (
 import xoscar as xo
 
 from ..constants import (
+    SUPERVISOR_ACTOR_UID,
     XINFERENCE_CANCEL_LAUNCH_TIMEOUT,
     XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
     XINFERENCE_DISABLE_HEALTH_CHECK,
@@ -566,7 +567,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
     @classmethod
     def default_uid(cls) -> str:
-        return "supervisor"
+        return SUPERVISOR_ACTOR_UID
 
     def _get_worker_ref_by_ip(
         self, ip: str
