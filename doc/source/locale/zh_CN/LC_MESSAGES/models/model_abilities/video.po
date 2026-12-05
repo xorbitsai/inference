@@ -57,6 +57,10 @@ msgstr "首尾帧生视频接口根据首帧与尾帧之间的过渡生成视频
 msgid "Each endpoint returns the generated videos as ``b64_json`` (the default) or as ``url``. Pass ``response_format`` inside the JSON-encoded ``kwargs`` string, as in the text-to-video request below. The image-to-video and firstlastframe-to-video endpoints read the same JSON string from their ``kwargs`` form field, and a top-level ``response_format`` field is not read. Any other value is rejected with HTTP 400 before generation starts."
 msgstr "每个端点以 ``b64_json``（默认）或 ``url`` 形式返回生成的视频。请像下面的文生视频请求那样，在 JSON 编码的 ``kwargs`` 字符串中传入 ``response_format``。图生视频和首尾帧生视频端点从 ``kwargs`` 表单字段读取同样的 JSON 字符串，顶层的 ``response_format`` 字段不会被读取。其他取值会在生成开始前以 HTTP 400 拒绝。"
 
+#: ../../source/models/model_abilities/video.rst:49
+msgid "A ``seed`` in ``kwargs`` must be ``-1`` (a random seed) or an integer from 0 to 2147483647. Other values are rejected with HTTP 400 before generation starts."
+msgstr "``kwargs`` 中的 ``seed`` 必须是 ``-1``（随机种子）或 0 到 2147483647 之间的整数。其他取值会在生成开始前以 HTTP 400 拒绝。"
+
 #: ../../source/models/model_abilities/video.rst:39
 msgid "Supported models"
 msgstr "支持的模型列表"
