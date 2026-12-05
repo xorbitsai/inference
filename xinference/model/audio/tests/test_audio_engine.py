@@ -1183,6 +1183,7 @@ async def test_vllm_asr_cache_only_download_on_cpu(
             "model_file_location": str(tmp_path),
             "cache_status": True,
         },
+        "audio",
     )
 
 

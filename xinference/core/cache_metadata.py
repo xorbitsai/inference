@@ -48,7 +48,8 @@ def get_model_version_infos() -> Dict[str, List[Dict]]:
         ("3d", get_three_d_model_descriptions),
         ("flexible", get_flexible_model_descriptions),
     ):
-        result.update(tag_model_type(get_versions(), model_type))
+        for name, versions in tag_model_type(get_versions(), model_type).items():
+            result.setdefault(name, []).extend(versions)
     return result
 
 

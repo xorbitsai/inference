@@ -142,7 +142,7 @@ async def test_shared_download_helper_owns_cache_dispatch(monkeypatch, model_typ
     assert downloader.done
     create_model_instance.assert_called_once()
     worker.update_cache_status.assert_awaited_once_with(
-        "demo", model.model_family.to_version_info()
+        "demo", model.model_family.to_version_info(), model_type
     )
     assert os.environ["HF_HUB_DOWNLOAD_WORKERS"] == "17"
 
