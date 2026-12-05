@@ -3104,6 +3104,41 @@ def test_prepare_virtual_env_system_torch_injects_cuda_index_by_default(monkeypa
 
 
 @pytest.mark.parametrize(
+    "cuda_version, expected_indexes",
+    [
+        ("12.8", ["https://flashinfer.ai/whl"]),
+        (
+            "13.0",
+            ["https://download.pytorch.org/whl/cu130", "https://flashinfer.ai/whl"],
+        ),
+        ("13.2", ["https://flashinfer.ai/whl"]),
+        (None, ["https://flashinfer.ai/whl"]),
+    ],
+)
+def test_prepare_paddleocr_vl_vllm_preserves_flashinfer_index(
+    monkeypatch, tmp_path, cuda_version, expected_indexes
+):
+    from ...model.image.core import match_diffusion
+
+    spec = match_diffusion("PaddleOCR-VL-1.8", "huggingface")
+    manager = DummyVirtualEnvManager()
+    manager.env_path = str(tmp_path / "venv")
+    monkeypatch.setattr(worker_module, "get_pip_config_args", lambda: {})
+    monkeypatch.setattr(
+        "xoscar.virtualenv.platform.get_cuda_version", lambda: cuda_version
+    )
+
+    WorkerActor._prepare_virtual_env(
+        manager, spec.virtualenv, None, model_engine="vllm", model_name=spec.model_name
+    )
+
+    [(packages, options)] = manager.calls
+    assert "flashinfer-cubin==0.7.3" in packages
+    assert options["extra_index_url"] == expected_indexes
+    assert options["index_strategy"] == "unsafe-best-match"
+
+
+@pytest.mark.parametrize(
     "engine,cuda_version,index_suffix",
     [
         ("transformers", "13.0", "cu130"),

@@ -535,23 +535,21 @@ def is_cuda_compatible(
     Check whether all CUDA-indexed URLs in extra_index_url are compatible with
     the system CUDA version.
 
-    Returns True if there is no mismatch. If any URL has a known CUDA version that
-    differs from the system, returns False. If the system version cannot be
-    detected, returns False to be safe. Engines with a pinned CUDA runtime can
-    explicitly allow older CUDA wheels on a newer system CUDA stack.
+    Generic indexes have no CUDA version to check. CUDA-specific indexes require
+    a matching system CUDA version. Engines with a pinned CUDA runtime can
+    allow older CUDA wheels on a newer system CUDA stack.
     """
     if not extra_index_url:
         return True
-    if not system_cuda_version:
-        return False
-
     urls = extra_index_url if isinstance(extra_index_url, list) else [extra_index_url]
-    system_cuda_suffix = f"cu{system_cuda_version.replace('.', '')}"
+    system_cuda_suffix = (
+        f"cu{system_cuda_version.replace('.', '')}" if system_cuda_version else None
+    )
 
     for url in urls:
         url_cuda_suffix = extract_cuda_version_from_url(url)
         if url_cuda_suffix and url_cuda_suffix != system_cuda_suffix:
-            if allow_older_cuda:
+            if allow_older_cuda and system_cuda_version:
                 wheel_cuda_version = Version(
                     f"{url_cuda_suffix[2:-1]}.{url_cuda_suffix[-1]}"
                 )

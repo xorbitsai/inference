@@ -5228,22 +5228,29 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     u for u in existing_urls if u not in system_cuda_urls
                 ]
 
-        # Omni pins its own CUDA runtime; newer drivers can run its older CUDA
-        # wheels. Other engines retain the existing exact-version policy.
-        if not is_cuda_compatible(
-            settings.extra_index_url,
-            cuda_version,
-            allow_older_cuda=(model_engine or "").lower() == "sglang-omni",
-        ):
-            logger.debug(
-                f"[DEBUG] CUDA version mismatch: cuda_version={cuda_version}, extra_index_url={settings.extra_index_url}, clearing extra_index_url and index_strategy"
-            )
-            settings.extra_index_url = None
-            settings.index_strategy = None
-        else:
-            logger.debug(
-                f"[DEBUG] CUDA version check passed: cuda_version={cuda_version}, keeping settings.extra_index_url={settings.extra_index_url}"
-            )
+        # Filter each CUDA-specific index independently so shared sources such
+        # as FlashInfer remain available. Omni can use older CUDA wheels.
+        extra_indexes = settings.extra_index_url
+        if isinstance(extra_indexes, str):
+            extra_indexes = [extra_indexes]
+        if extra_indexes:
+            allow_older_cuda = (model_engine or "").lower() == "sglang-omni"
+            compatible_indexes = [
+                url
+                for url in extra_indexes
+                if is_cuda_compatible(
+                    url, cuda_version, allow_older_cuda=allow_older_cuda
+                )
+            ]
+            if len(compatible_indexes) != len(extra_indexes):
+                logger.debug(
+                    "Dropped %d CUDA-specific package indexes for worker CUDA %s",
+                    len(extra_indexes) - len(compatible_indexes),
+                    cuda_version,
+                )
+                settings.extra_index_url = compatible_indexes or None
+                if not compatible_indexes:
+                    settings.index_strategy = None
 
         # For the llama.cpp engine, xllamacpp ships CPU wheels on PyPI and GPU
         # wheels on a self-hosted per-CUDA index. When a compatible CUDA runtime
