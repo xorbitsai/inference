@@ -709,7 +709,7 @@ def test_unchanged_install_preserves_running_service_with_disabled_assistant(
     for path in (executable, module.python_path(runtime / "tools/xagent-ai")):
         path.parent.mkdir(parents=True)
         path.touch()
-    (runtime / "package.txt").write_text("xagent-ai")
+    (runtime / "package.txt").write_text("xagent-ai>=0.9.1")
     assistant_config = root / "assistant.json"
     assistant_config.write_text(
         json.dumps({"bootstrap": True, "xagent_executable": str(executable)})
