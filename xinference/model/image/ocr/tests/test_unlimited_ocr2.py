@@ -14,6 +14,7 @@ from ... import load_model_family_from_json
 from ...core import BUILTIN_IMAGE_MODELS, create_image_model_instance
 from .. import register_builtin_ocr_engines
 from ..ocr_family import generate_engine_config_by_model_name
+from ..sglang import SGLangUnlimitedOCR2Model
 from ..unlimited_ocr import UnlimitedOCRModel
 from ..unlimited_ocr2 import UnlimitedOCR2Model
 from ..vllm import VLLMUnlimitedOCR2Model
@@ -43,12 +44,15 @@ def test_unlimited_ocr2_metadata_and_factory(monkeypatch):
         )
         generate_engine_config_by_model_name(family, engines)
         assert not UnlimitedOCRModel.match(family)
-    assert set(engines["Unlimited-OCR-2"]) == {"transformers", "vllm"}
+    assert set(engines["Unlimited-OCR-2"]) == {"transformers", "vllm", "sglang"}
     assert engines["Unlimited-OCR-2"]["transformers"][0]["ocr_class"] is (
         UnlimitedOCR2Model
     )
     assert engines["Unlimited-OCR-2"]["vllm"][0]["ocr_class"] is (
         VLLMUnlimitedOCR2Model
+    )
+    assert engines["Unlimited-OCR-2"]["sglang"][0]["ocr_class"] is (
+        SGLangUnlimitedOCR2Model
     )
     monkeypatch.setitem(BUILTIN_IMAGE_MODELS, "Unlimited-OCR-2", variants)
     for hub in ("huggingface", "modelscope"):
@@ -73,6 +77,18 @@ def test_unlimited_ocr2_metadata_and_factory(monkeypatch):
         assert type(model) is VLLMUnlimitedOCR2Model
         assert model.model_family.model_hub == hub
         assert model.model_ability == ["ocr"]
+        model = create_image_model_instance(
+            "unlimited-test",
+            "Unlimited-OCR-2",
+            model_engine="sglang",
+            download_hub=hub,
+            model_path="/models/unlimited-ocr2",
+            enable_virtual_env=True,
+        )
+        assert type(model) is SGLangUnlimitedOCR2Model
+        assert model.model_family.model_hub == hub
+        assert model.model_family.model_engine == "sglang"
+        assert model.model_ability == ["ocr"]
     assert not UnlimitedOCR2Model.match(
         SimpleNamespace(model_name="Unlimited-OCR", model_format="pytorch")
     )
@@ -91,6 +107,12 @@ def test_unlimited_ocr2_engine_dependencies():
             packages, "transformers", None
         )
         vllm = filter_virtualenv_packages_by_markers(packages, "vllm", None)
+        sglang = filter_virtualenv_packages_by_markers(packages, "sglang", None)
+        assert "sglang==1.0.0" in sglang
+        assert not any(package.startswith("sglang") for package in transformers + vllm)
+        assert not any(
+            package.startswith(("vllm", "transformers==4.")) for package in sglang
+        )
         assert "transformers==4.52.1" in transformers
         assert "huggingface-hub==0.36.0" in transformers
         assert "tokenizers==0.21.4" in transformers

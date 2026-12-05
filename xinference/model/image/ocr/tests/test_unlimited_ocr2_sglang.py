@@ -1,0 +1,244 @@
+# CI: linux
+
+import base64
+import io
+import json
+import sys
+from types import ModuleType, SimpleNamespace
+
+import httpx
+import pytest
+from PIL import Image
+
+from .....core.exceptions import InvalidModelRequestError
+from .. import sglang as adapter
+from ..sglang import SGLangUnlimitedOCR2Model
+
+OCR_TEXT = "<PAGE><BLOCK>Invoice 12345<PAGE><BLOCK>Total 90"
+
+
+@pytest.fixture
+def fake_sglang(monkeypatch, tmp_path):
+    calls = {
+        "requests": [],
+        "response": {"choices": [{"message": {"content": f"  {OCR_TEXT}  "}}]},
+    }
+
+    class Runtime:
+        url = "http://127.0.0.1:33333"
+
+        def __init__(self, **config):
+            calls["config"] = config
+            self.server_args = SimpleNamespace(
+                served_model_name=config["served_model_name"],
+                api_key=config.get("api_key"),
+            )
+
+        def shutdown(self):
+            calls["shutdown"] = calls.get("shutdown", 0) + 1
+
+    def respond(request):
+        payload = json.loads(request.content)
+        calls["requests"].append((request, payload))
+        return httpx.Response(calls.get("status", 200), json=calls["response"])
+
+    client = httpx.Client
+    monkeypatch.setattr(
+        adapter.httpx,
+        "Client",
+        lambda **kwargs: client(transport=httpx.MockTransport(respond), **kwargs),
+    )
+    sglang = ModuleType("sglang")
+    sglang.Runtime = Runtime
+    sglang.__version__ = "1.0.0"
+    monkeypatch.setitem(sys.modules, "sglang", sglang)
+    monkeypatch.setenv("SGLANG_JIT_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(
+        adapter, "get_model_python_version", lambda *args, **kwargs: (3, 12)
+    )
+
+    return calls
+
+
+@pytest.fixture
+def model(fake_sglang):
+    adapter = SGLangUnlimitedOCR2Model("ocr-test", device="cuda")
+    yield adapter
+    adapter.stop()
+
+
+def test_sglang_unlimited_ocr2_load_and_stop(fake_sglang):
+    model = SGLangUnlimitedOCR2Model(
+        "ocr-test",
+        "/models/unlimited-ocr2",
+        device="cuda",
+        model_spec=SimpleNamespace(model_ability=["ocr"], is_builtin=True),
+        cpu_offload=True,
+        torch_dtype="bfloat16",
+        mem_fraction_static=0.6,
+    )
+    try:
+        model.load()
+        config = fake_sglang["config"]
+        assert config["model_path"] == "/models/unlimited-ocr2"
+        assert config["host"] == "127.0.0.1"
+        assert config["chat_template"] == "unlimited-ocr"
+        assert config["served_model_name"] == "ocr-test"
+        assert config["uocr_max_page_tokens"] == 20000
+        assert config["trust_remote_code"] is True
+        assert config["mem_fraction_static"] == 0.6
+        assert not {"torch_dtype", "cpu_offload"} & config.keys()
+    finally:
+        model.stop()
+    model.stop()
+    assert fake_sglang["shutdown"] == 1
+    assert model._model is None
+
+
+@pytest.mark.parametrize("multi_page", [False, True])
+def test_sglang_unlimited_ocr2_document_request(fake_sglang, tmp_path, multi_page):
+    api_key = "test-key" if multi_page else None
+    model = SGLangUnlimitedOCR2Model("ocr-test", device="cuda", api_key=api_key)
+    first_page = Image.new("RGBA", (16, 8))
+    second_page = Image.new("L", (8, 16))
+    pages = [first_page, second_page] if multi_page else first_page
+    save_dir = tmp_path / "client-output"
+    try:
+        result = model.ocr(
+            pages,
+            prompt="<image>\nFree OCR.",
+            skip_special_tokens=True,
+            save_results=True,
+            save_dir=str(save_dir),
+        )
+        assert result == OCR_TEXT
+        assert not save_dir.exists()
+        ((request, payload),) = fake_sglang["requests"]
+        assert str(request.url) == "http://127.0.0.1:33333/v1/chat/completions"
+        assert request.headers.get("authorization") == (
+            "Bearer test-key" if multi_page else None
+        )
+        assert payload["model"] == "ocr-test"
+        assert payload["images_config"] == {
+            "image_mode": "base" if multi_page else "gundam"
+        }
+        count = 2 if multi_page else 1
+        assert payload["max_completion_tokens"] == 8192 * count
+        assert payload["temperature"] == 0.0
+        assert payload["skip_special_tokens"] is False
+        assert "save_dir" not in payload
+        assert "save_results" not in payload
+        (message,) = payload["messages"]
+        assert message["role"] == "user"
+        *images, prompt = message["content"]
+        assert len(images) == count
+        assert prompt == {
+            "type": "text",
+            "text": "<PAGE><image>" * count + "Multi page parsing.",
+        }
+        expected_sizes = [(16, 8), (8, 16)] if multi_page else [(16, 8)]
+        for item, size in zip(images, expected_sizes):
+            assert item["type"] == "image_url"
+            tag, _, encoded = item["image_url"]["url"].partition(",")
+            assert tag == "data:image/png;base64"
+            with Image.open(io.BytesIO(base64.b64decode(encoded))) as rgb:
+                assert rgb.mode == "RGB"
+                assert rgb.size == size
+        assert first_page.mode == "RGBA"
+    finally:
+        model.stop()
+
+
+def test_sglang_unlimited_ocr2_request_options(fake_sglang, model):
+    pages = Image.new("RGB", (8, 8))
+    prompt = "<PAGE><image>Read the invoice."
+    model.ocr(
+        pages,
+        prompt=prompt,
+        model_size="small",
+        max_new_tokens=64,
+        max_tokens=32,
+        temperature=0.4,
+        top_p=0.8,
+        repetition_penalty=1.1,
+        max_page_tokens=120,
+    )
+    _, payload = fake_sglang["requests"][-1]
+    assert payload["messages"][0]["content"][-1]["text"] == prompt
+    assert payload["images_config"] == {"image_mode": "small"}
+    assert payload["max_completion_tokens"] == 32
+    assert payload["temperature"] == 0.4
+    assert payload["top_p"] == 0.8
+    assert payload["repetition_penalty"] == 1.1
+    assert payload["doc_split_options"]["max_page_tokens"] == 120
+
+    model.ocr(pages, model_size="gundam", crop_mode=False, max_new_tokens=64)
+    _, payload = fake_sglang["requests"][-1]
+    assert payload["images_config"] == {"image_mode": "base"}
+    assert payload["max_completion_tokens"] == 64
+
+
+@pytest.mark.parametrize(
+    "image, kwargs, message",
+    [
+        ([], {}, "PIL Image"),
+        (Image.new("RGB", (8, 8)), {"model_size": "unsupported"}, "model_size"),
+        (Image.new("RGB", (8, 8)), {"crop_mode": "false"}, "crop_mode"),
+        (
+            Image.new("RGB", (8, 8)),
+            {"prompt": "<PAGE><image><PAGE><image>OCR"},
+            "one <PAGE><image> per image",
+        ),
+    ],
+)
+def test_sglang_unlimited_ocr2_rejects_invalid_input(
+    monkeypatch, image, kwargs, message
+):
+    model = SGLangUnlimitedOCR2Model("ocr-test")
+    monkeypatch.setattr(model, "load", lambda: pytest.fail("Unexpected weight loading"))
+    with pytest.raises(ValueError, match=message):
+        model.ocr(image, **kwargs)
+
+
+def test_sglang_unlimited_ocr2_rejects_incomplete_document(fake_sglang, model):
+    fake_sglang["response"]["metadata"] = {"doc_split_complete": False}
+    with pytest.raises(RuntimeError, match="did not complete OCR"):
+        model.ocr([Image.new("RGB", (8, 8))] * 2)
+
+
+@pytest.mark.parametrize(
+    "status, error",
+    [
+        (400, {"error": {"message": "Invalid token limit"}}),
+        (422, {"message": "Invalid token limit"}),
+    ],
+)
+def test_sglang_unlimited_ocr2_reports_invalid_options(
+    fake_sglang, model, status, error
+):
+    fake_sglang.update(status=status, response=error)
+    with pytest.raises(InvalidModelRequestError, match="Invalid token limit"):
+        model.ocr(Image.new("RGB", (8, 8)))
+
+
+def test_sglang_unlimited_ocr2_surfaces_server_failure(fake_sglang, model):
+    fake_sglang.update(status=500, response={"error": {"message": "Generation failed"}})
+    with pytest.raises(httpx.HTTPStatusError) as exc_info:
+        model.ocr(Image.new("RGB", (8, 8)))
+    assert exc_info.value.response.status_code == 500
+
+
+@pytest.mark.parametrize("version", [(3, 10), (3, 14)])
+def test_sglang_unlimited_ocr2_rejects_unsupported_python(monkeypatch, version):
+    monkeypatch.setattr(
+        adapter, "get_model_python_version", lambda *args, **kwargs: version
+    )
+    with pytest.raises(ValueError, match="requires Python 3.11 through 3.13"):
+        SGLangUnlimitedOCR2Model.preflight(None, "sglang")
+
+
+def test_sglang_unlimited_ocr2_requires_cuda(fake_sglang):
+    model = SGLangUnlimitedOCR2Model("ocr-test", device="cpu")
+    with pytest.raises(ValueError, match="requires Linux with NVIDIA CUDA"):
+        model.load()
+    assert "config" not in fake_sglang

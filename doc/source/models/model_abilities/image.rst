@@ -617,6 +617,49 @@ decoding, quantized weights, non-default KV cache dtypes, or KV transfer
 (including disaggregated prefill/decode). Prefix caching is disabled by vLLM.
 
 
+Unlimited-OCR-2 with SGLang
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Select the ``sglang`` engine to run
+:ref:`Unlimited-OCR-2 <models_builtin_unlimited-ocr-2>`
+with the native DASH attention backend in SGLang 1.0.0. The published wheels
+target Linux x86_64 and aarch64 with glibc 2.34 or newer and CPython 3.11
+through 3.13. The NVIDIA installation requires a CUDA 13-compatible driver
+and CUDA Toolkit 13.0 or newer. Enable per-model virtual environments to
+install the SGLang engine and its CUDA dependencies alongside the other OCR
+engines.
+
+The SGLang environment uses PyTorch 2.14.1, Torchvision 0.29.1,
+Transformers 5.19.0, Tokenizers 0.23.2, SGLang Kernel 0.4.11, and
+FlashInfer Python 0.7.4. The NumPy and pandas bounds keep the environment
+compatible with packages inherited from the worker.
+
+For example, download from ModelScope and launch with SGLang::
+
+   xinference launch --model-name Unlimited-OCR-2 --model-type image --model-engine sglang --download_hub modelscope
+
+Use the OCR API shown above. The response contains OCR text with its native
+``<PAGE>`` and ``<BLOCK>`` markers. Save the returned text on the client.
+For PDF uploads, install ``pypdfium2`` in the API service environment.
+Xinference rasterizes and recognizes PDF pages individually and returns their
+text in page order.
+
+The adapter uses ``model_size="gundam"`` for a single image and
+``model_size="base"`` for a list of page images by default. Set ``model_size``
+to ``tiny``, ``small``, ``base``, ``large``, or ``gundam`` to select the
+image geometry. ``crop_mode=True`` or ``crop_mode=False`` selects
+``gundam`` or ``base``, respectively.
+
+``max_new_tokens`` and ``max_tokens`` set the total output budget, which
+defaults to 8192 tokens per input page. The launch option
+``uocr_max_page_tokens`` defaults to 20000 and can be reduced for a request
+using ``max_page_tokens``. Document inference uses the whole document by
+default. Launch with ``uocr_doc_split=True`` to enable SGLang's page-window
+processing for longer page lists. Page-window processing requires a single
+data-parallel rank. SGLang rejects speculative decoding, pipeline parallelism,
+and disaggregated prefill/decode for this model.
+
+
 OvisOCR2 Usage
 ~~~~~~~~~~~~~~
 
