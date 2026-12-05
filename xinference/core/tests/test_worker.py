@@ -41,6 +41,7 @@ from ..status_guard import InstanceInfo, LaunchStatus, ReplicaStatus
 from ..supervisor import ReplicaInfo, SupervisorActor
 from ..utils import merge_virtual_env_packages
 from ..worker import ModelStatus, WorkerActor, _inject_jina_v3_allocator_env
+from .test_cache_removal import remove_test_cache
 
 
 @pytest.mark.parametrize(
@@ -5120,15 +5121,12 @@ async def test_remove_model_cache_removes_mlx_video_derived_artifacts(
             self._cache_tracker_ref = _Tracker()
             self.address = "127.0.0.1:0"
 
-        async def list_deletable_models(self, model_version):
-            return await WorkerActor.list_deletable_models(self, model_version)
-
     worker = _Worker()
-    paths = await WorkerActor.list_deletable_models(worker, "wan-mlx")
+    paths = WorkerActor._discover_cache_removal_paths("wan-mlx", str(cache_dir))
     assert str(converted_dir) in paths
     assert str(conversion_lock) in paths
 
-    assert await WorkerActor.confirm_and_remove_model(worker, "wan-mlx")
+    assert await remove_test_cache(worker, "wan-mlx")
     assert not cache_dir.exists()
     assert not converted_dir.exists()
     assert conversion_lock.exists()
@@ -5316,9 +5314,7 @@ def test_delete_incomplete_download_rejects_repository_used_by_other_task(
 
 
 @pytest.mark.asyncio
-async def test_remove_model_cache_waits_for_active_mlx_conversion(
-    tmp_path, monkeypatch
-):
+async def test_remove_model_cache_refuses_active_mlx_conversion(tmp_path, monkeypatch):
     from filelock import FileLock
 
     cache_root = tmp_path / "cache"
@@ -5363,46 +5359,32 @@ async def test_remove_model_cache_waits_for_active_mlx_conversion(
             self._cache_tracker_ref = _Tracker()
             self.address = "127.0.0.1:0"
 
-        async def list_deletable_models(self, model_version):
-            return await WorkerActor.list_deletable_models(self, model_version)
-
-    remove_task = asyncio.create_task(
-        WorkerActor.confirm_and_remove_model(_Worker(), "wan-mlx")
-    )
-    await asyncio.sleep(0.05)
-    assert not remove_task.done()
-    finish_conversion.set()
-
-    assert await remove_task
-    conversion_thread.join(timeout=5)
+    try:
+        with pytest.raises(ValueError, match="Cache producers are active"):
+            await remove_test_cache(_Worker(), "wan-mlx")
+        assert cache_dir.is_dir()
+    finally:
+        finish_conversion.set()
+        conversion_thread.join(timeout=5)
     assert not conversion_thread.is_alive()
+    assert await remove_test_cache(_Worker(), "wan-mlx")
     assert not cache_dir.exists()
     assert not converted_dir.exists()
     assert conversion_lock_path.exists()
 
 
-@pytest.mark.asyncio
-async def test_wan_mlx_deletion_always_reserves_conversion_lock(tmp_path, monkeypatch):
+def test_wan_mlx_deletion_always_reserves_conversion_lock(tmp_path, monkeypatch):
     cache_root = tmp_path / "cache"
     cache_dir = cache_root / "v2" / "Wan2.1-1.3B-mlx"
     cache_dir.mkdir(parents=True)
     monkeypatch.setattr(worker_module, "XINFERENCE_CACHE_DIR", str(cache_root))
 
-    class _Tracker:
-        async def list_deletable_models(self, model_version, address):
-            return str(cache_dir)
-
-    class _Worker:
-        _cache_tracker_ref = _Tracker()
-        address = "127.0.0.1:0"
-
-    paths = await WorkerActor.list_deletable_models(_Worker(), "Wan2.1-1.3B-mlx")
+    paths = WorkerActor._discover_cache_removal_paths("Wan2.1-1.3B-mlx", str(cache_dir))
 
     assert f"{cache_dir}.mlx-video.lock" in paths
 
 
-@pytest.mark.asyncio
-async def test_list_deletable_models_includes_drafters(tmp_path, monkeypatch):
+def test_list_deletable_models_includes_drafters(tmp_path, monkeypatch):
     """Deleting a model's cache must also remove the drafters downloaded for
     speculative decoding, one per drafter quantization, instead of orphaning
     ~1GB directories next to it."""
@@ -5421,19 +5403,9 @@ async def test_list_deletable_models_includes_drafters(tmp_path, monkeypatch):
     other = tmp_path / "gemma-4-mlx-2b-4bit-draft-bf16"
     other.mkdir()
 
-    class _Tracker:
-        async def list_deletable_models(self, model_version, address):
-            return str(cache_dir)
-
-    # a plain stub: xoscar actors cannot be built with object.__new__
-    class _Worker:
-        def __init__(self):
-            self._cache_tracker_ref = _Tracker()
-            self.address = "127.0.0.1:0"
-
-    worker = _Worker()
-
-    paths = await WorkerActor.list_deletable_models(worker, "gemma-4-mlx-12b-4bit")
+    paths = WorkerActor._discover_cache_removal_paths(
+        "gemma-4-mlx-12b-4bit", str(cache_dir)
+    )
 
     assert str(cache_dir) in paths
     for quant in ("bf16", "8bit"):
@@ -5443,10 +5415,7 @@ async def test_list_deletable_models_includes_drafters(tmp_path, monkeypatch):
     assert str(other) not in paths
 
 
-@pytest.mark.asyncio
-async def test_list_deletable_models_keeps_shared_drafter_downloads(
-    tmp_path, monkeypatch
-):
+def test_list_deletable_models_keeps_shared_drafter_downloads(tmp_path, monkeypatch):
     """One drafter download is shared by every quantization of its target, so
     only our own cache entries may be deleted — resolving the links would take
     the download out from under the sibling quantizations."""
@@ -5472,16 +5441,7 @@ async def test_list_deletable_models_keeps_shared_drafter_downloads(
     snapshot_draft = tmp_path / "gemma-4-ggufv2-12b-Q4_K_M-draft-Q8_0"
     snapshot_draft.symlink_to(snapshot, target_is_directory=True)
 
-    class _Tracker:
-        async def list_deletable_models(self, model_version, address):
-            return str(cache_dir)
-
-    class _Worker:
-        def __init__(self):
-            self._cache_tracker_ref = _Tracker()
-            self.address = "127.0.0.1:0"
-
-    paths = await WorkerActor.list_deletable_models(_Worker(), "gemma-4")
+    paths = WorkerActor._discover_cache_removal_paths("gemma-4", str(cache_dir))
 
     assert str(gguf_draft) in paths
     assert str(linked_file) in paths
@@ -5535,18 +5495,15 @@ async def test_remove_model_cache_deletes_nested_symlink_targets(tmp_path, monke
             self._cache_tracker_ref = _Tracker()
             self.address = "127.0.0.1:0"
 
-        async def list_deletable_models(self, model_version):
-            return await WorkerActor.list_deletable_models(self, model_version)
-
     worker = _Worker()
 
-    paths = await WorkerActor.list_deletable_models(worker, "nested-model")
+    paths = WorkerActor._discover_cache_removal_paths("nested-model", str(cache_dir))
     assert str(cache_dir) in paths
     assert str(config) in paths
     assert str(weights) in paths
     assert str(unrelated) not in paths
 
-    assert await WorkerActor.confirm_and_remove_model(worker, "nested-model")
+    assert await remove_test_cache(worker, "nested-model")
     assert not cache_dir.exists()
     assert not config.exists()
     assert not weights.exists()
@@ -5606,10 +5563,7 @@ async def test_remove_model_cache_prunes_empty_modelscope_directories(
             self._cache_tracker_ref = _Tracker()
             self.address = "127.0.0.1:0"
 
-        async def list_deletable_models(self, model_version):
-            return await WorkerActor.list_deletable_models(self, model_version)
-
-    assert await WorkerActor.confirm_and_remove_model(_Worker(), "glm-image")
+    assert await remove_test_cache(_Worker(), "glm-image")
     assert not model_dir.exists()
     assert models_root.is_dir()
     assert sibling_model.exists() is with_sibling_model
@@ -5657,10 +5611,7 @@ async def test_remove_model_cache_preserves_openmind_hub_root(tmp_path, monkeypa
             self._cache_tracker_ref = _Tracker()
             self.address = "127.0.0.1:0"
 
-        async def list_deletable_models(self, model_version):
-            return await WorkerActor.list_deletable_models(self, model_version)
-
-    assert await WorkerActor.confirm_and_remove_model(_Worker(), "openmind-model")
+    assert await remove_test_cache(_Worker(), "openmind-model")
     assert not model_dir.exists()
     assert openmind_hub_root.is_dir()
     assert openmind_home.is_dir()
@@ -5721,12 +5672,9 @@ async def test_remove_model_cache_tracks_success_when_parent_pruning_fails(
             self._cache_tracker_ref = _Tracker()
             self.address = "127.0.0.1:0"
 
-        async def list_deletable_models(self, model_version):
-            return await WorkerActor.list_deletable_models(self, model_version)
-
     worker = _Worker()
 
-    assert await WorkerActor.confirm_and_remove_model(worker, "prune-failure-model")
+    assert await remove_test_cache(worker, "prune-failure-model")
     assert not cache_dir.exists()
     assert not weights.exists()
     assert snapshot.is_dir()
@@ -5775,14 +5723,11 @@ async def test_remove_model_cache_keeps_targets_used_by_another_cache(
             self._cache_tracker_ref = _Tracker()
             self.address = "127.0.0.1:0"
 
-        async def list_deletable_models(self, model_version):
-            return await WorkerActor.list_deletable_models(self, model_version)
-
     worker = _Worker()
 
-    paths = await WorkerActor.list_deletable_models(worker, "model-awq")
+    paths = WorkerActor._discover_cache_removal_paths("model-awq", str(first_cache))
     assert str(blob) not in paths
-    assert await WorkerActor.confirm_and_remove_model(worker, "model-awq")
+    assert await remove_test_cache(worker, "model-awq")
     assert not first_cache.exists()
     assert blob.exists()
     assert second_link.exists()
@@ -5830,14 +5775,11 @@ async def test_remove_model_cache_keeps_targets_used_by_model_uri(
             self._cache_tracker_ref = _Tracker()
             self.address = "127.0.0.1:0"
 
-        async def list_deletable_models(self, model_version):
-            return await WorkerActor.list_deletable_models(self, model_version)
-
     worker = _Worker()
 
-    paths = await WorkerActor.list_deletable_models(worker, "normal-model")
+    paths = WorkerActor._discover_cache_removal_paths("normal-model", str(normal_cache))
     assert str(blob) not in paths
-    assert await WorkerActor.confirm_and_remove_model(worker, "normal-model")
+    assert await remove_test_cache(worker, "normal-model")
     assert not normal_cache.exists()
     assert blob.exists()
     assert (model_uri_cache / "model.safetensors").exists()
@@ -5900,14 +5842,11 @@ async def test_remove_model_cache_handles_file_copy_fallback(
             self._cache_tracker_ref = _Tracker()
             self.address = "127.0.0.1:0"
 
-        async def list_deletable_models(self, model_version):
-            return await WorkerActor.list_deletable_models(self, model_version)
-
     worker = _Worker()
 
-    paths = await WorkerActor.list_deletable_models(worker, "first-model")
+    paths = WorkerActor._discover_cache_removal_paths("first-model", str(first_cache))
     assert (str(source) not in paths) is with_shared_cache
-    assert await WorkerActor.confirm_and_remove_model(worker, "first-model")
+    assert await remove_test_cache(worker, "first-model")
     assert not first_cache.exists()
     assert source.exists() is with_shared_cache
     if with_shared_cache:
@@ -5975,15 +5914,12 @@ async def test_remove_model_cache_ignores_unmanaged_manifest_paths(
             self._cache_tracker_ref = _Tracker()
             self.address = "127.0.0.1:0"
 
-        async def list_deletable_models(self, model_version):
-            return await WorkerActor.list_deletable_models(self, model_version)
-
     worker = _Worker()
 
-    paths = await WorkerActor.list_deletable_models(worker, "malicious-model")
+    paths = WorkerActor._discover_cache_removal_paths("malicious-model", str(cache_dir))
     assert str(managed_source) in paths
     assert str(unrelated) not in paths
-    assert await WorkerActor.confirm_and_remove_model(worker, "malicious-model")
+    assert await remove_test_cache(worker, "malicious-model")
     assert not cache_dir.exists()
     assert not managed_source.exists()
     assert unrelated.read_text() == "must survive"
@@ -6015,36 +5951,23 @@ async def test_remove_model_uri_cache_only_unlinks_cache_entry(tmp_path, monkeyp
             self._cache_tracker_ref = _Tracker()
             self.address = "127.0.0.1:0"
 
-        async def list_deletable_models(self, model_version):
-            return await WorkerActor.list_deletable_models(self, model_version)
-
     worker = _Worker()
 
-    assert await WorkerActor.confirm_and_remove_model(worker, "local-model")
+    assert await remove_test_cache(worker, "local-model")
     assert not cache_dir.exists()
     assert source.exists()
     assert weights.exists()
 
 
-@pytest.mark.asyncio
-async def test_list_deletable_models_rejects_unmanaged_source(tmp_path, monkeypatch):
+def test_list_deletable_models_rejects_unmanaged_source(tmp_path, monkeypatch):
     cache_root = tmp_path / "cache"
     cache_root.mkdir()
     monkeypatch.setattr(worker_module, "XINFERENCE_CACHE_DIR", str(cache_root))
     source = tmp_path / "flexible-model"
     source.mkdir()
 
-    class _Tracker:
-        async def list_deletable_models(self, model_version, address):
-            return str(source)
-
-    class _Worker:
-        def __init__(self):
-            self._cache_tracker_ref = _Tracker()
-            self.address = "127.0.0.1:0"
-
     with pytest.raises(ValueError, match="outside the Xinference cache directory"):
-        await WorkerActor.list_deletable_models(_Worker(), "flexible-model")
+        WorkerActor._discover_cache_removal_paths("flexible-model", str(source))
 
 
 @pytest.mark.asyncio
@@ -6055,7 +5978,7 @@ async def test_update_cache_status_skips_when_cache_tracker_ref_is_none():
     class _Worker:
         def __init__(self):
             self._cache_tracker_ref = None
-            self.address = "127.0.0.1:0"
+            self.address = "offline-cache-worker"
 
     worker = _Worker()
     await WorkerActor.update_cache_status(

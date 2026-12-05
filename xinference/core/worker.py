@@ -28,6 +28,7 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -35,15 +36,23 @@ import time
 import uuid
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager, nullcontext, suppress
+from contextlib import (
+    ExitStack,
+    asynccontextmanager,
+    contextmanager,
+    nullcontext,
+    suppress,
+)
 from dataclasses import dataclass, field
 from logging import getLogger
 from typing import (
     TYPE_CHECKING,
     Any,
+    AsyncIterator,
     Awaitable,
     Callable,
     Dict,
+    Iterator,
     List,
     Literal,
     Optional,
@@ -103,11 +112,15 @@ from ..model.utils import resolve_download_hub as resolve_model_download_hub
 from ..types import PeftModelConfig
 from ..utils import get_pip_config_args, get_real_path
 from .cache_metadata import (
+    cache_operation_lock,
     get_cached_model_engines,
     get_model_version_infos,
-    tag_model_type,
+    get_other_custom_cache_paths,
+    publish_registered_cache,
+    uncertain_cache_workers,
+    unregister_registered_cache,
 )
-from .cache_tracker import CacheTrackerActor
+from .cache_tracker import CacheDeletionTarget, CacheTrackerActor
 from .control_session import (
     CONTROL_CONTEXT_KEY,
     MODEL_DIAGNOSTIC_RPCS,
@@ -480,6 +493,7 @@ class VirtualEnvUsage:
 _venv_locks: Dict[str, threading.Lock] = {}
 _venv_locks_lock = threading.Lock()
 _SUPERVISOR_INIT_TIMEOUT = 60
+_JUNCTION_TAG = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", -1)
 
 
 def _wait_for_metrics_export_server(
@@ -1272,6 +1286,10 @@ class LaunchInfo(DownloadInfo):
     virtual_env_manager: Optional["VirtualEnvManager"] = None
     # sub pools created for the model
     sub_pools: Optional[List[str]] = None
+
+
+class _CachePathOwnershipError(ValueError):
+    """The paths to remove could not be verified as exclusively owned."""
 
 
 class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
@@ -2907,27 +2925,32 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 and cache_tracker_ref is not self._cache_tracker_ref
             ):
                 return
-            # cache_tracker is on supervisor
-            model_version_infos = get_model_version_infos()
-            await _bounded_control_report(
-                self,
-                "cache_inventory",
-                lambda: xo.wait_for(
-                    cache_tracker_ref.record_model_version(
-                        model_version_infos, self.address
+            async with cache_operation_lock(self.address):
+                model_version_infos = get_model_version_infos()
+                await _bounded_control_report(
+                    self,
+                    "cache_inventory",
+                    lambda: xo.wait_for(
+                        cache_tracker_ref.record_model_version(
+                            model_version_infos, self.address
+                        ),
+                        XINFERENCE_TCP_REQUEST_TIMEOUT,
                     ),
                     XINFERENCE_TCP_REQUEST_TIMEOUT,
-                ),
-                XINFERENCE_TCP_REQUEST_TIMEOUT,
-            )
-            await check_control_session(self)
-            if getattr(self, "_pending_cache_inventory_ref", None) is cache_tracker_ref:
-                self._pending_cache_inventory_ref = None
+                )
+                await check_control_session(self)
+                if (
+                    getattr(self, "_pending_cache_inventory_ref", None)
+                    is cache_tracker_ref
+                ):
+                    self._pending_cache_inventory_ref = None
         except asyncio.CancelledError:
+            uncertain_cache_workers.add(self.address)
             raise
         except ControlSessionRejected:
             raise
         except Exception:
+            uncertain_cache_workers.add(self.address)
             logger.warning(
                 "Failed to record model version info to cache tracker; "
                 "cache management may be degraded",
@@ -3832,13 +3855,20 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
     @log_sync(logger=logger)
     @management_operation
-    async def register_model(self, model_type: str, model: str, persist: bool):
+    async def register_model(
+        self,
+        model_type: str,
+        model: str,
+        persist: bool,
+        *,
+        registration_id: Optional[str] = None,
+    ):
         # TODO: centralized model registrations
         if model_type in self._custom_register_type_to_cls:
             (
                 model_spec_cls,
                 register_fn,
-                unregister_fn,
+                _,
                 generate_fn,
             ) = self._custom_register_type_to_cls[model_type]
             model_spec = model_spec_cls.parse_raw(model)
@@ -3853,40 +3883,75 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             # specific worker via worker_ip.
             if hasattr(model_spec, "is_builtin"):
                 model_spec.is_builtin = False
-            try:
-                register_fn(model_spec, persist)
-            except ValueError as e:
-                raise e
-            except Exception as e:
-                unregister_fn(model_spec.model_name, raise_error=False)
-                raise e
-
-            # cache sync is an auxiliary feature; failure must not roll back
-            # the already-successful register_fn. Guard against _cache_tracker_ref
-            # being None when get_supervisor_ref's core init failed (defensive).
-            try:
-                if self._cache_tracker_ref is not None:
-                    await self._cache_tracker_ref.record_model_version(
-                        tag_model_type(generate_fn(model_spec), model_type),
+            async with cache_operation_lock(self.address):
+                try:
+                    register_fn(model_spec, persist)
+                    await publish_registered_cache(
+                        self._cache_tracker_ref,
                         self.address,
+                        model_type,
+                        model_spec,
+                        generate_fn,
                     )
-            except Exception:
-                logger.warning(
-                    "Failed to record model version for %s after registration; "
-                    "cache management may be degraded",
-                    model_spec.model_name,
-                    exc_info=True,
-                )
+                except (Exception, asyncio.CancelledError):
+                    await finish_before_cancelling(
+                        unregister_registered_cache(
+                            self._cache_tracker_ref,
+                            self.address,
+                            self._custom_register_type_to_cls,
+                            model_type,
+                            model_spec.model_name,
+                            expected_spec=model_spec,
+                            inventory_pending=bool(
+                                getattr(self, "_pending_cache_inventory_ref", None)
+                            ),
+                        )
+                    )
+                    raise
+                if registration_id is not None:
+                    if not hasattr(self, "_cache_registration_attempts"):
+                        self._cache_registration_attempts = {}
+                    self._cache_registration_attempts[
+                        (model_type, model_spec.model_name)
+                    ] = (
+                        registration_id,
+                        model_spec,
+                    )
         else:
             raise ValueError(f"Unsupported model type: {model_type}")
 
     @log_sync(logger=logger)
     @management_operation
-    async def unregister_model(self, model_type: str, model_name: str):
+    async def unregister_model(
+        self, model_type: str, model_name: str, *, registration_id: Optional[str] = None
+    ):
         # TODO: centralized model registrations
         if model_type in self._custom_register_type_to_cls:
-            _, _, unregister_fn, _ = self._custom_register_type_to_cls[model_type]
-            unregister_fn(model_name, False)
+            async with cache_operation_lock(self.address):
+                key = (model_type, model_name)
+                attempts = getattr(self, "_cache_registration_attempts", {})
+                expected_spec = None
+                if registration_id is not None:
+                    attempt = attempts.get(key)
+                    if attempt is None or attempt[0] != registration_id:
+                        return
+                    expected_spec = attempt[1]
+                try:
+                    await finish_before_cancelling(
+                        unregister_registered_cache(
+                            self._cache_tracker_ref,
+                            self.address,
+                            self._custom_register_type_to_cls,
+                            model_type,
+                            model_name,
+                            expected_spec=expected_spec,
+                            inventory_pending=bool(
+                                getattr(self, "_pending_cache_inventory_ref", None)
+                            ),
+                        )
+                    )
+                finally:
+                    attempts.pop(key, None)
         else:
             raise ValueError(f"Unsupported model type: {model_type}")
 
@@ -4676,31 +4741,51 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         return [ability for ability in model_ability if ability != "decision"]
 
     @management_operation
-    async def update_cache_status(self, model_name: str, version_info: Any):
+    async def update_cache_status(
+        self, model_name: str, version_info: Any, model_type: Optional[str] = None
+    ):
         # Defensive: _cache_tracker_ref may be None if get_supervisor_ref's core
         # init failed and cleared all refs. Skip instead of raising AttributeError
         # (which would fail model launch). See list_cached_models.
         if self._cache_tracker_ref is None:
+            uncertain_cache_workers.add(self.address)
             logger.warning(
                 "cache_tracker_ref is None, skipping cache status update for %s",
                 model_name,
             )
             return
-        is_image = isinstance(version_info, list)
-        versions = version_info if is_image else [version_info]
-        for version in versions:
-            if (
-                is_image
-                and (version.get("quantization") or version.get("model_hub"))
-                and not version["cache_status"]
-            ):
-                continue
-            await self._cache_tracker_ref.update_cache_status(
-                self.address,
-                model_name,
-                version["model_version"],
-                version["model_file_location"],
-            )
+        async with cache_operation_lock(self.address):
+            is_batch = isinstance(version_info, list)
+            versions = version_info if is_batch else [version_info]
+            typed = []
+            try:
+                for version in versions:
+                    if (
+                        is_batch
+                        and model_type in (None, "image")
+                        and (version.get("quantization") or version.get("model_hub"))
+                        and not version["cache_status"]
+                    ):
+                        continue
+                    kind = model_type or version.get("model_type")
+                    if kind:
+                        typed.append(
+                            {**version, "model_type": kind, "cache_status": True}
+                        )
+                    else:
+                        await self._cache_tracker_ref.update_cache_status(
+                            self.address,
+                            model_name,
+                            version["model_version"],
+                            version["model_file_location"],
+                        )
+                if typed:
+                    await self._cache_tracker_ref.record_model_version(
+                        {model_name: typed}, self.address
+                    )
+            except (Exception, asyncio.CancelledError):
+                uncertain_cache_workers.add(self.address)
+                raise
 
     @classmethod
     def _create_virtual_env_manager(
@@ -5850,9 +5935,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                                         **model_kwargs,
                                     )
 
-                            model = await asyncio.to_thread(_create_with_redirect)
+                            create = asyncio.to_thread(_create_with_redirect)
                         else:
-                            model = await asyncio.to_thread(
+                            create = asyncio.to_thread(
                                 create_model_instance,
                                 operation_uid,
                                 model_type,
@@ -5866,7 +5951,14 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                                 model_path,
                                 **model_kwargs,
                             )
+                        # Keep the admission entry until the file-producing
+                        # thread exits, even when its caller is cancelled.
+                        model = await finish_before_cancelling(create)
                         succeeded_event.set()
+                    except (Exception, asyncio.CancelledError):
+                        if getattr(self, "_cache_tracker_ref", None) is not None:
+                            uncertain_cache_workers.add(self.address)
+                        raise
                     finally:
                         if original_hf_workers is not None:
                             os.environ["HF_HUB_DOWNLOAD_WORKERS"] = original_hf_workers
@@ -5877,10 +5969,32 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             if upload_progress_task is not None:
                 await upload_progress_task
 
+        family = model.model_family
         projector = model_kwargs.get("multimodal_projector")
+        default_projector = getattr(family, "multimodal_projector", None)
         if projector is not None:
-            model.model_family.multimodal_projector = projector
-        await self.update_cache_status(model_name, model.model_family.to_version_info())
+            family.multimodal_projector = projector
+        try:
+            version_info = family.to_version_info()
+            if model_type == "LLM":
+                # A model-only download or local projector shares the weight cache
+                # of the variants already declared by the selected spec.
+                spec = family.model_specs[0]
+                projectors = getattr(spec, "multimodal_projectors", None) or (
+                    default_projector,
+                )
+                if projector not in projectors:
+                    version_info = [
+                        {**version_info, "multimodal_projector": name}
+                        for name in projectors
+                    ]
+            await self.update_cache_status(
+                model_name, version_info, model_type=model_type
+            )
+        except (Exception, asyncio.CancelledError):
+            if getattr(self, "_cache_tracker_ref", None) is not None:
+                uncertain_cache_workers.add(self.address)
+            raise
         logger.debug(
             "Model files prepared: request_id=%s, operation_uid=%s",
             request_id,
@@ -8661,31 +8775,57 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 current = next_parent
         return True
 
-    async def list_deletable_models(self, model_version: str) -> List[str]:
-        # Defensive: see list_cached_models for rationale.
-        if self._cache_tracker_ref is None:
-            logger.warning(
-                "cache_tracker_ref is None, returning empty deletable model list"
-            )
-            return []
-        paths: Set[str] = set()
-        path = await self._cache_tracker_ref.list_deletable_models(
-            model_version, self.address
-        )
-        if not path:
-            return []
+    async def list_deletable_models(
+        self,
+        model_version: str,
+        *,
+        expected_target: Optional[CacheDeletionTarget] = None,
+    ) -> List[str]:
+        if expected_target is None or expected_target[2] != model_version:
+            raise ValueError("Cache preview requires an expected owner and path.")
+        async with WorkerActor._cache_removal_plan(
+            self, expected_target, preview=True
+        ) as (paths, _):
+            return paths
 
+    @staticmethod
+    def _is_cache_junction(path: str) -> bool:
+        if os.name != "nt":
+            return False
+        try:
+            return getattr(os.lstat(path), "st_reparse_tag", 0) == _JUNCTION_TAG
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+
+    @staticmethod
+    def _cache_removal_entry(path: str) -> str:
         path = os.path.abspath(path)
         cache_root = os.path.abspath(XINFERENCE_CACHE_DIR)
-        if path == cache_root or not WorkerActor._is_path_within(path, cache_root):
+        real_root = os.path.normcase(os.path.realpath(cache_root))
+        entry = os.path.normcase(
+            os.path.join(
+                os.path.realpath(os.path.dirname(path)), os.path.basename(path)
+            )
+        )
+        if (
+            entry == real_root
+            or not WorkerActor._is_path_within(entry, real_root)
+            or not WorkerActor._is_path_within(path, cache_root)
+        ):
             raise ValueError(
                 f"Refusing to delete model path outside the Xinference cache "
                 f"directory: {path}"
             )
+        return path
+
+    @staticmethod
+    def _discover_cache_removal_paths(model_version: str, path: str) -> List[str]:
+        paths: Set[str] = set()
+        path = WorkerActor._cache_removal_entry(path)
 
         # A root link represents a user-provided ``model_uri``. Remove only the
         # cache entry; deleting its target would destroy the user's source model.
-        if os.path.islink(path):
+        if os.path.islink(path) or WorkerActor._is_cache_junction(path):
             paths.add(path)
         elif os.path.isfile(path):
             paths.add(path)
@@ -8741,7 +8881,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     continue
                 draft_path = os.path.join(parent_dir, entry)
                 paths.add(draft_path)
-                if os.path.islink(draft_path):
+                if os.path.islink(draft_path) or WorkerActor._is_cache_junction(
+                    draft_path
+                ):
                     # a snapshot-style drafter: the link itself is all we own
                     continue
                 for root, _dirs, files in os.walk(draft_path):
@@ -8752,90 +8894,273 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         # Xinference cache parent so a model_uri target is never traversed or
         # removed. Known Wan MLX entries always include the lock path, even if
         # it does not exist yet, closing the discovery-to-acquisition window.
+        conversion_lock_path = WorkerActor._wan_conversion_lock_path(
+            model_version, path
+        )
+        if conversion_lock_path:
+            converted_path = conversion_lock_path[: -len(".lock")]
+            if os.path.lexists(converted_path):
+                paths.add(converted_path)
+            paths.add(conversion_lock_path)
+
+        return list(paths)
+
+    @staticmethod
+    def _wan_conversion_lock_path(model_version: str, path: str) -> Optional[str]:
         converted_path = f"{path}.mlx-video"
         conversion_lock_path = f"{converted_path}.lock"
         is_wan_mlx_cache = model_version.lower().startswith(
             "wan"
         ) and model_version.lower().endswith("-mlx")
         if (
-            WorkerActor._is_path_within(converted_path, cache_root)
-            and WorkerActor._is_path_within(conversion_lock_path, cache_root)
+            WorkerActor._is_path_within(converted_path, XINFERENCE_CACHE_DIR)
+            and WorkerActor._is_path_within(conversion_lock_path, XINFERENCE_CACHE_DIR)
             and (
                 is_wan_mlx_cache
                 or os.path.lexists(converted_path)
                 or os.path.lexists(conversion_lock_path)
             )
         ):
-            if os.path.lexists(converted_path):
-                paths.add(converted_path)
-            # Include the producer lock even if a concurrent conversion only
-            # created its output after the existence check above.
-            paths.add(conversion_lock_path)
+            return conversion_lock_path
+        return None
 
-        return list(paths)
+    @asynccontextmanager
+    async def _cache_deletion_guard(self, model_version: str) -> AsyncIterator[None]:
+        guard = cache_operation_lock(self.address)
+        admission = (
+            getattr(self, "_download_artifact_cleanup_lock", None) or asyncio.Lock()
+        )
+        if guard.locked() or admission.locked():
+            raise ValueError(f"Cache operations are active on {self.address}.")
+        async with admission, guard:
+            if getattr(self, "_cache_uid_to_download_info", None) or getattr(
+                self, "_model_uid_launching_guard", None
+            ):
+                raise ValueError(f"Cache producers are active on {self.address}.")
+            if (
+                self.address in uncertain_cache_workers
+                or getattr(self, "_pending_cache_inventory_ref", None)
+                or self._cache_tracker_ref is None
+            ):
+                raise ValueError(
+                    f"Cache ownership for {model_version!r} is uncertain on {self.address}."
+                )
+            yield
 
-    @management_operation
-    async def confirm_and_remove_model(self, model_version: str) -> bool:
-        from contextlib import AsyncExitStack
+    @staticmethod
+    def _cache_path_dependencies(path: pathlib.Path) -> Iterator[pathlib.Path]:
+        """Yield each link traversed by a cache path and the final entry."""
+        resolved = pathlib.Path(path.anchor)
+        remaining = path.parts[1:]
+        followed: Set[Tuple[str, Tuple[str, ...]]] = set()
+        while remaining:
+            component, *tail = remaining
+            remaining = tuple(tail)
+            if component == "..":
+                resolved = resolved.parent
+                continue
+            entry = resolved / component
+            try:
+                info = entry.lstat()
+            except (FileNotFoundError, NotADirectoryError):
+                resolved = entry
+                continue
+            if (
+                stat.S_ISLNK(info.st_mode)
+                or getattr(info, "st_reparse_tag", 0) == _JUNCTION_TAG
+            ):
+                state = (str(entry), remaining)
+                if state in followed or len(followed) >= 40:
+                    raise OSError(f"Cannot resolve cache link {entry}")
+                followed.add(state)
+                yield entry
+                target = entry.parent / entry.readlink()
+                resolved = pathlib.Path(target.anchor)
+                remaining = target.parts[1:] + remaining
+            else:
+                resolved = entry
+        yield resolved
 
-        # Defensive: see list_cached_models for rationale.
-        if self._cache_tracker_ref is None:
-            logger.warning("cache_tracker_ref is None, cannot confirm and remove model")
+    @staticmethod
+    def _cache_paths_overlap(paths: List[str], others: List[str]) -> bool:
+        if not others:
             return False
+
+        def identity(path: pathlib.Path):
+            try:
+                info = path.lstat()
+            except (FileNotFoundError, NotADirectoryError):
+                return str(path)
+            if info.st_ino and (info.st_nlink == 1 or stat.S_ISDIR(info.st_mode)):
+                return info.st_dev, info.st_ino
+
+            # A hard link shares its inode with other names. The filesystem
+            # lookup above establishes that this spelling resolves to an entry.
+            # Prefer the actual enumerated name, including on case-sensitive
+            # directories that contain two spellings of the same file.
+            parent = path.parent.stat()
+            with os.scandir(path.parent) as entries:
+                names = [
+                    entry.name for entry in entries if entry.inode() == info.st_ino
+                ]
+            if path.name in names:
+                name = path.name
+            else:
+                aliases = [
+                    name for name in names if name.casefold() == path.name.casefold()
+                ]
+                candidates = aliases or names
+                if len(candidates) != 1:
+                    raise OSError(f"Cannot identify cache directory entry {path}")
+                name = candidates[0]
+            return parent.st_dev, parent.st_ino, name
+
+        # Resolve parents, but use the identity of each entry we actually unlink.
+        # Independent links to one source are safe to remove independently.
+        entries = [
+            pathlib.Path(os.path.realpath(os.path.dirname(p))) / os.path.basename(p)
+            for p in paths
+        ]
+        removing = {identity(entry) for entry in entries}
+        affected = removing | {
+            identity(parent) for entry in entries for parent in entry.parents
+        }
+        for path in others:
+            for entry in WorkerActor._cache_path_dependencies(
+                pathlib.Path(path).absolute()
+            ):
+                if identity(entry) in affected or any(
+                    identity(parent) in removing for parent in entry.parents
+                ):
+                    return True
+        return False
+
+    async def _check_cache_ownership(
+        self, target: CacheDeletionTarget, paths: List[str]
+    ):
+        try:
+            others = await self._cache_tracker_ref.get_other_cache_paths(
+                self.address, target
+            )
+        except AttributeError as exc:
+            if "has no attribute 'get_other_cache_paths'" not in str(exc):
+                raise
+            raise ValueError(
+                "The cache tracker cannot verify cache ownership."
+            ) from exc
+        try:
+            declared_paths = get_other_custom_cache_paths(
+                getattr(self, "_custom_register_type_to_cls", {}), target[0], target[1]
+            )
+            shared = WorkerActor._cache_paths_overlap(
+                [target[3], *paths], [*others, *declared_paths]
+            )
+        except (OSError, ValueError) as exc:
+            raise _CachePathOwnershipError(
+                f"Cannot verify cache paths on {self.address}: {exc}"
+            ) from exc
+        if shared:
+            raise _CachePathOwnershipError(
+                f"Cache files for {target[2]!r} have another owner on {self.address}."
+            )
+
+    @asynccontextmanager
+    async def _cache_removal_plan(
+        self,
+        target: CacheDeletionTarget,
+        *,
+        preview: bool,
+    ) -> AsyncIterator[Tuple[List[str], Set[str]]]:
+        from filelock import lock_descriptor
+
         from ..model.video.cache_manager import PHAI_M1_VARIANTS, phai_m1_base_lock_path
 
-        result = False
-        async with AsyncExitStack() as stack:
+        model_version = target[2]
+        async with WorkerActor._cache_deletion_guard(self, model_version):
+            path = WorkerActor._cache_removal_entry(target[3])
+            locks: Set[str] = set()
             if model_version in {f"Phai-M1-{variant}" for variant in PHAI_M1_VARIANTS}:
-                from filelock import AsyncFileLock
-
                 from ..model.video.ltx25_checkpoint import LTX25_MODEL_SOURCES
 
                 cache_root = pathlib.Path(XINFERENCE_CACHE_DIR) / "v2"
-                # Decide which files are exclusive while no other Phai cache can
-                # add a reference to the shared base or migrate its old view.
-                for hub in sorted(LTX25_MODEL_SOURCES):
-                    await stack.enter_async_context(
-                        AsyncFileLock(
-                            phai_m1_base_lock_path(cache_root, hub),
-                            preserve_lock_file=True,
-                        )
-                    )
-            result = await WorkerActor._confirm_and_remove_model_files(
-                self, model_version
+                locks.update(
+                    str(phai_m1_base_lock_path(cache_root, hub))
+                    for hub in LTX25_MODEL_SOURCES
+                )
+            conversion_lock = WorkerActor._wan_conversion_lock_path(model_version, path)
+            if conversion_lock:
+                locks.add(conversion_lock)
+
+            # Match the producer's native file lock. Preview leaves even the
+            # contents of an existing lock untouched. Removal creates missing
+            # locks without truncating them and retains their directory entries.
+            flags = (
+                os.O_RDWR | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
             )
-        return result
+            with ExitStack() as stack:
+                for lock_path in sorted(locks):
+                    try:
+                        if not preview:
+                            os.makedirs(os.path.dirname(lock_path), exist_ok=True)
+                        try:
+                            info = os.lstat(lock_path)
+                        except FileNotFoundError:
+                            if preview:
+                                continue
+                            fd = os.open(
+                                lock_path, flags | os.O_CREAT | os.O_EXCL, 0o644
+                            )
+                        else:
+                            reparse_tag: int = getattr(info, "st_reparse_tag", 0)
+                            if not stat.S_ISREG(info.st_mode) or reparse_tag:
+                                raise ValueError(
+                                    f"Invalid cache producer lock: {lock_path}"
+                                )
+                            fd = os.open(lock_path, flags)
+                        stack.callback(os.close, fd)
+                        if not os.path.samestat(os.fstat(fd), os.lstat(lock_path)):
+                            raise ValueError(
+                                f"Cache producer lock changed: {lock_path}"
+                            )
+                        acquired = lock_descriptor(fd, blocking=False)
+                    except OSError as exc:
+                        raise ValueError(
+                            f"Cannot verify cache producer locks on {self.address}: {exc}"
+                        ) from exc
+                    if not acquired:
+                        raise ValueError(
+                            f"Cache producers are active on {self.address}."
+                        )
+                paths = WorkerActor._discover_cache_removal_paths(model_version, path)
+                if conversion_lock is None and f"{path}.mlx-video.lock" in paths:
+                    raise ValueError(f"Cache producers are active on {self.address}.")
+                await WorkerActor._check_cache_ownership(self, target, paths)
+                yield paths, locks
 
-    async def _confirm_and_remove_model_files(self, model_version: str) -> bool:
-        paths = await self.list_deletable_models(model_version)
-
-        # Coordinate with Wan conversion using the producer's exact FileLock.
-        # Lock paths are added even when absent so a conversion cannot start in
-        # the gap between discovery and deletion. The zero-byte lock inode is
-        # intentionally retained after release: unlinking it permits old and new
-        # acquirers to lock different inodes and defeats cross-process exclusion.
-        from filelock import FileLock
-
-        conversion_lock_paths = sorted(
-            path for path in paths if path.endswith(".mlx-video.lock")
-        )
-        conversion_locks = [
-            FileLock(path, preserve_lock_file=True) for path in conversion_lock_paths
-        ]
-        acquired_conversion_locks = []
+    @management_operation
+    async def confirm_and_remove_model(
+        self,
+        model_version: str,
+        *,
+        expected_target: Optional[CacheDeletionTarget] = None,
+    ) -> bool:
+        if expected_target is None or expected_target[2] != model_version:
+            logger.warning("Cache deletion requires an expected owner and path")
+            return False
         try:
-            for conversion_lock in conversion_locks:
-                await asyncio.to_thread(conversion_lock.acquire)
-                acquired_conversion_locks.append(conversion_lock)
-        except BaseException:
-            for conversion_lock in reversed(acquired_conversion_locks):
-                await asyncio.to_thread(conversion_lock.release)
-            raise
-        for lock_path in conversion_lock_paths:
-            converted_path = lock_path[: -len(".lock")]
-            if os.path.lexists(converted_path):
-                paths.append(converted_path)
+            async with WorkerActor._cache_removal_plan(
+                self, expected_target, preview=False
+            ) as (paths, locks):
+                return await WorkerActor._confirm_and_remove_model_files(
+                    self, expected_target, [path for path in paths if path not in locks]
+                )
+        except _CachePathOwnershipError as exc:
+            logger.warning("%s", exc)
+            return False
 
+    async def _confirm_and_remove_model_files(
+        self, target: CacheDeletionTarget, paths: List[str]
+    ) -> bool:
         # Remember managed download parents before deleting their files. They are
         # pruned with ``rmdir`` afterwards, so non-empty/shared directories stop
         # the walk naturally and each Hub root itself is always preserved.
@@ -8855,48 +9180,40 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             is_directory = not os.path.islink(path) and os.path.isdir(path)
             return is_directory, -path.count(os.sep)
 
-        try:
-            for path in sorted(
-                (path for path in paths if path not in conversion_lock_paths),
-                key=_deletion_order,
-            ):
-                try:
-                    if os.path.islink(path):
-                        os.unlink(path)
-                    elif os.path.isfile(path):
-                        os.remove(path)
-                    elif os.path.isdir(path):
-                        path_abs = os.path.abspath(path)
-                        managed_roots = (
-                            os.path.abspath(XINFERENCE_CACHE_DIR),
-                            os.path.abspath(XINFERENCE_TENSORIZER_DIR),
-                        )
-                        if any(path_abs == root for root in managed_roots) or not any(
-                            WorkerActor._is_path_within(path_abs, root)
-                            for root in managed_roots
-                        ):
-                            logger.error(
-                                f"Refusing to delete unmanaged directory: {path}"
-                            )
-                            return False
-                        shutil.rmtree(path)
-                    else:
-                        logger.debug(f"{path} is not a valid path.")
-                except FileNotFoundError:
-                    # A parent directory or a concurrent cleanup already removed it.
-                    continue
-                except Exception as e:
-                    logger.error(f"Fail to delete {path} with error:{e}.")  # noqa: E231
-                    return False
-        finally:
-            for conversion_lock in reversed(conversion_locks):
-                await asyncio.to_thread(conversion_lock.release)
-
+        for path in sorted(paths, key=_deletion_order):
+            try:
+                if os.path.islink(path):
+                    os.unlink(path)
+                elif WorkerActor._is_cache_junction(path):
+                    os.rmdir(path)
+                elif os.path.isfile(path):
+                    os.remove(path)
+                elif os.path.isdir(path):
+                    path_abs = os.path.abspath(path)
+                    managed_roots = (
+                        os.path.abspath(XINFERENCE_CACHE_DIR),
+                        os.path.abspath(XINFERENCE_TENSORIZER_DIR),
+                    )
+                    if any(path_abs == root for root in managed_roots) or not any(
+                        WorkerActor._is_path_within(path_abs, root)
+                        for root in managed_roots
+                    ):
+                        logger.error(f"Refusing to delete unmanaged directory: {path}")
+                        return False
+                    shutil.rmtree(path)
+                else:
+                    logger.debug(f"{path} is not a valid path.")
+            except FileNotFoundError:
+                # A parent directory or a concurrent cleanup already removed it.
+                continue
+            except Exception as e:
+                logger.error(f"Fail to delete {path} with error:{e}.")  # noqa: E231
+                return False
         if not WorkerActor._prune_empty_download_dirs(download_parent_dirs):
             return False
 
-        await self._cache_tracker_ref.confirm_and_remove_model(
-            model_version, self.address
+        await finish_before_cancelling(
+            self._cache_tracker_ref.remove_cache_location(self.address, target)
         )
         return True
 

@@ -31,6 +31,7 @@ from PIL import Image
 
 from ....core.exceptions import InvalidModelRequestError
 from ....core.replica_load import EngineLoad
+from ....core.tests.test_cache_removal import remove_test_cache
 from .. import BUILTIN_IMAGE_MODELS, _install
 from ..engine import VLLMImageModel
 from ..engine import platform as engine_platform
@@ -940,7 +941,6 @@ async def test_minimax_cache_lifecycle(
     )
     worker.update_cache_status = partial(WorkerActor.update_cache_status, worker)
     worker._download_model_files = partial(WorkerActor._download_model_files, worker)
-    worker.list_deletable_models = partial(WorkerActor.list_deletable_models, worker)
 
     def register_inventory():
         tracker = CacheTrackerActor()
@@ -956,6 +956,7 @@ async def test_minimax_cache_lifecycle(
                 method: AsyncMock(side_effect=getattr(tracker, method))
                 for method in (
                     "update_cache_status",
+                    "record_model_version",
                     "list_cached_models",
                     "list_deletable_models",
                     "confirm_and_remove_model",
@@ -1040,12 +1041,14 @@ async def test_minimax_cache_lifecycle(
         if switch_hub
         else engine_files[removed_engine] - engine_files[retained_engine]
     )
-    deletable = await worker.list_deletable_models(removed_version)
+    deletable = WorkerActor._discover_cache_removal_paths(
+        removed_version, expected[removed_version][1]
+    )
     assert set(deletable) == {
         expected[removed_version][1],
         *(str(snapshots[removed_hub] / filename) for filename in removable_files),
     }
-    assert await WorkerActor.confirm_and_remove_model(worker, removed_version)
+    assert await remove_test_cache(worker, removed_version)
     assert not (cache_root / "v2" / removed_version).exists()
     for filename in removable_files:
         assert not (snapshots[removed_hub] / filename).exists()

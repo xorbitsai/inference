@@ -14,8 +14,12 @@
 
 # CI: linux
 
+import asyncio
+import os
 from copy import deepcopy
+from functools import partial
 from importlib import import_module
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -24,6 +28,8 @@ import pytest
 from ..._model_catalog import model_package_name
 from .. import worker as worker_module
 from ..worker import WorkerActor
+from .test_cache_removal import cache_cluster as cache_cluster
+from .test_cache_removal import cache_locations, cache_row, make_cache_link
 
 
 async def cached_models(monkeypatch, entries, engines):
@@ -493,7 +499,7 @@ def model_version_catalog(monkeypatch):
             module,
             getter,
             lambda category=category: {
-                category: [
+                "rerank" if category == "image" else category: [
                     {
                         "model_version": category,
                         "cache_status": False,
@@ -518,7 +524,9 @@ async def test_worker_discovery_records_types_for_every_model_category(
     versions, address = tracker.record_model_version.call_args.args
     assert address == "worker"
     assert {
-        key: value[0]["model_type"] for key, value in versions.items()
+        row["model_version"]: row["model_type"]
+        for rows in versions.values()
+        for row in rows
     } == model_version_catalog
 
 
@@ -544,8 +552,368 @@ async def test_supervisor_initial_discovery_records_every_category(
     versions, address = tracker.record_model_version.call_args.args
     assert address == (service_address or "supervisor")
     assert {
-        key: value[0]["model_type"] for key, value in versions.items()
+        row["model_version"]: row["model_type"]
+        for rows in versions.values()
+        for row in rows
     } == model_version_catalog
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("publication_fails", [False, True])
+async def test_real_image_registration_sharing_rerank_cache(
+    tmp_path, monkeypatch, cache_cluster, publication_fails
+):
+    from ... import constants
+    from ...model import cache_manager
+    from ...model.image import (
+        CustomImageModelFamilyV2,
+        generate_image_description,
+        get_user_defined_images,
+        register_image,
+        unregister_image,
+    )
+
+    supervisor, tracker, make_worker = cache_cluster
+    selected = make_worker(str(tmp_path))
+    name = "shared-rerank-image-cache"
+    monkeypatch.setattr(constants, "XINFERENCE_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(constants, "XINFERENCE_MODEL_DIR", str(tmp_path / "models"))
+    image = CustomImageModelFamilyV2(
+        model_name=name,
+        model_family="stable_diffusion",
+        cache_name=name,
+    )
+    entry = Path(cache_manager.CacheManager(image).get_cache_dir())
+    entry.parent.mkdir(parents=True, exist_ok=True)
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "weights").write_text("reranker", encoding="utf-8")
+    make_cache_link(entry, source)
+    address = selected.address
+    tracker.record_model_version({name: [cache_row(entry, version=name)]}, address)
+    selected._custom_register_type_to_cls = {
+        "image": (
+            CustomImageModelFamilyV2,
+            register_image,
+            unregister_image,
+            generate_image_description,
+        )
+    }
+    ref = selected._cache_tracker_ref
+    if publication_fails:
+        ref.record_model_version.side_effect = RuntimeError("tracker unavailable")
+    try:
+        await WorkerActor.register_model(selected, "image", image.json(), True)
+        assert any(f.model_name == name for f in get_user_defined_images())
+        if publication_fails:
+            ref.record_model_version.side_effect = tracker.record_model_version
+            await WorkerActor._record_model_versions_best_effort(selected, ref)
+            with pytest.raises(ValueError, match="ownership.*uncertain"):
+                await supervisor.confirm_and_remove_model(name)
+        else:
+            supervisor._custom_register_type_to_cls = (
+                selected._custom_register_type_to_cls
+            )
+            supervisor._shared_worker_address = None
+            supervisor._service_address = address
+            supervisor._shares_model_registry = (
+                lambda worker_address: worker_address == address
+            )
+            await supervisor.unregister_model("image", name)
+            assert not any(f.model_name == name for f in get_user_defined_images())
+            assert not (tmp_path / "models" / "v2" / "image" / f"{name}.json").exists()
+        assert (entry / "weights").read_text(encoding="utf-8") == "reranker"
+        assert cache_locations(tracker, address) == {(name, "rerank", name, str(entry))}
+    finally:
+        if any(f.model_name == name for f in get_user_defined_images()):
+            unregister_image(name)
+
+
+@pytest.fixture
+def custom_image_cluster(cache_cluster, tmp_path, monkeypatch):
+    from ... import constants
+    from ...model.image import (
+        CustomImageModelFamilyV2,
+        generate_image_description,
+        register_image,
+        unregister_image,
+    )
+
+    supervisor, tracker, make_worker = cache_cluster
+    selected = make_worker("image-worker")
+    name = "custom-cache-registration"
+    handlers = (
+        CustomImageModelFamilyV2,
+        register_image,
+        unregister_image,
+        generate_image_description,
+    )
+    selected._custom_register_type_to_cls = {"image": handlers}
+    selected.register_model = partial(WorkerActor.register_model, selected)
+    selected.unregister_model = partial(WorkerActor.unregister_model, selected)
+    supervisor._custom_register_type_to_cls = {"image": handlers}
+    supervisor._shared_worker_address = None
+    supervisor._service_address = "supervisor"
+    supervisor._shares_model_registry = lambda address: False
+
+    monkeypatch.setattr(constants, "XINFERENCE_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(constants, "XINFERENCE_MODEL_DIR", str(tmp_path / "models"))
+    spec = CustomImageModelFamilyV2(model_name=name, model_family="stable_diffusion")
+    try:
+        yield supervisor, tracker, selected, spec
+    finally:
+        unregister_image(name, raise_error=False)
+
+
+@pytest.mark.asyncio
+async def test_flexible_unregister_preserves_source_link(
+    tmp_path, custom_image_cluster
+):
+    from ...model.flexible.core import (
+        FlexibleModelSpec,
+        generate_flexible_model_description,
+    )
+    from ...model.flexible.custom import (
+        register_flexible_model,
+        unregister_flexible_model,
+    )
+
+    _, tracker, worker, _ = custom_image_cluster
+    source = tmp_path / "source"
+    source.mkdir()
+    link = tmp_path / "user-link"
+    make_cache_link(link, source)
+    spec = FlexibleModelSpec(
+        model_name="custom-flex", model_uri=str(link), launcher="test"
+    )
+    worker._custom_register_type_to_cls["flexible"] = (
+        FlexibleModelSpec,
+        register_flexible_model,
+        unregister_flexible_model,
+        generate_flexible_model_description,
+    )
+    try:
+        await worker.register_model("flexible", spec.json(), False)
+        await worker.unregister_model("flexible", spec.model_name)
+        assert link.samefile(source)
+        assert tracker.get_model_versions(spec.model_name) == []
+    finally:
+        unregister_flexible_model(spec.model_name, raise_error=False)
+
+
+@pytest.mark.asyncio
+async def test_unregistration_cannot_erase_registration_before_remote_reply(
+    tmp_path, custom_image_cluster
+):
+    supervisor, tracker, worker, spec = custom_image_cluster
+    name = spec.model_name
+    checkpoint = tmp_path / "v2" / name
+    checkpoint.parent.mkdir(exist_ok=True)
+    checkpoint.write_text("shared checkpoint", encoding="utf-8")
+    tracker.record_model_version(
+        {name: [cache_row(checkpoint, version=name)]}, worker.address
+    )
+    await worker.register_model("image", spec.json(), False)
+
+    async def unregister_then_reregister(model_type, model_name):
+        await WorkerActor.unregister_model(worker, model_type, model_name)
+        await worker.register_model("image", spec.json(), False)
+
+    worker.unregister_model = unregister_then_reregister
+    # The coordinator has a different registry from the remote worker.
+    schema, register, _, generate = supervisor._custom_register_type_to_cls["image"]
+    supervisor._custom_register_type_to_cls["image"] = (
+        schema,
+        register,
+        lambda *_: None,
+        generate,
+    )
+    await supervisor.unregister_model("image", name)
+
+    before = cache_locations(tracker, worker.address)
+    preview = tracker.list_deletable_models(name, worker.address)
+    try:
+        result = await supervisor.confirm_and_remove_model(name)
+    except ValueError as exc:
+        assert "multiple owners" in str(exc)
+    else:
+        pytest.fail(
+            f"DELETE returned {result}, tracker target={preview!r}, "
+            f"owners before DELETE={before}, checkpoint exists={checkpoint.exists()}"
+        )
+    assert before == {
+        (name, "image", name, str(checkpoint)),
+        (name, "rerank", name, str(checkpoint)),
+    }
+    worker.confirm_and_remove_model.assert_not_awaited()
+    assert checkpoint.read_text(encoding="utf-8") == "shared checkpoint"
+
+
+@pytest.mark.asyncio
+async def test_cancelled_unregister_finishes_tracker_cleanup_under_guard(
+    monkeypatch, custom_image_cluster
+):
+    from ..cache_metadata import cache_operation_lock
+
+    _, tracker, worker, spec = custom_image_cluster
+    await worker.register_model("image", spec.json(), True)
+    entered, release = asyncio.Event(), asyncio.Event()
+    guard = cache_operation_lock(worker.address)
+
+    async def retire(address, name, kind):
+        entered.set()
+        await release.wait()
+        assert guard.locked()
+        tracker.unregister_worker_model_version(address, name, kind)
+
+    monkeypatch.setattr(
+        worker._cache_tracker_ref,
+        "unregister_worker_model_version",
+        retire,
+        raising=False,
+    )
+    task = asyncio.create_task(worker.unregister_model("image", spec.model_name))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert guard.locked()
+        assert not task.done()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not tracker.get_model_versions(spec.model_name, "image")
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_registration_rollback_clears_only_the_installed_declaration(
+    custom_image_cluster,
+):
+    supervisor, tracker, _, spec = custom_image_cluster
+    supervisor.get_model_registration = AsyncMock(side_effect=ValueError("not found"))
+    name = spec.model_name
+    other = cache_row("/other/checkpoint", "image", name + "-other")
+    tracker.record_model_version({name: [other]}, "other")
+    supervisor._sync_register_model = AsyncMock(side_effect=RuntimeError("sync failed"))
+    with pytest.raises(RuntimeError, match="sync failed"):
+        await supervisor.register_model("image", spec.json(), False)
+    rows = tracker.get_model_versions(name)
+    assert [(row["model_version"], row["model_file_location"]) for row in rows] == [
+        (name + "-other", {"other": "/other/checkpoint"})
+    ]
+
+
+@pytest.mark.asyncio
+async def test_worker_rollback_preserves_a_reinstalled_registration(
+    custom_image_cluster,
+):
+    supervisor, tracker, first, spec = custom_image_cluster
+    name = spec.model_name
+
+    async def fail_after_reinstall(*args, **kwargs):
+        await first.unregister_model("image", name)
+        await first.register_model("image", spec.json(), False)
+        raise RuntimeError("sync failed")
+
+    second = SimpleNamespace(
+        register_model=fail_after_reinstall, unregister_model=AsyncMock()
+    )
+    supervisor._worker_address_to_worker["failing-worker"] = second
+    with pytest.raises(RuntimeError, match="sync failed"):
+        await supervisor._sync_register_model("image", spec.json(), False, name)
+    from ...model.image import get_user_defined_images
+
+    assert any(model.model_name == name for model in get_user_defined_images())
+    second.unregister_model.assert_awaited_once()
+    assert tracker.get_model_version_count(name) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "sharing",
+    ["exclusive", "shared", "dependent-uri", "controlnet-entry", "controlnet-uri"],
+)
+async def test_reregister_model_uri_uses_canonical_cache_entry(
+    tmp_path, monkeypatch, custom_image_cluster, sharing
+):
+    from ...model.image import register_image, unregister_image
+    from ...model.image.cache_manager import ImageCacheManager
+
+    supervisor, tracker, worker, spec = custom_image_cluster
+    shared = sharing != "exclusive"
+    first, second = tmp_path / "first-source", tmp_path / "second-source"
+    for source in (first, second):
+        source.mkdir()
+        (source / "weights").write_bytes(source.name.encode())
+    spec.model_uri = str(first)
+    if sharing.startswith("controlnet-"):
+        spec.model_format = "diffusers"
+    cache_entry = Path(ImageCacheManager(spec).get_cache_dir())
+    cache_entry.parent.mkdir(exist_ok=True)
+
+    def link_source(source, path):
+        make_cache_link(Path(path), Path(source))
+        return path
+
+    # Exercise link semantics on Windows even when symlink privilege is unavailable.
+    monkeypatch.setattr("xinference.model.utils.link_model_uri", link_source)
+    assert ImageCacheManager(spec).cache() == str(cache_entry)
+    if shared:
+        # A second live registration has a claim even before it publishes.
+        other = spec.copy(update={"model_name": "another-image"})
+        if sharing.startswith("controlnet-"):
+            control = spec.copy(update={"model_name": "another-control"})
+            if sharing == "controlnet-entry":
+                control.cache_name = spec.model_name
+            else:
+                control.model_uri = str(cache_entry)
+            other.controlnet = [control]
+        elif sharing == "dependent-uri":
+            other.model_uri = str(cache_entry)
+        else:
+            other.cache_name = spec.model_name
+        register_image(other, False)
+
+    try:
+        name = spec.model_name
+        await worker.register_model("image", spec.json(), False)
+        await worker.unregister_model("image", name)
+        assert os.path.lexists(cache_entry) is shared
+        assert not cache_locations(tracker, worker.address)
+        spec.model_uri = str(second)
+        await worker.register_model("image", spec.json(), False)
+        manager = ImageCacheManager(spec)
+        assert manager.get_cache_dir() == manager.cache() == str(cache_entry)
+        assert cache_entry.samefile(first if shared else second)
+        await WorkerActor.update_cache_status(
+            worker, name, spec.to_version_info(), model_type="image"
+        )
+        target = (name, "image", name, str(cache_entry))
+        assert cache_locations(tracker, worker.address) == {target}
+        if shared:
+            with pytest.raises(ValueError, match="another owner"):
+                await supervisor.list_deletable_models(name)
+            with pytest.raises(ValueError, match="another owner"):
+                await supervisor.confirm_and_remove_model(name)
+            worker.confirm_and_remove_model.assert_not_awaited()
+            assert not await WorkerActor.confirm_and_remove_model(
+                worker, name, expected_target=target
+            )
+            assert cache_entry.samefile(first)
+            assert cache_locations(tracker, worker.address) == {target}
+        else:
+            assert await supervisor.list_deletable_models(name) == [str(cache_entry)]
+            assert await supervisor.confirm_and_remove_model(name)
+            assert not os.path.lexists(cache_entry)
+            assert not cache_locations(tracker, worker.address)
+        assert (first / "weights").read_bytes() == b"first-source"
+        assert (second / "weights").read_bytes() == b"second-source"
+    finally:
+        if shared:
+            unregister_image("another-image")
 
 
 @pytest.mark.asyncio
