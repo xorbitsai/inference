@@ -1057,14 +1057,21 @@ def symlink_local_file(path: str, local_dir: str, relpath: str) -> str:
 
 
 def create_symlink(
-    download_dir: str, cache_dir: str, allow_patterns: Optional[List[str]] = None
+    download_dir: str,
+    cache_dir: str,
+    allow_patterns: Optional[List[str]] = None,
+    ignore_patterns: Optional[List[str]] = None,
 ):
     for subdir, _, files in os.walk(download_dir):
         for file in files:
             relpath = os.path.relpath(os.path.join(subdir, file), download_dir)
+            posix_relpath = Path(relpath).as_posix()
             if allow_patterns is not None and not any(
-                fnmatchcase(Path(relpath).as_posix(), pattern)
-                for pattern in allow_patterns
+                fnmatchcase(posix_relpath, pattern) for pattern in allow_patterns
+            ):
+                continue
+            if ignore_patterns is not None and any(
+                fnmatchcase(posix_relpath, pattern) for pattern in ignore_patterns
             ):
                 continue
             if os.path.normcase(os.path.normpath(relpath)) == os.path.normcase(
