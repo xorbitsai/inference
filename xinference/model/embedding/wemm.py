@@ -109,13 +109,13 @@ def ensure_wemm_video_reader() -> None:
     logger.info("Using PyAV as the WeMM-Embedding video reader fallback.")
 
 
-def _normalize_content_item(item: Dict[str, Any]) -> Dict[str, Any]:
+def _normalize_content_item(item: Dict[str, Any], model_name: str) -> Dict[str, Any]:
     item = dict(item)
     content_type = item.get("type")
     if content_type in {"audio", "audio_url", "input_audio"} or any(
         key in item for key in ("audio", "audio_url", "input_audio")
     ):
-        raise ValueError("WeMM-Embedding does not support audio input.")
+        raise ValueError(f"{model_name} does not support audio input.")
     if content_type in {"image", "image_url"} or "image" in item or "image_url" in item:
         value = item.pop("image", None)
         if value is None:
@@ -123,7 +123,7 @@ def _normalize_content_item(item: Dict[str, Any]) -> Dict[str, Any]:
         if isinstance(value, dict):
             value = value.get("url")
         if value is None:
-            raise ValueError("WeMM-Embedding image input cannot be empty.")
+            raise ValueError(f"{model_name} image input cannot be empty.")
         item["type"] = "image"
         item["image"] = value
         return item
@@ -134,38 +134,41 @@ def _normalize_content_item(item: Dict[str, Any]) -> Dict[str, Any]:
         if isinstance(value, dict):
             value = value.get("url")
         if value is None:
-            raise ValueError("WeMM-Embedding video input cannot be empty.")
+            raise ValueError(f"{model_name} video input cannot be empty.")
         item["type"] = "video"
         item["video"] = value
         return item
     if content_type == "text" or "text" in item:
         text = item.get("text", "")
         if not isinstance(text, str):
-            raise ValueError("WeMM-Embedding text input must be a string.")
+            raise ValueError(f"{model_name} text input must be a string.")
         item["type"] = "text"
         item["text"] = text
         return item
-    raise ValueError(f"Unsupported WeMM-Embedding content item: {item!r}")
+    raise ValueError(f"Unsupported {model_name} content item: {item!r}")
 
 
-def _normalize_message(message: Dict[str, Any]) -> Dict[str, Any]:
+def _normalize_message(message: Dict[str, Any], model_name: str) -> Dict[str, Any]:
     role = message.get("role", "user")
     content = message.get("content", "")
     if isinstance(content, str):
         return {"role": role, "content": content}
     if not isinstance(content, list):
-        raise ValueError("WeMM-Embedding message content must be a string or list.")
+        raise ValueError(f"{model_name} message content must be a string or list.")
     if not all(isinstance(item, dict) for item in content):
-        raise ValueError("WeMM-Embedding message content items must be dictionaries.")
+        raise ValueError(f"{model_name} message content items must be dictionaries.")
     return {
         "role": role,
         "content": [
-            _normalize_content_item(cast(Dict[str, Any], item)) for item in content
+            _normalize_content_item(cast(Dict[str, Any], item), model_name)
+            for item in content
         ],
     }
 
 
-def normalize_wemm_messages(sample: Union[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+def normalize_wemm_messages(
+    sample: Union[str, Dict[str, Any]], *, model_name: str = "WeMM-Embedding"
+) -> List[Dict[str, Any]]:
     """Convert one API embedding input into WeMM chat messages.
 
     A flat dictionary supports any ordered combination of ``text``, ``image``
@@ -175,29 +178,34 @@ def normalize_wemm_messages(sample: Union[str, Dict[str, Any]]) -> List[Dict[str
     if isinstance(sample, str):
         return [{"role": "user", "content": [{"type": "text", "text": sample}]}]
     if not isinstance(sample, dict):
-        raise ValueError("Each WeMM-Embedding input must be a string or dictionary.")
+        raise ValueError(f"Each {model_name} input must be a string or dictionary.")
     if "messages" in sample:
         messages = sample["messages"]
         if not isinstance(messages, list) or not messages:
-            raise ValueError("WeMM-Embedding `messages` must be a non-empty list.")
+            raise ValueError(f"{model_name} `messages` must be a non-empty list.")
         if not all(isinstance(message, dict) for message in messages):
-            raise ValueError("WeMM-Embedding `messages` items must be dictionaries.")
-        return [_normalize_message(cast(Dict[str, Any], msg)) for msg in messages]
+            raise ValueError(f"{model_name} `messages` items must be dictionaries.")
+        return [
+            _normalize_message(cast(Dict[str, Any], msg), model_name)
+            for msg in messages
+        ]
     if "role" in sample or "content" in sample:
-        return [_normalize_message(sample)]
+        return [_normalize_message(sample, model_name)]
 
     content: List[Dict[str, Any]] = []
     for key, value in sample.items():
         if key in {"audio", "audio_url", "input_audio"}:
-            raise ValueError("WeMM-Embedding does not support audio input.")
+            raise ValueError(f"{model_name} does not support audio input.")
         if key not in {"text", "image", "image_url", "video", "video_url"}:
             continue
         values = value if key != "text" and isinstance(value, list) else [value]
         for one_value in values:
-            content.append(_normalize_content_item({"type": key, key: one_value}))
+            content.append(
+                _normalize_content_item({"type": key, key: one_value}, model_name)
+            )
     if not content:
         raise ValueError(
-            "WeMM-Embedding input must contain text, image, video, content, or messages."
+            f"{model_name} input must contain text, image, video, content, or messages."
         )
     return [{"role": "user", "content": content}]
 

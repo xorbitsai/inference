@@ -63,4 +63,29 @@ The Transformers and Sentence Transformers engines require Transformers 5.20.0
 or later and a matching PyTorch and torchvision pair (PyTorch 2.8 and
 torchvision 0.23 or later). The vLLM environment uses
 vLLM 0.32.0 or later with ``transformers>=5.17.0,<5.20.0``; use a separate
-environment from the Transformers and Sentence Transformers engines.{% endif %}
+environment from the Transformers and Sentence Transformers engines.{% elif model_name.startswith('OpenEmbed-') %} --model-engine sentence_transformers
+
+Multimodal embeddings
+^^^^^^^^^^^^^^^^^^^^^
+
+Use ``--model-engine`` to select ``sentence_transformers`` (default) or ``vllm``.
+Both engines embed text, images, and combined text and images through
+``POST /v1/embeddings``. Send a list to embed multiple inputs in one request.
+
+This request body embeds one input of each type.
+
+.. code-block:: json
+
+   {
+     "model": "<MODEL_UID>",
+     "input": [
+       "A text document",
+       {"image": "https://example.com/page.png"},
+       {"text": "A page caption", "image": "https://example.com/page.png"}
+     ]
+   }
+
+Both engines return the L2-normalized vector of the final ``<embedding>`` token.
+The vLLM pooling engine defaults to ``max_model_len=16384``. Override this limit
+with ``--max_model_len`` at launch.
+{% endif %}
