@@ -910,6 +910,39 @@ jobs:
           path: test-results/
           if-no-files-found: ignore
 
+  chunked_prefill_transformers5_job:
+    name: chunked prefill (transformers 5.x, ubuntu-latest, 3.12)
+    runs-on: ubuntu-latest
+    needs: [lint, changes]
+    if: ${{ github.event_name != 'pull_request_review' && needs.changes.outputs.docs_only != 'true' }}
+    timeout-minutes: 30
+    defaults: *python-test-defaults
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+      - name: Set up Python environment
+        uses: actions/setup-python@v4
+        with:
+          python-version: "3.12"
+      - name: Install CPU PyTorch
+        run: |
+          python -m pip install -U pip "setuptools<82"
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Install dependencies
+        env:
+          NO_WEB_UI: 1
+        run: |
+          python -m pip install -e ".[dev]"
+          python -m pip install "transformers>=5,<6"
+          python -c "import torch, transformers; major = int(transformers.__version__.split('.')[0]); assert major >= 5, transformers.__version__; print('torch', torch.__version__, '| transformers', transformers.__version__)"
+      - name: Test chunked prefills
+        env:
+          USE_HUB_KERNELS: NO
+        run: |
+          pytest -vv --timeout=600 \
+            xinference/model/llm/transformers/tests/test_chunked_prefill.py \
+            xinference/model/scheduler/tests
+
   platform_test_job:
     name: build_test_job (${{ matrix.os }}, ${{ matrix.python-version }}, xinference)
     needs: [lint, changes]
