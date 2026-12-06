@@ -2174,6 +2174,7 @@ const en = {
     settingsTitle: 'AI Assistant',
     settingsEnable: 'Enable assistant',
     settingsModel: 'Assistant model',
+    settingsReloadModel: 'Reload model',
     settingsRefresh: 'Refresh status',
     settingsLoadFailed: 'Could not read assistant settings.',
     settingsSaveFailed: 'Could not save assistant settings.',

@@ -1894,6 +1894,7 @@ const zhTW = {
     settingsTitle: 'AI 助理',
     settingsEnable: '啟用助理',
     settingsModel: '助理模型',
+    settingsReloadModel: '重新載入模型',
     settingsRefresh: '重新整理狀態',
     settingsLoadFailed: '無法讀取助理設定。',
     settingsSaveFailed: '無法儲存助理設定。',

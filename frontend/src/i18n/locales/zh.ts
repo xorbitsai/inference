@@ -2084,6 +2084,7 @@ const zh = {
     settingsTitle: 'AI 助手',
     settingsEnable: '启用助手',
     settingsModel: '助手模型',
+    settingsReloadModel: '重新加载模型',
     settingsRefresh: '刷新状态',
     settingsLoadFailed: '无法读取助手设置。',
     settingsSaveFailed: '无法保存助手设置。',
