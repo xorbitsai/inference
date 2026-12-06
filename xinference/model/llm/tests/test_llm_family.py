@@ -2664,6 +2664,226 @@ def test_minicpm5_2b_builtin_family_has_all_published_formats():
     assert "<think>\\n\\n</think>" in family.chat_template
 
 
+@pytest.mark.parametrize(
+    "hub,model_id,revision",
+    [
+        ("huggingface", "openbmb/MiniCPM5-15B-A2.5B", "main"),
+        ("modelscope", "OpenBMB/MiniCPM5-15B-A2.5B", "master"),
+    ],
+)
+def test_minicpm5_15b_a2_5b_builtin_registration(hub, model_id, revision):
+    from ..transformers.minicpm5 import MiniCPM5MoEChatModel
+    from ..utils import supports_chat_tools
+
+    family = match_llm(
+        "MiniCPM5-15B-A2.5B",
+        model_format="pytorch",
+        model_size_in_billions=15,
+        quantization="none",
+        download_hub=hub,
+    )
+
+    assert family is not None
+    assert family.architectures == ["MiniCPM5MoEForCausalLM"]
+    assert family.context_length == 524288
+    assert set(family.model_ability) == {"chat", "tools", "reasoning", "hybrid"}
+    spec = family.model_specs[0]
+    assert (spec.model_hub, spec.model_id, spec.model_revision) == (
+        hub,
+        model_id,
+        revision,
+    )
+    assert spec.model_format == "pytorch"
+    assert spec.quantization == "none"
+    assert spec.model_size_in_billions == 15
+    assert spec.activated_size_in_billions == "2_5"
+    assert MiniCPM5MoEChatModel.match_json(family, spec, "none") is True
+    assert family.tool_parser == "minicpm5"
+    assert supports_chat_tools(family.model_name)
+    assert family.reasoning_start_tag == "<think>"
+    assert family.reasoning_end_tag == "</think>"
+    assert family.virtualenv is not None
+    assert (
+        'transformers>=5.25.0 ; #engine# == "Transformers"'
+        in family.virtualenv.packages
+    )
+    assert family.virtualenv.find_links is None
+    online_only = family.virtualenv.online_only_engines
+    assert online_only is not None
+    assert set(online_only) == {"vllm", "sglang"}
+    assert online_only["vllm"].find_links == [
+        "https://wheels.vllm.ai/f065fb601f2c29f7e8257b85334f11a819f4cbb4/cu132/vllm/"
+    ]
+    assert "CUDA 13.2" in online_only["vllm"].reason
+    assert online_only["sglang"].find_links is None
+    assert "source ZIP" in online_only["sglang"].reason
+
+
+@pytest.mark.parametrize(
+    "transformers_version,registered", [("5.24.1", False), ("5.25.0", True)]
+)
+def test_minicpm5_moe_transformers_version_gate(
+    monkeypatch, transformers_version, registered
+):
+    import transformers
+
+    from .. import SUPPORTED_ENGINES, generate_engine_config_by_model_family
+    from ..transformers.core import PytorchChatModel
+    from ..transformers.minicpm5 import MiniCPM5MoEChatModel
+
+    monkeypatch.setattr(transformers, "__version__", transformers_version)
+    monkeypatch.setattr(PytorchChatModel, "check_lib", classmethod(lambda cls: True))
+    family = match_llm("MiniCPM5-15B-A2.5B", download_hub="huggingface")
+    assert family is not None
+    assert MiniCPM5MoEChatModel in SUPPORTED_ENGINES["Transformers"]
+
+    engines = {}
+    generate_engine_config_by_model_family(family, engines)
+
+    registrations = engines[family.model_name].get("Transformers", [])
+    assert [entry["llm_class"] for entry in registrations] == (
+        [MiniCPM5MoEChatModel] if registered else []
+    )
+
+
+def test_minicpm5_moe_transformers_virtualenv_selects_architecture(monkeypatch):
+    from ..llm_family import (
+        LLM_ENGINES,
+        check_engine_by_spec_parameters_with_virtual_env,
+    )
+    from ..transformers.minicpm5 import MiniCPM5MoEChatModel
+
+    model_name = "MiniCPM5-15B-A2.5B"
+    family = match_llm(model_name, "pytorch", 15, "none", "modelscope")
+    assert family is not None
+    monkeypatch.setitem(LLM_ENGINES, model_name, {})
+
+    assert (
+        check_engine_by_spec_parameters_with_virtual_env(
+            "Transformers", model_name, "pytorch", 15, "none", llm_family=family
+        )
+        is MiniCPM5MoEChatModel
+    )
+
+
+def test_minicpm5_moe_sglang_engine_discovery(monkeypatch):
+    import sys
+
+    from .... import constants
+    from ....core.utils import filter_virtualenv_packages_by_markers
+    from ...utils import get_engine_params_by_name_with_virtual_env
+    from .. import generate_engine_config_by_model_family
+    from ..llm_family import LLM_ENGINES
+    from ..sglang import core as sglang_core
+
+    family = match_llm("MiniCPM5-15B-A2.5B", "pytorch", 15, "none", "modelscope")
+    assert family is not None
+    assert family.virtualenv is not None
+    assert filter_virtualenv_packages_by_markers(
+        family.virtualenv.packages, "SGLang", cuda_version=None
+    ) == [
+        "sglang @ https://github.com/sgl-project/sglang/archive/"
+        "2b71d22d6a0acd96b045d87c8e71de2c1cc9a4a7.zip#subdirectory=python"
+    ]
+    if sys.version_info < (3, 11):
+        pytest.skip("MiniCPM5 MoE requires Python 3.11 or newer for SGLang")
+
+    monkeypatch.setattr(constants, "XINFERENCE_ENABLE_VIRTUAL_ENV", False)
+    monkeypatch.setattr(sglang_core, "SGLANG_INSTALLED", True)
+    monkeypatch.setattr(sglang_core, "check_dependency_available", lambda *_args: True)
+    monkeypatch.setattr(sglang_core.SGLANGModel, "_has_cuda_device", lambda: True)
+    monkeypatch.setattr(sglang_core.SGLANGModel, "_is_linux", lambda: True)
+    native_config_module = "sglang.srt.configs.minicpm5"
+    monkeypatch.setitem(sys.modules, native_config_module, None)
+
+    engines = {}
+    generate_engine_config_by_model_family(family, engines)
+    assert "SGLang" not in engines[family.model_name]
+    monkeypatch.setitem(LLM_ENGINES, family.model_name, engines[family.model_name])
+    discovered = get_engine_params_by_name_with_virtual_env(
+        "LLM", family.model_name, enable_virtual_env=True
+    )
+    assert discovered is not None
+    assert [entry["model_format"] for entry in discovered["SGLang"]] == ["pytorch"]
+    assert discovered["SGLang"][0]["quantizations"] == ["none"]
+
+    monkeypatch.setitem(
+        sys.modules,
+        native_config_module,
+        SimpleNamespace(MiniCPM5Config=SimpleNamespace(model_type="minicpm5_moe")),
+    )
+    generate_engine_config_by_model_family(family, engines)
+    assert [entry["llm_class"] for entry in engines[family.model_name]["SGLang"]] == [
+        sglang_core.SGLANGChatModel
+    ]
+
+
+def test_minicpm5_moe_vllm_engine_discovery(monkeypatch):
+    import sys
+
+    from .... import constants
+    from ...utils import get_engine_params_by_name_with_virtual_env
+    from .. import generate_engine_config_by_model_family
+    from ..llm_family import BUILTIN_LLM_FAMILIES, LLM_ENGINES
+    from ..vllm import core as vllm_core
+
+    family = next(
+        f for f in BUILTIN_LLM_FAMILIES if f.model_name == "MiniCPM5-15B-A2.5B"
+    )
+    assert family.virtualenv is not None
+    requirement = 'vllm==0.35.0rc1.dev304 ; #engine# == "vllm"'
+    assert requirement in family.virtualenv.packages
+    if sys.version_info < (3, 11):
+        pytest.skip("MiniCPM5 MoE requires Python 3.11 or newer for vLLM")
+
+    monkeypatch.setattr(constants, "XINFERENCE_ENABLE_VIRTUAL_ENV", False)
+    monkeypatch.setattr(vllm_core, "VLLM_INSTALLED", True)
+    monkeypatch.setattr(vllm_core, "VLLM_VERSION", version.parse("0.34.0"))
+    monkeypatch.setattr(vllm_core.VLLMModel, "_has_cuda_device", lambda: True)
+    monkeypatch.setattr(vllm_core.VLLMModel, "_is_linux", lambda: True)
+    native_registry = SimpleNamespace(get_supported_archs=lambda: ())
+    monkeypatch.setitem(
+        sys.modules, "vllm", SimpleNamespace(ModelRegistry=native_registry)
+    )
+
+    engines = {}
+    generate_engine_config_by_model_family(family, engines)
+    assert "vLLM" not in engines[family.model_name]
+    monkeypatch.setitem(LLM_ENGINES, family.model_name, engines[family.model_name])
+    discovered = get_engine_params_by_name_with_virtual_env(
+        "LLM", family.model_name, enable_virtual_env=True
+    )
+    assert discovered is not None
+    assert [entry["model_format"] for entry in discovered["vLLM"]] == ["pytorch"]
+    assert discovered["vLLM"][0]["quantizations"] == ["none"]
+
+    with monkeypatch.context() as older_pin:
+        older_pin.setattr(
+            family.virtualenv,
+            "packages",
+            [
+                package.replace("0.35.0rc1.dev304", "0.34.0")
+                for package in family.virtualenv.packages
+            ],
+        )
+        unavailable = get_engine_params_by_name_with_virtual_env(
+            "LLM", family.model_name, enable_virtual_env=True
+        )
+        assert unavailable is not None
+        assert not isinstance(unavailable.get("vLLM"), list)
+
+    monkeypatch.setattr(vllm_core, "VLLM_VERSION", version.parse("0.35.0rc1.dev304"))
+    generate_engine_config_by_model_family(family, engines)
+    assert "vLLM" not in engines[family.model_name]
+    monkeypatch.setattr(
+        native_registry, "get_supported_archs", lambda: ("MiniCPM5MoEForCausalLM",)
+    )
+    generate_engine_config_by_model_family(family, engines)
+    assert [entry["llm_class"] for entry in engines[family.model_name]["vLLM"]] == [
+        vllm_core.VLLMChatModel
+    ]
+
+
 def test_spark_x2_5_builtin_families_cover_official_hubs_and_formats():
     from ..llm_family import BUILTIN_LLM_FAMILIES
     from ..sglang.core import SGLANG_SUPPORTED_CHAT_MODELS, SGLANG_SUPPORTED_MODELS

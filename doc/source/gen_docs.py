@@ -105,6 +105,7 @@ def mock_platform_checks():
         vllm_core.VLLMMultiModel._is_linux = lambda: True
         vllm_core.VLLMMultiModel._has_cuda_device = lambda: True
         vllm_core._qwen4_runtime_error = lambda: None
+        vllm_core._minicpm5_moe_vllm_error = lambda *args, **kwargs: None
 
         # Mock SGLang platform checks if available
         try:
@@ -116,6 +117,7 @@ def mock_platform_checks():
             sglang_core.SGLANGVisionModel._is_linux = lambda: True
             sglang_core.SGLANGVisionModel._has_cuda_device = lambda: True
             sglang_core._qwen4_runtime_error = lambda: None
+            sglang_core._minicpm5_moe_runtime_error = lambda **kwargs: None
         except ImportError:
             pass
 

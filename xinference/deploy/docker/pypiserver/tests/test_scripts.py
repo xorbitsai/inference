@@ -884,7 +884,75 @@ def test_generate_package_lists_main_orchestration(monkeypatch, tmp_path):
         "git": 2,
         "find_links_only": 0,
         "deferred_model_pins": 1,
+        "online_only_model_engines": 0,
     }
+
+
+@pytest.mark.parametrize("platform", ["amd64", "arm64"])
+def test_default_cuda_manifest_marks_minicpm5_online_only_engines(
+    monkeypatch, tmp_path, platform
+):
+    generator = _load_script("generate_package_lists")
+    out = tmp_path / "manifest"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "generate_package_lists.py",
+            "--platform",
+            platform,
+            "--src-root",
+            str(REPO_ROOT),
+            "--out",
+            str(out),
+        ],
+    )
+    original_machine = generator._platform.machine
+    try:
+        generator.main()
+    finally:
+        generator._platform.machine = original_machine
+
+    model_name = "MiniCPM5-15B-A2.5B"
+    source_path = f"llm/models/{model_name}.json"
+    source = f"{source_path}:{model_name}"
+    settings = json.loads(
+        (REPO_ROOT / "xinference" / "model" / source_path).read_text()
+    )[0]["virtualenv"]
+    manifest = json.loads((out / "manifest.json").read_text())
+    assert manifest["platform"] == platform
+    assert manifest["cuda_version"] == "13.0"
+    assert {"vllm", "sglang"} <= set(manifest["engines"])
+    online_only = {
+        item["engine"]: item
+        for item in manifest["online_only_model_engines"]
+        if item["model_name"] == model_name
+    }
+    assert online_only == {
+        engine: {
+            "model_name": model_name,
+            "engine": engine,
+            "source": f"{source} ({engine})",
+            "reason": settings["online_only_engines"][engine]["reason"],
+        }
+        for engine in ("vllm", "sglang")
+    }
+
+    pins = json.loads((out / "pins.json").read_text())
+    assert {
+        (pin["spec"], label)
+        for pin in pins
+        for label in pin["sources"]
+        if label.startswith(source)
+    } == {("transformers>=5.25.0", f"{source} (Transformers)")}
+    assert "vllm==0.35.0rc1.dev304" not in {pin["spec"] for pin in pins}
+    archive = next(
+        requirement.split(" ;", 1)[0]
+        for requirement in settings["packages"]
+        if requirement.startswith("sglang @ ")
+    )
+    assert archive in (out / "git.txt").read_text().splitlines()
+    assert ".zip#subdirectory=python" in archive
 
 
 @pytest.mark.parametrize("platform", ["amd64", "arm64"])

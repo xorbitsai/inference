@@ -21,6 +21,10 @@ remote references before attempting egress. Preinstall those exact source
 revisions in a custom runtime image when the corresponding model is needed
 air-gapped.
 
+For MiniCPM5-15B-A2.5B, the bundled mirror supports the Transformers recipe.
+Its vLLM recipe needs the CUDA 13.2 nightly wheel page, and its SGLang recipe
+needs a GitHub source ZIP. Both recipes require online virtualenv installation.
+
 ## How the build works
 
 1. **`generate_package_lists.py`** loads `ENGINE_VIRTUALENV_PACKAGES` and the
@@ -33,6 +37,9 @@ air-gapped.
    other non-wheel direct references, such as source archives.
    Audio8-TTS's SGLang-Omni dependencies are omitted from the mirror while
    that model path requires a remote source archive.
+   Recipes that declare online-only installation are listed in
+   `manifest.json` under `online_only_model_engines` with the reason for
+   each exclusion.
    Runtime venvs select only the dependencies for the launched model and format.
    Known integrations awaiting an upstream release are explicitly recorded in
    `manifest.json` as `deferred_model_pins`. Preflight checks these requirements
