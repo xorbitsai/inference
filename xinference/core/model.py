@@ -64,6 +64,9 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+# Seconds between vLLM scheduler queue gauge updates (ModelActor).
+SCHEDULER_METRICS_INTERVAL = 5.0
+
 from ..device_utils import empty_cache
 from .exceptions import (
     AssistantModelUnavailableError,
@@ -475,6 +478,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
     _model_state: str
 
     async def __pre_destroy__(self):
+        await ModelActor._stop_scheduler_metrics(self)
         ModelActor._shutdown_request_priority_executor(self)
         await ModelActor._drain_realtime(self)
         await self.close_model_generations()
@@ -690,6 +694,9 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
 
         self._handle_pending_requests_task = asyncio.create_task(
             self._handle_pending_requests()
+        )
+        self._scheduler_metrics_task = asyncio.create_task(
+            self._report_scheduler_metrics()
         )
 
         # Report static request limit gauge
@@ -3039,6 +3046,82 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
     async def record_metrics(self, name, op, kwargs):
         worker_ref = await self._get_worker_ref()
         await worker_ref.record_metrics(name, op, kwargs)
+
+    async def _report_scheduler_metrics(self) -> None:
+        """Export vLLM scheduler queue gauges every SCHEDULER_METRICS_INTERVAL.
+
+        Only models with ``scheduler_metrics`` (vLLM v1 LLMs) report. A stale
+        sample is zeroed while the actor serves nothing (the engine is idle)
+        and otherwise left at its last value (the engine may be stuck in a
+        step, which is what these gauges are for).
+        """
+        reported: Set[int] = set()
+        while True:
+            await asyncio.sleep(SCHEDULER_METRICS_INTERVAL)
+            read = getattr(self._model, "scheduler_metrics", None)
+            if self._model_state != "ready" or not callable(read):
+                continue
+            try:
+                for sample in read():
+                    index = sample["engine_index"]
+                    if sample["fresh"]:
+                        values = sample
+                    elif self._serve_count == 0:
+                        values = {
+                            "waiting": 0,
+                            "skipped_waiting": 0,
+                            "running": 0,
+                            "kv_cache_usage": 0.0,
+                        }
+                    else:
+                        continue
+                    await self._set_scheduler_gauges(index, values)
+                    reported.add(index)
+                self.__dict__["_scheduler_metrics_reported"] = reported
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.debug(
+                    "Failed to report scheduler metrics for %s", self, exc_info=True
+                )
+
+    async def _set_scheduler_gauges(self, index: int, values: Dict[str, Any]) -> None:
+        labels = {**self._metrics_labels, "engine_index": str(index)}
+        for name, key in (
+            ("vllm_num_requests_waiting", "waiting"),
+            ("vllm_num_requests_skipped_waiting", "skipped_waiting"),
+            ("vllm_num_requests_running", "running"),
+            ("vllm_kv_cache_usage_ratio", "kv_cache_usage"),
+        ):
+            value = values.get(key)
+            if value is not None:
+                await self.record_metrics(
+                    name, "set", {"labels": labels, "value": value}
+                )
+
+    async def _stop_scheduler_metrics(self) -> None:
+        task = self.__dict__.get("_scheduler_metrics_task")
+        if task is None:
+            return
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
+        # Zero the series so a stopped replica does not keep reporting a queue.
+        for index in self.__dict__.get("_scheduler_metrics_reported", ()):
+            try:
+                await self._set_scheduler_gauges(
+                    index,
+                    {
+                        "waiting": 0,
+                        "skipped_waiting": 0,
+                        "running": 0,
+                        "kv_cache_usage": 0.0,
+                    },
+                )
+            except Exception:
+                logger.debug("Failed to zero scheduler metrics", exc_info=True)
 
     async def get_pending_requests_count(self):
         return self._pending_requests.qsize()
