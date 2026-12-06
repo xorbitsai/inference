@@ -15,6 +15,10 @@
 """Custom models must not reuse the cache directory of another model."""
 
 import os
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 
@@ -232,3 +236,133 @@ def test_unregistering_a_custom_image_removes_only_its_own_cache_link(
     finally:
         registry.unregister("sample.v1", raise_error=False)
         registry.unregister("sample_v1", raise_error=False)
+
+
+@pytest.mark.parametrize(
+    "model_type, name",
+    [
+        ("video", "CogVideoX-5b"),
+        ("world", "Astra"),
+        ("3d", "Pixal3D--huggingface"),
+    ],
+)
+def test_custom_audio_respects_other_builtin_caches(
+    isolated_cache_home, model_type, name
+):
+    registry, family = _audio(name, isolated_cache_home)
+    with pytest.raises(ValueError, match=f"existing {model_type} model .*cache"):
+        registry.register(family, persist=False)
+
+
+def test_custom_audio_respects_builtin_decision_cache(isolated_cache_home):
+    from ..decision.core import BUILTIN_DECISION_MODELS
+
+    builtin = BUILTIN_DECISION_MODELS["clef-flash"][0]
+    registry, family = _audio(
+        "registry-audio",
+        isolated_cache_home,
+        cache_name=builtin.model_specs[0].cache_name,
+    )
+    with pytest.raises(ValueError, match="existing decision model clef-flash.*cache"):
+        registry.register(family, persist=False)
+
+
+def test_custom_audio_respects_native_image_cache(isolated_cache_home):
+    from ..image.cache_manager import ImageCacheManager
+    from ..image.core import BUILTIN_IMAGE_MODELS, _image_cache_variants
+    from ..image.minimax_h3 import MINIMAX_H3_IMAGE_NAME
+
+    image = BUILTIN_IMAGE_MODELS[MINIMAX_H3_IMAGE_NAME][0]
+    native = next(
+        variant for engine, variant in _image_cache_variants(image) if engine == "vLLM"
+    )
+    registry, family = _audio(
+        "registry-audio",
+        isolated_cache_home,
+        cache_name=os.path.basename(ImageCacheManager.get_cache_dir_for_family(native)),
+    )
+    with pytest.raises(
+        ValueError, match="existing image model MiniMax-H3-Image.*cache"
+    ):
+        registry.register(family, persist=False)
+
+
+def test_cross_type_cache_check_and_registration_share_a_lock(isolated_cache_home):
+    image_registry, image = _image("registry.race", isolated_cache_home)
+    audio_registry, audio = _audio("registry_race", isolated_cache_home)
+    assert image_registry.lock is audio_registry.lock
+    barrier = Barrier(2, timeout=10)
+
+    def register(registry, family):
+        barrier.wait()
+        try:
+            registry.register(family, persist=False)
+        except ValueError as exc:
+            assert "same cache directory" in str(exc)
+            return False
+        return True
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(register, image_registry, image)
+            second = pool.submit(register, audio_registry, audio)
+            assert first.result(timeout=15) != second.result(timeout=15)
+    finally:
+        image_registry.unregister(
+            image.model_name, raise_error=False, remove_file=False
+        )
+        audio_registry.unregister(
+            audio.model_name, raise_error=False, remove_file=False
+        )
+
+
+def test_unregistering_flexible_preserves_another_models_cache(isolated_cache_home):
+    from ..flexible.core import FlexibleModelSpec
+    from ..flexible.custom import FlexibleModelRegistry
+
+    registry = FlexibleModelRegistry()
+    family = FlexibleModelSpec(
+        model_name="registry-local-model",
+        model_uri=str(isolated_cache_home),
+        launcher="test.launcher",
+    )
+    cache_path = CacheManager(family).get_cache_dir()
+    try:
+        os.symlink(isolated_cache_home, cache_path, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"cannot create symlink: {exc}")
+    registry.register(family, persist=True)
+    registry.unregister(family.model_name)
+    assert os.path.islink(cache_path)
+
+
+def test_restore_custom_models_after_loading_all_builtin_catalogs(
+    isolated_cache_home, tmp_path
+):
+    _, conflict = _audio("FLUX_1-dev", isolated_cache_home)
+    _, independent = _audio("registry-startup-audio", isolated_cache_home)
+    directory = tmp_path / "model" / "v2" / "audio"
+    directory.mkdir(parents=True)
+    for model in (conflict, independent):
+        (directory / f"{model.model_name}.json").write_text(model.json())
+
+    env = dict(os.environ, XINFERENCE_HOME=str(tmp_path))
+    env.pop("XINFERENCE_MODEL_UID", None)
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from xinference.model.audio import get_user_defined_audios;"
+            "from xinference.model.audio.core import get_audio_model_descriptions;"
+            "assert [m.model_name for m in get_user_defined_audios()] "
+            "== ['registry-startup-audio'];"
+            "assert 'registry-startup-audio' in get_audio_model_descriptions()",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "same cache directory" in result.stderr
+    assert (directory / f"{conflict.model_name}.json").is_file()

@@ -50,8 +50,25 @@ class ImageModelRegistry(ModelRegistry):
 
     def get_cache_dirs(self, model_family: Any) -> Set[str]:
         from .cache_manager import ImageCacheManager
+        from .core import _image_cache_variants
+        from .minimax_h3 import (
+            MINIMAX_H3_IMAGE_NAME,
+            MINIMAX_H3_IMAGE_NATIVE_CACHE_ENGINES,
+            prepare_native_model_spec,
+        )
 
-        return {ImageCacheManager.get_cache_dir_for_family(model_family)}
+        paths = {
+            ImageCacheManager.get_cache_dir_for_family(variant)
+            for _, variant in _image_cache_variants(model_family)
+        }
+        if model_family.model_name == MINIMAX_H3_IMAGE_NAME:
+            paths.update(
+                ImageCacheManager.get_cache_dir_for_family(
+                    prepare_native_model_spec(model_family, cache_name, legacy=True)
+                )
+                for cache_name in MINIMAX_H3_IMAGE_NATIVE_CACHE_ENGINES
+            )
+        return paths
 
     def remove_ud_model_files(self, model_spec):
         from .cache_manager import ImageCacheManager

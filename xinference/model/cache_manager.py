@@ -140,7 +140,7 @@ class CacheManager:
         with open(persist_path, mode="w") as fd:
             fd.write(self._model_family.json())
 
-    def unregister_custom_model(self, model_type: str):
+    def unregister_custom_model(self, model_type: str, *, remove_cache: bool = True):
         persist_path = os.path.join(
             self._v2_custom_dir_prefix,
             model_type,
@@ -149,6 +149,8 @@ class CacheManager:
         if os.path.exists(persist_path):
             os.remove(persist_path)
 
+        if not remove_cache:
+            return
         cache_dir = self.get_cache_dir()
         if os.path.exists(cache_dir):
             logger.warning(

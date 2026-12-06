@@ -18,7 +18,7 @@ import logging
 import os
 import threading
 import warnings
-from typing import TYPE_CHECKING, Any, Dict, List, Set, Type
+from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Set, Tuple, Type
 
 if TYPE_CHECKING:
     from .core import CacheableModelSpec
@@ -29,20 +29,25 @@ logger = logging.getLogger(__name__)
 def flatten_builtin_families(builtin_models: Dict[str, Any]) -> List[Any]:
     """Families of a ``{model_name: family or [families]}`` built-in table."""
     families: List[Any] = []
-    for value in builtin_models.values():
+    for value in list(builtin_models.values()):
         families.extend(value if isinstance(value, list) else [value])
     return families
 
 
 # Model types whose caches live side by side in ``XINFERENCE_CACHE_DIR/v2``.
-CACHE_SHARING_MODEL_TYPES = ("llm", "embedding", "rerank", "image", "audio")
+CACHE_SHARING_MODEL_TYPES = ("llm", "embedding", "rerank", "image", "audio", "decision")
+_CACHE_REGISTRY_LOCK = threading.RLock()
 
 
 class ModelRegistry:
     model_type = "unknown"
 
     def __init__(self) -> None:
-        self.lock = threading.Lock()
+        self.lock = (
+            _CACHE_REGISTRY_LOCK
+            if self.model_type in CACHE_SHARING_MODEL_TYPES
+            else threading.Lock()
+        )
         self.models: List["CacheableModelSpec"] = []
         self.builtin_models: List[str] = []
 
@@ -77,7 +82,38 @@ class ModelRegistry:
         """Cache directories of a model, computed without creating them."""
         return set()
 
-    def check_cache_identity(self, model_spec: "CacheableModelSpec"):
+    def _iter_cache_owners(self) -> Iterator[Tuple[str, str, Set[str]]]:
+        from .cache_manager import CacheManager
+        from .three_d.core import BUILTIN_THREE_D_MODELS
+        from .video.cache_manager import VideoCacheManager
+        from .video.core import BUILTIN_VIDEO_MODELS
+        from .world.core import BUILTIN_WORLD_MODELS
+
+        for model_type in CACHE_SHARING_MODEL_TYPES:
+            registry = (
+                self
+                if model_type == self.model_type
+                else RegistryManager.get_registry(model_type)
+            )
+            for family in [
+                *registry.get_builtin_model_families(),
+                *registry.get_custom_models(),
+            ]:
+                yield model_type, family.model_name, registry.get_cache_dirs(family)
+
+        for model_type, catalog, cache_manager in (
+            ("video", BUILTIN_VIDEO_MODELS, VideoCacheManager),
+            ("world", BUILTIN_WORLD_MODELS, CacheManager),
+            ("3d", BUILTIN_THREE_D_MODELS, CacheManager),
+        ):
+            for family in flatten_builtin_families(catalog):
+                yield (
+                    model_type,
+                    family.model_name,
+                    {cache_manager.get_cache_dir_for_family(family)},
+                )
+
+    def check_cache_identity(self, model_spec: Any):
         """Raise ValueError if the model would share a cache with another model."""
         from .llm.custom import _volume_ignores_case
 
@@ -91,37 +127,23 @@ class ModelRegistry:
         ignores_case = _volume_ignores_case(min(wanted))
 
         def key(path: str) -> str:
+            path = os.path.normpath(path)
             return path.casefold() if ignores_case else path
 
         wanted_keys = {key(path) for path in wanted}
-        # Every model type below caches under the same directory, so a model of
-        # one type must not take the cache directory of a model of another.
-        for model_type in CACHE_SHARING_MODEL_TYPES:
-            registry = (
-                self
-                if model_type == self.model_type
-                else RegistryManager.get_registry(model_type)
-            )
-            # Other registries are read without their locks: taking them while
-            # holding ours could deadlock two concurrent registrations.
-            families = [*registry.get_builtin_model_families(), *list(registry.models)]
-            for family in families:
-                shared = {
-                    path
-                    for path in registry.get_cache_dirs(family)
-                    if key(path) in wanted_keys
-                }
-                if shared:
-                    existing = (
-                        "existing model"
-                        if registry.model_type == self.model_type
-                        else f"existing {registry.model_type} model"
-                    )
-                    raise ValueError(
-                        f"Model name conflicts with {existing} {family.model_name}: "
-                        f"{model_spec.model_name} would use the same cache directory, "
-                        f"{os.path.basename(min(shared))}."
-                    )
+        for model_type, model_name, paths in self._iter_cache_owners():
+            shared = {path for path in paths if key(path) in wanted_keys}
+            if shared:
+                existing = (
+                    "existing model"
+                    if model_type == self.model_type
+                    else f"existing {model_type} model"
+                )
+                raise ValueError(
+                    f"Model name conflicts with {existing} {model_name}: "
+                    f"{model_spec.model_name} would use the same cache directory, "
+                    f"{os.path.basename(min(shared))}."
+                )
 
     def add_ud_model(self, model_spec):
         self.models.append(model_spec)
@@ -147,9 +169,9 @@ class ModelRegistry:
             self.check_cache_identity(model_spec)
             self.add_ud_model(model_spec)
 
-        if persist:
-            cache_manager = CacheManager(model_spec)
-            cache_manager.register_custom_model(self.model_type)
+            if persist:
+                cache_manager = CacheManager(model_spec)
+                cache_manager.register_custom_model(self.model_type)
 
     def remove_ud_model(self, model_spec):
         self.models.remove(model_spec)
