@@ -69,6 +69,29 @@ def _audio(name, weights, cache_name=None):
     return AudioModelRegistry(), family
 
 
+def _llm(name, weights):
+    from ..llm.custom import LLMModelRegistry
+    from ..llm.llm_family import CustomLLMFamilyV2, PytorchLLMSpecV2
+
+    family = CustomLLMFamilyV2(
+        version=2,
+        context_length=2048,
+        model_name=name,
+        model_family="my-family",
+        model_lang=["en"],
+        model_ability=["generate"],
+        model_specs=[
+            PytorchLLMSpecV2(
+                model_format="pytorch",
+                model_size_in_billions=1,
+                quantization="none",
+                model_uri=str(weights),
+            )
+        ],
+    )
+    return LLMModelRegistry(), family
+
+
 def _embedding(name, weights):
     from ..embedding.core import TransformersEmbeddingSpecV1
     from ..embedding.custom import CustomEmbeddingModelFamilyV2, EmbeddingModelRegistry
@@ -287,10 +310,18 @@ def test_custom_audio_respects_native_image_cache(isolated_cache_home):
         registry.register(family, persist=False)
 
 
-def test_cross_type_cache_check_and_registration_share_a_lock(isolated_cache_home):
-    image_registry, image = _image("registry.race", isolated_cache_home)
-    audio_registry, audio = _audio("registry_race", isolated_cache_home)
-    assert image_registry.lock is audio_registry.lock
+@pytest.mark.parametrize("make_model", [_image, _llm], ids=["image", "llm"])
+def test_cross_type_cache_check_and_registration_share_a_lock(
+    isolated_cache_home, make_model
+):
+    other_registry, other = make_model("registry.race", isolated_cache_home)
+    (cache_path,) = other_registry.get_cache_dirs(other)
+    audio_registry, audio = _audio(
+        "registry-race-audio",
+        isolated_cache_home,
+        cache_name=os.path.basename(cache_path),
+    )
+    assert other_registry.lock is audio_registry.lock
     barrier = Barrier(2, timeout=10)
 
     def register(registry, family):
@@ -304,12 +335,12 @@ def test_cross_type_cache_check_and_registration_share_a_lock(isolated_cache_hom
 
     try:
         with ThreadPoolExecutor(max_workers=2) as pool:
-            first = pool.submit(register, image_registry, image)
+            first = pool.submit(register, other_registry, other)
             second = pool.submit(register, audio_registry, audio)
             assert first.result(timeout=15) != second.result(timeout=15)
     finally:
-        image_registry.unregister(
-            image.model_name, raise_error=False, remove_file=False
+        other_registry.unregister(
+            other.model_name, raise_error=False, remove_file=False
         )
         audio_registry.unregister(
             audio.model_name, raise_error=False, remove_file=False

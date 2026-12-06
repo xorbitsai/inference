@@ -36,6 +36,8 @@ def flatten_builtin_families(builtin_models: Dict[str, Any]) -> List[Any]:
 
 # Model types whose caches live side by side in ``XINFERENCE_CACHE_DIR/v2``.
 CACHE_SHARING_MODEL_TYPES = ("llm", "embedding", "rerank", "image", "audio", "decision")
+# A cache check reads other registries while registration holds this lock.
+# Engine matching can also read custom models on the same thread.
 _CACHE_REGISTRY_LOCK = threading.RLock()
 
 
