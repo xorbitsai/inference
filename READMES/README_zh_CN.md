@@ -118,20 +118,36 @@ Xinference 支持不同引擎的副本在同一模型 ID 下同时提供服务�
 
 ## 近期更新
 
-[查看 v4.3.0 发布说明](https://github.com/xorbitsai/inference/releases/tag/v4.3.0)
+[查看 v5.0.0 发布说明](https://github.com/xorbitsai/inference/releases/tag/v5.0.0)
 
 <details>
-<summary>最近两个版本新增的内置模型（v4.2、v4.3）</summary>
+<summary>最近两个版本新增的内置模型（v4.3、v5.0）</summary>
 
+- 内置支持 [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B): [#6323](https://github.com/xorbitsai/inference/pull/6323)
+- 内置支持 [PaddleOCR-VL-1.8](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8): [#6306](https://github.com/xorbitsai/inference/pull/6306)
+- 内置支持 [Pixal3D](https://huggingface.co/TencentARC/Pixal3D): [#6288](https://github.com/xorbitsai/inference/pull/6288)
+- 内置支持 [Ming-Image-0.2-Design-Layer](https://huggingface.co/inclusionAI/Ming-Image-0.2-Design-Layer): [#6284](https://github.com/xorbitsai/inference/pull/6284)
+- 内置支持 [TRELLIS.2-4B](https://huggingface.co/microsoft/TRELLIS.2-4B): [#6269](https://github.com/xorbitsai/inference/pull/6269)
+- 内置支持 D3 系列（[D3](https://huggingface.co/vllm-sr/d3)、[Edge](https://huggingface.co/vllm-sr/d3-edge)、[Flash](https://huggingface.co/vllm-sr/d3-flash)、[Lite](https://huggingface.co/vllm-sr/d3-lite)、[Mini](https://huggingface.co/vllm-sr/d3-mini)、[Nano](https://huggingface.co/vllm-sr/d3-nano)）: [#6262](https://github.com/xorbitsai/inference/pull/6262)
+- 内置支持 [Clef Omni](https://huggingface.co/Cloudflare/clef-omni): [#6262](https://github.com/xorbitsai/inference/pull/6262)
+- 内置支持 OCRia 系列（[OCRia-1](https://huggingface.co/llamaindex/OCRia-1)、[OCRia-nano-1](https://huggingface.co/llamaindex/OCRia-nano-1)）: [#6250](https://github.com/xorbitsai/inference/pull/6250)
+- 内置支持 [Clef Flash](https://huggingface.co/Cloudflare/clef-flash): [#6246](https://github.com/xorbitsai/inference/pull/6246)
+- 内置支持 [Hunyuan3D-2.1](https://huggingface.co/tencent/Hunyuan3D-2.1): [#6229](https://github.com/xorbitsai/inference/pull/6229)
+- 内置支持 [MOSS-Transcribe-Diarize](https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize): [#6221](https://github.com/xorbitsai/inference/pull/6221)
+- 内置支持 FireRedASR2 系列（[AED](https://huggingface.co/FireRedTeam/FireRedASR2-AED)、[LLM](https://huggingface.co/FireRedTeam/FireRedASR2-LLM)）: [#6219](https://github.com/xorbitsai/inference/pull/6219)
+- 内置支持 [Ming-Image-0.2-Design](https://huggingface.co/inclusionAI/Ming-Image-0.2-Design): [#6218](https://github.com/xorbitsai/inference/pull/6218)
+- 内置支持 LightOnOCR-3 系列（[0.8B](https://huggingface.co/lightonai/LightOnOCR-3-0.8B)、[1B](https://huggingface.co/lightonai/LightOnOCR-3-1B)、[4B](https://huggingface.co/lightonai/LightOnOCR-3-4B)）: [#6212](https://github.com/xorbitsai/inference/pull/6212)
+- 内置支持 Hy-MT3 系列（[1.8B](https://huggingface.co/tencent/Hy-MT3-1.8B)、[7B](https://huggingface.co/tencent/Hy-MT3-7B)、[30B-A3B](https://huggingface.co/tencent/Hy-MT3-30B-A3B)）: [#6211](https://github.com/xorbitsai/inference/pull/6211)
+- 内置支持 Phai-M1 系列（[Dev](https://huggingface.co/PhaiModelLab/Phai-M1)、[Distilled](https://huggingface.co/PhaiModelLab/Phai-M1)）: [#6210](https://github.com/xorbitsai/inference/pull/6210)
+- 内置支持 SenseNova-U1.6-8B-MoT 系列（[Base](https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT)、[Native](https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT-Native)、[GGUF](https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT-GGUF)）: [#6209](https://github.com/xorbitsai/inference/pull/6209)
+- 内置支持 LTX-2.5 系列（[Distilled](https://huggingface.co/Lightricks/LTX-2.5-Diffusers)、[Dev](https://huggingface.co/Lightricks/LTX-2.5-Diffusers)）: [#6202](https://github.com/xorbitsai/inference/pull/6202)
+- 内置支持 [Oruk-Fourier-2B](https://huggingface.co/oruk/oruk-fourier-2b): [#6177](https://github.com/xorbitsai/inference/pull/6177)
+- 内置支持 Nemotron 3.5 Embed 系列（[1B BF16](https://huggingface.co/nvidia/Nemotron-3.5-Embed-1B-BF16)、[1B NVFP4](https://huggingface.co/nvidia/Nemotron-3.5-Embed-1B-NVFP4)、[8B BF16](https://huggingface.co/nvidia/Nemotron-3.5-Embed-8B-BF16)）: [#6148](https://github.com/xorbitsai/inference/pull/6148)
 - 内置支持 [ZONOS3-Mini](https://huggingface.co/Zyphra/ZONOS3-Mini): [#6172](https://github.com/xorbitsai/inference/pull/6172)
 - 内置支持 [Nemotron-3.5-Rerank-8B](https://huggingface.co/nvidia/Nemotron-3.5-Rerank-8B-BF16): [#6143](https://github.com/xorbitsai/inference/pull/6143)
 - 内置支持 Yuanbao-Reranker 系列（[0.6B](https://huggingface.co/Yuanbao-Search/Yuanbao-Reranker-0.6B)、[4B](https://huggingface.co/Yuanbao-Search/Yuanbao-Reranker-4B)、[8B](https://huggingface.co/Yuanbao-Search/Yuanbao-Reranker-8B)）: [#6137](https://github.com/xorbitsai/inference/pull/6137)
 - 内置支持 [MiniMax-H3-Image](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image): [#6125](https://github.com/xorbitsai/inference/pull/6125)
 - 内置支持 [dots.tts.edit-v1.1](https://huggingface.co/dots-studio/dots.tts.edit): [#6117](https://github.com/xorbitsai/inference/pull/6117)
-- 内置支持 [Audio8-TTS-Realistic-0.6b](https://huggingface.co/Edge0/Audio8-TTS-Realistic-0.6b): [#6003](https://github.com/xorbitsai/inference/pull/6003)
-- 内置支持 [MiniCPM-OCR-1.0](https://huggingface.co/openbmb/MiniCPM-OCR-1.0): [#5916](https://github.com/xorbitsai/inference/pull/5916)
-- 内置支持 [OvisOCR3](https://huggingface.co/ATH-MaaS/OvisOCR3): [#5914](https://github.com/xorbitsai/inference/pull/5914)
-- 内置支持 [Unlimited-OCR-2](https://huggingface.co/baidu/Unlimited-OCR-2): [#5913](https://github.com/xorbitsai/inference/pull/5913)
 
 </details>
 

@@ -117,20 +117,36 @@ Xinference can serve replicas with different engines concurrently under one mode
 
 ## Recent updates
 
-[Read the v4.3.0 release notes](https://github.com/xorbitsai/inference/releases/tag/v4.3.0)
+[Read the v5.0.0 release notes](https://github.com/xorbitsai/inference/releases/tag/v5.0.0)
 
 <details>
-<summary>Built-in models added in the last two releases (v4.2 and v4.3)</summary>
+<summary>Built-in models added in the last two releases (v4.3 and v5.0)</summary>
 
+- Built-in support for [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B): [#6323](https://github.com/xorbitsai/inference/pull/6323)
+- Built-in support for [PaddleOCR-VL-1.8](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8): [#6306](https://github.com/xorbitsai/inference/pull/6306)
+- Built-in support for [Pixal3D](https://huggingface.co/TencentARC/Pixal3D): [#6288](https://github.com/xorbitsai/inference/pull/6288)
+- Built-in support for [Ming-Image-0.2-Design-Layer](https://huggingface.co/inclusionAI/Ming-Image-0.2-Design-Layer): [#6284](https://github.com/xorbitsai/inference/pull/6284)
+- Built-in support for [TRELLIS.2-4B](https://huggingface.co/microsoft/TRELLIS.2-4B): [#6269](https://github.com/xorbitsai/inference/pull/6269)
+- Built-in support for D3 series ([D3](https://huggingface.co/vllm-sr/d3), [Edge](https://huggingface.co/vllm-sr/d3-edge), [Flash](https://huggingface.co/vllm-sr/d3-flash), [Lite](https://huggingface.co/vllm-sr/d3-lite), [Mini](https://huggingface.co/vllm-sr/d3-mini), [Nano](https://huggingface.co/vllm-sr/d3-nano)): [#6262](https://github.com/xorbitsai/inference/pull/6262)
+- Built-in support for [Clef Omni](https://huggingface.co/Cloudflare/clef-omni): [#6262](https://github.com/xorbitsai/inference/pull/6262)
+- Built-in support for OCRia series ([OCRia-1](https://huggingface.co/llamaindex/OCRia-1), [OCRia-nano-1](https://huggingface.co/llamaindex/OCRia-nano-1)): [#6250](https://github.com/xorbitsai/inference/pull/6250)
+- Built-in support for [Clef Flash](https://huggingface.co/Cloudflare/clef-flash): [#6246](https://github.com/xorbitsai/inference/pull/6246)
+- Built-in support for [Hunyuan3D-2.1](https://huggingface.co/tencent/Hunyuan3D-2.1): [#6229](https://github.com/xorbitsai/inference/pull/6229)
+- Built-in support for [MOSS-Transcribe-Diarize](https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize): [#6221](https://github.com/xorbitsai/inference/pull/6221)
+- Built-in support for FireRedASR2 series ([AED](https://huggingface.co/FireRedTeam/FireRedASR2-AED), [LLM](https://huggingface.co/FireRedTeam/FireRedASR2-LLM)): [#6219](https://github.com/xorbitsai/inference/pull/6219)
+- Built-in support for [Ming-Image-0.2-Design](https://huggingface.co/inclusionAI/Ming-Image-0.2-Design): [#6218](https://github.com/xorbitsai/inference/pull/6218)
+- Built-in support for LightOnOCR-3 series ([0.8B](https://huggingface.co/lightonai/LightOnOCR-3-0.8B), [1B](https://huggingface.co/lightonai/LightOnOCR-3-1B), [4B](https://huggingface.co/lightonai/LightOnOCR-3-4B)): [#6212](https://github.com/xorbitsai/inference/pull/6212)
+- Built-in support for Hy-MT3 series ([1.8B](https://huggingface.co/tencent/Hy-MT3-1.8B), [7B](https://huggingface.co/tencent/Hy-MT3-7B), [30B-A3B](https://huggingface.co/tencent/Hy-MT3-30B-A3B)): [#6211](https://github.com/xorbitsai/inference/pull/6211)
+- Built-in support for Phai-M1 series ([Dev](https://huggingface.co/PhaiModelLab/Phai-M1), [Distilled](https://huggingface.co/PhaiModelLab/Phai-M1)): [#6210](https://github.com/xorbitsai/inference/pull/6210)
+- Built-in support for SenseNova-U1.6-8B-MoT series ([Base](https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT), [Native](https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT-Native), [GGUF](https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT-GGUF)): [#6209](https://github.com/xorbitsai/inference/pull/6209)
+- Built-in support for LTX-2.5 series ([Distilled](https://huggingface.co/Lightricks/LTX-2.5-Diffusers), [Dev](https://huggingface.co/Lightricks/LTX-2.5-Diffusers)): [#6202](https://github.com/xorbitsai/inference/pull/6202)
+- Built-in support for [Oruk-Fourier-2B](https://huggingface.co/oruk/oruk-fourier-2b): [#6177](https://github.com/xorbitsai/inference/pull/6177)
+- Built-in support for Nemotron 3.5 Embed series ([1B BF16](https://huggingface.co/nvidia/Nemotron-3.5-Embed-1B-BF16), [1B NVFP4](https://huggingface.co/nvidia/Nemotron-3.5-Embed-1B-NVFP4), [8B BF16](https://huggingface.co/nvidia/Nemotron-3.5-Embed-8B-BF16)): [#6148](https://github.com/xorbitsai/inference/pull/6148)
 - Built-in support for [ZONOS3-Mini](https://huggingface.co/Zyphra/ZONOS3-Mini): [#6172](https://github.com/xorbitsai/inference/pull/6172)
 - Built-in support for [Nemotron-3.5-Rerank-8B](https://huggingface.co/nvidia/Nemotron-3.5-Rerank-8B-BF16): [#6143](https://github.com/xorbitsai/inference/pull/6143)
 - Built-in support for Yuanbao-Reranker series ([0.6B](https://huggingface.co/Yuanbao-Search/Yuanbao-Reranker-0.6B), [4B](https://huggingface.co/Yuanbao-Search/Yuanbao-Reranker-4B), [8B](https://huggingface.co/Yuanbao-Search/Yuanbao-Reranker-8B)): [#6137](https://github.com/xorbitsai/inference/pull/6137)
 - Built-in support for [MiniMax-H3-Image](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image): [#6125](https://github.com/xorbitsai/inference/pull/6125)
 - Built-in support for [dots.tts.edit-v1.1](https://huggingface.co/dots-studio/dots.tts.edit): [#6117](https://github.com/xorbitsai/inference/pull/6117)
-- Built-in support for [Audio8-TTS-Realistic-0.6b](https://huggingface.co/Edge0/Audio8-TTS-Realistic-0.6b): [#6003](https://github.com/xorbitsai/inference/pull/6003)
-- Built-in support for [MiniCPM-OCR-1.0](https://huggingface.co/openbmb/MiniCPM-OCR-1.0): [#5916](https://github.com/xorbitsai/inference/pull/5916)
-- Built-in support for [OvisOCR3](https://huggingface.co/ATH-MaaS/OvisOCR3): [#5914](https://github.com/xorbitsai/inference/pull/5914)
-- Built-in support for [Unlimited-OCR-2](https://huggingface.co/baidu/Unlimited-OCR-2): [#5913](https://github.com/xorbitsai/inference/pull/5913)
 
 </details>
 
