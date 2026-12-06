@@ -13,6 +13,8 @@
 # limitations under the License.
 
 # CI: linux
+from pathlib import Path
+
 import pytest
 
 # These quantizations are uploaded as two shards in a folder (same names on
@@ -202,3 +204,62 @@ def test_interrupted_split_download_is_resumed(hub, tmp_path, monkeypatch):
 
     assert shards[1] in fetched
     assert manager.get_cache_status()
+
+
+@pytest.mark.parametrize("hub", ["huggingface", "modelscope"])
+def test_cached_gguf_downloads_requested_projector(hub, tmp_path, monkeypatch):
+    import huggingface_hub
+    from modelscope.hub import file_download as modelscope_file_download
+
+    from .... import constants
+    from ... import utils
+    from ..cache_manager import LLMCacheManager
+    from ..llm_family import get_llm_family_by_name
+
+    family = get_llm_family_by_name("qwen3.5").copy()
+    family.model_specs = [
+        spec
+        for spec in family.model_specs
+        if spec.model_format == "ggufv2"
+        and spec.model_id == "unsloth/Qwen3.5-0.8B-GGUF"
+        and spec.quantization == "Q4_K_M"
+        and spec.model_hub == hub
+    ]
+    assert len(family.model_specs) == 1
+    monkeypatch.setattr(constants, "XINFERENCE_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(utils, "IS_NEW_HUGGINGFACE_HUB", True)
+    monkeypatch.setattr(
+        utils, "retry_download", lambda fn, *args, **kw: fn(*args[2:], **kw)
+    )
+
+    requests = []
+    blobs = tmp_path / "hub"
+    blobs.mkdir()
+
+    def download(model_id, filename, revision=None):
+        requests.append(filename)
+        file = blobs / filename
+        if not file.exists():
+            file.write_bytes(b"GGUF")
+        return str(file)
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", download)
+    monkeypatch.setattr(modelscope_file_download, "model_file_download", download)
+
+    text_only = LLMCacheManager(family)
+    cache = Path(text_only.cache())
+    model = cache / "Qwen3.5-0.8B-Q4_K_M.gguf"
+    projector_name = "mmproj-BF16.gguf"
+    assert model.is_file() and text_only.get_cache_status()
+    assert not (cache / projector_name).exists()
+
+    vision = LLMCacheManager(family, multimodal_projector=projector_name)
+    assert not vision.get_cache_status()
+    assert Path(vision.cache()) == cache
+    assert projector_name in requests
+    assert (cache / projector_name).is_file()
+    assert vision.get_cache_status()
+
+    requests.clear()
+    assert Path(vision.cache()) == cache
+    assert not requests

@@ -1,6 +1,11 @@
+# CI: linux
+
+import base64
 from importlib.metadata import version
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import torch
@@ -17,6 +22,8 @@ from ..ming_image import MingImageModel
     [
         ("Ming-Image-0.1-Design", ["text2image", "image2image"], 1.0),
         ("Ming-Image-0.1-Design-Layer", ["image2image"], 2.0),
+        ("Ming-Image-0.2-Design", ["text2image"], 1.0),
+        ("Ming-Image-0.2-Design-Layer", ["image2image"], 2.0),
     ],
 )
 def test_ming_image_catalog(name, abilities, cfg):
@@ -32,6 +39,8 @@ def test_ming_image_catalog(name, abilities, cfg):
         assert spec.model_ability == abilities
         assert spec.default_generate_config["num_inference_steps"] == 12
         assert spec.default_generate_config["guidance_scale"] == cfg
+        if name.endswith("-Layer"):
+            assert spec.default_generate_config["resolution"] == 1024
         assert (
             'flash-attn==2.8.3 ; #engine# == "diffusers" and sys_platform == '
             '"linux" and platform_machine == "x86_64"' in spec.virtualenv.packages
@@ -58,7 +67,14 @@ def _spec(name):
     )
 
 
-def test_ming_image_load_uses_upstream_contract(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "name,task",
+    [
+        ("Ming-Image-0.1-Design", "text-to-image"),
+        ("Ming-Image-0.2-Design-Layer", "layer-decompose"),
+    ],
+)
+def test_ming_image_load_uses_upstream_contract(monkeypatch, tmp_path, name, task):
     from .. import ming_image
 
     calls = {}
@@ -66,6 +82,7 @@ def test_ming_image_load_uses_upstream_contract(monkeypatch, tmp_path):
     class Profile:
         def validate_task(self, task, **kwargs):
             calls["task"] = task
+            calls["has_reference_image"] = kwargs["has_reference_image"]
 
     upstream = SimpleNamespace(
         load_checkpoint_capabilities=lambda path: Profile(),
@@ -83,12 +100,11 @@ def test_ming_image_load_uses_upstream_contract(monkeypatch, tmp_path):
         return upstream
 
     monkeypatch.setattr(ming_image.importlib, "import_module", import_upstream)
-    model = MingImageModel(
-        "ming", str(tmp_path), _spec("Ming-Image-0.1-Design"), torch_dtype="bfloat16"
-    )
+    model = MingImageModel("ming", str(tmp_path), _spec(name), torch_dtype="bfloat16")
     model.load()
 
-    assert calls["task"] == "text-to-image"
+    assert calls["task"] == task
+    assert calls["has_reference_image"] is (task == "layer-decompose")
     assert calls["args"].device == "cuda:0"
     assert calls["args"].attn_implementation == "eager"
     assert model._dtype == torch.bfloat16
@@ -181,9 +197,12 @@ def _require_ming_image_attention_dependencies():
     [
         ("Ming-Image-0.1-Design", "image-edit", 1),
         ("Ming-Image-0.1-Design-Layer", "layer-decompose", 2),
+        ("Ming-Image-0.2-Design-Layer", "layer-decompose", 2),
     ],
 )
 def test_ming_image_edit_outputs(monkeypatch, name, expected_task, expected_count):
+    from xinference.thirdparty.ming_image.infer import resolve_task_resolution
+
     from .. import ming_image
 
     calls = []
@@ -204,7 +223,7 @@ def test_ming_image_edit_outputs(monkeypatch, name, expected_task, expected_coun
         return [Image.new("RGB", (8, 8))]
 
     upstream = SimpleNamespace(
-        resolve_task_resolution=lambda task, value: value or 1024,
+        resolve_task_resolution=resolve_task_resolution,
         parse_num_layers=lambda prompt: 2,
         run_generation=run_generation,
     )
@@ -217,11 +236,20 @@ def test_ming_image_edit_outputs(monkeypatch, name, expected_task, expected_coun
     model._dtype = torch.bfloat16
 
     images = model.image_to_image(
-        Image.new("RGB", (8, 8)), "Decompose this image into 2 layers.", seed=7
+        Image.new("RGB", (8, 8)),
+        "Decompose this image into 2 layers.",
+        size="1536x768",
+        seed=7,
     )
     assert len(images) == expected_count
+    if expected_task == "layer-decompose":
+        assert all(image.mode == "RGBA" for image in images)
     assert calls[0]["task"] == expected_task
+    assert calls[0]["num_layers"] == expected_count
     assert calls[0]["prompt"] == "Decompose this image into 2 layers."
+    assert calls[0]["resolution"] == 1024
+    assert calls[0].get("width") is None
+    assert calls[0].get("height") is None
     assert calls[0]["seed"] == 7
     assert not calls[0]["input_image"].exists()
 
@@ -272,6 +300,120 @@ def test_ming_image_text_to_image_uses_one_call_per_seed(monkeypatch):
     assert [call["seed"] for call in calls] == [3, 4]
     assert all(call["task"] == "text-to-image" for call in calls)
     assert all(call["resolution"] == 2048 for call in calls)
+
+
+def _ming_image_for_size_test(model_name, generated_size):
+    from xinference.thirdparty.ming_image import infer
+
+    processor = Mock(return_value=SimpleNamespace(to=lambda device: {}))
+    processor.apply_chat_template.return_value = "a poster"
+    processor.process_vision_info.return_value = None, None, None
+    model = MingImageModel("ming", "/unused", _spec(model_name))
+    model._model = SimpleNamespace(
+        device=torch.device("cpu"),
+        generate=Mock(side_effect=lambda **kwargs: Image.new("RGBA", generated_size)),
+    )
+    model._processor = processor
+    model._profile = SimpleNamespace(
+        resolve_sampling_parameters=lambda **kwargs: SimpleNamespace(**kwargs),
+        validate_task=lambda *args, **kwargs: None,
+        vae_input_channels=4,
+    )
+    model._infer = infer
+    model._dtype = torch.bfloat16
+    return model
+
+
+def _ming_image_generation_client(model):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from ....api.restful_api import RESTfulAPI
+    from ....core.utils import json_dumps
+
+    async def text_to_image(**kwargs):
+        return json_dumps(model.text_to_image(**kwargs))
+
+    model_ref = SimpleNamespace(uid=b"ming", text_to_image=text_to_image)
+    supervisor = SimpleNamespace(get_model=AsyncMock(return_value=model_ref))
+    api = RESTfulAPI.__new__(RESTfulAPI)
+    api._get_supervisor_ref = AsyncMock(return_value=supervisor)
+    api._get_model_last_error = AsyncMock(side_effect=lambda model_uid, error: error)
+    api._report_error_event = AsyncMock()
+    for name in (
+        "_set_trace_model",
+        "_set_trace_model_type",
+        "_check_model_access",
+        "_add_running_task",
+    ):
+        setattr(api, name, Mock())
+    app = FastAPI()
+    app.post("/v1/images/generations")(api.create_images)
+    return TestClient(app)
+
+
+@pytest.mark.parametrize(
+    "model_name,size,resolution,aspect_ratio,generated_size,expected_size",
+    [
+        ("Ming-Image-0.2-Design", "2560x1440", 2048, 16 / 9, (1280, 720), (2560, 1440)),
+        ("Ming-Image-0.2-Design", "2048x2048", 2048, None, (2048, 2048), (2048, 2048)),
+        ("Ming-Image-0.2-Design", "1536x1536", 1024, None, (1024, 1024), (1536, 1536)),
+        ("Ming-Image-0.1-Design", "1536x1536", 1024, None, (1024, 1024), (1024, 1024)),
+    ],
+)
+def test_ming_image_text_to_image_route_output_size(
+    model_name, size, resolution, aspect_ratio, generated_size, expected_size
+):
+    model = _ming_image_for_size_test(model_name, generated_size)
+    with _ming_image_generation_client(model) as client:
+        response = client.post(
+            "/v1/images/generations",
+            json={
+                "model": "ming",
+                "prompt": "a poster",
+                "size": size,
+                "response_format": "b64_json",
+            },
+        )
+    assert response.status_code == 200, response.text
+    model._processor.assert_called_once()
+    options = model._processor.call_args.kwargs
+    assert options["image_gen_highres"] == resolution
+    assert options["image_gen_aspect_ratio"] == aspect_ratio
+    (image_data,) = response.json()["data"]
+    with Image.open(BytesIO(base64.b64decode(image_data["b64_json"]))) as image:
+        assert image.size == expected_size
+
+
+@pytest.mark.parametrize(
+    "model_name,size,detail",
+    [
+        ("Ming-Image-0.1-Design", "4097x1025", "between 1 and 4096 pixels"),
+        ("Ming-Image-0.2-Design", "1025x4097", "between 1 and 4096 pixels"),
+        ("Ming-Image-0.2-Design", "0x1024", "between 1 and 4096 pixels"),
+        ("Ming-Image-0.2-Design", "2432x1825", "at most 4435968 pixels"),
+        ("Ming-Image-0.1-Design", "2432x1825", "at most 4435968 pixels"),
+        ("Ming-Image-0.2-Design", "2049x512", "between 1:4 and 4:1"),
+        ("Ming-Image-0.1-Design", "512x2049", "between 1:4 and 4:1"),
+        ("Ming-Image-0.2-Design", "1024x-1024", "WIDTHxHEIGHT"),
+    ],
+)
+def test_ming_image_text_to_image_route_rejects_invalid_size(
+    monkeypatch, model_name, size, detail
+):
+    model = _ming_image_for_size_test(model_name, (1, 1))
+    run_generation = Mock(side_effect=AssertionError("invalid size reached inference"))
+    monkeypatch.setattr(model._infer, "run_generation", run_generation)
+    with _ming_image_generation_client(model) as client:
+        response = client.post(
+            "/v1/images/generations",
+            json={"model": "ming", "prompt": "a poster", "size": size},
+        )
+    assert response.status_code == 400, response.text
+    assert detail in response.json()["detail"]
+    run_generation.assert_not_called()
+    model._processor.assert_not_called()
+    model._model.generate.assert_not_called()
 
 
 def test_ming_image_vendored_inference_imports():

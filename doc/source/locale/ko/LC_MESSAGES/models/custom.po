@@ -485,3 +485,14 @@ msgstr "코드로 사용자 정의 모델을 등록 해제합니다."
 #: ../../source/models/custom.rst:305
 msgid "``quantization_method``: An optional field in ``model_specs`` for an already quantized checkpoint's method; currently only ``compressed-tensors`` is supported. vLLM detects the checkpoint's quantization configuration when loading. Omit this field when quantization is performed at runtime."
 msgstr "``quantization_method``: ``model_specs`` 에서 이미 양자화된 체크포인트의 방식을 지정하는 선택 필드입니다. 현재 지원되는 방식은 ``compressed-tensors`` 뿐입니다. vLLM은 로드할 때 체크포인트의 양자화 구성을 감지합니다. 런타임에 양자화하는 경우 이 필드를 생략하세요."
+
+#: ../../source/models/custom.rst:350
+msgid ""
+"To run a custom PyTorch INT4 checkpoint with vLLM, set "
+"``\"quantization_method\": \"compressed-tensors\"`` in the corresponding "
+"``model_specs`` entry if the checkpoint uses that quantization method. "
+"Register the model JSON through the CLI or the Python client."
+msgstr ""
+"compressed-tensors 방식으로 양자화된 사용자 정의 PyTorch INT4 체크포인트를 vLLM에서 실행하려면 해당 "
+"``model_specs`` 항목에 ``\"quantization_method\": \"compressed-tensors\"`` 를 "
+"설정하세요. CLI 또는 Python 클라이언트로 모델 JSON 파일을 등록하세요."

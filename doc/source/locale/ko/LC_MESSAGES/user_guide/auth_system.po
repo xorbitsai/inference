@@ -849,3 +849,11 @@ msgstr ""
 #: ../../source/user_guide/auth_system.rst:267
 msgid "Administrators can choose **Restart and apply** in **System Settings > Observability** to save the form and restart Supervisor followed by API while retaining model processes. The button disappears after both components have loaded the saved configuration; a failed replacement keeps the previous component serving."
 msgstr "관리자는 **시스템 설정 > 관측성** 메뉴에서 **재시작하여 적용** 버튼을 선택하여 양식을 저장하고 모델 프로세스를 유지하면서 Supervisor와 API를 차례로 재시작할 수 있습니다. 두 구성 요소가 저장된 설정을 로드하면 버튼이 사라집니다. 교체에 실패하면 이전 구성 요소가 계속 요청을 처리합니다."
+
+#: ../../source/user_guide/auth_system.rst
+msgid "Browser login sessions"
+msgstr "브라우저 로그인 세션"
+
+#: ../../source/user_guide/auth_system.rst
+msgid "Password and OIDC logins store credentials in ``localStorage``. Tabs on the same browser origin share them, and browser storage policy determines persistence across browser sessions. Signing out clears these shared credentials. Other tabs return to login on focus, navigation, or authenticated requests. Token lifetimes and server validation still apply; clearing browser credentials does not itself revoke other server sessions. After upgrading from ``sessionStorage``, sign in once again because existing credentials are not migrated."
+msgstr "비밀번호 로그인과 OIDC 로그인은 자격 증명을 ``localStorage`` 에 저장합니다. 같은 출처의 탭이 이를 공유하며, 브라우저 세션 간 유지 여부는 브라우저 저장소 정책에 따릅니다. 로그아웃하면 공유 자격 증명이 삭제됩니다. 다른 탭도 포커스를 얻거나 페이지를 이동하거나 인증 요청을 보낼 때 로그인 화면으로 돌아갑니다. 토큰 수명과 서버 검증은 계속 적용되며, 브라우저 자격 증명을 삭제하는 것만으로 다른 서버 세션이 취소되지는 않습니다. ``sessionStorage`` 에서 업그레이드한 후에는 기존 자격 증명이 이전되지 않으므로 한 번 다시 로그인해야 합니다."

@@ -624,3 +624,100 @@ msgstr ""
 "启动集群前，按 :ref:`actor_transport_authentication` 所述，为 supervisor 和所有 worker "
 "配置相同的 ``XOSCAR_AUTH_KEY``。HTTP API 鉴权不保护 actor 端口；密钥未设置或为空时，actor "
 "传输仍未鉴权。请使用部署环境的网络访问控制，将 actor 端口限制在可信集群节点内。"
+
+#: ../../getting_started/using_xinference.rst:418
+msgid "Start with the Local Assistant"
+msgstr "启动本地助手"
+
+#: ../../getting_started/using_xinference.rst:418
+msgid "Install an assistant-compatible Xagent build with its bundled web UI and make the ``xagent`` executable available on ``PATH``. The following command starts both services."
+msgstr "安装包含 Web UI 的助手兼容版 Xagent，并确保可以通过 ``PATH`` 找到 ``xagent`` 可执行文件。以下命令启动两个服务。"
+
+#: ../../getting_started/using_xinference.rst:418
+msgid "On first use, enter the Xinference administrator credentials in the terminal. For unattended setup, set ``XINFERENCE_ASSISTANT_ADMIN_USERNAME`` and ``XINFERENCE_ASSISTANT_ADMIN_PASSWORD``. The launcher loads the assistant model and configures the Xagent Agent. Open the assistant from the Xinference console when it is ready. Restarting reuses the saved resources."
+msgstr "首次使用时，在终端输入 Xinference 管理员凭据。无人值守初始化可设置 ``XINFERENCE_ASSISTANT_ADMIN_USERNAME`` 和 ``XINFERENCE_ASSISTANT_ADMIN_PASSWORD``。启动器会加载助手模型并配置 Xagent Agent。助手就绪后，可以从 Xinference 控制台打开。重启时会复用已保存的资源。"
+
+#: ../../getting_started/using_xinference.rst:418
+msgid "Use ``--assistant-config`` with a YAML file to override the ``model`` launch parameters, ``xagent_executable``, or ``xagent_port``."
+msgstr "使用 ``--assistant-config`` 指定 YAML 文件，可覆盖 ``model`` 启动参数、``xagent_executable`` 或 ``xagent_port``。"
+
+#: ../../getting_started/using_xinference.rst:448
+msgid "To provision an existing Xagent, set ``xagent_url`` in the YAML file. Configure its ``XAGENT_XINFERENCE_WIDGET_BINDING_FILE`` to read ``assistant/binding.json`` in ``XINFERENCE_HOME``, and set ``XAGENT_XINFERENCE_WIDGET_MCP_URL`` to the Xinference ``/v1/assistant/mcp`` URL. Set the same secret in ``XAGENT_XINFERENCE_WIDGET_SHARED_SECRET`` on Xagent and ``XINFERENCE_ASSISTANT_SHARED_SECRET`` on Xinference. If Xinference uses a private address, allow its origin and IP in Xagent's model and MCP private endpoint settings."
+msgstr "要接入已有的 Xagent，请在 YAML 文件中设置 ``xagent_url``。将 Xagent 的 ``XAGENT_XINFERENCE_WIDGET_BINDING_FILE`` 指向 ``XINFERENCE_HOME`` 中的 ``assistant/binding.json``，将 ``XAGENT_XINFERENCE_WIDGET_MCP_URL`` 设为 Xinference 的 ``/v1/assistant/mcp`` URL。在 Xagent 的 ``XAGENT_XINFERENCE_WIDGET_SHARED_SECRET`` 和 Xinference 的 ``XINFERENCE_ASSISTANT_SHARED_SECRET`` 中设置相同的密钥。如果 Xinference 使用私有地址，请在 Xagent 的模型和 MCP 私有端点设置中允许其源和 IP 地址。"
+
+#: ../../source/getting_started/using_xinference.rst:455
+msgid "Set Up the Assistant on Existing Services"
+msgstr "在现有服务中配置助手"
+
+#: ../../source/getting_started/using_xinference.rst:457
+msgid ""
+"For an existing local or distributed Xinference cluster and Xagent "
+"deployment, initialize both administrator accounts first. Configure the "
+"Xinference API and Xagent with the same secret as described in "
+":doc:`environments`. Set ``XINFERENCE_ASSISTANT_BINDING_FILE`` and "
+"``XAGENT_XINFERENCE_WIDGET_BINDING_FILE`` on the respective services. Both "
+"services must be able to read the binding file written by the setup command. "
+"Share its directory when using separate containers or hosts."
+msgstr ""
+"使用现有的本地或分布式 Xinference 集群和 Xagent 时，请先初始化两个管理员账号。按 :doc:`environments` 所述，在 "
+"Xinference API 和 Xagent 中配置相同的共享密钥，再分别设置 "
+"``XINFERENCE_ASSISTANT_BINDING_FILE`` 和 "
+"``XAGENT_XINFERENCE_WIDGET_BINDING_FILE``。两个服务都需要能读取配置命令写入的绑定文件。如果服务运行在不同容器或主机上，请共享该文件所在的目录。"
+
+#: ../../source/getting_started/using_xinference.rst:470
+msgid ""
+"The command configures the model, Agent, and Widget binding and then exits. "
+"Use ``--config`` to provide the same model settings as the local launcher. "
+"Set ``model.worker_ip`` to select a Worker, ``xinference_url`` for the "
+"address Xagent uses to reach Xinference, and ``xagent_widget_url`` when the "
+"Widget has its own public address. Run setup again with the same binding file"
+" and endpoints to reuse the resources."
+msgstr ""
+"命令会配置模型、Agent 和 Widget 绑定，然后退出。可以用 ``--config`` 传入与本地启动器相同的模型配置。通过 "
+"``model.worker_ip`` 选择 Worker，通过 ``xinference_url`` 指定 Xagent 访问 Xinference "
+"的地址。Widget 有独立的公开地址时，设置 ``xagent_widget_url``。使用同一个绑定文件和相同的端点再次运行 "
+"setup，即可复用已有资源。"
+
+#: getting_started/using_xinference.rst:477
+msgid "After setup, open **System Settings > AI Assistant** as an administrator. The default model is Qwen3.5 0.8B (Q4_K_M). You can also select a running language model that supports tool calling. After Xinference switches to that instance, Xinference stops the dedicated model and pauses its autostart. Switch back to the default to start the dedicated model again. If a reused instance is no longer running, the assistant reports it as unavailable."
+msgstr "完成配置后，以管理员身份打开 **系统设置 > AI 助手**。默认模型为 Qwen3.5 0.8B（Q4_K_M）。也可以选择已在运行且支持工具调用的语言模型。切换到所选实例后，Xinference 会停止专用模型并暂停其自动启动。切回默认选项会重新启动专用模型。如果复用的实例停止运行，助手会显示它不可用。"
+
+#: ../../getting_started/using_xinference.rst:484
+msgid "Xagent uses the same model endpoint when Xinference switches instances. Set ``model_alias`` in the assistant YAML to change its model ID. ``context_window`` sets the context exposed to Xagent and defaults to the dedicated model's runtime context. A reused instance must support that context per request."
+msgstr "Xinference 切换实例时，Xagent 始终使用同一个模型端点。在助手 YAML 中设置 ``model_alias`` 可以修改模型 ID。``context_window`` 设置提供给 Xagent 的上下文长度，默认使用专用模型实际运行时的上下文长度。复用的实例每次请求必须支持该长度。"
+
+#: getting_started/using_xinference.rst:498
+msgid "If assistant setup or model selection reports an older serving process after a zero-downtime upgrade, relaunch that model with the current Xinference version."
+msgstr "如果零停机升级后设置助手或选择模型时提示模型进程仍在运行旧版本，请用当前版本的 Xinference 重新启动该模型。"
+
+#: ../../source/getting_started/using_xinference.rst:492
+msgid ""
+"For a regular Xinference startup with advanced authentication, an "
+"administrator can set up the assistant in **System Settings > AI "
+"Assistant**. Run a version of Xagent that supports automatic assistant "
+"setup. If no language model with tool calling is running, click **Load "
+"default model** to launch and select Qwen3.5 0.8B (Q4_K_M). If a compatible "
+"model is already running, select it from the list. Enter the service URLs "
+"and Xagent administrator credentials, then enable the assistant. Xinference "
+"uses the Xagent API to configure the Agent, MCP connector, and signed "
+"Widget. If Xagent has no administrator, Xinference initializes the account "
+"with the submitted credentials. The Xinference URL must be reachable under "
+"Xagent's network policy."
+msgstr ""
+"Xinference 普通启动并启用高级认证时，管理员可在 **系统设置 > AI 助手** 中配置助手。运行支持自动接入的 Xagent "
+"版本。如果没有支持工具调用的语言模型在运行，点击 **加载默认模型** 即可启动并自动选中 Qwen3.5 "
+"0.8B（Q4_K_M）。如果已有兼容模型在运行，可以直接从列表中选择。填写服务地址和 Xagent 管理员凭据，然后启用助手。Xinference "
+"会通过 Xagent API 配置 Agent、MCP 连接和签名 Widget。若 Xagent 尚无管理员，Xinference "
+"会用填写的凭据初始化该账号。Xinference 地址须符合 Xagent 的网络访问策略。"
+
+#: ../../source/getting_started/using_xinference.rst:38
+msgid ""
+"To start Xagent and the dedicated assistant model automatically, use "
+":ref:`assistant_local`."
+msgstr "要随 Xinference 自动启动 Xagent 和专用助手模型，请参阅 :ref:`assistant_local`。"
+
+#: ../../source/getting_started/using_xinference.rst:433
+msgid ""
+"Xinference automatically launches the dedicated Qwen3.5 0.8B (Q4_K_M) model "
+"when the assistant starts."
+msgstr "助手启动时，Xinference 会自动加载专用的 Qwen3.5 0.8B（Q4_K_M）模型。"

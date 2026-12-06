@@ -24,7 +24,10 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from xinference.api.routers import launch_history
-from xinference.core.autostart import normalize_autostart_model_entry
+from xinference.core.autostart import (
+    assistant_autostart_owner,
+    normalize_autostart_model_entry,
+)
 from xinference.core.launch_history_store import LaunchHistoryStore
 
 
@@ -415,6 +418,45 @@ def test_upsert_autostart_keeps_model_uid_globally_unique(store):
     assert sum(1 for row in rows if row["autostart_enabled"]) == 1
 
 
+def test_assistant_claim_cannot_take_over_an_autostart_registered_after_preflight(
+    store,
+):
+    from xinference.core.launch_history_store import AssistantAutostartConflict
+
+    foreign = {"launch": {"model_name": "foreign", "model_uid": "shared"}}
+    assistant = {"launch": {"model_name": "assistant", "model_uid": "shared"}}
+    store.upsert_autostart(foreign, "other")
+    with pytest.raises(AssistantAutostartConflict, match="already in use"):
+        store.claim_assistant_autostart(assistant, "admin", "f" * 32, False)
+    assert store.list_autostart()[0]["launch"] == foreign["launch"]
+
+    store.remove_autostart("shared")
+    with pytest.raises(AssistantAutostartConflict, match="already in use"):
+        store.claim_assistant_autostart(assistant, "admin", "f" * 32, True)
+    store.claim_assistant_autostart(assistant, "admin", "f" * 32, False)
+    store.claim_assistant_autostart(assistant, "admin", "f" * 32, True)
+    assert "autostart_setup_id" not in store.list(model_name="assistant")[0]
+    assert store.list_autostart()[0]["launch"] == assistant["launch"]
+    assert "_assistant_setup_id" not in store.list_autostart("admin")[0]
+
+    changed = {"launch": {**assistant["launch"], "n_ctx": 16384}}
+    with pytest.raises(AssistantAutostartConflict, match="already in use"):
+        store.claim_assistant_autostart(
+            changed, "admin", "b" * 32, True, assistant["launch"], "f" * 32
+        )
+    with pytest.raises(AssistantAutostartConflict, match="already in use"):
+        store.claim_assistant_autostart(
+            changed, "admin", "b" * 32, False, assistant["launch"], "d" * 32
+        )
+    store.claim_assistant_autostart(
+        changed, "admin", "b" * 32, False, assistant["launch"], "f" * 32
+    )
+    store.claim_assistant_autostart(
+        changed, "admin", "b" * 32, True, assistant["launch"], "f" * 32
+    )
+    assert store.list_autostart()[0]["launch"] == changed["launch"]
+
+
 def test_upsert_autostart_disabled_entry_clears_existing_autostart(store):
     store.upsert_autostart(
         {"launch": {"model_name": "llama", "model_uid": "uid-1"}},
@@ -755,6 +797,7 @@ def _runtime_api(store):
     supervisor._launch_history_store = store
     supervisor._autostart_store_lock = asyncio.Lock()
     supervisor._autostart_model_states = {}
+    supervisor._assistant_autostart_replacement = None
     supervisor._initial_model_launches = {}
     supervisor._status_guard_ref = SimpleNamespace(
         get_instance_info=AsyncMock(return_value=[])
@@ -767,6 +810,50 @@ def _runtime_api(store):
         _get_supervisor_ref=AsyncMock(return_value=supervisor),
     )
     return api, supervisor
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setup_id", ["a" * 32, None])
+@pytest.mark.parametrize("replaced", [False, True])
+async def test_assistant_release_and_startup_hold_use_current_owner(
+    store, setup_id, replaced
+):
+    from xinference.api.restful_api import RESTfulAPI
+
+    uid = "old/assistant#prod?backup"
+    launch = {"model_name": "assistant", "model_uid": uid, "model_type": "LLM"}
+    if setup_id:
+        store.claim_assistant_autostart({"launch": launch}, "admin", setup_id, False)
+    else:
+        store.upsert_autostart({"launch": launch}, "admin")
+        store.update_autostart_launch_config(
+            uid, {"model_python_executable": "/env/python"}
+        )
+
+    api, supervisor = _runtime_api(store)
+    owner = assistant_autostart_owner(launch, setup_id)
+    supervisor._assistant_autostart_replacement = (uid, owner)
+    assert await supervisor._load_autostart_entries(for_launch=True) == []
+    assert await supervisor._load_autostart_entries()
+
+    if replaced:
+        # A modern ownership change must be detected even for identical settings.
+        replacement = launch if setup_id else {**launch, "model_name": "other"}
+        LaunchHistoryStore(store._db_path).upsert_autostart(
+            {"launch": replacement}, "other"
+        )
+        entries = await supervisor._load_autostart_entries(for_launch=True)
+        assert [entry["launch"]["model_name"] for entry in entries] == [
+            replacement["model_name"]
+        ]
+
+    request = MagicMock(json=AsyncMock(return_value={"model_uid": uid, "owner": owner}))
+    result = await RESTfulAPI.release_assistant_autostart_model(api, request)
+    assert _json_body(result)["models"] == (
+        [{"model_uid": uid, "enabled": True}] if replaced else []
+    )
+    assert supervisor._assistant_autostart_replacement is None
+    assert bool(await supervisor._load_autostart_entries(for_launch=True)) is replaced
 
 
 def _save_runtime(store, username="alice"):

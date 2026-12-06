@@ -314,6 +314,19 @@ with the ``XINFERENCE_ACCESS_TOKEN_EXPIRE_MINUTES`` environment variable:
 A shorter lifetime shrinks the token-theft window. The refresh token
 lifetime is 7 days and is not currently configurable.
 
+.. _browser_login_sessions:
+
+Browser login sessions
+----------------------
+
+Password and OIDC logins store credentials in ``localStorage``. Tabs on the same browser
+origin share them, and browser storage policy determines persistence across browser
+sessions. Signing out clears these shared credentials. Other tabs return to login on
+focus, navigation, or authenticated requests. Token lifetimes and server validation
+still apply; clearing browser credentials does not itself revoke other server sessions.
+After upgrading from ``sessionStorage``, sign in once again because existing credentials
+are not migrated.
+
 Feedback
 ==========
 This feature is still in an experimental stage.

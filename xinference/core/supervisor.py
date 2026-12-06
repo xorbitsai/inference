@@ -18,26 +18,32 @@ import inspect
 import itertools
 import json
 import os
+import re
 import signal
 import time
 import typing
+import uuid
 import weakref
 from collections import OrderedDict, defaultdict
-from contextlib import aclosing, asynccontextmanager
+from contextlib import aclosing, asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from logging import getLogger
+from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     Any,
     AsyncGenerator,
+    Awaitable,
     Callable,
     Coroutine,
     DefaultDict,
     Dict,
+    Iterable,
     Iterator,
     List,
     Literal,
+    NoReturn,
     Optional,
     Set,
     Tuple,
@@ -61,6 +67,7 @@ from ..constants import (
     XINFERENCE_LIST_MODELS_DEBOUNCE_SECONDS,
     XINFERENCE_LIST_MODELS_PER_WORKER_TIMEOUT,
     XINFERENCE_MODEL_GPU_MEMORY_CACHE_TTL,
+    XINFERENCE_SYSTEM_SETTINGS_PATH,
     XINFERENCE_TOKEN_ROUTER_AGENT_MONITOR_SECONDS,
     XINFERENCE_TOKEN_ROUTER_AGENT_OFFLINE_SECONDS,
     XINFERENCE_TOKEN_ROUTER_AGENT_SUSPECT_SECONDS,
@@ -77,6 +84,7 @@ from ..model.utils import (
     get_engine_params_by_name_with_virtual_env,
 )
 from ..types import PeftModelConfig
+from .autostart import ASSISTANT_AUTOSTART_HOLD_ENV, assistant_autostart_owner
 from .cache_metadata import get_model_version_infos, tag_model_type
 from .download_task_store import (
     ACTIVE_DOWNLOAD_STATUSES,
@@ -100,6 +108,7 @@ from .utils import (
     assign_replica_gpu,
     build_replica_model_uid,
     gen_random_string,
+    is_cpu_only_model,
     is_valid_model_uid,
     iter_replica_model_uid,
     log_async,
@@ -107,6 +116,7 @@ from .utils import (
     normalize_n_worker,
     parse_model_version,
     parse_replica_model_uid,
+    validate_cpu_only_placement,
 )
 from .virtual_env_manager import VirtualEnvConflictError
 from .worker_registry import (
@@ -134,7 +144,7 @@ _WORKER_METADATA_RPC_TIMEOUT = 3
 _WORKER_METADATA_RETRY_DELAYS = (5, 15, 30)
 
 
-def _merge_audio_model_registrations(
+def _merge_model_registrations(
     registrations: List[Dict[str, Any]], detailed: bool
 ) -> List[Dict[str, Any]]:
     """Merge platform-local catalogs without losing engine variants."""
@@ -219,6 +229,19 @@ def callback_for_async_launch(
     logger.debug(f"Model uid: {model_uid} async launch completes.")
 
 
+def _is_progress_lookup_miss(
+    exc: BaseException, _self: Any, request_id: str, **_kwargs: Any
+) -> bool:
+    """Whether ``exc`` is the progress tracker's lookup miss for ``request_id``.
+
+    ``log_async`` logs such a miss at DEBUG instead of ERROR with a
+    traceback. The ``KeyError`` itself is re-raised unchanged: a dedicated
+    exception class could not be deserialized by a ``SupervisorGateway``
+    from an older release during a rolling upgrade.
+    """
+    return isinstance(exc, KeyError) and exc.args == (request_id,)
+
+
 class WorkerNotRegisteredError(Exception):
     """Raised when a worker reports status but is absent from the supervisor
     registry (``_worker_address_to_worker``). Most commonly happens after a
@@ -254,6 +277,18 @@ _AFFINITY_CAPACITY_TIMEOUT = 1
 _CHAT_ROUTING_PROBE_TIMEOUT = 0.1
 
 
+class LaunchDeletePreconditionFailed(ValueError):
+    """The DELETE does not identify the current initial launch."""
+
+
+class ModelAlreadyAbsent(ValueError):
+    """The model has neither active replicas nor a failed record to delete."""
+
+
+class InitialModelLaunchStopping(RuntimeError):
+    """The initial launch cleanup continues after the request deadline."""
+
+
 @dataclass
 class InitialModelLaunch:
     task: asyncio.Task
@@ -262,13 +297,75 @@ class InitialModelLaunch:
     )
     cancelling: bool = False
     cleanup_pending: bool = False
+    cleanup_task: Optional[asyncio.Task] = None
+    delete_requested: bool = False
+    launch_id: str = field(default_factory=lambda: uuid.uuid4().hex)
     services: Dict[str, List[xo.ActorRefType]] = field(default_factory=dict)
+
+
+# A drain holds a replica out of routing and blocks Supervisor maintenance, so
+# it must not outlive its operator. The API renews a ``draining`` lease on each
+# poll; a ``drained`` replica must be deleted within the second lease.
+MANUAL_DRAIN_POLL_LEASE = 30.0
+MANUAL_DRAIN_DELETE_LEASE = 300.0
+
+
+@dataclass
+class ManualReplicaDrain:
+    request_id: str
+    replica_id: int
+    topology: ReplicaInfo
+    replicas: Dict[int, xo.ActorRefType]
+    worker: xo.ActorRefType["WorkerActor"]
+    status: str = "draining"
+    expiry: Optional[asyncio.TimerHandle] = field(default=None, repr=False)
+    # Retain evictions until both their rows and the model state are published.
+    # Pending work keeps the UID and maintenance hold even after cancellation.
+    cleanup_replica_ids: List[int] = field(default_factory=list, repr=False)
+    cleanup_task: Optional["asyncio.Future[None]"] = field(default=None, repr=False)
+    delete_confirmed: bool = False
+    worker_updates: int = 0
+    holds_maintenance: bool = True
+
+    @property
+    def cleanup_pending(self) -> bool:
+        return bool(self.cleanup_replica_ids)
+
+    @property
+    def reserves_uid(self) -> bool:
+        return (
+            self.status not in ("cancelled", "succeeded")
+            or self.cleanup_pending
+            or self.worker_updates > 0
+        )
+
+    def public(self) -> Dict[str, Any]:
+        return {
+            "request_id": self.request_id,
+            "replica_id": self.replica_id,
+            "status": self.status,
+        }
 
 
 def model_service_address(owner):
     from .supervisor_control import model_service_address as selected_address
 
     return selected_address(owner)
+
+
+async def _await_handoff_status_update(update: Awaitable[Any]) -> None:
+    task = asyncio.ensure_future(update)
+    task.add_done_callback(lambda done: None if done.cancelled() else done.exception())
+    try:
+        done, _ = await asyncio.wait({task}, timeout=XINFERENCE_HEALTH_CHECK_TIMEOUT)
+        if not done:
+            raise asyncio.TimeoutError
+        task.result()
+    finally:
+        if not task.done():
+            # Cancel on either the RPC deadline or cancellation of the scan.
+            # Do not wait for an unresponsive actor's cancellation reply.
+            task.cancel()
 
 
 class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActor):
@@ -322,6 +419,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         standby=False,
         local_deployment=None,
         shared_worker_address=None,
+        *,
+        observability_snapshot_revision=None,
     ):
         from .supervisor_upgrade import SupervisorUpgradeState
 
@@ -330,6 +429,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         self._shared_worker_address = shared_worker_address
         self._local_worker_address = shared_worker_address if local_deployment else None
         self._standby = standby
+        self._observability_snapshot_revision: Optional[str] = (
+            observability_snapshot_revision
+        )
         self._supervisor_prepared = False
         self._supervisor_restored = False
         self._supervisor_activation_prepared = False
@@ -344,6 +446,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         self._worker_address_to_worker: Dict[str, xo.ActorRefType["WorkerActor"]] = {}  # type: ignore
         self._worker_status: Dict[str, WorkerStatus] = {}  # type: ignore
         self._extension_worker_resources: Dict[str, Dict[str, Any]] = {}
+        self._pending_worker_names: Dict[str, str] = {}
         self._worker_metadata: Dict[str, Dict[str, Any]] = {}
         self._worker_metadata_generation: Dict[str, int] = {}
         self._worker_metadata_next_generation = 0
@@ -386,6 +489,13 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         # launches, reverse-channel dead detection is exempted because
         # long-running model downloads can starve the actor event loop.
         self._workers_launching: Dict[str, int] = {}  # address -> active launch count
+        # Scale-up replicas (base_model_uid, replica_index) still in
+        # launch/wait_for_load; inventory replay must not clear their markers.
+        self._replicas_loading: Set[Tuple[str, int]] = set()
+        # Bumped by scale-up and Worker inventory replay. With the model's
+        # ReplicaInfo (new on every launch), it names the replica instance a
+        # lookup reached, so a reply from a replaced one is not used.
+        self._replica_instances: Dict[Tuple[str, int], int] = {}
         self._async_launch_tasks: Set[asyncio.Task] = set()
         self._initial_model_launches: Dict[str, InitialModelLaunch] = {}
         # Active download-only operations, used only for dispatch cancellation.
@@ -414,12 +524,20 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         # xinference:model_unexpected_termination gauge in the API process.
         self._unexpected_down_replicas: Dict[Tuple[str, int], str] = {}
         self._replica_autoscalers: Dict[str, Any] = {}
+        self._manual_replica_drains: Dict[str, ManualReplicaDrain] = {}
         self._autostart_task: Optional[asyncio.Task] = None
         self._autostart_requested = False
+        # Entries that finished without a retry in the current autostart pass.
+        self._autostart_completed_uids: Set[str] = set()
+        self._autostart_retry_delays: List[float] = []
         self._autostart_lock = asyncio.Lock()
         self._autostart_store_lock = asyncio.Lock()
         self._autostart_wakeup_event = asyncio.Event()
         self._autostart_model_states: Dict[str, Dict[str, Any]] = {}
+        self._assistant_autostart_replacement: Optional[Tuple[str, str]] = None
+        if hold := os.environ.get(ASSISTANT_AUTOSTART_HOLD_ENV):
+            uid, owner = json.loads(hold)
+            self._assistant_autostart_replacement = (uid, owner)
         from .launch_history_store import create_launch_history_store
 
         self._launch_history_store = create_launch_history_store(
@@ -877,7 +995,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         return affected_replica_uids
 
     async def _mark_affected_replicas_terminated(
-        self, affected_replica_uids: List[str]
+        self, affected_replica_uids: List[str], *, strict: bool = False
     ) -> Set[str]:
         base_uids_affected: Set[str] = set()
         for replica_model_uid in affected_replica_uids:
@@ -888,17 +1006,22 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             base_uids_affected.add(base_uid)
             if self._status_guard_ref is not None:
                 try:
-                    await self._status_guard_ref.update_replica_status(
+                    update = self._status_guard_ref.update_replica_status(
                         base_uid,
                         replica_id,
                         {"status": LaunchStatus.TERMINATED.name},
                     )
+                    if strict:
+                        await _await_handoff_status_update(update)
+                    else:
+                        await update
                 except Exception:
-                    pass
+                    if strict:
+                        raise
         return base_uids_affected
 
     async def _reconcile_affected_model_statuses(
-        self, base_uids_affected: Set[str]
+        self, base_uids_affected: Set[str], *, strict: bool = False
     ) -> None:
         if self._status_guard_ref is None:
             return
@@ -910,13 +1033,29 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 else {"replica": 0, "status": LaunchStatus.TERMINATED.name}
             )
             try:
-                await self._status_guard_ref.update_instance_info(base_uid, updates)
+                update = self._status_guard_ref.update_instance_info(base_uid, updates)
+                if strict:
+                    await _await_handoff_status_update(update)
+                else:
+                    await update
             except Exception:
+                if strict:
+                    raise
                 logger.warning(
                     "Failed to reconcile %s in status guard", base_uid, exc_info=True
                 )
 
-    async def _handle_dead_worker(self, worker_address: str) -> List[str]:
+    async def _handle_dead_worker(
+        self, worker_address: str, *, reconcile_models: Optional[Iterable[str]] = None
+    ) -> List[str]:
+        with SupervisorActor._reserve_drain_worker_updates(self, worker_address):
+            return await SupervisorActor._evict_dead_worker_replicas(
+                self, worker_address, reconcile_models=reconcile_models
+            )
+
+    async def _evict_dead_worker_replicas(
+        self, worker_address: str, *, reconcile_models: Optional[Iterable[str]] = None
+    ) -> List[str]:
         """Shared cleanup for a worker that has gone away — heartbeat-dead,
         reverse-channel-dead, or graceful remove_worker.
 
@@ -932,12 +1071,18 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         3. Reconcile replica statuses/counts, and advance fully-gone models to
            TERMINATED so model_status disappears; degraded models stay READY.
         """
+        worker = self._worker_address_to_worker.get(worker_address)
         affected_replica_uids = await self._record_unexpected_down_replicas(
             worker_address
         )
-        base_uids_affected = await self._mark_affected_replicas_terminated(
-            affected_replica_uids
-        )
+        if reconcile_models is None:
+            base_uids_affected = await self._mark_affected_replicas_terminated(
+                affected_replica_uids
+            )
+        else:
+            base_uids_affected = await self._mark_affected_replicas_terminated(
+                affected_replica_uids, strict=True
+            )
 
         for replica_uid in affected_replica_uids:
             base_uid, _ = parse_replica_model_uid(replica_uid)
@@ -950,7 +1095,17 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 and base_uid not in self._model_uid_to_replica_info
             ):
                 await self._cleanup_distributed_actors(base_uid)
-        await self._reconcile_affected_model_statuses(base_uids_affected)
+        if reconcile_models is None:
+            await self._reconcile_affected_model_statuses(base_uids_affected)
+        else:
+            await self._reconcile_affected_model_statuses(
+                base_uids_affected.union(reconcile_models), strict=True
+            )
+        # A pending DELETE may still be awaiting this Worker. Its finalizer
+        # revalidates the drain after the RPC settles.
+        for drain in getattr(self, "_manual_replica_drains", {}).values():
+            if drain.worker == worker:
+                self._finish_manual_replica_drain(drain, "cancelled")
         return affected_replica_uids
 
     def _clear_unexpected_down_replicas(self, model_uid: str) -> None:
@@ -1314,6 +1469,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             register_audio,
             unregister_audio,
         )
+        from ..model.decision.custom import (
+            CustomDecisionFamily,
+            generate_decision_description,
+            register_decision,
+            unregister_decision,
+        )
         from ..model.embedding import (
             CustomEmbeddingModelFamilyV2,
             generate_embedding_description,
@@ -1346,6 +1507,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         )
 
         self._custom_register_type_to_cls: Dict[str, Tuple] = {  # type: ignore
+            "decision": (
+                CustomDecisionFamily,
+                register_decision,
+                unregister_decision,
+                generate_decision_description,
+            ),
             "LLM": (
                 CustomLLMFamilyV2,
                 register_llm,
@@ -1432,12 +1599,16 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         from .observability_settings_store import observability_runtime_state
         from .supervisor_upgrade import PROTOCOL_VERSION
 
+        observability = observability_runtime_state(self._observability_runtime)
+        if self._observability_snapshot_revision is not None:
+            # The Host compares this with the saved snapshot it sent.
+            observability["revision"] = self._observability_snapshot_revision
         return {
             "protocol": PROTOCOL_VERSION,
             "pid": os.getpid(),
             "version": __version__,
             "ready": self._supervisor_prepared,
-            "observability": observability_runtime_state(self._observability_runtime),
+            "observability": observability,
         }
 
     async def pause_supervisor(self):
@@ -1548,7 +1719,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             while True:
                 if next_delay:
                     await self._wait_for_autostart_wakeup(next_delay)
-                next_delay = await self._run_autostart_once()
+                try:
+                    next_delay = await self._run_autostart_once()
+                finally:
+                    self._autostart_completed_uids = set()
+                    self._autostart_retry_delays = []
                 if self._autostart_requested:
                     self._autostart_requested = False
                     next_delay = 0.0
@@ -1560,7 +1735,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     async def _run_autostart_once(self) -> Optional[float]:
         async with self._autostart_lock:
             try:
-                entries = await self._load_autostart_entries()
+                entries = await self._load_autostart_entries(for_launch=True)
             except Exception:
                 logger.exception("Failed to load autostart entries.")
                 return None
@@ -1568,25 +1743,17 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             entries = [entry for entry in entries if entry.get("enabled", True)]
             if not entries:
                 return None
-            if not self._worker_address_to_worker:
-                for entry in entries:
-                    model_uid = entry["launch"]["model_uid"]
-                    self._autostart_model_states[model_uid] = {
-                        **self._autostart_model_states.get(model_uid, {}),
-                        "status": "waiting_worker",
-                        "message": "Waiting for worker registration.",
-                    }
-                logger.info("Autostart waits for worker registration.")
-                return None
-
             semaphore = asyncio.Semaphore(1)
-            retry_delays: List[float] = []
+            retry_delays = self._autostart_retry_delays
+            completed = self._autostart_completed_uids
 
             async def _run_entry(entry: Dict[str, Any]):
                 async with semaphore:
                     retry_delay = await self._autostart_one_model(entry)
                     if retry_delay is not None:
                         retry_delays.append(retry_delay)
+                    else:
+                        completed.add(entry["launch"]["model_uid"])
 
             await asyncio.gather(
                 *[
@@ -1603,20 +1770,53 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             return min(retry_delays) if retry_delays else None
 
     async def _load_autostart_entries(
-        self, username: Optional[str] = None
+        self,
+        username: Optional[str] = None,
+        *,
+        for_launch: bool = False,
+        include_suspended: bool = False,
     ) -> List[Dict[str, Any]]:
+        from .assistant_settings import (
+            assistant_default_reservations,
+            assistant_preferences,
+        )
         from .autostart import normalize_autostart_model_entry
 
         async with self._autostart_store_lock:
             raw_entries = await self._run_in_executor(
                 self._launch_history_store.list_autostart, username
             )
+            replacement = self._assistant_autostart_replacement if for_launch else None
+            preferences = (
+                assistant_preferences(Path(XINFERENCE_SYSTEM_SETTINGS_PATH))
+                if for_launch
+                else {}
+            )
+        suspended = (
+            assistant_default_reservations(preferences)
+            if preferences.get("reuse_model_uid")
+            else ()
+        )
         entries = []
         for raw_entry in raw_entries:
             try:
-                entries.append(
-                    normalize_autostart_model_entry(raw_entry, allow_internal=True)
-                )
+                entry = normalize_autostart_model_entry(raw_entry, allow_internal=True)
+                setup_id = raw_entry.get("_assistant_setup_id")
+                launch = entry["launch"]
+                if (
+                    setup_id is not None
+                    and (launch["model_uid"], setup_id) in suspended
+                ) or (
+                    replacement is not None
+                    and launch["model_uid"] == replacement[0]
+                    and assistant_autostart_owner(launch, setup_id) == replacement[1]
+                ):
+                    if not include_suspended:
+                        continue
+                    entry["enabled"] = False
+                if for_launch and setup_id is not None:
+                    entry["_assistant_setup_id"] = setup_id
+                entries.append(entry)
             except ValueError:
                 logger.exception("Skip invalid autostart entry: %s", raw_entry)
         return entries
@@ -1659,7 +1859,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     def _autostart_waiting_for_worker(self, launch: Dict[str, Any]) -> bool:
         registry = getattr(self, "_worker_ownership", None)
         if registry is not None and any(
-            (state.get("recovered") or registry.protected(source))
+            registry.protected(source)
             and launch["model_uid"] in state.get("models", [])
             for source, state in registry.pending.items()
         ):
@@ -1722,7 +1922,18 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         state = self._autostart_model_states.setdefault(model_uid, {"attempts": 0})
         retry_interval = float(entry.get("retry_interval_seconds", 30))
 
-        model_status = await self._get_autostart_model_status(model_uid)
+        if await SupervisorHandoffMixin._wait_for_worker_handoffs(self, model_uid):
+            state.update(
+                status="waiting_worker",
+                message="Waiting for worker handoff.",
+            )
+            return retry_interval
+
+        model_status = (
+            await self._get_autostart_model_status(model_uid)
+            if self._worker_address_to_worker
+            else None
+        )
         if model_status == LaunchStatus.READY.name:
             state.update(
                 {
@@ -1745,6 +1956,13 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             )
             return retry_interval
 
+        if not self._worker_address_to_worker:
+            state.update(
+                status="waiting_worker",
+                message="Waiting for worker registration.",
+            )
+            return None
+
         if self._autostart_waiting_for_worker(launch):
             state.update(
                 {
@@ -1753,6 +1971,14 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 }
             )
             return None
+
+        try:
+            SupervisorActor._check_manual_drain_released(self, model_uid)
+        except ValueError as error:
+            # Wait without spending the retry budget; the drain's cleanup
+            # schedules Autostart again once it finishes.
+            state.update({"status": "waiting_model", "message": str(error)})
+            return retry_interval
 
         max_retries = int(entry.get("max_retries", 3))
         attempts = int(state.get("attempts", 0))
@@ -1781,6 +2007,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             }
         )
         try:
+            setup_id = entry.get("_assistant_setup_id")
+            if setup_id is not None:
+                launch = {**launch, "_assistant_setup_id": setup_id}
             launched_uid = await self._launch_autostart_model(launch)
             state.update(
                 {
@@ -1848,24 +2077,281 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             )
         return {"models": models}
 
+    async def get_assistant_model_settings(self, model_uid: str) -> Dict[str, Any]:
+        entry = next(
+            (
+                entry
+                for entry in await self._load_autostart_entries(
+                    for_launch=True, include_suspended=True
+                )
+                if entry["launch"]["model_uid"] == model_uid
+            ),
+            None,
+        )
+        if entry is None:
+            return {"status": "unmanaged"}
+        launch = entry["launch"]
+        instance_status = await self._get_autostart_model_status(model_uid)
+        state = self._autostart_model_states.get(model_uid, {})
+        phase = state.get("status")
+        task = self._autostart_task
+        checked = model_uid in self._autostart_completed_uids
+        pending = (
+            task is not None
+            and not task.done()
+            and (
+                self._autostart_requested
+                or bool(self._autostart_retry_delays)
+                or not checked
+            )
+        )
+        operation = self._initial_model_launches.get(model_uid)
+        if phase == "launching" and pending and entry["enabled"]:
+            status = "starting"
+        elif instance_status == LaunchStatus.READY.name:
+            status = "ready"
+        elif instance_status is not None or (
+            model_uid in self._model_uid_to_replica_info
+            and not (operation and operation.cleanup_pending)
+        ):
+            # An ERROR route can belong to worker recovery or to failed launch cleanup.
+            status = "starting"
+        elif not entry["enabled"]:
+            status = "unavailable"
+        elif phase == "error" and (
+            not pending or state["attempts"] >= entry["max_retries"]
+        ):
+            status = "error"
+        elif pending or phase == "waiting_worker":
+            status = "starting"
+        else:
+            status = "unavailable"
+        detail = state.get("last_error") or state.get("message")
+        if status == "unavailable" or (status == "starting" and phase == "active"):
+            detail = None
+        return {
+            "model_name": launch["model_name"],
+            "size": launch.get("model_size_in_billions"),
+            "context_window": launch.get("n_ctx"),
+            "status": status,
+            "detail": detail,
+        }
+
+    async def list_assistant_reusable_models(
+        self, dedicated_uid: str
+    ) -> Dict[str, Dict]:
+        candidates = {
+            uid: model
+            for uid, model in (await self.list_models()).items()
+            if uid != dedicated_uid
+            and model.get("model_type") == "LLM"
+            and {"chat", "tools"}.issubset(model.get("model_ability") or [])
+        }
+        statuses = await asyncio.gather(
+            *(self._get_autostart_model_status(uid) for uid in candidates)
+        )
+        return {
+            uid: {
+                "model_name": candidates[uid].get("model_name", uid),
+                "model_uid": uid,
+            }
+            for uid, status in zip(candidates, statuses)
+            if status == LaunchStatus.READY.name
+        }
+
+    async def can_launch_model_uid(self, model_uid: str) -> bool:
+        """Check if a fresh launch can claim the UID without recovering old routes."""
+        infos = await self._status_guard_ref.get_instance_info(model_uid=model_uid)
+        lock = self._model_replica_locks.get(model_uid)
+        drain = self._manual_replica_drains.get(model_uid)
+        return (
+            model_uid not in self._model_uid_to_replica_info
+            and model_uid not in self._initial_model_launches
+            and (lock is None or not lock.locked())
+            and (drain is None or not drain.reserves_uid)
+            and all(info.status == LaunchStatus.ERROR.name for info in infos)
+        )
+
+    async def reconcile_assistant_default(
+        self, model_uid: str, reuse_uid: Optional[str], setup_id: Optional[str]
+    ) -> None:
+        from .assistant_settings import (
+            assistant_default_reservations,
+            assistant_preferences,
+            update_assistant_preferences,
+        )
+        from .autostart import DEFAULT_MAX_RETRIES
+
+        path = Path(XINFERENCE_SYSTEM_SETTINGS_PATH)
+        async with self._autostart_lock:
+            async with self._autostart_store_lock:
+                preferences = assistant_preferences(path)
+                current, pending = assistant_default_reservations(preferences)
+                if pending[1] is not None or (
+                    current[1] is not None and current != (model_uid, setup_id)
+                ):
+                    raise ValueError(
+                        "Assistant setup changed. Refresh its settings and try again."
+                    )
+                rearm_default = False
+                if reuse_uid is None and setup_id is not None:
+                    state = self._autostart_model_states.get(model_uid, {})
+                    attempts = state.get("attempts", 0)
+                    if attempts:
+                        entries = await self._run_in_executor(
+                            self._launch_history_store.list_autostart, None
+                        )
+                        # An ordinary autostart entry may have taken over this UID.
+                        rearm_default = any(
+                            entry.get("_assistant_setup_id") == setup_id
+                            and entry["launch"]["model_uid"] == model_uid
+                            and attempts
+                            >= entry.get("max_retries", DEFAULT_MAX_RETRIES)
+                            for entry in entries
+                        )
+                await asyncio.to_thread(
+                    update_assistant_preferences,
+                    path,
+                    dedicated_model_uid=model_uid,
+                    dedicated_setup_id=setup_id,
+                    pending_dedicated_model_uid=None,
+                    pending_dedicated_setup_id=None,
+                    reuse_model_uid=reuse_uid,
+                )
+                if rearm_default:
+                    self._autostart_model_states.pop(model_uid, None)
+            if (
+                reuse_uid
+                and setup_id
+                and await self.terminate_model(model_uid, assistant_setup_id=setup_id)
+            ):
+                self._autostart_model_states.pop(model_uid, None)
+        self._schedule_autostart()
+
     async def upsert_autostart_model(
         self, entry: Dict[str, Any], username: str = ""
     ) -> Dict[str, Any]:
-        from .autostart import normalize_autostart_model_entry
+        from .assistant_settings import (
+            assistant_default_reservations,
+            assistant_preferences,
+            update_assistant_preferences,
+        )
+        from .autostart import normalize_autostart_model_entry, normalize_launch_payload
+        from .launch_history_store import AssistantAutostartConflict
 
         normalized_entry = normalize_autostart_model_entry(entry)
         model_uid = normalized_entry["launch"]["model_uid"]
+        setup_id = entry.get("_assistant_setup_id")
         async with self._autostart_store_lock:
-            await self._run_in_executor(
-                self._launch_history_store.upsert_autostart,
-                normalized_entry,
-                username,
-            )
+            if setup_id is None:
+                await self._run_in_executor(
+                    self._launch_history_store.upsert_autostart,
+                    normalized_entry,
+                    username,
+                )
+            else:
+                if (
+                    not isinstance(setup_id, str)
+                    or not re.fullmatch(r"[a-f0-9]{32}", setup_id)
+                    or not normalized_entry["enabled"]
+                ):
+                    raise ValueError("Invalid assistant autostart reservation.")
+                claim = getattr(
+                    self._launch_history_store, "claim_assistant_autostart", None
+                )
+                if claim is None:
+                    raise ValueError(
+                        "This launch history store does not support assistant autostart reservation."
+                    )
+                previous_launch = entry.get("_assistant_previous_launch")
+                previous_setup_id = entry.get("_assistant_previous_setup_id")
+                previous_uid = model_uid
+                if previous_launch is not None:
+                    previous_launch = normalize_launch_payload(previous_launch)
+                    previous_uid = previous_launch["model_uid"]
+                    if previous_uid != model_uid:
+                        # The prior reservation identifies the source of a
+                        # pause, not an entry this claim may replace.
+                        previous_launch = None
+                path = Path(XINFERENCE_SYSTEM_SETTINGS_PATH)
+                preferences = assistant_preferences(path)
+                current, pending = assistant_default_reservations(preferences)
+                source = (previous_uid, previous_setup_id)
+                target = (model_uid, setup_id)
+                reused_uid = preferences.get("reuse_model_uid")
+                keep_paused = entry.get("_assistant_keep_paused")
+                paused = bool(reused_uid and current in (source, target))
+                if keep_paused is not None and keep_paused is not paused:
+                    raise AssistantAutostartConflict(
+                        "The assistant selection changed during setup. Run setup again."
+                    )
+                advance_reservation = (
+                    previous_setup_id is not None
+                    and source != target
+                    and current != target
+                    and (not reused_uid or paused)
+                )
+                if advance_reservation:
+                    if model_uid == reused_uid or (
+                        pending[1] is not None and pending != target
+                    ):
+                        raise AssistantAutostartConflict(
+                            "The assistant model conflicts with the current selection or pending setup."
+                        )
+                    # Fence settings changes even if the registry commit
+                    # succeeds before the preference update or HTTP response.
+                    await asyncio.to_thread(
+                        update_assistant_preferences,
+                        path,
+                        pending_dedicated_model_uid=model_uid,
+                        pending_dedicated_setup_id=setup_id,
+                    )
+                try:
+                    await self._run_in_executor(
+                        claim,
+                        normalized_entry,
+                        username,
+                        setup_id,
+                        await self._autostart_model_is_active(model_uid),
+                        previous_launch,
+                        previous_setup_id,
+                    )
+                except AssistantAutostartConflict:
+                    if advance_reservation:
+                        await asyncio.to_thread(
+                            update_assistant_preferences,
+                            path,
+                            pending_dedicated_model_uid=None,
+                            pending_dedicated_setup_id=None,
+                        )
+                    raise
+                # When reusing a model, a UID change keeps both reservations
+                # paused until the provisioning client releases the old one.
+                if advance_reservation and (not paused or previous_uid == model_uid):
+                    await asyncio.to_thread(
+                        update_assistant_preferences,
+                        path,
+                        dedicated_model_uid=model_uid,
+                        dedicated_setup_id=setup_id,
+                        pending_dedicated_model_uid=None,
+                        pending_dedicated_setup_id=None,
+                    )
+            hold = self._assistant_autostart_replacement
+            if hold is not None and hold[0] == model_uid:
+                self._assistant_autostart_replacement = None
             self._autostart_model_states.pop(model_uid, None)
         self._schedule_autostart()
         return await self.get_autostart_config(username)
 
-    async def remove_autostart_model(self, model_uid: str) -> Dict[str, Any]:
+    async def remove_autostart_model(
+        self, model_uid: str, *, assistant_owner: Optional[str] = None
+    ) -> Dict[str, Any]:
+        from .assistant_settings import (
+            assistant_default_reservations,
+            assistant_preferences,
+            update_assistant_preferences,
+        )
+
         if not isinstance(model_uid, str) or not is_valid_model_uid(model_uid):
             raise ValueError(
                 "The model UID is invalid. Please specify the model UID by "
@@ -1874,10 +2360,65 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             )
 
         async with self._autostart_store_lock:
-            await self._run_in_executor(
-                self._launch_history_store.remove_autostart, model_uid
+            if assistant_owner is None:
+                removed = await self._run_in_executor(
+                    self._launch_history_store.remove_autostart, model_uid
+                )
+            else:
+                release = getattr(
+                    self._launch_history_store, "release_assistant_autostart", None
+                )
+                if release is None:
+                    raise ValueError(
+                        "This launch history store does not support assistant autostart release."
+                    )
+                path = Path(XINFERENCE_SYSTEM_SETTINGS_PATH)
+                preferences = assistant_preferences(path)
+                current, pending = assistant_default_reservations(preferences)
+                transfer_pause = (
+                    preferences.get("reuse_model_uid")
+                    and current[0] == model_uid
+                    and current[1] is not None
+                    and assistant_owner == f"setup:{current[1]}"
+                    and pending[0] != model_uid
+                    and pending[1] is not None
+                )
+                if transfer_pause:
+                    entries = await self._run_in_executor(
+                        self._launch_history_store.list_autostart, None
+                    )
+                    if not any(
+                        (entry["launch"]["model_uid"], entry.get("_assistant_setup_id"))
+                        == pending
+                        for entry in entries
+                    ):
+                        raise ValueError(
+                            "The replacement assistant reservation changed."
+                        )
+                removed = await self._run_in_executor(
+                    release, model_uid, assistant_owner
+                )
+                if transfer_pause:
+                    await asyncio.to_thread(
+                        update_assistant_preferences,
+                        path,
+                        dedicated_model_uid=pending[0],
+                        dedicated_setup_id=pending[1],
+                        pending_dedicated_model_uid=None,
+                        pending_dedicated_setup_id=None,
+                    )
+            hold = self._assistant_autostart_replacement
+            released_hold = (
+                hold is not None
+                and hold[0] == model_uid
+                and (assistant_owner is None or hold[1] == assistant_owner)
             )
-            self._autostart_model_states.pop(model_uid, None)
+            if released_hold:
+                self._assistant_autostart_replacement = None
+            if assistant_owner is None or removed:
+                self._autostart_model_states.pop(model_uid, None)
+        if released_hold and assistant_owner is not None:
+            self._schedule_autostart()
         return await self.get_autostart_model_summary()
 
     @typing.no_type_check
@@ -1962,6 +2503,18 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     info["mem_used"] = None
                     info["mem_available"] = None
                     info["mem_total"] = None
+                info["gpus"] = [
+                    {
+                        "index": str(index),
+                        "name": gpu.name,
+                        "utilization": gpu.gpu_util,
+                        "memory_used": gpu.mem_used_bytes,
+                        "memory_total": gpu.mem_total_bytes,
+                        "memory_available": gpu.mem_free_bytes,
+                    }
+                    for index, gpu in worker_status.status.items()
+                    if isinstance(gpu, GPUStatus)
+                ]
                 info["gpu_vram_total"] = vram_total
                 info["gpu_utilization"] = _get_average_gpu_utilization(
                     worker_status.status
@@ -2463,26 +3016,16 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     async def _to_image_model_reg(
         self, model_family: "ImageModelFamilyV2", is_builtin: bool
     ) -> Dict[str, Any]:
-        from ..model.image.cache_manager import ImageCacheManager
+        from ..model.image.core import get_image_registration_specs
 
         instance_cnt = await self.get_instance_count(model_family.model_name)
         version_cnt = await self.get_model_version_count(model_family.model_name)
 
         if self._has_inprocess_worker():
             # TODO: does not work when the supervisor and worker are running on separate nodes.
-            cache_manager = ImageCacheManager(model_family)
-            # Create model_specs with cache_status for frontend compatibility
-            model_specs = [
-                {
-                    "model_format": "pytorch",
-                    "model_hub": model_family.model_hub,
-                    "model_id": model_family.model_id,
-                    "cache_status": cache_manager.get_cache_status(),
-                }
-            ]
             res = {
                 **model_family.dict(),
-                "model_specs": model_specs,
+                "model_specs": get_image_registration_specs(model_family),
                 "download_hubs": [model_family.model_hub],
                 "is_builtin": is_builtin,
             }
@@ -2533,14 +3076,14 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     async def _to_video_model_reg(
         self, model_family: "VideoModelFamilyV2", is_builtin: bool
     ) -> Dict[str, Any]:
-        from ..model.cache_manager import CacheManager
+        from ..model.video.cache_manager import VideoCacheManager
 
         instance_cnt = await self.get_instance_count(model_family.model_name)
         version_cnt = await self.get_model_version_count(model_family.model_name)
 
         if self._has_inprocess_worker():
             # TODO: does not work when the supervisor and worker are running on separate nodes.
-            cache_manager = CacheManager(model_family)
+            cache_manager = VideoCacheManager(model_family)
             # Create model_specs with cache_status for frontend compatibility
             model_specs = [
                 {
@@ -2607,8 +3150,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         )
         for result in results:
             ret.extend(result)
-        if model_type.lower() in ("audio", "world"):
-            ret = _merge_audio_model_registrations(ret, detailed)
+        if model_type.lower() in ("audio", "image", "world", "3d", "decision"):
+            ret = _merge_model_registrations(ret, detailed)
 
         ret.sort(key=sort_helper)
         return ret
@@ -2724,6 +3267,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             "rerank",
             "audio",
             "world",
+            "3d",
+            "decision",
         ):
             worker_results = await asyncio.gather(
                 *[
@@ -2985,22 +3530,91 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         replica_config: Optional[List[ReplicaConfig]] = None,
         autoscaling: Optional[Dict[str, Any]] = None,
     ):
-        parse_results = parse_model_version(model_version, model_type)
+        from ..model.image.minimax_h3 import (
+            MINIMAX_H3_IMAGE_NAME,
+            get_native_cache_name,
+            parse_native_cache_version,
+        )
 
-        if model_type == "image" and len(parse_results) == 2:
-            kwargs = {"controlnet": parse_results[1]}
+        parse_results: Tuple
+        kwargs: Dict[str, Any] = {}
+        native_image_version = (
+            parse_native_cache_version(model_version) if model_type == "image" else None
+        )
+        if native_image_version is not None:
+            native_image_engine, hub = native_image_version
+            if (
+                model_engine is not None
+                and model_engine.lower() != native_image_engine.lower()
+            ):
+                raise ValueError(
+                    f"{model_version} requires the {native_image_engine} engine"
+                )
+            model_engine = native_image_engine
+            parse_results = (MINIMAX_H3_IMAGE_NAME,)
+            if hub:
+                from ..model.image.core import match_diffusion
+
+                family = match_diffusion(MINIMAX_H3_IMAGE_NAME, hub)
+                if model_version != get_native_cache_name(
+                    family, model_version.partition("--")[0]
+                ):
+                    raise ValueError(
+                        f"Invalid MiniMax-H3-Image model version: {model_version}"
+                    )
+                kwargs["download_hub"] = hub
         else:
-            kwargs = {}
+            parse_results = parse_model_version(model_version, model_type)
 
+        model_name = parse_results[0]
+        quantization = parse_results[3] if model_type == "LLM" else None
+        model_format = parse_results[2] if model_type == "LLM" else None
+        if model_type == "image" and len(parse_results) >= 3:
+            from ..model.image.core import resolve_image_model_engine
+
+            kwargs["download_hub"], model_format = parse_results[1:3]
+            if len(parse_results) == 4:
+                quantization = parse_results[3]
+            expected_engine = resolve_image_model_engine(
+                model_name, model_format=model_format
+            )
+            assert expected_engine is not None
+            if (
+                model_engine is not None
+                and model_engine.lower() != expected_engine.lower()
+            ):
+                raise ValueError(
+                    f"{model_version} requires the {expected_engine} engine"
+                )
+            model_engine = expected_engine
+        elif model_type == "image" and len(parse_results) == 2:
+            versions = await self.get_model_versions(model_type, model_name)
+            quantization = next(
+                (
+                    version.get("quantization")
+                    for version in versions
+                    if version["model_version"] == model_version
+                    and version.get("model_type", model_type) == model_type
+                ),
+                None,
+            )
+            if not quantization:
+                kwargs["controlnet"] = parse_results[1]
+
+        if model_type == "3d":
+            kwargs["download_hub"] = parse_results[1]
+        if model_type == "decision":
+            model_format = parse_results[1]
+            quantization = parse_results[2]
         if autoscaling is not None:
             kwargs["autoscaling"] = autoscaling
         return await self.launch_builtin_model(
             model_uid=model_uid,
-            model_name=parse_results[0],
+            model_name=model_name,
             model_engine=model_engine,
             model_size_in_billions=parse_results[1] if model_type == "LLM" else None,
-            model_format=parse_results[2] if model_type == "LLM" else None,
-            quantization=parse_results[3] if model_type == "LLM" else None,
+            model_format=model_format,
+            quantization=quantization,
             model_type=model_type,
             replica=replica,
             n_gpu=n_gpu,
@@ -3086,12 +3700,14 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         model_uid: str,
         replica: int,
         replica_config: List[ReplicaConfig],
+        *,
+        cpu_only_model: Optional[str] = None,
     ) -> Tuple[
         List[
             Tuple[
                 xo.ActorRefType["WorkerActor"],
                 Optional[List[int]],
-                Union[int, str],
+                Optional[Union[int, str]],
             ]
         ],
         Dict[int, Optional[str]],
@@ -3110,6 +3726,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         """
         # Structural validation + default replica_uid fill.
         configs = normalize_replica_configs(model_uid, replica, replica_config)
+        if cpu_only_model is not None:
+            for config in configs:
+                device = config.devices[0]
+                validate_cpu_only_placement(
+                    cpu_only_model, device.n_gpu, device.gpu_idx
+                )
 
         is_local = self.is_local_deployment()
         registered = list(self._worker_address_to_worker.keys())
@@ -3143,7 +3765,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             assert ref is not None
             distinct[ref.address] = ref
         alloc_results: Dict[str, Any] = {}
-        if distinct:
+        if distinct and cpu_only_model is None:
             addrs = list(distinct.keys())
             snapshots = await asyncio.gather(
                 *[distinct[a].get_gpu_allocation_status() for a in addrs],
@@ -3163,7 +3785,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             Tuple[
                 xo.ActorRefType["WorkerActor"],
                 Optional[List[int]],
-                Union[int, str],
+                Optional[Union[int, str]],
             ]
         ] = []
         replica_uid_map: Dict[int, Optional[str]] = {}
@@ -3215,7 +3837,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             target_n_gpu = (
                 len(gpu_idx) if gpu_idx and device.n_gpu == "auto" else device.n_gpu
             )
-            resolved_targets.append((worker_ref, gpu_idx, target_n_gpu))
+            resolved_targets.append(
+                (worker_ref, gpu_idx, None if cpu_only_model else target_n_gpu)
+            )
             replica_uid_map[idx] = cfg.replica_uid
 
         return resolved_targets, replica_uid_map
@@ -3436,6 +4060,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             )
             worker_counted = True
             monitor_task = asyncio.create_task(self._monitor_cache_download(cache_uid))
+            if model_type.lower() == "decision":
+                kwargs["_download_repositories"] = download_repositories
             result = await worker_ref.cache_builtin_model(
                 cache_uid=cache_uid,
                 model_name=model_name,
@@ -3513,7 +4139,26 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             raise ValueError(
                 "Internal autoscaling settings are reserved for replica recovery"
             )
+        kwargs.pop("_xinference_minimax_legacy_cache", None)
+        if model_type == "image" and model_version and download_hub in (None, "auto"):
+            from ..model.image.minimax_h3 import (
+                MINIMAX_H3_IMAGE_NAME,
+                MINIMAX_H3_IMAGE_NATIVE_CACHE_ENGINES,
+            )
+
+            if (
+                model_name == MINIMAX_H3_IMAGE_NAME
+                and model_version in MINIMAX_H3_IMAGE_NATIVE_CACHE_ENGINES
+            ):
+                # An unscoped version request may reuse a verified old snapshot
+                # from a different hub than the worker's default.
+                kwargs["_xinference_minimax_legacy_cache"] = True
         n_worker = normalize_n_worker(n_worker)
+        cpu_only = is_cpu_only_model(model_type, model_name)
+        if cpu_only:
+            validate_cpu_only_placement(
+                model_name, n_gpu, gpu_idx, kwargs.get("device")
+            )
         policy = None
         if autoscaling is not None:
             provider = resolve_replica_policy_provider()
@@ -3524,7 +4169,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 autoscaling,
                 model_type=model_type,
                 n_worker=n_worker,
-                n_gpu=n_gpu,
+                n_gpu=None if cpu_only and replica_config is None else n_gpu,
                 worker_ip=worker_ip,
                 gpu_idx=gpu_idx,
                 replica_config=replica_config,
@@ -3559,6 +4204,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             from ..model.world.core import resolve_world_model_engine
 
             model_engine = resolve_world_model_engine(model_name, model_engine)
+        elif (model_type or "").lower() == "3d":
+            from ..model.three_d.core import resolve_three_d_model_engine
+
+            model_engine = resolve_three_d_model_engine(model_name, model_engine)
 
         if self.is_local_deployment() and n_worker > 1:  # type: ignore
             # ignore n_worker > 1 if local deployment
@@ -3589,6 +4238,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     "replica_config cannot be used together with the legacy "
                     "worker_ip / n_gpu / gpu_idx parameters."
                 )
+        if cpu_only:
+            n_gpu = None
+            gpu_idx = None
 
         if model_uid is not None:
             # Old allocations must be released before placement validates GPUs.
@@ -3710,7 +4362,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 Tuple[
                     xo.ActorRefType["WorkerActor"],
                     Optional[List[int]],
-                    Union[int, str],
+                    Optional[Union[int, str]],
                 ]
             ]
         ] = None
@@ -3719,7 +4371,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             (
                 resolved_targets,
                 replica_uid_map,
-            ) = await self._resolve_replica_config(model_uid, replica, replica_config)
+            ) = await self._resolve_replica_config(
+                model_uid,
+                replica,
+                replica_config,
+                cpu_only_model=model_name if cpu_only else None,
+            )
 
         pd_enabled = validate_pd_replica_configs(
             replica_config,
@@ -4495,9 +5152,13 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         return_exceptions=True,
                     )
                     # Fetch per-worker GPU allocation snapshots for visibility/scheduling.
-                    allocations = await asyncio.gather(
-                        *[w.get_gpu_allocation_status() for w in workers],
-                        return_exceptions=True,
+                    allocations = (
+                        [None] * len(workers)
+                        if cpu_only
+                        else await asyncio.gather(
+                            *[w.get_gpu_allocation_status() for w in workers],
+                            return_exceptions=True,
+                        )
                     )
 
                     for w_ref, count, alloc in zip(workers, counts, allocations):
@@ -4759,6 +5420,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             or model_uid in self._initial_model_launches
         ):
             raise ValueError(f"Model is already in the model list, uid: {model_uid}")
+        SupervisorActor._check_manual_drain_released(self, model_uid)
         # Set replica info first for exception handler to terminate model.
         replica_info = self._build_replica_info(replica)
         self._model_uid_to_replica_info[model_uid] = replica_info
@@ -4798,6 +5460,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         if "model_python_executable" in kwargs:
             raise ValueError(
                 "model_python_executable is reserved for internal recovery"
+            )
+        if "_assistant_setup_id" in kwargs:
+            raise ValueError(
+                "_assistant_setup_id is reserved for assistant provisioning"
             )
         model_uid = await self._launch_builtin_model(*args, **kwargs)
         # Public launch admits a new instance, unlike trusted autostart replay
@@ -5001,6 +5667,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             or model_uid in self._initial_model_launches
         ):
             raise ValueError(f"Model is already in the model list, uid: {model_uid}")
+        SupervisorActor._check_manual_drain_released(self, model_uid)
 
         # Set replica info first for exception handler to terminate model.
         self._model_uid_to_replica_info[model_uid] = self._build_replica_info(replica)
@@ -5119,11 +5786,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         }
 
     async def get_launch_builtin_model_progress_details(
-        self, model_uid: str
+        self, model_uid: str, assistant_setup_id: Optional[str] = None
     ) -> Dict[str, Any]:
         """Return launch progress plus current per-file download activity."""
         try:
-            self._model_uid_to_replica_info[model_uid]
+            replica_info = self._model_uid_to_replica_info[model_uid]
         except KeyError:
             return {
                 "progress": 0.0,
@@ -5164,9 +5831,27 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     },
                 )
             )
-        return await self._get_operation_progress_details(
+        progress = await self._get_operation_progress_details(
             targets, target_key="replicas", default_stage="launching"
         )
+        if assistant_setup_id is not None:
+            from .launch_history_store import AssistantAutostartConflict
+
+            for replica in progress["replicas"]:
+                if replica.get("status") != LaunchStatus.READY.name:
+                    continue
+                uid = replica["replica_model_uid"]
+                if (
+                    await SupervisorActor._replica_assistant_setup_id(self, uid)
+                    != assistant_setup_id
+                    or self._model_uid_to_replica_info.get(model_uid)
+                    is not replica_info
+                ):
+                    raise AssistantAutostartConflict(
+                        f"Running model {model_uid} does not belong to this assistant setup."
+                    )
+                progress["assistant_setup_verified"] = True
+        return progress
 
     async def get_cache_builtin_model_progress_details(
         self, cache_uid: str
@@ -5532,70 +6217,112 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         operation = self._initial_model_launches.get(model_uid)
         if operation is None:
             raise ValueError(f"No initial launch in progress for model {model_uid}")
-        async with self._get_model_replica_lock(model_uid):
-            if self._initial_model_launches.get(model_uid) is not operation or (
-                operation.task.done() and not operation.cancelling
-            ):
-                raise ValueError(f"No initial launch in progress for model {model_uid}")
+        await self._wait_for_initial_launch_cleanup(model_uid, operation)
 
-            async def stop(
-                replica_uid: str, worker: xo.ActorRefType["WorkerActor"]
-            ) -> None:
-                try:
-                    await worker.cancel_launch_model(replica_uid)
-                except RuntimeError:
-                    # Ready replicas and asynchronously loading engines no
-                    # longer have a worker launch guard; terminate them too.
-                    pass
-                await worker.terminate_model(model_uid=replica_uid)
+    async def _wait_for_initial_launch_cleanup(
+        self, model_uid: str, operation: InitialModelLaunch, *, delete: bool = False
+    ) -> None:
+        registered = False
 
-            if not operation.cancelling:
-                operation.cancelling = True
-                # Stop dispatch before asking workers to abort. Worker RPC
-                # cancellation may wait for native loads, so explicitly stop
-                # their pools in parallel to unblock those RPCs.
-                operation.task.cancel()
+        async def request_cleanup():
+            nonlocal registered
+            async with self._get_model_replica_lock(model_uid):
+                if self._initial_model_launches.get(model_uid) is not operation or (
+                    operation.task.done() and not operation.cancelling
+                ):
+                    if delete:
+                        await self._reject_stale_launch_delete(model_uid)
+                    raise ValueError(
+                        f"No initial launch in progress for model {model_uid}"
+                    )
+                operation.delete_requested |= delete
+                cleanup = operation.cleanup_task
+                if cleanup is None or cleanup.done():
+                    if not operation.cancelling:
+                        operation.cancelling = True
+                        operation.task.cancel()
+                    cleanup = operation.cleanup_task = asyncio.create_task(
+                        self._finish_initial_launch_cancellation(model_uid, operation)
+                    )
+                    cleanup.add_done_callback(
+                        lambda completed: (
+                            completed.exception() if not completed.cancelled() else None
+                        )
+                    )
+                registered = True
+            return await asyncio.shield(cleanup)
+
+        request = asyncio.create_task(request_cleanup())
+        try:
+            done, _ = await asyncio.wait(
+                [request], timeout=XINFERENCE_CANCEL_LAUNCH_TIMEOUT
+            )
+            if request in done:
+                await request
+                return
+            raise InitialModelLaunchStopping(
+                f"Initial launch is still stopping: {model_uid}"
+                if registered
+                else f"Cleanup request was not registered for {model_uid}; retry the request"
+            )
+        finally:
+            if not request.done():
+                request.cancel()
+                await asyncio.gather(request, return_exceptions=True)
+
+    async def _finish_initial_launch_cancellation(
+        self, model_uid: str, operation: InitialModelLaunch
+    ) -> None:
+        async def stop(
+            replica_uid: str, worker: xo.ActorRefType["WorkerActor"]
+        ) -> None:
             try:
-                await asyncio.gather(
-                    *(
-                        stop(uid, worker)
-                        for uid, workers in operation.workers.items()
-                        for worker in workers
-                    ),
-                    return_exceptions=True,
-                )
-                _, pending = await asyncio.wait(
-                    [operation.task], timeout=XINFERENCE_CANCEL_LAUNCH_TIMEOUT
-                )
-                if pending:
-                    raise RuntimeError(f"Initial launch is still stopping: {model_uid}")
-                await asyncio.gather(operation.task, return_exceptions=True)
-                # A launch RPC can publish its model while cancellation is
-                # being acknowledged. Sweep again after dispatch has drained.
-                results = await asyncio.gather(
-                    *(
-                        worker.terminate_model(model_uid=uid)
-                        for uid, workers in operation.workers.items()
-                        for worker in workers
-                    ),
-                    return_exceptions=True,
-                )
-                for result in results:
-                    if isinstance(result, BaseException):
-                        raise result
-                replica_uids = [
-                    uid for uid in operation.workers if not uid.endswith("-rank0")
-                ]
-                # Rank 0 was stopped above, so distributed actor cleanup must
-                # not try its worker again.
-                self._replica_model_uid_to_worker.pop(model_uid + "-rank0", None)
-                await self._clear_model_routing(model_uid, replica_uids)
-            finally:
-                # Preserve the existing cancelled-launch ERROR record. Keep
-                # ownership on failure so a retry cannot target a new model.
-                await self._status_guard_ref.update_instance_info(
-                    model_uid, {"status": LaunchStatus.ERROR.name}
-                )
+                await worker.cancel_launch_model(replica_uid)
+            except RuntimeError:
+                # Ready replicas and asynchronously loading engines no
+                # longer have a worker launch guard; terminate them too.
+                pass
+            await worker.terminate_model(model_uid=replica_uid)
+
+        try:
+            await asyncio.gather(
+                *(
+                    stop(uid, worker)
+                    for uid, workers in operation.workers.items()
+                    for worker in workers
+                ),
+                return_exceptions=True,
+            )
+            await asyncio.gather(operation.task, return_exceptions=True)
+            # A launch RPC can publish its model while cancellation is
+            # being acknowledged. Sweep again after dispatch has drained.
+            results = await asyncio.gather(
+                *(
+                    worker.terminate_model(model_uid=uid)
+                    for uid, workers in operation.workers.items()
+                    for worker in workers
+                ),
+                return_exceptions=True,
+            )
+            for result in results:
+                if isinstance(result, BaseException):
+                    raise result
+            replica_uids = [
+                uid for uid in operation.workers if not uid.endswith("-rank0")
+            ]
+            # Rank 0 was stopped above, so distributed actor cleanup must
+            # not try its worker again.
+            self._replica_model_uid_to_worker.pop(model_uid + "-rank0", None)
+            await self._clear_model_routing(model_uid, replica_uids)
+        finally:
+            # Preserve the existing cancelled-launch ERROR record. Keep
+            # ownership on failure so a retry cannot target a new model.
+            await self._status_guard_ref.update_instance_info(
+                model_uid, {"status": LaunchStatus.ERROR.name}
+            )
+        async with self._get_model_replica_lock(model_uid):
+            if operation.delete_requested:
+                await self._status_guard_ref.remove_failed_instance_info(model_uid)
             self._initial_model_launches.pop(model_uid, None)
 
     async def get_instance_info(
@@ -5613,6 +6340,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     operation and (operation.cancelling or not operation.task.done())
                 ),
             }
+            if info.model_uid in getattr(self, "_pd_model_mapping", {}):
+                SupervisorActor._strip_pd_decision_ability(record)
+            if operation is not None and record["can_cancel_launch"]:
+                record["launch_id"] = operation.launch_id
             autoscaling = SupervisorActor.get_replica_autoscaling_status(
                 self, info.model_uid
             )
@@ -5760,6 +6491,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 await asyncio.sleep(0.1)
                 continue
             try:
+                await SupervisorHandoffMixin._check_abandoned_worker_handoffs(self)
                 dead_nodes = []
                 dead_worker_refs = {}
                 dead_worker_generations = {}
@@ -5951,10 +6683,83 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     maintenance.end()
             await asyncio.sleep(XINFERENCE_TOKEN_ROUTER_AGENT_MONITOR_SECONDS)
 
+    async def _reject_stale_launch_delete(self, model_uid: str) -> NoReturn:
+        # A stale DELETE may acknowledge absence but must preserve any current model or record.
+        if (
+            model_uid not in self._initial_model_launches
+            and model_uid not in self._model_uid_to_replica_info
+            and not await self._status_guard_ref.get_instance_info(model_uid=model_uid)
+        ):
+            raise ModelAlreadyAbsent(model_uid)
+        raise LaunchDeletePreconditionFailed("The original launch is no longer active")
+
+    async def _replica_assistant_setup_id(self, replica_uid: str) -> Optional[str]:
+        from .worker_registry import call_worker_route
+
+        worker = self._replica_model_uid_to_worker.get(replica_uid)
+        if isinstance(worker, (tuple, list)):
+            worker = worker[0] if worker else None
+        if worker is None:
+            return None
+        args = await call_worker_route(
+            self, replica_uid, worker, "get_launch_args", model_uid=replica_uid
+        )
+        return args.get("_assistant_setup_id") if args else None
+
     @log_async(logger=logger)
-    async def terminate_model(self, model_uid: str, suppress_exception=False):
+    async def terminate_model(
+        self,
+        model_uid: str,
+        suppress_exception=False,
+        *,
+        launch_id: Optional[str] = None,
+        require_launch_id: bool = False,
+        assistant_setup_id: Optional[str] = None,
+    ):
         operation = self._initial_model_launches.get(model_uid)
+        if assistant_setup_id is not None and operation is not None:
+            return False
+        if (
+            operation is not None
+            and operation.task is not asyncio.current_task()
+            and (operation.cancelling or not operation.task.done())
+        ):
+            if launch_id is None and not require_launch_id:
+                # Older API workers use the positional RPC and expect a refusal.
+                raise ValueError(
+                    "Initial launch is in progress; cancel the launch instead"
+                )
+            if launch_id != operation.launch_id:
+                raise LaunchDeletePreconditionFailed(
+                    "Refresh instance information and use the current launch_id to delete this launch"
+                )
+            return await self._wait_for_initial_launch_cleanup(
+                model_uid, operation, delete=True
+            )
         async with self._get_model_replica_lock(model_uid):
+            if launch_id is not None:
+                await self._reject_stale_launch_delete(model_uid)
+            if assistant_setup_id is not None:
+                replica_info = self._model_uid_to_replica_info.get(model_uid)
+                if replica_info is None:
+                    return False
+                replicas = list(self._iter_active_replica_model_uids(model_uid))
+                if not replicas or self._initial_model_launches.get(model_uid):
+                    return False
+                owners = await asyncio.gather(
+                    *(
+                        SupervisorActor._replica_assistant_setup_id(self, uid)
+                        for uid in replicas
+                    )
+                )
+                if (
+                    any(owner != assistant_setup_id for owner in owners)
+                    or self._model_uid_to_replica_info.get(model_uid)
+                    is not replica_info
+                    or list(self._iter_active_replica_model_uids(model_uid)) != replicas
+                ):
+                    return False
+            SupervisorActor._check_manual_replica_drain_idle(self, model_uid)
             if self._initial_model_launches.get(model_uid) is not operation:
                 raise ValueError(f"Model launch ownership changed, uid: {model_uid}")
             if (
@@ -5976,7 +6781,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 # Do not await an actor RPC cancellation: a hung engine cannot
                 # acknowledge it. Worker termination forcibly removes the pool.
                 task.cancel()
-            return await self._terminate_model(model_uid, suppress_exception)
+            result = await self._terminate_model(model_uid, suppress_exception)
+            return True if assistant_setup_id is not None else result
 
     async def _terminate_model(self, model_uid: str, suppress_exception=False):
         async def _terminate_one_model(_replica_model_uid):
@@ -6007,7 +6813,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             # reusing the UID cannot be removed by a stale failure lookup.
             if await self._status_guard_ref.remove_failed_instance_info(model_uid):
                 return
-            raise ValueError(f"Model not found in the model list, uid: {model_uid}")
+            raise ModelAlreadyAbsent(
+                f"Model not found in the model list, uid: {model_uid}"
+            )
 
         rep_model_uids = list(self._iter_active_replica_model_uids(model_uid))
         results = await asyncio.gather(
@@ -6151,6 +6959,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         """Add one replica while serializing scale changes for this model."""
         async with self._get_model_replica_lock(model_uid):
             SupervisorActor._check_manual_autoscaling(self, model_uid)
+            SupervisorActor._check_manual_replica_drain_idle(self, model_uid)
             return await self._add_model_replica(
                 model_uid, replica_config, model_engine=model_engine, n_gpu=n_gpu
             )
@@ -6174,6 +6983,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
         async with self._get_model_replica_lock(model_uid):
             SupervisorActor._check_manual_autoscaling(self, model_uid)
+            SupervisorActor._check_manual_replica_drain_idle(self, model_uid)
             results: List[Dict[str, Any]] = []
             try:
                 for index in range(replica):
@@ -6280,6 +7090,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             )
 
         # ---- 6. Resolve target worker / GPU --------------------------------------
+        model_name = launch_args.get("model_name", "")
+        cpu_only = is_cpu_only_model(launch_args.get("model_type"), model_name)
+        if cpu_only:
+            validate_cpu_only_placement(
+                model_name, n_gpu, None, launch_args.get("device")
+            )
         default_replica_uid = f"{model_uid}-{new_replica_id}"
         target_n_gpu: Optional[Union[int, str]]
         if replica_config is not None:
@@ -6291,7 +7107,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     update={"replica_uid": default_replica_uid}
                 )
             _resolved_targets, _replica_uid_map = await self._resolve_replica_config(
-                model_uid, replica=1, replica_config=[scale_config]
+                model_uid,
+                replica=1,
+                replica_config=[scale_config],
+                cpu_only_model=model_name if cpu_only else None,
             )
             target_worker_ref, target_gpu_idx, target_n_gpu = _resolved_targets[0]
             replica_uid_label = _replica_uid_map.get(0)
@@ -6300,6 +7119,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             target_n_gpu = (
                 n_gpu if n_gpu is not None else launch_args.get("n_gpu", "auto")
             )
+            if cpu_only:
+                target_n_gpu = None
             cached_gpu_idx = launch_args.get("gpu_idx")
             if (
                 target_n_gpu == "auto"
@@ -6379,6 +7200,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         self._workers_launching[worker_address] = (
             self._workers_launching.get(worker_address, 0) + 1
         )
+        self._replicas_loading.add((model_uid, new_replica_id))
+        instance_key = (model_uid, new_replica_id)
+        self._replica_instances[instance_key] = (
+            self._replica_instances.get(instance_key, 0) + 1
+        )
         try:
             await target_worker_ref.launch_builtin_model(**modified_args)
             await target_worker_ref.wait_for_load(new_replica_uid)
@@ -6417,6 +7243,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 )
             raise
         finally:
+            self._replicas_loading.discard((model_uid, new_replica_id))
             current = self._workers_launching.get(worker_address, 1) - 1
             if current <= 0:
                 self._workers_launching.pop(worker_address, None)
@@ -6436,6 +7263,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         if new_replica_id not in replica_info.active_replica_ids:
             replica_info.active_replica_ids.append(new_replica_id)
         self._refresh_replica_scheduler(replica_info)
+        # The id can be one a dead worker took down; it is serving again.
+        self._unexpected_down_replicas.pop((model_uid, new_replica_id), None)
 
         # ---- 11. Update status guard ---------------------------------------------
         # Note: update_replica_status does NOT bump instance_info.replica, so we
@@ -6478,12 +7307,495 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     ) -> int:
         async with self._get_model_replica_lock(model_uid):
             SupervisorActor._check_manual_autoscaling(self, model_uid)
+            SupervisorActor._check_manual_replica_drain_idle(self, model_uid)
             return await self._terminate_model_replica(
                 model_uid, replica_id, suppress_exception
             )
 
+    def _check_manual_drain_released(self, model_uid: str) -> None:
+        """Keep a model UID reserved until its drain cleanup has finished.
+
+        Drain cleanup addresses StatusGuard and distributed services by model
+        UID. Until the drain is terminal, a relaunch with the same UID could
+        have its state overwritten by that cleanup.
+        """
+        drain = getattr(self, "_manual_replica_drains", {}).get(model_uid)
+        if drain is not None and drain.reserves_uid:
+            raise ValueError(
+                f"Replica drain {drain.request_id} of model {model_uid} has not "
+                "finished; retry its deletion before launching this model UID"
+            )
+
+    def _check_manual_replica_drain_idle(self, model_uid: str) -> None:
+        drain = getattr(self, "_manual_replica_drains", {}).get(model_uid)
+        if drain is not None and drain.reserves_uid:
+            raise ValueError("A manual replica drain is in progress")
+
+    def _finish_manual_replica_drain(
+        self, drain: ManualReplicaDrain, status: Literal["cancelled", "succeeded"]
+    ) -> None:
+        self._set_manual_drain_lease(drain, None)
+        if drain.status not in ("cancelled", "succeeded"):
+            drain.status = status
+        self._release_manual_drain_hold(drain)
+
+    def _release_manual_drain_hold(self, drain: ManualReplicaDrain) -> None:
+        if drain.holds_maintenance and not drain.reserves_uid:
+            drain.holds_maintenance = False
+            self._upgrade_state.maintenance.end()
+
+    @contextmanager
+    def _reserve_drain_worker_updates(self, worker_address: str) -> Iterator[None]:
+        drains = [
+            drain
+            for drain in getattr(self, "_manual_replica_drains", {}).values()
+            if drain.holds_maintenance and drain.worker.address == worker_address
+        ]
+        for drain in drains:
+            drain.worker_updates += 1
+        try:
+            yield
+        finally:
+            for drain in drains:
+                drain.worker_updates -= 1
+                self._release_manual_drain_hold(drain)
+
+    async def _finish_manual_drain_cleanup(
+        self, model_uid: str, drain: ManualReplicaDrain
+    ) -> None:
+        """Run or join the drain's single cleanup owner until it finishes.
+
+        A concurrent caller (a DELETE retry or a replica-death callback) waits
+        for the active cleanup instead of starting a second one. A failure
+        leaves ``cleanup_pending`` set, so a retry with the same drain ID
+        resumes it. The work never waits on a Worker DELETE RPC: the DELETE
+        path only reaches cleanup after its RPC has returned.
+        """
+        while drain.cleanup_pending:
+            task = drain.cleanup_task
+            if task is None or task.done():
+                task = drain.cleanup_task = asyncio.ensure_future(
+                    SupervisorActor._run_manual_drain_cleanup(self, model_uid, drain)
+                )
+            await asyncio.shield(task)
+
+    async def _run_manual_drain_cleanup(
+        self, model_uid: str, drain: ManualReplicaDrain
+    ) -> None:
+        if not drain.delete_confirmed:
+            await self._abandon_manual_replica_drain(model_uid, drain)
+        while drain.cleanup_replica_ids:
+            pending = drain.cleanup_replica_ids[:]
+            for replica_id in pending:
+                info = self._model_uid_to_replica_info.get(model_uid)
+                if info is None or replica_id not in info.active_replica_ids:
+                    await self._status_guard_ref.remove_replica_status(
+                        model_uid, replica_id
+                    )
+            if len(pending) == len(drain.cleanup_replica_ids):
+                published_count = await SupervisorActor._publish_replica_eviction(
+                    self, model_uid, strict=True
+                )
+                info = self._model_uid_to_replica_info.get(model_uid)
+                live_count = len(info.active_replica_ids) if info is not None else 0
+                if published_count != live_count:
+                    # A Worker eviction or inventory replay may have changed
+                    # routing while the status RPC was in flight.
+                    continue
+            # Callbacks can enqueue another eviction during publication. The
+            # same task publishes it before releasing the UID.
+            del drain.cleanup_replica_ids[: len(pending)]
+        info = self._model_uid_to_replica_info.get(model_uid)
+        if (
+            drain.delete_confirmed
+            and info is not None
+            and info is drain.topology
+            and len(info.active_replica_ids) == 1
+            and drain.replica_id not in info.active_replica_ids
+        ):
+            self._finish_manual_replica_drain(drain, "succeeded")
+        else:
+            self._finish_manual_replica_drain(drain, "cancelled")
+
+    def _reconcile_manual_drain_handoff(
+        self, model_uid: str, drain: ManualReplicaDrain, worker, retained_models
+    ) -> None:
+        drain.worker = worker
+        survivor_retained = all(
+            retained_models.get(build_replica_model_uid(model_uid, replica_id))
+            == original
+            for replica_id, original in drain.replicas.items()
+            if replica_id != drain.replica_id
+        )
+        if survivor_retained:
+            return
+        # The committed snapshot is authoritative for replicas on this Worker.
+        # Keep any recovered replica, and prune only routes with no actor.
+        info = self._model_uid_to_replica_info.get(model_uid)
+        if info is drain.topology:
+            for replica_id in drain.replicas:
+                uid = build_replica_model_uid(model_uid, replica_id)
+                if (
+                    uid not in retained_models
+                    and self._replica_model_uid_to_worker.get(uid) == worker
+                ):
+                    self._evict_replica_route(model_uid, replica_id)
+                    drain.cleanup_replica_ids.append(replica_id)
+            self._invalidate_list_models_debounce_cache()
+        self._finish_manual_replica_drain(drain, "cancelled")
+
+    def _set_manual_drain_lease(
+        self, drain: ManualReplicaDrain, seconds: Optional[float]
+    ) -> None:
+        """Cancel a draining or drained drain that is not renewed in time.
+
+        Deletion states have no lease: their outcome must be reconciled.
+        """
+        if drain.expiry is not None:
+            drain.expiry.cancel()
+            drain.expiry = None
+        if seconds is None:
+            return
+
+        def expire() -> None:
+            drain.expiry = None
+            if drain.status in ("draining", "drained"):
+                logger.warning(
+                    "Manual drain %s of replica %s expired; restoring routing",
+                    drain.request_id,
+                    drain.replica_id,
+                )
+                self._finish_manual_replica_drain(drain, "cancelled")
+
+        drain.expiry = asyncio.get_running_loop().call_later(seconds, expire)
+
+    async def begin_manual_replica_drain(
+        self, model_uid: str, replica_id: int, request_id: str
+    ) -> Dict[str, Any]:
+        async with self._get_model_replica_lock(model_uid):
+            existing = self._manual_replica_drains.get(model_uid)
+            if existing is not None and existing.request_id == request_id:
+                if existing.replica_id != replica_id:
+                    raise ValueError("The request ID belongs to a different replica")
+                if existing.status in ("cancelled", "succeeded"):
+                    # A finished record may describe an earlier deployment.
+                    raise ValueError(
+                        f"Drain request ID {request_id} already finished as "
+                        f"{existing.status}; use a new request ID"
+                    )
+                return existing.public()
+            self._check_manual_replica_drain_idle(model_uid)
+            self._check_manual_autoscaling(model_uid)
+            self._check_model_reload_idle(model_uid)
+            info = self._model_uid_to_replica_info.get(model_uid)
+            if (
+                info is None
+                or len(info.active_replica_ids) != 2
+                or replica_id not in info.active_replica_ids
+                or model_uid in self._pd_model_mapping
+                or model_uid in self._initial_model_launches
+            ):
+                raise ValueError(
+                    "Manual drain requires two fixed replicas and an active target"
+                )
+            active_replica_ids = tuple(info.active_replica_ids)
+            first, second = (
+                self._replica_model_uid_to_worker.get(
+                    build_replica_model_uid(model_uid, i)
+                )
+                for i in active_replica_ids
+            )
+            if first is None or isinstance(first, (list, tuple)) or first != second:
+                raise ValueError(
+                    "Manual drain requires both replicas on the same Worker"
+                )
+            descriptions = await asyncio.gather(
+                *(
+                    self.describe_model(
+                        model_uid,
+                        selected_replica_uid=build_replica_model_uid(model_uid, i),
+                    )
+                    for i in active_replica_ids
+                )
+            )
+            if any(
+                desc.get("model_type") != "LLM"
+                or str(desc.get("model_engine", "")).lower() != "vllm"
+                for desc in descriptions
+            ):
+                raise ValueError("Manual drain requires a vLLM language model")
+            replicas = {
+                i: await self._get_replica_model(model_uid, i)
+                for i in active_replica_ids
+            }
+            if (
+                self._model_uid_to_replica_info.get(model_uid) is not info
+                or tuple(info.active_replica_ids) != active_replica_ids
+                or any(
+                    self._replica_model_uid_to_worker.get(
+                        build_replica_model_uid(model_uid, index)
+                    )
+                    != first
+                    for index in active_replica_ids
+                )
+                or not self._upgrade_state.maintenance.begin()
+            ):
+                raise ValueError("The model topology or Supervisor changed")
+            drain = ManualReplicaDrain(request_id, replica_id, info, replicas, first)
+            self._manual_replica_drains[model_uid] = drain
+            self._set_manual_drain_lease(drain, MANUAL_DRAIN_POLL_LEASE)
+            return drain.public()
+
+    def get_manual_replica_drain(
+        self, model_uid: str, replica_id: int, request_id: str
+    ) -> Dict[str, Any]:
+        return self._manual_replica_drain(model_uid, replica_id, request_id).public()
+
+    def _manual_replica_drain(
+        self, model_uid: str, replica_id: int, request_id: str
+    ) -> ManualReplicaDrain:
+        drain = self._manual_replica_drains.get(model_uid)
+        if (
+            drain is None
+            or drain.replica_id != replica_id
+            or drain.request_id != request_id
+        ):
+            raise ValueError("Manual replica drain was not found")
+        return drain
+
+    async def _verify_manual_replica_drain(
+        self, model_uid: str, drain: ManualReplicaDrain
+    ) -> bool:
+        # A confirmed change cannot be undone, so end the drain and release
+        # its maintenance hold. RPC errors propagate and leave it retryable.
+        info = self._model_uid_to_replica_info.get(model_uid)
+        if info is not drain.topology or tuple(info.active_replica_ids) != tuple(
+            drain.replicas
+        ):
+            self._finish_manual_replica_drain(drain, "cancelled")
+            raise ValueError(
+                "The model topology changed during manual drain; "
+                "the drain was cancelled"
+            )
+        for replica_id, original in drain.replicas.items():
+            if await self._get_replica_model(model_uid, replica_id) != original:
+                self._finish_manual_replica_drain(drain, "cancelled")
+                raise ValueError(
+                    "A replica changed during manual drain; the drain was cancelled"
+                )
+        load = await drain.replicas[drain.replica_id].get_chat_routing_load()
+        if self._model_uid_to_replica_info.get(model_uid) is not info:
+            self._finish_manual_replica_drain(drain, "cancelled")
+            raise ValueError(
+                "The model topology changed during manual drain; "
+                "the drain was cancelled"
+            )
+        return type(load) is int and load == 0
+
+    async def renew_manual_replica_drain(
+        self, model_uid: str, replica_id: int, request_id: str
+    ) -> Dict[str, Any]:
+        """Keep a ``draining`` drain alive while its API poller waits."""
+        drain = self._manual_replica_drain(model_uid, replica_id, request_id)
+        if drain.status != "draining":
+            raise ValueError("The manual replica drain is not in progress")
+        self._set_manual_drain_lease(drain, MANUAL_DRAIN_POLL_LEASE)
+        return drain.public()
+
+    async def confirm_manual_replica_drain(
+        self, model_uid: str, replica_id: int, request_id: str
+    ) -> bool:
+        async with self._get_model_replica_lock(model_uid):
+            drain = self._manual_replica_drain(model_uid, replica_id, request_id)
+            if drain.status == "drained":
+                return True
+            if drain.status != "draining":
+                raise ValueError("The manual replica drain is not in progress")
+            idle = await self._verify_manual_replica_drain(model_uid, drain)
+            if drain.status != "draining":
+                raise ValueError("The manual replica drain is not in progress")
+            if not idle:
+                self._set_manual_drain_lease(drain, MANUAL_DRAIN_POLL_LEASE)
+                return False
+            drain.status = "drained"
+            self._set_manual_drain_lease(drain, MANUAL_DRAIN_DELETE_LEASE)
+            return True
+
+    async def cancel_manual_replica_drain(
+        self, model_uid: str, replica_id: int, request_id: str
+    ) -> Dict[str, Any]:
+        async with self._get_model_replica_lock(model_uid):
+            drain = self._manual_replica_drain(model_uid, replica_id, request_id)
+            if drain.status in ("draining", "drained"):
+                self._finish_manual_replica_drain(drain, "cancelled")
+            elif drain.status != "cancelled":
+                raise ValueError("The replica deletion can no longer be cancelled")
+            return drain.public()
+
+    async def terminate_drained_model_replica(
+        self, model_uid: str, replica_id: int, request_id: str
+    ) -> int:
+        async with self._get_model_replica_lock(model_uid):
+            drain = self._manual_replica_drain(model_uid, replica_id, request_id)
+            if drain.cleanup_pending:
+                # A Worker callback may have cancelled the drain already, but
+                # the original deployment's cleanup is still owed.
+                await self._finish_manual_drain_cleanup(model_uid, drain)
+                if drain.status != "succeeded":
+                    raise ValueError(
+                        "The original replicas changed during manual drain; "
+                        "the drain was cancelled"
+                    )
+            if drain.status == "succeeded":
+                info = self._model_uid_to_replica_info.get(model_uid)
+                if info is not None and replica_id in info.active_replica_ids:
+                    # A later scale-up reused this replica ID.
+                    raise ValueError(
+                        f"Drain request ID {request_id} already removed an "
+                        "earlier replica; start a new drain"
+                    )
+                return 1
+            if drain.status not in ("drained", "unknown"):
+                raise ValueError("A confirmed replica drain is required")
+            if drain.status == "unknown" and not (
+                await self._manual_drain_survivor_intact(model_uid, drain)
+            ):
+                # Cancel only after cleanup is published, so a failure here
+                # stays retryable with the same drain ID.
+                if not drain.cleanup_pending:
+                    await self._abandon_manual_replica_drain(model_uid, drain)
+                await self._finish_manual_drain_cleanup(model_uid, drain)
+                self._finish_manual_replica_drain(drain, "cancelled")
+                raise ValueError(
+                    "The original replicas changed during manual drain; "
+                    "the drain was cancelled"
+                )
+            worker_deleted = drain.status == "unknown" and (
+                await self._manual_drain_target_removed(model_uid, drain)
+            )
+            if not worker_deleted and not await self._verify_manual_replica_drain(
+                model_uid, drain
+            ):
+                raise ValueError("The target replica is no longer idle")
+            if drain.status == "cancelled":
+                raise ValueError("A confirmed replica drain is required")
+            self._set_manual_drain_lease(drain, None)
+            drain.status = "deleting"
+            try:
+                if worker_deleted:
+                    remaining = await self._finalize_replica_termination(
+                        model_uid, replica_id, drain=drain
+                    )
+                else:
+                    remaining = await self._terminate_model_replica(
+                        model_uid, replica_id, drain=drain
+                    )
+                if remaining != 1:
+                    raise ValueError("The surviving replica could not be confirmed")
+            except BaseException:
+                if drain.status == "deleting":
+                    drain.status = "unknown"
+                raise
+            self._finish_manual_replica_drain(drain, "succeeded")
+            return remaining
+
+    async def _manual_drain_target_removed(
+        self, model_uid: str, drain: ManualReplicaDrain
+    ) -> bool:
+        target_uid = build_replica_model_uid(model_uid, drain.replica_id)
+        worker, topology = drain.worker, drain.topology
+        # The routing entry can outlive a lost Worker reply, or already be gone
+        # if the following StatusGuard update failed. Check the recorded owner.
+        if await worker.get_model_launch_status(target_uid) is not None:
+            return False
+        survivor_id = next(
+            index for index in drain.replicas if index != drain.replica_id
+        )
+        survivor = await self._get_replica_model(model_uid, survivor_id)
+        info = self._model_uid_to_replica_info.get(model_uid)
+        if (
+            info is not topology
+            or drain.topology is not topology
+            or tuple(info.active_replica_ids)
+            not in (tuple(drain.replicas), (survivor_id,))
+            or survivor != drain.replicas[survivor_id]
+            or drain.worker != worker
+            or not self._manual_drain_routes_match(model_uid, drain, worker)
+        ):
+            raise ValueError("The model topology changed during manual drain")
+        return True
+
+    async def _manual_drain_survivor_intact(
+        self, model_uid: str, drain: ManualReplicaDrain
+    ) -> bool:
+        survivor_id = next(
+            index for index in drain.replicas if index != drain.replica_id
+        )
+        info = self._model_uid_to_replica_info.get(model_uid)
+        if (
+            info is not drain.topology
+            or survivor_id not in info.active_replica_ids
+            or self._replica_model_uid_to_worker.get(
+                build_replica_model_uid(model_uid, survivor_id)
+            )
+            != drain.worker
+        ):
+            return False
+        survivor = await self._get_replica_model(model_uid, survivor_id)
+        return (
+            survivor == drain.replicas[survivor_id]
+            and self._model_uid_to_replica_info.get(model_uid) is info
+        )
+
+    async def _abandon_manual_replica_drain(
+        self, model_uid: str, drain: ManualReplicaDrain
+    ) -> None:
+        """Claim cleanup for a drain whose original replica pair is gone.
+
+        Live and recreated replicas keep their routes. If an interrupted
+        deletion already removed the target, drop only its stale route and
+        queue its status row for cleanup before the drain ends.
+        """
+        target_uid = build_replica_model_uid(model_uid, drain.replica_id)
+        owner, topology = drain.worker, drain.topology
+
+        def stale_target_routed() -> bool:
+            return (
+                drain.status == "unknown"
+                and drain.worker is owner
+                and self._model_uid_to_replica_info.get(model_uid) is topology
+                and drain.replica_id in topology.active_replica_ids
+                and self._replica_model_uid_to_worker.get(target_uid) == owner
+            )
+
+        if (
+            stale_target_routed()
+            and await owner.get_model_launch_status(target_uid) is None
+            and stale_target_routed()
+        ):
+            self._evict_replica_route(model_uid, drain.replica_id)
+            self._invalidate_list_models_debounce_cache()
+            drain.cleanup_replica_ids.append(drain.replica_id)
+
+    def _evict_replica_route(self, model_uid: str, replica_id: int) -> None:
+        replica_model_uid = build_replica_model_uid(model_uid, replica_id)
+        self._replica_model_uid_to_worker.pop(replica_model_uid, None)
+        self._replica_model_uid_to_worker_shards.pop(replica_model_uid, None)
+        self._clear_replica_model_gpu_memory(replica_model_uid)
+        replica_info = self._model_uid_to_replica_info.get(model_uid)
+        if replica_info is not None:
+            replica_info.replica_to_worker_refs.pop(replica_id, None)
+            if replica_id in replica_info.active_replica_ids:
+                replica_info.active_replica_ids.remove(replica_id)
+            self._refresh_replica_scheduler(replica_info)
+
     async def _terminate_model_replica(
-        self, model_uid: str, replica_id: int, suppress_exception: bool = False
+        self,
+        model_uid: str,
+        replica_id: int,
+        suppress_exception: bool = False,
+        *,
+        drain: Optional[ManualReplicaDrain] = None,
     ) -> int:
         self._check_model_reload_idle(model_uid)
         if model_uid in self._pd_model_mapping:
@@ -6526,6 +7838,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         if not isinstance(worker_refs, (list, tuple)):
             worker_refs = [worker_refs]
 
+        topology = drain.topology if drain is not None else None
         try:
             for worker_ref in worker_refs:
                 await worker_ref.terminate_model(model_uid=replica_model_uid)
@@ -6533,6 +7846,73 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             if not suppress_exception:
                 raise
 
+        if drain is not None and drain.topology is not topology:
+            # A reconnect may have replayed the target while deletion was in
+            # flight. Confirm that this UID is gone before dropping its route.
+            self._check_manual_replica_deletion(model_uid, drain)
+            owner, replayed_topology = drain.worker, drain.topology
+            target_status = await owner.get_model_launch_status(replica_model_uid)
+            self._check_manual_replica_deletion(model_uid, drain)
+            if drain.worker is not owner or drain.topology is not replayed_topology:
+                raise ValueError(
+                    "The deployment changed during manual replica deletion"
+                )
+            if target_status is not None:
+                self._finish_manual_replica_drain(drain, "cancelled")
+                raise ValueError(
+                    "The deployment changed during manual replica deletion"
+                )
+        return await self._finalize_replica_termination(
+            model_uid, replica_id, drain=drain
+        )
+
+    def _check_manual_replica_deletion(
+        self, model_uid: str, drain: ManualReplicaDrain
+    ) -> None:
+        if (
+            drain.status != "deleting"
+            or self._model_uid_to_replica_info.get(model_uid) is not drain.topology
+            or not self._manual_drain_routes_match(model_uid, drain, drain.worker)
+        ):
+            raise ValueError("The deployment changed during manual replica deletion")
+
+    def _manual_drain_routes_match(
+        self,
+        model_uid: str,
+        drain: ManualReplicaDrain,
+        owner: xo.ActorRefType["WorkerActor"],
+    ) -> bool:
+        for replica_id in drain.replicas:
+            worker = self._replica_model_uid_to_worker.get(
+                build_replica_model_uid(model_uid, replica_id)
+            )
+            if worker != owner and (
+                replica_id != drain.replica_id or worker is not None
+            ):
+                return False
+        return True
+
+    async def _finalize_replica_termination(
+        self,
+        model_uid: str,
+        replica_id: int,
+        *,
+        drain: Optional[ManualReplicaDrain] = None,
+    ) -> int:
+        if drain is not None:
+            self._check_manual_replica_deletion(model_uid, drain)
+            self._evict_replica_route(model_uid, replica_id)
+            self._unexpected_down_replicas.pop((model_uid, replica_id), None)
+            self._invalidate_list_models_debounce_cache()
+            drain.delete_confirmed = True
+            drain.cleanup_replica_ids.append(replica_id)
+            await self._finish_manual_drain_cleanup(model_uid, drain)
+            if drain.status != "succeeded":
+                raise ValueError(
+                    "The deployment changed during manual replica deletion"
+                )
+            return 1
+        replica_model_uid = build_replica_model_uid(model_uid, replica_id)
         self._replica_model_uid_to_worker.pop(replica_model_uid, None)
         self._replica_model_uid_to_worker_shards.pop(replica_model_uid, None)
         # terminate_model can synchronously reconnect/replay before returning.
@@ -6789,6 +8169,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             m_name = info_list[0].model_name if info_list else "unknown"
         except Exception:
             m_name = "unknown"
+        if (
+            self._model_uid_to_replica_info.get(base_uid) is not replica_info
+            or replica_idx not in replica_info.active_replica_ids
+        ):
+            return
         self._unexpected_down_replicas[(base_uid, replica_idx)] = m_name
         logger.warning(
             "Replica down: worker exhausted auto-recover limit. "
@@ -6800,14 +8185,47 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
         # Eviction half: mirror terminate_model_replica, minus
         # worker_ref.terminate_model.
-        self._replica_model_uid_to_worker.pop(replica_model_uid, None)
-        self._replica_model_uid_to_worker_shards.pop(replica_model_uid, None)
-        self._clear_replica_model_gpu_memory(replica_model_uid)
-        replica_info.replica_to_worker_refs.pop(replica_idx, None)
-        replica_info.active_replica_ids.remove(replica_idx)
-        self._refresh_replica_scheduler(replica_info)
+        SupervisorActor._evict_replica_route(self, base_uid, replica_idx)
 
+        drain = getattr(self, "_manual_replica_drains", {}).get(base_uid)
+        if drain is not None and (
+            drain.cleanup_pending
+            or (
+                drain.topology is replica_info
+                and replica_idx in drain.replicas
+                # An in-flight Worker DELETE settles before reconciliation.
+                and drain.status in ("draining", "drained", "unknown")
+            )
+        ):
+            drain.cleanup_replica_ids.append(replica_idx)
+            # Worker callbacks may arrive while the owner awaits rank0
+            # teardown. Hand off the eviction without awaiting that RPC.
+            if drain.cleanup_task is not None and not drain.cleanup_task.done():
+                return
+            try:
+                await SupervisorActor._finish_manual_drain_cleanup(
+                    self, base_uid, drain
+                )
+            except Exception:
+                logger.warning(
+                    "Could not finish the manual drain cleanup of %s after "
+                    "replica %s died; retry the drained replica's deletion",
+                    base_uid,
+                    replica_idx,
+                    exc_info=True,
+                )
+            return
         await self._status_guard_ref.remove_replica_status(base_uid, replica_idx)
+        await SupervisorActor._publish_replica_eviction(self, base_uid)
+
+    async def _publish_replica_eviction(
+        self, base_uid: str, *, strict: bool = False
+    ) -> int:
+        """Publish the live replica count, taking a fully gone model offline.
+
+        With ``strict``, a failed ``TERMINATED`` write raises so drain cleanup
+        stays retryable; otherwise it is logged, as for replica death.
+        """
         # StatusGuard may retain terminal rows; only ReplicaInfo represents
         # replicas that are still live and routable.
         replica_info = self._model_uid_to_replica_info.get(base_uid)
@@ -6818,7 +8236,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 base_uid,
                 {"replica": remaining, "status": LaunchStatus.READY.name},
             )
-            return
+            return remaining
 
         # Single replica / last replica died -> take the model fully offline.
         self._model_uid_to_replica_info.pop(base_uid, None)
@@ -6837,11 +8255,14 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 base_uid, {"status": LaunchStatus.TERMINATED.name}
             )
         except Exception:
+            if strict:
+                raise
             logger.warning("Failed to mark %s TERMINATED in status guard", base_uid)
 
         # Autostart owns relaunching a dead model; this is its 4th trigger,
         # alongside startup, upsert_autostart_model and add_worker.
         self._schedule_autostart()
+        return 0
 
     def _start_replica_autoscaler(
         self, model_uid: str, policy: Any, model_type: Optional[str]
@@ -7020,7 +8441,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             )
             if state is not None:
                 candidates = sorted(candidates, key=state.should_avoid)
-                candidates = [r for r in candidates if r not in state.draining]
+            candidates = [
+                replica
+                for replica in candidates
+                if not SupervisorActor._replica_is_draining(self, model_uid, replica)
+            ]
             last_error: Exception = ModelNotReadyError(
                 f"Model {model_uid} has no available replica"
             )
@@ -7041,31 +8466,107 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         raise
                     stopping = stopping or exc
                 else:
-                    if uid in self._replica_model_uid_to_worker:
+                    if uid in self._replica_model_uid_to_worker and not (
+                        SupervisorActor._replica_is_draining(
+                            self, model_uid, replica_id
+                        )
+                    ):
                         return model, False
             raise stopping if stopping is not None else last_error
         first = next(replica_info.scheduler)
-        if state is None:
-            return await self._get_replica_model(model_uid, first), False
-        if first not in state.draining and not state.should_avoid(first):
-            return await self._get_replica_model(model_uid, first), False
-
-        # Advance the round robin once per request, including when all
-        # replicas are congested and the preferred route is the fallback.
+        # Advance round robin once per request. Replaced instances get one
+        # retry after the other candidates.
         ids = replica_info.active_replica_ids
-        start = ids.index(first)
-        fallback = None if first in state.draining else first
-        for offset in range(1, len(ids)):
-            replica_id = ids[(start + offset) % len(ids)]
-            if replica_id in state.draining:
+        start = ids.index(first) if first in ids else 0
+        candidates = ids[start:] + ids[:start]
+        if state is not None:
+            candidates = sorted(candidates, key=state.should_avoid)
+        last_error = ModelNotReadyError(f"Model {model_uid} has no available replica")
+        saved_stopping: Optional[
+            Tuple[Exception, int, Optional[ReplicaInfo], Optional[int]]
+        ] = None
+        attempts = 0
+        instances = getattr(self, "_replica_instances", {})
+
+        def routable(
+            replica_id: int, topology: Optional[ReplicaInfo], instance: Optional[int]
+        ) -> bool:
+            uid = build_replica_model_uid(model_uid, replica_id)
+            return (
+                topology is not None
+                and self._model_uid_to_replica_info.get(model_uid) is topology
+                and replica_id in topology.active_replica_ids
+                and uid in self._replica_model_uid_to_worker
+                and instances.get((model_uid, replica_id)) == instance
+                and not SupervisorActor._replica_is_draining(
+                    self, model_uid, replica_id
+                )
+            )
+
+        retried: Set[int] = set()
+
+        def retry_if_replaced(replica_id: int) -> None:
+            # Ask the current deployment's instance once, after the rest.
+            topology = self._model_uid_to_replica_info.get(model_uid)
+            current = instances.get((model_uid, replica_id))
+            if replica_id not in retried and routable(replica_id, topology, current):
+                retried.add(replica_id)
+                candidates.append(replica_id)
+
+        for replica_id in candidates:
+            topology = self._model_uid_to_replica_info.get(model_uid)
+            instance = instances.get((model_uid, replica_id))
+            uid = build_replica_model_uid(model_uid, replica_id)
+            # A replica without a route yet is still asked: it reports launching.
+            routed = uid in self._replica_model_uid_to_worker
+            if (
+                topology is None
+                or replica_id not in topology.active_replica_ids
+                or SupervisorActor._replica_is_draining(self, model_uid, replica_id)
+            ):
                 continue
-            if not state.should_avoid(replica_id):
-                return await self._get_replica_model(model_uid, replica_id), False
-            if fallback is None:
-                fallback = replica_id
-        if fallback is not None:
-            return await self._get_replica_model(model_uid, fallback), False
-        raise ModelNotReadyError(f"Model {model_uid} has no available replica")
+            attempts += 1
+            try:
+                model = await self._get_replica_model(model_uid, replica_id)
+            except ModelNotReadyError as exc:
+                if routed and not routable(replica_id, topology, instance):
+                    retry_if_replaced(replica_id)
+                else:
+                    last_error = exc
+                continue
+            except Exception as exc:
+                if not routable(replica_id, topology, instance):
+                    retry_if_replaced(replica_id)
+                    continue
+                # Skip a stopping fallback; the first replica keeps its error.
+                # Recheck identity after the status probe, which can also yield.
+                is_stopping = attempts > 1 and await self._is_replica_stopping(uid)
+                if not routable(replica_id, topology, instance):
+                    retry_if_replaced(replica_id)
+                    continue
+                if not is_stopping:
+                    raise
+                if saved_stopping is None:
+                    saved_stopping = (exc, replica_id, topology, instance)
+                continue
+            if routable(replica_id, topology, instance):
+                return model, False
+            retry_if_replaced(replica_id)
+        # A saved stopping error counts only while its instance is still routed.
+        if saved_stopping is not None and routable(*saved_stopping[1:]):
+            raise saved_stopping[0]
+        raise last_error
+
+    def _replica_is_draining(self, model_uid: str, replica_id: int) -> bool:
+        state = getattr(self, "_replica_autoscalers", {}).get(model_uid)
+        if state is not None and replica_id in state.draining:
+            return True
+        drain = getattr(self, "_manual_replica_drains", {}).get(model_uid)
+        return (
+            drain is not None
+            and drain.replica_id == replica_id
+            and drain.status not in ("cancelled", "succeeded")
+        )
 
     async def _rank_chat_replicas(
         self, model_uid: str, info: ReplicaInfo, preferred: int, request: dict
@@ -7144,8 +8645,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         routing_request: Optional[dict] = None,
     ) -> Tuple[xo.ActorRefType["ModelActor"], bool]:
         routes = info.routing_keys
-        state = getattr(self, "_replica_autoscalers", {}).get(model_uid)
-        draining = state.draining if state is not None else ()
+
+        def is_draining(replica: int) -> bool:
+            return SupervisorActor._replica_is_draining(self, model_uid, replica)
+
         preferred = routes.get(routing_key) if routing_key is not None else None
         if preferred is None or preferred not in info.active_replica_ids:
             preferred = next(info.scheduler)
@@ -7232,7 +8735,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 if replica not in models
                 and replica not in tried
                 and replica in info.active_replica_ids
-                and replica not in draining
+                and not is_draining(replica)
             }
             pending = set(tasks)
             try:
@@ -7251,7 +8754,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
         async with reservation_guard(), aclosing(lookup_candidates()) as lookups:
             async for replica, lookup in lookups:
-                if replica in tried or replica in draining:
+                if replica in tried or is_draining(replica):
                     continue
                 tried.add(replica)
                 try:
@@ -7348,7 +8851,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 if (
                     current_info is not info
                     or replica not in info.active_replica_ids
-                    or replica in draining
+                    or is_draining(replica)
                 ):
                     if reserved:
                         await release_reservation(model)
@@ -7371,7 +8874,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             busy is not None
             and self._model_uid_to_replica_info.get(model_uid) is info
             and busy[0] in info.active_replica_ids
-            and busy[0] not in draining
+            and not is_draining(busy[0])
         ):
             # Preserve the model's normal admission/error handling when every
             # reachable replica is at its limit or reloading.
@@ -7468,6 +8971,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 )
             replica_model_uid = selected_replica_uid
         else:
+            selected_replica_uid = None
             # Use the first live replica to avoid consuming the scheduler.
             replica_model_uid = build_replica_model_uid(
                 model_uid, replica_info.active_replica_ids[0]
@@ -7483,9 +8987,30 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         assert not isinstance(
             worker_ref, (list, tuple)
         ), "worker_ref must be a single worker"
-        info = await worker_ref.describe_model(model_uid=replica_model_uid)
+        try:
+            info = await worker_ref.describe_model(model_uid=replica_model_uid)
+        except ValueError as exc:
+            # A Worker can remove the description before we remove its route.
+            # Match the original RPC arguments, which exclude xoscar's prefix.
+            if selected_replica_uid is not None and exc.args == (
+                f"Model not found in the model list, uid: {replica_model_uid}",
+            ):
+                raise ModelNotReadyError(
+                    f"Model {model_uid}'s selected replica is no longer ready"
+                ) from exc
+            raise
+        if model_uid in self._pd_model_mapping:
+            SupervisorActor._strip_pd_decision_ability(info)
         info["replica"] = replica_info.replica
         return info
+
+    @staticmethod
+    def _strip_pd_decision_ability(info: Dict[str, Any]) -> None:
+        abilities = info.get("model_ability") or []
+        if "decision" in abilities:
+            info["model_ability"] = [
+                ability for ability in abilities if ability != "decision"
+            ]
 
     def _clear_worker_model_gpu_memory(self, worker_address: str) -> bool:
         removed = self._worker_model_gpu_memory.pop(worker_address, None) is not None
@@ -7684,6 +9209,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 parse_replica_model_uid(k)[0]: dict(v) for k, v in ret.items()
             }
 
+            for uid in self._pd_model_mapping.keys() & running_model_info.keys():
+                SupervisorActor._strip_pd_decision_ability(running_model_info[uid])
+
             # Aggregate per-process GPU memory (real-time, from
             # nvmlDeviceGetComputeRunningProcesses) into base-model granularity so
             # the REST /v1/models response can surface it. _worker_model_gpu_memory
@@ -7805,7 +9333,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         self,
         model_uid: str,
         request_id: str,
-        block_duration: int = XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
+        block_duration: float = XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
     ) -> Dict:
         from ..model.scheduler.core import AbortRequestMessage
 
@@ -8038,13 +9566,15 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         self._worker_metadata_refresh_tasks[worker_address] = task
 
     @log_async(logger=logger)
-    @worker_message(registration=True)
+    @worker_message(registration=True, forward_incarnation=True)
     async def add_worker(
         self,
         worker_address: str,
         replica_states: Optional[List[Dict[str, Any]]] = None,
         replica_model_uids: Optional[List[str]] = None,
         _xinference_control_context=None,
+        *,
+        incarnation: Optional[str] = None,
     ):
         if _xinference_control_context is not None:
             from .control_session import ControlContext, ControlSessionRejected
@@ -8059,7 +9589,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             async with control.fence.command(command):
                 # worker_message already holds the per-Worker registration lock.
                 return await inspect.unwrap(SupervisorActor.add_worker)(
-                    self, worker_address, replica_states, replica_model_uids
+                    self,
+                    worker_address,
+                    replica_states,
+                    replica_model_uids,
+                    incarnation=incarnation,
                 )
         from .worker import WorkerActor
 
@@ -8069,6 +9603,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         from ..extensions import get_extensions
 
         expected = {extension.name for extension in get_extensions()}
+        reserved_name = None
         try:
             try:
                 resources = await worker_ref.get_extension_resources()
@@ -8085,6 +9620,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 resources = None
             if set((resources or {}).get("extensions", {})) != expected:
                 raise RuntimeError("Worker and supervisor extensions must match")
+            worker_id = (resources or {}).get("worker_id")
+            if worker_id:
+                self._check_worker_name(worker_id, worker_address)
+                self._pending_worker_names[worker_id] = worker_address
+                reserved_name = worker_id
             control = getattr(self, "_controller_control", None)
             if control is not None:
                 worker_ref = await control.register(worker_ref)
@@ -8101,6 +9641,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             self._extension_worker_resources.pop(worker_address, None)
             self._discard_worker_metadata(worker_address)
             raise
+        finally:
+            if reserved_name is not None:
+                self._pending_worker_names.pop(reserved_name, None)
         if resources is not None:
             self._extension_worker_resources[worker_address] = resources
         else:
@@ -8142,7 +9685,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             )
 
         await SupervisorActor._restore_worker_inventory(
-            self, worker_ref, replica_states=replica_states, apply_filter=False
+            self,
+            worker_ref,
+            replica_states=replica_states,
+            apply_filter=False,
+            incarnation=incarnation,
         )
         logger.debug("Worker %s has been added successfully", worker_address)
         if metadata_retry_required and self._is_current_worker_metadata_generation(
@@ -8178,6 +9725,26 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         replica_model_uids=None,
         *,
         apply_filter=True,
+        incarnation: Optional[str] = None,
+    ):
+        with SupervisorActor._reserve_drain_worker_updates(self, worker_ref.address):
+            await SupervisorActor._apply_worker_inventory(
+                self,
+                worker_ref,
+                replica_states=replica_states,
+                replica_model_uids=replica_model_uids,
+                apply_filter=apply_filter,
+                incarnation=incarnation,
+            )
+
+    async def _apply_worker_inventory(
+        self,
+        worker_ref,
+        replica_states=None,
+        replica_model_uids=None,
+        *,
+        apply_filter=True,
+        incarnation: Optional[str] = None,
     ):
         """Apply one reported Worker snapshot through normal registration cleanup."""
         worker_address = worker_ref.address
@@ -8210,7 +9777,100 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             affected_replica_uids
         )
 
+        drains = getattr(self, "_manual_replica_drains", {})
+        retained: Dict[str, ManualReplicaDrain] = {}
+        same_incarnation = (
+            self._ownership_registry().incarnations.get(worker_address) == incarnation
+        )
+        if drains and same_incarnation:
+            for model_uid, drain in list(drains.items()):
+                if drain.worker != worker_ref or drain.status in (
+                    "cancelled",
+                    "succeeded",
+                ):
+                    continue
+                survivor_id = next(i for i in drain.replicas if i != drain.replica_id)
+                survivor_uid = build_replica_model_uid(model_uid, survivor_id)
+                if survivor_uid not in reported_uids:
+                    continue
+                try:
+                    survivor = await xo.wait_for(
+                        worker_ref.get_model(model_uid=survivor_uid),
+                        XINFERENCE_GET_MODEL_RPC_TIMEOUT,
+                    )
+                except Exception:
+                    logger.debug(
+                        "Could not confirm drain survivor %s during replay",
+                        survivor_uid,
+                        exc_info=True,
+                    )
+                else:
+                    if survivor == drain.replicas[survivor_id]:
+                        retained[model_uid] = drain
+        retained = {
+            uid: drain
+            for uid, drain in retained.items()
+            if self._model_uid_to_replica_info.get(uid) is drain.topology
+        }
+
+        # Route publication and drain reconciliation must stay synchronous.
+        # The pending DELETE may be waiting on this add_worker call.
         self._rebuild_worker_replica_state(worker_ref, normalized)
+        # The reported model actors may have replaced the ones a pending lookup
+        # reached, so every replayed replica starts a new instance.
+        for state in normalized:
+            replica_model_uid = state.get("replica_model_uid")
+            if isinstance(replica_model_uid, str):
+                parsed = self._get_model_uid_and_replica_index(replica_model_uid)
+                if parsed is not None:
+                    self._replica_instances[parsed] = (
+                        self._replica_instances.get(parsed, 0) + 1
+                    )
+        for model_uid, drain in drains.items():
+            if drain.worker.address != worker_address or drain.status in (
+                "cancelled",
+                "succeeded",
+            ):
+                continue
+            info = self._model_uid_to_replica_info.get(model_uid)
+            if (
+                retained.get(model_uid) is drain
+                and info is not None
+                and set(info.active_replica_ids).issubset(drain.replicas)
+                and (
+                    drain.replica_id in info.active_replica_ids
+                    or drain.status in ("deleting", "unknown")
+                )
+                and self._manual_drain_routes_match(model_uid, drain, worker_ref)
+            ):
+                drain.topology = info
+                drain.worker = worker_ref
+            elif same_incarnation and drain.status == "deleting":
+                # The in-flight DELETE settles this drain. It asks the Worker
+                # whether the target is gone before dropping its route, so a
+                # replayed route is never left behind for a deleted replica.
+                if info is not None and self._manual_drain_routes_match(
+                    model_uid, drain, worker_ref
+                ):
+                    drain.topology = info
+                    drain.worker = worker_ref
+            else:
+                self._finish_manual_replica_drain(drain, "cancelled")
+        # A replayed replica is running again (e.g. the worker was evicted by
+        # the health check and came back): clear its worker-failure marker so
+        # the unexpected-termination gauge stops reporting it as down. A
+        # scale-up replica can be reported before its load finishes; that
+        # launch clears the marker itself once wait_for_load() succeeds.
+        for state in normalized:
+            replica_model_uid = state.get("replica_model_uid")
+            if (
+                state.get("n_worker", 1) == 1
+                and isinstance(replica_model_uid, str)
+                and replica_model_uid in self._replica_model_uid_to_worker
+            ):
+                parsed = self._get_model_uid_and_replica_index(replica_model_uid)
+                if parsed is not None and parsed not in self._replicas_loading:
+                    self._unexpected_down_replicas.pop(parsed, None)
         for row in normalized:
             policy = row.get("replica_autoscaling", row.get("embedding_autoscaling"))
             uid = row.get("model_uid")
@@ -8236,6 +9896,17 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         await self._rebuild_worker_status_guard_state(worker_address, normalized)
         await self._reconcile_affected_model_statuses(base_uids_affected)
 
+    def get_registered_worker_resources(self) -> List[Dict[str, Any]]:
+        return [
+            {
+                **resources,
+                "address": address,
+                "colocated": address == self._local_worker_address,
+            }
+            for address, resources in self._extension_worker_resources.copy().items()
+            if address in self._worker_address_to_worker
+        ]
+
     def get_worker_resource_policy(self, worker_address: str) -> List[int]:
         from ..extensions import filter_worker_resources
 
@@ -8258,7 +9929,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         """Apply settings locally and fan them out to registered workers."""
         from .system_settings_store import SystemSettings, apply_system_settings
 
-        parsed = SystemSettings.from_dict(settings)
+        parsed = SystemSettings.from_legacy_dict(settings)
         self._system_settings = parsed.to_dict()
         apply_system_settings(parsed)
 
@@ -8587,10 +10258,14 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             result[virtual_model_uid] = self._build_token_router_model_info(config)
         return result
 
-    async def get_model_runtime_info(self, model_uid: str) -> Dict[str, Any]:
+    async def get_model_runtime_info(
+        self, model_uid: str, *, require_assistant_admission: bool = False
+    ) -> Dict[str, Any]:
         from .model_runtime import get_model_runtime_info
 
-        return await get_model_runtime_info(self, model_uid)
+        return await get_model_runtime_info(
+            self, model_uid, require_assistant_admission=require_assistant_admission
+        )
 
     @log_async(logger=logger)
     async def describe_running_model(self, model_uid: str) -> Dict[str, Any]:
@@ -10045,7 +11720,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     def record_metrics(name, op, kwargs):
         record_metrics(name, op, kwargs)
 
-    @log_async(logger=logger)
+    @log_async(logger=logger, is_expected_exception=_is_progress_lookup_miss)
     async def get_progress(self, request_id: str) -> float:
         return await actor_call(
             self._progress_tracker,
@@ -10054,7 +11729,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             _rpc_operation_request_id=request_id,
         )
 
-    @log_async(logger=logger)
+    @log_async(logger=logger, is_expected_exception=_is_progress_lookup_miss)
     async def get_progress_snapshot(self, request_id: str) -> Dict[str, Any]:
         return await actor_call(
             self._progress_tracker,

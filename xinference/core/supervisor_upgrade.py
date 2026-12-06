@@ -445,10 +445,11 @@ class SupervisorUpgradeState:
             setattr(owner, name, routes[name])
         owner._token_router_registry._instances = snapshot["router_instances"]
         self._router_snapshot_time = snapshot["captured_at"]
-        owner._system_settings = snapshot["system_settings"]
         from .system_settings_store import SystemSettings, apply_system_settings
 
-        apply_system_settings(SystemSettings.from_dict(owner._system_settings))
+        settings = SystemSettings.from_legacy_dict(snapshot["system_settings"])
+        owner._system_settings = settings.to_dict()
+        apply_system_settings(settings)
         owner._uptime = snapshot["uptime"]
         from ..extensions import resolve_replica_policy_provider
 

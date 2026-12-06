@@ -407,6 +407,12 @@ msgstr ""
 msgid "Xinference now checks client-supplied ``request_id`` values for all engines, including requests without ``priority``. IDs must be unique among active requests on a replica. After an abort, the ID is blocked for 30 seconds by default; use a fresh ID for retries, or configure ``block_duration`` in the abort request."
 msgstr "Xinference vérifie désormais les valeurs ``request_id`` fournies par le client pour tous les moteurs, y compris les requêtes sans ``priority``. Les ID doivent être uniques parmi les requêtes actives d’une réplique. Après une annulation, l’ID est bloqué pendant 30 secondes par défaut ; utilisez un nouvel ID pour réessayer ou configurez ``block_duration`` dans la requête d’annulation."
 
+msgid "Image requests under ``/v1/images`` (generations, variations, inpainting, edits, OCR and document analysis), the ``/sdapi/v1`` image routes, and video, world and mesh generation also return HTTP 409 when the ``request_id`` conflicts, as chat and completion requests do. If the earlier request is still running, retry with a fresh ID or after it finishes; after an abort, retry with a fresh ID or once the ``block_duration`` block expires. A streaming image edit that a replica rejects after the SSE response has started keeps its HTTP 200 status; the stream ends with an ``error`` event whose ``type`` is ``request_id_conflict`` and whose ``error`` holds the conflict message."
+msgstr "Les requêtes d’image sous ``/v1/images`` (génération, variations, inpainting, édition, OCR et analyse de documents), les routes d’image ``/sdapi/v1`` ainsi que la génération de vidéos, de mondes et de maillages renvoient elles aussi HTTP 409 en cas de conflit de ``request_id``, comme les requêtes de chat et de complétion. Si la requête précédente est encore en cours, réessayez avec un nouvel ID ou une fois qu’elle est terminée ; après une annulation, réessayez avec un nouvel ID ou une fois le blocage de ``block_duration`` expiré. Si une réplique rejette une édition d’image en streaming après le début de la réponse SSE, le statut HTTP reste 200 ; le flux se termine par un événement ``error`` dont le ``type`` est ``request_id_conflict`` et dont le champ ``error`` contient le message de conflit."
+
+msgid "The abort request body is optional, and so is ``block_duration`` in it: without either, the ID is blocked for the default 30 seconds. A body must be a JSON object, and ``block_duration``, when present, must be a number of seconds; otherwise the abort returns HTTP 400 and the request keeps running."
+msgstr "Le corps de la requête d’annulation est facultatif, tout comme ``block_duration`` à l’intérieur : sans l’un ni l’autre, l’ID est bloqué pendant les 30 secondes par défaut. Un corps doit être un objet JSON et, s’il est fourni, ``block_duration`` doit être un nombre de secondes ; sinon, l’annulation renvoie HTTP 400 et la requête continue de s’exécuter."
+
 #: user_guide/client_api.rst:10
 msgid "Loaded context length"
 msgstr "Longueur de contexte du modèle chargé"
@@ -474,3 +480,9 @@ msgstr ""
 "Les autres adaptateurs utilisent la charge et l’affinité en l’absence de "
 "données de cache. Une ``priority`` explicite non nulle conserve l’affinité "
 "tant que le réplica préféré est disponible et dispose de capacité."
+
+msgid "Inline PDF attachments"
+msgstr "Fichiers PDF joints intégrés"
+
+msgid "For vision-capable models, Chat Completions accepts Base64 PDF data in a user message's ``file.file_data``. Xinference renders up to 20 PDF pages per request as images, subject to the model's image limits. Install ``xinference[image]`` to enable PDF rendering."
+msgstr "Pour les modèles dotés de capacités visuelles, Chat Completions accepte les données PDF encodées en Base64 dans le champ ``file.file_data`` d’un message utilisateur. Xinference convertit jusqu’à 20 pages PDF par requête en images, dans la limite imposée par le modèle. Installez ``xinference[image]`` pour activer le rendu PDF."

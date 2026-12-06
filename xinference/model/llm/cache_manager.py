@@ -211,6 +211,14 @@ class LLMCacheManager(CacheManager):
         spec = self._llm_family.model_specs[0]
         if not os.path.exists(resolve_gguf_model_path(cache_dir, spec)):
             return False
+        projector = self._multimodal_projector
+        # The same cache can serve text-only and multimodal launches.
+        if (
+            projector
+            and not os.path.isabs(projector)
+            and not os.path.isfile(os.path.join(cache_dir, projector))
+        ):
+            return False
         # An interrupted split download leaves the first shard behind, which
         # must not make the directory look complete.
         shards, _, need_merge = generate_model_file_names_with_quantization_parts(spec)

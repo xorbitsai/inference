@@ -13,3 +13,11 @@ msgstr ""
 #: ../../source/user_guide/auth_system.rst:267
 msgid "Administrators can choose **Restart and apply** in **System Settings > Observability** to save the form and restart Supervisor followed by API while retaining model processes. The button disappears after both components have loaded the saved configuration; a failed replacement keeps the previous component serving."
 msgstr "管理者は **システム設定 > オブザーバビリティ** の **再起動して適用** を選択してフォームを保存し、モデルプロセスを維持したまま Supervisor、API の順に再起動できます。両方のコンポーネントが保存済みの設定を読み込むとボタンが消えます。置き換えに失敗した場合、以前のコンポーネントが引き続きリクエストを処理します。"
+
+#: ../../source/user_guide/auth_system.rst
+msgid "Browser login sessions"
+msgstr "ブラウザーのログインセッション"
+
+#: ../../source/user_guide/auth_system.rst
+msgid "Password and OIDC logins store credentials in ``localStorage``. Tabs on the same browser origin share them, and browser storage policy determines persistence across browser sessions. Signing out clears these shared credentials. Other tabs return to login on focus, navigation, or authenticated requests. Token lifetimes and server validation still apply; clearing browser credentials does not itself revoke other server sessions. After upgrading from ``sessionStorage``, sign in once again because existing credentials are not migrated."
+msgstr "パスワードと OIDC によるログインは認証情報を ``localStorage`` に保存します。同一オリジンのタブで共有され、ブラウザーセッションをまたぐ保持はブラウザーの保存ポリシーに従います。ログアウトすると共有認証情報が削除されます。他のタブもフォーカスの復帰、ページ移動、認証付きリクエストの送信時にログイン画面へ戻ります。トークンの有効期限とサーバー検証は引き続き適用され、ブラウザーの認証情報を削除するだけでは他のサーバーセッションは失効しません。``sessionStorage`` からの更新後は一度再ログインしてください。既存の認証情報は移行されません。"

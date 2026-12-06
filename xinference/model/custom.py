@@ -46,6 +46,10 @@ class ModelRegistry:
         with self.lock:
             return self.models.copy()
 
+    def restore_custom_models(self, models):
+        with self.lock:
+            self.models[:] = models
+
     def check_model_uri(self, model_spec: "CacheableModelSpec"):
         from .utils import is_valid_model_uri
 
@@ -133,6 +137,10 @@ class RegistryManager:
                 from .llm.custom import LLMModelRegistry
 
                 cls._instances[model_type] = LLMModelRegistry()
+            elif model_type == "decision":
+                from .decision.custom import registry
+
+                cls._instances[model_type] = registry
             elif model_type == "flexible":
                 from .flexible.custom import FlexibleModelRegistry
 

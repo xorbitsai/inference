@@ -8,6 +8,7 @@
       "zh"
     ],
     "model_ability": [
+      "decision",
       "chat",
       "reasoning",
       "hybrid",
@@ -3315,7 +3316,7 @@
       ]
     },
     "tool_parser": "qwen",
-    "updated_at": 1769418571,
+    "updated_at": 1796019847,
     "featured": false,
     "architectures": [
       "Qwen3ForCausalLM"

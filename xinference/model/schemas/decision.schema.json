@@ -1,0 +1,131 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Xinference built-in decision model catalog",
+  "type": "array",
+  "minItems": 1,
+  "items": {
+    "allOf": [
+      {
+        "$ref": "common.schema.json#/$defs/record"
+      }
+    ],
+    "properties": {
+      "version": {
+        "const": 1
+      },
+      "model_family": {
+        "$ref": "common.schema.json#/$defs/name"
+      },
+      "model_ability": {
+        "type": "array",
+        "minItems": 1,
+        "uniqueItems": true,
+        "items": {
+          "enum": [
+            "decision",
+            "vision"
+          ]
+        }
+      },
+      "model_size_in_billions": {
+        "type": "number",
+        "exclusiveMinimum": 0
+      },
+      "model_specs": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "object",
+          "properties": {
+            "model_format": {
+              "enum": [
+                "pytorch",
+                "gguf",
+                "mlx"
+              ]
+            },
+            "quantization": {
+              "type": "string",
+              "minLength": 1
+            },
+            "mlx_backend": {
+              "enum": [
+                "mlx-vlm",
+                "mlx-decision"
+              ]
+            },
+            "vllm_online_quantization": {
+              "const": "fp8_per_tensor"
+            },
+            "engines": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "vLLM",
+                  "SGLang",
+                  "Transformers",
+                  "llama.cpp",
+                  "MLX"
+                ]
+              }
+            },
+            "model_file": {
+              "$ref": "common.schema.json#/$defs/name"
+            },
+            "projector_file": {
+              "$ref": "common.schema.json#/$defs/name"
+            },
+            "cache_config": {
+              "$ref": "common.schema.json#/$defs/cacheConfig"
+            },
+            "virtualenv": {
+              "$ref": "common.schema.json#/$defs/virtualenv"
+            },
+            "model_src": {
+              "type": "object",
+              "properties": {
+                "modelscope": {
+                  "$ref": "common.schema.json#/$defs/source",
+                  "unevaluatedProperties": false
+                },
+                "huggingface": {
+                  "allOf": [
+                    {
+                      "$ref": "common.schema.json#/$defs/source"
+                    }
+                  ],
+                  "required": [
+                    "model_revision"
+                  ],
+                  "unevaluatedProperties": false
+                }
+              },
+              "required": [
+                "huggingface"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "model_format",
+            "quantization",
+            "engines",
+            "model_src"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "required": [
+      "version",
+      "model_name",
+      "model_description",
+      "model_ability",
+      "model_size_in_billions",
+      "model_specs"
+    ],
+    "unevaluatedProperties": false
+  }
+}

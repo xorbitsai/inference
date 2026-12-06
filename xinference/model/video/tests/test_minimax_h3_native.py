@@ -17,6 +17,7 @@
 import asyncio
 import base64
 import os
+import re
 import sys
 import threading
 from contextlib import contextmanager
@@ -49,6 +50,7 @@ def registry(monkeypatch, tmp_path):
         "num_outputs_per_prompt",
         "save_output",
         "output_path",
+        "output_file_name",
         "output_mode",
         "return_frames",
         "seed",
@@ -487,6 +489,9 @@ async def test_sglang_preserves_h3_fields_and_audio_file(
         duration_seconds=124 / 24,
     )
     assert "unsupported_option" not in params and "guidance_scale_2" not in params
+    # An opaque name: SGLang would otherwise name (and log) the file after
+    # the prompt.
+    assert re.fullmatch(r"[0-9a-f]{32}", params["output_file_name"])
     assert params["use_lightning"] is use_lightning
     assert params["num_inference_steps"] == (4 if use_lightning else 50)
     assert params["flow_shift"] == (6 if use_lightning else 12)
@@ -816,3 +821,16 @@ def test_h3_base_steps_and_maximum_temporal_bucket(cls):
     assert config["num_inference_steps"] == 1
     with pytest.raises(ValueError, match="between 4 and 15"):
         model._sampling_config(None, {"num_frames": 400})
+
+
+@pytest.mark.parametrize("cls", [SGLangMiniMaxH3Model, VLLMMiniMaxH3Model])
+def test_sampling_config_rejects_request_seed_and_keeps_default_seed_errors(cls):
+    model = make_model(cls, "4step_v0.1")
+    with pytest.raises(InvalidModelRequestError, match="Seed must be -1 or between"):
+        model._sampling_config(None, {"seed": 2**31})
+    with pytest.raises(InvalidModelRequestError, match="Seed must be an integer"):
+        model._sampling_config(None, {"seed": "42"})
+    model._model_spec.default_generate_config["seed"] = 2**31
+    with pytest.raises(ValueError, match="Seed must be -1 or between") as info:
+        model._sampling_config(None, {})
+    assert not isinstance(info.value, InvalidModelRequestError)

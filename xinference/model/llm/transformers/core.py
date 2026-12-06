@@ -42,15 +42,8 @@ from ...scheduler.request import InferenceRequest
 from ...utils import check_dependency_available, select_device
 from ..core import LLM, chat_context_var
 from ..llm_family import LLMFamilyV2, LLMSpecV1
-from ..utils import (
-    DEEPSEEK_TOOL_CALL_FAMILY,
-    GEMMA_TOOL_CALL_FAMILY,
-    GLM5_TOOL_CALL_FAMILY,
-    LLAMA3_TOOL_CALL_FAMILY,
-    MINICPM5_TOOL_CALL_FAMILY,
-    QWEN_TOOL_CALL_FAMILY,
-    ChatModelMixin,
-)
+from ..qwen4 import QWEN4_MOE_ARCHITECTURE
+from ..utils import CHAT_TEMPLATE_TOOL_PARSER_GROUPS, ChatModelMixin
 from .utils import (
     _get_pad_param,
     convert_to_cache_cls,
@@ -1091,6 +1084,11 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
                 "Qwen3.8-Max NVFP4 requires vLLM or SGLang; "
                 "the Transformers FPQuant loader does not support ModelOpt weights",
             )
+        if llm_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
+            return (
+                False,
+                "Qwen4 requires a dedicated multimodal adapter; use vLLM or SGLang",
+            )
         if llm_family.has_architecture("Qwen4ExpForConditionalGeneration"):
             return (
                 False,
@@ -1158,7 +1156,6 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
 
     def _get_full_prompt(self, messages: List[Dict], tools, generate_config: dict):
         messages = self.prefill_messages(messages)
-        model_family = self.model_family.model_family or self.model_family.model_name
         chat_template_kwargs = (
             self._get_chat_template_kwargs_from_generate_config(
                 generate_config, self.reasoning_parser
@@ -1167,13 +1164,10 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
         )
         chat_context_var.set(chat_template_kwargs)
         full_context_kwargs = chat_template_kwargs.copy()
-        if tools and (
-            model_family in QWEN_TOOL_CALL_FAMILY
-            or model_family in GEMMA_TOOL_CALL_FAMILY
-            or model_family in LLAMA3_TOOL_CALL_FAMILY
-            or model_family in DEEPSEEK_TOOL_CALL_FAMILY
-            or model_family in GLM5_TOOL_CALL_FAMILY
-            or model_family in MINICPM5_TOOL_CALL_FAMILY
+        if (
+            tools
+            and self.model_family.chat_tool_parser_group
+            in CHAT_TEMPLATE_TOOL_PARSER_GROUPS
         ):
             full_context_kwargs["tools"] = tools
         assert self.model_family.chat_template is not None

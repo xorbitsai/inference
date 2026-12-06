@@ -13,6 +13,8 @@
 # limitations under the License.
 from typing import Any, Dict, List, Literal, Optional, cast
 
+from ..constants import XINFERENCE_ENABLE_VIRTUAL_ENV
+
 
 def tag_model_type(
     version_info: Dict[str, List[Dict]], model_type: str
@@ -25,11 +27,13 @@ def tag_model_type(
 
 def get_model_version_infos() -> Dict[str, List[Dict]]:
     from ..model.audio import get_audio_model_descriptions
+    from ..model.decision import get_decision_model_descriptions
     from ..model.embedding import get_embedding_model_descriptions
     from ..model.flexible import get_flexible_model_descriptions
     from ..model.image import get_image_model_descriptions
     from ..model.llm import get_llm_version_infos
     from ..model.rerank import get_rerank_model_descriptions
+    from ..model.three_d import get_three_d_model_descriptions
     from ..model.video import get_video_model_descriptions
     from ..model.world import get_world_model_descriptions
 
@@ -38,10 +42,12 @@ def get_model_version_infos() -> Dict[str, List[Dict]]:
         ("LLM", get_llm_version_infos),
         ("embedding", get_embedding_model_descriptions),
         ("rerank", get_rerank_model_descriptions),
+        ("decision", get_decision_model_descriptions),
         ("image", get_image_model_descriptions),
         ("audio", get_audio_model_descriptions),
         ("video", get_video_model_descriptions),
         ("world", get_world_model_descriptions),
+        ("3d", get_three_d_model_descriptions),
         ("flexible", get_flexible_model_descriptions),
     ):
         result.update(tag_model_type(get_versions(), model_type))
@@ -53,6 +59,8 @@ def get_cached_model_engines(
     model_type: str,
     model_version: str,
     engine_params: Optional[Dict[str, Any]],
+    *,
+    enable_virtual_env: bool = XINFERENCE_ENABLE_VIRTUAL_ENV,
 ) -> Optional[List[str]]:
     """Match a cached artifact against discovery on the worker owning its files."""
     if engine_params is None:
@@ -134,10 +142,67 @@ def get_cached_model_engines(
                     for family in families
                 )
             elif model_type == "image":
-                # ControlNet versions share the base model's engine.
-                matches = model_version == model_name or model_version.startswith(
-                    f"{model_name}--"
+                from ..model.image.minimax_h3 import (
+                    MINIMAX_H3_IMAGE_NAME,
+                    parse_native_cache_version,
                 )
+                from ..model.image.utils import OCRIA_MODEL_NAMES
+
+                if model_name == MINIMAX_H3_IMAGE_NAME:
+                    native_version = parse_native_cache_version(model_version)
+                    matches = (
+                        native_version[0].lower() == engine.lower()
+                        if native_version
+                        else model_version == MINIMAX_H3_IMAGE_NAME
+                        and engine.lower() == "diffusers"
+                    )
+                elif model_name in OCRIA_MODEL_NAMES and model_version != model_name:
+                    from .utils import parse_model_version
+
+                    _, _, model_format, *quantizations = parse_model_version(
+                        model_version, model_type
+                    )
+                    quantization = quantizations[0] if quantizations else None
+                    matches = (
+                        param.get("model_format") == model_format
+                        and param.get("quantization") == quantization
+                    )
+                else:
+                    # ControlNet versions share the base model's engine.
+                    matches = model_version == model_name or model_version.startswith(
+                        f"{model_name}--"
+                    )
+            elif model_type == "decision":
+                from ..model.decision.core import (
+                    decision_engine_error,
+                    get_decision_family,
+                )
+
+                decision_family = get_decision_family(model_name)
+                matches = decision_family is not None and any(
+                    spec.cache_name == model_version
+                    and engine in spec.engines
+                    and spec.model_format == param.get("model_format")
+                    and spec.quantization == param.get("quantization")
+                    # Discovery merges MLX rows across different backend packages.
+                    and (
+                        engine != "MLX"
+                        or decision_engine_error(
+                            engine, spec, check_package=not enable_virtual_env
+                        )
+                        is None
+                    )
+                    for spec in decision_family.model_specs
+                )
+            elif model_type == "3d":
+                from ..model.three_d.core import BUILTIN_THREE_D_MODELS, REGISTRY_LOCK
+
+                with REGISTRY_LOCK:
+                    matches = any(
+                        family.cache_name == model_version
+                        and family.model_engine == engine
+                        for family in BUILTIN_THREE_D_MODELS.get(model_name, [])
+                    )
             else:
                 matches = model_version == model_name
             if matches:

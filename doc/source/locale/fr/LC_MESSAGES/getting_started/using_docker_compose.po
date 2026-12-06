@@ -75,14 +75,6 @@ msgstr ""
 " même répertoire, télécharger uniquement ``docker-compose.yml`` n'est "
 "donc pas suffisant :"
 
-#: ../../source/getting_started/using_docker_compose.rst:26
-msgid "Quick Start (GPU)"
-msgstr "Démarrage rapide (GPU)"
-
-#: ../../source/getting_started/using_docker_compose.rst:27
-msgid "Start Xinference with all GPUs of the host:"
-msgstr "Démarrez Xinference avec tous les GPU de l'hôte :"
-
 #: ../../source/getting_started/using_docker_compose.rst:33
 msgid "Wait until the service is healthy, then verify:"
 msgstr "Attendez que le service soit sain (healthy), puis vérifiez :"
@@ -476,3 +468,48 @@ msgstr ""
 "images contenant Xoscar 0.12.0 ou une version ultérieure et suivez "
 ":ref:`actor_transport_authentication` avant d’activer ou de renouveler la "
 "clé."
+
+#: ../../getting_started/using_docker_compose.rst:35
+msgid "Sign in at ``http://127.0.0.1:9997``. Xagent listens on ``127.0.0.1:8000`` by default. For remote access, set ``XINFERENCE_ASSISTANT_XAGENT_URL`` to the public HTTPS URL of Xagent and route it through your reverse proxy. Use ``XAGENT_PORT`` to change the local port, ``XAGENT_BIND_HOST`` to change its bind address, and ``XINFERENCE_ASSISTANT_SUBNET`` if the assistant network overlaps an existing network. ``XAGENT_BACKEND_IMAGE`` and ``XAGENT_FRONTEND_IMAGE`` select the images and default to Xagent 0.9.1."
+msgstr "Connectez-vous sur ``http://127.0.0.1:9997``. Xagent écoute par défaut sur ``127.0.0.1:8000``. Pour l’accès distant, indiquez dans ``XINFERENCE_ASSISTANT_XAGENT_URL`` l’URL HTTPS publique derrière votre proxy inverse. Les variables ``XAGENT_PORT``, ``XAGENT_BIND_HOST`` et ``XINFERENCE_ASSISTANT_SUBNET`` règlent le port, l’adresse d’écoute et le sous-réseau. ``XAGENT_BACKEND_IMAGE`` et ``XAGENT_FRONTEND_IMAGE`` sélectionnent les images. La version par défaut est Xagent 0.9.1."
+
+#: ../../source/getting_started/using_docker_compose.rst:28
+msgid "Quick Start with the AI Assistant"
+msgstr "Démarrage rapide avec l’assistant IA"
+
+#: ../../source/getting_started/using_docker_compose.rst:32
+msgid ""
+"The assistant overlay starts Xagent alongside Xinference and automatically "
+"launches a dedicated Qwen3.5 0.8B (Q4_K_M) model for the assistant. On a GPU"
+" host, start the stack with::"
+msgstr ""
+"Le fichier Compose additionnel de l’assistant démarre Xagent avec Xinference"
+" et charge automatiquement le modèle dédié Qwen3.5 0.8B (Q4_K_M). Sur un "
+"hôte doté d’un GPU, lancez les services avec cette commande::"
+
+#: ../../source/getting_started/using_docker_compose.rst:38
+msgid ""
+"For CPU, add ``-f docker-compose.cpu.yml`` before ``-f docker-"
+"compose.assistant.yml``. This configuration uses an assistant-compatible "
+"Xinference image and pulls the published Xagent images. Xinference and "
+"Xagent keep their data in persistent volumes. On first startup, read the "
+"generated Xinference login locally::"
+msgstr ""
+"Pour utiliser le CPU, ajoutez ``-f docker-compose.cpu.yml`` avant ``-f "
+"docker-compose.assistant.yml``. Cette configuration utilise une image "
+"Xinference compatible avec l’assistant et récupère les images Xagent "
+"publiées. Xinference et Xagent stockent leurs données dans des volumes "
+"persistants. Au premier démarrage, consultez en local les identifiants de "
+"connexion générés pour Xinference::"
+
+#: ../../source/getting_started/using_docker_compose.rst:46
+msgid "Start Xinference Only (GPU)"
+msgstr "Démarrer uniquement Xinference (GPU)"
+
+#: ../../source/getting_started/using_docker_compose.rst:48
+msgid ""
+"Use the base Compose file to start just Xinference with all GPUs of the "
+"host."
+msgstr ""
+"Le fichier Compose de base démarre uniquement Xinference et lui donne accès "
+"à tous les GPU de l’hôte."

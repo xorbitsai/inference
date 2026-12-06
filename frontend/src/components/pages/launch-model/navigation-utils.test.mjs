@@ -9,6 +9,7 @@ import {
   peekPendingLaunchModelTarget,
   prioritizeModelByName,
   setPendingLaunchModelTarget,
+  shouldShowLaunchRegistration,
 } from './navigation-utils.mjs';
 
 test('allows only the latest overlapping request to apply', async () => {
@@ -79,6 +80,7 @@ test('skips malformed registration lists and entries', () => {
 
 test('builds a launch deep link for a built-in model type', () => {
   assert.equal(getLaunchModelHref('LLM', 'qwen 2.5', true), '/launch-model/llm');
+  assert.equal(getLaunchModelHref('3d', 'example-3d', true), '/launch-model/3d');
 });
 
 test('routes flexible models through the custom model tab', () => {
@@ -111,4 +113,15 @@ test('moves the target model first without changing remaining order', () => {
     models.map((model) => model.model_name),
     ['featured', 'target', 'other']
   );
+});
+
+
+test('routes both built-in and custom decision registrations through the decision tab', () => {
+  assert.equal(shouldShowLaunchRegistration('decision', false, true), true);
+  assert.equal(shouldShowLaunchRegistration('decision', false, false), true);
+  assert.equal(shouldShowLaunchRegistration('decision', false, undefined), false);
+  assert.equal(shouldShowLaunchRegistration('LLM', false, false), false);
+  assert.equal(shouldShowLaunchRegistration('LLM', true, false), true);
+  assert.equal(getLaunchModelHref('decision', 'd3-edge', true), '/launch-model/decision');
+  assert.equal(getLaunchModelHref('decision', 'custom-d3', false), '/launch-model/decision');
 });

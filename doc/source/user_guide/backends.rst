@@ -172,8 +172,8 @@ Currently, supported model includes:
 - ``GLM-4.7-Flash``
 - ``glm-5``, ``glm-5.1``, ``glm-5.2``, ``glm-5.3``
 - ``DeepSeek-V4-Flash``, ``DeepSeek-V4-Flash-0731``, ``DeepSeek-V4-Pro``
-- ``Hy-MT2-1.8B``, ``Hy-MT2-7B``
-- ``Hy-MT2-30B-A3B``
+- ``Hy-MT2-1.8B``, ``Hy-MT2-7B``, ``Hy-MT3-1.8B``, ``Hy-MT3-7B``
+- ``Hy-MT2-30B-A3B``, ``Hy-MT3-30B-A3B``
 
 .. vllm_end
 
@@ -188,6 +188,64 @@ vLLM can also serve as the engine for some text-to-image models
 of the same major.minor version, e.g.
 ``pip install 'vllm-omni==0.28.*' 'vllm==0.28.*'``.
 
+.. _lmcache-mp-with-tensor-parallelism:
+
+LMCache MP with tensor and pipeline parallelism
+-----------------------------------------------
+
+Install compatible builds of vLLM and LMCache in the model environment. Start
+the LMCache MP server on the GPU worker and configure its memory and disk
+tiers there.
+
+.. code-block:: bash
+
+   python -m lmcache.v1.multiprocess.server --transport grpc \
+       --host 127.0.0.1 --port 5555 --l1-size-gb 8 --eviction-policy LRU
+
+Launch a single vLLM replica with ``kv_transfer_config`` and set
+``enable_xavier=False``. An active Xavier deployment manages its own
+connector and rejects explicit ``kv_transfer_config``.
+The module path selects the connector shipped by LMCache.
+Use the model-specific flags and cache settings in the
+`LMCache recipes <https://docs.lmcache.ai/recipes/index.html>`_ for hybrid models.
+
+.. code-block:: python
+
+   from xinference.client import Client
+
+   client = Client("http://127.0.0.1:9997")
+   client.launch_model(
+       model_name="qwen3",
+       model_size_in_billions="0_6",
+       model_engine="vLLM",
+       model_format="pytorch",
+       quantization="none",
+       replica=1,
+       n_gpu=2,
+       tensor_parallel_size=2,
+       xinference_vllm_executor_backend="native_mp",
+       enable_xavier=False,
+       enable_virtual_env=False,
+       kv_transfer_config={
+           "kv_connector": "LMCacheMPConnector",
+           "kv_connector_module_path": "lmcache.integration.vllm.lmcache_mp_connector",
+           "kv_role": "kv_both",
+           "kv_connector_extra_config": {
+               "lmcache.mp.host": "grpc://127.0.0.1",
+               "lmcache.mp.port": 5555,
+           },
+       },
+   )
+
+The ``native_mp`` executor in this example requires vLLM 0.28 or newer.
+Pass ``kv_transfer_config`` as an object in the Python client or REST API, or
+as a JSON string using ``--kv_transfer_config`` on the CLI.
+
+To split a supported model across two pipeline stages on the same worker,
+set ``tensor_parallel_size=1`` and ``pipeline_parallel_size=2`` in this
+example. Both stages connect to the same LMCache MP server. Xavier V1
+requires ``pipeline_parallel_size=1``.
+
 .. _sglang_backend:
 
 SGLang
@@ -200,6 +258,53 @@ Besides LLMs, SGLang can also serve as the engine for some text-to-image models
 (e.g. ``Qwen-Image``, ``Z-Image-Turbo``) on Linux with NVIDIA GPUs, see
 :ref:`image engines <image>`. This requires SGLang with diffusion support:
 ``pip install 'sglang[diffusion]>=0.5.20,<0.6'``.
+
+LMCache MP for SGLang
+---------------------
+
+Use a compatible LMCache release and an SGLang build with LMCache unified radix
+cache support. Run the LMCache MP server on the GPU worker. Save its endpoint
+in a YAML file on that worker and pass the absolute path as
+``lmcache_config_file``. Use ``enable_lmcache=True`` for an ordinary replica
+with Xavier disabled. Follow the
+`SGLang setup in the LMCache guide <https://docs.lmcache.ai/getting_started/quickstart.html>`_
+for the server and model cache settings.
+
+.. code-block:: bash
+
+   python -m lmcache.v1.multiprocess.server --host 127.0.0.1 --port 5555 \
+       --transport grpc --chunk-size 16 --l1-size-gb 1 --eviction-policy LRU
+
+.. code-block:: yaml
+
+   mp_host: grpc://127.0.0.1
+   mp_port: 5555
+
+.. code-block:: python
+
+   from xinference.client import Client
+
+   client = Client("http://127.0.0.1:9997")
+   client.launch_model(
+       model_name="qwen3",
+       model_size_in_billions="0_6",
+       model_engine="SGLang",
+       model_format="pytorch",
+       quantization="none",
+       replica=1,
+       n_gpu=2,
+       tp_size=2,
+       enable_xavier=False,
+       enable_virtual_env=False,
+       enable_lmcache=True,
+       enable_cache_report=True,
+       page_size=16,
+       lmcache_config_file="/path/on/worker/lmcache.yaml",
+   )
+
+Keep ``pp_size=1`` with SGLang 0.5.23 and LMCache 0.5.6 or 0.5.8. With two
+pipeline stages, generation can stall while the connector waits for a
+pipeline collective. Xavier shared caching also requires ``pp_size=1``.
 
 .. _mlx_backend:
 
@@ -214,6 +319,10 @@ MLX can also serve supported audio models on Apple silicon. Whisper models,
 :ref:`Audio engines <audio>`.
 
 
+
+To use LMCache with MLX, enable Xavier and run the LMCache storage actor on a
+Linux supervisor. Each ordinary replica runs on one Metal worker. See
+:ref:`user_guide_vllm_enhancement` for storage settings.
 
 .. _trt_llm_backend:
 
@@ -257,3 +366,58 @@ Same-engine P/D requires TP=PP=CP=1. Shared caching also accepts TP>1 with ``ten
 For same-engine P/D, set explicit prefill/decode roles in ``replica_config`` as described in :ref:`user_guide_pd_separation`. The default ``transfer_backend_type="xavier"`` uses NIXL to transfer KV pages directly between GPUs. Set ``transfer_backend_type="nixl"`` for TRT's native context/generation protocol and NIXL transport; do not also set ``enable_xavier=True``. Both paths support generation, chat, streaming and cancellation through the same Xinference API.
 
 The shared cache actor reports ``imported_pages`` after copies into the destination KV pool complete. Use this counter to verify cross-instance imports. Measure latency and throughput for your workload; transfer costs can exceed the saved prefill computation.
+
+
+LMCache MP for TRT-LLM
+----------------------
+
+Use a TensorRT-LLM build with the ``lmcache-mp`` connector preset and a
+compatible LMCache release. The TP=2 example also requires
+``tensorrt-llm>=1.4.0rc3,<1.5``. Run the LMCache MP server on the GPU worker
+and set ``PYTHONHASHSEED=0`` for both the server and the model environment.
+See the `LMCache TRT-LLM guide <https://docs.lmcache.ai/integrations/tensorrt_llm.html>`_
+for install and server settings.
+
+For LMCache 0.5.6, set ``use_kv_cache_manager_v2=False`` in ``kv_cache_config``.
+The V1 KV cache manager allocates memory that the MP connector can share via
+CUDA IPC.
+
+Use an LMCache server build with the TRT-LLM cross-layer KV layout fix.
+Unpatched LMCache 0.5.6 and 0.5.8 fail during KV pool registration.
+
+Pass ``kv_connector_config`` as an object in the Python client or REST API,
+or as a JSON string using ``--kv_connector_config`` on the CLI. Use an
+ordinary replica with Xavier disabled.
+
+.. code-block:: bash
+
+   PYTHONHASHSEED=0 python -m lmcache.v1.multiprocess.server \
+       --host 127.0.0.1 --port 5555 --transport grpc --chunk-size 64 \
+       --l1-size-gb 1 --eviction-policy LRU
+
+.. code-block:: python
+
+   from xinference.client import Client
+
+   client = Client("http://127.0.0.1:9997")
+   client.launch_model(
+       model_name="qwen3",
+       model_size_in_billions="0_6",
+       model_engine="TRT-LLM",
+       model_format="pytorch",
+       quantization="none",
+       replica=1,
+       n_gpu=2,
+       tensor_parallel_size=2,
+       enable_xavier=False,
+       enable_virtual_env=False,
+       envs={"PYTHONHASHSEED": "0"},
+       kv_cache_config={
+           "enable_block_reuse": True,
+           "use_kv_cache_manager_v2": False,
+       },
+       kv_connector_config={
+           "connector": "lmcache-mp",
+           "server_url": "grpc://127.0.0.1:5555",
+       },
+   )

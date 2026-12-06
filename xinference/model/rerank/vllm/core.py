@@ -11,6 +11,7 @@ from typing import Any, List, Optional, Tuple, Union
 
 from xoscar import extensible
 
+from ....core.exceptions import InvalidModelRequestError
 from ....core.replica_load import EngineLoad
 from ....device_utils import empty_cache, is_vacc_available
 from ....types import Document, DocumentObj, Meta, Rerank, RerankTokens
@@ -22,6 +23,7 @@ from ..core import RerankModel, RerankModelFamilyV2, RerankSpecV1
 from ..nemotron import (
     NEMOTRON_RERANK_MODEL_NAME,
     check_nemotron_dependencies,
+    nemotron_content,
     nemotron_messages,
     validate_nemotron_rerank_options,
 )
@@ -211,12 +213,7 @@ class VLLMRerankModel(RerankModel, BatchMixin):
     def _score_pairs(self, query_list, documents, is_multimodal, progress):
         score_kwargs = {"use_tqdm": progress}
         if is_multimodal:
-            query_list = [
-                self._to_score_multimodal_param(query) for query in query_list
-            ]
-            documents = [
-                self._to_score_multimodal_param(document) for document in documents
-            ]
+            query_list, documents = self._qwen3_vl_score_inputs(query_list, documents)
             if len(query_list) != len(documents):
                 raise ValueError(
                     "Qwen3-VL reranker query and documents must have equal length"
@@ -224,10 +221,6 @@ class VLLMRerankModel(RerankModel, BatchMixin):
             score_kwargs["chat_template"] = self._qwen3_vl_reranker_template
             outputs = []
             for query, document in zip(query_list, documents):
-                if self._is_vllm_media(query) and self._is_vllm_media(document):
-                    raise ValueError(
-                        "Qwen3-VL reranker with vLLM does not support media in both query and document"
-                    )
                 pair_outputs = self._model.score(query, document, **score_kwargs)
                 if len(pair_outputs) != 1:
                     raise RuntimeError(
@@ -258,17 +251,30 @@ class VLLMRerankModel(RerankModel, BatchMixin):
     def _prepare_nemotron_batch_documents(
         self, documents: List[Any], query: Any
     ) -> List[_PreparedNemotronPrompt]:
+        from vllm.exceptions import VLLMValidationError
+
+        if not documents:
+            nemotron_content(query, query=True)
         prepared = []
         for document in documents:
             prompt = self._build_nemotron_prompt(query, document)
             # Use encode()'s renderer and tokenization defaults. Rendering
             # expands image placeholders. Use the separate processor-only
             # cache since these inputs aren't sent to the engine.
-            (rendered,) = self._model.renderer.render_cmpl([prompt], skip_mm_cache=True)
+            try:
+                (rendered,) = self._model.renderer.render_cmpl(
+                    [prompt], skip_mm_cache=True
+                )
+            except VLLMValidationError as exc:
+                # The renderer rejects text or token lists over the limit
+                # itself, before the token count below is available.
+                if getattr(exc, "parameter", None) in ("input_text", "input_tokens"):
+                    raise InvalidModelRequestError(str(exc)) from exc
+                raise
             token_count = len(rendered["prompt_token_ids"])
             max_model_len = self._model.model_config.max_model_len
             if token_count > max_model_len:
-                raise ValueError(
+                raise InvalidModelRequestError(
                     f"Nemotron reranker input uses {token_count} tokens, exceeding "
                     f"vLLM max_model_len={max_model_len}; shorten the text or resize the image"
                 )
@@ -517,19 +523,33 @@ class VLLMRerankModel(RerankModel, BatchMixin):
             documents, outputs, top_n, return_documents, return_len
         )
 
+    def _qwen3_vl_score_inputs(self, query_list, documents):
+        query_list = [self._to_score_multimodal_param(query) for query in query_list]
+        documents = [
+            self._to_score_multimodal_param(document) for document in documents
+        ]
+        for query, document in zip(query_list, documents):
+            if self._is_vllm_media(query) and self._is_vllm_media(document):
+                raise InvalidModelRequestError(
+                    "Qwen3-VL reranker with vLLM does not support media in both query and document"
+                )
+        return query_list, documents
+
     @staticmethod
     def _to_score_multimodal_param(value: Any) -> Any:
         """Translate Xinference multimodal rerank inputs for vLLM score."""
         if isinstance(value, str):
             return value
         if not isinstance(value, dict):
-            raise ValueError(
+            raise InvalidModelRequestError(
                 "Qwen3-VL reranker inputs must be strings or multimodal dictionaries"
             )
         if "content" in value:
             content = value["content"]
             if not isinstance(content, list):
-                raise ValueError("Qwen3-VL reranker content must be a list")
+                raise InvalidModelRequestError(
+                    "Qwen3-VL reranker content must be a list"
+                )
         else:
             content = []
             if "text" in value:
@@ -552,16 +572,33 @@ class VLLMRerankModel(RerankModel, BatchMixin):
                     }
                 )
         if len(content) != 1:
-            raise ValueError(
+            raise InvalidModelRequestError(
                 "Qwen3-VL reranker with vLLM supports one content item per input"
             )
-        if not isinstance(content[0], dict) or content[0].get("type") not in {
+        item = content[0]
+        item_type = item.get("type") if isinstance(item, dict) else None
+        if not isinstance(item_type, str) or item_type not in {
             "text",
             "image_url",
             "video_url",
         }:
-            raise ValueError("Qwen3-VL reranker content type is not supported by vLLM")
-        return {"content": content}
+            raise InvalidModelRequestError(
+                "Qwen3-VL reranker content type is not supported by vLLM"
+            )
+        content_value: Any = item.get(item_type)
+        if item_type != "text":
+            if isinstance(content_value, str):
+                # vLLM reads media from {"url": ...}; copy so the caller's
+                # input (returned with return_documents) stays unchanged.
+                item = {**item, item_type: {"url": content_value}}
+                content_value = item[item_type]
+            if isinstance(content_value, dict):
+                content_value = content_value.get("url")
+        if not isinstance(content_value, str):
+            raise InvalidModelRequestError(
+                f"Qwen3-VL reranker {item_type} input must be a string"
+            )
+        return {"content": [item]}
 
     @staticmethod
     def _is_vllm_media(value: Any) -> bool:
@@ -648,6 +685,7 @@ class VLLMRerankModel(RerankModel, BatchMixin):
     @rerank.batch  # type: ignore
     def rerank(self, args_list, kwargs_list):
         is_nemotron = self.model_family.model_name == NEMOTRON_RERANK_MODEL_NAME
+        is_qwen3_vl = self.model_family.model_name.startswith("Qwen3-VL-Reranker")
         results_with_index = []
         grouped = defaultdict(
             lambda: {
@@ -669,6 +707,14 @@ class VLLMRerankModel(RerankModel, BatchMixin):
                         extra_kwargs.get("max_chunks_per_doc")
                     )
                     documents = self._prepare_nemotron_batch_documents(documents, query)
+                except Exception as error:
+                    results_with_index.append((i, BatchRequestError(error)))
+                    continue
+            elif is_qwen3_vl:
+                # Reject one request's unsupported input without failing the
+                # other requests scored in the same group.
+                try:
+                    self._qwen3_vl_score_inputs([query] * len(documents), documents)
                 except Exception as error:
                     results_with_index.append((i, BatchRequestError(error)))
                     continue

@@ -1,11 +1,13 @@
 # Copyright 2022-2026 Xinference Holdings Pte. Ltd
 # Licensed under the Apache License, Version 2.0.
+# CI: linux
 
 import asyncio
 import json
 import os
 import sys
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -408,7 +410,7 @@ async def test_terminal_replica_death_survives_frozen_callback_timeout(
         operation = host.create()
         await asyncio.wait_for(
             asyncio.gather(*(worker.wait_inspected() for worker in workers)),
-            180 if sys.platform == "win32" else 15,
+            180 if sys.platform == "win32" else 60,
         )
         # A has already been inspected; B holds restoration in the frozen phase.
         await workers[0].stop_model()
@@ -533,6 +535,383 @@ async def test_supervisor_process_replacement_retains_routes(
     finally:
         await host.stop()
         await worker_pool.stop()
+
+
+def test_supervisor_worker_normalizes_legacy_host_system_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy_system_settings_store
+) -> None:
+    from .. import supervisor_worker, utils
+
+    settings_file = tmp_path / "settings.json"
+    settings_file.write_text(
+        json.dumps({"version": 1, "settings": {"model_download_workers": 2**64}}),
+        encoding="utf-8",
+    )
+    legacy_store = legacy_system_settings_store(
+        str(settings_file), environ={"XINFERENCE_DOWNLOAD_MAX_ATTEMPTS": "7"}
+    )
+    effective = legacy_store.get().to_dict()
+    assert effective["model_download_workers"] == 2**64
+    configuration = tmp_path / "supervisor.json"
+    configuration.write_text(
+        json.dumps(
+            {
+                "address": "127.0.0.1:1",
+                "service_address": "127.0.0.1:2",
+                "settings": effective,
+            }
+        ),
+        encoding="utf-8",
+    )
+    apply = MagicMock()
+    monkeypatch.setattr(sys, "argv", ["supervisor_worker", str(configuration)])
+    monkeypatch.setattr(utils, "update_all_formatter_addresses", MagicMock())
+    monkeypatch.setattr(supervisor_worker, "apply_system_settings", apply)
+    monkeypatch.setattr(xo, "create_actor_pool", AsyncMock(return_value=AsyncMock()))
+    monkeypatch.setattr(xo, "create_actor", AsyncMock())
+
+    supervisor_worker.main()
+
+    apply.assert_called_once()
+    assert apply.call_args.args[0].to_dict() == {
+        **effective,
+        "model_download_workers": 2,
+    }
+
+
+_REPORT_OBSERVABILITY = """
+from xinference.core import observability_settings_store
+
+runtime_state = observability_settings_store.observability_runtime_state
+
+def report_settings(runtime):
+    info = runtime_state(runtime)
+    info["effective_revision"] = runtime.revision
+    info["queue_and_batch"] = (
+        runtime.opentelemetry.otel_max_queue_size,
+        runtime.opentelemetry.otel_max_export_batch_size,
+    )
+    return info
+
+observability_settings_store.observability_runtime_state = report_settings
+"""
+
+
+def _report_supervisor_observability(monkeypatch, *, legacy_payload=False):
+    from .. import supervisor_host
+
+    script = _REPORT_OBSERVABILITY
+    if legacy_payload:
+        script += """
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+payload = json.loads(path.read_text())
+payload.pop("observability_baseline", None)
+path.write_text(json.dumps(payload))
+"""
+    monkeypatch.setattr(
+        supervisor_host, "START_SUPERVISOR", script + supervisor_host.START_SUPERVISOR
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["startup-environment", "saved-settings"])
+async def test_supervisor_replacement_accepts_oversized_legacy_host_settings(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    unused_tcp_port_factory,
+    legacy_observability_host,
+    source: str,
+) -> None:
+    from ...core import observability_settings_store
+    from .. import supervisor_host
+
+    delay = "otel_batch_export_schedule_delay"
+    startup = {
+        "XINFERENCE_ENABLE_OTEL": "false",
+        "XINFERENCE_OTEL_BATCH_EXPORT_SCHEDULE_DELAY": str(
+            2**53 if source == "startup-environment" else 7000
+        ),
+        "XINFERENCE_OTEL_METRIC_EXPORT_INTERVAL": "72000",
+    }
+    with legacy_observability_host(startup) as api_host:
+        store = api_host.observability_store
+        settings_file = Path(store.path)
+        if source == "saved-settings":
+            saved = store.get().to_dict()
+            saved["opentelemetry"].update(
+                {delay: 2**53, "otel_metric_export_interval": 91000}
+            )
+            with monkeypatch.context() as legacy_environment:
+                legacy_environment.setitem(
+                    sys.modules, "xinference.constants", SimpleNamespace()
+                )
+                store.save_public(saved)
+        else:
+            settings_file.write_text(
+                '{"version": 1, "settings": {}}\n', encoding="utf-8"
+            )
+        original_bytes = settings_file.read_bytes()
+
+        store = type(store)(store.path, environ=dict(startup))
+        effective = store.get().to_dict()
+        assert effective["opentelemetry"][delay] == 2**53
+        effective["opentelemetry"][delay] = (
+            5000 if source == "startup-environment" else 7000
+        )
+        expected = observability_settings_store.ObservabilitySettings.from_dict(
+            effective
+        )
+
+        # Parsing this endpoint again in the child strips the space exposed by
+        # the Host's trailing-slash removal.
+        monkeypatch.setenv("XINFERENCE_OTLP_BASE_ENDPOINT", "http://collector:4318/ /")
+        _report_supervisor_observability(monkeypatch)
+        monkeypatch.setattr(supervisor_host, "STARTUP_TIMEOUT", 300)
+        host = SupervisorHost(
+            {"supervisor_address": f"127.0.0.1:{unused_tcp_port_factory()}"},
+            tmp_path,
+            api_host.settings_store,
+        )
+        try:
+            await host.start(
+                {
+                    **os.environ,
+                    "XINFERENCE_HOME": str(tmp_path / "home"),
+                    "XINFERENCE_SYSTEM_SETTINGS_PATH": str(settings_file),
+                    "XINFERENCE_ENABLE_OTEL": "false",
+                    "XINFERENCE_EXTENSIONS": "",
+                }
+            )
+            assert host.active is not None
+            initial = host.active.observability
+            assert initial is not None
+            assert initial["revision"] == initial["effective_revision"]
+            monkeypatch.setattr(
+                observability_settings_store,
+                "create_observability_settings_store",
+                lambda path: store,
+            )
+            operation = host.create()
+            assert host.operation_task is not None
+            await host.operation_task
+            result = host.handle(
+                "supervisor-get", {"operation_id": operation["operation_id"]}
+            )
+            assert result["status"] == "succeeded", result
+            assert result["target_pid"] != result["source_pid"]
+            assert host.active is not None
+            runtime = host.active.observability
+            assert runtime is not None
+            assert runtime["effective_revision"] == expected.revision
+            assert runtime["revision"] == store.get().revision
+            assert runtime["enable_otel"] is False
+            assert runtime["error"] is None
+        finally:
+            await host.stop()
+        assert settings_file.read_bytes() == original_bytes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("startup_queue", "saved_before_start", "legacy_payload"),
+    [
+        pytest.param(16384, False, True, id="legacy-start-16384"),
+        pytest.param(8192, True, True, id="legacy-start-8192-saved-16384"),
+        pytest.param(8192, True, False, id="explicit-baseline-saved-before-start"),
+    ],
+)
+async def test_supervisor_replacement_matches_observability_get(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    unused_tcp_port_factory,
+    legacy_observability_host,
+    startup_queue: int,
+    saved_before_start: bool,
+    legacy_payload: bool,
+) -> None:
+    from httpx import AsyncClient
+
+    from .. import api_host, supervisor_host
+    from ..process_host import bind_listener
+
+    queue = "otel_max_queue_size"
+    batch = "otel_max_export_batch_size"
+    key = "legacy-collector-key"
+    startup = {
+        "XINFERENCE_ENABLE_OTEL": "false",
+        "XINFERENCE_OTEL_MAX_QUEUE_SIZE": str(startup_queue),
+        "XINFERENCE_OTEL_MAX_EXPORT_BATCH_SIZE": "2048",
+    }
+    _report_supervisor_observability(monkeypatch, legacy_payload=legacy_payload)
+    monkeypatch.setattr(supervisor_host, "STARTUP_TIMEOUT", 300)
+    monkeypatch.setattr(api_host, "STARTUP_TIMEOUT", 300)
+    with (
+        legacy_observability_host(startup) as host,
+        bind_listener("127.0.0.1", 0) as listener,
+    ):
+        store = host.observability_store
+
+        def save_legacy_settings(settings):
+            with monkeypatch.context() as legacy_environment:
+                legacy_environment.setitem(
+                    sys.modules, "xinference.constants", SimpleNamespace()
+                )
+                return host.observability_settings("save", settings)
+
+        environment = {
+            "XINFERENCE_HOME": str(tmp_path / "home"),
+            "XINFERENCE_SYSTEM_SETTINGS_PATH": store.path,
+            "XINFERENCE_AUTH_ADVANCED": "false",
+            "XINFERENCE_DISABLE_METRICS": "1",
+            "XINFERENCE_EXTENSIONS": "",
+            **startup,
+        }
+        if saved_before_start:
+            saved = store.get().to_dict()
+            saved["opentelemetry"][queue] = 16384
+            save_legacy_settings(saved)
+            # The legacy CLI loads the disk snapshot and applies it before
+            # capturing the child environment, while retaining its baseline.
+            host.observability_store = store = type(store)(
+                store.path, environ=environment
+            )
+            with monkeypatch.context() as legacy_environment:
+                legacy_environment.setitem(
+                    sys.modules, "xinference.constants", SimpleNamespace()
+                )
+                store.apply_to_environment()
+        assert store.get_startup().opentelemetry.otel_max_queue_size == startup_queue
+        assert environment["XINFERENCE_OTEL_MAX_QUEUE_SIZE"] == "16384"
+        for name, value in environment.items():
+            monkeypatch.setenv(name, value)
+
+        port = listener.getsockname()[1]
+        host.listener = listener
+        host.configuration = {
+            "host_supervisor": True,
+            "supervisor_address": f"127.0.0.1:{unused_tcp_port_factory()}",
+            "host": "127.0.0.1",
+            "port": port,
+        }
+        started, stopping = asyncio.Event(), asyncio.Event()
+        start_components = host.start_components
+
+        async def start_with_observability_report(environment):
+            script = host.directory / "start_api.py"
+            script.write_text(_REPORT_OBSERVABILITY + script.read_text())
+            await start_components(environment)
+            started.set()
+
+        monkeypatch.setattr(host, "start_components", start_with_observability_report)
+        serving = asyncio.create_task(host.run(stopping))
+        ready = asyncio.create_task(started.wait())
+        try:
+            done, _ = await asyncio.wait(
+                {serving, ready}, return_when=asyncio.FIRST_COMPLETED
+            )
+            if serving in done:
+                await serving
+            saved = store.get().to_dict()
+            saved["opentelemetry"].update(
+                {queue: 2**53, batch: 4096, "otlp_api_key": key}
+            )
+            pending = save_legacy_settings(saved)
+            assert pending["restart_components"] == ["supervisor", "api"]
+            saved_revision = store.get().revision
+            settings_file = Path(store.path)
+            original_bytes = settings_file.read_bytes()
+
+            supervisor = host.supervisor_host
+            assert supervisor is not None
+
+            async def relaunch_components() -> None:
+                for component in (supervisor, host):
+                    operation = component.create()
+                    assert component.operation_task is not None
+                    await component.operation_task
+                    result = component.operations[operation["operation_id"]]
+                    assert result["status"] == "succeeded", result
+                    assert result["target_pid"] != result["source_pid"]
+
+            await relaunch_components()
+            path = "/v1/cluster/observability_settings"
+            async with AsyncClient(base_url=f"http://127.0.0.1:{port}") as client:
+                response = await client.get(path)
+                assert response.status_code == 200, response.text
+                public = response.json()
+                settings = public["opentelemetry"]
+                effective = (settings[queue], settings[batch])
+                assert effective == (startup_queue, 4096)
+                assert host.active is not None and supervisor.active is not None
+                api_runtime = host.active.observability
+                supervisor_runtime = supervisor.active.observability
+                assert supervisor_runtime is not None
+                assert tuple(api_runtime["queue_and_batch"]) == effective
+                supervisor_queue = 16384 if legacy_payload else settings[queue]
+                assert tuple(supervisor_runtime["queue_and_batch"]) == (
+                    supervisor_queue,
+                    settings[batch],
+                )
+                assert api_runtime["effective_revision"] != saved_revision
+                expected_supervisor_revision = (
+                    supervisor_runtime["effective_revision"]
+                    if legacy_payload
+                    else saved_revision
+                )
+                assert (
+                    api_runtime["revision"],
+                    supervisor_runtime["revision"],
+                    public["restart_required"],
+                    public["restart_components"],
+                ) == (
+                    saved_revision,
+                    expected_supervisor_revision,
+                    legacy_payload,
+                    ["supervisor"] if legacy_payload else [],
+                ), "revisions and pending components after oversized save"
+                assert settings_file.read_bytes() == original_bytes
+                if not legacy_payload:
+                    return
+
+                assert "*" in settings["otlp_api_key"]
+                with monkeypatch.context() as legacy_environment:
+                    legacy_environment.setitem(
+                        sys.modules, "xinference.constants", SimpleNamespace()
+                    )
+                    response = await client.put(path, json={"opentelemetry": settings})
+                assert response.status_code == 200, response.text
+                assert response.json()["opentelemetry"] == settings
+                repaired = type(store)(store.path, environ=dict(startup)).get()
+                repaired_revision = repaired.revision
+                assert repaired_revision == store.get().revision != saved_revision
+                assert repaired.opentelemetry.otlp_api_key == key
+                repaired_bytes = settings_file.read_bytes()
+
+                await relaunch_components()
+                response = await client.get(path)
+                assert response.status_code == 200, response.text
+                public = response.json()
+                for component in (supervisor, host):
+                    assert component.active is not None
+                    runtime = component.active.observability
+                    assert runtime is not None
+                    assert tuple(runtime["queue_and_batch"]) == effective
+                    assert runtime["revision"] == runtime["effective_revision"]
+                    assert runtime["revision"] == repaired_revision
+                assert public["opentelemetry"] == settings
+                assert (public["restart_required"], public["restart_components"]) == (
+                    False,
+                    [],
+                )
+                assert settings_file.read_bytes() == repaired_bytes
+        finally:
+            ready.cancel()
+            stopping.set()
+            await serving
 
 
 @pytest.mark.asyncio

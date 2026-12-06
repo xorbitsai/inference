@@ -1,0 +1,84 @@
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-05 10:21+0800\n"
+"PO-Revision-Date: 2026-12-05 10:22+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language: de\n"
+"Language-Team: de <LL@li.org>\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:5
+msgid "PaddleOCR-VL-1.8"
+msgstr "PaddleOCR-VL-1.8"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:7
+msgid "**Model Name:** PaddleOCR-VL-1.8"
+msgstr "**Modellname:** PaddleOCR-VL-1.8"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:8
+msgid "**Model Family:** ocr"
+msgstr "**Modellfamilie:** ocr"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:9
+msgid "**Abilities:** ocr"
+msgstr "**Funktionen:** ocr"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:10
+msgid "**Available ControlNet:** None"
+msgstr "**Verfügbares ControlNet:** Keines"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:13
+msgid "Specifications"
+msgstr "Spezifikationen"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:15
+msgid "**Model ID:** PaddlePaddle/PaddleOCR-VL-1.8"
+msgstr "**Modell-ID:** PaddlePaddle/PaddleOCR-VL-1.8"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:18
+msgid "Transformers"
+msgstr "Transformers"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:20
+msgid ""
+"PaddleOCR-VL-1.8 uses Transformers 5.25.0 and requires a model interpreter "
+"running Python 3.11 or later. To launch this model through the CLI or REST "
+"API, run the Xinference worker on Python 3.11 or later."
+msgstr ""
+"PaddleOCR-VL-1.8 verwendet Transformers 5.25.0 und benötigt für das Modell "
+"einen Python-Interpreter ab Version 3.11. Um dieses Modell über die CLI oder"
+" die REST-API zu starten, führen Sie den Xinference-Worker mit Python 3.11 "
+"oder höher aus."
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:24
+msgid "Execute the following command to launch the model::"
+msgstr "Führen Sie den folgenden Befehl aus, um das Modell zu starten::"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:29
+msgid "vLLM"
+msgstr "vLLM"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:31
+msgid ""
+"Use vLLM 0.34.0 with Transformers 5.22.2 and Python 3.11 or later. Enable "
+"the model virtual environment to install the vLLM dependencies separately::"
+msgstr ""
+"Verwenden Sie vLLM 0.34.0 mit Transformers 5.22.2 und Python 3.11 oder "
+"höher. Aktivieren Sie die virtuelle Modellumgebung, um die vLLM-"
+"Abhängigkeiten getrennt zu installieren::"
+
+#: ../../source/models/builtin/image/paddleocr-vl-1.8.rst:37
+msgid ""
+"Both engines accept region images at ``POST /v1/images/ocr``. Set "
+"``kwargs.task`` to ``ocr`` (default), ``table``, ``formula``, ``chart``, "
+"``spotting``, or ``seal``."
+msgstr ""
+"Beide Engines akzeptieren Bilder von Dokumentausschnitten über ``POST "
+"/v1/images/ocr``. Setzen Sie ``kwargs.task`` auf ``ocr`` (Standard), "
+"``table``, ``formula``, ``chart``, ``spotting`` oder ``seal``."

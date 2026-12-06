@@ -1,0 +1,184 @@
+# Chinese (Traditional, Taiwan) translations for Xinference.
+# Copyright (C) 2026 ORGANIZATION
+# This file is distributed under the same license as the Xinference project.
+# FIRST AUTHOR <EMAIL@ADDRESS>, 2026.
+#
+#, fuzzy
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference VERSION\n"
+"Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
+"POT-Creation-Date: 2026-12-04 17:27+0800\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language: zh_TW\n"
+"Language-Team: zh_TW <LL@li.org>\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.14.0\n"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:5
+msgid "qwen4-35b-a3b"
+msgstr "qwen4-35b-a3b"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:7
+msgid "**Context Length:** 1048576"
+msgstr "**上下文長度:** 1048576"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:8
+msgid "**Model Name:** qwen4-35b-a3b"
+msgstr "**模型名稱:** qwen4-35b-a3b"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:9
+msgid "**Languages:** en, zh"
+msgstr "**語言:** 英語、中文"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:10
+msgid "**Abilities:** chat, vision, tools, reasoning, hybrid"
+msgstr "**能力:** 對話、視覺、工具呼叫、推理、混合思考模式"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:11
+msgid ""
+"**Description:** Qwen4-35B-A3B is a multimodal mixture-of-experts model with 35B main-"
+"model parameters, 3B active per token, a 20B n-gram embedding table, and a 2B multi-"
+"token prediction module. It supports tool calling and configurable reasoning."
+msgstr ""
+"**說明:** Qwen4-35B-A3B 是一款多模態混合專家模型。主模型有 350 億個參數，每個 token 啟用 30 億個參數。另有 200 億個參數的 "
+"n-gram 嵌入表和 20 億個參數的多 token 預測模組，支援工具呼叫及調整推理強度。"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:15
+msgid "Runtime requirements"
+msgstr "執行環境需求"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:17
+msgid "Set ``XINFERENCE_TRUST_REMOTE_CODE=1`` on the worker to load the Qwen4 tokenizer shipped with the checkpoint."
+msgstr "在 worker 上設定 ``XINFERENCE_TRUST_REMOTE_CODE=1``，以載入權重儲存庫提供的 Qwen4 tokenizer。"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:20
+msgid ""
+"For vLLM, run the Xinference worker in a Qwen4-enabled vLLM environment, such as "
+"``vllm/vllm-openai:qwen4``. Install ``qwen-omni-utils`` and ``tiktoken`` in that "
+"environment and add ``--disable-virtual-env`` when launching the model."
+msgstr ""
+"使用 vLLM 時，請在支援 Qwen4 的 vLLM 環境中執行 Xinference worker，例如 ``vllm/vllm-"
+"openai:qwen4``。在該環境安裝 ``qwen-omni-utils`` 和 ``tiktoken``，並在啟動模型時加上 ``--disable-"
+"virtual-env``。"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:24
+msgid ""
+"For SGLang, Xinference's model virtual environment uses the upstream Qwen4 source "
+"build and requires Python 3.11 or newer. If the worker already runs in "
+"``lmsysorg/sglang:qwen4``, install ``qwen-vl-utils`` and ``tiktoken`` there and add "
+"``--disable-virtual-env``."
+msgstr ""
+"使用 SGLang 時，Xinference 的模型虛擬環境從 SGLang 支援 Qwen4 的原始碼安裝，需要 Python 3.11 或更新版本。如果 worker "
+"已在 ``lmsysorg/sglang:qwen4`` 中執行，請在該環境安裝 ``qwen-vl-utils`` 和 ``tiktoken``，並加上 "
+"``--disable-virtual-env``。"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:29
+msgid ""
+"Through Xinference, vLLM accepts text, images and video, and SGLang accepts text and "
+"images. Both accept ``reasoning_effort`` values ``off``, ``low``, ``high`` and "
+"``xhigh``. The model defaults to ``high`` with thinking enabled. Use ``--enable-"
+"thinking`` when launching from the CLI."
+msgstr ""
+"透過 Xinference，vLLM 接受文字、圖片及影片輸入，SGLang 接受文字和圖片輸入。兩個引擎的 ``reasoning_effort`` 都支援 "
+"``off``、``low``、``high`` 和 ``xhigh``。開啟思考時預設為 ``high``。透過 CLI 啟動時請使用 ``--enable-"
+"thinking``。"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:36
+msgid "Specifications"
+msgstr "規格"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:40
+msgid "Model Spec 1 (pytorch, 35 Billion)"
+msgstr "Model Spec 1 (pytorch, 35 Billion)"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:42
+msgid "**Model Format:** pytorch"
+msgstr "**模型格式:** pytorch"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:43 models/builtin/llm/qwen4-35b-a3b.rst:59
+msgid "**Model Size (in billions):** 35"
+msgstr "**模型大小（十億參數）:** 35"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:44
+msgid "**Quantizations:** none"
+msgstr "**量化方式:** none"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:45 models/builtin/llm/qwen4-35b-a3b.rst:61
+msgid "**Engines**: vLLM, SGLang"
+msgstr "**推論引擎**: vLLM, SGLang"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:46
+msgid "**Model ID:** Qwen/Qwen4-35B-A3B"
+msgstr "**模型 ID:** Qwen/Qwen4-35B-A3B"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:47
+msgid ""
+"**Model Hubs**:  `Hugging Face <https://huggingface.co/Qwen/Qwen4-35B-A3B>`__, "
+"`ModelScope <https://modelscope.cn/models/Qwen/Qwen4-35B-A3B>`__"
+msgstr ""
+"**Model Hubs**:  `Hugging Face <https://huggingface.co/Qwen/Qwen4-35B-A3B>`__, "
+"`ModelScope <https://modelscope.cn/models/Qwen/Qwen4-35B-A3B>`__"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:49 models/builtin/llm/qwen4-35b-a3b.rst:65
+msgid ""
+"Execute the following command to launch the model, remember to replace "
+"``${quantization}`` with your chosen quantization method from the options listed "
+"above::"
+msgstr "執行以下命令啟動模型，請將 ``${quantization}`` 替換為上方列出的其中一種量化方式："
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:56
+msgid "Model Spec 2 (fp8, 35 Billion)"
+msgstr "Model Spec 2 (fp8, 35 Billion)"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:58
+msgid "**Model Format:** fp8"
+msgstr "**模型格式:** fp8"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:60
+msgid "**Quantizations:** FP8"
+msgstr "**量化方式:** FP8"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:62
+msgid "**Model ID:** Qwen/Qwen4-35B-A3B-FP8"
+msgstr "**模型 ID:** Qwen/Qwen4-35B-A3B-FP8"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:63
+msgid ""
+"**Model Hubs**:  `Hugging Face <https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8>`__, "
+"`ModelScope <https://modelscope.cn/models/Qwen/Qwen4-35B-A3B-FP8>`__"
+msgstr ""
+"**Model Hubs**:  `Hugging Face <https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8>`__, "
+"`ModelScope <https://modelscope.cn/models/Qwen/Qwen4-35B-A3B-FP8>`__"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:34
+msgid "On Apple Silicon, MLX uses ``mlx-vlm>=0.8.3`` for text and image inputs with the ``oQ4e`` checkpoint. Set ``XINFERENCE_MODEL_SRC=modelscope`` on the worker to download the checkpoint. If you disable the model virtual environment, install ``mlx-lm``, ``mlx-vlm>=0.8.3``, ``tiktoken`` and ``xgrammar`` in the worker environment."
+msgstr "在 Apple Silicon 上，MLX 使用 ``mlx-vlm>=0.8.3`` 執行 ``oQ4e`` 權重，支援文字和圖片輸入。在 worker 上設定 ``XINFERENCE_MODEL_SRC=modelscope`` 以下載權重。若停用模型虛擬環境，請在 worker 環境中安裝 ``mlx-lm``、``mlx-vlm>=0.8.3``、``tiktoken`` 和 ``xgrammar``。"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:76
+msgid "Model Spec 3 (mlx, 35 Billion)"
+msgstr "模型規格 3（mlx，350 億）"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:79
+msgid "**Model Format:** mlx"
+msgstr "**模型格式:** mlx"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:81
+msgid "**Quantizations:** oQ4e"
+msgstr "**量化方式:** oQ4e"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:82
+msgid "**Engines**: MLX"
+msgstr "**推論引擎**: MLX"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:83
+msgid "**Model ID:** mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
+msgstr "**模型 ID:** mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:84
+msgid "**Model Hubs**:  `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__"
+msgstr "**模型儲存庫**:  `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__"

@@ -2,9 +2,9 @@
 
 **Xinference (Xorbits Inference) est une plateforme open source d’inférence distribuée.**
 
-Déployez et exécutez des modèles sur du matériel hétérogène, d’une machine locale à un cluster distribué. Xinference intègre plus de 300 modèles pour le langage, la vision, les embeddings, le reclassement, les images, l’audio, la vidéo et la génération de mondes (expérimentale). Enregistrez vos propres modèles, y compris des modèles de ML classique avec le type Flexible. Gérez les déploiements dans l’interface Web et utilisez les modèles via les API compatibles OpenAI, le SDK Python ou la CLI.
+Déployez et exécutez des modèles sur du matériel hétérogène, d’une machine locale à un cluster distribué. Xinference intègre plus de 400 modèles pour le langage, la vision, les embeddings, le reclassement, les images, l’audio, la vidéo, les modèles de décision (expérimentaux), la génération 3D (expérimentale) et la génération de mondes (expérimentale). Enregistrez vos propres modèles, y compris des modèles de ML classique avec le type Flexible. Gérez les déploiements dans l’interface Web et utilisez les modèles via les API compatibles OpenAI, le SDK Python ou la CLI.
 
-[Démarrage rapide](#démarrage-rapide) · [Fonctionnalités](#fonctionnalités) · [Comparaison des plateformes](#comparaison-des-plateformes) · [Auto-hébergement](https://inference.readthedocs.io/en/latest/getting_started/installation.html) · [Documentation](https://inference.readthedocs.io/en/latest/) · [Catalogue de modèles](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [Versions](https://github.com/xorbitsai/inference/releases) · [Xinference Enterprise](https://xinference.co/enterprise.html)
+[Démarrage rapide](#démarrage-rapide) · [Fonctionnalités](#fonctionnalités) · [Comparaison des plateformes](#comparaison-des-plateformes) · [Auto-hébergement](https://inference.readthedocs.io/en/latest/getting_started/installation.html) · [Documentation](https://inference.readthedocs.io/en/latest/) · [Catalogue de modèles](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [Versions](https://github.com/xorbitsai/inference/releases) · [Enterprise et services hébergés](#enterprise-et-services-hébergés)
 
 [![Version GitHub](https://img.shields.io/github/v/release/xorbitsai/inference?logo=github&label=release&style=flat-square)](https://github.com/xorbitsai/inference/releases)
 [![Version PyPI](https://img.shields.io/pypi/v/xinference?logo=pypi&style=flat-square)](https://pypi.org/project/xinference/)
@@ -25,9 +25,11 @@ Déployez et exécutez des modèles sur du matériel hétérogène, d’une mach
 
 ## Démarrage rapide
 
+**Nouveauté de Xinference 5.0.** Le programme d’installation en une commande et Docker Compose avec l’assistant IA démarrent Xagent avec Xinference et chargent automatiquement un modèle Qwen3.5 0.8B (Q4_K_M) dédié à l’assistant. [Nouveautés de la version 5.0](https://inference.readthedocs.io/fr/latest/getting_started/release_notes.html#release-5-0-overview)
+
 ### 1. Démarrer le serveur
 
-Au premier lancement, Xinference télécharge le modèle et installe les dépendances nécessaires au moteur.
+L’exemple pip ci-dessous démarre Xinference en tant que serveur autonome.
 
 ```bash
 pip install xinference
@@ -39,6 +41,8 @@ Ouvrez [http://127.0.0.1:9997](http://127.0.0.1:9997). Sur une nouvelle instance
 ### 2. Déployer un modèle de chat
 
 Dans **Launch Model**, recherchez `qwen3.5` et ouvrez son formulaire de déploiement. Cliquez sur **Recommend configuration** pour obtenir une configuration adaptée à votre matériel. Vérifiez-la, puis cliquez sur **Deploy**.
+
+Au premier lancement, Xinference télécharge le modèle et installe les dépendances nécessaires au moteur.
 
 ![Formulaire complet de Qwen3.5 après application de la configuration recommandée](../assets/guide-launch-recommend-auto.webp)
 
@@ -65,7 +69,7 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 
 | Domaine | Fonctionnalités de Xinference |
 | --- | --- |
-| Catalogue de modèles | Plus de 300 modèles intégrés couvrent le langage, la vision, les embeddings, le reclassement, les images, l’audio, la vidéo et la génération de mondes (expérimentale). Enregistrez vos propres modèles, y compris des modèles de ML classique via le type Flexible. [Catalogue de modèles](https://inference.readthedocs.io/en/latest/models/builtin/index.html) |
+| Catalogue de modèles | Plus de 400 modèles intégrés couvrent le langage, la vision, les embeddings, le reclassement, les images, l’audio, la vidéo, les modèles de décision (expérimentaux), la génération 3D (expérimentale) et la génération de mondes (expérimentale). Enregistrez vos propres modèles, y compris des modèles de ML classique via le type Flexible. [Catalogue de modèles](https://inference.readthedocs.io/en/latest/models/builtin/index.html) |
 | Moteurs et matériel | Selon le LLM, choisissez vLLM, SGLang, TRT-LLM, Transformers, llama.cpp ou MLX. La prise en charge des CPU, GPU, Apple Silicon et de certaines configurations MLU varie selon le moteur. [Moteurs d’inférence](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [Prise en charge des MLU](https://github.com/xorbitsai/inference/pull/3693) |
 | Inférence distribuée | Exécutez les modèles sur une machine, ajoutez des workers et des répliques ou répartissez un grand modèle entre plusieurs workers avec un moteur compatible. Les déploiements compatibles séparent le préremplissage et le décodage sur du matériel hétérogène. [Inférence distribuée](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [Séparation P/D](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html) |
 | API et outils | Les points de terminaison sont compatibles avec OpenAI et Anthropic. Le streaming et l’appel d’outils dépendent du modèle. Déployez et gérez les modèles via l’interface Web, la CLI ou le SDK Python. [Guide client](https://inference.readthedocs.io/en/latest/user_guide/client_api.html) · [Appel d’outils](https://inference.readthedocs.io/en/latest/models/model_abilities/tools.html) |
@@ -83,25 +87,27 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 | **Préremplissage/décodage entre CUDA et Metal** | ![Pris en charge][compare-supported] | ![Prise en charge non documentée][compare-undocumented] | ![Prise en charge non documentée][compare-undocumented] | ![Prise en charge non documentée][compare-undocumented] |
 | **Plusieurs moteurs sous un même ID de modèle** | ![Pris en charge][compare-supported] | ![Partiel ou via une intégration][compare-partial] | ![Partiel ou via une intégration][compare-partial] | ![Partiel ou via une intégration][compare-partial] |
 | **Reconfiguration progressive avec réutilisation des poids en GPU** | ![Pris en charge][compare-supported] | ![Prise en charge non documentée][compare-undocumented] | ![Prise en charge non documentée][compare-undocumented] | ![Prise en charge non documentée][compare-undocumented] |
-| Catalogue de modèles | ![Pris en charge][compare-supported] 300+ | ![Pris en charge][compare-supported] | ![Partiel ou via une intégration][compare-partial] | ![Partiel ou via une intégration][compare-partial] |
+| Catalogue de modèles | ![Pris en charge][compare-supported] 400+ | ![Pris en charge][compare-supported] | ![Partiel ou via une intégration][compare-partial] | ![Partiel ou via une intégration][compare-partial] |
 | Déploiement de modèles via l’interface Web | ![Pris en charge][compare-supported] | ![Pris en charge][compare-supported] | ![Partiel ou via une intégration][compare-partial] | ![Prise en charge non documentée][compare-undocumented] |
 | Embeddings et reclassement | ![Pris en charge][compare-supported] | ![Pris en charge][compare-supported] | ![Pris en charge][compare-supported] | ![Pris en charge][compare-supported] |
 | Génération d’images et de vidéos | ![Pris en charge][compare-supported] | ![Pris en charge][compare-supported] | ![Prise en charge non documentée][compare-undocumented] | ![Pris en charge][compare-supported] |
 | Reconnaissance et synthèse vocales | ![Pris en charge][compare-supported] | ![Pris en charge][compare-supported] | ![Prise en charge non documentée][compare-undocumented] | ![Partiel ou via une intégration][compare-partial] |
+| API de décision (choix / oui-non / score) | ![Pris en charge][compare-supported] | ![Pris en charge][compare-supported] | ![Prise en charge non documentée][compare-undocumented] | ![Pris en charge][compare-supported] |
+| Maillage 3D à partir d’une image | ![Pris en charge][compare-supported] | ![Pris en charge][compare-supported] | ![Prise en charge non documentée][compare-undocumented] | ![Prise en charge non documentée][compare-undocumented] |
 
 ![][compare-supported] Pris en charge · ![][compare-partial] Partiel ou via une intégration · ![][compare-undocumented] Prise en charge non documentée
 
 <details>
 <summary>Périmètre et sources</summary>
 
-La comparaison s’appuie sur les fonctionnalités documentées des versions open source. Les moteurs et le matériel pris en charge varient selon le modèle. La séparation CUDA ↔ Metal requiert un modèle et une paire de moteurs compatibles.
+La comparaison s’appuie sur les fonctionnalités documentées des versions open source. Les moteurs et le matériel pris en charge varient selon le modèle. La séparation CUDA ↔ Metal requiert un modèle et une paire de moteurs compatibles. Les lignes décision et 3D comparent les API de service intégrées. Les modèles de décision et 3D de Xinference et les API de décision de Dynamo v1.7.0 sont expérimentaux.
 
 Xinference peut servir en parallèle des répliques utilisant différents moteurs sous un même ID de modèle. LocalAI utilise une chaîne de basculement ordonnée sous un même nom de modèle et transmet les requêtes à la première cible disponible. KServe et Dynamo peuvent acheminer les requêtes entre plusieurs déploiements. La réutilisation des poids en GPU s’applique aux configurations vLLM et SGLang compatibles.
 
-- **Xinference** · [Catalogue](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [Moteurs](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [Inférence distribuée](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [P/D entre moteurs CUDA et Metal](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html#nvidia-and-mlx-cross-engine-p-d) · [Choix du moteur des répliques](https://inference.readthedocs.io/en/latest/user_guide/launch.html#replica) · [Reconfiguration progressive](https://inference.readthedocs.io/en/latest/user_guide/launch.html#reconfigure-and-upgrade-running-models)
-- **LocalAI** · [Modèles et déploiement](https://localai.io/docs/features/index.html) · [Moteurs et matériel](https://localai.io/docs/reference/index.print.html) · [Mode distribué](https://localai.io/docs/features/distributed-mode/) · [Alias et basculement](https://localai.io/docs/features/model-failover/index.html)
-- **KServe** · [Déploiement et matériel](https://kserve.github.io/website/docs/intro) · [Moteurs génératifs intégrés](https://kserve.github.io/website/docs/model-serving/generative-inference/overview) · [Catalogue Kubeflow](https://www.kubeflow.org/docs/components/hub/installation/) · [Interface Web Kubeflow](https://www.kubeflow.org/docs/ecosystem/kserve/webapp/) · [Déploiements canary](https://kserve.github.io/website/docs/model-serving/generative-inference/llmisvc/canary-rollout-observability)
-- **NVIDIA Dynamo** · [Déploiement, matériel et moteurs](https://docs.dynamo.nvidia.com/dynamo) · [Recettes de déploiement](https://docs.dynamo.nvidia.com/dynamo/recipes/browse) · [Génération d’images, de vidéos et de voix](https://docs.dynamo.nvidia.com/dynamo/diffusion/overview) · [Embeddings et reclassement](https://docs.dynamo.nvidia.com/dynamo/reference/releases/v1-6-0) · [Routage entre déploiements](https://docs.dynamo.nvidia.com/dynamo/reference/components/global-router-configuration)
+- **Xinference** · [Catalogue](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [Moteurs](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [Inférence distribuée](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [P/D entre moteurs CUDA et Metal](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html#nvidia-and-mlx-cross-engine-p-d) · [Choix du moteur des répliques](https://inference.readthedocs.io/en/latest/user_guide/launch.html#replica) · [Reconfiguration progressive](https://inference.readthedocs.io/en/latest/user_guide/launch.html#reconfigure-and-upgrade-running-models) · [Guide des modèles de décision](https://inference.readthedocs.io/en/latest/models/model_abilities/decision.html) · [Guide de génération 3D](https://inference.readthedocs.io/en/latest/models/model_abilities/3d.html)
+- **LocalAI** · [Modèles et déploiement](https://localai.io/docs/features/index.html) · [Moteurs et matériel](https://localai.io/docs/reference/index.print.html) · [Mode distribué](https://localai.io/docs/features/distributed-mode/) · [Alias et basculement](https://localai.io/docs/features/model-failover/index.html) · [API de décision](https://localai.io/docs/api/decisions/) · [Génération 3D](https://localai.io/docs/models/capabilities/vision/3d-generation/)
+- **KServe** · [Déploiement et matériel](https://kserve.github.io/website/docs/intro) · [Moteurs génératifs intégrés](https://kserve.github.io/website/docs/model-serving/generative-inference/overview) · [Catalogue Kubeflow](https://www.kubeflow.org/docs/components/hub/installation/) · [Interface Web Kubeflow](https://www.kubeflow.org/docs/ecosystem/kserve/webapp/) · [Déploiements canary](https://kserve.github.io/website/docs/model-serving/generative-inference/llmisvc/canary-rollout-observability) · [Environnements d’inférence](https://kserve.github.io/website/docs/concepts/resources/servingruntime)
+- **NVIDIA Dynamo** · [Déploiement, matériel et moteurs](https://docs.dynamo.nvidia.com/dynamo) · [Recettes de déploiement](https://docs.dynamo.nvidia.com/dynamo/recipes/browse) · [Génération d’images, de vidéos et de voix](https://docs.dynamo.nvidia.com/dynamo/diffusion/overview) · [Embeddings et reclassement](https://docs.dynamo.nvidia.com/dynamo/reference/releases/v1-6-0) · [Routage entre déploiements](https://docs.dynamo.nvidia.com/dynamo/reference/components/global-router-configuration) · [API de décision (v1.7.0)](https://docs.dynamo.nvidia.com/dynamo/v1.7.0/reference/api/decisions)
 
 </details>
 
@@ -111,27 +117,36 @@ Xinference peut servir en parallèle des répliques utilisant différents moteur
 
 ## Nouveautés
 
-[Notes de version v4.2.0](https://github.com/xorbitsai/inference/releases/tag/v4.2.0)
+[Notes de version v5.0.0](https://github.com/xorbitsai/inference/releases/tag/v5.0.0)
 
 <details>
-<summary>Modèles intégrés lors des deux dernières versions (v4.1 et v4.2)</summary>
+<summary>Modèles intégrés lors des deux dernières versions (v4.3 et v5.0)</summary>
 
-- [Audio8-TTS-Realistic-0.6b](https://huggingface.co/Edge0/Audio8-TTS-Realistic-0.6b) · [#6003](https://github.com/xorbitsai/inference/pull/6003)
-- [MiniCPM-OCR-1.0](https://huggingface.co/openbmb/MiniCPM-OCR-1.0) · [#5916](https://github.com/xorbitsai/inference/pull/5916)
-- [OvisOCR3](https://huggingface.co/ATH-MaaS/OvisOCR3) · [#5914](https://github.com/xorbitsai/inference/pull/5914)
-- [Unlimited-OCR-2](https://huggingface.co/baidu/Unlimited-OCR-2) · [#5913](https://github.com/xorbitsai/inference/pull/5913)
-- [FLUX 3 Image Klein](https://huggingface.co/black-forest-labs/flux-3-image-klein) · [#5792](https://github.com/xorbitsai/inference/pull/5792)
-- FIBO 2.0 ([Dev](https://huggingface.co/briaai/Fibo-2.0-dev), [Edit Turbo](https://huggingface.co/briaai/Fibo-2.0-edit-turbo)) · [#5790](https://github.com/xorbitsai/inference/pull/5790)
-- Ming-3.0 TTS ([Tiny](https://huggingface.co/inclusionAI/Ming-3.0-tts-tiny), [0.5B](https://huggingface.co/inclusionAI/Ming-3.0-tts-0.5B)) · [#5788](https://github.com/xorbitsai/inference/pull/5788)
-- [Xiaomi-OCR-0](https://huggingface.co/SeerRay-Lab/Xiaomi-OCR-0) · [#5764](https://github.com/xorbitsai/inference/pull/5764)
-- [MOSS-Image-SFT](https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT) · [#5755](https://github.com/xorbitsai/inference/pull/5755)
-- [DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017) · [#5753](https://github.com/xorbitsai/inference/pull/5753)
-- Iris-3B ([Base](https://huggingface.co/speridlabs/iris-3b), [Turbo](https://huggingface.co/speridlabs/iris-3b/tree/main/turbo)) · [#5686](https://github.com/xorbitsai/inference/pull/5686)
-- MiniCPM-V-4.7 ([1B](https://huggingface.co/openbmb/MiniCPM-V-4.7-1B), [35B-A3B](https://huggingface.co/openbmb/MiniCPM-V-4.7-35B-A3B)) · [#5676](https://github.com/xorbitsai/inference/pull/5676)
-- Qwen3.8-Flash-Next ([Base](https://huggingface.co/Qwen/Qwen3.8-Flash-Next), [FP8](https://huggingface.co/Qwen/Qwen3.8-Flash-Next-FP8)) · [#5673](https://github.com/xorbitsai/inference/pull/5673)
-- GLM-5.3 ([BF16](https://huggingface.co/zai-org/GLM-5.3-BF16), [FP8](https://huggingface.co/zai-org/GLM-5.3)) · [#5666](https://github.com/xorbitsai/inference/pull/5666)
-- [Qwen-Image-2.1-Turbo](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo) · [#5665](https://github.com/xorbitsai/inference/pull/5665)
-- [DeepSeek-V4.1-Flash](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash) · [#5661](https://github.com/xorbitsai/inference/pull/5661)
+- [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) · [#6323](https://github.com/xorbitsai/inference/pull/6323)
+- [PaddleOCR-VL-1.8](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8) · [#6306](https://github.com/xorbitsai/inference/pull/6306)
+- [Pixal3D](https://huggingface.co/TencentARC/Pixal3D) · [#6288](https://github.com/xorbitsai/inference/pull/6288)
+- [Ming-Image-0.2-Design-Layer](https://huggingface.co/inclusionAI/Ming-Image-0.2-Design-Layer) · [#6284](https://github.com/xorbitsai/inference/pull/6284)
+- [TRELLIS.2-4B](https://huggingface.co/microsoft/TRELLIS.2-4B) · [#6269](https://github.com/xorbitsai/inference/pull/6269)
+- D3 ([D3](https://huggingface.co/vllm-sr/d3), [Edge](https://huggingface.co/vllm-sr/d3-edge), [Flash](https://huggingface.co/vllm-sr/d3-flash), [Lite](https://huggingface.co/vllm-sr/d3-lite), [Mini](https://huggingface.co/vllm-sr/d3-mini), [Nano](https://huggingface.co/vllm-sr/d3-nano)) · [#6262](https://github.com/xorbitsai/inference/pull/6262)
+- [Clef Omni](https://huggingface.co/Cloudflare/clef-omni) · [#6262](https://github.com/xorbitsai/inference/pull/6262)
+- OCRia ([OCRia-1](https://huggingface.co/llamaindex/OCRia-1), [OCRia-nano-1](https://huggingface.co/llamaindex/OCRia-nano-1)) · [#6250](https://github.com/xorbitsai/inference/pull/6250)
+- [Clef Flash](https://huggingface.co/Cloudflare/clef-flash) · [#6246](https://github.com/xorbitsai/inference/pull/6246)
+- [Hunyuan3D-2.1](https://huggingface.co/tencent/Hunyuan3D-2.1) · [#6229](https://github.com/xorbitsai/inference/pull/6229)
+- [MOSS-Transcribe-Diarize](https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize) · [#6221](https://github.com/xorbitsai/inference/pull/6221)
+- FireRedASR2 ([AED](https://huggingface.co/FireRedTeam/FireRedASR2-AED), [LLM](https://huggingface.co/FireRedTeam/FireRedASR2-LLM)) · [#6219](https://github.com/xorbitsai/inference/pull/6219)
+- [Ming-Image-0.2-Design](https://huggingface.co/inclusionAI/Ming-Image-0.2-Design) · [#6218](https://github.com/xorbitsai/inference/pull/6218)
+- LightOnOCR-3 ([0.8B](https://huggingface.co/lightonai/LightOnOCR-3-0.8B), [1B](https://huggingface.co/lightonai/LightOnOCR-3-1B), [4B](https://huggingface.co/lightonai/LightOnOCR-3-4B)) · [#6212](https://github.com/xorbitsai/inference/pull/6212)
+- Hy-MT3 ([1.8B](https://huggingface.co/tencent/Hy-MT3-1.8B), [7B](https://huggingface.co/tencent/Hy-MT3-7B), [30B-A3B](https://huggingface.co/tencent/Hy-MT3-30B-A3B)) · [#6211](https://github.com/xorbitsai/inference/pull/6211)
+- Phai-M1 ([Dev](https://huggingface.co/PhaiModelLab/Phai-M1), [Distilled](https://huggingface.co/PhaiModelLab/Phai-M1)) · [#6210](https://github.com/xorbitsai/inference/pull/6210)
+- SenseNova-U1.6-8B-MoT ([Base](https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT), [Native](https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT-Native), [GGUF](https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT-GGUF)) · [#6209](https://github.com/xorbitsai/inference/pull/6209)
+- LTX-2.5 ([Distilled](https://huggingface.co/Lightricks/LTX-2.5-Diffusers), [Dev](https://huggingface.co/Lightricks/LTX-2.5-Diffusers)) · [#6202](https://github.com/xorbitsai/inference/pull/6202)
+- [Oruk-Fourier-2B](https://huggingface.co/oruk/oruk-fourier-2b) · [#6177](https://github.com/xorbitsai/inference/pull/6177)
+- Nemotron 3.5 Embed ([1B BF16](https://huggingface.co/nvidia/Nemotron-3.5-Embed-1B-BF16), [1B NVFP4](https://huggingface.co/nvidia/Nemotron-3.5-Embed-1B-NVFP4), [8B BF16](https://huggingface.co/nvidia/Nemotron-3.5-Embed-8B-BF16)) · [#6148](https://github.com/xorbitsai/inference/pull/6148)
+- [ZONOS3-Mini](https://huggingface.co/Zyphra/ZONOS3-Mini) · [#6172](https://github.com/xorbitsai/inference/pull/6172)
+- [Nemotron-3.5-Rerank-8B](https://huggingface.co/nvidia/Nemotron-3.5-Rerank-8B-BF16) · [#6143](https://github.com/xorbitsai/inference/pull/6143)
+- Yuanbao-Reranker ([0.6B](https://huggingface.co/Yuanbao-Search/Yuanbao-Reranker-0.6B), [4B](https://huggingface.co/Yuanbao-Search/Yuanbao-Reranker-4B), [8B](https://huggingface.co/Yuanbao-Search/Yuanbao-Reranker-8B)) · [#6137](https://github.com/xorbitsai/inference/pull/6137)
+- [MiniMax-H3-Image](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image) · [#6125](https://github.com/xorbitsai/inference/pull/6125)
+- [dots.tts.edit-v1.1](https://huggingface.co/dots-studio/dots.tts.edit) · [#6117](https://github.com/xorbitsai/inference/pull/6117)
 
 </details>
 
@@ -154,11 +169,63 @@ Dans **Performance Tests**, choisissez un modèle de chat en service et les nive
 
 **Applications et frameworks** · [LangChain](https://reference.langchain.com/python/langchain-community/llms/xinference/Xinference) · [LlamaIndex](https://developers.llamaindex.ai/python/framework/integrations/llm/xinference_local_deployment/) · [FastGPT](https://doc.fastgpt.io/en/self-host/custom-models/xinference) · [RAGFlow](https://github.com/infiniflow/ragflow) · [MaxKB](https://github.com/1Panel-dev/MaxKB) · [Chatbox](https://chatboxai.app/)
 
+## Enterprise et services hébergés
+
 ### Xinference Enterprise
 
-Déployez Xinference Enterprise dans votre propre cloud ou centre de données. Xinference Cloud propose des déploiements dédiés et gérés, et la Model API fournit des points de terminaison hébergés. [Présentation de l’offre Enterprise](https://xinference.co/enterprise.html)
+Xinference Enterprise ajoute la haute disponibilité actif/secours, une gestion centralisée de la sécurité et des accès, et une observabilité intégrée à la plateforme d’inférence open source. Déployez-la dans votre propre cloud ou centre de données.
 
-**Contact commercial** · [info@xinference.co](mailto:info@xinference.co?subject=%5BGitHub%5DBusiness%20License%20Inquiry)
+Enterprise inclut l’édition SaaS comme option de livraison pour les déploiements de grande taille.
+
+| Fonctionnalité | Open source | **Enterprise** |
+| --- | :---: | :---: |
+| **Plan de contrôle actif/secours et basculement automatique** | ![Non inclus][compare-undocumented] | ![Inclus][compare-supported] |
+| **Gestion centralisée des rôles et autorisations de page/API** | ![Non inclus][compare-undocumented] | ![Inclus][compare-supported] |
+| **SSO d’entreprise et association de comptes** | ![Non inclus][compare-undocumented] | ![Inclus][compare-supported] |
+| **Console de traces d’inférence et d’analyse de l’utilisation** | ![Non inclus][compare-undocumented] | ![Inclus][compare-supported] |
+| **Mise à l’échelle automatique avec pools GPU et limites de répliques** | ![Non inclus][compare-undocumented] | ![Inclus][compare-supported] |
+| **Prise en charge de plusieurs bases de données** | ![Non inclus][compare-undocumented] | ![Inclus][compare-supported] |
+| **API Batch / Files compatibles avec OpenAI** | ![Non inclus][compare-undocumented] | ![Inclus][compare-supported] |
+| **Affinage et reprise depuis un point de contrôle** | ![Non inclus][compare-undocumented] | ![Inclus][compare-supported] |
+| Plusieurs moteurs, matériel hétérogène et inférence distribuée | ![Inclus][compare-supported] | ![Inclus][compare-supported] |
+| Web UI / CLI / API compatibles avec OpenAI | ![Inclus][compare-supported] | ![Inclus][compare-supported] |
+| Comptes / clés API / connexion OIDC | ![Inclus][compare-supported] | ![Inclus][compare-supported] |
+| Métriques / journaux / audit / export OpenTelemetry | ![Inclus][compare-supported] | ![Inclus][compare-supported] |
+| Ajustement manuel des répliques en ligne | ![Inclus][compare-supported] | ![Inclus][compare-supported] |
+
+![Inclus][compare-supported] Inclus · ![Non inclus][compare-undocumented] Non inclus
+
+<details>
+<summary>Périmètre et conditions de déploiement</summary>
+
+La comparaison porte sur les fonctions intégrées aux éditions. Les modèles, moteurs et matériels disponibles dépendent du déploiement.
+
+La mise à l’échelle automatique est disponible pour les combinaisons modèle/moteur compatibles en embeddings, reclassement, image, vidéo et audio. Configurez les ressources GPU, les limites de répliques et les seuils de mise à l’échelle. La politique actuelle utilise un placement automatique et un GPU par réplique.
+
+La haute disponibilité utilise des candidats actif/secours avec élection du leader et isolation des anciens contrôleurs coordonnées par la base de données. Les modèles compatibles sur les Workers sains peuvent rester chargés pendant la reprise. Activez-la avec une base de données partagée et un répartiteur de charge ou une IP virtuelle. Elle ne rejoue pas les requêtes et ne rétablit pas un Worker défaillant.
+
+La gestion de la sécurité et des accès Enterprise combine des rôles centralisés, des autorisations de page/API et des associations de comptes SSO. Les identifiants des connexions de supervision et de traçage sont chiffrés, et leur accès est soumis à une vérification des autorisations.
+
+L’observabilité intégrée ajoute un navigateur de traces d’inférence et des tableaux de bord de latence, d’erreurs et d’utilisation déclarée des tokens. Configurez les intégrations de supervision et de traçage compatibles pour activer ces vues.
+
+L’affinage nécessite un environnement d’entraînement configuré séparément sur les Workers sélectionnés. Les méthodes et le matériel pris en charge dépendent du déploiement. Les extensions Enterprise nécessitent une licence commerciale.
+
+</details>
+
+[Comparatif détaillé Community et Enterprise](https://inference.readthedocs.io/fr/latest/enterprise.html) · [Présentation de l’offre Enterprise](https://xinference.co/enterprise.html)
+
+**Contact commercial** · [Formulaire de contact Enterprise](https://docs.google.com/forms/d/e/1FAIpQLSf3f_G6aayz27RMiY8XI2XYXimhlH7H4GpktP6Qq1_7e9VFmQ/viewform) · [info@xinference.co](mailto:info@xinference.co?subject=%5BGitHub%5DBusiness%20License%20Inquiry)
+
+### Services d’inférence hébergés
+
+La Model API de Xinference permet d’utiliser des LLM, des embeddings, l’OCR et l’analyse de documents, ainsi que la génération vidéo, sans exploiter d’infrastructure d’inférence. Les services suivants ont des opérateurs et des lieux d’hébergement distincts.
+
+| Service | Opérateur | Lieu d’hébergement |
+| --- | --- | --- |
+| [Xinference Model API](https://cloud.xinference.co/en/hosted-models) | Exploité par l’équipe Xinference. | Australie |
+| [Tuas AI](https://tuas.ai) | Exploité et géré par Tuas AI, powered by Xinference. | Singapour |
+
+Xinference Cloud propose aussi des déploiements dédiés gérés. Contactez l’équipe Xinference pour discuter d’un déploiement dédié et de son lieu d’hébergement.
 
 ## Participer au projet
 

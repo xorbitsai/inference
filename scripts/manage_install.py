@@ -22,8 +22,10 @@ except ImportError:  # Python 3.10 repository tests.
     import tomli as tomllib  # type: ignore[no-redef]
 
 
-def run(args, env=None, check=True):
-    result = subprocess.run(args, env=env, capture_output=True, text=True)
+def run(args, env=None, check=True, input_text=None):
+    result = subprocess.run(
+        args, env=env, capture_output=True, text=True, input=input_text
+    )
     if check and result.returncode:
         raise RuntimeError(result.stdout + result.stderr)
     return result
@@ -127,6 +129,9 @@ class Installer:
             raise RuntimeError("XINFERENCE_PORT must be between 1 and 65535.")
         self.config = None
         self.created_service = False
+        self.assistant_config = None
+        self.assistant_candidate = None
+        self.assistant_candidate_runtime = None
 
     def saved_settings(self):
         path = self.environment / ".xinference-install-options.json"
@@ -230,7 +235,7 @@ class Installer:
                 "Run the installer as your normal account; it uses sudo for the system service."
             )
 
-    def service(self, *args, python=None):
+    def service(self, *args, python=None, input_text=None):
         command = [
             str(python or self.python),
             "-I",
@@ -243,9 +248,11 @@ class Installer:
             command.append("--system")
         command.extend(args)
         if self.mode == "system" and os.name != "nt" and os.geteuid() != 0:
-            if args and args[0] == "stop":
+            if (args and args[0] == "stop") or input_text is not None:
                 subprocess.run(["sudo", "-v"], check=True)
             command = ["sudo", *command]
+        if input_text is not None:
+            return run(command, self.env, input_text=input_text)
         return run(command, self.env)
 
     def active(self):
@@ -347,11 +354,120 @@ class Installer:
             command.extend(["--torch-backend", backend])
         subprocess.run([*command, *extra, spec], env=env, check=True)
 
+    def prepare_assistant(self, supports_assistant):
+        self.assistant_candidate = None
+        self.assistant_candidate_runtime = None
+        registered_command = (self.config or {}).get("command", [])
+        if not supports_assistant and "--assistant-config" in registered_command:
+            raise RuntimeError(
+                "The requested Xinference version cannot run the installed assistant service."
+            )
+        if not supports_assistant or self.env.get("XINFERENCE_INSTALL_XAGENT") == "0":
+            return
+
+        root = self.root / ".xinference-assistant-tools"
+        probe = (
+            "import importlib.util; from pathlib import Path; "
+            "spec = importlib.util.find_spec('xagent.web.xinference_integration'); "
+            "assert spec and (Path(spec.origin).parent / 'frontend_dist/index.html').is_file()"
+        )
+        spec = self.env.get("XINFERENCE_XAGENT_PACKAGE", "xagent-ai>=0.9.1")
+        self.assistant_config = root / "assistant.json"
+        command_name = "xagent.exe" if os.name == "nt" else "xagent"
+
+        def compatible(runtime):
+            executable = runtime / "bin" / command_name
+            python = python_path(runtime / "tools/xagent-ai")
+            return (
+                executable.is_file()
+                and python.is_file()
+                and run([str(python), "-I", "-c", probe], self.env, check=False).returncode
+                == 0
+            )
+
+        if self.assistant_config.is_file():
+            current = json.loads(self.assistant_config.read_text(encoding="utf-8"))
+            executable = Path(current["xagent_executable"])
+            runtime = executable.parent.parent
+            marker = runtime / "package.txt"
+            if (
+                marker.is_file()
+                and marker.read_text(encoding="utf-8").strip() == spec
+                and compatible(runtime)
+            ):
+                return
+        runtimes = root / "runtimes"
+        runtimes.mkdir(parents=True, exist_ok=True)
+        runtime = Path(tempfile.mkdtemp(prefix="candidate-", dir=runtimes))
+        # A uv entry point refers to its own environment by absolute path.
+        env = dict(
+            self.env, UV_TOOL_DIR=str(runtime / "tools"), UV_TOOL_BIN_DIR=str(runtime / "bin")
+        )
+        try:
+            print(f"Preparing {spec} for the Xinference Assistant...", flush=True)
+            self.install_tool(spec, "3.12", "cpu", env)
+            if not compatible(runtime):
+                raise RuntimeError(
+                    "Install an assistant-compatible Xagent wheel with its bundled Web UI "
+                    "using XINFERENCE_XAGENT_PACKAGE."
+                )
+            (runtime / "package.txt").write_text(spec + "\n", encoding="utf-8")
+        except BaseException:
+            shutil.rmtree(runtime, ignore_errors=True)
+            raise
+        self.assistant_candidate = json.dumps(
+            {"bootstrap": True, "xagent_executable": str(runtime / "bin" / command_name)}
+        ) + "\n"
+        self.assistant_candidate_runtime = runtime.name
+
+    def discard_assistant_candidate(self, name: str | None) -> None:
+        if not name or not name.startswith("candidate-") or Path(name).name != name:
+            return
+        root = self.root / ".xinference-assistant-tools"
+        runtime = root / "runtimes" / name
+        selection = root / "assistant.json"
+        try:
+            if selection.is_file():
+                executable = json.loads(selection.read_text(encoding="utf-8"))[
+                    "xagent_executable"
+                ]
+                if Path(executable).parent.parent.resolve() == runtime.resolve():
+                    return
+            shutil.rmtree(runtime)
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            print(
+                f"Could not clean up the unused Xagent runtime {runtime}: {error}",
+                flush=True,
+            )
+
+    def set_assistant_selection(self, contents):
+        path = self.root / ".xinference-assistant-tools/assistant.json"
+        if contents is None:
+            path.unlink(missing_ok=True)
+        else:
+            temporary = path.with_suffix(".tmp")
+            temporary.write_text(contents, encoding="utf-8")
+            temporary.replace(path)
+
     def configure(self):
         if self.mode == "none":
             return
-        if not self.config or not self.config.get("registered"):
-            config = self.config or {}
+        config = self.config or {}
+        registered = config.get("registered")
+        previous_command = config.get("command", [])
+        password = self.env.get("XINFERENCE_ASSISTANT_ADMIN_PASSWORD")
+        credentials = None
+        if password:
+            username = self.env.get("XINFERENCE_ASSISTANT_ADMIN_USERNAME") or "admin"
+            credentials = json.dumps(
+                {
+                    "username": username,
+                    "password": password,
+                }
+            )
+        if not registered:
             args = [
                 "install",
                 "--host",
@@ -362,45 +478,71 @@ class Installer:
             home = config.get("home", self.env.get("XINFERENCE_HOME"))
             if home:
                 args.extend(["--home", str(Path(home).expanduser().absolute())])
+            if "--assistant-config" in previous_command:
+                args.extend(
+                    previous_command[previous_command.index("--assistant-config") :][:2]
+                )
+            elif self.assistant_config and not self.config:
+                args.extend(["--assistant-config", str(self.assistant_config)])
             if self.mode == "system" and os.name != "nt":
                 import getpass
 
                 args.extend(["--user", config.get("user", getpass.getuser())])
             self.created_service = not self.config
-            result = self.service(*args)
+            if "--assistant-config" in args and credentials:
+                args.append("--assistant-credentials-stdin")
+                result = self.service(*args, input_text=credentials)
+            else:
+                result = self.service(*args)
             print(result.stderr, file=sys.stderr, end="", flush=True)
             print(result.stdout, end="", flush=True)
         if self.start:
+            args = ["start", "--timeout", str(self.timeout)]
+            if registered and "--assistant-config" in previous_command and credentials:
+                result = self.service(
+                    *args, "--assistant-credentials-stdin", input_text=credentials
+                )
+            else:
+                result = self.service(*args)
             print(
-                self.service("start", "--timeout", str(self.timeout)).stdout,
+                result.stdout,
                 end="",
                 flush=True,
             )
 
     def restore(self, transaction):
         backup = Path(transaction["backup"])
-        if backup.parent.parent != self.root or not (backup / "environment").is_dir():
+        replace_environment = transaction.get("replace_environment", True)
+        backup_environment = backup / "environment"
+        if backup.parent.parent != self.root or not backup.is_dir() or (
+            replace_environment and not backup_environment.is_dir()
+        ):
             raise RuntimeError("Invalid upgrade recovery directory.")
         print("Restoring the previous Xinference environment...", flush=True)
         if transaction["service_before"]:
             self.find_service()
             if self.config:
-                self.service("stop", python=python_path(backup / "environment"))
+                self.service(
+                    "stop", python=python_path(backup_environment) if replace_environment else self.python
+                )
         elif self.created_service or self.config:
             self.find_service()
             if self.config:
                 self.service("uninstall")
                 self.config = None
-        if self.environment.exists():
-            shutil.rmtree(self.environment)
-        shutil.copytree(backup / "environment", self.environment, symlinks=True)
-        for name in transaction["new_names"]:
-            (self.bin_dir / name).unlink(missing_ok=True)
-        for entry in transaction["shims"]:
-            destination = self.bin_dir / entry["name"]
-            destination.unlink(missing_ok=True)
-            source = backup / "shims" / entry["name"]
-            shutil.copy2(source, destination, follow_symlinks=False)
+        if replace_environment:
+            if self.environment.exists():
+                shutil.rmtree(self.environment)
+            shutil.copytree(backup_environment, self.environment, symlinks=True)
+            for name in transaction["new_names"]:
+                (self.bin_dir / name).unlink(missing_ok=True)
+            for entry in transaction["shims"]:
+                destination = self.bin_dir / entry["name"]
+                destination.unlink(missing_ok=True)
+                source = backup / "shims" / entry["name"]
+                shutil.copy2(source, destination, follow_symlinks=False)
+        if "assistant_before" in transaction:
+            self.set_assistant_selection(transaction["assistant_before"])
         if transaction["active"] and self.config:
             print(
                 self.service("start", "--timeout", str(max(120, self.timeout))).stdout,
@@ -408,6 +550,7 @@ class Installer:
                 flush=True,
             )
         self.journal.unlink()
+        self.discard_assistant_candidate(transaction.get("assistant_candidate_runtime"))
         shutil.rmtree(backup.parent)
         if transaction["service_before"] and not self.config:
             print(
@@ -462,6 +605,7 @@ class Installer:
                 flush=True,
             )
         temporary = Path(tempfile.mkdtemp(prefix=".xinference-update-", dir=self.root))
+        retain_candidate = False
         try:
             staged_env = dict(
                 self.env,
@@ -479,7 +623,9 @@ class Installer:
                     "; from xinference.deploy import service"
                     "; assert getattr(service, 'INSTALLER_API_VERSION', None) == 1, 'Incompatible service installer API'"
                 )
-            run([str(candidate_python), "-I", "-c", code], self.env)
+            code += "; print(any(parameter.name == 'assistant_config' for parameter in local.params))"
+            validation = run([str(candidate_python), "-I", "-c", code], self.env)
+            self.prepare_assistant(validation.stdout.strip().endswith("True"))
             unchanged = (
                 old
                 and old["version"] == candidate["version"]
@@ -491,7 +637,7 @@ class Installer:
                     "backend", tool.get("options", {}).get("torch-backend", "auto")
                 )
             )
-            if unchanged:
+            if unchanged and self.assistant_candidate is None:
                 print(
                     f"Xinference {old['version']} is already installed; keeping its environment.",
                     flush=True,
@@ -503,12 +649,15 @@ class Installer:
                     raise
                 return
             transaction = None
+            assistant_before = None
+            if self.assistant_candidate is not None and self.assistant_config.is_file():
+                assistant_before = self.assistant_config.read_text(encoding="utf-8")
             if old:
-                if old["busy"]:
+                if not unchanged and old["busy"]:
                     raise RuntimeError(
                         f"Stop the foreground Xinference processes before updating: {old['busy']}"
                     )
-                if os.name != "nt":
+                if not unchanged and os.name != "nt":
                     for directory, _, _ in os.walk(self.environment):
                         if not os.access(directory, os.W_OK | os.X_OK):
                             raise RuntimeError(
@@ -516,35 +665,43 @@ class Installer:
                             )
                 backup = temporary / "backup"
                 backup.mkdir()
-                shutil.copytree(self.environment, backup / "environment", symlinks=True)
-                (backup / "shims").mkdir()
                 shims = []
-                for entry in tool.get("entrypoints", []):
-                    source = Path(entry["install-path"])
-                    if source.parent != self.bin_dir:
-                        raise RuntimeError(
-                            "Reuse the original UV_TOOL_BIN_DIR when updating this tool."
+                new_names = []
+                if not unchanged:
+                    shutil.copytree(self.environment, backup / "environment", symlinks=True)
+                    (backup / "shims").mkdir()
+                    for entry in tool.get("entrypoints", []):
+                        source = Path(entry["install-path"])
+                        if source.parent != self.bin_dir:
+                            raise RuntimeError(
+                                "Reuse the original UV_TOOL_BIN_DIR when updating this tool."
+                            )
+                        if source.exists() or source.is_symlink():
+                            shutil.copy2(
+                                source,
+                                backup / "shims" / source.name,
+                                follow_symlinks=False,
+                            )
+                            shims.append({"name": source.name})
+                    new_names = [
+                        Path(entry["install-path"]).name
+                        for entry in receipt(temporary / "tools/xinference").get(
+                            "entrypoints", []
                         )
-                    if source.exists() or source.is_symlink():
-                        shutil.copy2(
-                            source,
-                            backup / "shims" / source.name,
-                            follow_symlinks=False,
-                        )
-                        shims.append({"name": source.name})
-                new_names = [
-                    Path(entry["install-path"]).name
-                    for entry in receipt(temporary / "tools/xinference").get(
-                        "entrypoints", []
-                    )
-                ]
+                    ]
                 transaction = {
                     "backup": str(backup),
                     "active": self.active(),
                     "service_before": bool(self.config),
                     "shims": shims,
                     "new_names": new_names,
+                    "replace_environment": not unchanged,
                 }
+                if self.assistant_candidate is not None:
+                    transaction["assistant_before"] = assistant_before
+                    transaction["assistant_candidate_runtime"] = (
+                        self.assistant_candidate_runtime
+                    )
                 journal = self.journal.with_suffix(".tmp")
                 journal.write_text(json.dumps(transaction) + "\n")
                 journal.replace(self.journal)
@@ -555,21 +712,24 @@ class Installer:
                         flush=True,
                     )
                     self.service("stop")
-                constraints = temporary / "constraints.txt"
-                constraints.write_text("\n".join(candidate["packages"]) + "\n")
-                self.install_tool(
-                    spec,
-                    python,
-                    backend,
-                    self.env,
-                    "--force",
-                    "--offline",
-                    "--constraints",
-                    str(constraints),
-                )
-                (self.environment / ".xinference-install-options.json").write_text(
-                    json.dumps({"backend": backend, "constraint_lock": True}) + "\n"
-                )
+                if not unchanged:
+                    constraints = temporary / "constraints.txt"
+                    constraints.write_text("\n".join(candidate["packages"]) + "\n")
+                    self.install_tool(
+                        spec,
+                        python,
+                        backend,
+                        self.env,
+                        "--force",
+                        "--offline",
+                        "--constraints",
+                        str(constraints),
+                    )
+                    (self.environment / ".xinference-install-options.json").write_text(
+                        json.dumps({"backend": backend, "constraint_lock": True}) + "\n"
+                    )
+                if self.assistant_candidate is not None:
+                    self.set_assistant_selection(self.assistant_candidate)
                 self.configure()
             except BaseException as failure:
                 if transaction:
@@ -580,14 +740,20 @@ class Installer:
                             f"Upgrade failed: {failure}\nRollback failed: {rollback}\n"
                             f"Recovery files were preserved at {transaction['backup']}."
                         ) from failure
-                elif self.created_service:
+                else:
+                    retain_candidate = True
+                    if self.assistant_candidate is not None:
+                        self.set_assistant_selection(assistant_before)
                     self.remove_created_service(failure)
+                    retain_candidate = False
                 raise
             if transaction:
                 self.journal.unlink()
             print(f"Installed Xinference {candidate['version']}.", flush=True)
         finally:
             if not self.journal.exists():
+                if not retain_candidate:
+                    self.discard_assistant_candidate(self.assistant_candidate_runtime)
                 shutil.rmtree(temporary, ignore_errors=True)
 
     def execute(self):
@@ -601,6 +767,11 @@ class Installer:
             )
             host = self.env.get("XINFERENCE_HOST", "127.0.0.1")
             port = self.env.get("XINFERENCE_PORT", "9997")
+            assistant_args = (
+                ["--assistant-config", str(self.assistant_config)]
+                if self.assistant_config
+                else []
+            )
             if self.start:
                 print(
                     f"Starting Xinference on {host}:{port} (Ctrl+C to stop)...",
@@ -616,11 +787,21 @@ class Installer:
                     host,
                     "--port",
                     port,
+                    *assistant_args,
                 ]
                 if platform.system() == "Windows":
                     raise SystemExit(subprocess.run(args, env=self.env).returncode)
                 os.execve(str(self.python), args, self.env)
-            print(f"Start the server: {server} --host {host} --port {port}", flush=True)
+            print(
+                f'Start the server: "{server}" --host {host} --port {port}',
+                end="",
+                flush=True,
+            )
+            if self.assistant_config:
+                print(
+                    f' --assistant-config "{self.assistant_config}"', end="", flush=True
+                )
+            print(flush=True)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,20 @@
+name: Label and milestone policy
+
+on:
+  issues:
+    types: [opened, edited, reopened, closed]
+  pull_request_target: # base-branch context only; this workflow never checks out PR code
+    types: [opened, edited, reopened, closed]
+  milestone:
+    types: [closed]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  policy:
+    uses: xorbitsai/.github/.github/workflows/label-milestone-policy.yml@main
+    with:
+      skip-removal-on-issues: true # inference issue templates add labels

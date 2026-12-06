@@ -11,6 +11,8 @@ on:
       - 'xinference/model/audio/models/*.json'
       - 'xinference/model/video/models/*.json'
       - 'xinference/model/world/models/*.json'
+      - 'xinference/model/three_d/models/*.json'
+      - 'xinference/model/decision/models/*.json'
 
 permissions:
   contents: write
@@ -159,7 +161,7 @@ jobs:
             exit 1
           fi
 
-          unsafe_generated_names="$(git diff --cached --name-only -- doc/source/models/builtin | grep -Ev '^doc/source/models/builtin/(llm|embedding|rerank|image|audio|video)/([A-Za-z0-9._-]+|index)\.rst$' || true)"
+          unsafe_generated_names="$(git diff --cached --name-only -- doc/source/models/builtin | grep -Ev '^doc/source/models/builtin/(llm|embedding|rerank|image|audio|video|3d|decision)/([A-Za-z0-9._-]+|index)\.rst$' || true)"
           if [ -n "$unsafe_generated_names" ]; then
             echo "Unsafe generated documentation paths:"
             printf '%s\n' "$unsafe_generated_names"

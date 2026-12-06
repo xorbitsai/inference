@@ -999,3 +999,11 @@ msgstr ""
 #: ../../source/user_guide/auth_system.rst:267
 msgid "Administrators can choose **Restart and apply** in **System Settings > Observability** to save the form and restart Supervisor followed by API while retaining model processes. The button disappears after both components have loaded the saved configuration; a failed replacement keeps the previous component serving."
 msgstr "Los administradores pueden elegir **Reiniciar y aplicar** en **Configuración del sistema > Observabilidad** para guardar el formulario y reiniciar Supervisor y después API, conservando los procesos de los modelos. El botón desaparece cuando ambos componentes han cargado la configuración guardada; si una sustitución falla, el componente anterior sigue atendiendo solicitudes."
+
+#: ../../source/user_guide/auth_system.rst
+msgid "Browser login sessions"
+msgstr "Sesiones de inicio de sesión del navegador"
+
+#: ../../source/user_guide/auth_system.rst
+msgid "Password and OIDC logins store credentials in ``localStorage``. Tabs on the same browser origin share them, and browser storage policy determines persistence across browser sessions. Signing out clears these shared credentials. Other tabs return to login on focus, navigation, or authenticated requests. Token lifetimes and server validation still apply; clearing browser credentials does not itself revoke other server sessions. After upgrading from ``sessionStorage``, sign in once again because existing credentials are not migrated."
+msgstr "El acceso con contraseña y OIDC guarda las credenciales en ``localStorage``. Las pestañas del mismo origen las comparten y la política de almacenamiento del navegador determina su conservación entre sesiones. Cerrar sesión borra estas credenciales compartidas. Las otras pestañas vuelven al inicio de sesión al recuperar el foco, navegar o enviar solicitudes autenticadas. Siguen aplicándose la vigencia de los tokens y la validación del servidor; borrar las credenciales del navegador no revoca por sí mismo otras sesiones del servidor. Tras actualizar desde ``sessionStorage``, vuelva a iniciar sesión una vez, ya que las credenciales existentes no se migran."

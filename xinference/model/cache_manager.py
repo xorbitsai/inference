@@ -55,12 +55,13 @@ class CacheManager:
             os.unlink(cache_dir)
         return link_model_uri(src_root, cache_dir)
 
-    def _cache(self) -> str:
-        from .utils import (
-            IS_NEW_HUGGINGFACE_HUB,
-            create_symlink,
-            retry_snapshot_download,
-        )
+    def _link_snapshot(self, download_dir: str, cache_dir: str) -> None:
+        from .utils import create_symlink
+
+        create_symlink(download_dir, cache_dir)
+
+    def _cache(self, *, use_shared_hf_snapshot: bool = False) -> str:
+        from .utils import IS_NEW_HUGGINGFACE_HUB, retry_snapshot_download
 
         if (
             hasattr(self._model_family, "model_uri")
@@ -74,6 +75,9 @@ class CacheManager:
             return cache_dir
 
         from_modelscope: bool = self._model_family.model_hub == "modelscope"
+        link_snapshot = (
+            from_modelscope or IS_NEW_HUGGINGFACE_HUB or use_shared_hf_snapshot
+        )
         cache_config = (
             self._model_family.cache_config.copy()
             if self._model_family.cache_config
@@ -97,12 +101,11 @@ class CacheManager:
                 revision=self._model_family.model_revision,
                 **cache_config,
             )
-            create_symlink(download_dir, cache_dir)
         else:
             from huggingface_hub import snapshot_download as hf_download
 
             use_symlinks = cache_config
-            if not IS_NEW_HUGGINGFACE_HUB:
+            if not link_snapshot:
                 use_symlinks = {
                     **cache_config,
                     "local_dir_use_symlinks": True,
@@ -116,8 +119,8 @@ class CacheManager:
                 revision=self._model_family.model_revision,
                 **use_symlinks,
             )
-            if IS_NEW_HUGGINGFACE_HUB:
-                create_symlink(download_dir, cache_dir)
+        if link_snapshot:
+            self._link_snapshot(download_dir, cache_dir)
         return cache_dir
 
     def cache(self) -> str:

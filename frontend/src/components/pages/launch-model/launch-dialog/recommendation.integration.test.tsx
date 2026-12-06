@@ -67,7 +67,8 @@ const LaunchDialog = launchDialogModule.default;
 const { getNGpuOptions } = launchDialogModule;
 const { recommendationRequest, recommendationUnavailable, recommendationPatch } =
   require('./recommendation') as typeof import('./recommendation');
-const { transformFormToFetch } = require('../utils') as typeof import('../utils');
+const { transformFormToFetch, transformFetchToForm } =
+  require('../utils') as typeof import('../utils');
 
 const engines = {
   'llama.cpp': [{ model_format: 'ggufv2', model_size_in_billions: 7, quantizations: ['Q4_K_M'] }],
@@ -104,7 +105,8 @@ const originalPost = request.post;
 async function render(
   currentModel: CatalogModel | undefined = model,
   modelType = 'LLM',
-  gpuAvailable = 4
+  gpuAvailable = 4,
+  allowCloudApi = true
 ) {
   await act(async () => {
     root.render(
@@ -114,6 +116,7 @@ async function render(
             model={currentModel}
             modelType={modelType as RequestModelType}
             gpuAvailable={gpuAvailable}
+            allowCloudApi={allowCloudApi}
             onOpenChange={() => {}}
           />
         </I18nProvider>
@@ -187,6 +190,50 @@ afterEach(async () => {
   request.get = originalGet;
   request.post = originalPost;
 });
+
+it('links to the exact hosted model and offers Cloud API when no deployment configuration fits', async () => {
+  await render({ ...model, model_name: 'DeepSeek-V4.1-Flash-1017' });
+  const cloud = () => document.querySelector<HTMLAnchorElement>('a[href*="hosted-models?"]');
+  assert.equal(
+    cloud()?.href,
+    'https://cloud.xinference.co/en/hosted-models?model=deepseek-v4.1-flash'
+  );
+  assert.match(cloud()!.getAttribute('aria-label')!, /DeepSeek V4.1 Flash 1017/);
+  assert.equal(cloud()!.target, '_blank');
+  assert.equal(cloud()!.rel, 'noopener noreferrer');
+  assert.match(document.body.textContent!, /Use this model via Model API without deploying it/);
+  assert.equal(posts.length, 0);
+  await start();
+  await finish({ status: 'no_recommendation', config: null, reasons: [], warnings: [] });
+  assert.match(document.body.textContent!, /No matching deployment configuration found/);
+  assert.ok(cloud());
+  assert.ok(document.querySelector('button[type="submit"][form]'));
+});
+
+it('hides Cloud API for unsupported models and custom launches', async () => {
+  assert.equal(document.querySelector('a[href*="hosted-models?"]'), null);
+  await render({ ...model, model_name: 'glm-5.3' }, 'LLM', 4, false);
+  assert.equal(document.querySelector('a[href*="hosted-models?"]'), null);
+});
+
+for (const [type, name, id] of [
+  [ModelType.Embedding, 'Qwen3-Embedding-0.6B', 'qwen3-embedding-0.6b'],
+  [ModelType.Embedding, 'Qwen3-Embedding-8B', 'qwen3-embedding-8b'],
+  [ModelType.Image, 'DeepDoc', 'deepdoc'],
+  [ModelType.Video, 'MiniMax-H3', 'minimax-h3'],
+]) {
+  it(`offers the correct Cloud API in the ${name} dialog`, async () => {
+    await render({ ...model, model_name: name }, type);
+    const cloud = document.querySelector<HTMLAnchorElement>('a[href*="hosted-models?"]')!;
+    assert.ok(cloud);
+    assert.equal(new URL(cloud.href).searchParams.get('model'), id);
+    assert.match(cloud.getAttribute('aria-label')!, new RegExp(name));
+    assert.equal(cloud.target, '_blank');
+    assert.equal(posts.length, 0);
+    await render({ ...model, model_name: name }, type, 4, false);
+    assert.equal(document.querySelector('a[href*="hosted-models?"]'), null);
+  });
+}
 
 it('converts only supported constraints and rejects malformed GPU indexes', () => {
   assert.deepEqual(
@@ -601,6 +648,12 @@ it('exposes GPU device choices only when detected and preserves existing model-t
     assert.deepEqual(getNGpuOptions(modelType, 0, false), ['CPU']);
     assert.deepEqual(getNGpuOptions(modelType, -1, false), ['CPU']);
   }
+});
+
+it('defaults 3D placement to auto and restores it from launch history', () => {
+  assert.deepEqual(getNGpuOptions(ModelType.ThreeD, 2, false), ['auto', 'GPU', 'CPU']);
+  assert.deepEqual(getNGpuOptions(ModelType.ThreeD, 0, false), ['auto', 'CPU']);
+  assert.equal(transformFetchToForm({ model_type: ModelType.ThreeD, n_gpu: 'auto' }).n_gpu, 'auto');
 });
 
 it('shows the audio GPU index field only after selecting GPU', async () => {

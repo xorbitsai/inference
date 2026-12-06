@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useGlobal } from '@/contexts/global-context';
 import { COLLECTION_STORAGE_KEY } from '@/constants/launch';
-import { getAccessToken } from '@/lib/auth-storage';
+import { getAuthSnapshot } from '@/lib/auth-storage';
 import { decodeJwtPayload } from '@/lib/utils';
 import request from '@/lib/request';
 
@@ -22,14 +22,17 @@ function browserFavorites(): string[] {
 
 export function useModelFavorites() {
   const { globalReady, clusterAuth } = useGlobal();
-  const scope = useCallback(() => {
-    if (!globalReady || clusterAuth?.auth == null) return null;
-    if (clusterAuth.auth === false) return 'anonymous';
-    const token = getAccessToken();
-    if (!token) return null;
-    const id = decodeJwtPayload(token)?.user_id;
-    return id != null ? `user:${id}` : token;
-  }, [globalReady, clusterAuth?.auth]);
+  const scope = useCallback(
+    (auth = getAuthSnapshot()) => {
+      if (!globalReady || clusterAuth?.auth == null) return null;
+      if (clusterAuth.auth === false) return 'anonymous';
+      const token = auth.accessToken;
+      if (!token) return null;
+      const id = decodeJwtPayload(token)?.user_id;
+      return id != null ? `user:${id}` : token;
+    },
+    [globalReady, clusterAuth?.auth]
+  );
   const [state, setState] = useState({
     scope: null as string | null,
     names: [] as string[],
@@ -95,18 +98,35 @@ export function useModelFavorites() {
     };
   }, [scope]);
 
-  const save = async (name: string, favorite: boolean) => {
-    const current = scope();
+  const save = async (name: string, favorite: boolean, auth = getAuthSnapshot()) => {
+    const current = scope(auth);
     const version = generation.current;
-    if (!current || state.scope !== current || !state.ready || pendingNames.current.has(name))
+    if (
+      getAuthSnapshot().session !== auth.session ||
+      scope() !== current ||
+      !current ||
+      state.scope !== current ||
+      !state.ready ||
+      pendingNames.current.has(name)
+    )
       return false;
     pendingNames.current.add(name);
     mutations.current++;
     setPending([...pendingNames.current]);
     try {
-      if (favorite) await request.put(endpoint, { model_name: name });
-      else await request.delete(endpoint, { data: { model_name: name } });
-      if (generation.current !== version || scope() !== current) return false;
+      const userId = Number(decodeJwtPayload(auth.accessToken)?.user_id);
+      const config = {
+        _auth: auth,
+        ...(Number.isSafeInteger(userId) && userId > 0 ? { expectedUserId: userId } : {}),
+      };
+      if (favorite) await request.put(endpoint, { model_name: name }, config);
+      else await request.delete(endpoint, { ...config, data: { model_name: name } });
+      if (
+        generation.current !== version ||
+        getAuthSnapshot().session !== auth.session ||
+        scope() !== current
+      )
+        return false;
       setState((previous) =>
         previous.scope !== current || generation.current !== version
           ? previous
@@ -129,6 +149,7 @@ export function useModelFavorites() {
   };
 
   const importBrowserFavorites = async () => {
+    const auth = getAuthSnapshot();
     if (importActive.current || !state.ready || state.scope !== scope()) return;
     const version = generation.current;
     const names = browserFavorites();
@@ -137,10 +158,11 @@ export function useModelFavorites() {
     try {
       const raw = window.localStorage.getItem(COLLECTION_STORAGE_KEY);
       for (const name of names) {
-        if (generation.current !== version || !(await save(name, true))) return;
+        if (generation.current !== version || !(await save(name, true, auth))) return;
       }
       if (
         generation.current === version &&
+        getAuthSnapshot().session === auth.session &&
         window.localStorage.getItem(COLLECTION_STORAGE_KEY) === raw
       ) {
         window.localStorage.removeItem(COLLECTION_STORAGE_KEY);

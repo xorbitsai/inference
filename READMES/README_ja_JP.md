@@ -2,9 +2,9 @@
 
 **Xinference（Xorbits Inference）は、オープンソースの分散推論プラットフォームです。**
 
-ローカルマシンから分散クラスターまで、異なる種類のハードウェアにモデルをデプロイして実行できます。言語、視覚、埋め込み、リランキング、画像、音声、動画、ワールド生成（実験的機能）向けに 300 以上の組み込みモデルを提供します。独自モデルの登録も可能で、Flexible タイプでは従来型の機械学習モデルも扱えます。Web UI でデプロイを管理し、OpenAI 互換 API、Python SDK、CLI からモデルを利用できます。
+ローカルマシンから分散クラスターまで、異なる種類のハードウェアにモデルをデプロイして実行できます。言語、視覚、埋め込み、リランキング、画像、音声、動画、意思決定モデル（実験的機能）、3D 生成（実験的機能）、ワールド生成（実験的機能）向けに 400 以上の組み込みモデルを提供します。独自モデルの登録も可能で、Flexible タイプでは従来型の機械学習モデルも扱えます。Web UI でデプロイを管理し、OpenAI 互換 API、Python SDK、CLI からモデルを利用できます。
 
-[クイックスタート](#クイックスタート) · [主な機能](#主な機能) · [プラットフォーム比較](#プラットフォーム比較) · [セルフホスティング](https://inference.readthedocs.io/en/latest/getting_started/installation.html) · [ドキュメント](https://inference.readthedocs.io/en/latest/) · [モデルカタログ](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [リリース](https://github.com/xorbitsai/inference/releases) · [Xinference Enterprise](https://xinference.co/enterprise.html)
+[クイックスタート](#クイックスタート) · [主な機能](#主な機能) · [プラットフォーム比較](#プラットフォーム比較) · [セルフホスティング](https://inference.readthedocs.io/en/latest/getting_started/installation.html) · [ドキュメント](https://inference.readthedocs.io/en/latest/) · [モデルカタログ](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [リリース](https://github.com/xorbitsai/inference/releases) · [Enterprise とホスト型サービス](#enterprise-とホスト型サービス)
 
 [![GitHub リリース](https://img.shields.io/github/v/release/xorbitsai/inference?logo=github&label=release&style=flat-square)](https://github.com/xorbitsai/inference/releases)
 [![PyPI バージョン](https://img.shields.io/pypi/v/xinference?logo=pypi&style=flat-square)](https://pypi.org/project/xinference/)
@@ -25,9 +25,11 @@
 
 ## クイックスタート
 
+**Xinference 5.0 で AI アシスタントが追加されました。** ワンコマンドインストーラーと AI アシスタント付きの Docker Compose は、Xinference とともに Xagent を起動し、専用の Qwen3.5 0.8B（Q4_K_M）モデルを自動で読み込みます。 [5.0 の新機能](https://inference.readthedocs.io/ja/latest/getting_started/release_notes.html#release-5-0-overview)
+
 ### 1. サーバーを起動する
 
-初回起動時に、Xinference がモデルをダウンロードし、エンジンに必要な依存関係をインストールします。
+以下の pip の例では Xinference のみを起動します。
 
 ```bash
 pip install xinference
@@ -39,6 +41,8 @@ xinference-local --host 127.0.0.1
 ### 2. チャットモデルをデプロイする
 
 **Launch Model** で `qwen3.5` を検索し、デプロイ画面を開きます。**Recommend configuration** をクリックすると、ハードウェアに応じた設定が入力されます。内容を確認して **Deploy** をクリックします。
+
+初回起動時に、Xinference がモデルをダウンロードし、エンジンに必要な依存関係をインストールします。
 
 ![推奨設定を適用した Qwen3.5 のデプロイ画面全体](../assets/guide-launch-recommend-auto.webp)
 
@@ -65,7 +69,7 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 
 | 分野 | Xinference でできること |
 | --- | --- |
-| モデルカタログ | 言語、視覚、埋め込み、リランキング、画像、音声、動画、ワールド生成（実験的機能）向けに 300 以上の組み込みモデルを提供します。Flexible タイプの従来型機械学習モデルを含め、独自モデルも登録できます。 [モデルカタログ](https://inference.readthedocs.io/en/latest/models/builtin/index.html) |
+| モデルカタログ | 言語、視覚、埋め込み、リランキング、画像、音声、動画、意思決定モデル（実験的機能）、3D 生成（実験的機能）、ワールド生成（実験的機能）向けに 400 以上の組み込みモデルを提供します。Flexible タイプの従来型機械学習モデルを含め、独自モデルも登録できます。 [モデルカタログ](https://inference.readthedocs.io/en/latest/models/builtin/index.html) |
 | エンジンとハードウェア | 対応する LLM では vLLM、SGLang、TRT-LLM、Transformers、llama.cpp、MLX を選択できます。CPU、GPU、Apple Silicon、一部の MLU 構成への対応はエンジンによって異なります。 [推論バックエンド](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [MLU 対応](https://github.com/xorbitsai/inference/pull/3693) |
 | 分散推論 | 単一マシンで実行し、ワーカーやレプリカを追加できます。対応エンジンでは大型モデルを複数のワーカーで実行でき、対応構成では異なるハードウェアに Prefill と Decode を分離できます。 [分散推論](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [P/D 分離](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html) |
 | API とツール | OpenAI および Anthropic 互換のエンドポイントを提供し、対応モデルではストリーミングやツール呼び出しを利用できます。Web UI、CLI、Python SDK でデプロイと管理が可能です。 [クライアントガイド](https://inference.readthedocs.io/en/latest/user_guide/client_api.html) · [ツール呼び出し](https://inference.readthedocs.io/en/latest/models/model_abilities/tools.html) |
@@ -83,25 +87,27 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 | **CUDA と Metal をまたぐ Prefill/Decode** | ![対応][compare-supported] | ![公式文書に対応の記載なし][compare-undocumented] | ![公式文書に対応の記載なし][compare-undocumented] | ![公式文書に対応の記載なし][compare-undocumented] |
 | **同一モデル ID に異なるエンジンのレプリカを混在** | ![対応][compare-supported] | ![一部対応または追加連携が必要][compare-partial] | ![一部対応または追加連携が必要][compare-partial] | ![一部対応または追加連携が必要][compare-partial] |
 | **GPU 上の重みを再利用したレプリカの順次再設定** | ![対応][compare-supported] | ![公式文書に対応の記載なし][compare-undocumented] | ![公式文書に対応の記載なし][compare-undocumented] | ![公式文書に対応の記載なし][compare-undocumented] |
-| モデルカタログ | ![対応][compare-supported] 300+ | ![対応][compare-supported] | ![一部対応または追加連携が必要][compare-partial] | ![一部対応または追加連携が必要][compare-partial] |
+| モデルカタログ | ![対応][compare-supported] 400+ | ![対応][compare-supported] | ![一部対応または追加連携が必要][compare-partial] | ![一部対応または追加連携が必要][compare-partial] |
 | Web UI からモデルをデプロイ | ![対応][compare-supported] | ![対応][compare-supported] | ![一部対応または追加連携が必要][compare-partial] | ![公式文書に対応の記載なし][compare-undocumented] |
 | 埋め込みとリランキング | ![対応][compare-supported] | ![対応][compare-supported] | ![対応][compare-supported] | ![対応][compare-supported] |
 | 画像・動画生成 | ![対応][compare-supported] | ![対応][compare-supported] | ![公式文書に対応の記載なし][compare-undocumented] | ![対応][compare-supported] |
 | 音声認識と音声合成 | ![対応][compare-supported] | ![対応][compare-supported] | ![公式文書に対応の記載なし][compare-undocumented] | ![一部対応または追加連携が必要][compare-partial] |
+| 意思決定 API（選択／はい・いいえ／スコア） | ![対応][compare-supported] | ![対応][compare-supported] | ![公式文書に対応の記載なし][compare-undocumented] | ![対応][compare-supported] |
+| 画像からの 3D メッシュ生成 | ![対応][compare-supported] | ![対応][compare-supported] | ![公式文書に対応の記載なし][compare-undocumented] | ![公式文書に対応の記載なし][compare-undocumented] |
 
 ![][compare-supported] 対応 · ![][compare-partial] 一部対応または追加連携が必要 · ![][compare-undocumented] 公式文書に対応の記載なし
 
 <details>
 <summary>比較の範囲と出典</summary>
 
-オープンソース版の公式文書に記載された機能を比較しています。エンジンとハードウェアの対応はモデルによって異なります。CUDA と Metal 間の P/D 分離には、対応するモデルとエンジンの組み合わせが必要です。
+オープンソース版の公式文書に記載された機能を比較しています。エンジンとハードウェアの対応はモデルによって異なります。CUDA と Metal 間の P/D 分離には、対応するモデルとエンジンの組み合わせが必要です。意思決定と 3D の行は組み込みの推論 API を比較しています。Xinference の意思決定・3D モデルと Dynamo v1.7.0 の意思決定 API は実験的機能です。
 
 Xinference では、同一モデル ID の下で異なるエンジンのレプリカを同時に稼働させることができます。LocalAI では、単一のモデル名に優先順位付きのフェイルオーバーチェーンを設定し、最初に利用できる宛先へリクエストを送ります。KServe と Dynamo は別々のデプロイ間でリクエストをルーティングできます。GPU 上の重みの再利用は対応する vLLM と SGLang の構成が対象です。
 
-- **Xinference** · [モデルカタログ](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [バックエンド](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [分散推論](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [CUDA と Metal 間のクロスエンジン P/D](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html#nvidia-and-mlx-cross-engine-p-d) · [レプリカのエンジン指定](https://inference.readthedocs.io/en/latest/user_guide/launch.html#replica) · [順次再設定](https://inference.readthedocs.io/en/latest/user_guide/launch.html#reconfigure-and-upgrade-running-models)
-- **LocalAI** · [モデルとデプロイ](https://localai.io/docs/features/index.html) · [エンジンとハードウェア](https://localai.io/docs/reference/index.print.html) · [分散モード](https://localai.io/docs/features/distributed-mode/) · [エイリアスとフェイルオーバー](https://localai.io/docs/features/model-failover/index.html)
-- **KServe** · [デプロイとハードウェア](https://kserve.github.io/website/docs/intro) · [組み込みの生成ランタイム](https://kserve.github.io/website/docs/model-serving/generative-inference/overview) · [Kubeflow モデルカタログ](https://www.kubeflow.org/docs/components/hub/installation/) · [Kubeflow Web UI](https://www.kubeflow.org/docs/ecosystem/kserve/webapp/) · [カナリアデプロイ](https://kserve.github.io/website/docs/model-serving/generative-inference/llmisvc/canary-rollout-observability)
-- **NVIDIA Dynamo** · [デプロイ、ハードウェア、エンジン](https://docs.dynamo.nvidia.com/dynamo) · [デプロイレシピ](https://docs.dynamo.nvidia.com/dynamo/recipes/browse) · [画像・動画・音声生成](https://docs.dynamo.nvidia.com/dynamo/diffusion/overview) · [埋め込みとリランキング](https://docs.dynamo.nvidia.com/dynamo/reference/releases/v1-6-0) · [デプロイ間のルーティング](https://docs.dynamo.nvidia.com/dynamo/reference/components/global-router-configuration)
+- **Xinference** · [モデルカタログ](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [バックエンド](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [分散推論](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [CUDA と Metal 間のクロスエンジン P/D](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html#nvidia-and-mlx-cross-engine-p-d) · [レプリカのエンジン指定](https://inference.readthedocs.io/en/latest/user_guide/launch.html#replica) · [順次再設定](https://inference.readthedocs.io/en/latest/user_guide/launch.html#reconfigure-and-upgrade-running-models) · [意思決定モデルガイド](https://inference.readthedocs.io/en/latest/models/model_abilities/decision.html) · [3D 生成ガイド](https://inference.readthedocs.io/en/latest/models/model_abilities/3d.html)
+- **LocalAI** · [モデルとデプロイ](https://localai.io/docs/features/index.html) · [エンジンとハードウェア](https://localai.io/docs/reference/index.print.html) · [分散モード](https://localai.io/docs/features/distributed-mode/) · [エイリアスとフェイルオーバー](https://localai.io/docs/features/model-failover/index.html) · [意思決定 API](https://localai.io/docs/api/decisions/) · [3D 生成](https://localai.io/docs/models/capabilities/vision/3d-generation/)
+- **KServe** · [デプロイとハードウェア](https://kserve.github.io/website/docs/intro) · [組み込みの生成ランタイム](https://kserve.github.io/website/docs/model-serving/generative-inference/overview) · [Kubeflow モデルカタログ](https://www.kubeflow.org/docs/components/hub/installation/) · [Kubeflow Web UI](https://www.kubeflow.org/docs/ecosystem/kserve/webapp/) · [カナリアデプロイ](https://kserve.github.io/website/docs/model-serving/generative-inference/llmisvc/canary-rollout-observability) · [推論ランタイム](https://kserve.github.io/website/docs/concepts/resources/servingruntime)
+- **NVIDIA Dynamo** · [デプロイ、ハードウェア、エンジン](https://docs.dynamo.nvidia.com/dynamo) · [デプロイレシピ](https://docs.dynamo.nvidia.com/dynamo/recipes/browse) · [画像・動画・音声生成](https://docs.dynamo.nvidia.com/dynamo/diffusion/overview) · [埋め込みとリランキング](https://docs.dynamo.nvidia.com/dynamo/reference/releases/v1-6-0) · [デプロイ間のルーティング](https://docs.dynamo.nvidia.com/dynamo/reference/components/global-router-configuration) · [意思決定 API（v1.7.0）](https://docs.dynamo.nvidia.com/dynamo/v1.7.0/reference/api/decisions)
 
 </details>
 
@@ -111,27 +117,36 @@ Xinference では、同一モデル ID の下で異なるエンジンのレプ�
 
 ## 最近の更新
 
-[v4.2.0 リリースノート](https://github.com/xorbitsai/inference/releases/tag/v4.2.0)
+[v5.0.0 リリースノート](https://github.com/xorbitsai/inference/releases/tag/v5.0.0)
 
 <details>
-<summary>直近 2 リリース（v4.1、v4.2）で追加された組み込みモデル</summary>
+<summary>直近 2 リリース（v4.3、v5.0）で追加された組み込みモデル</summary>
 
-- [Audio8-TTS-Realistic-0.6b](https://huggingface.co/Edge0/Audio8-TTS-Realistic-0.6b) · [#6003](https://github.com/xorbitsai/inference/pull/6003)
-- [MiniCPM-OCR-1.0](https://huggingface.co/openbmb/MiniCPM-OCR-1.0) · [#5916](https://github.com/xorbitsai/inference/pull/5916)
-- [OvisOCR3](https://huggingface.co/ATH-MaaS/OvisOCR3) · [#5914](https://github.com/xorbitsai/inference/pull/5914)
-- [Unlimited-OCR-2](https://huggingface.co/baidu/Unlimited-OCR-2) · [#5913](https://github.com/xorbitsai/inference/pull/5913)
-- [FLUX 3 Image Klein](https://huggingface.co/black-forest-labs/flux-3-image-klein) · [#5792](https://github.com/xorbitsai/inference/pull/5792)
-- FIBO 2.0 ([Dev](https://huggingface.co/briaai/Fibo-2.0-dev), [Edit Turbo](https://huggingface.co/briaai/Fibo-2.0-edit-turbo)) · [#5790](https://github.com/xorbitsai/inference/pull/5790)
-- Ming-3.0 TTS ([Tiny](https://huggingface.co/inclusionAI/Ming-3.0-tts-tiny), [0.5B](https://huggingface.co/inclusionAI/Ming-3.0-tts-0.5B)) · [#5788](https://github.com/xorbitsai/inference/pull/5788)
-- [Xiaomi-OCR-0](https://huggingface.co/SeerRay-Lab/Xiaomi-OCR-0) · [#5764](https://github.com/xorbitsai/inference/pull/5764)
-- [MOSS-Image-SFT](https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT) · [#5755](https://github.com/xorbitsai/inference/pull/5755)
-- [DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017) · [#5753](https://github.com/xorbitsai/inference/pull/5753)
-- Iris-3B ([Base](https://huggingface.co/speridlabs/iris-3b), [Turbo](https://huggingface.co/speridlabs/iris-3b/tree/main/turbo)) · [#5686](https://github.com/xorbitsai/inference/pull/5686)
-- MiniCPM-V-4.7 ([1B](https://huggingface.co/openbmb/MiniCPM-V-4.7-1B), [35B-A3B](https://huggingface.co/openbmb/MiniCPM-V-4.7-35B-A3B)) · [#5676](https://github.com/xorbitsai/inference/pull/5676)
-- Qwen3.8-Flash-Next ([Base](https://huggingface.co/Qwen/Qwen3.8-Flash-Next), [FP8](https://huggingface.co/Qwen/Qwen3.8-Flash-Next-FP8)) · [#5673](https://github.com/xorbitsai/inference/pull/5673)
-- GLM-5.3 ([BF16](https://huggingface.co/zai-org/GLM-5.3-BF16), [FP8](https://huggingface.co/zai-org/GLM-5.3)) · [#5666](https://github.com/xorbitsai/inference/pull/5666)
-- [Qwen-Image-2.1-Turbo](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo) · [#5665](https://github.com/xorbitsai/inference/pull/5665)
-- [DeepSeek-V4.1-Flash](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash) · [#5661](https://github.com/xorbitsai/inference/pull/5661)
+- [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) · [#6323](https://github.com/xorbitsai/inference/pull/6323)
+- [PaddleOCR-VL-1.8](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8) · [#6306](https://github.com/xorbitsai/inference/pull/6306)
+- [Pixal3D](https://huggingface.co/TencentARC/Pixal3D) · [#6288](https://github.com/xorbitsai/inference/pull/6288)
+- [Ming-Image-0.2-Design-Layer](https://huggingface.co/inclusionAI/Ming-Image-0.2-Design-Layer) · [#6284](https://github.com/xorbitsai/inference/pull/6284)
+- [TRELLIS.2-4B](https://huggingface.co/microsoft/TRELLIS.2-4B) · [#6269](https://github.com/xorbitsai/inference/pull/6269)
+- D3（[D3](https://huggingface.co/vllm-sr/d3)、[Edge](https://huggingface.co/vllm-sr/d3-edge)、[Flash](https://huggingface.co/vllm-sr/d3-flash)、[Lite](https://huggingface.co/vllm-sr/d3-lite)、[Mini](https://huggingface.co/vllm-sr/d3-mini)、[Nano](https://huggingface.co/vllm-sr/d3-nano)） · [#6262](https://github.com/xorbitsai/inference/pull/6262)
+- [Clef Omni](https://huggingface.co/Cloudflare/clef-omni) · [#6262](https://github.com/xorbitsai/inference/pull/6262)
+- OCRia（[OCRia-1](https://huggingface.co/llamaindex/OCRia-1)、[OCRia-nano-1](https://huggingface.co/llamaindex/OCRia-nano-1)） · [#6250](https://github.com/xorbitsai/inference/pull/6250)
+- [Clef Flash](https://huggingface.co/Cloudflare/clef-flash) · [#6246](https://github.com/xorbitsai/inference/pull/6246)
+- [Hunyuan3D-2.1](https://huggingface.co/tencent/Hunyuan3D-2.1) · [#6229](https://github.com/xorbitsai/inference/pull/6229)
+- [MOSS-Transcribe-Diarize](https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize) · [#6221](https://github.com/xorbitsai/inference/pull/6221)
+- FireRedASR2（[AED](https://huggingface.co/FireRedTeam/FireRedASR2-AED)、[LLM](https://huggingface.co/FireRedTeam/FireRedASR2-LLM)） · [#6219](https://github.com/xorbitsai/inference/pull/6219)
+- [Ming-Image-0.2-Design](https://huggingface.co/inclusionAI/Ming-Image-0.2-Design) · [#6218](https://github.com/xorbitsai/inference/pull/6218)
+- LightOnOCR-3（[0.8B](https://huggingface.co/lightonai/LightOnOCR-3-0.8B)、[1B](https://huggingface.co/lightonai/LightOnOCR-3-1B)、[4B](https://huggingface.co/lightonai/LightOnOCR-3-4B)） · [#6212](https://github.com/xorbitsai/inference/pull/6212)
+- Hy-MT3（[1.8B](https://huggingface.co/tencent/Hy-MT3-1.8B)、[7B](https://huggingface.co/tencent/Hy-MT3-7B)、[30B-A3B](https://huggingface.co/tencent/Hy-MT3-30B-A3B)） · [#6211](https://github.com/xorbitsai/inference/pull/6211)
+- Phai-M1（[Dev](https://huggingface.co/PhaiModelLab/Phai-M1)、[Distilled](https://huggingface.co/PhaiModelLab/Phai-M1)） · [#6210](https://github.com/xorbitsai/inference/pull/6210)
+- SenseNova-U1.6-8B-MoT（[Base](https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT)、[Native](https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT-Native)、[GGUF](https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT-GGUF)） · [#6209](https://github.com/xorbitsai/inference/pull/6209)
+- LTX-2.5（[Distilled](https://huggingface.co/Lightricks/LTX-2.5-Diffusers)、[Dev](https://huggingface.co/Lightricks/LTX-2.5-Diffusers)） · [#6202](https://github.com/xorbitsai/inference/pull/6202)
+- [Oruk-Fourier-2B](https://huggingface.co/oruk/oruk-fourier-2b) · [#6177](https://github.com/xorbitsai/inference/pull/6177)
+- Nemotron 3.5 Embed（[1B BF16](https://huggingface.co/nvidia/Nemotron-3.5-Embed-1B-BF16)、[1B NVFP4](https://huggingface.co/nvidia/Nemotron-3.5-Embed-1B-NVFP4)、[8B BF16](https://huggingface.co/nvidia/Nemotron-3.5-Embed-8B-BF16)） · [#6148](https://github.com/xorbitsai/inference/pull/6148)
+- [ZONOS3-Mini](https://huggingface.co/Zyphra/ZONOS3-Mini) · [#6172](https://github.com/xorbitsai/inference/pull/6172)
+- [Nemotron-3.5-Rerank-8B](https://huggingface.co/nvidia/Nemotron-3.5-Rerank-8B-BF16) · [#6143](https://github.com/xorbitsai/inference/pull/6143)
+- Yuanbao-Reranker（[0.6B](https://huggingface.co/Yuanbao-Search/Yuanbao-Reranker-0.6B)、[4B](https://huggingface.co/Yuanbao-Search/Yuanbao-Reranker-4B)、[8B](https://huggingface.co/Yuanbao-Search/Yuanbao-Reranker-8B)） · [#6137](https://github.com/xorbitsai/inference/pull/6137)
+- [MiniMax-H3-Image](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image) · [#6125](https://github.com/xorbitsai/inference/pull/6125)
+- [dots.tts.edit-v1.1](https://huggingface.co/dots-studio/dots.tts.edit) · [#6117](https://github.com/xorbitsai/inference/pull/6117)
 
 </details>
 
@@ -154,11 +169,63 @@ Xinference では、同一モデル ID の下で異なるエンジンのレプ�
 
 **アプリとフレームワーク** · [LangChain](https://reference.langchain.com/python/langchain-community/llms/xinference/Xinference) · [LlamaIndex](https://developers.llamaindex.ai/python/framework/integrations/llm/xinference_local_deployment/) · [FastGPT](https://doc.fastgpt.io/en/self-host/custom-models/xinference) · [RAGFlow](https://github.com/infiniflow/ragflow) · [MaxKB](https://github.com/1Panel-dev/MaxKB) · [Chatbox](https://chatboxai.app/)
 
+## Enterprise とホスト型サービス
+
 ### Xinference Enterprise
 
-Xinference Enterprise は自社のクラウドやデータセンターにデプロイできます。Xinference Cloud はマネージド専用デプロイを提供し、Model API はホスト型のモデルエンドポイントを提供します。 [Enterprise の概要](https://xinference.co/enterprise.html)
+Xinference Enterprise は、オープンソースの推論プラットフォームにアクティブ／スタンバイ構成の高可用性、集中型のセキュリティ管理とアクセス制御、統合された可観測性を追加します。自社のクラウドやデータセンターに導入できます。
 
-**法人のお問い合わせ** · [info@xinference.co](mailto:info@xinference.co?subject=%5BGitHub%5DBusiness%20License%20Inquiry)
+Enterprise には SaaS 版も含まれ、大規模な導入時の提供形態として選択できます。
+
+| 機能 | オープンソース版 | **Enterprise** |
+| --- | :---: | :---: |
+| **制御系のアクティブ／スタンバイ構成と自動フェイルオーバー** | ![含まれない][compare-undocumented] | ![含まれる][compare-supported] |
+| **ロールとページ／API 権限の集中管理** | ![含まれない][compare-undocumented] | ![含まれる][compare-supported] |
+| **企業向け SSO とアカウントの紐付け** | ![含まれない][compare-undocumented] | ![含まれる][compare-supported] |
+| **推論トレースと使用量分析コンソール** | ![含まれない][compare-undocumented] | ![含まれる][compare-supported] |
+| **オートスケーリング（GPU プール／レプリカ数の上下限）** | ![含まれない][compare-undocumented] | ![含まれる][compare-supported] |
+| **複数のデータベースバックエンド** | ![含まれない][compare-undocumented] | ![含まれる][compare-supported] |
+| **OpenAI 互換 Batch／Files API** | ![含まれない][compare-undocumented] | ![含まれる][compare-supported] |
+| **学習ジョブとチェックポイントからの再開** | ![含まれない][compare-undocumented] | ![含まれる][compare-supported] |
+| 複数エンジン／異種ハードウェア／分散推論 | ![含まれる][compare-supported] | ![含まれる][compare-supported] |
+| Web UI／CLI／OpenAI 互換 API | ![含まれる][compare-supported] | ![含まれる][compare-supported] |
+| アカウント／API キー／OIDC ログイン | ![含まれる][compare-supported] | ![含まれる][compare-supported] |
+| メトリクス／ログ／監査／OpenTelemetry エクスポート | ![含まれる][compare-supported] | ![含まれる][compare-supported] |
+| オンラインでの手動レプリカ増減 | ![含まれる][compare-supported] | ![含まれる][compare-supported] |
+
+![含まれる][compare-supported] 含まれる · ![含まれない][compare-undocumented] 含まれない
+
+<details>
+<summary>比較範囲と導入条件</summary>
+
+各エディションの組み込み機能を比較しています。対応するモデル、エンジン、ハードウェアは構成によって異なります。
+
+オートスケーリングは、対応する埋め込み、再ランキング、画像、動画、音声のモデルとエンジンの組み合わせで利用できます。GPU リソース、レプリカ数の上下限、スケーリングのしきい値を設定します。現在のポリシーは自動配置を使用し、各レプリカに GPU を 1 基割り当てます。
+
+高可用性はアクティブ／スタンバイの候補ノードを使い、データベースによるリーダー選出とフェンシングを行います。引き継ぎ時も、正常な Worker 上の対応済みモデルは読み込み状態を維持できます。共有データベースとロードバランサーまたは仮想 IP を用意して有効化します。リクエストの再実行や故障した Worker の復旧は行いません。
+
+Enterprise のセキュリティ管理とアクセス制御は、ロール、ページ／API 権限、SSO アカウントの紐付けを集中管理します。監視・トレース接続の認証情報は暗号化して保存され、アクセス時に権限が確認されます。
+
+統合された可観測性では、推論トレースの閲覧と、リクエスト遅延、エラー、報告されたトークン使用量のダッシュボードを提供します。利用するには、対応する監視・トレース連携を設定します。
+
+ファインチューニングには、選択した Worker 上に別途設定した学習環境が必要です。対応する学習方法とハードウェアは構成によって異なります。Enterprise 拡張には商用ライセンスが必要です。
+
+</details>
+
+[Community と Enterprise の詳細比較](https://inference.readthedocs.io/ja/latest/enterprise.html) · [Enterprise の概要](https://xinference.co/enterprise.html)
+
+**法人のお問い合わせ** · [Enterprise のお問い合わせフォーム](https://docs.google.com/forms/d/e/1FAIpQLSf3f_G6aayz27RMiY8XI2XYXimhlH7H4GpktP6Qq1_7e9VFmQ/viewform) · [info@xinference.co](mailto:info@xinference.co?subject=%5BGitHub%5DBusiness%20License%20Inquiry)
+
+### ホスト型推論サービス
+
+Xinference Model API では、推論基盤を運用せずに、LLM、埋め込み、OCR／文書解析、動画生成を利用できます。以下のサービスは運営主体とホスティング地域が異なります。
+
+| サービス | 運営者 | ホスティング地域 |
+| --- | --- | --- |
+| [Xinference Model API](https://cloud.xinference.co/en/hosted-models) | Xinference チームが直接運営。 | オーストラリア |
+| [Tuas AI](https://tuas.ai) | Tuas AI が運営・管理し、Xinference が技術基盤を提供します（powered by Xinference）。 | シンガポール |
+
+Xinference Cloud はマネージド専用環境も提供します。専用環境とそのホスティング地域については Xinference チームにお問い合わせください。
 
 ## プロジェクトへの参加
 

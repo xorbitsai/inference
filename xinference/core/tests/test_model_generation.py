@@ -975,18 +975,25 @@ async def test_snapshot_is_exported_after_waiting_for_previous_retirement():
 
 
 @pytest.mark.asyncio
-async def test_snapshot_preserves_replica_uid_and_explicit_interpreter(monkeypatch):
+@pytest.mark.parametrize("setup_id", [None, "a" * 32])
+async def test_snapshot_preserves_replica_uid_interpreter_and_assistant_owner(
+    monkeypatch, setup_id
+):
     import importlib.metadata
 
+    from ..exceptions import AssistantModelUnavailableError
     from .test_model_reload import make_actor
 
     monkeypatch.setattr(importlib.metadata, "version", lambda name: "1.0")
     actor = make_actor()
     actor._n_worker = 1
+    actor._assistant_setup_id = setup_id
     actor._request_limits = float("inf")
     actor._model.raw_model_uid = "model-rep3"
     actor._model.model_uid = "model"
-    actor._model.model_family = SimpleNamespace(dict=lambda: {})
+    actor._model.model_family = SimpleNamespace(
+        dict=lambda: {}, to_description=lambda: {}
+    )
     actor._model.model_path = "/model"
     actor._model._weight_cache.export = lambda: {}
     actor._metrics_labels = {"engine": "vLLM"}
@@ -994,6 +1001,7 @@ async def test_snapshot_preserves_replica_uid_and_explicit_interpreter(monkeypat
     assert snapshot["model_uid"] == "model-rep3"
     assert snapshot["model_python_executable"] is None
     assert snapshot["model_engine"] == "vLLM"
+    assert snapshot["assistant_setup_id"] == setup_id
     actor._generation_python_executable = "/explicit/python"
     assert (await actor.export_model_generation({}))[
         "model_python_executable"
@@ -1003,13 +1011,21 @@ async def test_snapshot_preserves_replica_uid_and_explicit_interpreter(monkeypat
 
     flag = "VLLM_ALLOW_LONG_MAX_MODEL_LEN"
     monkeypatch.delenv(flag, raising=False)
-    model = SimpleNamespace(
-        model_family=SimpleNamespace(to_description=lambda: {}),
-        _auto_yarn_env=flag,
-    )
+    model = actor._model
+    model._auto_yarn_env = flag
+    model.async_chat = AsyncMock(return_value={"choices": []})
     monkeypatch.setattr(model_generation, "build_generation_model", lambda _: model)
-    generation = ModelGenerationActor(snapshot, "supervisor", "worker")
-    assert generation._metrics_labels["engine"] == "vLLM"
+    for _ in range(2):
+        generation = ModelGenerationActor(snapshot, "supervisor", "worker")
+        assert generation._metrics_labels["engine"] == "vLLM"
+        generation._model_state = "ready"
+        generation.record_metrics = AsyncMock()
+        await generation.chat([], {}, _expected_assistant_setup_id=setup_id)
+        with pytest.raises(AssistantModelUnavailableError, match="does not belong"):
+            await generation.chat([], {}, _expected_assistant_setup_id="b" * 32)
+        snapshot = await generation.export_model_generation({})
+        assert snapshot["assistant_setup_id"] == setup_id
+    assert model.async_chat.await_count == 2
     import os
 
     assert os.environ[flag] == "1"

@@ -241,6 +241,37 @@ class SGLangImageModel(SGLangDiffusionModel, ImageEngineModel):
     engine_quantization = "none"
     required_libs = ("sglang",)
 
+    @staticmethod
+    def validate_minimax_h3_launch(python_executable: Optional[str]) -> None:
+        from packaging.version import Version
+
+        from ...utils import get_model_python_version
+        from .minimax_h3 import MINIMAX_H3_IMAGE_NAME
+
+        if platform.system() != "Linux" or not has_cuda_device():
+            raise ValueError(
+                "MiniMax-H3-Image with SGLang requires Linux and a CUDA GPU"
+            )
+        libc, libc_version = platform.libc_ver()
+        # SGLang 1.0.0 publishes manylinux_2_34 wheels for these two architectures.
+        if (
+            platform.machine().lower() not in ("x86_64", "aarch64")
+            or libc != "glibc"
+            or Version(libc_version) < Version("2.34")
+        ):
+            raise ValueError(
+                "MiniMax-H3-Image with SGLang requires Linux x86-64 or ARM64 "
+                "with glibc 2.34 or newer"
+            )
+        version = get_model_python_version(
+            python_executable, model_name=MINIMAX_H3_IMAGE_NAME
+        )
+        if not (3, 11) <= version <= (3, 13):
+            raise ValueError(
+                "MiniMax-H3-Image with SGLang requires Python 3.11 through 3.13 "
+                f"(found {version[0]}.{version[1]})"
+            )
+
     @classmethod
     def match(cls, model_family: "ImageModelFamilyV2") -> bool:
         if platform.system() != "Linux":

@@ -92,6 +92,7 @@ def storage_runtime(monkeypatch):
             self.closed = False
             self.attached = True
             self.deleted = []
+            self.finished_owners = []
             managers.append(self)
 
         def reserve_write(self, keys, layout):
@@ -104,7 +105,8 @@ def storage_runtime(monkeypatch):
             )
             return {key: self.pending[key] for key in keys}
 
-        def finish_write(self, keys):
+        def finish_write(self, keys, l1_owners=None):
+            self.finished_owners.append(l1_owners)
             for key in keys:
                 pool[key] = self.pending.pop(key).tensor.clone()
 
@@ -166,6 +168,30 @@ def storage_runtime(monkeypatch):
 def make_storage(namespace="first"):
     _, config = normalize_cache_backend("lmcache", mooncake_options())
     return lmcache._LMCacheStorage(config, namespace, 16)
+
+
+@pytest.mark.parametrize("owner_api", [False, True])
+def test_store_finishes_write_with_installed_lmcache_api(
+    storage_runtime, monkeypatch, owner_api
+):
+    pool, managers = storage_runtime
+    if owner_api:
+        # LMCache 0.5.7 identifies the L1 manager that reserved each object.
+        monkeypatch.setattr(
+            sys.modules["lmcache.v1.distributed.storage_manager"],
+            "l1_owners_of",
+            lambda objects: {key: 3 for key in objects},
+            raising=False,
+        )
+    storage = make_storage()
+    page = torch.arange(16, dtype=torch.uint8)
+    try:
+        assert storage.store(1, page)
+        key = storage._key(1)
+        assert managers[0].finished_owners == [{key: 3} if owner_api else None]
+        assert torch.equal(pool[key], page)
+    finally:
+        storage.close()
 
 
 def test_mooncake_uses_native_l2_without_requiring_filesystem_extension(

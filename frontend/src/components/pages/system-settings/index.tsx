@@ -30,11 +30,13 @@ import { useI18n } from '@/contexts/i18n-context';
 import { useMenuAuth } from '@/hooks/use-menu-auth';
 import request from '@/lib/request';
 import { cn } from '@/lib/utils';
+import { AssistantSettingsPanel } from './assistant-settings';
 import { restartComponent } from './restart';
 
 type DownloadSource = 'auto' | 'huggingface' | 'modelscope' | 'openmind_hub' | 'csghub';
 type OtelProtocol = 'http/protobuf' | 'grpc';
-type SettingsTab = 'download' | 'observability';
+type CoreSettingsTab = 'download' | 'observability';
+type SettingsTab = CoreSettingsTab | 'assistant';
 type NumericValue = number | '';
 type DownloadNumericField =
   | 'download_max_attempts'
@@ -86,8 +88,14 @@ interface ObservabilitySettingsData {
 
 type DownloadSettingsForm = Omit<DownloadSettingsData, DownloadNumericField> &
   Record<DownloadNumericField, NumericValue>;
-type ObservabilitySettingsForm = Omit<OpenTelemetrySettingsData, ObservabilityNumericField> &
-  Record<ObservabilityNumericField, NumericValue>;
+type ObservabilitySettingsForm = Omit<
+  OpenTelemetrySettingsData,
+  ObservabilityNumericField | 'otlp_api_key'
+> &
+  Record<ObservabilityNumericField, NumericValue> & {
+    // A null draft keeps the saved key. An empty string explicitly clears it.
+    otlp_api_key: string | null;
+  };
 
 interface FieldBlockProps {
   id: string;
@@ -111,7 +119,7 @@ const EMPTY_OBSERVABILITY_FORM: ObservabilitySettingsForm = {
   otlp_base_endpoint: 'http://localhost:4318',
   otlp_trace_endpoint: '',
   otlp_metric_endpoint: '',
-  otlp_api_key: '',
+  otlp_api_key: null,
   otel_exporter_otlp_protocol: 'http/protobuf',
   otel_sampling_rate: '',
   otel_batch_export_schedule_delay: '',
@@ -163,7 +171,7 @@ function normalizeObservabilitySettings(
     otlp_base_endpoint: opentelemetry.otlp_base_endpoint ?? 'http://localhost:4318',
     otlp_trace_endpoint: opentelemetry.otlp_trace_endpoint ?? '',
     otlp_metric_endpoint: opentelemetry.otlp_metric_endpoint ?? '',
-    otlp_api_key: opentelemetry.otlp_api_key ?? '',
+    otlp_api_key: null,
     otel_exporter_otlp_protocol: opentelemetry.otel_exporter_otlp_protocol,
     otel_sampling_rate: opentelemetry.otel_sampling_rate,
     otel_batch_export_schedule_delay: opentelemetry.otel_batch_export_schedule_delay,
@@ -195,9 +203,10 @@ export default function SystemSettings() {
   const [observabilityLoading, setObservabilityLoading] = useState(true);
   const [savingTab, setSavingTab] = useState<SettingsTab | null>(null);
   const [resettingTab, setResettingTab] = useState<SettingsTab | null>(null);
-  const [resetTarget, setResetTarget] = useState<SettingsTab | null>(null);
+  const [resetTarget, setResetTarget] = useState<CoreSettingsTab | null>(null);
   const canEdit = (!clusterUIConfig?.auth_advanced || canWriteSettings) && restartStep === null;
   const canRestart = !clusterUIConfig?.auth_advanced || isAdmin;
+  const showAssistantSettings = clusterUIConfig?.auth_advanced === true && isAdmin;
 
   const loadDownloadSettings = useCallback(async () => {
     setDownloadLoading(true);
@@ -289,10 +298,19 @@ export default function SystemSettings() {
     observabilityForm.otel_max_export_batch_size <= observabilityForm.otel_max_queue_size;
   const loading = downloadLoading || observabilityLoading;
   const activeIsValid = activeTab === 'download' ? isDownloadValid : isOtelValid;
+  const savedOtlpApiKeyMask = savedObservability?.opentelemetry.otlp_api_key ?? '';
+  const draftKey = observabilityForm.otlp_api_key;
+  // The store uses Python's str.strip() before deciding whether a key is empty.
+  const keepKey = draftKey === null || /^[\p{White_Space}\u001c-\u001f]+$/u.test(draftKey);
+  const opentelemetry = {
+    ...observabilityForm,
+    otlp_api_key: keepKey ? savedOtlpApiKeyMask || '********' : draftKey,
+  };
   const observabilityChanged =
     savedObservability !== null &&
-    Object.entries(observabilityForm).some(
+    Object.entries(opentelemetry).some(
       ([key, value]) =>
+        (key !== 'otlp_api_key' || !keepKey) &&
         value !== savedObservability.opentelemetry[key as keyof OpenTelemetrySettingsData]
     );
   const needsRestart = observabilityChanged || Boolean(savedObservability?.restart_required);
@@ -300,7 +318,7 @@ export default function SystemSettings() {
   const persistObservabilitySettings = async (signal?: AbortSignal) => {
     const data = await request.put<ObservabilitySettingsData>(
       '/v1/cluster/observability_settings',
-      { opentelemetry: observabilityForm },
+      { opentelemetry },
       { signal }
     );
     setObservabilityForm(normalizeObservabilitySettings(data));
@@ -355,7 +373,7 @@ export default function SystemSettings() {
   };
 
   const saveSettings = async () => {
-    if (!canEdit || !activeIsValid) return;
+    if (activeTab === 'assistant' || !canEdit || !activeIsValid) return;
     const target = activeTab;
     setSavingTab(target);
     try {
@@ -575,7 +593,7 @@ export default function SystemSettings() {
         title={t('menu.systemSettings')}
         subTitle={t('systemSettings.pageDescription')}
         extraContent={
-          canEdit || restartStep !== null ? (
+          activeTab === 'assistant' ? null : canEdit || restartStep !== null ? (
             <div className="flex items-center gap-2">
               <Button
                 variant="outline"
@@ -622,7 +640,10 @@ export default function SystemSettings() {
           >
             <TabsList
               aria-label={t('systemSettings.settingsCategory')}
-              className="grid w-full max-w-sm grid-cols-2"
+              className={cn(
+                'grid w-full',
+                showAssistantSettings ? 'max-w-lg grid-cols-3' : 'max-w-sm grid-cols-2'
+              )}
             >
               <TabsTrigger value="download">
                 <CloudDownload className="h-4 w-4" />
@@ -632,6 +653,9 @@ export default function SystemSettings() {
                 <Activity className="h-4 w-4" />
                 {t('systemSettings.observabilityTab')}
               </TabsTrigger>
+              {showAssistantSettings && (
+                <TabsTrigger value="assistant">{t('assistant.settingsTitle')}</TabsTrigger>
+              )}
             </TabsList>
 
             <TabsContent value="download" className="space-y-6">
@@ -983,19 +1007,33 @@ export default function SystemSettings() {
                         <Input
                           id="otlp-api-key"
                           type="password"
-                          value={observabilityForm.otlp_api_key}
+                          value={observabilityForm.otlp_api_key ?? ''}
                           disabled={!canEdit}
-                          onFocus={(event) => {
-                            if (observabilityForm.otlp_api_key.includes('*')) {
-                              event.currentTarget.select();
-                            }
-                          }}
                           onChange={(event) =>
-                            updateObservabilityField('otlp_api_key', event.target.value)
+                            updateObservabilityField('otlp_api_key', event.target.value || null)
                           }
-                          placeholder={t('systemSettings.otlpApiKeyPlaceholder')}
+                          placeholder={
+                            savedOtlpApiKeyMask
+                              ? `${t('systemSettings.otlpApiKeySaved')} ${savedOtlpApiKeyMask}`
+                              : t('systemSettings.otlpApiKeyPlaceholder')
+                          }
                           autoComplete="off"
                         />
+                        {savedOtlpApiKeyMask && (
+                          <div className="flex items-center gap-2">
+                            <Switch
+                              id="clear-otlp-api-key"
+                              checked={observabilityForm.otlp_api_key === ''}
+                              disabled={!canEdit}
+                              onChange={(checked) =>
+                                updateObservabilityField('otlp_api_key', checked ? '' : null)
+                              }
+                            />
+                            <Label htmlFor="clear-otlp-api-key">
+                              {t('systemSettings.otlpApiKeyClearOnSave')}
+                            </Label>
+                          </div>
+                        )}
                       </FieldBlock>
                     </div>
                   </div>
@@ -1067,6 +1105,11 @@ export default function SystemSettings() {
                 </CardContent>
               </Card>
             </TabsContent>
+            {showAssistantSettings && (
+              <TabsContent value="assistant" className="space-y-6">
+                <AssistantSettingsPanel canEdit={restartStep === null} />
+              </TabsContent>
+            )}
           </Tabs>
         )}
       </PageContainer>

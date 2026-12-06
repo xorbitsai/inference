@@ -50,7 +50,8 @@ jobs:
   build-and-push-image:
     name: Build and push ${{ matrix.arch }} image
     needs: [check-release-permission, dependency-preflight]
-    timeout-minutes: 180
+    # Downloading, checking, and pushing the full mirror can exceed three hours.
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:

@@ -44,7 +44,9 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install lightweight check dependencies
-        run: python -m pip install pydantic packaging orjson pytest
+        run: >-
+          python -m pip install pydantic packaging orjson pytest
+          'pypiserver[cache]==2.3.2' watchdog==7.1.1
       - name: Test mirror scripts and Docker source inputs
         run: python -m pytest -q --confcutdir=xinference/deploy/docker/pypiserver/tests xinference/deploy/docker/pypiserver/tests
       - name: Generate both architecture manifests

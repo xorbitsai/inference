@@ -19,6 +19,7 @@ import os
 import sys
 import time
 import warnings
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import click
@@ -186,6 +187,36 @@ def cli(
         start_local_cluster(log_level=log_level, host=host, port=port)
 
 
+@cli.group("assistant", help="Configure the Xinference Assistant.")
+def assistant():
+    pass
+
+
+@assistant.command("setup", help="Set up the assistant on existing services.")
+@click.option("--endpoint", "-e", help="HTTP address of the existing Xinference API.")
+@click.option("--xagent-url", help="HTTP address of the existing Xagent API.")
+@click.option(
+    "--config",
+    "config_path",
+    type=click.Path(exists=True, dir_okay=False),
+    help="Assistant YAML configuration.",
+)
+@click.option(
+    "--binding-file",
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="Binding file read by the Xinference API and Xagent.",
+)
+def assistant_setup(
+    endpoint: Optional[str],
+    xagent_url: Optional[str],
+    config_path: Optional[str],
+    binding_file: Optional[Path],
+):
+    from .assistant_stack import setup_assistant
+
+    setup_assistant(get_endpoint(endpoint), xagent_url, config_path, binding_file)
+
+
 @click.command(help="Starts an Xinference local cluster.")
 @click.option(
     "--log-level",
@@ -221,15 +252,37 @@ def cli(
     type=int,
     help="Specify the port number for the Xinference metrics exporter server.",
 )
+@click.option(
+    "--with-assistant", is_flag=True, help="Start and provision the Xagent assistant."
+)
+@click.option(
+    "--assistant-config",
+    type=click.Path(exists=True, dir_okay=False),
+    help="YAML configuration for the managed assistant.",
+)
 def local(
     log_level: str,
     host: str,
     port: int,
     metrics_exporter_host: Optional[str],
     metrics_exporter_port: Optional[int],
+    with_assistant: bool = False,
+    assistant_config: Optional[str] = None,
 ):
     if metrics_exporter_host is None:
         metrics_exporter_host = host
+    if with_assistant or assistant_config:
+        from .assistant_stack import run_assistant_stack
+
+        run_assistant_stack(
+            host,
+            port,
+            log_level,
+            metrics_exporter_host,
+            metrics_exporter_port,
+            assistant_config,
+        )
+        return
     start_local_cluster(
         log_level=log_level,
         host=host,
@@ -606,7 +659,7 @@ def list_model_registrations(
             ),
             file=sys.stderr,
         )
-    elif model_type in ("video", "world"):
+    elif model_type in ("video", "world", "3d", "decision"):
         for registration in registrations:
             model_name = registration["model_name"]
             model_family = client.get_model_registration(model_type, model_name)
@@ -1294,7 +1347,7 @@ def model_list(endpoint: Optional[str], api_key: Optional[str]):
             audio_table.append(
                 [model_uid, model_spec["model_type"], model_spec["model_name"]]
             )
-        elif model_spec["model_type"] in ("video", "world"):
+        elif model_spec["model_type"] in ("video", "world", "3d", "decision"):
             media_table.append(
                 [
                     model_uid,

@@ -18,6 +18,8 @@ from ...model.image.engine import (
     register_builtin_image_engines,
 )
 from ...model.image.engine_family import SUPPORTED_ENGINES as IMAGE_ENGINES
+from ...model.image.ocr.deepdoc import DeepDocModel
+from ...model.image.ocr.ocr_family import OCRModel
 from ...model.utils import _clean_engine_param
 from ...model.video.engine import (
     DiffusersVideoEngineModel,
@@ -190,7 +192,8 @@ async def test_serialized_mode_cannot_be_inherited_or_used_with_an_engine_schedu
         (VLLMImageModel, "image_class", True),
         (DiffusersVideoEngineModel, "video_class", True),
         (MLXVideoEngineModel, "video_class", True),
-        (Pipeline, "ocr_class", False),
+        (DeepDocModel, "ocr_class", True),
+        (OCRModel, "ocr_class", False),
     ],
 )
 def test_discovery_advertises_only_opted_in_media_adapters(
@@ -198,6 +201,120 @@ def test_discovery_advertises_only_opted_in_media_adapters(
 ):
     entry = _clean_engine_param({class_field: model_class}, class_field)
     assert (entry.get("replica_autoscaling") is True) == supported
+
+
+@pytest.mark.parametrize("enable_virtual_env", [False, None, True])
+def test_deepdoc_engine_discovery_reports_replica_capability(
+    enable_virtual_env, monkeypatch
+):
+    from ...model.image import register_builtin_model
+    from ...model.utils import (
+        get_engine_params_by_name,
+        get_engine_params_by_name_with_virtual_env,
+    )
+
+    monkeypatch.setattr(DeepDocModel, "check_lib", classmethod(lambda cls: True))
+    register_builtin_model()
+    for discover in (
+        get_engine_params_by_name,
+        get_engine_params_by_name_with_virtual_env,
+    ):
+        engines = discover("image", "DeepDoc", enable_virtual_env)
+        assert engines is not None
+        assert engines["deepdoc"][0]["replica_autoscaling"] is True
+        assert "ocr_class" not in engines["deepdoc"][0]
+
+    class Unadapted(DeepDocModel):
+        pass
+
+    assert "replica_autoscaling" not in _clean_engine_param(
+        {"ocr_class": Unadapted}, "ocr_class"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("task", ["ocr", "layout", "table", "parse"])
+async def test_deepdoc_transfers_waiters_and_retains_cancelled_native_call(
+    task, monkeypatch
+):
+    from threading import Event
+
+    from PIL import Image
+
+    from ...model.image import BUILTIN_IMAGE_MODELS, register_builtin_model
+
+    async def local_actor_call(target, method, *args, **kwargs):
+        kwargs.pop("_rpc_parent_metadata")
+        return await getattr(target, method)(*args, **kwargs)
+
+    monkeypatch.setattr("xinference.core.model.actor_call", local_actor_call)
+    register_builtin_model()
+    started, finish = asyncio.Event(), Event()
+    loop = asyncio.get_running_loop()
+    models, engines, actors = [], [], []
+    for blocking in (True, False):
+        model = DeepDocModel("deepdoc", model_spec=BUILTIN_IMAGE_MODELS["DeepDoc"][0])
+
+        def invoke(*_args, blocking=blocking, **_kwargs):
+            if blocking:
+                loop.call_soon_threadsafe(started.set)
+                assert finish.wait(timeout=5)
+            if task == "ocr":
+                return [([[0, 0], [2, 0], [2, 2], [0, 2]], ("recognized", 0.9))]
+            if task == "parse":
+                return [{"layout_type": "text", "text": "parsed"}]
+            return [[{"type": "text"}]]
+
+        engine = Mock(side_effect=invoke)
+        model._ocr = engine
+        model._layout_recognizer = SimpleNamespace(forward=engine)
+        model._table_recognizer = engine
+        model._pdf_parser = SimpleNamespace(parse_into_bboxes=engine)
+        actors.append(await new_replica("image", model=model))
+        models.append(model)
+        engines.append(engine)
+    donor, receiver = actors
+    data = b"%PDF-1.7 test input" if task == "parse" else Image.new("RGB", (4, 4))
+    options = dict(
+        task=task, return_dict=True, threshold=0.4, zoomin=2, image_scope="none"
+    )
+    running = asyncio.create_task(donor.ocr(data, **options, request_id="running"))
+    waiting = None
+    try:
+        await asyncio.wait_for(started.wait(), 1)
+        waiting = asyncio.create_task(donor.ocr(data, **options, request_id="waiting"))
+        await wait_for_queue(donor)
+        await asyncio.sleep(0.02)
+        assert donor.redistribute_replica_requests(receiver, 1) == 1
+        result = json.loads(await asyncio.wait_for(waiting, 1))
+        assert result["task"] == task
+        if task == "parse":
+            assert result["elements"][0]["text"] == "parsed"
+            assert engines[1].call_args.args == (data,)
+            assert engines[1].call_args.kwargs == {"zoomin": 2}
+            assert models[1]._pdf_parser.boxes == []
+        elif task == "ocr":
+            assert result["lines"][0]["text"] == "recognized"
+        else:
+            assert engines[1].call_args.kwargs == {"thr": 0.4}
+        engines[0].assert_called_once()
+        engines[1].assert_called_once()
+        running.cancel()
+        await asyncio.sleep(0)
+        assert not running.done()
+        assert not await donor.begin_replica_drain(0)
+        assert await donor.get_replica_load() == ReplicaLoad(0, 0, 0, engine_running=1)
+        finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await running
+        assert await donor.get_replica_load() == ReplicaLoad(0, 0, 1)
+        assert await donor.begin_replica_drain(0)
+    finally:
+        finish.set()
+        await asyncio.gather(
+            *(future for future in (running, waiting) if future is not None),
+            return_exceptions=True,
+        )
 
 
 @pytest.mark.parametrize("enable_virtual_env", [False, True])

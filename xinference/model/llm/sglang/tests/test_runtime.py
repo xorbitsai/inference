@@ -63,3 +63,56 @@ def test_runtime_default_jit_cache_is_expanded(monkeypatch, configured):
         monkeypatch.setenv("SGLANG_JIT_CACHE_DIR", configured)
     expected = str((Path.home() / ".cache" / "sglang" / "jit").resolve())
     assert create_runtime(lambda: os.environ.get("SGLANG_JIT_CACHE_DIR")) == expected
+
+
+@pytest.mark.parametrize("managed_config", ["_xavier_cache_config", "_nixl_config"])
+def test_native_lmcache_rejects_managed_cache_before_runtime_import(managed_config):
+    from ..core import SGLANGModel
+
+    model = object.__new__(SGLANGModel)
+    model._model_config = {"enable_lmcache": True, managed_config: {}}
+    with pytest.raises(
+        ValueError, match="native LMCache requires a replica without Xavier or P/D"
+    ):
+        model.load()
+
+
+def test_minicpm5_sglang_uses_native_config_for_compatibility(monkeypatch):
+    from .. import core
+
+    monkeypatch.setattr(core, "_virtual_env_allows_missing_sglang", lambda: True)
+    module = "sglang.srt.configs.minicpm5"
+    monkeypatch.setitem(sys.modules, module, None)
+    if sys.version_info < (3, 11):
+        assert "Python 3.11" in core._minicpm5_moe_runtime_error()
+        return
+
+    assert core._minicpm5_moe_runtime_error() is None
+    assert "native MiniCPM5 MoE" in core._minicpm5_moe_runtime_error(
+        allow_virtual_env=False
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        module,
+        SimpleNamespace(MiniCPM5Config=SimpleNamespace(model_type="minicpm5_moe")),
+    )
+    assert core._minicpm5_moe_runtime_error(allow_virtual_env=False) is None
+
+
+@pytest.mark.parametrize(
+    "requested, expected", [(None, False), (False, False), (True, True)]
+)
+def test_minicpm5_sglang_weight_cache_requires_opt_in(requested, expected):
+    from ... import BUILTIN_LLM_FAMILIES
+    from ..core import SGLANGChatModel
+
+    family = next(
+        f for f in BUILTIN_LLM_FAMILIES if f.model_name == "MiniCPM5-15B-A2.5B"
+    )
+    model = SGLANGChatModel(
+        "minicpm5-rep0",
+        family,
+        "/model",
+        {"enable_weight_cache": requested},
+    )
+    assert model._weight_cache_option is expected

@@ -7,13 +7,15 @@ import json
 import os
 from pathlib import Path
 
+import torch
+
 from ..backends import lmcache
 from ..backends.bytes.history import XavierHistoryCacheActor
 from ..backends.torch.storage import XavierCacheActor
 
 
 class MemoryStorage:
-    def __init__(self, config, namespace, page_bytes):
+    def __init__(self, config, namespace, page_bytes, alignment=1):
         self.pages = {}
         self.namespace = namespace
         self.stopped = self.closed = False
@@ -21,6 +23,13 @@ class MemoryStorage:
     def store(self, key, page):
         self.pages[key] = page.clone()
         return True
+
+    def store_pages(self, pages):
+        for key, parts in pages:
+            self.pages[key] = torch.cat(
+                [torch.as_tensor(part).reshape(-1).view(torch.uint8) for part in parts]
+            )
+        return [key for key, _ in pages]
 
     def load(self, keys):
         pages = {key: self.pages[key].clone() for key in keys if key in self.pages}
@@ -85,7 +94,7 @@ class DiskHistoryCacheActor(XavierHistoryCacheActor):
         assert len(reserved) == count
         for obj in reserved.values():
             obj.tensor.zero_()
-        manager.finish_write(keys)
+        storage.finish_write(reserved)
         deadline = asyncio.get_running_loop().time() + 10
         while any(
             state["pending_keys_count"] or state["in_flight_task_count"]

@@ -12,34 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import shutil
+# CI: linux
 
 import pytest
 import torch
 
-from ...cache_manager import EmbeddingCacheManager as CacheManager
-from ...core import (
-    EmbeddingModelFamilyV2,
-    TransformersEmbeddingSpecV1,
-    create_embedding_model_instance,
-)
+from ...core import create_embedding_model_instance
 from ..core import _normalize_transformers_dtype_kwargs, _transformers_dtype_compat
-
-TEST_MODEL_SPEC = EmbeddingModelFamilyV2(
-    version=2,
-    model_name="bge-small-en-v1.5",
-    dimensions=384,
-    max_tokens=512,
-    language=["en"],
-    model_specs=[
-        TransformersEmbeddingSpecV1(
-            model_format="pytorch",
-            model_id="BAAI/bge-small-en-v1.5",
-            quantization="none",
-            model_hub="modelscope",
-        )
-    ],
-)
 
 
 @pytest.mark.parametrize(
@@ -95,41 +74,39 @@ def test_transformers_dtype_compat_restores_automodel(monkeypatch):
     assert FakeAutoModel.__dict__["from_pretrained"] is original_descriptor
 
 
-# todo Refer to the return format of sentence_transformer
-async def test_embedding_model_with_flag():
-    model_path = None
-    try:
-        model_path = CacheManager(TEST_MODEL_SPEC).cache()
+async def test_embedding_model_with_flag(tmp_path):
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from transformers import BertConfig, BertModel, PreTrainedTokenizerFast
 
-        model = create_embedding_model_instance(
-            "mook", "bge-small-en-v1.5", "flag", model_path=model_path, device="cpu"
-        )
-        model.load()
+    # Exercise real CPU inference with a local BERT checkpoint.
+    tokens = ["[PAD]", "[UNK]", "what", "is", "the", "capital", "of", "China"]
+    vocab = {token: index for index, token in enumerate(tokens)}
+    tokenizer = Tokenizer(models.WordLevel(vocab, unk_token="[UNK]"))
+    tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+    PreTrainedTokenizerFast(
+        tokenizer_object=tokenizer, unk_token="[UNK]", pad_token="[PAD]"
+    ).save_pretrained(tmp_path)
+    config = BertConfig(
+        vocab_size=len(vocab),
+        hidden_size=384,
+        num_hidden_layers=1,
+        num_attention_heads=4,
+        intermediate_size=32,
+    )
+    BertModel(config).save_pretrained(tmp_path)
 
-        # input is a string
-        input_text = "what is the capital of China?"
+    model = create_embedding_model_instance(
+        "mock", "bge-small-en-v1.5", "flag", model_path=str(tmp_path), device="cpu"
+    )
+    model.load()
 
-        # test sparse and dense
-        r = await model.create_embedding(input_text, **{"return_sparse": True})
-        assert len(r["data"]) == 1
+    question = "what is the capital of China?"
+    for inputs, count in [
+        (question, 1),
+        ([question, "Beijing", "sorting", "Python"], 4),
+    ]:
+        sparse = await model.create_embedding(inputs, return_sparse=True)
+        assert len(sparse["data"]) == count
 
-        r = await model.create_embedding(input_text)
-        assert len(r["data"][0]["embedding"]) == 384
-
-        # input is a lit
-        input_texts = [
-            "what is the capital of China?",
-            "how to implement quick sort in python?",
-            "Beijing",
-            "sorting algorithms",
-        ]
-        # test sparse and dense
-        r = await model.create_embedding(input_texts, **{"return_sparse": True})
-        assert len(r["data"]) == 4
-
-        r = await model.create_embedding(input_texts)
-        for d in r["data"]:
-            assert len(d["embedding"]) == 384
-    finally:
-        if model_path is not None:
-            shutil.rmtree(model_path, ignore_errors=True)
+        dense = await model.create_embedding(inputs)
+        assert [len(row["embedding"]) for row in dense["data"]] == [384] * count

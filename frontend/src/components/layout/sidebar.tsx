@@ -11,6 +11,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Cpu,
+  Cloud,
   FileSearch,
   FileTextIcon,
   SquareArrowOutUpRight,
@@ -28,11 +29,12 @@ import {
   Database,
   ArrowUpCircle,
 } from 'lucide-react';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 
 import { useI18n } from '@/contexts/i18n-context';
 import { useGlobal } from '@/contexts/global-context';
-import { getAccessToken, removeAuthTokens } from '@/lib/auth-storage';
+import { getAuthSnapshot, isAuthStorageEvent, removeAuthTokens } from '@/lib/auth-storage';
+import { withAuthMutation } from '@/lib/auth-refresh-lock';
 import { ChangePasswordDialog } from '@/components/pages/login/change-password-dialog';
 import { navigationExtensions, navigationGroupExtensions } from '@/lib/ui-extensions';
 import { cn, decodeJwtPayload } from '@/lib/utils';
@@ -40,12 +42,14 @@ import { getBrandingFromEnv } from '@/lib/branding';
 import {
   XINFERENCE_DOCS_URL,
   XINFERENCE_BASE_URL,
+  XINFERENCE_MODEL_API_URL,
   XINFERENCE_CN_URL,
   XINFERENCE_GITHUB,
   XAGENT_BASE_URL,
   NO_AUTH,
 } from '@/constants';
 import ThemeToggle from '@/components/layout/theme-toggle';
+import OpenSourceSupport from '@/components/layout/open-source-support';
 import LanguageSwitcher from '@/components/layout/language-switcher';
 import LoginOut from '@/components/layout/login-out';
 import { SoftwareUpdateDialog } from '@/components/layout/software-update';
@@ -153,6 +157,7 @@ const NavGroupSection: FC<NavGroup & { collapsed: boolean; showDivider: boolean 
 };
 
 export function Sidebar() {
+  const router = useRouter();
   const { t, locale } = useI18n();
   const [collapsed, setCollapsed] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
@@ -203,7 +208,39 @@ export function Sidebar() {
   }, [showLoginOut, token]);
 
   useEffect(() => {
-    setToken(getAccessToken());
+    let session = getAuthSnapshot().session;
+    const syncIdentity = () => {
+      const current = getAuthSnapshot();
+      if (current.session !== session) {
+        session = current.session;
+        setPasswordOpen(false);
+      }
+      setToken(current.accessToken);
+    };
+    const syncVisibleIdentity = () => {
+      if (document.visibilityState === 'visible') syncIdentity();
+    };
+    let active = true;
+    const syncSharedIdentity = (event: StorageEvent) => {
+      if (!isAuthStorageEvent(event)) return;
+      void withAuthMutation(() => {
+        if (active) syncIdentity();
+      }).catch(() => {
+        if (active) syncIdentity();
+      });
+    };
+    syncIdentity();
+    window.addEventListener('storage', syncSharedIdentity);
+    window.addEventListener('focus', syncIdentity);
+    window.addEventListener('xinference-auth-change', syncIdentity);
+    document.addEventListener('visibilitychange', syncVisibleIdentity);
+    return () => {
+      active = false;
+      window.removeEventListener('storage', syncSharedIdentity);
+      window.removeEventListener('focus', syncIdentity);
+      window.removeEventListener('xinference-auth-change', syncIdentity);
+      document.removeEventListener('visibilitychange', syncVisibleIdentity);
+    };
   }, []);
 
   const navGroups = useMemo<NavGroup[]>(() => {
@@ -341,9 +378,16 @@ export function Sidebar() {
           },
           {
             path: `${XINFERENCE_GITHUB}/inference`,
-            name: t('menu.contactUs'),
+            name: 'GitHub',
             target: '_blank',
             Icon: FaGithub as IconComponent,
+            Extra: SquareArrowOutUpRight,
+          },
+          {
+            path: XINFERENCE_MODEL_API_URL,
+            name: t('cloudModelApi.menu'),
+            target: '_blank',
+            Icon: Cloud,
             Extra: SquareArrowOutUpRight,
           },
           {
@@ -462,6 +506,8 @@ export function Sidebar() {
         </nav>
       </TooltipProvider>
 
+      <OpenSourceSupport collapsed={collapsed} />
+
       {!collapsed ? (
         <div className="border-t border-border px-4 py-3">
           <div className="flex h-8 items-center justify-between gap-3">
@@ -541,8 +587,16 @@ export function Sidebar() {
           userId={Number(decodeJwtPayload(token ?? '')?.user_id)}
           forced={false}
           onCancel={() => setPasswordOpen(false)}
-          onChanged={() => {
-            removeAuthTokens();
+          onChanged={async (session) => {
+            try {
+              if (!(await removeAuthTokens({ session }, 'session'))) return;
+            } catch {
+              // Cleanup can fail after the server commits. Recover only this login.
+              if (getAuthSnapshot().session === session) {
+                router.replace('/login?reauthenticate=' + encodeURIComponent(session ?? ''));
+              }
+              return;
+            }
             window.location.assign('/login');
           }}
         />

@@ -552,3 +552,16 @@ msgstr "Disconnetti il modello personalizzato tramite codice."
 #: ../../source/models/custom.rst:305
 msgid "``quantization_method``: An optional field in ``model_specs`` for an already quantized checkpoint's method; currently only ``compressed-tensors`` is supported. vLLM detects the checkpoint's quantization configuration when loading. Omit this field when quantization is performed at runtime."
 msgstr "``quantization_method``: campo facoltativo in ``model_specs`` per il metodo di un checkpoint già quantizzato; attualmente è supportato solo ``compressed-tensors``. vLLM rileva la configurazione di quantizzazione del checkpoint durante il caricamento. Omettere questo campo quando la quantizzazione viene eseguita a runtime."
+
+#: ../../source/models/custom.rst:350
+msgid ""
+"To run a custom PyTorch INT4 checkpoint with vLLM, set "
+"``\"quantization_method\": \"compressed-tensors\"`` in the corresponding "
+"``model_specs`` entry if the checkpoint uses that quantization method. "
+"Register the model JSON through the CLI or the Python client."
+msgstr ""
+"Per eseguire un checkpoint PyTorch INT4 personalizzato con vLLM, imposta "
+"``\"quantization_method\": \"compressed-tensors\"`` nella voce "
+"corrispondente di ``model_specs`` se il checkpoint usa quel metodo di "
+"quantizzazione. Registra il JSON del modello tramite la CLI o il client "
+"Python."

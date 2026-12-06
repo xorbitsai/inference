@@ -31,9 +31,10 @@ class CreateEmbeddingRequest(BaseModel):
         List[StrictInt],
         List[str],
         List[List[int]],
-        Dict[str, Any],
-        List[Dict[str, Any]],
+        # Parse mixed batches element by element so empty strings stay text.
         List[Union[str, Dict[str, Any]]],
+        # Pydantic v1 can coerce a list of two-key dicts to one dict.
+        Dict[str, Any],
     ] = Field(description="The input to embed.")
     user: Optional[str] = None
     # Truncate each input to this many tokens before encoding. Mirrors the

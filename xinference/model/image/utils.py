@@ -25,6 +25,7 @@ from ._compat import LANCZOS
 logger = logging.getLogger(__name__)
 import os
 import random
+import re
 import threading
 import time
 import uuid
@@ -32,9 +33,10 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from io import BytesIO
 from numbers import Integral
-from typing import TYPE_CHECKING, Any, List, Optional
+from typing import TYPE_CHECKING, Any, List, Optional, Tuple
 
 from ...constants import XINFERENCE_IMAGE_DIR
+from ...core.exceptions import InvalidModelRequestError
 from ...types import Image, ImageList
 
 if TYPE_CHECKING:
@@ -42,6 +44,16 @@ if TYPE_CHECKING:
 
 
 MAX_IMAGE_SEED = 2**31 - 1
+OCRIA_MODEL_NAMES = ("OCRia-1", "OCRia-nano-1")
+
+
+def parse_image_size(size: str) -> Tuple[int, int]:
+    """Parse a request ``size`` such as ``"1024*1024"`` or ``"1024x768"``."""
+    try:
+        width, height = map(int, re.split(r"[^\d]+", size))
+    except (TypeError, ValueError):
+        raise InvalidModelRequestError(f"Invalid image size: {size!r}") from None
+    return width, height
 
 
 def resolve_image_seed_list(seed: Any, n: int) -> Optional[List[int]]:
@@ -73,6 +85,18 @@ def resolve_image_seed_list(seed: Any, n: int) -> Optional[List[int]]:
 def get_model_version(
     image_model: "ImageModelFamilyV2", controlnet: Optional["ImageModelFamilyV2"]
 ) -> str:
+    from .minimax_h3 import MINIMAX_H3_IMAGE_NAME
+
+    if image_model.model_name == MINIMAX_H3_IMAGE_NAME:
+        return getattr(image_model, "cache_name", None) or image_model.model_name
+    if image_model.model_name in OCRIA_MODEL_NAMES:
+        model_format = getattr(image_model, "model_format", None)
+        if model_format:
+            parts = [image_model.model_name, image_model.model_hub, model_format]
+            quantization = getattr(image_model, "quantization", None)
+            if quantization:
+                parts.append(quantization)
+            return "--".join(parts)
     return (
         image_model.model_name
         if controlnet is None

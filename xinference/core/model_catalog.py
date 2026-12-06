@@ -19,6 +19,7 @@ import os
 import re
 import stat
 import sys
+import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -29,7 +30,12 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import requests
 from filelock import FileLock
 
-from .._model_catalog import MODEL_KINDS, model_filename, validate_model_file
+from .._model_catalog import (
+    MODEL_KINDS,
+    model_filename,
+    model_package_name,
+    validate_model_file,
+)
 
 _GITHUB_API = "https://api.github.com/repos/xorbitsai/inference"
 _GITHUB_RAW = "https://raw.githubusercontent.com/xorbitsai/inference"
@@ -77,7 +83,7 @@ def download_github_catalog(
     commit = read_json(f"{_GITHUB_API}/commits/main")["sha"]
     if not isinstance(commit, str) or not _COMMIT_SHA.fullmatch(commit):
         raise ValueError("Invalid GitHub catalog commit")
-    directory = f"xinference/model/{model_type}/models"
+    directory = f"xinference/model/{model_package_name(model_type)}/models"
 
     def read_model(filename: str) -> List[Dict[str, Any]]:
         data = read_json(f"{_GITHUB_RAW}/{commit}/{directory}/{filename}")
@@ -137,6 +143,7 @@ def store_model_catalog(
     model_name: Optional[str] = None,
     model_type: Optional[str] = None,
     reload_catalog: Optional[Callable[[], None]] = None,
+    run_reload: Optional[Callable[[Callable[[], None]], None]] = None,
     github_commit: Optional[str] = None,
 ) -> None:
     """Replace a category or merge one named model without losing other updates.
@@ -145,6 +152,14 @@ def store_model_catalog(
     variants sharing the requested name. A malformed existing file is never
     silently replaced by a partial catalog. Runtime loaders merge the resulting
     downloaded catalog with packaged built-ins using their normal rules.
+
+    ``run_reload`` executes ``reload_catalog`` when the caller cannot publish
+    registries on its own thread, for example a worker storing from a helper
+    thread. A failed reload is rolled back inside that same call, so the
+    publishing thread never runs other work against a half-published catalog.
+    It must block until the call returns and re-raise its failure, so the lock
+    keeps covering the reload and its rollback either way. If it raises before
+    the call starts, the file is restored here and a late call does nothing.
     """
     validate_catalog_model_name(model_name)
     github = github_commit is not None
@@ -220,15 +235,38 @@ def store_model_catalog(
                 os.link(path, backup)
             _replace_catalog(temporary, path)
             if reload_catalog is not None:
-                try:
-                    reload_catalog()
-                except Exception:
+                # Whoever takes this first owns the rollback: the reload once
+                # it starts, or this thread if the reload never started.
+                rollback = threading.Lock()
+
+                def restore() -> None:
                     if backup.exists():
                         _replace_catalog(backup, path)
                     else:
                         path.unlink()
-                    reload_catalog()
-                    raise
+
+                def reload_or_restore() -> None:
+                    if not rollback.acquire(blocking=False):
+                        return
+                    try:
+                        reload_catalog()
+                    except Exception:
+                        restore()
+                        reload_catalog()
+                        raise
+
+                if run_reload is None:
+                    reload_or_restore()
+                else:
+                    try:
+                        run_reload(reload_or_restore)
+                    except BaseException:
+                        # Dispatch failed or was cancelled before the reload
+                        # started, so the registries still hold the previous
+                        # catalog. Restore the file while the lock is held.
+                        if rollback.acquire(blocking=False):
+                            restore()
+                        raise
         finally:
             temporary.unlink(missing_ok=True)
             backup.unlink(missing_ok=True)
@@ -246,7 +284,7 @@ def _valid_catalog(data: Any) -> bool:
 
 def _validate_runtime_catalog(source: Any, model_type: str) -> None:
     """Use the real loaders and family schemas without publishing registries."""
-    module = import_module(f"xinference.model.{model_type.lower()}")
+    module = import_module(f"xinference.model.{model_package_name(model_type.lower())}")
     if isinstance(source, Path):
         source = str(source)
     else:

@@ -23,6 +23,9 @@
         "vae_model_revision": {
           "type": "string",
           "minLength": 1
+        },
+        "cache_name": {
+          "$ref": "common.schema.json#/$defs/name"
         }
       },
       "unevaluatedProperties": false
@@ -99,17 +102,20 @@
           "type": "string",
           "enum": [
             "PyTorch",
+            "vLLM",
             "MLX",
             "transformers",
             "diffusers",
-            "SGLang-Omni"
+            "SGLang-Omni",
+            "GGML"
           ]
         },
         "model_format": {
           "type": "string",
           "enum": [
             "pytorch",
-            "mlx"
+            "mlx",
+            "gguf"
           ]
         },
         "cache_name": {

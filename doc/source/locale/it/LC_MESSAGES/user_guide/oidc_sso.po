@@ -205,3 +205,7 @@ msgstr ""
 "Gli utenti OIDC non hanno una password locale, quindi il login con "
 "password locale e il cambio password non si applicano a loro."
 
+
+#: ../../source/user_guide/oidc_sso.rst
+msgid "OIDC login follows the shared-tab sign-out and upgrade behavior described in :ref:`browser_login_sessions`."
+msgstr "L’accesso OIDC segue le regole di disconnessione tra schede e aggiornamento descritte in :ref:`browser_login_sessions`."

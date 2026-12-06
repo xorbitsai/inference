@@ -26,8 +26,10 @@ from ..advanced.auth_service import (
     PASSWORD_MIN_LENGTH,
     AdvancedAuthService,
 )
+from ..advanced.cache import parse_expires_at
 from ..advanced.crypto import get_password_hash, verify_password
 from ..advanced.database import ApiKeyNameConflictError, ApiKeyNameRequiredError
+from ..advanced.security_routes import register_security_routes
 from ..scope_aliases import _normalize_scopes
 
 if TYPE_CHECKING:
@@ -58,7 +60,7 @@ def _refresh_key_gauges(auth: AdvancedAuthService) -> None:
             expires_at = k.get("expires_at")
             if expires_at:
                 try:
-                    if datetime.fromisoformat(expires_at) < now:
+                    if parse_expires_at(expires_at) < now:
                         expired += 1
                         continue
                 except ValueError:
@@ -842,9 +844,4 @@ def register_advanced_auth_routes(api: "RESTfulAPI") -> None:
     )
 
     # Register security/rate-limit admin routes
-    try:
-        from .security_routes import register_security_routes
-
-        register_security_routes(api)
-    except ImportError:
-        pass
+    register_security_routes(api)

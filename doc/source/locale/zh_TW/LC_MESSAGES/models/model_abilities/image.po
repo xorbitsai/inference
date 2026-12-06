@@ -505,6 +505,27 @@ msgstr "OCR API 接受圖像字節並返回 OCR 文字。"
 msgid "We can try OCR API out either via cURL, or Xinference's python client:"
 msgstr "可以透過 cURL 或 Xinference 的 Python 客戶端來嘗試 OCR API。"
 
+#: ../../source/models/model_abilities/image.rst:255
+msgid ""
+"For Ming-Image Design, set ``size`` in width-by-height order, such as "
+"``2560x1440`` for a rectangular image or ``2048x2048`` for a square "
+"image. Ming-Image-0.2-Design also returns the requested dimensions for "
+"square sizes such as ``1536x1536``, resizing from an internal resolution "
+"bucket when needed."
+msgstr ""
+"使用 Ming-Image Design 時，請按寬×高的順序設定 ``size``，例如矩形影像使用 ``2560x1440``，正方形影像使用"
+" ``2048x2048``。對於 ``1536x1536`` 等正方形尺寸，Ming-Image-0.2-Design "
+"也會回傳指定尺寸的影像，並視需要將以內部解析度級距生成的影像縮放至目標尺寸。"
+
+#: ../../source/models/model_abilities/image.rst:260
+msgid ""
+"Ming-Image Design text-to-image requests support sides from 1 to 4096 "
+"pixels, up to 4,435,968 pixels per image, and width-to-height ratios from"
+" 1:4 to 4:1."
+msgstr ""
+"Ming-Image Design 的文字生成影像請求支援每邊 1 到 4096 像素、每張影像最多 4,435,968 像素，寬高比為 1:4 "
+"到 4:1。"
+
 #~ msgid "You can find more examples of Images API in the tutorial notebook:"
 #~ msgstr "你可以在教學筆記本中找到更多 Images API 的範例。"
 
@@ -530,9 +551,21 @@ msgstr "Qwen-Image-2.1"
 msgid "Qwen-Image-2.1-Turbo"
 msgstr "Qwen-Image-2.1-Turbo"
 
-#: ../../source/models/model_abilities/image.rst
-msgid "The SGLang and vLLM engines support text-to-image only. Use ``diffusers`` for image-to-image generation."
-msgstr "SGLang 和 vLLM 引擎僅支援文字生成圖片。若要以圖片生成圖片，請使用 ``diffusers``。"
+#: ../../source/models/model_abilities/image.rst:115
+msgid "MiniMax-H3-Image"
+msgstr "MiniMax-H3-Image"
+
+#: ../../source/models/model_abilities/image.rst:124
+msgid "These engines support text-to-image generation. The ``SGLang`` engine also supports image editing for MiniMax-H3-Image. Use ``diffusers`` for editing with the other models where supported."
+msgstr "這些引擎支援文字生成圖片。 ``SGLang`` 引擎也支援使用 MiniMax-H3-Image 編輯圖片。其他支援圖片編輯的模型可使用 ``diffusers``。"
+
+#: ../../source/models/model_abilities/image.rst:140
+msgid ":ref:`MiniMax-H3-Image <models_builtin_minimax-h3-image>` supports text-to-image generation and editing with up to 16 ordered reference images on ``SGLang``. This engine requires ``sglang[diffusion]>=1.0.0,<2``. PyPI provides SGLang 1.0.0 Linux wheels for CPython 3.11 through 3.13. On ARM64, installing the diffusion extra builds ``xatlas`` from source and needs a C++ compiler. The ``vLLM`` engine supports text-to-image generation with ``vllm-omni==0.34.*`` and ``vllm==0.34.*``."
+msgstr ":ref:`MiniMax-H3-Image <models_builtin_minimax-h3-image>` 在 ``SGLang`` 上支援文字生成圖片與圖片編輯，編輯時最多可依序提供 16 張參考圖片。此引擎需要 ``sglang[diffusion]>=1.0.0,<2``。PyPI 提供適用於 CPython 3.11 至 3.13 的 SGLang 1.0.0 Linux wheel。在 ARM64 上安裝 diffusion extra 時，需要使用 C++ 編譯器從原始碼建置 ``xatlas``。 ``vLLM`` 引擎透過 ``vllm-omni==0.34.*`` 和 ``vllm==0.34.*`` 支援文字生成圖片。"
+
+#: ../../source/models/model_abilities/image.rst:148
+msgid "Both engines use the native checkpoint from Hugging Face (``main``) or ModelScope (``master``). Generation uses six distilled steps with guidance scale 1. The SGLang sampler does not accept negative prompts. Each output in a multi-image response is generated in a separate engine request."
+msgstr "兩個引擎皆使用 Hugging Face（``main``）或 ModelScope（``master``）的原生檢查點。生成採用六步蒸餾取樣，引導係數為 1。SGLang 取樣器不支援負面提示詞。回傳多張圖片時，每張圖片會透過一次獨立的引擎請求生成。"
 
 #: ../../source/models/model_abilities/image.rst:425
 msgid "Qwen-Image-Edit-2511"
@@ -559,3 +592,63 @@ msgstr ""
 
 msgid "By default, Xinference installs the engine dependencies in a per-model virtual environment. For manual installs of Qwen-Image-2.1 or Qwen-Image-2.1-Turbo, use ``pip install 'sglang[diffusion]>=0.5.21,<0.6'`` for SGLang or ``pip install 'vllm-omni==0.32.*' 'vllm==0.32.*'`` for vLLM. Select the engine at launch with ``--model-engine``."
 msgstr "Xinference 預設在每個模型的虛擬環境中安裝引擎相依套件。若要為 Qwen-Image-2.1 或 Qwen-Image-2.1-Turbo 手動安裝引擎，SGLang 使用 ``pip install 'sglang[diffusion]>=0.5.21,<0.6'``，vLLM 使用 ``pip install 'vllm-omni==0.32.*' 'vllm==0.32.*'``。啟動時使用 ``--model-engine`` 選擇引擎。"
+
+#: ../../source/models/model_abilities/image.rst:517
+msgid "OCRia-1 and OCRia-nano-1"
+msgstr "OCRia-1 和 OCRia-nano-1"
+
+#: ../../source/models/model_abilities/image.rst:519
+msgid ":ref:`OCRia-1 <models_builtin_ocria-1>` runs on Transformers 5.3 or later. It uses the checkpoint's official system prompt and returns Markdown with HTML tables and LaTeX formulas. :ref:`OCRia-nano-1 <models_builtin_ocria-nano-1>` uses LiteParse with ONNX Runtime on CPU and returns Markdown with structured tables."
+msgstr ":ref:`OCRia-1 <models_builtin_ocria-1>` 可在 Transformers 5.3 或更新版本上執行。它使用檢查點附帶的官方系統提示詞，傳回含 HTML 表格與 LaTeX 公式的 Markdown。 :ref:`OCRia-nano-1 <models_builtin_ocria-nano-1>` 在 CPU 上透過 LiteParse 與 ONNX Runtime 執行，傳回含結構化表格的 Markdown。"
+
+#: ../../source/models/model_abilities/image.rst:524
+msgid "Launch either model from ModelScope, or omit ``--download_hub modelscope`` to use the configured default hub::"
+msgstr "可從 ModelScope 啟動任一模型。省略 ``--download_hub modelscope`` 時，會使用已設定的預設模型來源。 ::"
+
+#: ../../source/models/model_abilities/image.rst:530
+msgid "To run OCRia-1 with Transformers on CPU, set ``--device cpu`` and keep its default FP32 dtype::"
+msgstr "使用 Transformers 在 CPU 上執行 OCRia-1 時，請設定 ``--device cpu`` 並保留預設的 FP32 資料型別。 ::"
+
+#: ../../source/models/model_abilities/image.rst:535
+msgid "OCRia-1 also runs on llama.cpp with the official ``Q8_0`` and ``BF16`` GGUF checkpoints. ``Q8_0`` is the default when you select llama.cpp. Xinference caches the selected checkpoint, the shared vision projector, and the official ``prompt.txt``. The GGUF path accepts the same image and PDF requests and returns Markdown, HTML tables, and formulas. To run it on CPU, set ``--device cpu``::"
+msgstr "OCRia-1 也可使用 llama.cpp 執行官方 ``Q8_0`` 與 ``BF16`` GGUF 檢查點。選擇 llama.cpp 時，預設值為 ``Q8_0``。Xinference 會快取選定的檢查點、共用的視覺投影器與官方 ``prompt.txt``。GGUF 版本接受相同的圖片與 PDF 請求，並傳回 Markdown、HTML 表格與公式。在 CPU 上執行時，請設定 ``--device cpu``。 ::"
+
+#: ../../source/models/model_abilities/image.rst:544
+msgid "Add ``--download_hub modelscope`` to select the ModelScope GGUF repository. When model virtual environments are disabled, install ``xllamacpp==2026.11.12815`` for the llama.cpp engine. For a local checkpoint, keep the official vision projector and ``prompt.txt`` alongside the GGUF file."
+msgstr "加上 ``--download_hub modelscope`` 可選擇 ModelScope 的 GGUF 儲存庫。停用模型虛擬環境時，請為 llama.cpp 引擎安裝 ``xllamacpp==2026.11.12815``。載入本機檢查點時，請將官方視覺投影器與 ``prompt.txt`` 放在 GGUF 檔案所在的目錄。"
+
+#: ../../source/models/model_abilities/image.rst:549
+msgid "When model virtual environments are disabled, install ``transformers>=5.3,<6`` and a matching PyTorch and Torchvision for OCRia-1, or ``liteparse==2.21.4`` and ``onnxruntime>=1.24.3,<2`` for OCRia-nano-1 on Python 3.11 or later. On Python 3.10 or a platform without a compatible wheel, install LiteParse and set ``ORT_DYLIB_PATH`` to the official CPU ONNX Runtime shared library (1.24.3 or later), including when using a model virtual environment."
+msgstr "停用模型虛擬環境時，請為 OCRia-1 安裝 ``transformers>=5.3,<6`` 與相容的 PyTorch 和 Torchvision。在 Python 3.11 或更新版本執行 OCRia-nano-1 時，請安裝 ``liteparse==2.21.4`` 與 ``onnxruntime>=1.24.3,<2``。在 Python 3.10 或沒有相容 wheel 的平台上，請安裝 LiteParse，並將 ``ORT_DYLIB_PATH`` 設為官方 CPU 版 ONNX Runtime 共用程式庫（1.24.3 或更新版本）的路徑。使用模型虛擬環境時也同樣適用。"
+
+#: ../../source/models/model_abilities/image.rst:556
+msgid "Xinference downloads and caches the checkpoint from the selected hub. Both models accept images and scanned PDFs at ``/v1/images/ocr``. Xinference sends each PDF page to the model as a separate image and joins the results in page order. Install ``pypdfium2`` in the API server environment for PDF uploads."
+msgstr "Xinference 會從選定的模型來源下載並快取檢查點。兩款模型都可透過 ``/v1/images/ocr`` 接收圖片與掃描版 PDF。Xinference 會將 PDF 每一頁當成獨立圖片交給模型，再依頁序合併結果。上傳 PDF 須在 API 伺服器環境安裝 ``pypdfium2``。"
+
+#: ../../source/models/model_abilities/image.rst:621
+msgid "Unlimited-OCR-2 with SGLang"
+msgstr "使用 SGLang 執行 Unlimited-OCR-2"
+
+#: ../../source/models/model_abilities/image.rst:623
+msgid "Select the ``sglang`` engine to run :ref:`Unlimited-OCR-2 <models_builtin_unlimited-ocr-2>` with the native DASH attention backend in SGLang 1.0.0. The published wheels target Linux x86_64 and aarch64 with glibc 2.34 or newer and CPython 3.11 through 3.13. The NVIDIA installation requires a CUDA 13-compatible driver and CUDA Toolkit 13.0 or newer. Enable per-model virtual environments to install the SGLang engine and its CUDA dependencies alongside the other OCR engines."
+msgstr "選取 ``sglang`` 引擎，使用 SGLang 1.0.0 的原生 DASH 注意力後端執行 :ref:`Unlimited-OCR-2 <models_builtin_unlimited-ocr-2>`。已發布的 wheel 適用於 Linux x86_64 與 aarch64，需要 glibc 2.34 或更新版本以及 CPython 3.11 至 3.13。在 NVIDIA 環境中安裝需要與 CUDA 13 相容的驅動程式和 CUDA Toolkit 13.0 或更新版本。啟用各模型的獨立虛擬環境，即可安裝 SGLang 引擎及其 CUDA 相依套件，並與其他 OCR 引擎共存。"
+
+#: ../../source/models/model_abilities/image.rst:632
+msgid "The SGLang environment uses PyTorch 2.14.1, Torchvision 0.29.1, Transformers 5.19.0, Tokenizers 0.23.2, SGLang Kernel 0.4.11, and FlashInfer Python 0.7.4. The NumPy and pandas bounds keep the environment compatible with packages inherited from the worker."
+msgstr "SGLang 環境使用 PyTorch 2.14.1、Torchvision 0.29.1、Transformers 5.19.0、Tokenizers 0.23.2、SGLang Kernel 0.4.11 及 FlashInfer Python 0.7.4。NumPy 和 pandas 的版本範圍能確保與從 worker 繼承的套件相容。"
+
+#: ../../source/models/model_abilities/image.rst:637
+msgid "For example, download from ModelScope and launch with SGLang::"
+msgstr "例如，從 ModelScope 下載並使用 SGLang 啟動::"
+
+#: ../../source/models/model_abilities/image.rst:641
+msgid "Use the OCR API shown above. The response contains OCR text with its native ``<PAGE>`` and ``<BLOCK>`` markers. Save the returned text on the client. For PDF uploads, install ``pypdfium2`` in the API service environment. Xinference rasterizes and recognizes PDF pages individually and returns their text in page order."
+msgstr "使用上文介紹的 OCR API。回應包含帶有原生 ``<PAGE>`` 和 ``<BLOCK>`` 標記的 OCR 文字。請在用戶端儲存傳回的文字。若要上傳 PDF，請在 API 服務環境中安裝 ``pypdfium2``。Xinference 會逐頁將 PDF 渲染成影像並辨識，依頁面順序傳回文字。"
+
+#: ../../source/models/model_abilities/image.rst:647
+msgid "The adapter uses ``model_size=\"gundam\"`` for a single image and ``model_size=\"base\"`` for a list of page images by default. Set ``model_size`` to ``tiny``, ``small``, ``base``, ``large``, or ``gundam`` to select the image geometry. ``crop_mode=True`` or ``crop_mode=False`` selects ``gundam`` or ``base``, respectively."
+msgstr "對於單張影像，配接器預設使用 ``model_size=\"gundam\"``，對於頁面影像清單則預設使用 ``model_size=\"base\"``。將 ``model_size`` 設為 ``tiny``、``small``、``base``、``large`` 或 ``gundam`` 以選擇影像處理規格。``crop_mode=True`` 對應 ``gundam``，``crop_mode=False`` 對應 ``base``。"
+
+#: ../../source/models/model_abilities/image.rst:653
+msgid "``max_new_tokens`` and ``max_tokens`` set the total output budget, which defaults to 8192 tokens per input page. The launch option ``uocr_max_page_tokens`` defaults to 20000 and can be reduced for a request using ``max_page_tokens``. Document inference uses the whole document by default. Launch with ``uocr_doc_split=True`` to enable SGLang's page-window processing for longer page lists. Page-window processing requires a single data-parallel rank. SGLang rejects speculative decoding, pipeline parallelism, and disaggregated prefill/decode for this model."
+msgstr "``max_new_tokens`` 和 ``max_tokens`` 設定總輸出 token 上限，預設為每個輸入頁面 8192 個 token。啟動選項 ``uocr_max_page_tokens`` 預設為 20000，可使用 ``max_page_tokens`` 針對單次請求調低該上限。預設會對整份文件進行推論。若頁面清單較長，可在啟動時設定 ``uocr_doc_split=True`` 來啟用 SGLang 的頁面視窗處理。頁面視窗處理要求資料平行 rank 數量為 1。SGLang 在此模型上不支援推測解碼、管線平行或分離式預填充與解碼。"

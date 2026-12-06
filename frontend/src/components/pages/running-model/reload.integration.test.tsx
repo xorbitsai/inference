@@ -165,13 +165,13 @@ for (const overrides of [
 it('keeps reload polling scheduled when the list rerenders', async (context) => {
   const get = request.get;
   let statusReads = 0;
-  request.get = async <T,>(url: string) => {
+  request.get = (async (url: string) => {
     if (url.endsWith('/reload')) {
       statusReads++;
-      return { status: statusReads === 1 ? 'reloading' : 'ready' } as T;
+      return { status: statusReads === 1 ? 'reloading' : 'ready' };
     }
-    return get<T>(url);
-  };
+    return get(url);
+  }) as typeof request.get;
   await act(async () => root.render(<RunningModel />));
   context.mock.timers.enable({ apis: ['setTimeout'] });
   await act(async () => reconfigureButton()!.click());

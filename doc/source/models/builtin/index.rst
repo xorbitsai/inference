@@ -12,5 +12,7 @@ Builtin Models
    image/index
    audio/index
    rerank/index
+   decision/index
    video/index
    world/index
+   3d/index

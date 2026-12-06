@@ -47,6 +47,7 @@ def configure_xavier(model, model_path, model_config, cache_config, n_worker):
     from mlx_lm.models.cache import KVCache, make_prompt_cache
     from packaging.version import Version
 
+    # The Metal worker owns all cache layers before publishing a page to Xavier.
     if (
         n_worker != 1
         or model_config.get("max_kv_size")

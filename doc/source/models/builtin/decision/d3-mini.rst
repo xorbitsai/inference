@@ -1,0 +1,11 @@
+.. _models_decision_d3-mini:
+
+d3-mini
+========
+
+d3-mini answers choice, yes/no, and score questions about text and up to one image through System One.
+
+
+* vLLM, MLX (pytorch, none): `vllm-sr/d3-mini <https://huggingface.co/vllm-sr/d3-mini>`_
+
+* vLLM (pytorch, fp8-online): `vllm-sr/d3-mini <https://huggingface.co/vllm-sr/d3-mini>`_

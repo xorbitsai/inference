@@ -15,7 +15,6 @@
 import contextlib
 import gc
 import logging
-import re
 from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -24,7 +23,7 @@ from PIL import Image
 from ....types import LoRA
 from ....utils import dependency_import_guard
 from ..sdapi import SDAPIDiffusionModelMixin
-from ..utils import handle_image_result, resolve_image_seed_list
+from ..utils import handle_image_result, parse_image_size, resolve_image_seed_list
 
 if TYPE_CHECKING:
     from ....core.progress_tracker import Progressor
@@ -146,7 +145,7 @@ class MLXDiffusionModel(SDAPIDiffusionModelMixin):
         import mlx.core as mx
 
         flux = self._model
-        width, height = map(int, re.split(r"[^\d]+", size))
+        width, height = parse_image_size(size)
         seeds = resolve_image_seed_list(kwargs.get("seed"), n)
         if seeds is not None:
             data = []

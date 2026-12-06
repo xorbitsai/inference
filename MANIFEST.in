@@ -39,3 +39,5 @@ prune READMES
 exclude .* *.yaml *.yml
 # Built-in Token Router assets include audited source metadata and licenses.
 recursive-include xinference/router/tokenizer_assets *.py *.json *.txt
+# Keep any local copy of the Hunyuan3D runtime out of release artifacts.
+prune xinference/thirdparty/hunyuan3d_2_1

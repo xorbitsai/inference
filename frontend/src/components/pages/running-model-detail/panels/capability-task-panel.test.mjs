@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import test from 'node:test';
 import { runInThisContext } from 'node:vm';
 import React, { act } from 'react';
-import { createRoot } from 'react-dom/client';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { JSDOM } from 'jsdom';
 import ts from 'typescript';
 
@@ -61,18 +61,184 @@ test('image and video requests apply the selected Lightning mode and its step de
   }
 });
 
+test('Try API generates Python and Java payloads with the expected JSON field types', (t) => {
+  const Module = require('node:module');
+  const drawerPath = require.resolve('../components/try-api-drawer.tsx');
+  const originalRequire = Module.prototype.require;
+  const previousCssLoader = require.extensions['.css'];
+  const passThrough = ({ children }) => children;
+  const empty = () => null;
+  let language = 'python';
+  let code;
+  const mocks = {
+    react: { ...React, useState: () => [language, empty] },
+    'next/navigation': { useRouter: () => ({}) },
+    '@/hooks/use-menu-auth': { useMenuAuth: () => ({ canAccessKeysPage: true }) },
+    '@/contexts/i18n-context': { useI18n: () => ({ t: (key) => key }) },
+    '@/components/ui/sheet': {
+      Sheet: passThrough,
+      SheetClose: passThrough,
+      SheetContent: passThrough,
+      SheetDescription: passThrough,
+      SheetHeader: passThrough,
+      SheetTitle: passThrough,
+    },
+    '@/components/ui/tabs': {
+      Tabs: passThrough,
+      TabsContent: passThrough,
+      TabsList: empty,
+      TabsTrigger: empty,
+    },
+    '@/components/ui/json-syntax-highlighter': {
+      JSONSyntaxHighlighter: (props) => {
+        code = props.code;
+        return null;
+      },
+    },
+  };
+  Module.prototype.require = function (id) {
+    return this.filename === drawerPath && Object.hasOwn(mocks, id)
+      ? mocks[id]
+      : originalRequire.call(this, id);
+  };
+  require.extensions['.css'] = empty;
+  t.after(() => {
+    Module.prototype.require = originalRequire;
+    if (previousCssLoader) require.extensions['.css'] = previousCssLoader;
+    else delete require.extensions['.css'];
+    delete require.cache[drawerPath];
+  });
+
+  const { getTryApiAbility, TryApiDrawer } = require(drawerPath);
+  const distilled = { width: 960, height: 544, num_frames: 121, fps: 24, seed: 11 };
+  const phaiDefaults = { ...distilled, width: 768, height: 512 };
+  const phaiModels = [
+    ['Phai-M1-distilled', phaiDefaults],
+    ['Phai-M1-dev', { ...phaiDefaults, num_inference_steps: 30, guidance_scale: 3 }],
+  ];
+  const otherVideo = {
+    width: 512,
+    height: 512,
+    num_frames: 16,
+    fps: 8,
+    num_inference_steps: 25,
+    guidance_scale: 7.5,
+    seed: 11,
+  };
+  for (const [ability, endpoint, files] of [
+    ['text2video', '/v1/video/generations', []],
+    ['image2video', '/v1/video/generations/image', ['image']],
+    ['firstlastframe2video', '/v1/video/generations/flf', ['first_frame', 'last_frame']],
+  ]) {
+    for (const [modelName, expected] of [
+      ['LTX-2.5', distilled],
+      ['LTX-2.5-Dev', { ...distilled, num_inference_steps: 30, guidance_scale: 3 }],
+      ...(ability === 'firstlastframe2video' ? [] : phaiModels),
+      ['Wan2.2-A14B', otherVideo],
+    ]) {
+      code = undefined;
+      renderToStaticMarkup(
+        React.createElement(TryApiDrawer, {
+          open: true,
+          ability,
+          modelName,
+          modelUid: 'custom-video-uid',
+          onOpenChange: empty,
+        })
+      );
+      assert.ok(code.includes(`${endpoint}"`));
+      assert.ok(code.includes('"model": "custom-video-uid"'));
+      assert.ok(code.includes(files.length ? 'data=data, files=files' : 'json=data'));
+      for (const file of files) assert.ok(code.includes(`"${file}": open(`));
+      const kwargs = code.match(/^\s*"kwargs": json\.dumps\((.*)\),/m);
+      assert.ok(kwargs, `${ability}: ${modelName} should include generation kwargs`);
+      assert.deepEqual(JSON.parse(kwargs[1]), expected, `${ability}: ${modelName}`);
+    }
+  }
+
+  assert.equal(getTryApiAbility(['vision', 'decision']), 'decision');
+  assert.equal(getTryApiAbility(['decision', 'chat']), 'chat');
+  code = undefined;
+  renderToStaticMarkup(
+    React.createElement(TryApiDrawer, {
+      open: true,
+      ability: 'decision',
+      modelUid: 'decision-uid',
+      onOpenChange: empty,
+    })
+  );
+  assert.match(code, /\/v1\/systemone"/);
+  assert.match(code, /"model": "decision-uid"/);
+  assert.match(code, /"state": "My order was charged twice\./);
+  assert.match(code, /"questions": \{[\s\S]*"type": "choice"/);
+  assert.match(code, /"type": "noul"/);
+  assert.match(code, /"type": "score"/);
+  assert.match(code, /"billing",\s*"shipping"/);
+  assert.match(code, /json=data/);
+
+  language = 'java';
+  const renderJava = (ability) => {
+    code = undefined;
+    renderToStaticMarkup(
+      React.createElement(TryApiDrawer, {
+        open: true,
+        ability,
+        modelUid: 'decision-uid',
+        onOpenChange: empty,
+      })
+    );
+    return code;
+  };
+  const javaDecision = renderJava('decision');
+  const questions = javaDecision.match(
+    /^data\.put\("questions", objectMapper\.readValue\(("(?:\\.|[^"\\])*"), Object\.class\)\);$/m
+  );
+  assert.ok(questions);
+  const payload = JSON.parse(JSON.parse(questions[1]));
+  assert.deepEqual(payload.team.criteria, ['billing', 'shipping']);
+  assert.equal(payload.refund.type, 'noul');
+  assert.equal(payload.urgency.type, 'score');
+  assert.match(
+    javaDecision,
+    /HttpClient\.newBuilder\(\)\.version\(HttpClient\.Version\.HTTP_1_1\)/
+  );
+
+  const kwargs = renderJava('text2image').match(/^data\.put\("kwargs", ("(?:\\.|[^"\\])*")\);/m);
+  assert.ok(kwargs);
+  assert.deepEqual(JSON.parse(JSON.parse(kwargs[1])), {
+    guidance_scale: 7.5,
+    num_inference_steps: 25,
+    seed: [11],
+  });
+});
+
 function mountTestDom(t) {
-  const dom = new JSDOM('<div id="root"></div>');
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', {
+    url: 'http://localhost',
+    pretendToBeVisual: true,
+  });
   const previous = {};
   for (const [key, value] of Object.entries({
     window: dom.window,
     document: dom.window.document,
+    navigator: dom.window.navigator,
+    sessionStorage: dom.window.sessionStorage,
+    Element: dom.window.Element,
+    HTMLElement: dom.window.HTMLElement,
     Event: dom.window.Event,
+    getComputedStyle: dom.window.getComputedStyle,
+    requestAnimationFrame: dom.window.requestAnimationFrame,
+    cancelAnimationFrame: dom.window.cancelAnimationFrame,
+    ResizeObserver: class {
+      observe() {}
+      unobserve() {}
+    },
     IS_REACT_ACT_ENVIRONMENT: true,
   })) {
     previous[key] = Object.getOwnPropertyDescriptor(globalThis, key);
     Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
   }
+  const { createRoot } = require('react-dom/client');
   const root = createRoot(document.getElementById('root'));
   t.after(async () => {
     await act(async () => root.unmount());
@@ -84,6 +250,787 @@ function mountTestDom(t) {
   });
   return { dom, root };
 }
+
+test('video forms apply variant defaults and omit fixed sampling controls', async (t) => {
+  const { dom, root } = mountTestDom(t);
+  const previousCssLoader = require.extensions['.css'];
+  require.extensions['.css'] = () => {};
+  t.after(() => {
+    if (previousCssLoader) require.extensions['.css'] = previousCssLoader;
+    else delete require.extensions['.css'];
+  });
+  const { I18nProvider } = require('@/contexts/i18n-context');
+  const request = require('@/lib/request').default;
+  const { CAPABILITY_CONFIGS } = require('../capability-config.tsx');
+  const CapabilityTaskPanel = require('./capability-task-panel.tsx').default;
+  const post = t.mock.method(request, 'post', async () => ({ data: [] }));
+  const file = new File(['image'], 'frame.png', { type: 'image/png' });
+  const ltxDefaults = { width: 960, height: 544, num_frames: 121, fps: 24, seed: -1 };
+  const phaiDefaults = { ...ltxDefaults, width: 768, height: 512 };
+  const phaiModels = [
+    ['Phai-M1-dev', { ...phaiDefaults, num_inference_steps: 30, guidance_scale: 3 }],
+    ['Phai-M1-distilled', phaiDefaults],
+  ];
+
+  for (const [ability, uploadFields] of [
+    ['text2video', []],
+    ['image2video', ['image']],
+    ['firstlastframe2video', ['first_frame', 'last_frame']],
+  ]) {
+    const { formPanel: VideoPanel, ...capability } = CAPABILITY_CONFIGS[ability];
+    let form;
+    const config = {
+      ...capability,
+      formPanel: (props) => {
+        form = props.form;
+        return React.createElement(VideoPanel, props);
+      },
+    };
+
+    for (const [model_name, expectedKwargs] of [
+      [
+        'Wan2.2',
+        {
+          width: 512,
+          height: 512,
+          num_frames: 16,
+          fps: 8,
+          num_inference_steps: 25,
+          guidance_scale: 7.5,
+          seed: -1,
+        },
+      ],
+      ['LTX-2.5-Dev', { ...ltxDefaults, num_inference_steps: 30, guidance_scale: 3 }],
+      ['LTX-2.5', ltxDefaults],
+      ...(ability === 'firstlastframe2video' ? [] : phaiModels),
+    ]) {
+      await act(async () => {
+        root.render(
+          React.createElement(
+            I18nProvider,
+            null,
+            React.createElement(CapabilityTaskPanel, {
+              key: ability,
+              config,
+              model: { model_name, model_type: 'video' },
+              modelUid: 'video-uid',
+            })
+          )
+        );
+      });
+      await act(async () => {
+        form.setFieldValue('prompt', 'A cat in a garden');
+        for (const field of uploadFields) {
+          form.setFieldValue(field, [{ file }]);
+        }
+      });
+      const submitAndAssert = async () => {
+        await act(async () => {
+          document
+            .querySelector('form')
+            .dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+        });
+        assert.equal(post.mock.callCount(), 1, `${ability}: ${model_name}`);
+        const [endpoint, body] = post.mock.calls[0].arguments;
+        post.mock.resetCalls();
+        assert.equal(endpoint, capability.requestApi);
+        assert.equal(body instanceof FormData, uploadFields.length > 0);
+        for (const field of uploadFields) assert.equal(await body.get(field).text(), 'image');
+        const { request_id, ...kwargs } = JSON.parse(
+          body instanceof FormData ? body.get('kwargs') : body.kwargs
+        );
+        assert.match(request_id, /^request-/);
+        assert.deepEqual(kwargs, expectedKwargs, `${ability}: ${model_name}`);
+      };
+      await submitAndAssert();
+
+      if (!Object.hasOwn(expectedKwargs, 'num_inference_steps')) {
+        assert.equal(form.hasFieldValue('num_inference_steps'), false);
+        assert.equal(form.hasFieldValue('guidance_scale'), false);
+        await act(async () =>
+          form.setFieldsValue({ num_inference_steps: 25, guidance_scale: 7.5 })
+        );
+        await submitAndAssert();
+      }
+    }
+  }
+});
+
+test('running Decision model detail submits to System One and displays the decision', async (t) => {
+  const { dom, root } = mountTestDom(t);
+  const previousCssLoader = require.extensions['.css'];
+  require.extensions['.css'] = () => {};
+  t.after(() => {
+    if (previousCssLoader) require.extensions['.css'] = previousCssLoader;
+    else delete require.extensions['.css'];
+  });
+  const { AppRouterContext } = require('next/dist/shared/lib/app-router-context.shared-runtime');
+  const { GlobalProvider } = require('@/contexts/global-context');
+  const { I18nProvider } = require('@/contexts/i18n-context');
+  const RunningModelDetail = require('../index.tsx').default;
+  const request = require('@/lib/request').default;
+  t.mock.method(request, 'get', async () => ({
+    model_name: 'd3-nano',
+    model_type: 'decision',
+    model_ability: ['vision', 'decision'],
+  }));
+  const post = t.mock.method(request, 'post', async () => ({
+    answers: {
+      team: { type: 'choice', choice: 'billing', probabilities: { billing: 0.8, shipping: 0.2 } },
+    },
+  }));
+  await act(async () => {
+    root.render(
+      React.createElement(
+        AppRouterContext.Provider,
+        { value: {} },
+        React.createElement(
+          GlobalProvider,
+          { initClusterAuth: { auth: false } },
+          React.createElement(
+            I18nProvider,
+            null,
+            React.createElement(RunningModelDetail, {
+              modelUid: 'decision-uid',
+            })
+          )
+        )
+      )
+    );
+  });
+  assert.equal(
+    document.querySelector('input[type="file"]').accept,
+    'image/png,image/jpeg,image/webp'
+  );
+  assert.equal(document.querySelector('h2').textContent, 'Decision');
+  const state = document.querySelector('textarea[aria-label="State"]');
+  const questionName = document.querySelector('input[aria-label="Question name"]');
+  const instructions = document.querySelector('textarea[aria-label="Instructions"]');
+  const options = document.querySelector('textarea[aria-label="Options"]');
+  const filledFields = [
+    [state, 'Where is my order?'],
+    [questionName, 'team'],
+    [instructions, 'Which team should handle this request?'],
+    [options, 'billing\nshipping'],
+  ];
+  for (const [field] of filledFields) assert.equal(field.value, '');
+  const submit = () =>
+    act(async () => {
+      document
+        .querySelector('form')
+        .dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    });
+  await submit();
+  assert.equal(post.mock.callCount(), 0);
+  await act(async () => {
+    for (const [field, value] of filledFields) {
+      const setValue = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value').set;
+      setValue.call(field, value);
+      field.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    }
+  });
+  await submit();
+  assert.equal(post.mock.callCount(), 1);
+  const [endpoint, payload] = post.mock.calls[0].arguments;
+  assert.equal(endpoint, '/v1/systemone');
+  assert.equal(payload.model, 'decision-uid');
+  assert.equal(payload.state, 'Where is my order?');
+  assert.deepEqual(payload.questions.team.criteria, ['billing', 'shipping']);
+  assert.equal('images' in payload, false);
+  const answer = Array.from(document.querySelectorAll('section > h3')).find(
+    (heading) => heading.textContent === 'team'
+  );
+  assert.equal(answer?.nextElementSibling.textContent, 'billing');
+  const add = Array.from(document.querySelectorAll('button')).find(
+    (button) => button.textContent === 'Add question'
+  );
+  await act(async () => add.click());
+  for (const label of ['Question name', 'Instructions', 'Options']) {
+    const fields = document.querySelectorAll(`[aria-label="${label}"]`);
+    assert.equal(fields.length, 2);
+    assert.equal(fields[1].value, '');
+  }
+  await act(async () => document.querySelector('button[aria-label="Reset"]').click());
+  for (const [field] of filledFields) assert.equal(field.value, '');
+
+  const json = Array.from(document.querySelectorAll('[role="radio"]')).find(
+    (option) => option.textContent === 'JSON'
+  );
+  await act(async () => json.click());
+  await submit();
+  assert.match(document.body.textContent, /Enter a JSON object or array/);
+  const loadExample = Array.from(document.querySelectorAll('button')).find(
+    (button) => button.textContent === 'Load example'
+  );
+  await act(async () => loadExample.click());
+  assert.doesNotMatch(document.body.textContent, /Enter a JSON object or array/);
+  assert.match(state.value, /My order was charged twice/);
+  assert.deepEqual(
+    Array.from(
+      document.querySelectorAll('input[aria-label="Question name"]'),
+      (field) => field.value
+    ),
+    ['team', 'refund', 'urgency']
+  );
+  assert.equal(post.mock.callCount(), 1);
+  await submit();
+  assert.equal(post.mock.callCount(), 2);
+  assert.deepEqual(
+    Object.values(post.mock.calls[1].arguments[1].questions).map((question) => question.type),
+    ['choice', 'noul', 'score']
+  );
+});
+
+test('running 3D model detail previews the mesh below the Results header and download menu', async (t) => {
+  const { dom, root } = mountTestDom(t);
+  dom.window.customElements.define('model-viewer', class extends dom.window.HTMLElement {});
+  const previousCssLoader = require.extensions['.css'];
+  require.extensions['.css'] = () => {};
+  t.after(() => {
+    if (previousCssLoader) require.extensions['.css'] = previousCssLoader;
+    else delete require.extensions['.css'];
+  });
+  const { AppRouterContext } = require('next/dist/shared/lib/app-router-context.shared-runtime');
+  const { GlobalProvider } = require('@/contexts/global-context');
+  const { I18nProvider } = require('@/contexts/i18n-context');
+  const RunningModelDetail = require('../index.tsx').default;
+  const request = require('@/lib/request').default;
+  const get = t.mock.method(request, 'get', async () => ({
+    model_name: 'example-3d',
+    model_type: '3d',
+    model_ability: ['image_to_mesh'],
+    supports_mesh_texture: true,
+  }));
+  const glb = new Blob(['glTF'], { type: 'model/gltf-binary' });
+  const post = t.mock.method(request, 'post', async () => glb);
+  const createUrl = t.mock.method(URL, 'createObjectURL');
+  const revokeUrl = t.mock.method(URL, 'revokeObjectURL');
+  await act(async () => {
+    root.render(
+      React.createElement(
+        AppRouterContext.Provider,
+        { value: {} },
+        React.createElement(
+          GlobalProvider,
+          { initClusterAuth: { auth: false } },
+          React.createElement(
+            I18nProvider,
+            null,
+            React.createElement(RunningModelDetail, { modelUid: 'mesh-uid' })
+          )
+        )
+      )
+    );
+  });
+  assert.equal(get.mock.calls[0].arguments[0], '/v1/models/mesh-uid');
+  assert.doesNotMatch(document.body.textContent, /No supported interactive capability/);
+  assert.match(document.body.textContent, /Image to 3D Mesh/);
+  const [whiteMesh, texturedMesh] = document.querySelectorAll('[role="radiogroup"] [role="radio"]');
+  assert.equal(whiteMesh.textContent, 'White mesh');
+  assert.equal(whiteMesh.getAttribute('aria-checked'), 'true');
+  assert.equal(texturedMesh.textContent, 'Textured mesh');
+  assert.equal(texturedMesh.getAttribute('aria-checked'), 'false');
+  assert.equal(document.querySelector('model-viewer'), null);
+  assert.equal(document.querySelector('a[download="mesh.glb"]'), null);
+  const upload = document.querySelector('input[type="file"]');
+  assert.equal(upload.getAttribute('accept'), 'image/*');
+  await act(async () => {
+    Object.defineProperty(upload, 'files', {
+      value: [new File(['reference'], 'reference.png', { type: 'image/png' })],
+    });
+    upload.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+  });
+  const setValue = Object.getOwnPropertyDescriptor(
+    dom.window.HTMLInputElement.prototype,
+    'value'
+  ).set;
+  await act(async () => {
+    for (const [selector, value] of [
+      ['input[type="number"][min="-1"]', '0'],
+      ['input[type="number"][max="50"]', '12'],
+    ]) {
+      const input = document.querySelector(selector);
+      setValue.call(input, value);
+      input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    }
+  });
+  const submit = () =>
+    act(async () => {
+      document
+        .querySelector('form')
+        .dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    });
+  await submit();
+
+  assert.equal(post.mock.callCount(), 1);
+  const [endpoint, body, options] = post.mock.calls[0].arguments;
+  assert.equal(endpoint, '/v1/meshes/generations');
+  assert.equal(body.get('model'), 'mesh-uid');
+  assert.equal(await body.get('image').text(), 'reference');
+  assert.equal(body.get('seed'), '0');
+  assert.equal(body.get('num_inference_steps'), '12');
+  assert.equal(body.has('textured'), false);
+  assert.match(body.get('request_id'), /^request-/);
+  assert.equal(options.responseType, 'blob');
+  const resultTitle = [...document.querySelectorAll('h3')].find(
+    (heading) => heading.textContent === 'Results'
+  );
+  assert.ok(resultTitle);
+  const resultHeader = resultTitle.closest('header');
+  const resultSection = resultTitle.closest('section');
+  const buttons = resultHeader.querySelectorAll('button');
+  assert.equal(buttons.length, 1);
+  const [downloadButton] = buttons;
+  assert.equal(downloadButton.textContent, 'Download');
+  assert.equal(downloadButton.getAttribute('aria-haspopup'), 'menu');
+  assert.equal(resultHeader.querySelector('a[download]'), null);
+  const glbUrls = createUrl.mock.calls.filter(({ arguments: args }) => args[0] === glb);
+  assert.equal(glbUrls.length, 1);
+  const previewUrl = glbUrls[0].result;
+  assert.match(previewUrl, /^blob:/);
+
+  const preview = document.querySelector('model-viewer');
+  assert.ok(resultSection.contains(preview), 'Results section contains the preview');
+  assert.equal(resultHeader.contains(preview), false);
+  assert.equal(preview.getAttribute('src'), previewUrl);
+  assert.equal(preview.getAttribute('alt'), 'Generated 3D mesh');
+  assert.ok(preview.hasAttribute('camera-controls'));
+  assert.match(document.querySelector('[role="status"]').textContent, /Loading/);
+  await act(async () => preview.dispatchEvent(new dom.window.Event('load')));
+  assert.equal(document.querySelector('[role="status"]'), null);
+
+  await act(async () => preview.dispatchEvent(new dom.window.Event('error')));
+  assert.equal(document.querySelector('model-viewer'), null);
+  assert.match(document.querySelector('[role="status"]').textContent, /3D preview unavailable/);
+  assert.equal(resultHeader.querySelector('button'), downloadButton);
+  assert.equal(
+    revokeUrl.mock.calls.some(({ arguments: args }) => args[0] === previewUrl),
+    false
+  );
+  await act(async () => texturedMesh.click());
+  assert.equal(texturedMesh.getAttribute('aria-checked'), 'true');
+  await submit();
+  assert.equal(post.mock.callCount(), 2);
+  assert.equal(post.mock.calls[1].arguments[1].get('textured'), 'true');
+
+  await act(async () => whiteMesh.click());
+  assert.equal(whiteMesh.getAttribute('aria-checked'), 'true');
+  await submit();
+  assert.equal(post.mock.callCount(), 3);
+  assert.equal(post.mock.calls[2].arguments[1].has('textured'), false);
+
+  await act(async () => root.render(null));
+  assert.equal(
+    revokeUrl.mock.calls.filter(({ arguments: args }) => args[0] === previewUrl).length,
+    1
+  );
+});
+
+test('mesh models without texture support hide the choice and omit the multipart field', async (t) => {
+  const { root } = mountTestDom(t);
+  const previousCssLoader = require.extensions['.css'];
+  require.extensions['.css'] = () => {};
+  t.after(() => {
+    if (previousCssLoader) require.extensions['.css'] = previousCssLoader;
+    else delete require.extensions['.css'];
+  });
+  const { Form } = require('@/components/ui/form');
+  const { I18nProvider } = require('@/contexts/i18n-context');
+  const { createForm } = require('@/hooks/use-form');
+  const { CAPABILITY_CONFIGS } = require('../capability-config.tsx');
+  const {
+    formPanel: ImageToMeshPanel,
+    initialValues,
+    transformValues,
+  } = CAPABILITY_CONFIGS.image_to_mesh;
+  const form = createForm();
+  for (const supports_mesh_texture of [false, undefined]) {
+    const model = { model_name: 'example-3d', supports_mesh_texture };
+    await act(async () => {
+      root.render(
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(
+            Form,
+            { form, initialValues },
+            React.createElement(ImageToMeshPanel, { form, model, modelUid: 'mesh-uid' })
+          )
+        )
+      );
+    });
+    assert.equal(document.querySelector('[role="radiogroup"]'), null);
+    assert.equal(
+      transformValues({ model, modelUid: 'mesh-uid', values: { textured: 'true' } }).has(
+        'textured'
+      ),
+      false
+    );
+  }
+});
+
+test('keeps GLB and other downloads available without WebGL2 and discards stale exports', async (t) => {
+  const { dom, root } = mountTestDom(t);
+  const getContext = t.mock.method(
+    dom.window.HTMLCanvasElement.prototype,
+    'getContext',
+    () => null
+  );
+  const { I18nProvider } = require('@/contexts/i18n-context');
+  const { toast } = require('sonner');
+  const exportPath = require.resolve('./mesh-export');
+  const menuPath = require.resolve('@/components/ui/dropdown-menu');
+  const panelPath = require.resolve('./mesh-result-panel.tsx');
+  const previousModules = [exportPath, menuPath, panelPath].map((path) => [
+    path,
+    require.cache[path],
+  ]);
+  t.after(() => {
+    for (const [path, module] of previousModules) {
+      if (module) require.cache[path] = module;
+      else delete require.cache[path];
+    }
+  });
+  const passThrough = ({ children }) => children;
+  require.cache[menuPath] = {
+    filename: menuPath,
+    loaded: true,
+    exports: {
+      DropdownMenu: passThrough,
+      DropdownMenuTrigger: passThrough,
+      DropdownMenuContent: passThrough,
+      DropdownMenuItem: ({ children, disabled, onSelect }) =>
+        React.createElement(
+          'button',
+          { type: 'button', role: 'menuitem', disabled, onClick: onSelect },
+          children
+        ),
+    },
+  };
+  const exports = [];
+  require.cache[exportPath] = {
+    filename: exportPath,
+    loaded: true,
+    exports: {
+      exportMesh: (blob, format) =>
+        new Promise((resolve, reject) => exports.push({ blob, format, resolve, reject })),
+    },
+  };
+  delete require.cache[panelPath];
+  const { MeshResultPanel } = require(panelPath);
+  const errors = t.mock.method(toast, 'error', () => {});
+  const download = t.mock.method(dom.window.HTMLAnchorElement.prototype, 'click', function () {
+    assert.equal(this.isConnected, true);
+  });
+  const createUrl = t.mock.method(URL, 'createObjectURL');
+  const revokeUrl = t.mock.method(URL, 'revokeObjectURL');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  const trigger = () => document.querySelector('header button:not([role="menuitem"])');
+  const menuItems = () => [...document.querySelectorAll('[role="menuitem"]')];
+  const blobUrl = (blob) => createUrl.mock.calls.find((call) => call.arguments[0] === blob).result;
+  const renderHeader = (action) => React.createElement('header', null, action);
+  const render = (blob) =>
+    act(async () =>
+      root.render(
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(MeshResultPanel, { blob, renderHeader })
+        )
+      )
+    );
+  async function choose(format) {
+    await act(async () =>
+      menuItems()
+        .find((entry) => entry.textContent === format)
+        .click()
+    );
+  }
+
+  const original = new Blob(['glTF'], { type: 'model/gltf-binary' });
+  await render(original);
+  assert.equal(getContext.mock.calls[0].arguments[0], 'webgl2');
+  assert.equal(document.querySelector('model-viewer'), null);
+  assert.match(document.querySelector('[role="status"]').textContent, /3D preview unavailable/);
+  assert.equal(trigger().textContent, 'Download');
+  assert.deepEqual(
+    menuItems().map((entry) => entry.textContent),
+    ['GLB', 'OBJ', 'FBX', 'STL']
+  );
+  const glbUrl = blobUrl(original);
+  assert.match(glbUrl, /^blob:/);
+
+  await choose('OBJ');
+  assert.equal(trigger().getAttribute('aria-busy'), 'true');
+  assert.deepEqual(
+    menuItems().map((item) => item.disabled),
+    [false, true, true, true]
+  );
+  assert.match(document.querySelector('header [role="status"]').textContent, /Preparing download/);
+  assert.equal(exports[0].blob, original);
+  assert.equal(exports[0].format, 'obj');
+
+  await choose('GLB');
+  assert.equal(download.mock.callCount(), 1);
+  assert.equal(download.mock.calls[0].this.download, 'mesh.glb');
+  assert.equal(download.mock.calls[0].this.href, glbUrl);
+  assert.equal(createUrl.mock.callCount(), 1);
+  assert.equal(exports.length, 1);
+
+  await act(async () =>
+    exports[0].resolve({ blob: new Blob(['OBJ ZIP']), filename: 'mesh-obj.zip' })
+  );
+  assert.equal(download.mock.callCount(), 2);
+  const exported = download.mock.calls[1].this;
+  assert.equal(exported.download, 'mesh-obj.zip');
+  assert.equal(exported.isConnected, false);
+  assert.equal(trigger().getAttribute('aria-busy'), 'false');
+  await act(async () => t.mock.timers.tick(1000));
+  assert.ok(revokeUrl.mock.calls.some(({ arguments: args }) => args[0] === exported.href));
+  assert.equal(
+    revokeUrl.mock.calls.some(({ arguments: args }) => args[0] === glbUrl),
+    false
+  );
+
+  await choose('FBX');
+  assert.equal(exports[1].blob, original);
+  assert.equal(exports[1].format, 'fbx');
+  assert.equal(trigger().getAttribute('aria-busy'), 'true');
+  await act(async () => exports[1].reject(new Error('Invalid mesh')));
+  assert.equal(errors.mock.calls[0].arguments[0], 'Could not export FBX.');
+  assert.equal(trigger().getAttribute('aria-busy'), 'false');
+
+  await choose('FBX');
+  const replacement = new Blob(['new GLB'], { type: 'model/gltf-binary' });
+  await render(replacement);
+  await act(async () => exports[2].resolve({ blob: new Blob(['stale']), filename: 'mesh.fbx' }));
+  assert.notEqual(blobUrl(replacement), glbUrl);
+  assert.ok(revokeUrl.mock.calls.some(({ arguments: args }) => args[0] === glbUrl));
+  assert.equal(trigger().getAttribute('aria-busy'), 'false');
+  assert.equal(download.mock.callCount(), 2);
+  assert.equal(errors.mock.callCount(), 1);
+
+  await choose('FBX');
+  assert.equal(exports[3].blob, replacement);
+  assert.equal(exports[3].format, 'fbx');
+  await act(async () => exports[3].resolve({ blob: new Blob(['FBX']), filename: 'mesh.fbx' }));
+  assert.equal(download.mock.calls[2].this.download, 'mesh.fbx');
+
+  await choose('STL');
+  assert.equal(exports[4].format, 'stl');
+  await act(async () => exports[4].resolve({ blob: new Blob(['STL']), filename: 'mesh.stl' }));
+  assert.equal(download.mock.calls[3].this.download, 'mesh.stl');
+  await act(async () => t.mock.timers.tick(1000));
+});
+
+function enablePcmPlayback(
+  window,
+  AudioContext = class {
+    createMediaStreamDestination() {}
+  }
+) {
+  window.AudioContext = AudioContext;
+  Object.defineProperty(window.HTMLMediaElement.prototype, 'srcObject', { configurable: true });
+}
+
+test('switching ZONOS3-Mini formats and engines clears unavailable streaming', async (t) => {
+  const { dom, root } = mountTestDom(t);
+  const { Form } = require('@/components/ui/form');
+  const { I18nProvider } = require('@/contexts/i18n-context');
+  const { createForm } = require('@/hooks/use-form');
+  const { SpeechPanel } = require('./form-panels.tsx');
+  enablePcmPlayback(dom.window);
+
+  const model = { model_name: 'ZONOS3-Mini', model_ability: ['text2audio'], model_lang: ['en'] };
+  const form = createForm();
+  const initialValues = { response_format: 'mp3', stream: false };
+  const render = (model_engine) =>
+    act(async () => {
+      root.render(
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(
+            Form,
+            { form, initialValues },
+            React.createElement(SpeechPanel, { form, model: { ...model, model_engine } })
+          )
+        )
+      );
+    });
+  const set = (name, value) => act(async () => form.setFieldValue(name, value));
+  const streaming = () => document.querySelector('[role="switch"]');
+
+  await render('GGML');
+  assert.equal(streaming(), null);
+  await set('response_format', 'pcm');
+  assert.ok(streaming());
+  await set('stream', true);
+  assert.equal(streaming().getAttribute('aria-checked'), 'true');
+  await set('response_format', 'wav');
+  assert.equal(streaming(), null);
+  assert.notEqual(form.getFieldValue('stream'), true);
+
+  await set('response_format', 'pcm');
+  assert.equal(streaming().getAttribute('aria-checked'), 'false');
+  await set('stream', true);
+  await render('transformers');
+  assert.equal(streaming(), null);
+  assert.notEqual(form.getFieldValue('stream'), true);
+  assert.equal(form.getFieldValue('response_format'), 'mp3');
+});
+
+test('ZONOS3-Mini JSON and upload requests omit engine-incompatible values', (t) => {
+  const { dom } = mountTestDom(t);
+  const previousCssLoader = require.extensions['.css'];
+  require.extensions['.css'] = () => {};
+  t.after(() => {
+    if (previousCssLoader) require.extensions['.css'] = previousCssLoader;
+    else delete require.extensions['.css'];
+  });
+  const { CAPABILITY_CONFIGS } = require('../capability-config.tsx');
+  enablePcmPlayback(dom.window);
+  const { transformValues } = CAPABILITY_CONFIGS.text2audio;
+  const values = {
+    input: 'test',
+    response_format: 'pcm',
+    stream: true,
+    language: 'zh',
+    prompt_text: 'stale transcript',
+    speed: 2,
+    seed: 17,
+  };
+  for (const engine of ['transformers', 'SGLang-Omni', 'MLX', 'GGML']) {
+    const model = {
+      model_name: 'ZONOS3-Mini',
+      model_ability: ['text2audio', 'text2audio_voice_cloning'],
+      model_engine: engine,
+    };
+    const { response_format, stream, speed, kwargs } = transformValues({
+      modelUid: 'tts',
+      model,
+      values,
+    });
+    assert.equal(response_format, engine === 'transformers' ? 'mp3' : 'pcm');
+    assert.equal(stream, engine !== 'transformers');
+    assert.equal(speed, 1);
+    const expectedKwargs = engine === 'SGLang-Omni' ? { seed: 17 } : { seed: 17, language: 'zh' };
+    assert.deepEqual(JSON.parse(kwargs), expectedKwargs);
+
+    const upload = transformValues({
+      modelUid: 'tts',
+      model,
+      values: { ...values, prompt_speech: [{ file: new File(['sample'], 'reference.wav') }] },
+    });
+    assert.equal(upload.get('response_format'), response_format);
+    assert.equal(upload.get('stream'), String(stream));
+    assert.equal(upload.get('speed'), '1');
+    assert.equal(upload.get('prompt_speech').name, 'reference.wav');
+    assert.deepEqual(JSON.parse(upload.get('kwargs')), expectedKwargs);
+
+    const wav = transformValues({
+      modelUid: 'tts',
+      model,
+      values: { ...values, response_format: 'wav' },
+    });
+    assert.equal(wav.stream, false);
+  }
+
+  delete dom.window.AudioContext;
+  const fallback = transformValues({
+    modelUid: 'tts',
+    model: { model_name: 'ZONOS3-Mini', model_ability: ['text2audio'], model_engine: 'MLX' },
+    values,
+  });
+  assert.equal(fallback.stream, false);
+  assert.equal(fallback.response_format, 'mp3');
+});
+
+test('ZONOS3-Mini PCM chunks play live and produce a 44.1 kHz mono 16-bit WAV', async (t) => {
+  const { dom } = mountTestDom(t);
+  const { AudioStreamSession } = require('../audio-stream.ts');
+  const sources = [];
+  const buffers = [];
+  const mediaStream = { getTracks: () => [{ stop: () => {} }] };
+  let closed = false;
+  let started = false;
+  enablePcmPlayback(
+    dom.window,
+    class {
+      currentTime = 0;
+      async resume() {
+        started = true;
+      }
+      async close() {
+        closed = true;
+      }
+      createMediaStreamDestination() {
+        return { stream: mediaStream };
+      }
+      createBuffer(channels, sampleCount, rate) {
+        const samples = new Float32Array(sampleCount);
+        buffers.push({ channels, samples, rate });
+        return { duration: sampleCount / rate, getChannelData: () => samples };
+      }
+      createBufferSource() {
+        const source = {
+          connect() {},
+          disconnect() {},
+          start(time) {
+            this.time = time;
+          },
+        };
+        sources.push(source);
+        return source;
+      }
+    }
+  );
+
+  const session = new AudioStreamSession('pcm', 44100);
+  assert.equal(session.result().playbackStream, mediaStream);
+  assert.equal(started, true);
+  const samples = Uint8Array.of(0, 128, 0, 64, 255, 127);
+  let controller;
+  const input = new ReadableStream({
+    start: (streamController) => {
+      controller = streamController;
+    },
+  });
+  const wavPromise = session.consume(input);
+  controller.enqueue(samples.slice(0, 3));
+  await Promise.resolve();
+  assert.deepEqual(Array.from(buffers[0].samples), [-1]);
+  controller.enqueue(samples.slice(3));
+  controller.close();
+
+  const wav = await wavPromise;
+  assert.equal(wav.type, 'audio/wav');
+  assert.deepEqual(
+    buffers.map((buffer) => [buffer.channels, buffer.rate]),
+    [
+      [1, 44100],
+      [1, 44100],
+    ]
+  );
+  assert.deepEqual(Array.from(buffers[1].samples), [0.5, 32767 / 32768]);
+  assert.equal(sources[1].time, sources[0].time + 1 / 44100);
+  assert.equal(session.result().playbackStream, mediaStream);
+  sources[0].onended();
+  assert.equal(closed, false);
+  sources[1].onended();
+  assert.equal(closed, true);
+  assert.equal(session.result().playbackStream, undefined);
+
+  const file = Buffer.from(await wav.arrayBuffer());
+  assert.equal(file.toString('ascii', 0, 4), 'RIFF');
+  assert.equal(file.toString('ascii', 8, 12), 'WAVE');
+  assert.equal(file.readUInt16LE(22), 1);
+  assert.equal(file.readUInt32LE(24), 44100);
+  assert.equal(file.readUInt16LE(34), 16);
+  assert.equal(file.readUInt32LE(40), samples.length);
+  assert.deepEqual(file.subarray(44), Buffer.from(samples));
+});
 
 test('a custom Lightning checkpoint requires steps while Lightning is enabled', async (t) => {
   const { dom, root } = mountTestDom(t);

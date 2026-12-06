@@ -14,15 +14,18 @@
 # limitations under the License.
 
 import json
+from contextlib import AsyncExitStack
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 import xoscar as xo
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from requests.exceptions import ReadTimeout
 
 from ...core.pd_model import PDModelActor
+from ...core.supervisor import SupervisorActor
 from .. import restful_api
 from .test_llm_request_abort import _new_api
 from .test_model_request_logging import _app
@@ -34,6 +37,102 @@ ROUTES = {
         '{"model": "m", "messages": [{"role": "user", "content": "hi"}]',
     ),
 }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "capacity,owned,legacy,probe_error",
+    [
+        (4096, True, False, None),
+        (None, True, False, None),
+        (8192, False, False, None),
+        (8192, True, True, None),
+        (8192, True, False, RuntimeError("The model is stopping")),
+        (8192, True, False, ReadTimeout("Backend runtime metadata timed out")),
+    ],
+)
+async def test_assistant_chat_rejects_incompatible_admitted_model(
+    monkeypatch, capacity, owned, legacy, probe_error
+):
+    from ...core.tests.test_request_tracking import _streaming_actor
+
+    actor, _, _ = _streaming_actor("chat", native=True)
+    expected_setup_id = "a" * 32
+    actor._assistant_setup_id = expected_setup_id if owned else None
+    actor._model.async_chat = AsyncMock()
+
+    async def read_context():
+        # A probe before chat admission would let a reload replace the engine.
+        assert actor._serve_count == 1
+        return capacity
+
+    actor.get_runtime_context_length = AsyncMock(side_effect=read_context)
+    model = SimpleNamespace(
+        uid=b"m-rep0",
+        chat=AsyncMock() if legacy else actor.chat,
+        is_vllm_backend=AsyncMock(return_value=False),
+    )
+    if not legacy:
+        model.get_assistant_runtime_context_length = AsyncMock(
+            return_value=capacity, side_effect=probe_error
+        )
+    api = _new_api()
+    api._get_supervisor_ref = AsyncMock(
+        return_value=SimpleNamespace(
+            describe_model=AsyncMock(
+                return_value={"model_name": "m", "model_engine": "llama.cpp"}
+            )
+        )
+    )
+    monkeypatch.setattr(restful_api, "require_model", AsyncMock(return_value=model))
+    monkeypatch.setattr(restful_api, "XINFERENCE_TOKEN_ROUTER_ENABLED", False)
+
+    async def resolve_model(_alias):
+        return "m"
+
+    async def handler(request: Request):
+        async with AsyncExitStack() as reservations:
+            return await api._create_chat_completion(
+                request,
+                reservations,
+                resolve_model=resolve_model,
+                minimum_context_window=None if probe_error is not None else 8192,
+                expected_assistant_setup_id=expected_setup_id,
+            )
+
+    path = "/v1/assistant/inference/v1/chat/completions"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=_app(path, handler)), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            path,
+            json={
+                "model": "assistant",
+                "messages": [{"role": "user", "content": "hi"}],
+            },
+        )
+
+    assert response.status_code == 503
+    if legacy:
+        assert "Relaunch" in response.json()["detail"]
+        model.chat.assert_not_awaited()
+        actor.get_runtime_context_length.assert_not_awaited()
+    elif probe_error is not None:
+        assert response.json() == {
+            "detail": "The selected assistant model is not ready."
+        }
+        actor.get_runtime_context_length.assert_not_awaited()
+    elif not owned:
+        assert "does not belong" in response.json()["detail"]
+        actor.get_runtime_context_length.assert_not_awaited()
+    elif capacity is None:
+        assert "unavailable" in response.json()["detail"]
+        actor.get_runtime_context_length.assert_awaited_once()
+    else:
+        assert response.json()["detail"]["context_window"] == capacity
+        actor.get_runtime_context_length.assert_awaited_once()
+    actor._model.async_chat.assert_not_awaited()
+    assert actor._serve_count == 0
 
 
 @pytest.mark.asyncio
@@ -81,6 +180,7 @@ class _PDStage(xo.Actor):
         super().__init__()
         self.prefill = prefill
         self.error = None
+        self.context_guard = None
 
     async def set_error(self, error):
         self.error = error
@@ -94,12 +194,22 @@ class _PDStage(xo.Actor):
     async def decrease_serve_count(self, **kwargs):
         pass
 
+    def get_context_guard(self):
+        return self.context_guard
+
     @xo.generator
     async def chat(self, messages, config, **kwargs):
+        self.context_guard = kwargs.get("_minimum_context_window")
         if self.prefill:
             return {"_pd_kv_transfer_params": {"do_remote_prefill": True}}
         if self.error is not None:
             raise self.error
+        if config.get("stream"):
+
+            async def reply():
+                yield b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n'
+
+            return reply()
         return json.dumps(
             dict(
                 id="completion-1",
@@ -118,6 +228,91 @@ class _PDStage(xo.Actor):
         ).encode()
 
     generate = chat
+
+
+class _AssistantPDStage(_PDStage):
+    def get_assistant_runtime_context_length(self):
+        return 40960
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("unavailable", [None, "prefill", "decode", "missing-decode"])
+async def test_assistant_chat_checks_the_serving_actors_of_a_pd_router(
+    monkeypatch, stream, unavailable
+):
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as pool:
+        stages = {}
+        for role in ("prefill", "decode"):
+            stages[role] = await xo.create_actor(
+                _PDStage if role == unavailable else _AssistantPDStage,
+                role == "prefill",
+                uid=f"pd-{role}",
+                address=pool.external_address,
+            )
+        router = await xo.create_actor(
+            PDModelActor,
+            "pd",
+            model_engine="vllm",
+            transport_backend="nixl",
+            uid=f"pd-{PDModelActor.default_uid()}",
+            address=pool.external_address,
+        )
+        await router.add_prefill_actor("pd-rep0", stages["prefill"])
+        if unavailable != "missing-decode":
+            await router.add_decode_actor("pd-rep1", stages["decode"])
+        supervisor = SimpleNamespace(
+            _pd_model_mapping={"pd": router},
+            _pd_roles={"pd": {0: "prefill", 1: "decode"}},
+            describe_model=AsyncMock(
+                return_value={"model_name": "qwen3", "model_engine": "vLLM"}
+            ),
+        )
+        for name in ("_select_model", "get_model", "get_chat_model"):
+            setattr(
+                supervisor, name, getattr(SupervisorActor, name).__get__(supervisor)
+            )
+        api = _new_api()
+        api._get_supervisor_ref = AsyncMock(return_value=supervisor)
+        api._uid_to_model_name = {}
+        monkeypatch.setattr(restful_api, "XINFERENCE_TOKEN_ROUTER_ENABLED", False)
+
+        async def resolve_model(_alias):
+            return "pd"
+
+        async def handler(request: Request):
+            async with AsyncExitStack() as reservations:
+                return await api._create_chat_completion(
+                    request,
+                    reservations,
+                    resolve_model=resolve_model,
+                    minimum_context_window=8192,
+                )
+
+        path = "/v1/assistant/inference/v1/chat/completions"
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=_app(path, handler)),
+            base_url="http://test",
+        ) as client:
+            payload = _pd_body("chat/completions", stream=stream)
+            if stream:
+                payload["routing_key"] = "assistant"
+            response = await client.post(path, json=payload)
+
+        if unavailable:
+            assert response.status_code == 503
+            detail = "not ready" if unavailable == "missing-decode" else "Relaunch"
+            assert detail in response.json()["detail"]
+        else:
+            assert response.status_code == 200, response.text
+            if stream:
+                assert '"content":"ok"' in response.text
+                assert "[DONE]" in response.text
+            else:
+                assert response.json()["choices"][0]["message"]["content"] == "ok"
+        expected_guard = None if unavailable else 8192
+        for stage in stages.values():
+            assert await stage.get_context_guard() == expected_guard
 
 
 @pytest.fixture

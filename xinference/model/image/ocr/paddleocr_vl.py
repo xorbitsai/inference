@@ -56,6 +56,7 @@ class PaddleOCRVLModel(OCRModel):
         # info
         self._model_spec = model_spec
         self._abilities = model_spec.model_ability or []  # type: ignore
+        self._is_vl_18 = getattr(model_spec, "model_name", None) == "PaddleOCR-VL-1.8"
         self._kwargs = kwargs
 
     @property
@@ -63,7 +64,7 @@ class PaddleOCRVLModel(OCRModel):
         return self._abilities
 
     def load(self):
-        from transformers import AutoModelForCausalLM, AutoProcessor
+        from transformers import AutoProcessor
 
         logger.info(f"Loading PaddleOCR-VL model from {self._model_path}")
 
@@ -73,20 +74,35 @@ class PaddleOCRVLModel(OCRModel):
             # the accelerator registry otherwise, instead of a CUDA-only check
             # that silently downgrades non-CUDA accelerators to CPU.
             device = self._device or get_available_device()
-            dtype = torch.float32 if device == "cpu" else torch.bfloat16
+            if self._is_vl_18:
+                from transformers import AutoModelForImageTextToText
 
-            # Load processor
+                # Use the native implementation for the 1.8 processor and model.
+                model_class = AutoModelForImageTextToText
+                trust_remote_code = False
+                dtype = torch.float32
+                if torch.device(device).type == "cuda":
+                    with torch.cuda.device(device):
+                        if torch.cuda.is_bf16_supported():
+                            dtype = torch.bfloat16
+                dtype_kwargs = {"dtype": dtype}
+            else:
+                from transformers import AutoModelForCausalLM
+
+                model_class = AutoModelForCausalLM
+                trust_remote_code = allow_trust_remote_code(self.model_family)
+                dtype = torch.float32 if device == "cpu" else torch.bfloat16
+                dtype_kwargs = {"torch_dtype": dtype}
+
             self._processor = AutoProcessor.from_pretrained(
                 self._model_path,
-                trust_remote_code=allow_trust_remote_code(self.model_family),
+                trust_remote_code=trust_remote_code,
             )
-
-            # Load model
             self._model = (
-                AutoModelForCausalLM.from_pretrained(
+                model_class.from_pretrained(
                     self._model_path,
-                    trust_remote_code=allow_trust_remote_code(self.model_family),
-                    torch_dtype=dtype,
+                    trust_remote_code=trust_remote_code,
+                    **dtype_kwargs,
                 )
                 .to(device)
                 .eval()
@@ -110,9 +126,10 @@ class PaddleOCRVLModel(OCRModel):
         Args:
             image: PIL Image or list of PIL Images
             **kwargs: Additional parameters including:
-                - task: Task type ('ocr', 'table', 'formula', 'chart'), default: 'ocr'
+                - task: 'ocr' (default), 'table', 'formula', 'chart', or for 1.8,
+                  'spotting' and 'seal'
                 - prompt: Custom prompt (optional, overrides task-based prompt)
-                - max_new_tokens: Maximum number of tokens to generate (default: 1024)
+                - max_new_tokens: Generation limit (default: 512 for 1.8, 1024 otherwise)
                 - return_dict: Whether to return a dictionary with metadata (default: False)
 
         Returns:
@@ -126,7 +143,7 @@ class PaddleOCRVLModel(OCRModel):
         # Extract parameters
         task = kwargs.get("task", "ocr")
         custom_prompt = kwargs.get("prompt", None)
-        max_new_tokens = kwargs.get("max_new_tokens", 1024)
+        max_new_tokens = kwargs.get("max_new_tokens", 512 if self._is_vl_18 else 1024)
         return_dict = kwargs.get("return_dict", False)
 
         # Define task prompts
@@ -136,6 +153,8 @@ class PaddleOCRVLModel(OCRModel):
             "formula": "Formula Recognition:",
             "chart": "Chart Recognition:",
         }
+        if self._is_vl_18:
+            PROMPTS.update({"spotting": "Spotting:", "seal": "Seal Recognition:"})
 
         # Use custom prompt if provided, otherwise use task-based prompt
         if custom_prompt:
@@ -145,7 +164,7 @@ class PaddleOCRVLModel(OCRModel):
 
         # Handle single image input
         if isinstance(image, PIL.Image.Image):
-            result = self._process_single(image, prompt, max_new_tokens)
+            result = self._process_single(image, prompt, max_new_tokens, task)
             if return_dict:
                 return {
                     "text": result,
@@ -158,7 +177,7 @@ class PaddleOCRVLModel(OCRModel):
         # Handle batch image input
         elif isinstance(image, list):
             results = [
-                self._process_single(img, prompt, max_new_tokens) for img in image
+                self._process_single(img, prompt, max_new_tokens, task) for img in image
             ]
             if return_dict:
                 return {
@@ -173,17 +192,39 @@ class PaddleOCRVLModel(OCRModel):
         else:
             raise ValueError("Input must be a PIL Image or list of PIL Images")
 
+    def _prepare_image(self, image: PIL.Image.Image, task: str) -> PIL.Image.Image:
+        if self._is_vl_18 or image.mode in ("RGBA", "CMYK"):
+            image = image.convert("RGB")
+        width, height = image.size
+        if self._is_vl_18 and task == "spotting" and width < 1500 and height < 1500:
+            image = image.resize((width * 2, height * 2), PIL.Image.Resampling.LANCZOS)
+        return image
+
+    @staticmethod
+    def _max_image_pixels(task: str) -> int:
+        return (2048 if task == "spotting" else 1280) * 28 * 28
+
     def _process_single(
-        self, image: PIL.Image.Image, prompt: str, max_new_tokens: int
+        self, image: PIL.Image.Image, prompt: str, max_new_tokens: int, task: str
     ) -> str:
         """Process a single image with the given prompt."""
         # Ensure model and processor are loaded
         assert self._model is not None, "Model not loaded. Call load() first."
         assert self._processor is not None, "Processor not loaded. Call load() first."
 
-        # Convert image to RGB if needed
-        if image.mode in ["RGBA", "CMYK"]:
-            image = image.convert("RGB")
+        image = self._prepare_image(image, task)
+        template_kwargs: Dict[str, Any] = {}
+        if self._is_vl_18:
+            template_kwargs["processor_kwargs"] = {
+                "images_kwargs": {
+                    "size": {
+                        "shortest_edge": self._processor.image_processor.size[
+                            "shortest_edge"
+                        ],
+                        "longest_edge": self._max_image_pixels(task),
+                    }
+                }
+            }
 
         # Get device
         device = next(self._model.parameters()).device
@@ -206,6 +247,7 @@ class PaddleOCRVLModel(OCRModel):
             add_generation_prompt=True,
             return_dict=True,
             return_tensors="pt",
+            **template_kwargs,
         ).to(device)
 
         # Generate
@@ -215,6 +257,12 @@ class PaddleOCRVLModel(OCRModel):
         # Decode output
         # Slice to remove input prompt from output
         generated_ids = outputs[:, inputs.input_ids.shape[1] :]
+        if self._is_vl_18:
+            # Preserve special tokens used in structured outputs such as tables.
+            token_ids = generated_ids[0].tolist()
+            if token_ids[-1:] == [self._processor.tokenizer.eos_token_id]:
+                token_ids.pop()
+            return self._processor.decode(token_ids)
         result = self._processor.batch_decode(generated_ids, skip_special_tokens=True)[
             0
         ]

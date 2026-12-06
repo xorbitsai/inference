@@ -17,16 +17,30 @@
 from __future__ import annotations
 
 import os
-from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional
+from typing import TYPE_CHECKING, Annotated, Any, Dict, List, Literal, Optional
 
 from fastapi import Body, HTTPException, Request, Security
 from pydantic import BaseModel, Field
 
+from ...core.observability_settings_store import (
+    MAX_OTEL_SETTING_INT,
+    has_oversized_otel_ints,
+)
 from ..responses import JSONResponse
 
 if TYPE_CHECKING:
     from ...core.observability_settings_store import ObservabilitySettingsStore
     from ..restful_api import RESTfulAPI
+
+
+OpenTelemetrySettingInt = Annotated[
+    int,
+    Field(
+        ge=1,
+        le=MAX_OTEL_SETTING_INT,
+        description=f"Must be at most {MAX_OTEL_SETTING_INT}.",
+    ),
+]
 
 
 class OpenTelemetrySettingsPayload(BaseModel):
@@ -40,12 +54,12 @@ class OpenTelemetrySettingsPayload(BaseModel):
     otlp_api_key: str
     otel_exporter_otlp_protocol: Literal["http/protobuf", "grpc"]
     otel_sampling_rate: float = Field(ge=0, le=1)
-    otel_batch_export_schedule_delay: int = Field(ge=1)
-    otel_max_queue_size: int = Field(ge=1)
-    otel_max_export_batch_size: int = Field(ge=1)
-    otel_metric_export_interval: int = Field(ge=1)
-    otel_batch_export_timeout: int = Field(ge=1)
-    otel_metric_export_timeout: int = Field(ge=1)
+    otel_batch_export_schedule_delay: OpenTelemetrySettingInt
+    otel_max_queue_size: OpenTelemetrySettingInt
+    otel_max_export_batch_size: OpenTelemetrySettingInt
+    otel_metric_export_interval: OpenTelemetrySettingInt
+    otel_batch_export_timeout: OpenTelemetrySettingInt
+    otel_metric_export_timeout: OpenTelemetrySettingInt
 
 
 class ObservabilitySettingsPayload(BaseModel):
@@ -82,12 +96,22 @@ async def _settings_operation(request: Request, operation: str, data=None):
 
     if os.environ.get(API_HOST_ENV):
         try:
-            return await host_request(
+            settings = await host_request(
                 "observability-settings", operation=operation, data=data
             )
         except ValueError as error:
             if str(error) != "Unknown API host command":
                 raise
+        else:
+            if has_oversized_otel_ints(settings.get("opentelemetry", {})):
+                store = request.app.state.observability_settings_store
+                return {
+                    **settings,
+                    "opentelemetry": store.replace_oversized_ints(
+                        settings["opentelemetry"]
+                    ),
+                }
+            return settings
     store = request.app.state.observability_settings_store
     if operation == "get":
         settings = store.get_public()

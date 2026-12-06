@@ -445,6 +445,57 @@ async def test_progress_query_propagates_metadata_without_changing_request_id(me
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["get_progress", "get_progress_snapshot"])
+@pytest.mark.parametrize(
+    "tracker_error, logged_as_error",
+    [
+        (KeyError("unknown-id"), False),
+        (KeyError("other-id"), True),
+        (RuntimeError("tracker unavailable"), True),
+    ],
+)
+async def test_progress_query_logs_only_unexpected_errors(
+    method, tracker_error, logged_as_error, caplog
+):
+    import logging
+
+    from ..supervisor import SupervisorActor
+
+    class ProgressTracker:
+        async def get_progress(self, request_id, **kwargs):
+            raise tracker_error
+
+        get_progress_snapshot = get_progress
+
+    class Supervisor:
+        _progress_tracker = ProgressTracker()
+
+    logger = logging.getLogger("xinference.core.supervisor")
+    with caplog.at_level(logging.DEBUG, logger=logger.name):
+        with pytest.raises(type(tracker_error)) as exc_info:
+            await getattr(SupervisorActor, method)(Supervisor(), "unknown-id")
+
+    # The tracker's exception is re-raised unchanged: a custom exception
+    # class could not be deserialized by a SupervisorGateway from an older
+    # release during a rolling upgrade.
+    assert exc_info.value is tracker_error
+    errors = [
+        record
+        for record in caplog.records
+        if record.name == logger.name and record.levelname == "ERROR"
+    ]
+    assert bool(errors) is logged_as_error
+    if logged_as_error:
+        assert errors[0].exc_info is not None
+    phases = [
+        record.xinference_fields["phase"]
+        for record in caplog.records
+        if record.name == logger.name
+    ]
+    assert phases == ["enter", "error"]
+
+
+@pytest.mark.asyncio
 async def test_progressor_keeps_captured_context_for_threadsafe_updates():
     from ..progress_tracker import Progressor
 

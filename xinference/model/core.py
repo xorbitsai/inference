@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-from typing import Any, List, Literal, Optional, Union, cast
+from typing import Any, Dict, List, Literal, Optional, Union, cast
 
 from .._compat import BaseModel
 from ..types import PeftModelConfig
@@ -33,11 +33,13 @@ def create_model_instance(
     **kwargs,
 ) -> Any:
     from .audio.core import create_audio_model_instance
+    from .decision.core import create_decision_model_instance
     from .embedding.core import create_embedding_model_instance
     from .flexible.core import create_flexible_model_instance
     from .image.core import create_image_model_instance
     from .llm.core import create_llm_model_instance
     from .rerank.core import create_rerank_model_instance
+    from .three_d.core import create_three_d_model_instance
     from .utils import resolve_download_hub
     from .video.core import create_video_model_instance
     from .world.core import create_world_model_instance
@@ -137,6 +139,29 @@ def create_model_instance(
             model_engine=model_engine,
             **kwargs,
         )
+    elif model_type == "decision":
+        return create_decision_model_instance(
+            model_uid,
+            model_name,
+            model_engine,
+            model_format,
+            quantization,
+            model_path,
+            resolved_download_hub,
+            **kwargs,
+        )
+    elif model_type == "3d":
+        if quantization not in (None, "none"):
+            raise ValueError("3D models do not currently support quantization")
+        return create_three_d_model_instance(
+            model_uid,
+            model_name,
+            resolved_download_hub,
+            model_path,
+            model_engine=model_engine,
+            model_format=model_format,
+            **kwargs,
+        )
     elif model_type == "flexible":
         kwargs.pop("trust_remote_code", None)
         return create_flexible_model_instance(
@@ -154,6 +179,11 @@ class CacheableModelSpec(BaseModel):
     cache_config: Optional[dict]
 
 
+class OnlineVirtualEnvRecipe(BaseModel):
+    reason: str
+    find_links: Optional[List[str]] = None
+
+
 class VirtualEnvSettings(BaseModel):
     packages: List[str]
     inherit_pip_config: bool = True
@@ -163,3 +193,4 @@ class VirtualEnvSettings(BaseModel):
     trusted_host: Optional[Union[str, List[str]]] = None
     index_strategy: Optional[str] = None
     no_build_isolation: Optional[bool] = None
+    online_only_engines: Optional[Dict[str, OnlineVirtualEnvRecipe]] = None
