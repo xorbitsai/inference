@@ -134,31 +134,36 @@ class ChunkedPrefillScheduler(BatchScheduler):
 
     async def _deliver(self, requests: Iterable[InferenceRequest]) -> None:
         for req in requests:
-            if req.stream:
-                for completion in req.completion:
-                    await req.future_or_queue.put(completion)
-                req.completion = []
-            if not req.stopped:
-                continue
-            self._release(req)
-            if req.aborted:
+            try:
                 if req.stream:
-                    await req.future_or_queue.put(XINFERENCE_STREAMING_ABORT_FLAG)
-                else:
-                    req.future_or_queue.set_result(XINFERENCE_NON_STREAMING_ABORT_FLAG)
-            elif req.error_msg is not None:
-                if req.stream:
-                    await req.future_or_queue.put(
-                        XINFERENCE_STREAMING_ERROR_FLAG + req.error_msg
-                    )
-                else:
-                    if not req.future_or_queue.done():
+                    for completion in req.completion:
+                        await req.future_or_queue.put(completion)
+                    req.completion = []
+                if not req.stopped:
+                    continue
+                self._release(req)
+                if req.aborted:
+                    if req.stream:
+                        await req.future_or_queue.put(XINFERENCE_STREAMING_ABORT_FLAG)
+                    elif not req.future_or_queue.done():
+                        req.future_or_queue.set_result(
+                            XINFERENCE_NON_STREAMING_ABORT_FLAG
+                        )
+                elif req.error_msg is not None:
+                    if req.stream:
+                        await req.future_or_queue.put(
+                            XINFERENCE_STREAMING_ERROR_FLAG + req.error_msg
+                        )
+                    elif not req.future_or_queue.done():
                         req.future_or_queue.set_exception(RuntimeError(req.error_msg))
-            elif req.stream:
-                await req.future_or_queue.put(XINFERENCE_STREAMING_DONE_FLAG)
-            else:
-                if not req.future_or_queue.done():
+                elif req.stream:
+                    await req.future_or_queue.put(XINFERENCE_STREAMING_DONE_FLAG)
+                elif not req.future_or_queue.done():
                     req.future_or_queue.set_result(req.completion[0])
+            except Exception as e:
+                # One broken caller (e.g. an already cancelled future) must not
+                # stop the remaining requests from being delivered/cleaned up.
+                logger.warning("Failed to deliver request %s: %s", req.request_id, e)
 
     async def _sweep_aborted(self) -> None:
         candidates = list(self._waiting_queue) + list(self._running_queue)
@@ -638,6 +643,9 @@ class ChunkedPrefillScheduler(BatchScheduler):
             )
         except Exception as e:  # pragma: no cover - defensive
             logger.warning("Async prompt preparation failed: %s", e)
+            if not req.stopped:
+                req.stopped = True
+                req.error_msg = str(e)
 
     async def add_request(self, *args, **kwargs):
         await super().add_request(*args, **kwargs)
@@ -680,6 +688,16 @@ class ChunkedPrefillScheduler(BatchScheduler):
                 await asyncio.sleep(0.1)
 
     async def stop(self):
+        # Settle every outstanding request before the owning event loop goes
+        # away: callers may be blocked on a future/queue that only this loop
+        # completes (shutdown, model reload, multimodal runner close).
+        pending = list(self._waiting_queue) + list(self._running_queue)
+        if pending:
+            for req in pending:
+                req.stopped = True
+                if req.error_msg is None:
+                    req.error_msg = "Model is stopping"
+            await self._deliver(pending)
         await super().stop()
         if self._prepare_executor is not None:
             self._prepare_executor.shutdown(wait=False)
@@ -688,3 +706,7 @@ class ChunkedPrefillScheduler(BatchScheduler):
             self._model.clear_chunked_requests()
         except Exception as e:  # pragma: no cover - defensive
             logger.warning("Failed to clear chunked prefill state: %s", e)
+        self._waiting_queue.clear()
+        self._running_queue.clear()
+        self._id_to_req.clear()
+        self._abort_req_ids.clear()

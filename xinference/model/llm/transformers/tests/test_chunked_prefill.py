@@ -1360,3 +1360,210 @@ async def test_multimodal_abort_during_prompt_preparation(monkeypatch, tmp_path)
         assert "abort-prep" not in scheduler._id_to_req
     finally:
         model.stop()
+
+
+# ---------------------------------------------------------------------------
+# Second review round regression tests
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_prompt_failure_isolated_and_rendered_once(monkeypatch, tmp_path):
+    """A template/processor failure belongs to its request only, and a valid
+    neighbour admitted in the same step is rendered exactly once."""
+    torch.manual_seed(70)
+    model = _make_model(
+        monkeypatch,
+        tmp_path,
+        _config(
+            enable_chunked_prefill=True,
+            prefill_chunk_size=3,
+            max_num_batched_tokens=16,
+        ),
+    )
+    scheduler = model._batch_scheduler
+    assert isinstance(scheduler, ChunkedPrefillScheduler)
+
+    rendered = []
+
+    def full_prompt(messages, tools, generate_config):
+        text = messages[0]["content"] if messages else ""
+        rendered.append(text)
+        if "reject" in text:
+            raise ValueError("No user query found in messages")
+        return "hello"
+
+    monkeypatch.setattr(model, "_get_full_prompt", full_prompt)
+
+    # Hold the scheduler until both requests are queued so they share one
+    # admission step.
+    gate = asyncio.Event()
+    original_step = scheduler.step
+
+    async def gated_step():
+        if not gate.is_set():
+            await gate.wait()
+        return await original_step()
+
+    monkeypatch.setattr(scheduler, "step", gated_step)
+
+    bad_task = asyncio.create_task(
+        _chat(model, "reject me", {"max_tokens": 2, "request_id": "bad-prompt"})
+    )
+    good_task = asyncio.create_task(
+        _chat(model, "fine prompt", {"max_tokens": 2, "request_id": "good-prompt"})
+    )
+    for _ in range(300):
+        if len(scheduler._waiting_queue) >= 2:
+            break
+        await asyncio.sleep(0.01)
+    assert len(scheduler._waiting_queue) == 2
+    gate.set()
+
+    results = await asyncio.gather(bad_task, good_task, return_exceptions=True)
+    assert isinstance(results[0], Exception)
+    assert "No user query found" in str(results[0])
+    assert isinstance(results[1], dict)
+    assert results[1]["choices"][0]["message"]["content"]
+    # the valid prompt was rendered during the async preparation, not again on
+    # the scheduler loop
+    assert rendered.count("fine prompt") == 1
+    assert "bad-prompt" not in scheduler._id_to_req
+    assert "good-prompt" not in scheduler._id_to_req
+    await model.stop_scheduler()
+
+
+@pytest.mark.asyncio
+async def test_abort_with_canceled_future_completes_siblings(monkeypatch, tmp_path):
+    """A cancelled caller future must not interrupt delivery of the other
+    requests aborted in the same sweep."""
+    import concurrent.futures
+
+    from ....scheduler.core import XINFERENCE_NON_STREAMING_ABORT_FLAG
+
+    torch.manual_seed(71)
+    model = _make_model(
+        monkeypatch,
+        tmp_path,
+        _config(enable_chunked_prefill=True, prefill_chunk_size=3),
+    )
+    scheduler = model._batch_scheduler
+    assert isinstance(scheduler, ChunkedPrefillScheduler)
+    await scheduler.start()
+
+    messages = [{"role": "user", "content": "abort test"}]
+    first = concurrent.futures.Future()
+    second = concurrent.futures.Future()
+    await scheduler.add_request(
+        messages, first, "chat", {"max_tokens": 2, "request_id": "abort-a"}
+    )
+    await scheduler.add_request(
+        messages, second, "chat", {"max_tokens": 2, "request_id": "abort-b"}
+    )
+    first.cancel()
+    await scheduler.abort_request("abort-a")
+    await scheduler.abort_request("abort-b")
+
+    for _ in range(300):
+        if second.done():
+            break
+        await asyncio.sleep(0.01)
+    assert second.done()
+    assert second.result() == XINFERENCE_NON_STREAMING_ABORT_FLAG
+    assert "abort-a" not in scheduler._id_to_req
+    assert "abort-b" not in scheduler._id_to_req
+    assert not scheduler._waiting_queue
+    assert not scheduler._running_queue
+    await model.stop_scheduler()
+
+
+def test_runner_stop_settles_pending_caller(monkeypatch, tmp_path):
+    """Stopping the multimodal model while a request is still preparing its
+    prompt must terminate the blocked caller and release the request state."""
+    import threading
+    import time
+
+    torch.manual_seed(72)
+    model = _make_multimodal_model(monkeypatch, tmp_path)
+    engine = model._chunked_engine
+    scheduler = model._batch_scheduler
+    assert engine is not None and scheduler is not None
+
+    gate = threading.Event()
+    original_prefetch = engine.prefetch_requests
+
+    def slow_prefetch(req_list):
+        gate.wait(10.0)
+        return original_prefetch(req_list)
+
+    monkeypatch.setattr(engine, "prefetch_requests", slow_prefetch)
+    outcome = {}
+
+    def run():
+        try:
+            outcome["result"] = model.chat(
+                [{"role": "user", "content": "shutdown"}], {"max_tokens": 2}
+            )
+        except BaseException as exc:  # noqa: BLE001 - caller termination contract
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    time.sleep(0.3)
+    try:
+        model.stop()
+        thread.join(timeout=10)
+        assert not thread.is_alive(), "caller stayed blocked after model.stop()"
+        assert "error" in outcome or outcome.get("result") is not None
+        assert scheduler._id_to_req == {}
+        assert not scheduler._waiting_queue
+        assert not scheduler._running_queue
+    finally:
+        gate.set()
+
+
+def test_stream_setup_timeout_aborts_request(monkeypatch, tmp_path):
+    """A stream setup timeout must cancel the abandoned request so it never
+    reaches a model forward and its state is released."""
+    import threading
+    import time
+    from concurrent.futures import TimeoutError as FutureTimeoutError
+
+    import xinference.model.llm.transformers.chunked_runner as runner_module
+
+    torch.manual_seed(73)
+    model = _make_multimodal_model(monkeypatch, tmp_path)
+    engine = model._chunked_engine
+    scheduler = model._batch_scheduler
+    assert engine is not None and scheduler is not None
+    # warm up so the runner/scheduler are already started
+    model.chat([{"role": "user", "content": "warm up"}], {"max_tokens": 2})
+    forwards_before = engine._step_stats["forwards"]
+
+    gate = threading.Event()
+    original_prefetch = engine.prefetch_requests
+
+    def slow_prefetch(req_list):
+        gate.wait(10.0)
+        return original_prefetch(req_list)
+
+    monkeypatch.setattr(engine, "prefetch_requests", slow_prefetch)
+    monkeypatch.setattr(runner_module, "_START_TIMEOUT", 0.05)
+    try:
+        with pytest.raises(FutureTimeoutError):
+            model.chat(
+                [{"role": "user", "content": "timeout"}],
+                {"stream": True, "max_tokens": 3, "request_id": "timeout-req"},
+            )
+    finally:
+        gate.set()
+
+    deadline = time.time() + 10.0
+    while time.time() < deadline:
+        if "timeout-req" not in scheduler._id_to_req and not scheduler._waiting_queue:
+            break
+        time.sleep(0.02)
+    assert "timeout-req" not in scheduler._id_to_req
+    assert scheduler._id_to_req == {}
+    assert engine._step_stats["forwards"] == forwards_before
+    model.stop()

@@ -24,6 +24,7 @@ without changing the synchronous behaviour of the images/video path.
 import asyncio
 import logging
 import threading
+import uuid
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from typing import Any, AsyncIterator, Iterator, Optional, cast
@@ -47,6 +48,8 @@ class ChunkedBatchRunner:
             daemon=True,
         )
         self._start_lock = threading.Lock()
+        self._pending_lock = threading.Lock()
+        self._pending_futures: set[Future] = set()
         self._started = False
         self._closed = False
         self._thread.start()
@@ -81,7 +84,29 @@ class ChunkedBatchRunner:
 
     def _submit(self, coro) -> Future:
         self._ensure_started()
-        return asyncio.run_coroutine_threadsafe(coro, self._loop)
+        future = asyncio.run_coroutine_threadsafe(coro, self._loop)
+        with self._pending_lock:
+            self._pending_futures.add(future)
+        future.add_done_callback(self._forget_future)
+        return future
+
+    def _forget_future(self, future: Future) -> None:
+        with self._pending_lock:
+            self._pending_futures.discard(future)
+
+    def _abort_runner_request(self, request_id: Optional[str]) -> None:
+        """Abort a request on the runner loop from a foreign thread."""
+        if not request_id:
+            return
+        scheduler = getattr(self._model, "_batch_scheduler", None)
+        if scheduler is None:
+            return
+        try:
+            self._submit(scheduler.abort_request(request_id)).result(
+                timeout=_STOP_TIMEOUT
+            )
+        except Exception as e:  # pragma: no cover - defensive
+            logger.warning("Failed to abort runner request %s: %s", request_id, e)
 
     # ------------------------------------------------------------------
     # synchronous adapters (multimodal ``chat``)
@@ -90,12 +115,30 @@ class ChunkedBatchRunner:
         """Run ``PytorchChatModel.chat`` from a non-async thread."""
         from .core import PytorchChatModel
 
-        coro = PytorchChatModel.chat(self._model, messages, cast(Any, generate_config))
+        config = generate_config
+        request_id: Optional[str] = None
         stream = bool(generate_config and generate_config.get("stream"))
         if stream:
-            agen = self._submit(coro).result(timeout=_START_TIMEOUT)
-            return self._sync_iterator(agen)
-        return self._submit(coro).result()
+            # The setup timeout must be able to cancel this request even when
+            # the caller did not provide an id.
+            config = dict(generate_config or {})
+            request_id = config.get("request_id") or (
+                f"chunked-runner-{uuid.uuid4().hex}"
+            )
+            config["request_id"] = request_id
+        coro = PytorchChatModel.chat(self._model, messages, cast(Any, config))
+        future = self._submit(coro)
+        if not stream:
+            return future.result()
+        try:
+            agen = future.result(timeout=_START_TIMEOUT)
+        except FutureTimeoutError:
+            # The caller gives up before the request is admitted: cancel the
+            # abandoned request so it never reaches a model forward.
+            future.cancel()
+            self._abort_runner_request(request_id)
+            raise
+        return self._sync_iterator(agen)
 
     def _sync_iterator(self, agen) -> Iterator:
         loop = self._loop
@@ -108,6 +151,11 @@ class ChunkedBatchRunner:
                 except StopAsyncIteration:
                     return
                 except FutureTimeoutError:  # pragma: no cover - defensive
+                    raise
+                except RuntimeError:
+                    if self._closed:
+                        # The runner loop was shut down under the caller.
+                        return
                     raise
                 yield item
         finally:
@@ -124,12 +172,25 @@ class ChunkedBatchRunner:
     async def run_generate(self, prompt: str, generate_config: Optional[dict] = None):
         from .core import PytorchModel
 
-        coro = PytorchModel.generate(self._model, prompt, generate_config)
+        config = generate_config
+        request_id: Optional[str] = None
         stream = bool(generate_config and generate_config.get("stream"))
+        if stream:
+            config = dict(generate_config or {})
+            request_id = config.get("request_id") or (
+                f"chunked-runner-{uuid.uuid4().hex}"
+            )
+            config["request_id"] = request_id
+        coro = PytorchModel.generate(self._model, prompt, config)
         future = asyncio.wrap_future(self._submit(coro))
-        result = await future
         if not stream:
-            return result
+            return await future
+        try:
+            result = await asyncio.wait_for(future, timeout=_START_TIMEOUT)
+        except asyncio.TimeoutError:
+            loop = asyncio.get_running_loop()
+            await loop.run_in_executor(None, self._abort_runner_request, request_id)
+            raise
         return self._async_iterator(result)
 
     async def _async_iterator(self, agen) -> AsyncIterator:
@@ -183,6 +244,21 @@ class ChunkedBatchRunner:
             self._closed = True
             started = self._started
             self._started = False
+        # Wake up callers blocked in ``.result()`` first, then let their
+        # coroutines unwind on the runner loop before the scheduler drains the
+        # remaining request state.
+        with self._pending_lock:
+            pending = list(self._pending_futures)
+        for future in pending:
+            if not future.done():
+                future.cancel()
+        if pending:
+            try:
+                asyncio.run_coroutine_threadsafe(
+                    asyncio.sleep(0.05), self._loop
+                ).result(timeout=_STOP_TIMEOUT)
+            except Exception:  # pragma: no cover - defensive
+                pass
         scheduler = getattr(self._model, "_batch_scheduler", None)
         if started and scheduler is not None:
             try:
