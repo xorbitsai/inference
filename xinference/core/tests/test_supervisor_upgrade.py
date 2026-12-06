@@ -36,7 +36,7 @@ async def test_shared_catalog_is_frozen_until_handoff_reservation_is_removed(
     schema = MagicMock()
     schema.parse_raw.return_value = SimpleNamespace(model_name="catalog-test")
     source._custom_register_type_to_cls = {
-        "catalog-test": (
+        "rerank": (
             schema,
             register,
             unregister,
@@ -55,9 +55,9 @@ async def test_shared_catalog_is_frozen_until_handoff_reservation_is_removed(
 
     async def change():
         if operation == "register":
-            await source.register_model("catalog-test", "{}", False)
+            await source.register_model("rerank", "{}", False)
         else:
-            await source.unregister_model("catalog-test", "catalog-test")
+            await source.unregister_model("rerank", "catalog-test")
 
     with pytest.raises(RuntimeError, match="handoff is in progress"):
         await change()

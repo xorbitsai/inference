@@ -31,6 +31,7 @@ def cache_operation_lock(address: str) -> asyncio.Lock:
         lock = _cache_locks[address] = asyncio.Lock()
     return lock
 
+
 from ..constants import XINFERENCE_ENABLE_VIRTUAL_ENV
 
 

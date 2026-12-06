@@ -1934,6 +1934,137 @@ async def test_cache_preview_and_delete_return_400_for_multiple_owners(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "missing_path", [False, True], ids=["no-artifact", "missing-path"]
+)
+async def test_flexible_registration_does_not_block_cache_deletion(
+    tmp_path, cache_cluster, cache_api_client, missing_path
+):
+    from xinference.core.tests.test_cache_removal import cache_row
+    from xinference.core.worker import WorkerActor
+    from xinference.model.flexible.core import (
+        FlexibleModelSpec,
+        generate_flexible_model_description,
+    )
+    from xinference.model.flexible.custom import (
+        register_flexible_model,
+        unregister_flexible_model,
+    )
+
+    supervisor, tracker, make_worker = cache_cluster
+    api, client = cache_api_client
+    api._get_supervisor_ref.return_value = supervisor
+    path = tmp_path / "unique"
+    worker = make_worker("flexible-worker", path)
+    name = "admin-no-artifact"
+    worker._custom_register_type_to_cls = {
+        "flexible": (
+            FlexibleModelSpec,
+            register_flexible_model,
+            unregister_flexible_model,
+            generate_flexible_model_description,
+        )
+    }
+    try:
+        if missing_path:
+            real_report = {
+                **cache_row(path, "image", name),
+                "model_file_location": None,
+            }
+            tracker.record_model_version({name: [real_report]}, worker.address)
+        else:
+            await WorkerActor.register_model(
+                worker,
+                "flexible",
+                json.dumps({"model_name": name, "launcher": "demo.run"}),
+                False,
+            )
+            [version] = tracker.get_model_versions(name, "flexible")
+            assert version["cache_status"] is True
+            assert version["model_file_location"] == {worker.address: None}
+
+        params = {"model_version": "shared"}
+        async with client:
+            preview = await client.get("/v1/cache/models/files", params=params)
+            deletion = await client.delete("/v1/cache/models", params=params)
+        if missing_path:
+            for response in (preview, deletion):
+                assert response.status_code == 400
+                assert "incomplete cache report" in response.json()["detail"]
+            worker.confirm_and_remove_model.assert_not_awaited()
+            assert path.read_text(encoding="utf-8") == worker.address
+        else:
+            assert preview.status_code == 200
+            assert preview.json()["paths"] == [str(path)]
+            assert deletion.status_code == 200
+            assert deletion.json() == {"result": True}
+            assert not path.exists()
+    finally:
+        if not missing_path:
+            unregister_flexible_model(name, False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["preflight", "final-check"])
+async def test_cache_delete_continues_after_late_tracker_conflict(
+    tmp_path, cache_cluster, cache_api_client, stage
+):
+    from xinference.core.tests.test_cache_removal import cache_locations, cache_row
+    from xinference.core.worker import WorkerActor
+
+    supervisor, tracker, make_worker = cache_cluster
+    api, client = cache_api_client
+    api._get_supervisor_ref.return_value = supervisor
+    a, b, c = (tmp_path / address for address in ("a", "b", "c"))
+    first, second, third = (make_worker(path.name, path) for path in (a, b, c))
+    extra = tmp_path / "second-owner"
+    extra.write_text("image", encoding="utf-8")
+
+    async def add_owner():
+        await WorkerActor.update_cache_status(
+            second, "shared", cache_row(extra, "image")
+        )
+
+    async def remove_first(**kwargs):
+        assert await WorkerActor.confirm_and_remove_model(first, **kwargs) is True
+        assert not a.exists()
+        await add_owner()
+        return True
+
+    if stage == "preflight":
+        await add_owner()
+    else:
+        first.confirm_and_remove_model.side_effect = remove_first
+
+    params = {"model_version": "shared"}
+    async with client:
+        preview = await client.get("/v1/cache/models/files", params=params)
+        deletion = await client.delete("/v1/cache/models", params=params)
+
+    if stage == "preflight":
+        for response in (preview, deletion):
+            assert response.status_code == 400
+            assert "multiple owners" in response.json()["detail"]
+        for worker in (first, second, third):
+            worker.confirm_and_remove_model.assert_not_awaited()
+        assert a.exists() and c.exists()
+    else:
+        assert preview.status_code == 200
+        assert set(preview.json()["paths"]) == {str(a), str(b), str(c)}
+        third.confirm_and_remove_model.assert_awaited_once()
+        assert not a.exists() and not c.exists()
+        assert not cache_locations(tracker, "a") and not cache_locations(tracker, "c")
+        assert deletion.status_code == 200, deletion.text
+        assert deletion.json() == {"result": False}
+    assert b.read_text(encoding="utf-8") == "b"
+    assert extra.read_text(encoding="utf-8") == "image"
+    assert cache_locations(tracker, "b") == {
+        ("shared", "rerank", "shared", str(b)),
+        ("shared", "image", "shared", str(extra)),
+    }
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("producer", ["phai", "wan"])
 async def test_producer_lock_on_second_worker_blocks_all_removals(
     tmp_path, monkeypatch, cache_cluster, cache_api_client, producer

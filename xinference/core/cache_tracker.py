@@ -23,6 +23,10 @@ def cache_model_type(row: Dict) -> Optional[str]:
     return kind.lower() if kind else None
 
 
+def is_artifact_free_flexible(row: Dict, path: Optional[str]) -> bool:
+    return path is None and cache_model_type(row) == "flexible" and "launcher" in row
+
+
 class CacheTrackerActor(xo.Actor):
     def __init__(self):
         super().__init__()
@@ -65,6 +69,10 @@ class CacheTrackerActor(xo.Actor):
                     rows[0].setdefault("_reporting_workers", set()).add(address)
                     continue
                 local = [r for r in rows if address in (r["model_file_location"] or {})]
+                artifact_free = is_artifact_free_flexible(version, path)
+                if cached and artifact_free and local:
+                    # A URI-less registration cannot retire an existing cache report.
+                    continue
                 row = next(
                     (r for r in local if r["model_file_location"][address] == path),
                     None,
@@ -82,12 +90,16 @@ class CacheTrackerActor(xo.Actor):
                         None,
                     )
                 if row is None:
-                    row = {**version, "model_file_location": None}
+                    row = {**self._public_row(version), "model_file_location": None}
                     existing.append(row)
                     rows.append(row)
                 row.setdefault("_reporting_workers", set()).add(address)
                 if cached:
                     self._update_file_location({address: path}, row)
+                    if artifact_free:
+                        row.setdefault("_artifact_free_workers", set()).add(address)
+                    elif "_artifact_free_workers" in row:
+                        row["_artifact_free_workers"].discard(address)
                     row["cache_status"] = True
                     reported.add(identity)
 
@@ -127,7 +139,16 @@ class CacheTrackerActor(xo.Actor):
             for version in versions:
                 paths = version.get("model_file_location")
                 if paths is not None and previous in paths:
-                    paths[current] = paths.pop(previous)
+                    path = paths.pop(previous)
+                    artifact_free = version.get("_artifact_free_workers", set())
+                    if previous in artifact_free:
+                        artifact_free.remove(previous)
+                        if current not in paths:
+                            paths[current] = path
+                            artifact_free.add(current)
+                    else:
+                        paths[current] = path
+                        artifact_free.discard(current)
                 reporters = version.get("_reporting_workers", set())
                 if previous in reporters:
                     reporters.remove(previous)
@@ -167,7 +188,11 @@ class CacheTrackerActor(xo.Actor):
 
     @staticmethod
     def _public_row(row: Dict) -> Dict:
-        return {key: value for key, value in row.items() if key != "_reporting_workers"}
+        return {
+            key: value
+            for key, value in row.items()
+            if key not in ("_reporting_workers", "_artifact_free_workers")
+        }
 
     def get_model_versions(
         self, model_name: str, model_type: Optional[str] = None
@@ -195,7 +220,11 @@ class CacheTrackerActor(xo.Actor):
                 continue
             for row in versions:
                 paths = row.get("model_file_location") or {}
-                if row.get("cache_status") and worker_ip in paths:
+                if (
+                    row.get("cache_status")
+                    and worker_ip in paths
+                    and worker_ip not in row.get("_artifact_free_workers", ())
+                ):
                     yield name, row, paths[worker_ip]
 
     def list_cached_models(
@@ -253,6 +282,8 @@ class CacheTrackerActor(xo.Actor):
     def _clear_worker_location(row: Dict, worker: str) -> None:
         paths = row["model_file_location"]
         del paths[worker]
+        if "_artifact_free_workers" in row:
+            row["_artifact_free_workers"].discard(worker)
         row["cache_status"] = bool(paths)
 
     def remove_cache_location(self, worker: str, target: CacheDeletionTarget) -> None:

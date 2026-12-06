@@ -9042,6 +9042,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             others = await self._cache_tracker_ref.get_other_cache_paths(
                 self.address, target
             )
+        except ValueError as exc:
+            raise _CachePathOwnershipError(str(exc)) from exc
         except AttributeError as exc:
             if "has no attribute 'get_other_cache_paths'" not in str(exc):
                 raise
