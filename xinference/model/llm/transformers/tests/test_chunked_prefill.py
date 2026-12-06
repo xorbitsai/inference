@@ -25,9 +25,21 @@ from typing import List
 
 import pytest
 import torch
+from transformers.cache_utils import DynamicCache
 
 from ....scheduler.batch import BatchScheduler
 from ....scheduler.chunked import ChunkedPrefillScheduler
+
+# CI pins transformers 4.57 for some jobs; the chunked path falls back to step
+# batching there, so these tests only make sense on transformers >= 5.
+if not (
+    hasattr(DynamicCache, "get_mask_sizes")
+    and hasattr(DynamicCache, "get_query_offset")
+):
+    pytest.skip(
+        "chunked prefill requires the transformers >= 5 layer-based Cache API",
+        allow_module_level=True,
+    )
 
 
 class _WordTokenizer:

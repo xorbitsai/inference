@@ -30,11 +30,20 @@ import math
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import torch
-from transformers.cache_utils import (
-    CacheLayerMixin,
-    DynamicCache,
-    LinearAttentionCacheLayerMixin,
-)
+from transformers.cache_utils import DynamicCache
+
+# The layer-based Cache API (``cache.layers`` + ``CacheLayerMixin``) exists from
+# transformers 5.x on.  Xinference also supports 4.x (the CI model constraints
+# pin 4.57), where the chunked path has to fall back to the previous step
+# batching, so these optional symbols are imported defensively.
+try:  # pragma: no cover - exercised on transformers >= 5
+    from transformers.cache_utils import CacheLayerMixin, LinearAttentionCacheLayerMixin
+
+    _HAS_LAYER_CACHE_API = True
+except ImportError:  # pragma: no cover - transformers 4.x
+    CacheLayerMixin = None  # type: ignore[assignment,misc]
+    LinearAttentionCacheLayerMixin = None  # type: ignore[assignment,misc]
+    _HAS_LAYER_CACHE_API = False
 
 logger = logging.getLogger(__name__)
 
@@ -145,16 +154,30 @@ class CacheTraits:
         )
 
 
+def has_layer_cache_api() -> bool:
+    """Whether the installed transformers exposes the layer-based Cache API."""
+    return _HAS_LAYER_CACHE_API and hasattr(DynamicCache, "get_mask_sizes")
+
+
+def _is_linear_attention_layer(layer) -> bool:
+    if LinearAttentionCacheLayerMixin is not None:
+        return isinstance(layer, LinearAttentionCacheLayerMixin)
+    # transformers 4.x / unknown layer classes: fall back to the state layout.
+    return hasattr(layer, "conv_states") and hasattr(layer, "recurrent_states")
+
+
+def _is_attention_cache_layer(layer) -> bool:
+    if CacheLayerMixin is not None:
+        return isinstance(layer, CacheLayerMixin)
+    return hasattr(layer, "keys") and hasattr(layer, "values")
+
+
 def _is_linear_only(layer) -> bool:
-    return isinstance(layer, LinearAttentionCacheLayerMixin) and not isinstance(
-        layer, CacheLayerMixin
-    )
+    return _is_linear_attention_layer(layer) and not _is_attention_cache_layer(layer)
 
 
 def _is_mixed_linear_attention(layer) -> bool:
-    return isinstance(layer, LinearAttentionCacheLayerMixin) and isinstance(
-        layer, CacheLayerMixin
-    )
+    return _is_linear_attention_layer(layer) and _is_attention_cache_layer(layer)
 
 
 _LINEAR_STATE_ATTRIBUTES = {
@@ -183,12 +206,15 @@ def analyse_cache(cache) -> CacheTraits:
     has_linear = False
     has_sliding = False
     for idx, layer in enumerate(cache.layers):
-        linear = isinstance(layer, LinearAttentionCacheLayerMixin)
-        attention = isinstance(layer, CacheLayerMixin)
+        linear = _is_linear_attention_layer(layer)
+        attention = _is_attention_cache_layer(layer)
         if not linear and not attention:
-            from transformers.cache_utils import DummyLayer
+            try:
+                from transformers.cache_utils import DummyLayer
+            except ImportError:  # pragma: no cover - transformers 4.x
+                DummyLayer = None  # type: ignore[assignment,misc]
 
-            if isinstance(layer, DummyLayer):
+            if DummyLayer is not None and isinstance(layer, DummyLayer):
                 layers.append(LayerTraits(idx, dummy=True))
                 continue
             raise KVStorageError(
