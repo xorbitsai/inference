@@ -151,6 +151,29 @@ class ChunkedBatchRunner:
                 pass
 
     # ------------------------------------------------------------------
+    # control-plane adapters (abort / stop from another event loop)
+    # ------------------------------------------------------------------
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    def run_abort(self, request_id: str):
+        """Abort a request from outside the runner loop."""
+        scheduler = getattr(self._model, "_batch_scheduler", None)
+        if scheduler is None or self._closed:
+            return None
+        return self._submit(scheduler.abort_request(request_id)).result(
+            timeout=_STOP_TIMEOUT
+        )
+
+    def run_stop_scheduler(self) -> None:
+        """Stop the scheduler on its own event loop."""
+        scheduler = getattr(self._model, "_batch_scheduler", None)
+        if scheduler is None or not self._started:
+            return
+        self._submit(scheduler.stop()).result(timeout=_STOP_TIMEOUT)
+
+    # ------------------------------------------------------------------
     # lifecycle
     # ------------------------------------------------------------------
     def close(self) -> None:

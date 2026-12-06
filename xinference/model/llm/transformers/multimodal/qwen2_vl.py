@@ -285,9 +285,22 @@ class Qwen2VLChatModel(PytorchMultiModalModel):
         """Token ids for the text-only chunked prefill path."""
         if not all(isinstance(prompt, str) for prompt in prompts):
             token_ids = []
-            for prompt in prompts:
+            for prompt, req in zip(prompts, req_list):
+                # Mirror ``build_inputs_from_messages``: per-request template
+                # options (e.g. ``enable_thinking``) must reach the processor,
+                # otherwise chunked batching renders a different prompt than
+                # direct chat.
+                chat_template_kwargs = (
+                    self._get_chat_template_kwargs_from_generate_config(
+                        req.generate_config, self.reasoning_parser
+                    )
+                    or {}
+                )
                 text = self._processor.apply_chat_template(
-                    prompt, tokenize=False, add_generation_prompt=True
+                    prompt,
+                    tokenize=False,
+                    add_generation_prompt=True,
+                    **chat_template_kwargs,
                 )
                 inputs = self._processor(
                     text=[text],

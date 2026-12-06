@@ -176,6 +176,25 @@ class ChunkedPrefillScheduler(BatchScheduler):
                 pass
         await self._deliver(aborted)
 
+    async def _sweep_stopped_waiting(self) -> None:
+        """Deliver waiting requests stopped during prompt preparation.
+
+        ``prefetch_requests`` tokenizes/renders prompts on a worker thread; a
+        failing chat template marks the request stopped + error_msg before it is
+        queued.  Such requests must take the same terminal path as any other
+        stopped request (error to the future / stream, release the cache and the
+        ``_id_to_req`` entry) instead of silently disappearing from the queue.
+        """
+        stopped = [req for req in self._waiting_queue if req.stopped]
+        if not stopped:
+            return
+        for req in stopped:
+            try:
+                self._waiting_queue.remove(req)
+            except ValueError:  # pragma: no cover - defensive
+                pass
+        await self._deliver(stopped)
+
     async def _fail_requests(
         self, req_list: Sequence[InferenceRequest], error: Exception
     ) -> None:
@@ -410,14 +429,11 @@ class ChunkedPrefillScheduler(BatchScheduler):
     ) -> List[InferenceRequest]:
         if slots <= 0 or not self._waiting_queue:
             return []
-        window = list(itertools.islice(self._waiting_queue, _ADMISSION_WINDOW))
-        for req in window:
-            if req.stopped:
-                try:
-                    self._waiting_queue.remove(req)
-                except ValueError:  # pragma: no cover - defensive
-                    pass
-        window = [req for req in window if not req.stopped]
+        window = [
+            req
+            for req in itertools.islice(self._waiting_queue, _ADMISSION_WINDOW * 2)
+            if not req.stopped
+        ][:_ADMISSION_WINDOW]
         if not window:
             return []
         ranked = self._rank_candidates(window) if self._lpm_enabled else window
@@ -436,6 +452,7 @@ class ChunkedPrefillScheduler(BatchScheduler):
     # ------------------------------------------------------------------
     async def step(self) -> bool:
         await self._sweep_aborted()
+        await self._sweep_stopped_waiting()
 
         running = self._active_requests()
         decodes = [req for req in running if not req.is_prefill][: self._max_num_seqs]
@@ -447,10 +464,15 @@ class ChunkedPrefillScheduler(BatchScheduler):
         if not new_requests and not decodes and not prefills and self._waiting_queue:
             # Safety: never leave work queued with an idle scheduler (e.g. all
             # candidates were deferred).
-            fallback = self._waiting_queue.popleft()
-            if fallback.stopped:
-                await self._deliver([fallback])
-            else:
+            fallback = None
+            while self._waiting_queue:
+                candidate = self._waiting_queue.popleft()
+                if candidate.stopped:
+                    await self._deliver([candidate])
+                    continue
+                fallback = candidate
+                break
+            if fallback is not None:
                 new_requests = [fallback]
         if new_requests:
             try:

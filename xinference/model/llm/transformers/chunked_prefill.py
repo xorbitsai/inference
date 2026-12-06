@@ -1258,25 +1258,32 @@ class ChunkedPrefillEngine:
             max_new_tokens = req.effective_max_new_tokens
         req.visible_new_tokens_count = min(len(req.new_tokens), max_new_tokens)
         visible_tokens = req.new_tokens[: req.visible_new_tokens_count]
-        stopped = bool(visible_tokens) and visible_tokens[-1] in stop_token_ids
-        finish_reason: Optional[str] = "stop" if stopped else None
-        if not stopped and len(req.new_tokens) >= max_new_tokens:
-            stopped = True
-            finish_reason = "length"
+        stop_token_hit = bool(visible_tokens) and visible_tokens[-1] in stop_token_ids
+        length_hit = len(req.new_tokens) >= max_new_tokens
+        # Stop strings are checked against the visible output even when the
+        # length cap is reached: legacy batching prefers the stop string when
+        # both happen on the same token.
+        check_stop_string = stop_str is not None and not stop_token_hit
+        stopped = False
+        finish_reason: Optional[str] = None
 
         needs_output = (
-            (stop_str is not None and not stopped)
+            check_stop_string
             or (
                 req.stream
-                and (stopped or req.visible_new_tokens_count % stream_interval == 0)
+                and (
+                    stop_token_hit
+                    or length_hit
+                    or req.visible_new_tokens_count % stream_interval == 0
+                )
             )
-            or (not req.stream and stopped)
+            or (not req.stream and (stop_token_hit or length_hit))
         )
         output: Optional[str] = None
         matched_stop: Optional[str] = None
         if needs_output:
             output = _decode_visible_tokens(req, tokenizer)
-        if stop_str is not None and not stopped and output is not None:
+        if check_stop_string and output is not None:
             stops = [stop_str] if isinstance(stop_str, str) else list(stop_str)
             matched_stop = _find_stop_sequence(output, stops)
             if matched_stop is not None:
@@ -1286,6 +1293,13 @@ class ChunkedPrefillEngine:
                 finish_reason = "stop"
                 if not req.stream:
                     needs_output = True
+        if not stopped:
+            if stop_token_hit:
+                stopped = True
+                finish_reason = "stop"
+            elif length_hit:
+                stopped = True
+                finish_reason = "length"
 
         req.stopped = stopped
         req.finish_reason = finish_reason

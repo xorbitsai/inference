@@ -213,90 +213,58 @@ msgstr ""
 "のバッチ処理には言語と参照音声も同じである必要があります。バッチ処理に対応しないオプションは既存の単一リクエスト経路を使用します。長い MLX "
 "Qwen3-TTS 入力では、順序と間を保持しながらテキスト分割をバッチ処理できます。ストリーミングの対応状況は変わりません。"
 
-#: ../../source/user_guide/continuous_batching.rst:70
+#: ../../source/user_guide/continuous_batching.rst:71
 msgid "Chunked prefills"
-msgstr ""
+msgstr "チャンク化プリフィル"
 
 #: ../../source/user_guide/continuous_batching.rst:73
-msgid "For the ``transformers`` engine, long prompts are split into chunks and"
-"prefilled incrementally: each prefill request advances by one chunk per"
-"scheduler step, bounded by ``prefill_chunk_size`` and by the per-step token"
-"budget.  Requests that are already decoding keep making progress every step,"
-"so a single long prompt no longer blocks the whole batch.  The KV cache is"
-"kept per request without padding, so device memory scales with the tokens"
-"that were really computed instead of the longest sequence in the batch; the"
-"batch cache used by a forward pass is gathered from those exact caches and"
-"padded only temporarily, under a memory budget.  As a result, contexts that"
-"would otherwise need a full ``(length, vocab_size)`` logits tensor can be"
-"served on a single consumer GPU."
-msgstr ""
-
-#: ../../source/user_guide/continuous_batching.rst:85
-msgid "The chunked path is enabled by default for models whose cache layout passes"
-"a startup probe.  Models with unsupported cache implementations keep the"
-"previous batching implementation."
-msgstr ""
+msgid "For the ``transformers`` engine, long prompts are split into chunks and prefilled incrementally: each prefill request advances by one chunk per scheduler step, bounded by ``prefill_chunk_size`` and by the per-step token budget.  When only one request is in flight it may use the whole per-step token budget (``max_num_batched_tokens``), so a single prefill can advance by more than ``prefill_chunk_size`` tokens; the chunk setting bounds how much of the budget one request may take while other prefills compete for it.  Requests that are already decoding keep making progress every step, so a single long prompt no longer blocks the whole batch.  The KV cache is kept per request without padding, so device memory scales with the tokens that were really computed instead of the longest sequence in the batch; the batch cache used by a forward pass is gathered from those exact caches and padded only temporarily, under a memory budget.  As a result, contexts that would otherwise need a full ``(length, vocab_size)`` logits tensor can be served on a single consumer GPU."
+msgstr "``transformers`` エンジンでは、長いプロンプトがチャンクに分割され、段階的にプリフィルされます。各プリフィル要求はスケジューラの 1 ステップにつき 1 チャンクだけ進み、``prefill_chunk_size`` とステップごとのトークン予算によって制限されます。実行中の要求が 1 つだけの場合は、ステップごとのトークン予算全体（``max_num_batched_tokens``）を使用できるため、単一のプリフィルが ``prefill_chunk_size`` を超えて進むことがあります。チャンクサイズは、他のプリフィルが競合しているときに 1 つの要求が予算のうちどれだけを使えるかを制限します。すでにデコード中の要求は毎ステップ進み続けるため、1 つの長いプロンプトがバッチ全体をブロックすることはなくなりました。KV キャッシュは要求ごとにパディングなしで保持されるため、デバイスメモリはバッチ内の最長シーケンスではなく、実際に計算されたトークン数に応じて増加します。フォワードパスで使用されるバッチキャッシュは、それらの正確なキャッシュから収集され、メモリ予算の範囲内で一時的にのみパディングされます。その結果、通常は完全な ``(length, vocab_size)`` の logits テンソルが必要になるコンテキストを、単一のコンシューマー GPU で提供できます。"
 
 #: ../../source/user_guide/continuous_batching.rst:89
-msgid "The following model config options tune it; pass them to ``launch_model`` or"
-"with ``--<option> <value>`` on the command line:"
-msgstr ""
-
-#: ../../source/user_guide/continuous_batching.rst:92
-msgid "``max_num_seqs`` (default ``16``): maximum number of concurrently running"
-"requests."
-msgstr ""
+msgid "The chunked path is enabled by default for models whose cache layout passes a startup probe.  Models with unsupported cache implementations keep the previous batching implementation."
+msgstr "チャンク化パスは、キャッシュレイアウトが起動時プローブに合格したモデルでデフォルトで有効になります。サポートされていないキャッシュ実装のモデルは、従来のバッチ実装を維持します。"
 
 #: ../../source/user_guide/continuous_batching.rst:93
-msgid "``max_num_batched_tokens`` (default ``8192``): token budget of one scheduler"
-"step."
-msgstr ""
-
-#: ../../source/user_guide/continuous_batching.rst:94
-msgid "``prefill_chunk_size`` (default ``4096``): maximum prompt tokens prefilled"
-"per request per step."
-msgstr ""
-
-#: ../../source/user_guide/continuous_batching.rst:95
-msgid "``max_padding_ratio`` (default ``3.0``): maximum padding waste of a gathered"
-"batch relative to its real tokens."
-msgstr ""
+msgid "The following model config options tune it; pass them to ``launch_model`` or with ``--<option> <value>`` on the command line:"
+msgstr "次のモデル設定オプションで調整できます。``launch_model`` に渡すか、コマンドラインで ``--<option> <value>`` を指定してください:"
 
 #: ../../source/user_guide/continuous_batching.rst:96
-msgid "``max_batch_cache_bytes`` (default ``1073741824``): memory budget of one"
-"gathered batch cache."
-msgstr ""
+msgid "``max_num_seqs`` (default ``16``): maximum number of concurrently running requests."
+msgstr "同時に実行する要求の最大数。"
 
 #: ../../source/user_guide/continuous_batching.rst:97
-msgid "``kv_cache_block_size`` (default ``64``): token granularity of per-request"
-"cache allocation."
-msgstr ""
+msgid "``max_num_batched_tokens`` (default ``8192``): token budget of one scheduler step."
+msgstr "スケジューラ 1 ステップのトークン予算。"
 
 #: ../../source/user_guide/continuous_batching.rst:98
-msgid "``enable_chunked_prefill`` (default ``true``): set to ``false`` to use the"
-"previous step batching."
-msgstr ""
-
-#: ../../source/user_guide/continuous_batching.rst:98
-msgid "``enable_decode_cache`` (default ``true``): keep a persistent dense decode"
-"cache so decode steps do not rebuild the batch cache every token"
-"(auto-disabled for sliding-window models; lower memory/latency trade-off"
-"only)."
-msgstr ""
+msgid "``prefill_chunk_size`` (default ``4096``): how many prompt tokens one request may prefill per step while other prefills compete. A lone prefill request may use the whole ``max_num_batched_tokens`` budget, so it can exceed this value."
+msgstr "他のプリフィルが競合しているときに、1 つの要求が 1 ステップでプリフィルできるプロンプトトークン数。単一のプリフィル要求は ``max_num_batched_tokens`` 予算全体を使用できるため、この値を超えることがあります。"
 
 #: ../../source/user_guide/continuous_batching.rst:99
-msgid "``enable_prefix_cache`` (default ``false``): copy the longest common prompt"
-"prefix of previous requests instead of recomputing it (opt-in; helps"
-"repeated system prompts and lowers TTFT). ``prefix_cache_max_bytes``"
-"(default ``268435456``) bounds the cached KV snapshots."
-msgstr ""
+msgid "``max_padding_ratio`` (default ``3.0``): maximum padding waste of a gathered batch relative to its real tokens."
+msgstr "収集されたバッチの実際のトークンに対する最大パディング浪費率。"
 
 #: ../../source/user_guide/continuous_batching.rst:100
-msgid "``enable_lpm_scheduling`` (default ``true``): rank waiting requests by"
-"cached prefix length and let shared-prefix requests reuse one prefill;"
-"``prefill_schedule_policy`` (``shortest_remaining`` by default, or ``fcfs``)"
-"controls which chunked prompt is serviced first."
-"``enable_overlap_scheduling`` (default ``true``) launches all physical"
-"forwards of a step before sampling, overlapping host-side preparation with"
-"GPU execution."
-msgstr ""
+msgid "``max_batch_cache_bytes`` (default ``1073741824``): memory budget of one gathered batch cache."
+msgstr "収集されたバッチキャッシュ 1 つのメモリ予算。"
+
+#: ../../source/user_guide/continuous_batching.rst:101
+msgid "``kv_cache_block_size`` (default ``64``): token granularity of per-request cache allocation."
+msgstr "要求ごとのキャッシュ割り当てのトークン粒度。"
+
+#: ../../source/user_guide/continuous_batching.rst:105
+msgid "``enable_chunked_prefill`` (default ``true``): set to ``false`` to use the previous step batching."
+msgstr "``false`` に設定すると、従来のステップバッチングを使用します。"
+
+#: ../../source/user_guide/continuous_batching.rst:102
+msgid "``enable_decode_cache`` (default ``true``): keep a persistent dense decode cache so decode steps do not rebuild the batch cache every token (auto-disabled for sliding-window models; lower memory/latency trade-off only)."
+msgstr "永続的な密なデコードキャッシュを保持し、デコードの各ステップでバッチキャッシュを毎トークン再構築しないようにします（スライディングウィンドウモデルでは自動的に無効化。メモリ/レイテンシのトレードオフを軽減するのみ）。"
+
+#: ../../source/user_guide/continuous_batching.rst:103
+msgid "``enable_prefix_cache`` (default ``false``): copy the longest common prompt prefix of previous requests instead of recomputing it (opt-in; helps repeated system prompts and lowers TTFT). ``prefix_cache_max_bytes`` (default ``268435456``) bounds the cached KV snapshots."
+msgstr "以前の要求と共通する最長のプロンプトプレフィックスを再計算せずにコピーします（オプトイン。繰り返しのシステムプロンプトに有効で TTFT を削減）。``prefix_cache_max_bytes``（デフォルト ``268435456``）がキャッシュされる KV スナップショットを制限します。"
+
+#: ../../source/user_guide/continuous_batching.rst:104
+msgid "``enable_lpm_scheduling`` (default ``true``): rank waiting requests by cached prefix length and let shared-prefix requests reuse one prefill; ``prefill_schedule_policy`` (``fcfs`` by default, or ``shortest_remaining``) controls which chunked prompt is serviced first. ``enable_overlap_scheduling`` (default ``true``) launches all physical forwards of a step before sampling, overlapping host-side preparation with GPU execution."
+msgstr "待機中の要求をキャッシュ済みプレフィックスの長さで並べ、プレフィックスを共有する要求が 1 回のプリフィルを再利用できるようにします。``prefill_schedule_policy``（デフォルトは ``fcfs``、または ``shortest_remaining``）が、どのチャンク化プロンプトを先に処理するかを制御します。``enable_overlap_scheduling``（デフォルト ``true``）は、サンプリング前にステップのすべての物理フォワードを起動し、ホスト側の準備を GPU 実行と重ねます。"

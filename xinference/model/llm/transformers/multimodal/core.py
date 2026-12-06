@@ -11,6 +11,8 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import asyncio
+import threading
 from abc import abstractmethod
 from typing import Any, Dict, Iterator, List, Optional, Union
 
@@ -62,6 +64,7 @@ class PytorchMultiModalModel(PytorchDirectChatMixin, PytorchChatModel):
         self._processor = None
         self._model = None
         self._chunked_runner = None
+        self._chunked_runner_lock = threading.Lock()
 
     def _cap_context_max_new_tokens(
         self, input_length: int, max_new_tokens: int
@@ -124,14 +127,22 @@ class PytorchMultiModalModel(PytorchDirectChatMixin, PytorchChatModel):
     # chunked batching bridge
     # ------------------------------------------------------------------
     def _get_chunked_runner(self):
-        if self._chunked_runner is None:
-            from ..chunked_runner import ChunkedBatchRunner
+        runner = self._chunked_runner
+        if runner is not None:
+            return runner
+        with self._chunked_runner_lock:
+            # Two concurrent first calls must share one loop thread: the
+            # scheduler is bound to the loop that starts it.
+            if self._chunked_runner is None:
+                from ..chunked_runner import ChunkedBatchRunner
 
-            self._chunked_runner = ChunkedBatchRunner(self, self.model_uid)
-        return self._chunked_runner
+                self._chunked_runner = ChunkedBatchRunner(self, self.model_uid)
+            return self._chunked_runner
 
     def batching_enabled_for(self, messages: List[Dict]) -> bool:
-        return self._batch_scheduler is not None and not _contains_media(messages)
+        return getattr(
+            self, "_batch_scheduler", None
+        ) is not None and not _contains_media(messages)
 
     @cache_clean
     def chat(
@@ -146,11 +157,30 @@ class PytorchMultiModalModel(PytorchDirectChatMixin, PytorchChatModel):
     async def generate(
         self, prompt: str, generate_config: Optional[dict] = None
     ) -> Union[ChatCompletion, Iterator[ChatCompletionChunk]]:
-        if self._batch_scheduler is not None:
+        if getattr(self, "_batch_scheduler", None) is not None:
             return await self._get_chunked_runner().run_generate(
                 prompt, generate_config
             )
         return await super().generate(prompt, generate_config)
+
+    async def abort_request(self, request_id: str) -> Optional[str]:
+        """Abort on the runner loop: its asyncio state must not be touched
+        from the actor loop (the scheduler shares the runner's event loop)."""
+        if getattr(self, "_batch_scheduler", None) is None:
+            return None
+        runner = getattr(self, "_chunked_runner", None)
+        if runner is None or runner.closed:
+            return None
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, runner.run_abort, request_id)
+
+    async def stop_scheduler(self):
+        runner = getattr(self, "_chunked_runner", None)
+        if runner is None or runner.closed:
+            await super().stop_scheduler()
+            return
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(None, runner.run_stop_scheduler)
 
     def stop(self):
         runner = getattr(self, "_chunked_runner", None)
