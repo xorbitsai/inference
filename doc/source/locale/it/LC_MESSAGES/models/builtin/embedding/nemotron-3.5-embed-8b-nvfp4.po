@@ -1,0 +1,128 @@
+# Translations for Nemotron 3.5 Embed 8B NVFP4.
+# Copyright (C) 2026 Xinference Holdings Pte. Ltd
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference \n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-06 22:24+0800\n"
+"PO-Revision-Date: 2026-12-06 22:24+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language: it\n"
+"Language-Team: it\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.10.3\n"
+
+#: ../../source/models/builtin/embedding/nemotron-3.5-embed-8b-nvfp4.rst:5
+msgid "Nemotron-3.5-Embed-8B-NVFP4"
+msgstr "Nemotron-3.5-Embed-8B-NVFP4"
+
+#: ../../source/models/builtin/embedding/nemotron-3.5-embed-8b-nvfp4.rst:7
+msgid "**Model Name:** Nemotron-3.5-Embed-8B-NVFP4"
+msgstr "**Nome del modello:** Nemotron-3.5-Embed-8B-NVFP4"
+
+#: ../../source/models/builtin/embedding/nemotron-3.5-embed-8b-nvfp4.rst:8
+msgid "**Languages:** multilingual"
+msgstr "**Lingue:** multilingue"
+
+#: ../../source/models/builtin/embedding/nemotron-3.5-embed-8b-nvfp4.rst:9
+msgid "**Abilities:** embed"
+msgstr "**Capacità:** embed"
+
+#: ../../source/models/builtin/embedding/nemotron-3.5-embed-8b-nvfp4.rst:12
+msgid "Specifications"
+msgstr "Specifiche"
+
+#: ../../source/models/builtin/embedding/nemotron-3.5-embed-8b-nvfp4.rst:14
+msgid "**Dimensions:** 4096"
+msgstr "**Dimensioni:** 4096"
+
+#: ../../source/models/builtin/embedding/nemotron-3.5-embed-8b-nvfp4.rst:15
+msgid "**Max Tokens:** 32768"
+msgstr "**Token massimi:** 32768"
+
+#: ../../source/models/builtin/embedding/nemotron-3.5-embed-8b-nvfp4.rst:16
+msgid "**Model ID:** nvidia/Nemotron-3.5-Embed-8B-NVFP4"
+msgstr "**ID del modello:** nvidia/Nemotron-3.5-Embed-8B-NVFP4"
+
+#: ../../source/models/builtin/embedding/nemotron-3.5-embed-8b-nvfp4.rst:17
+msgid ""
+"**Model Hubs**: `Hugging Face <https://huggingface.co/nvidia/Nemotron-3.5"
+"-Embed-8B-NVFP4>`__, `ModelScope <https://modelscope.cn/models/nv-"
+"community/Nemotron-3.5-Embed-8B-NVFP4>`__"
+msgstr ""
+"**Fonti del modello**: `Hugging Face "
+"<https://huggingface.co/nvidia/Nemotron-3.5-Embed-8B-NVFP4>`__, `ModelScope "
+"<https://modelscope.cn/models/nv-community/Nemotron-3.5-Embed-8B-NVFP4>`__"
+
+#: ../../source/models/builtin/embedding/nemotron-3.5-embed-8b-nvfp4.rst:19
+msgid "Execute the following command to launch the model::"
+msgstr "Eseguire il seguente comando per avviare il modello::"
+
+#: ../../source/models/builtin/embedding/nemotron-3.5-embed-8b-nvfp4.rst:24
+msgid "Multimodal retrieval"
+msgstr "Recupero multimodale"
+
+#: ../../source/models/builtin/embedding/nemotron-3.5-embed-8b-nvfp4.rst:26
+msgid ""
+"This NVFP4 checkpoint supports the ``vllm`` engine only and requires a GPU "
+"with NVFP4 support, such as NVIDIA Blackwell."
+msgstr ""
+"Questo checkpoint NVFP4 supporta solo il motore ``vllm`` e richiede una GPU "
+"con supporto NVFP4, ad esempio NVIDIA Blackwell."
+
+#: ../../source/models/builtin/embedding/nemotron-3.5-embed-8b-nvfp4.rst:29
+msgid ""
+"Send ``input_type=\"query\"`` for text queries and "
+"``input_type=\"passage\"`` (the default) for documents. "
+"``prompt_name=\"query\"`` and ``prompt_name=\"document\"`` are equivalent. "
+"Queries accept text only; documents accept text, one image, or one image "
+"combined with text."
+msgstr ""
+"Usare ``input_type=\"query\"`` per le query testuali e "
+"``input_type=\"passage\"`` (predefinito) per i documenti. "
+"``prompt_name=\"query\"`` e ``prompt_name=\"document\"`` sono equivalenti. "
+"Le query accettano solo testo. I documenti accettano testo, un’immagine o "
+"un’immagine combinata con testo."
+
+#: ../../source/models/builtin/embedding/nemotron-3.5-embed-8b-nvfp4.rst:34
+msgid ""
+"Use ``image`` or ``image_url`` for an HTTP(S) URL, a base64 data URL, or a "
+"local path on the Xinference server. Local files require "
+"``XINFERENCE_MEDIA_ALLOW_LOCAL_PATH=true``. Remote images follow "
+"Xinference's media address, timeout, and size settings. Lists preserve input"
+" order. For example, send this body to ``/v1/embeddings``:"
+msgstr ""
+"Usa ``image`` o ``image_url`` per specificare un URL HTTP(S), un URL di dati"
+" in base64 o un percorso locale sul server Xinference. I file locali "
+"richiedono ``XINFERENCE_MEDIA_ALLOW_LOCAL_PATH=true``. Le immagini remote "
+"rispettano le impostazioni di Xinference per indirizzi, timeout e dimensioni"
+" dei contenuti multimediali. Gli elenchi mantengono l’ordine degli input. Ad"
+" esempio, invia questo corpo della richiesta a ``/v1/embeddings``:"
+
+#: ../../source/models/builtin/embedding/nemotron-3.5-embed-8b-nvfp4.rst:53
+msgid ""
+"``dimensions`` accepts a positive integer up to the native embedding size. "
+"By default, mean-pooled vectors are L2-normalized after truncating "
+"dimensions. Set ``normalize_embeddings=false`` to return the unnormalized "
+"vectors. The 32,768-token context includes image tokens. Audio and video are"
+" not supported."
+msgstr ""
+"``dimensions`` accetta un intero positivo fino alla dimensione originaria "
+"dell’embedding. Per impostazione predefinita, i vettori ottenuti con il "
+"pooling medio vengono normalizzati in L2 dopo il troncamento. Imposta "
+"``normalize_embeddings=false`` per restituire i vettori senza "
+"normalizzazione. Il contesto da 32.768 token include i token delle immagini."
+" Audio e video non sono supportati."
+
+#: ../../source/models/builtin/embedding/nemotron-3.5-embed-8b-nvfp4.rst:58
+msgid ""
+"The vLLM environment uses vLLM 0.34.0 or later with "
+"``transformers>=5.17.0,<5.20.0``. NVIDIA tested with Transformers 5.19.0."
+msgstr ""
+"L’ambiente vLLM usa vLLM 0.34.0 o una versione successiva con "
+"``transformers>=5.17.0,<5.20.0``. NVIDIA ha testato il modello con "
+"Transformers 5.19.0."
