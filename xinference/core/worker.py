@@ -8381,12 +8381,20 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                             exc_info=True,
                         )
                 try:
-                    model_engine = get_cached_model_engines(
+                    match_args = (
                         model_name,
                         model_type,
                         item["model_version"],
                         engine_metadata[key],
                     )
+                    if model_type == "decision":
+                        model_engine = await asyncio.to_thread(
+                            get_cached_model_engines,
+                            *match_args,
+                            enable_virtual_env=XINFERENCE_ENABLE_VIRTUAL_ENV,
+                        )
+                    else:
+                        model_engine = get_cached_model_engines(*match_args)
                 except Exception:
                     logger.warning(
                         "Failed to match engine metadata for cached model %s",
