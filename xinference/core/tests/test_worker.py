@@ -1394,6 +1394,159 @@ def test_prepare_virtual_env_vllm_request_find_links_are_isolated(
     assert settings.find_links is None
 
 
+@pytest.mark.parametrize(
+    "offline,index_url",
+    [
+        (False, None),
+        (False, "http://xinference-pypiserver:8080/simple"),
+        (True, "http://xinference-pypiserver:8080/simple"),
+    ],
+    ids=["online-default-index", "online-private-index", "offline-private-index"],
+)
+@pytest.mark.parametrize(
+    "engine,package",
+    [
+        ("Transformers", "transformers>=5.25.0"),
+        ("vLLM", "vllm==0.35.0rc1.dev304"),
+        (
+            "SGLang",
+            "sglang @ https://github.com/sgl-project/sglang/archive/"
+            "2b71d22d6a0acd96b045d87c8e71de2c1cc9a4a7.zip#subdirectory=python",
+        ),
+    ],
+    ids=["transformers", "vllm", "sglang"],
+)
+def test_prepare_minicpm5_virtual_env_engine_sources(
+    tmp_path, monkeypatch, offline, index_url, engine, package
+):
+    from ...model.llm.llm_family import match_llm
+
+    model_name = "MiniCPM5-15B-A2.5B"
+    family = match_llm(model_name, "pytorch", 15, "none", "modelscope")
+    assert family is not None
+    settings = family.virtualenv
+    assert settings is not None
+    original_settings = settings.dict()
+    source_dir = tmp_path / "wheels"
+    source_dir.mkdir()
+    inherited_wheels = tmp_path / "inherited-wheels"
+    inherited_wheels.mkdir()
+    monkeypatch.setattr(
+        "xinference.core.virtual_env_manager.XINFERENCE_VIRTUAL_ENV_FIND_LINKS_ALLOWED_ROOTS",
+        (str(tmp_path),),
+    )
+    monkeypatch.setattr(
+        worker_module, "XINFERENCE_VIRTUAL_ENV_OFFLINE_INSTALL", offline
+    )
+    monkeypatch.setattr(
+        worker_module,
+        "get_pip_config_args",
+        lambda: (
+            {"index_url": index_url, "find_links": [str(inherited_wheels)]}
+            if index_url
+            else {}
+        ),
+    )
+    monkeypatch.setattr("xoscar.virtualenv.platform.get_cuda_version", lambda: "13.2")
+    monkeypatch.setattr(WorkerActor, "_is_cuda_device_available", lambda: False)
+
+    manager = DummyVirtualEnvManager()
+    manager.env_path = str(tmp_path / "venv")
+    launch_kwargs = {
+        "model_engine": engine,
+        "model_name": model_name,
+        "architectures": family.architectures,
+        "model_format": "pytorch",
+        "virtual_env_find_links": [str(source_dir)],
+    }
+
+    if offline and engine != "Transformers":
+        with pytest.raises(ValueError, match="requires online installation") as error:
+            WorkerActor._prepare_virtual_env(manager, settings, None, **launch_kwargs)
+
+        reason = original_settings["online_only_engines"][engine.lower()]["reason"]
+        assert model_name in str(error.value)
+        assert engine.lower() in str(error.value).lower()
+        assert reason in str(error.value)
+        assert manager.calls == []
+    else:
+        WorkerActor._prepare_virtual_env(manager, settings, None, **launch_kwargs)
+
+        [(packages, kwargs)] = manager.calls
+        assert package in packages
+        assert kwargs["index_url"] == index_url
+        assert "online_only_engines" not in kwargs
+        expected_find_links = [str(source_dir.resolve())]
+        if index_url:
+            expected_find_links.append(str(inherited_wheels))
+        if engine == "vLLM":
+            expected_find_links.append(
+                "https://wheels.vllm.ai/f065fb601f2c29f7e8257b85334f11a819f4cbb4/cu132/vllm/"
+            )
+        assert sorted(kwargs["find_links"]) == sorted(expected_find_links)
+
+    assert settings.dict() == original_settings
+
+
+@pytest.mark.parametrize("engine", ["vLLM", "SGLang"])
+@pytest.mark.parametrize("replace_engine", [True, False])
+def test_prepare_minicpm5_virtual_env_offline_named_wheel(
+    tmp_path, monkeypatch, engine, replace_engine
+):
+    from ...model.llm.llm_family import match_llm
+
+    model_name = "MiniCPM5-15B-A2.5B"
+    family = match_llm(model_name, "pytorch", 15, "none", "modelscope")
+    assert family is not None
+    assert family.virtualenv is not None
+    private_index = "http://xinference-pypiserver:8080/simple"
+    monkeypatch.setattr(worker_module, "XINFERENCE_VIRTUAL_ENV_OFFLINE_INSTALL", True)
+    monkeypatch.setattr(
+        worker_module, "get_pip_config_args", lambda: {"index_url": private_index}
+    )
+    monkeypatch.setattr("xoscar.virtualenv.platform.get_cuda_version", lambda: "13.2")
+    monkeypatch.setattr(WorkerActor, "_is_cuda_device_available", lambda: False)
+    monkeypatch.setattr(
+        "xinference.core.virtual_env_manager.XINFERENCE_VIRTUAL_ENV_FIND_LINKS_ALLOWED_ROOTS",
+        (str(tmp_path),),
+    )
+
+    wheel_dir = tmp_path / "wheels"
+    wheel_dir.mkdir()
+    package = engine.lower() if replace_engine else "unrelated"
+    wheel = wheel_dir / f"{package}-1.0.0-py3-none-any.whl"
+    wheel.touch()
+    replacement = f"{package} @ {wheel.as_uri()}"
+    manager = DummyVirtualEnvManager()
+    manager.env_path = str(tmp_path / "venv")
+    launch_kwargs = {
+        "model_engine": engine,
+        "model_name": model_name,
+        "architectures": family.architectures,
+        "model_format": "pytorch",
+        "virtual_env_find_links": [str(wheel_dir)],
+    }
+
+    if not replace_engine:
+        with pytest.raises(ValueError, match="requires online installation"):
+            WorkerActor._prepare_virtual_env(
+                manager, family.virtualenv, [replacement], **launch_kwargs
+            )
+        assert manager.calls == []
+        return
+
+    WorkerActor._prepare_virtual_env(
+        manager, family.virtualenv, [replacement], **launch_kwargs
+    )
+
+    [(packages, kwargs)] = manager.calls
+    assert replacement in packages
+    assert "vllm==0.35.0rc1.dev304" not in packages
+    assert all("github.com/sgl-project" not in spec for spec in packages)
+    assert kwargs["index_url"] == private_index
+    assert kwargs["find_links"] == [str(wheel_dir.resolve())]
+
+
 def test_jina_v3_allocator_env_is_persisted_for_recovery(monkeypatch):
     monkeypatch.delenv("PYTORCH_CUDA_ALLOC_CONF", raising=False)
     monkeypatch.delenv("PYTORCH_ALLOC_CONF", raising=False)

@@ -295,6 +295,7 @@ def main() -> None:
     excluded_pins: Set[str] = set()
     find_links_only_pins: Dict[str, Set[str]] = {}
     deferred_model_pins: List[Dict[str, str]] = []
+    online_only_model_engines: List[Dict[str, str]] = []
 
     def _add(
         spec: str, source: str, extra_index_urls: Optional[List[str]] = None
@@ -357,6 +358,7 @@ def main() -> None:
     model_dir = src_root / "xinference" / "model"
     for rel, model_name, settings in iter_virtualenv_settings(model_dir):
         packages = settings["packages"]
+        online_only_engines = settings.get("online_only_engines") or {}
         extra_index_url = settings.get("extra_index_url")
         extra_index_urls = (
             [extra_index_url]
@@ -370,10 +372,26 @@ def main() -> None:
                 if engine.lower() not in excluded_engines:
                     candidate_engines.add(engine)
         for cand in candidate_engines:
+            source = rel + ":" + model_name + (f" ({cand})" if cand else "")
             candidate_indexes = extra_index_urls
             if extra_index_url is None and cand is not None:
                 candidate_indexes = engine_extra_indexes.get(cand.lower(), [])
             filtered = filter_packages(list(concrete), cand, args.cuda_version, "linux")
+            if cand and (online_only := online_only_engines.get(cand.lower())):
+                online_only_model_engines.append(
+                    {
+                        "model_name": model_name,
+                        "engine": cand.lower(),
+                        "source": source,
+                        "reason": online_only["reason"],
+                    }
+                )
+                # Keep unsupported sources visible without adding them to the mirror.
+                for spec in filtered:
+                    spec = normalize_mirror_spec(spec)
+                    if classify_spec(spec) == "source":
+                        unsupported_sources.add(spec)
+                continue
             if cand and (model_name, cand.lower()) in PRUNED_OFFLINE_MODEL_ENGINES:
                 # Use the worker's check so a switch to a wheel restores mirroring.
                 remote_sources = core_utils.find_remote_direct_reference_packages(
@@ -388,7 +406,6 @@ def main() -> None:
                 sysname = system_placeholder_name(spec)
                 if sysname is not None:
                     spec = sysname
-                source = rel + ":" + model_name + (f" ({cand})" if cand else "")
                 reason = DEFERRED_MODEL_PINS.get((rel, model_name, cand, spec))
                 if reason:
                     deferred_model_pins.append(
@@ -439,6 +456,9 @@ def main() -> None:
         "deferred_model_pins": sorted(
             deferred_model_pins, key=lambda pin: (pin["source"], pin["spec"])
         ),
+        "online_only_model_engines": sorted(
+            online_only_model_engines, key=lambda item: item["source"]
+        ),
         "engines": engines_meta,
         "counts": {
             "engines": len(engines_meta),
@@ -447,6 +467,7 @@ def main() -> None:
             "git": len(unsupported_sources),
             "find_links_only": len(find_links_only_pins),
             "deferred_model_pins": len(deferred_model_pins),
+            "online_only_model_engines": len(online_only_model_engines),
         },
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")

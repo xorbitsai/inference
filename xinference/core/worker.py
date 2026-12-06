@@ -5110,6 +5110,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
         assert settings is not None  # for mypy type narrowing
 
+        online_recipe = (settings.online_only_engines or {}).get(
+            (model_engine or "").lower()
+        )
+
         if model_engine and model_engine.lower() not in (
             "vllm",
             "sglang",
@@ -5131,6 +5135,15 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         apply_requested_virtualenv_indexes(
             settings, virtual_env_index_url, virtual_env_extra_index_urls
         )
+
+        if (
+            online_recipe
+            and online_recipe.find_links
+            and not XINFERENCE_VIRTUAL_ENV_OFFLINE_INSTALL
+        ):
+            settings.find_links = merge_virtual_env_find_links(
+                settings.find_links, online_recipe.find_links
+            )
 
         if virtual_env_find_links is not None:
             requested_find_links = validate_virtual_env_find_links(
@@ -5339,6 +5352,24 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         )
 
         if XINFERENCE_VIRTUAL_ENV_OFFLINE_INSTALL:
+            if online_recipe:
+                recipe_packages = filter_virtualenv_packages_by_markers(
+                    expand_engine_dependency_placeholders(
+                        settings.packages, model_engine
+                    ),
+                    model_engine,
+                    cuda_version,
+                )
+                # A request can replace the built-in recipe with local wheels.
+                if not virtual_env_packages or set(recipe_packages).intersection(
+                    active_packages
+                ):
+                    raise ValueError(
+                        f"The virtualenv recipe for {model_name} with {model_engine} "
+                        f"requires online installation: {online_recipe.reason} "
+                        "Supply compatible local wheels or disable virtualenv "
+                        "installation for a preinstalled engine."
+                    )
             if not settings.index_url:
                 raise ValueError(
                     "XINFERENCE_VIRTUAL_ENV_OFFLINE_INSTALL=1 requires a "
@@ -5368,6 +5399,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         conf = dict(settings)
         conf.pop("packages", None)
         conf.pop("inherit_pip_config", None)
+        conf.pop("online_only_engines", None)
         if XINFERENCE_VIRTUAL_ENV_SKIP_INSTALLED:
             conf["skip_installed"] = XINFERENCE_VIRTUAL_ENV_SKIP_INSTALLED
         direct_references = find_direct_reference_packages(packages)

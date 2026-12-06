@@ -8,7 +8,7 @@ MiniCPM5-15B-A2.5B
 - **Model Name:** MiniCPM5-15B-A2.5B
 - **Languages:** en, zh
 - **Abilities:** chat, reasoning, hybrid, tools
-- **Description:** MiniCPM5-15B-A2.5B is a text mixture-of-experts model with 15 billion total parameters and 2.5 billion active parameters per token. It supports configurable thinking and XML-style tool calls.
+- **Description:** MiniCPM5-15B-A2.5B is a text mixture-of-experts model with 15 billion total parameters and 2.5 billion active parameters per token. It supports configurable thinking and XML-style tool calls. The bundled vLLM and SGLang virtualenv recipes require online installation. Use Transformers with the bundled offline package mirror.
 
 
 Specifications

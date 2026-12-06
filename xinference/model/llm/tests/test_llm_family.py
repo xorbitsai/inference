@@ -2707,6 +2707,16 @@ def test_minicpm5_15b_a2_5b_builtin_registration(hub, model_id, revision):
         'transformers>=5.25.0 ; #engine# == "Transformers"'
         in family.virtualenv.packages
     )
+    assert family.virtualenv.find_links is None
+    online_only = family.virtualenv.online_only_engines
+    assert online_only is not None
+    assert set(online_only) == {"vllm", "sglang"}
+    assert online_only["vllm"].find_links == [
+        "https://wheels.vllm.ai/f065fb601f2c29f7e8257b85334f11a819f4cbb4/cu132/vllm/"
+    ]
+    assert "CUDA 13.2" in online_only["vllm"].reason
+    assert online_only["sglang"].find_links is None
+    assert "source ZIP" in online_only["sglang"].reason
 
 
 @pytest.mark.parametrize(
@@ -2823,9 +2833,6 @@ def test_minicpm5_moe_vllm_engine_discovery(monkeypatch):
     assert family.virtualenv is not None
     requirement = 'vllm==0.35.0rc1.dev304 ; #engine# == "vllm"'
     assert requirement in family.virtualenv.packages
-    assert family.virtualenv.find_links == [
-        "https://wheels.vllm.ai/f065fb601f2c29f7e8257b85334f11a819f4cbb4/cu132/vllm/"
-    ]
     if sys.version_info < (3, 11):
         pytest.skip("MiniCPM5 MoE requires Python 3.11 or newer for vLLM")
 
