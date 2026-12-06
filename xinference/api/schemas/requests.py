@@ -163,6 +163,7 @@ class SpeechRequest(BaseModel):
     response_format: Optional[str] = "mp3"
     speed: Optional[float] = 1.0
     stream: Optional[bool] = False
+    seed: Optional[Union[int, str]] = None
     kwargs: Optional[str] = None
 
 
