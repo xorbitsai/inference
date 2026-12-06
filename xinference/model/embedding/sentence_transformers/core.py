@@ -50,6 +50,7 @@ from ..openembed import (
     is_openembed_model,
     load_openembed_image,
     normalize_openembed_messages,
+    truncate_openembed_input,
 )
 from ..wemm import ensure_wemm_video_reader, is_wemm_model, normalize_wemm_inputs
 
@@ -669,6 +670,19 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
         if is_wemm_model(self.model_family.model_name) and dimensions is not None:
             self._validate_wemm_dimensions(dimensions)
 
+    def _truncate_value(self, value: Any, n_tokens: int) -> Any:
+        if isinstance(value, (str, dict)) and is_openembed_model(
+            self.model_family.model_name
+        ):
+            return truncate_openembed_input(
+                value,
+                n_tokens,
+                lambda text, limit: self._truncate_text(
+                    text, limit, add_special_tokens=False
+                ),
+            )
+        return super()._truncate_value(value, n_tokens)
+
     def _validate_openembed_dimensions(self, dimensions: Optional[int]) -> None:
         if dimensions is not None and dimensions != self.model_family.dimensions:
             raise InvalidModelRequestError(
@@ -977,6 +991,15 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
             )
         elif is_openembed_model(self.model_family.model_name):
             self._validate_openembed_dimensions(kwargs.get("dimensions"))
+            batch_size = kwargs.get("batch_size", 32)
+            if (
+                not isinstance(batch_size, int)
+                or isinstance(batch_size, bool)
+                or batch_size <= 0
+            ):
+                raise InvalidModelRequestError(
+                    "The `batch_size` argument must be a positive integer."
+                )
             if isinstance(sentences, (str, dict)):
                 sentences = [sentences]
             openembed_inputs = [
@@ -989,7 +1012,7 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
                 # in FP32 to avoid returning BF16-rounded vector norms.
                 vectors = self._model.encode(
                     openembed_inputs,
-                    batch_size=kwargs.get("batch_size", 32),
+                    batch_size=batch_size,
                     convert_to_tensor=True,
                 )
                 all_embeddings = torch.nn.functional.normalize(

@@ -14,7 +14,10 @@
 
 # CI: linux
 
+from unittest.mock import Mock
+
 import pytest
+from PIL import Image
 
 from xinference.api.schemas.requests import CreateEmbeddingRequest
 from xinference.core.exceptions import InvalidModelRequestError
@@ -24,7 +27,11 @@ from ..embed_family import (
     check_engine_by_model_name_and_engine_with_virtual_env,
     match_embedding,
 )
-from ..openembed import normalize_openembed_messages
+from ..openembed import (
+    load_openembed_image,
+    normalize_openembed_messages,
+    truncate_openembed_input,
+)
 from ..sentence_transformers.core import SentenceTransformerEmbeddingModel
 from ..vllm.core import VLLMEmbeddingModel
 from ..wemm import normalize_wemm_inputs
@@ -149,3 +156,61 @@ def test_openembed_api_preserves_batch_of_two_key_dicts():
 def test_openembed_rejects_nonstandard_input(sample):
     with pytest.raises(InvalidModelRequestError, match="OpenEmbed"):
         normalize_openembed_messages(sample)
+
+
+@pytest.mark.parametrize("prompt", [0, 42, False])
+def test_openembed_rejects_non_string_prompts(prompt):
+    with pytest.raises(InvalidModelRequestError, match="prompt must be a string"):
+        normalize_openembed_messages("text", prompt=prompt)
+
+
+@pytest.mark.parametrize("size", [(201, 1), (1, 201), (0, 1)])
+def test_openembed_rejects_image_dimensions_outside_processor_limits(size):
+    image = Image.new("RGB", size)
+    with pytest.raises(InvalidModelRequestError, match="aspect ratio"):
+        load_openembed_image(image)
+
+
+def test_openembed_accepts_the_processor_aspect_ratio_boundary():
+    image = Image.new("RGB", (200, 1))
+    assert load_openembed_image(image) is image
+
+
+@pytest.mark.parametrize("limit, expected", [(0, ""), (2, "first second")])
+def test_truncate_openembed_spends_one_budget_on_assembled_text(limit, expected):
+    sample = {
+        "messages": [
+            {
+                "content": [
+                    {"type": "text", "text": "first second"},
+                    {"type": "image_url", "image_url": {"url": "one.png"}},
+                    {"type": "text", "text": "third fourth"},
+                ]
+            }
+        ]
+    }
+    truncate_text = Mock(return_value=expected)
+
+    truncated = truncate_openembed_input(sample, limit, truncate_text)
+
+    truncate_text.assert_called_once_with("first second third fourth", limit)
+    assert normalize_openembed_messages(truncated, prompt="Find: ") == [
+        {
+            "role": "user",
+            "content": [
+                {"type": "image", "image": "one.png"},
+                {"type": "text", "text": "Find: " + expected},
+            ],
+        }
+    ]
+    assert sample["messages"][0]["content"][0]["text"] == "first second"
+
+
+@pytest.mark.parametrize("content_type", [None, 1])
+def test_openembed_strict_content_type_keeps_wemm_aliases(content_type):
+    sample = {"content": [{"type": content_type, "text": "caption"}]}
+    with pytest.raises(InvalidModelRequestError, match="content type"):
+        normalize_openembed_messages(sample)
+    assert normalize_wemm_inputs(sample) == [
+        [{"role": "user", "content": [{"type": "text", "text": "caption"}]}]
+    ]

@@ -15,9 +15,13 @@
 from typing import Any, Dict, Iterator, List, Tuple, Union, cast
 
 
-def _normalize_content_item(item: Dict[str, Any], model_name: str) -> Dict[str, Any]:
+def _normalize_content_item(
+    item: Dict[str, Any], model_name: str, strict_content_type: bool
+) -> Dict[str, Any]:
     item = dict(item)
     content_type = item.get("type")
+    if strict_content_type and "type" in item and not isinstance(content_type, str):
+        raise ValueError(f"{model_name} content type must be a string.")
     if content_type in {"audio", "audio_url", "input_audio"} or any(
         key in item for key in ("audio", "audio_url", "input_audio")
     ):
@@ -54,7 +58,9 @@ def _normalize_content_item(item: Dict[str, Any], model_name: str) -> Dict[str, 
     raise ValueError(f"Unsupported {model_name} content item: {item!r}")
 
 
-def _normalize_message(message: Dict[str, Any], model_name: str) -> Dict[str, Any]:
+def _normalize_message(
+    message: Dict[str, Any], model_name: str, strict_content_type: bool
+) -> Dict[str, Any]:
     role = message.get("role", "user")
     content = message.get("content", "")
     if isinstance(content, str):
@@ -66,20 +72,26 @@ def _normalize_message(message: Dict[str, Any], model_name: str) -> Dict[str, An
     return {
         "role": role,
         "content": [
-            _normalize_content_item(cast(Dict[str, Any], item), model_name)
+            _normalize_content_item(
+                cast(Dict[str, Any], item), model_name, strict_content_type
+            )
             for item in content
         ],
     }
 
 
 def normalize_embedding_messages(
-    sample: Union[str, Dict[str, Any]], *, model_name: str
+    sample: Union[str, Dict[str, Any]],
+    *,
+    model_name: str,
+    strict_content_type: bool = False,
 ) -> List[Dict[str, Any]]:
     """Parse text, image, and video fields into ordered chat messages.
 
     A flat dictionary represents one user turn. Role/content and messages
     dictionaries carry explicit turns. Adapters apply their model's input
-    ordering and modality rules after parsing.
+    ordering and modality rules after parsing. With strict content types,
+    an explicitly supplied content type must be a string.
     """
     if isinstance(sample, str):
         return [{"role": "user", "content": [{"type": "text", "text": sample}]}]
@@ -92,11 +104,13 @@ def normalize_embedding_messages(
         if not all(isinstance(message, dict) for message in messages):
             raise ValueError(f"{model_name} `messages` items must be dictionaries.")
         return [
-            _normalize_message(cast(Dict[str, Any], msg), model_name)
+            _normalize_message(
+                cast(Dict[str, Any], msg), model_name, strict_content_type
+            )
             for msg in messages
         ]
     if "role" in sample or "content" in sample:
-        return [_normalize_message(sample, model_name)]
+        return [_normalize_message(sample, model_name, strict_content_type)]
 
     content: List[Dict[str, Any]] = []
     for key, value in sample.items():
@@ -107,7 +121,9 @@ def normalize_embedding_messages(
         values = value if key != "text" and isinstance(value, list) else [value]
         for one_value in values:
             content.append(
-                _normalize_content_item({"type": key, key: one_value}, model_name)
+                _normalize_content_item(
+                    {"type": key, key: one_value}, model_name, strict_content_type
+                )
             )
     if not content:
         raise ValueError(

@@ -147,3 +147,11 @@ def test_rejects_non_native_dimension(openembed):
         openembed._create_embedding("text", dimensions=512)
 
     openembed._model.encode.assert_not_called()
+
+
+@pytest.mark.parametrize("batch_size", [0, -1, True, 1.5, None])
+def test_rejects_invalid_batch_sizes_before_encoding(openembed, batch_size):
+    with pytest.raises(InvalidModelRequestError, match="batch_size"):
+        openembed._create_embedding("text", batch_size=batch_size)
+
+    openembed._model.encode.assert_not_called()

@@ -54,6 +54,8 @@ def model(monkeypatch, tmp_path):
         "replica", str(tmp_path), family, limit_mm_per_prompt={"image": 1}
     )
     embedding_model.load()
+    mm_config = embedding_model._model.model_config.get_multimodal_config()
+    mm_config.get_limit_per_prompt.return_value = 1
     embedding_model._clean_cache_if_needed = Mock()
     return embedding_model
 
@@ -156,6 +158,19 @@ def test_openembed_vllm_batches_modalities_and_keeps_result_order(model):
     assert image_batch["usage"]["prompt_tokens"] == 7
     assert text_batch["data"][0]["embedding"] == [-1.0, 0.0]
     assert text_batch["usage"]["prompt_tokens"] == 2
+
+
+@pytest.mark.parametrize("image_limit", [0, 1])
+def test_openembed_vllm_rejects_an_excess_image_per_prompt(model, image_limit):
+    mm_config = model._model.model_config.get_multimodal_config()
+    mm_config.get_limit_per_prompt.return_value = image_limit
+
+    with pytest.raises(InvalidModelRequestError, match=f"At most {image_limit} image"):
+        model._create_embedding({"image": ["unused.png"] * (image_limit + 1)})
+
+    mm_config.get_limit_per_prompt.assert_called_once_with("image")
+    model._tokenizer.apply_chat_template.assert_not_called()
+    model._model.embed.assert_not_called()
 
 
 def test_openembed_vllm_rejects_non_native_dimensions(model):

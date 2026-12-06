@@ -39,6 +39,7 @@ from ..openembed import (
     is_openembed_model,
     load_openembed_image,
     normalize_openembed_messages,
+    truncate_openembed_input,
 )
 from ..wemm import WeMMInput, is_wemm_model, normalize_wemm_inputs
 from .chat import build_chat_embedding_inputs, load_embedding_chat_template
@@ -500,11 +501,38 @@ class VLLMEmbeddingModel(EmbeddingModel, BatchMixin):
         )
         return result
 
+    def _truncate_value(self, value: Any, n_tokens: int) -> Any:
+        if isinstance(value, (str, dict)) and is_openembed_model(
+            self.model_family.model_name
+        ):
+            return truncate_openembed_input(
+                value,
+                n_tokens,
+                lambda text, limit: self._truncate_text(
+                    text, limit, add_special_tokens=False
+                ),
+            )
+        return super()._truncate_value(value, n_tokens)
+
     def _embed_openembed(self, inputs: Any, pool_params: Any, prompt: Optional[str]):
         assert self._chat_template is not None
         samples = inputs if isinstance(inputs, list) else [inputs]
+        messages_batch = [
+            normalize_openembed_messages(sample, prompt=prompt) for sample in samples
+        ]
+        mm_config = self._model.model_config.get_multimodal_config()
+        image_limit = mm_config.get_limit_per_prompt("image")
+        if any(
+            sum(block["type"] == "image" for block in messages[0]["content"])
+            > image_limit
+            for messages in messages_batch
+        ):
+            raise InvalidModelRequestError(
+                f"At most {image_limit} image(s) may be provided in one prompt."
+            )
+
         prompts = build_chat_embedding_inputs(
-            [normalize_openembed_messages(sample, prompt=prompt) for sample in samples],
+            messages_batch,
             self._tokenizer,
             self._chat_template,
             {"image": load_openembed_image},

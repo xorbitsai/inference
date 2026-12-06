@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Union
 
 from ...core.exceptions import InvalidModelRequestError
 from .multimodal import normalize_embedding_messages
@@ -34,23 +34,36 @@ def load_openembed_image(image: Any) -> "PILImage":
 
     from ..llm.media import load_media_bytes
 
-    if isinstance(image, Image.Image):
-        return image
     try:
-        if not isinstance(image, str):
+        if isinstance(image, str):
+            with Image.open(BytesIO(load_media_bytes(image))) as decoded:
+                image = ImageOps.exif_transpose(decoded).convert("RGB")
+        elif not isinstance(image, Image.Image):
             raise ValueError("Expected an image source or PIL image.")
-        with Image.open(BytesIO(load_media_bytes(image))) as decoded:
-            return ImageOps.exif_transpose(decoded).convert("RGB")
     except (OSError, ValueError, HTTPError, Image.DecompressionBombError) as exc:
         raise InvalidModelRequestError(f"Cannot load OpenEmbed image: {exc}") from exc
+
+    width, height = image.size
+    # Qwen2VL's image processor rejects aspect ratios above 200:1.
+    if min(width, height) == 0 or max(width, height) > 200 * min(width, height):
+        raise InvalidModelRequestError(
+            "OpenEmbed images must have positive dimensions and an aspect ratio "
+            "of at most 200:1."
+        )
+    return image
 
 
 def normalize_openembed_messages(
     sample: Union[str, Dict[str, Any]], *, prompt: Optional[str] = None
 ) -> List[Dict[str, Any]]:
     """Build the official conversation: one user turn, images first, then text."""
+    if prompt is not None and not isinstance(prompt, str):
+        raise InvalidModelRequestError("OpenEmbed prompt must be a string.")
+
     try:
-        messages = normalize_embedding_messages(sample, model_name="OpenEmbed")
+        messages = normalize_embedding_messages(
+            sample, model_name="OpenEmbed", strict_content_type=True
+        )
     except ValueError as exc:
         raise InvalidModelRequestError(str(exc)) from exc
     if len(messages) != 1 or messages[0]["role"] != "user":
@@ -78,3 +91,19 @@ def normalize_openembed_messages(
     if texts or prompt:
         images.append({"type": "text", "text": (prompt or "") + " ".join(texts)})
     return [{"role": "user", "content": images}]
+
+
+def truncate_openembed_input(
+    sample: Union[str, Dict[str, Any]],
+    n_tokens: int,
+    truncate_text: Callable[[str, int], str],
+) -> Union[str, Dict[str, Any]]:
+    """Apply the budget to one sample's text before adding the prompt prefix."""
+    if isinstance(sample, str):
+        return truncate_text(sample, n_tokens)
+
+    message = normalize_openembed_messages(sample)[0]
+    last = message["content"][-1]
+    if last["type"] == "text":
+        last["text"] = truncate_text(last["text"], n_tokens)
+    return message
