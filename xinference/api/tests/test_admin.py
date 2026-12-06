@@ -16,6 +16,7 @@
 
 """Unit tests for admin router handlers."""
 
+import asyncio
 import json
 from functools import partial
 from types import SimpleNamespace
@@ -28,6 +29,7 @@ from xoscar.backends.message import ErrorMessage
 
 from xinference.api.routers import admin, models
 from xinference.core.supervisor import SupervisorActor
+from xinference.core.tests.test_cache_removal import cache_cluster as cache_cluster
 from xinference.core.virtual_env_manager import VirtualEnvConflictError
 
 
@@ -391,13 +393,16 @@ async def test_list_model_files_returns_paths(mock_api, mock_supervisor):
 
 
 @pytest.mark.asyncio
-async def test_confirm_and_remove_model_returns_result(mock_api, mock_supervisor):
-    mock_supervisor.confirm_and_remove_model.return_value = True
+@pytest.mark.parametrize("result", [True, False])
+async def test_confirm_and_remove_model_returns_result(
+    mock_api, mock_supervisor, result
+):
+    mock_supervisor.confirm_and_remove_model.return_value = result
     response = await admin.confirm_and_remove_model(
         api=mock_api, model_version="1.0", worker_ip=None
     )
     assert response.status_code == 200
-    assert _json_body(response) == {"result": True}
+    assert _json_body(response) == {"result": result}
 
 
 @pytest.mark.asyncio
@@ -1887,3 +1892,265 @@ async def test_get_model_request_body_rejects_hit_without_body_fields(
     with pytest.raises(HTTPException) as exc_info:
         await admin.get_model_request_body("xinf-finished", api=mock_api)
     assert exc_info.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_cache_preview_and_delete_return_400_for_multiple_owners(
+    cache_api_client,
+):
+    from xinference.core.cache_tracker import CacheTrackerActor
+    from xinference.core.tests.test_cache_removal import cache_row, cache_tracker_ref
+
+    api, client = cache_api_client
+    tracker = CacheTrackerActor()
+    tracker.record_model_version({"shared": [cache_row("/rerank/shared")]}, "a")
+    tracker.record_model_version(
+        {"shared": [cache_row("/rerank/shared"), cache_row("/image/shared", "image")]},
+        "b",
+    )
+    worker = SimpleNamespace(
+        list_deletable_models=AsyncMock(return_value=[]),
+        confirm_and_remove_model=AsyncMock(return_value=True),
+    )
+    supervisor = SupervisorActor.__new__(SupervisorActor)
+    supervisor._cache_tracker_ref = cache_tracker_ref(tracker)
+    supervisor._worker_address_to_worker = {"a": worker, "b": worker}
+    api._get_supervisor_ref.return_value = supervisor
+    async with client:
+        preview = await client.get(
+            "/v1/cache/models/files", params={"model_version": "shared"}
+        )
+        deletion = await client.delete(
+            "/v1/cache/models", params={"model_version": "shared"}
+        )
+
+    for response in (preview, deletion):
+        assert response.status_code == 400
+        assert (
+            response.json()["detail"]
+            == "Cache version 'shared' has multiple owners on the selected workers."
+        )
+    worker.confirm_and_remove_model.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "missing_path", [False, True], ids=["no-artifact", "missing-path"]
+)
+async def test_flexible_registration_does_not_block_cache_deletion(
+    tmp_path, cache_cluster, cache_api_client, missing_path
+):
+    from xinference.core.tests.test_cache_removal import cache_row
+    from xinference.core.worker import WorkerActor
+    from xinference.model.flexible.core import (
+        FlexibleModelSpec,
+        generate_flexible_model_description,
+    )
+    from xinference.model.flexible.custom import (
+        register_flexible_model,
+        unregister_flexible_model,
+    )
+
+    supervisor, tracker, make_worker = cache_cluster
+    api, client = cache_api_client
+    api._get_supervisor_ref.return_value = supervisor
+    path = tmp_path / "unique"
+    worker = make_worker("flexible-worker", path)
+    name = "admin-no-artifact"
+    worker._custom_register_type_to_cls = {
+        "flexible": (
+            FlexibleModelSpec,
+            register_flexible_model,
+            unregister_flexible_model,
+            generate_flexible_model_description,
+        )
+    }
+    try:
+        if missing_path:
+            real_report = {
+                **cache_row(path, "image", name),
+                "model_file_location": None,
+            }
+            tracker.record_model_version({name: [real_report]}, worker.address)
+        else:
+            await WorkerActor.register_model(
+                worker,
+                "flexible",
+                json.dumps({"model_name": name, "launcher": "demo.run"}),
+                False,
+            )
+            [version] = tracker.get_model_versions(name, "flexible")
+            assert version["cache_status"] is True
+            assert version["model_file_location"] == {worker.address: None}
+
+        params = {"model_version": "shared"}
+        async with client:
+            preview = await client.get("/v1/cache/models/files", params=params)
+            deletion = await client.delete("/v1/cache/models", params=params)
+        if missing_path:
+            for response in (preview, deletion):
+                assert response.status_code == 400
+                assert "incomplete cache report" in response.json()["detail"]
+            worker.confirm_and_remove_model.assert_not_awaited()
+            assert path.read_text(encoding="utf-8") == worker.address
+        else:
+            assert preview.status_code == 200
+            assert preview.json()["paths"] == [str(path)]
+            assert deletion.status_code == 200
+            assert deletion.json() == {"result": True}
+            assert not path.exists()
+    finally:
+        if not missing_path:
+            unregister_flexible_model(name, False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["preflight", "final-check"])
+async def test_cache_delete_continues_after_late_tracker_conflict(
+    tmp_path, cache_cluster, cache_api_client, stage
+):
+    from xinference.core.tests.test_cache_removal import cache_locations, cache_row
+    from xinference.core.worker import WorkerActor
+
+    supervisor, tracker, make_worker = cache_cluster
+    api, client = cache_api_client
+    api._get_supervisor_ref.return_value = supervisor
+    a, b, c = (tmp_path / address for address in ("a", "b", "c"))
+    first, second, third = (make_worker(path.name, path) for path in (a, b, c))
+    extra = tmp_path / "second-owner"
+    extra.write_text("image", encoding="utf-8")
+
+    async def add_owner():
+        await WorkerActor.update_cache_status(
+            second, "shared", cache_row(extra, "image")
+        )
+
+    async def remove_first(**kwargs):
+        assert await WorkerActor.confirm_and_remove_model(first, **kwargs) is True
+        assert not a.exists()
+        await add_owner()
+        return True
+
+    if stage == "preflight":
+        await add_owner()
+    else:
+        first.confirm_and_remove_model.side_effect = remove_first
+
+    params = {"model_version": "shared"}
+    async with client:
+        preview = await client.get("/v1/cache/models/files", params=params)
+        deletion = await client.delete("/v1/cache/models", params=params)
+
+    if stage == "preflight":
+        for response in (preview, deletion):
+            assert response.status_code == 400
+            assert "multiple owners" in response.json()["detail"]
+        for worker in (first, second, third):
+            worker.confirm_and_remove_model.assert_not_awaited()
+        assert a.exists() and c.exists()
+    else:
+        assert preview.status_code == 200
+        assert set(preview.json()["paths"]) == {str(a), str(b), str(c)}
+        third.confirm_and_remove_model.assert_awaited_once()
+        assert not a.exists() and not c.exists()
+        assert not cache_locations(tracker, "a") and not cache_locations(tracker, "c")
+        assert deletion.status_code == 200, deletion.text
+        assert deletion.json() == {"result": False}
+    assert b.read_text(encoding="utf-8") == "b"
+    assert extra.read_text(encoding="utf-8") == "image"
+    assert cache_locations(tracker, "b") == {
+        ("shared", "rerank", "shared", str(b)),
+        ("shared", "image", "shared", str(extra)),
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("producer", ["phai", "wan"])
+async def test_producer_lock_on_second_worker_blocks_all_removals(
+    tmp_path, monkeypatch, cache_cluster, cache_api_client, producer
+):
+    from filelock import FileLock
+
+    from xinference.core import worker as worker_module
+    from xinference.core.tests.test_cache_removal import cache_locations, cache_row
+    from xinference.model.video.cache_manager import phai_m1_base_lock_path
+
+    supervisor, tracker, make_worker = cache_cluster
+    api, client = cache_api_client
+    api._get_supervisor_ref.return_value = supervisor
+    version = "Phai-M1-dev" if producer == "phai" else "Wan2.1-1.3B-mlx"
+    checkpoints = {}
+    workers = []
+
+    def on_worker(root, method):
+        async def call(*args, **kwargs):
+            with monkeypatch.context() as patch:
+                patch.setattr(worker_module, "XINFERENCE_CACHE_DIR", str(root))
+                return await method(*args, **kwargs)
+
+        return call
+
+    for address in ("a", "b"):
+        root = tmp_path / address
+        path = root / "v2" / version
+        path.parent.mkdir(parents=True)
+        path.write_text(address, encoding="utf-8")
+        worker = make_worker(address)
+        tracker.record_model_version(
+            {version: [cache_row(path, "video", version)]}, address
+        )
+        worker.list_deletable_models.side_effect = on_worker(
+            root, partial(worker_module.WorkerActor.list_deletable_models, worker)
+        )
+        worker.confirm_and_remove_model.side_effect = on_worker(
+            root, partial(worker_module.WorkerActor.confirm_and_remove_model, worker)
+        )
+        checkpoints[address] = path
+        workers.append(worker)
+
+    second_path = checkpoints["b"]
+    if producer == "phai":
+        lock_path = phai_m1_base_lock_path(second_path.parent, "modelscope")
+    else:
+        lock_path = second_path.with_name(f"{second_path.name}.mlx-video.lock")
+    lock_path.write_bytes(b"existing producer lock contents")
+    lock = FileLock(lock_path, preserve_lock_file=True)
+    before = {address: cache_locations(tracker, address) for address in checkpoints}
+    second = workers[1]
+    dispatch = second.confirm_and_remove_model.side_effect
+    release = None
+
+    async def finish_legacy_request(*args, **kwargs):
+        # Older workers wait for the lock after dispatch. Keep it held through
+        # preflight, then allow the baseline request to finish.
+        nonlocal release
+        release = asyncio.get_running_loop().call_later(0.25, lock.release)
+        return await dispatch(*args, **kwargs)
+
+    second.confirm_and_remove_model.side_effect = finish_legacy_request
+    params = {"model_version": version}
+    async with client:
+        preview = await client.get("/v1/cache/models/files", params=params)
+        assert preview.status_code == 200
+        assert lock_path.read_bytes() == b"existing producer lock contents"
+        try:
+            with lock:
+                held_preview = await client.get("/v1/cache/models/files", params=params)
+                deletion = await client.delete("/v1/cache/models", params=params)
+        finally:
+            if release is not None:
+                release.cancel()
+
+    dispatches = [worker.confirm_and_remove_model.await_count for worker in workers]
+    surviving = {address: path.exists() for address, path in checkpoints.items()}
+    assert (held_preview.status_code, deletion.status_code, dispatches, surviving) == (
+        400,
+        400,
+        [0, 0],
+        {"a": True, "b": True},
+    )
+    for response in (held_preview, deletion):
+        assert response.json()["detail"] == "Cache producers are active on b."
+    for address, path in checkpoints.items():
+        assert path.read_text(encoding="utf-8") == address
+        assert cache_locations(tracker, address) == before[address]

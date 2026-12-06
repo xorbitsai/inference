@@ -31,6 +31,8 @@ from PIL import Image
 
 from ....core.exceptions import InvalidModelRequestError
 from ....core.replica_load import EngineLoad
+from ....core.tests.test_cache_removal import cache_tracker_ref
+from ...utils import CACHE_SOURCE_MANIFEST
 from .. import BUILTIN_IMAGE_MODELS, _install
 from ..engine import VLLMImageModel
 from ..engine import platform as engine_platform
@@ -882,7 +884,10 @@ async def test_minimax_cache_lifecycle(
     }
     files = shared.union(*engine_files.values())
     cache_root = tmp_path / "cache"
-    snapshots = {source: tmp_path / source / "snapshot" for source in revisions}
+    snapshots = {
+        "huggingface": tmp_path / "huggingface" / "snapshot",
+        "modelscope": tmp_path / "modelscope" / "models" / "snapshot",
+    }
     download_calls = []
 
     def download(repo_id, revision, allow_patterns, **kwargs):
@@ -902,6 +907,8 @@ async def test_minimax_cache_lifecycle(
     monkeypatch.setattr(
         import_module("modelscope.hub.snapshot_download"), "snapshot_download", download
     )
+    monkeypatch.setenv("HUGGINGFACE_HUB_CACHE", str(tmp_path / "huggingface"))
+    monkeypatch.setenv("MODELSCOPE_CACHE", str(tmp_path / "modelscope"))
     monkeypatch.setattr(constants, "XINFERENCE_CACHE_DIR", str(cache_root))
     monkeypatch.setattr(worker_module, "XINFERENCE_CACHE_DIR", str(cache_root))
     monkeypatch.setattr(engine_platform, "system", lambda: "Linux")
@@ -940,7 +947,6 @@ async def test_minimax_cache_lifecycle(
     )
     worker.update_cache_status = partial(WorkerActor.update_cache_status, worker)
     worker._download_model_files = partial(WorkerActor._download_model_files, worker)
-    worker.list_deletable_models = partial(WorkerActor.list_deletable_models, worker)
 
     def register_inventory():
         tracker = CacheTrackerActor()
@@ -951,17 +957,7 @@ async def test_minimax_cache_lifecycle(
         ):
             _install()
             tracker.record_model_version(get_model_version_infos(), worker.address)
-        worker._cache_tracker_ref = types.SimpleNamespace(
-            **{
-                method: AsyncMock(side_effect=getattr(tracker, method))
-                for method in (
-                    "update_cache_status",
-                    "list_cached_models",
-                    "list_deletable_models",
-                    "confirm_and_remove_model",
-                )
-            }
-        )
+        worker._cache_tracker_ref = cache_tracker_ref(tracker)
 
     async def listed():
         return {
@@ -1027,7 +1023,7 @@ async def test_minimax_cache_lifecycle(
         assert {
             path.relative_to(folder).as_posix()
             for path in folder.rglob("*")
-            if path.is_file()
+            if path.is_file() and path != folder / CACHE_SOURCE_MANIFEST
         } == shared | engine_files[engine]
         for filename in shared | engine_files[engine]:
             assert (folder / filename).resolve() == snapshots[source] / filename
@@ -1040,12 +1036,20 @@ async def test_minimax_cache_lifecycle(
         if switch_hub
         else engine_files[removed_engine] - engine_files[retained_engine]
     )
-    deletable = await worker.list_deletable_models(removed_version)
+    targets = await worker._cache_tracker_ref.get_deletion_targets(
+        removed_version, [worker.address]
+    )
+    target = targets[worker.address]
+    deletable = await WorkerActor.list_deletable_models(
+        worker, removed_version, expected_target=target
+    )
     assert set(deletable) == {
         expected[removed_version][1],
         *(str(snapshots[removed_hub] / filename) for filename in removable_files),
     }
-    assert await WorkerActor.confirm_and_remove_model(worker, removed_version)
+    assert await WorkerActor.confirm_and_remove_model(
+        worker, removed_version, expected_target=target
+    )
     assert not (cache_root / "v2" / removed_version).exists()
     for filename in removable_files:
         assert not (snapshots[removed_hub] / filename).exists()
@@ -1208,16 +1212,17 @@ async def test_minimax_legacy_vllm_cache_relaunch_and_removal(
     worker = types.SimpleNamespace(
         address=address,
         _download_artifact_cleanup_lock=asyncio.Lock(),
-        _cache_tracker_ref=types.SimpleNamespace(
-            list_deletable_models=AsyncMock(side_effect=tracker.list_deletable_models),
-            confirm_and_remove_model=AsyncMock(
-                side_effect=tracker.confirm_and_remove_model
-            ),
-        ),
+        _cache_tracker_ref=cache_tracker_ref(tracker),
     )
     worker.list_deletable_models = partial(WorkerActor.list_deletable_models, worker)
-    assert set(await worker.list_deletable_models(version)) == {str(legacy), str(index)}
-    assert await WorkerActor.confirm_and_remove_model(worker, version)
+    target = tracker.get_deletion_targets(version, [address])[address]
+    assert set(await worker.list_deletable_models(version, expected_target=target)) == {
+        str(legacy),
+        str(index),
+    }
+    assert await WorkerActor.confirm_and_remove_model(
+        worker, version, expected_target=target
+    )
     assert not legacy.exists()
     assert not index.exists()
     if layout == "coexisting":
