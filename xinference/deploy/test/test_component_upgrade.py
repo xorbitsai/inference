@@ -389,6 +389,35 @@ def test_upgrade_output_redacts_rewritten_index_query_and_userinfo():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("capture_all", [False, True])
+async def test_long_resolver_error_is_recognized_before_log_truncation(
+    tmp_path, capture_all
+):
+    heading = "No solution found when resolving dependencies"
+    # Split the heading across read chunks and keep it outside the log tail.
+    script = (
+        "import sys; "
+        f"sys.stderr.write(' ' * (8192 - 8) + {heading!r} + '\\n' + 'x' * 10000 + '\\n'"
+        " + 'https://user:secret@private.example/simple/?token=QTOKEN123'); "
+        "sys.exit(1)"
+    )
+    env = {name: os.environ[name] for name in ("SYSTEMROOT",) if name in os.environ}
+    logs = []
+    with pytest.raises(upgrade._ResolutionError) as exc:
+        await upgrade._command(
+            [sys.executable, "-I", "-c", script],
+            env,
+            tmp_path,
+            lambda **fields: logs.append(fields["log"]),
+            capture_all=capture_all,
+        )
+    assert len(logs) == 1
+    assert 0 < len(logs[0]) <= 8192 and heading not in logs[0]
+    assert logs[0].endswith("https://private.example/simple/")
+    assert "QTOKEN123" not in str(exc.value) and "secret" not in str(exc.value)
+
+
+@pytest.mark.asyncio
 @pytest.mark.platform_slow
 async def test_mock_pypi_discovers_installs_and_runs_the_new_version(
     tmp_path, monkeypatch, package_index

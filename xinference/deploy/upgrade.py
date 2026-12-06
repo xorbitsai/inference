@@ -13,7 +13,7 @@ import tempfile
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional
+from typing import Any, BinaryIO, Callable, Dict, Optional
 from urllib.parse import urlsplit, urlunsplit
 
 from packaging.utils import canonicalize_name
@@ -93,6 +93,20 @@ def redact_output(text: str) -> str:
     return re.sub(r"https?://[^\s<>\"']+", replace, text)
 
 
+async def _has_resolution_failure(stream: BinaryIO) -> bool:
+    heading = b"No solution found when resolving dependencies"
+    stream.seek(0)
+    overlap = b""
+    while chunk := stream.read(8192):
+        window = overlap + chunk
+        if heading in window:
+            return True
+        overlap = window[-(len(heading) - 1) :]
+        # A failed command can leave a large spool. Keep the service responsive.
+        await asyncio.sleep(0)
+    return False
+
+
 async def _command(
     command: list[str],
     environment: Dict[str, str],
@@ -130,12 +144,10 @@ async def _command(
             if text.strip():
                 report(log=text)
             if process.returncode:
-                error = (
-                    _ResolutionError
-                    if "No solution found when resolving dependencies"
-                    in raw + diagnostics
-                    else RuntimeError
+                conflict = await _has_resolution_failure(output) or (
+                    capture_all and await _has_resolution_failure(errors)
                 )
+                error = _ResolutionError if conflict else RuntimeError
                 raise error("Package upgrade command failed: " + text[-2000:])
             return raw if capture_all else text
         finally:
