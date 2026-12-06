@@ -3586,12 +3586,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     ),
                     timeout=XINFERENCE_SUBPOOL_LAUNCH_TIMEOUT,
                 )
-            except asyncio.TimeoutError:
+            except (asyncio.TimeoutError, asyncio.CancelledError):
                 logger.error(
-                    "Subpool creation timed out after %ss for model %s "
+                    "Subpool creation timed out or was cancelled for model %s "
                     "(likely fork-unsafe state in worker; restart worker to "
                     "recover). start_python=%s, env_keys=%s",
-                    XINFERENCE_SUBPOOL_LAUNCH_TIMEOUT,
                     model_uid,
                     start_python,
                     sorted(env.keys()) if env else [],
@@ -3614,7 +3613,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                                 _p.kill()
                                 logger.warning(
                                     "Killed leftover sub_pool process after "
-                                    "timeout: pid=%s",
+                                    "timeout or cancellation: pid=%s",
                                     _info["pid"],
                                 )
                             except (psutil.NoSuchProcess, psutil.AccessDenied):
@@ -6412,6 +6411,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                                 start_python=subpool_python_path,
                             )
                             all_subpool_addresses.append(subpool_address)
+                            launch_info.sub_pools = list(all_subpool_addresses)
                         xavier_config: Optional[Dict] = kwargs.pop(
                             "xavier_config", None
                         )
@@ -6734,6 +6734,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                                 **pool_kwargs,
                             )
                             all_subpool_addresses.append(subpool_address)
+                            launch_info.sub_pools = list(all_subpool_addresses)
                         if xavier_config is not None:
                             xavier_config["rank_address"] = subpool_address
                         model.model_family.address = subpool_address
@@ -6794,8 +6795,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                         # check before loading
                         check_cancel()
 
-                        # set all subpool addresses
-                        # when cancelled, all subpool addresses need to be destroyed
+                        # Final assignment; addresses were also recorded
+                        # incrementally above so cancel_launch_model can tear
+                        # them down even before model loading begins.
                         launch_info.sub_pools = all_subpool_addresses
 
                         with progressor:
