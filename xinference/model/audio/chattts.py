@@ -17,6 +17,7 @@ import logging
 from io import BytesIO
 from typing import TYPE_CHECKING, Optional
 
+from ...core.exceptions import InvalidModelRequestError
 from ..utils import resolve_media_seed, set_all_random_seed
 
 if TYPE_CHECKING:
@@ -82,7 +83,10 @@ class ChatTTSModel:
 
         from .utils import audio_stream_generator, audio_to_bytes
 
-        requested_seed = resolve_media_seed(kwargs.pop("seed", None))
+        try:
+            requested_seed = resolve_media_seed(kwargs.pop("seed", None))
+        except ValueError as exc:
+            raise InvalidModelRequestError(str(exc)) from exc
         rnd_spk_emb = None
 
         if len(voice) > 400:

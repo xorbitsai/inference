@@ -5190,6 +5190,13 @@ class RESTfulAPI(CancelMixin):
         self._set_trace_model_type("audio")
         self._check_model_access(request, model_uid, "audio")
         parsed_kwargs = _parse_kwargs(body.kwargs)
+        if body.seed is not None:
+            if "seed" in parsed_kwargs:
+                raise HTTPException(
+                    status_code=400,
+                    detail="seed is specified in both the top-level field and kwargs; provide only one.",
+                )
+            parsed_kwargs["seed"] = body.seed
         for field in ("source_audio_path", "prompt_audio_path"):
             if field in f or field in parsed_kwargs:
                 raise HTTPException(
