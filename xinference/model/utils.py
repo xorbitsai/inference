@@ -1056,16 +1056,48 @@ def symlink_local_file(path: str, local_dir: str, relpath: str) -> str:
     return local_dir_filepath
 
 
+def _normalize_patterns(patterns):
+    """Normalize pattern argument to a list of fnmatch-compatible patterns.
+
+    Accepts a single string, a list of strings, or ``None``.  Trailing
+    ``/`` on a directory pattern (Hugging Face subtree exclusion syntax) is
+    converted to ``/*`` so that ``fnmatchcase`` matches every file inside
+    that subtree.
+    """
+    if patterns is None:
+        return None
+    if isinstance(patterns, str):
+        patterns = [patterns]
+    normalized = []
+    for p in patterns:
+        if p.endswith("/"):
+            normalized.append(p + "*")
+        else:
+            normalized.append(p)
+    return normalized
+
+
 def create_symlink(
-    download_dir: str, cache_dir: str, allow_patterns: Optional[List[str]] = None
+    download_dir: str,
+    cache_dir: str,
+    allow_patterns: Optional[List[str]] = None,
+    ignore_patterns: Optional[List[str]] = None,
 ):
+    # Files that should never be linked from a shared snapshot: ModelScope
+    # SDK metadata (.msc) and partial downloads (.incomplete).
+    _always_ignore = ["*.msc", "*.incomplete"]
+    ignore_patterns = _normalize_patterns(ignore_patterns) or []
+    ignore_patterns = ignore_patterns + _always_ignore
+    allow_patterns = _normalize_patterns(allow_patterns)
     for subdir, _, files in os.walk(download_dir):
         for file in files:
             relpath = os.path.relpath(os.path.join(subdir, file), download_dir)
+            posix_relpath = Path(relpath).as_posix()
             if allow_patterns is not None and not any(
-                fnmatchcase(Path(relpath).as_posix(), pattern)
-                for pattern in allow_patterns
+                fnmatchcase(posix_relpath, pattern) for pattern in allow_patterns
             ):
+                continue
+            if any(fnmatchcase(posix_relpath, pattern) for pattern in ignore_patterns):
                 continue
             if os.path.normcase(os.path.normpath(relpath)) == os.path.normcase(
                 CACHE_SOURCE_MANIFEST
