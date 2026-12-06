@@ -288,6 +288,7 @@ class SecurityMiddleware:
             requires=[
                 "upgrade-test-runtime==1.0",
                 'fastapi-guard>=8.1.0,<9; extra == "guard"',
+                'upgrade-test-engine; extra == "engine"',
                 # B's guard extra adds a dependency absent from source A. This
                 # proves that the target extra is resolved, beyond retaining
                 # the source's optional packages.
@@ -315,7 +316,7 @@ class SecurityMiddleware:
                 ),
             ],
             entry_points="[xinference.migrations]\nprepare = xinference.upgrade_acceptance:migrate\n",
-            extras=("guard",),
+            extras=("guard", "engine"),
         )
         links.append(f'<a href="../{filename}">{filename}</a>')
         package = root / "xinference"
@@ -385,6 +386,35 @@ def test_upgrade_output_redacts_rewritten_index_query_and_userinfo():
     )
     assert text == "Failed https://private.example/simple/xinference/"
     assert "QTOKEN123" not in text and "secret" not in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("capture_all", [False, True])
+async def test_long_resolver_error_is_recognized_before_log_truncation(
+    tmp_path, capture_all
+):
+    heading = "No solution found when resolving dependencies"
+    # Split the heading across read chunks and keep it outside the log tail.
+    script = (
+        "import sys; "
+        f"sys.stderr.write(' ' * (8192 - 8) + {heading!r} + '\\n' + 'x' * 10000 + '\\n'"
+        " + 'https://user:secret@private.example/simple/?token=QTOKEN123'); "
+        "sys.exit(1)"
+    )
+    env = {name: os.environ[name] for name in ("SYSTEMROOT",) if name in os.environ}
+    logs = []
+    with pytest.raises(upgrade._ResolutionError) as exc:
+        await upgrade._command(
+            [sys.executable, "-I", "-c", script],
+            env,
+            tmp_path,
+            lambda **fields: logs.append(fields["log"]),
+            capture_all=capture_all,
+        )
+    assert len(logs) == 1
+    assert 0 < len(logs[0]) <= 8192 and heading not in logs[0]
+    assert logs[0].endswith("https://private.example/simple/")
+    assert "QTOKEN123" not in str(exc.value) and "secret" not in str(exc.value)
 
 
 @pytest.mark.asyncio
@@ -848,6 +878,122 @@ async def test_local_reaper_preserves_package_command_exit_status(
 def test_torch_backend_follows_the_installed_build(version, expected):
     assert upgrade.torch_backend({"torch": version}) == expected
     assert upgrade.torch_backend({}) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.platform_slow
+async def test_worker_upgrade_updates_only_required_runtime_dependencies(
+    tmp_path, monkeypatch, package_index
+):
+    from ... import constants
+
+    index, _ = package_index
+    root = tmp_path / "index"
+    monkeypatch.setattr(constants, "XINFERENCE_HOME", str(tmp_path / "home"))
+    env = {
+        **{
+            name: os.environ[name]
+            for name in ("PATH", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR", "USERPROFILE")
+            if name in os.environ
+        },
+        upgrade.UPGRADE_INDEX_ENV: index,
+        "NO_PROXY": "127.0.0.1,localhost",
+        "UV_CACHE_DIR": str(tmp_path / "cache"),
+        "XINFERENCE_GUARD_ENABLED": "0",
+        "XINFERENCE_EXTENSIONS": "",
+    }
+
+    def add_wheel(name, version, requires=(), extras=()):
+        files = (
+            {"xinference/__init__.py": f"__version__ = {version!r}\n".encode()}
+            if name == "xinference"
+            else {f"{name}.py": b""}
+        )
+        filename = write_wheel(root, name, version, files, requires, extras=extras)
+        package = root / name.replace("_", "-")
+        package.mkdir(exist_ok=True)
+        with (package / "index.html").open("a") as links:
+            links.write(f'<a href="../{filename}">{filename}</a>\n')
+
+    for version in ("1.0", "2.0"):
+        add_wheel("upgrade_test_transport", version)
+        add_wheel("upgrade_test_stable", version)
+    add_wheel("modelscope", "1.36.3", ["upgrade-test-transport>=1.0"])
+    add_wheel("modelscope", "1.40.3", ["upgrade-test-transport>=2.0"])
+    add_wheel("upgrade_test_addon", "1.0", ["upgrade-test-transport<3"])
+
+    for version, modelscope, engine in (
+        ("5.0.0", "modelscope==1.36.3", "upgrade-test-engine==1.0"),
+        ("5.1.0", "modelscope>=1.40.3", "upgrade-test-engine>=1.0"),
+        ("5.2.0", "modelscope>=1.40.3", "upgrade-test-engine>=2.0"),
+    ):
+        add_wheel(
+            "xinference",
+            version,
+            [
+                "upgrade-test-runtime==1.0",
+                modelscope,
+                "upgrade-test-stable>=1.0",
+                engine,
+                'upgrade-test-engine; extra == "engine"',
+            ],
+            ("engine",),
+        )
+
+    source = await upgrade.prepare_upgrade(
+        "5.0.0", "api", sys.executable, "0.0.0", env, lambda **fields: None
+    )
+    subprocess.run(
+        [
+            upgrade._uv(),
+            "--no-config",
+            "pip",
+            "install",
+            "--python",
+            source,
+            "upgrade-test-stable==1.0",
+            "upgrade-test-transport==1.0",
+            "upgrade-test-addon==1.0",
+        ],
+        check=True,
+        env=upgrade._environment(env),
+        capture_output=True,
+    )
+    candidate = await upgrade.prepare_upgrade(
+        "5.1.0", "worker", source, "5.0.0", env, lambda **fields: None
+    )
+
+    def versions(python):
+        return subprocess.check_output(
+            [
+                python,
+                "-I",
+                "-c",
+                "from importlib.metadata import version; "
+                "print(*(version(name) for name in ['xinference', 'modelscope', "
+                "'upgrade-test-transport', 'upgrade-test-stable', "
+                "'upgrade-test-engine', 'upgrade-test-addon']))",
+            ],
+            text=True,
+        ).split()
+
+    assert versions(candidate) == ["5.1.0", "1.40.3", "2.0", "1.0", "1.0", "1.0"]
+    assert versions(source) == ["5.0.0", "1.36.3", "1.0", "1.0", "1.0", "1.0"]
+
+    events = []
+    upgrades = tmp_path / "home/upgrades"
+    before = set(upgrades.iterdir())
+    with pytest.raises(RuntimeError, match="upgrade-test-engine"):
+        await upgrade.prepare_upgrade(
+            "5.2.0",
+            "worker",
+            source,
+            "5.0.0",
+            env,
+            lambda **fields: events.append(fields),
+        )
+    assert [event["status"] for event in events if "status" in event] == ["installing"]
+    assert set(upgrades.iterdir()) == before
 
 
 @pytest.mark.asyncio
