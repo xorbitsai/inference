@@ -99,6 +99,7 @@ from .realtime.protocol import RealtimeError
 from .replica_config import (
     ReplicaConfig,
     normalize_replica_configs,
+    resolve_pd_block_size,
     validate_pd_replica_configs,
 )
 from .resource import GPUStatus, ResourceStatus
@@ -4395,6 +4396,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             (cfg.model_engine or model_engine or "").lower()
             for cfg in replica_config or []
         ]
+        vllm_pd = pd_enabled and set(replica_engines) == {"vllm"}
+        if vllm_pd:
+            assert replica_config is not None
+            resolve_pd_block_size(replica_config, kwargs)
         heterogeneous_pd = pd_enabled and len(set(replica_engines)) > 1
         heterogeneous_cache = not pd_enabled and len(set(replica_engines)) > 1
         if heterogeneous_cache and (n_worker != 1 or transport_backend != "xavier"):
@@ -4795,6 +4800,13 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 cfg = replica_config[rank - 1]
                 replica_engine = cfg.model_engine or model_engine
                 replica_kwargs.update(cfg.engine_config)
+                if vllm_pd:
+                    # Role overrides may contain null, so apply the shared
+                    # size after merging them.
+                    if "block_size" in kwargs:
+                        replica_kwargs["block_size"] = kwargs["block_size"]
+                    else:
+                        replica_kwargs.pop("block_size", None)
                 replica_path = replica_kwargs.pop("model_path", model_path)
                 replica_format = replica_kwargs.pop("model_format", model_format)
             if heterogeneous_cache:
