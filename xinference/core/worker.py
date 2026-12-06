@@ -8404,6 +8404,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             }
             if "model_hub" in item:
                 cached_model["model_hub"] = item["model_hub"]
+            if "model_revision" in item:
+                cached_model["model_revision"] = item["model_revision"]
             path = item.get("model_file_location")
             cached_model["path"] = path
             real_path = get_real_path(path)

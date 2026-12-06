@@ -708,6 +708,10 @@ for (const cachedEngine of ['diffusers', 'vLLM']) {
     );
     for (const { model_engine: engine } of specs) {
       assert.equal(isCachedImageFormat(specs, engine, 'diffusers'), engine === cachedEngine);
+      assert.equal(
+        isCachedImageFormat(specs, engine, 'diffusers', 'modelscope'),
+        engine === cachedEngine
+      );
     }
   });
 }

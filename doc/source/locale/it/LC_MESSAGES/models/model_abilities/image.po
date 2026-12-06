@@ -605,9 +605,21 @@ msgstr "Qwen-Image-2.1"
 msgid "Qwen-Image-2.1-Turbo"
 msgstr "Qwen-Image-2.1-Turbo"
 
-#: ../../source/models/model_abilities/image.rst
-msgid "The SGLang and vLLM engines support text-to-image only. Use ``diffusers`` for image-to-image generation."
-msgstr "I motori SGLang e vLLM supportano solo la generazione da testo a immagine. Per generare immagini a partire da altre immagini, usare ``diffusers``."
+#: ../../source/models/model_abilities/image.rst:115
+msgid "MiniMax-H3-Image"
+msgstr "MiniMax-H3-Image"
+
+#: ../../source/models/model_abilities/image.rst:124
+msgid "These engines support text-to-image generation. The ``SGLang`` engine also supports image editing for MiniMax-H3-Image. Use ``diffusers`` for editing with the other models where supported."
+msgstr "Questi motori supportano la generazione di immagini da testo. Il motore ``SGLang`` supporta anche la modifica di immagini con MiniMax-H3-Image. Per modificare immagini con gli altri modelli compatibili, usare ``diffusers``."
+
+#: ../../source/models/model_abilities/image.rst:140
+msgid ":ref:`MiniMax-H3-Image <models_builtin_minimax-h3-image>` supports text-to-image generation and editing with up to 16 ordered reference images on ``SGLang``. This engine requires ``sglang[diffusion]>=1.0.0,<2``. PyPI provides SGLang 1.0.0 Linux wheels for CPython 3.11 through 3.13. On ARM64, installing the diffusion extra builds ``xatlas`` from source and needs a C++ compiler. The ``vLLM`` engine supports text-to-image generation with ``vllm-omni==0.34.*`` and ``vllm==0.34.*``."
+msgstr ":ref:`MiniMax-H3-Image <models_builtin_minimax-h3-image>` supporta la generazione di immagini da testo e la modifica con un massimo di 16 immagini di riferimento in ordine su ``SGLang``. Questo motore richiede ``sglang[diffusion]>=1.0.0,<2``. PyPI offre wheel Linux di SGLang 1.0.0 per CPython dalla versione 3.11 alla 3.13. Su ARM64, l’installazione dell’extra di diffusione comporta la compilazione di ``xatlas`` dal codice sorgente e richiede un compilatore C++. Il motore ``vLLM`` supporta la generazione di immagini da testo con ``vllm-omni==0.34.*`` e ``vllm==0.34.*``."
+
+#: ../../source/models/model_abilities/image.rst:148
+msgid "Both engines use the native checkpoint from Hugging Face (``main``) or ModelScope (``master``). Generation uses six distilled steps with guidance scale 1. The SGLang sampler does not accept negative prompts. Each output in a multi-image response is generated in a separate engine request."
+msgstr "Entrambi i motori usano il checkpoint nativo di Hugging Face (``main``) o ModelScope (``master``). La generazione usa sei passaggi distillati e una scala di guida pari a 1. Il campionatore di SGLang non accetta prompt negativi. Ogni immagine in una risposta con più immagini viene generata con una richiesta separata al motore."
 
 #: ../../source/models/model_abilities/image.rst:425
 msgid "Qwen-Image-Edit-2511"

@@ -3518,22 +3518,43 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     ):
         from ..model.image.minimax_h3 import (
             MINIMAX_H3_IMAGE_NAME,
-            MINIMAX_H3_IMAGE_VLLM_CACHE,
+            get_native_cache_name,
+            parse_native_cache_version,
         )
 
         parse_results: Tuple
-        if model_type == "image" and model_version == MINIMAX_H3_IMAGE_VLLM_CACHE:
-            if model_engine is not None and model_engine.lower() != "vllm":
-                raise ValueError(f"{model_version} requires the vLLM engine")
-            model_engine = "vLLM"
+        kwargs: Dict[str, Any] = {}
+        native_image_version = (
+            parse_native_cache_version(model_version) if model_type == "image" else None
+        )
+        if native_image_version is not None:
+            native_image_engine, hub = native_image_version
+            if (
+                model_engine is not None
+                and model_engine.lower() != native_image_engine.lower()
+            ):
+                raise ValueError(
+                    f"{model_version} requires the {native_image_engine} engine"
+                )
+            model_engine = native_image_engine
             parse_results = (MINIMAX_H3_IMAGE_NAME,)
+            if hub:
+                from ..model.image.core import match_diffusion
+
+                family = match_diffusion(MINIMAX_H3_IMAGE_NAME, hub)
+                if model_version != get_native_cache_name(
+                    family, model_version.partition("--")[0]
+                ):
+                    raise ValueError(
+                        f"Invalid MiniMax-H3-Image model version: {model_version}"
+                    )
+                kwargs["download_hub"] = hub
         else:
             parse_results = parse_model_version(model_version, model_type)
 
         model_name = parse_results[0]
         quantization = parse_results[3] if model_type == "LLM" else None
         model_format = parse_results[2] if model_type == "LLM" else None
-        kwargs: Dict[str, Any] = {}
         if model_type == "image" and len(parse_results) >= 3:
             from ..model.image.core import resolve_image_model_engine
 
@@ -4104,6 +4125,20 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             raise ValueError(
                 "Internal autoscaling settings are reserved for replica recovery"
             )
+        kwargs.pop("_xinference_minimax_legacy_cache", None)
+        if model_type == "image" and model_version and download_hub in (None, "auto"):
+            from ..model.image.minimax_h3 import (
+                MINIMAX_H3_IMAGE_NAME,
+                MINIMAX_H3_IMAGE_NATIVE_CACHE_ENGINES,
+            )
+
+            if (
+                model_name == MINIMAX_H3_IMAGE_NAME
+                and model_version in MINIMAX_H3_IMAGE_NATIVE_CACHE_ENGINES
+            ):
+                # An unscoped version request may reuse a verified old snapshot
+                # from a different hub than the worker's default.
+                kwargs["_xinference_minimax_legacy_cache"] = True
         n_worker = normalize_n_worker(n_worker)
         cpu_only = is_cpu_only_model(model_type, model_name)
         if cpu_only:

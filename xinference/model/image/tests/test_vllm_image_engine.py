@@ -21,10 +21,12 @@ import queue
 import sys
 import threading
 import types
+from itertools import permutations
 from typing import Any, Optional
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
+from packaging.requirements import Requirement
 from PIL import Image
 
 from ....core.exceptions import InvalidModelRequestError
@@ -671,7 +673,7 @@ def test_minimax_factory_selects_native_checkpoint(
     assert model.model_ability == ["text2image"]
     assert cached[0].model_hub == hub
     assert cached[0].model_revision == revision
-    assert cached[0].cache_name == "MiniMax-H3-Image-vllm"
+    assert cached[0].cache_name == f"MiniMax-H3-Image-vllm--{hub}--{revision}"
     assert set(cached[0].cache_config["allow_patterns"]) == {
         "model_index.json",
         "pdd_*",
@@ -749,11 +751,18 @@ def test_minimax_factory_offload_precedence(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "cached_engine,distributed",
-    [(None, False), ("diffusers", False), ("vLLM", False), ("vLLM", True)],
+    "cached_engine,cached_hub,distributed",
+    [
+        (None, "huggingface", False),
+        ("diffusers", "huggingface", False),
+        ("vLLM", "huggingface", False),
+        ("vLLM", "modelscope", True),
+        ("SGLang", "huggingface", False),
+        ("SGLang", "modelscope", True),
+    ],
 )
 async def test_minimax_detailed_registration_reports_engine_caches(
-    monkeypatch, tmp_path, cached_engine, distributed
+    monkeypatch, tmp_path, cached_engine, cached_hub, distributed
 ):
     from functools import partial
 
@@ -768,7 +777,12 @@ async def test_minimax_detailed_registration_reports_engine_caches(
     name = "MiniMax-H3-Image"
     cache_root = tmp_path / "worker-cache"
     if cached_engine:
-        cache_name = name if cached_engine == "diffusers" else f"{name}-vllm"
+        revision = "main" if cached_hub == "huggingface" else "master"
+        cache_name = (
+            name
+            if cached_engine == "diffusers"
+            else (f"{name}-{cached_engine.lower()}--{cached_hub}--{revision}")
+        )
         (cache_root / "v2" / cache_name).mkdir(parents=True)
 
     def worker(root):
@@ -800,20 +814,29 @@ async def test_minimax_detailed_registration_reports_engine_caches(
     assert response.status_code == 200
     registration = next(item for item in response.json() if item["model_name"] == name)
     assert {
-        spec.get("model_engine"): spec["cache_status"]
+        (spec.get("model_engine"), spec["model_hub"]): spec["cache_status"]
         for spec in registration["model_specs"]
     } == {
-        "diffusers": cached_engine == "diffusers",
-        "vLLM": cached_engine == "vLLM",
+        (engine, hub): cached_engine == engine
+        and (engine == "diffusers" or cached_hub == hub)
+        for engine in ("diffusers", "vLLM", "SGLang")
+        for hub in ("huggingface", "modelscope")
     }
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("hub", ["huggingface", "modelscope"])
-@pytest.mark.parametrize("first_engine", ["diffusers", "vLLM"])
-@pytest.mark.parametrize("removed_engine", ["diffusers", "vLLM"])
+@pytest.mark.parametrize(
+    "first_engine,other_engine,switch_hub",
+    [
+        *((a, b, False) for a, b in permutations(["diffusers", "vLLM", "SGLang"], 2)),
+        ("vLLM", "vLLM", True),
+        ("SGLang", "SGLang", True),
+    ],
+)
+@pytest.mark.parametrize("remove_first", [False, True])
 async def test_minimax_cache_lifecycle(
-    monkeypatch, tmp_path, hub, first_engine, removed_engine
+    monkeypatch, tmp_path, hub, first_engine, other_engine, switch_hub, remove_first
 ):
     from fnmatch import fnmatchcase
     from functools import partial
@@ -826,35 +849,53 @@ async def test_minimax_cache_lifecycle(
     from ....core.cache_metadata import get_model_version_infos
     from ....core.cache_tracker import CacheTrackerActor
     from ....core.worker import DownloadInfo, WorkerActor
+    from ... import utils as model_utils
     from ..core import IMAGE_MODEL_DESCRIPTIONS
-    from ..engine import MiniMaxH3DiffusersImageModel
+    from ..engine import MiniMaxH3DiffusersImageModel, SGLangImageModel
     from ..engine_family import IMAGE_ENGINES, generate_engine_config_by_model_name
     from ..ocr.ocr_family import OCR_ENGINES
 
     name = "MiniMax-H3-Image"
-    versions = {"diffusers": name, "vLLM": f"{name}-vllm"}
-    shared = {"tokenizer/tokenizer.json", "text_encoder/model.safetensors"}
-    unique = {
-        "diffusers": {"modular_model_index.json", "transformer_diffusers/weights"},
-        "vLLM": {"model_index.json", "pdd_config.json", "transformer/weights"},
+    revisions = {"huggingface": "main", "modelscope": "master"}
+    other_hub = (
+        next(source for source in revisions if source != hub) if switch_hub else hub
+    )
+    sources = {
+        "huggingface": "MiniMaxAI/MiniMax-H3-Image",
+        "modelscope": "MiniMax/MiniMax-H3-Image",
     }
+    launches = [(first_engine, hub), (other_engine, other_hub)]
+    versions = {
+        (engine, source): (
+            name
+            if engine == "diffusers"
+            else (f"{name}-{engine.lower()}--{source}--{revisions[source]}")
+        )
+        for engine, source in launches
+    }
+    shared = {"tokenizer/tokenizer.json", "text_encoder/model.safetensors"}
+    native = {"model_index.json", "pdd_config.json", "transformer/weights"}
+    engine_files = {
+        "diffusers": {"modular_model_index.json", "transformer_diffusers/weights"},
+        "vLLM": native,
+        "SGLang": native,
+    }
+    files = shared.union(*engine_files.values())
     cache_root = tmp_path / "cache"
-    snapshot = tmp_path / "hub" / "snapshot"
-    for filename in shared | unique["diffusers"] | unique["vLLM"]:
-        # The downloader below materializes only requested files into this
-        # shared snapshot and leaves files from the first engine in place.
-        (snapshot / filename).parent.mkdir(parents=True, exist_ok=True)
+    snapshots = {source: tmp_path / source / "snapshot" for source in revisions}
+    download_calls = []
 
     def download(repo_id, revision, allow_patterns, **kwargs):
-        assert repo_id == (
-            "MiniMaxAI/MiniMax-H3-Image"
-            if hub == "huggingface"
-            else "MiniMax/MiniMax-H3-Image"
-        )
-        assert revision == ("main" if hub == "huggingface" else "master")
-        for filename in shared | unique["diffusers"] | unique["vLLM"]:
+        source = next(source for source, repo in sources.items() if repo == repo_id)
+        assert revision == revisions[source]
+        assert "local_dir" not in kwargs
+        download_calls.append(source)
+        snapshot = snapshots[source]
+        for filename in files:
             if any(fnmatchcase(filename, pattern) for pattern in allow_patterns):
-                (snapshot / filename).write_text(filename)
+                target = snapshot / filename
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(f"{source}:{filename}")
         return str(snapshot)
 
     monkeypatch.setattr(huggingface_hub, "snapshot_download", download)
@@ -874,7 +915,11 @@ async def test_minimax_cache_lifecycle(
     monkeypatch.setitem(IMAGE_ENGINES, name, engine_registry[name])
     monkeypatch.setattr(worker_module, "XINFERENCE_LOG_CONSOLE", True)
     monkeypatch.setattr(MiniMaxH3DiffusersImageModel, "preflight", Mock())
-    supported = {engine: [{"model_name": name}] for engine in versions}
+    monkeypatch.setattr(SGLangImageModel, "validate_minimax_h3_launch", Mock())
+    # Native engines must share HF blobs even with old supported Hub releases.
+    if "diffusers" not in (first_engine, other_engine):
+        monkeypatch.setattr(model_utils, "IS_NEW_HUGGINGFACE_HUB", False)
+    supported = {engine: [{"model_name": name}] for engine in engine_files}
     monkeypatch.setattr(
         worker_module, "get_engine_params_by_name", Mock(return_value=supported)
     )
@@ -920,34 +965,41 @@ async def test_minimax_cache_lifecycle(
 
     async def listed():
         return {
-            row["model_version"]: (row["model_engine"], row["path"])
+            row["model_version"]: (
+                row["model_engine"],
+                row["path"],
+                row.get("model_hub"),
+                row.get("model_revision"),
+            )
             for row in await WorkerActor.list_cached_models(worker, name)
         }
 
+    def inventory(engine, source):
+        return (
+            [engine],
+            str(cache_root / "v2" / versions[engine, source]),
+            source if engine != "diffusers" else None,
+            revisions[source] if engine != "diffusers" else None,
+        )
+
     register_inventory()
-    other_engine = next(engine for engine in versions if engine != first_engine)
     common = dict(
         model_name=name,
         model_size_in_billions=None,
         model_format="diffusers",
         quantization="none",
         model_type="image",
-        download_hub=hub,
     )
     # Exercise the cache-only endpoint and the download step of normal launch.
     await WorkerActor.cache_builtin_model(
         worker,
         cache_uid="prefetch",
         model_engine=first_engine,
+        download_hub=hub,
         enable_virtual_env=False,
         **common,
     )
-    expected = {
-        versions[first_engine]: (
-            [first_engine],
-            str(cache_root / "v2" / versions[first_engine]),
-        )
-    }
+    expected = {versions[first_engine, hub]: inventory(first_engine, hub)}
     assert await listed() == expected
     register_inventory()
     assert await listed() == expected
@@ -957,43 +1009,50 @@ async def test_minimax_cache_lifecycle(
         download_info=DownloadInfo(),
         progressor=MagicMock(),
         model_engine=other_engine,
+        download_hub=other_hub,
         peft_model_config=None,
         model_path=None,
         model_kwargs={"enable_virtual_env": False},
         completion_stage="loading",
         **common,
     )
-    expected[versions[other_engine]] = (
-        [other_engine],
-        str(cache_root / "v2" / versions[other_engine]),
-    )
+    assert download_calls == [hub, other_hub]
+    expected[versions[other_engine, other_hub]] = inventory(other_engine, other_hub)
     assert await listed() == expected
     register_inventory()
     assert await listed() == expected
 
-    for engine, version in versions.items():
-        folder = cache_root / "v2" / version
+    for engine, source in launches:
+        folder = cache_root / "v2" / versions[engine, source]
         assert {
             path.relative_to(folder).as_posix()
             for path in folder.rglob("*")
             if path.is_file()
-        } == shared | unique[engine]
+        } == shared | engine_files[engine]
+        for filename in shared | engine_files[engine]:
+            assert (folder / filename).resolve() == snapshots[source] / filename
 
-    removed_version = versions[removed_engine]
-    retained_engine = next(engine for engine in versions if engine != removed_engine)
+    removed_engine, removed_hub = launches[0 if remove_first else 1]
+    retained_engine, retained_hub = launches[1 if remove_first else 0]
+    removed_version = versions[removed_engine, removed_hub]
+    removable_files = (
+        shared | engine_files[removed_engine]
+        if switch_hub
+        else engine_files[removed_engine] - engine_files[retained_engine]
+    )
     deletable = await worker.list_deletable_models(removed_version)
     assert set(deletable) == {
         expected[removed_version][1],
-        *(str(snapshot / filename) for filename in unique[removed_engine]),
+        *(str(snapshots[removed_hub] / filename) for filename in removable_files),
     }
     assert await WorkerActor.confirm_and_remove_model(worker, removed_version)
     assert not (cache_root / "v2" / removed_version).exists()
-    for filename in unique[removed_engine]:
-        assert not (snapshot / filename).exists()
-    for filename in shared | unique[retained_engine]:
+    for filename in removable_files:
+        assert not (snapshots[removed_hub] / filename).exists()
+    for filename in shared | engine_files[retained_engine]:
         assert (
-            cache_root / "v2" / versions[retained_engine] / filename
-        ).read_text() == filename
+            cache_root / "v2" / versions[retained_engine, retained_hub] / filename
+        ).read_text() == f"{retained_hub}:{filename}"
     del expected[removed_version]
     assert await listed() == expected
     register_inventory()
@@ -1001,28 +1060,179 @@ async def test_minimax_cache_lifecycle(
 
 
 @pytest.mark.asyncio
-async def test_minimax_native_cache_version_launches_vllm():
+@pytest.mark.parametrize("engine", ["vLLM", "SGLang"])
+@pytest.mark.parametrize(
+    "hub,revision", [(None, None), ("huggingface", "main"), ("modelscope", "master")]
+)
+async def test_minimax_native_cache_version_launches_selected_engine(
+    engine, hub, revision
+):
     from ....core.supervisor import SupervisorActor
 
     supervisor = types.SimpleNamespace(launch_builtin_model=AsyncMock())
-    version = "MiniMax-H3-Image-vllm"
+    version = f"MiniMax-H3-Image-{engine.lower()}"
+    if hub:
+        version += f"--{hub}--{revision}"
     await SupervisorActor.launch_model_by_version(
         supervisor, "minimax", "image", None, version
     )
     launch = supervisor.launch_builtin_model.call_args.kwargs
     assert launch["model_name"] == "MiniMax-H3-Image"
-    assert launch["model_engine"] == "vLLM"
+    assert launch["model_engine"] == engine
     assert launch["model_version"] == version
+    assert launch.get("download_hub") == hub
 
-    with pytest.raises(ValueError, match="requires the vLLM engine"):
+    with pytest.raises(ValueError, match=f"requires the {engine} engine"):
         await SupervisorActor.launch_model_by_version(
             supervisor, "minimax", "image", "diffusers", version
         )
     supervisor.launch_builtin_model.assert_awaited_once()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "hub,layout",
+    [
+        ("huggingface", "snapshot"),
+        ("modelscope", "snapshot"),
+        ("modelscope", "flat"),
+        ("modelscope", "coexisting"),
+    ],
+)
+async def test_minimax_legacy_vllm_cache_relaunch_and_removal(
+    monkeypatch, tmp_path, hub, layout
+):
+    import socket
+    from functools import partial
+
+    import huggingface_hub
+
+    from .... import constants
+    from ....core import worker as worker_module
+    from ....core.cache_metadata import (
+        get_cached_model_engines,
+        get_model_version_infos,
+    )
+    from ....core.cache_tracker import CacheTrackerActor
+    from ....core.worker import WorkerActor
+    from ..cache_manager import ImageCacheManager
+    from ..core import create_image_model_instance
+
+    name = "MiniMax-H3-Image"
+    cache_root = tmp_path / "cache"
+    version = f"{name}-vllm"
+    legacy = cache_root / "v2" / version
+    legacy.mkdir(parents=True)
+    ms_root = tmp_path / "modelscope"
+    flat = ms_root / "models" / "MiniMax" / name
+    snapshots = {
+        "huggingface": tmp_path / "hf" / "snapshots" / "rev",
+        "modelscope": ms_root / "models" / f"MiniMax--{name}" / "snapshots" / "master",
+    }
+    snapshot = flat if layout == "flat" else snapshots[hub]
+    snapshot.mkdir(parents=True)
+    index = snapshot / "model_index.json"
+    index.write_text("{}")
+    (legacy / index.name).symlink_to(index)
+    if layout == "coexisting":
+        flat.mkdir(parents=True)
+        (flat / index.name).write_text('{"layout":"flat"}')
+    if layout == "flat":
+        from modelscope_hub import config as hub_config
+
+        # The SDK may have initialized its default before the cache root changed.
+        monkeypatch.setattr(
+            hub_config,
+            "_default_config",
+            hub_config.HubConfig(
+                cache_dir=tmp_path / "previous-modelscope",
+                config_dir=tmp_path / "modelscope-config",
+                token="",
+            ),
+        )
+    monkeypatch.setenv("MODELSCOPE_CACHE", str(ms_root))
+    monkeypatch.setattr(
+        huggingface_hub,
+        "try_to_load_from_cache",
+        Mock(return_value=str(index) if hub == "huggingface" else None),
+    )
+    monkeypatch.setattr(constants, "XINFERENCE_CACHE_DIR", str(cache_root))
+    monkeypatch.setattr(worker_module, "XINFERENCE_CACHE_DIR", str(cache_root))
+
+    tracker = CacheTrackerActor()
+    address = "worker:9978"
+    tracker.record_model_version(get_model_version_infos(), address)
+    rows = tracker.list_cached_models(address, name)
+    assert [item["model_version"] for item in rows] == [version]
+    assert get_cached_model_engines(
+        name, "image", version, {"vLLM": [{"model_name": name}]}
+    ) == ["vLLM"]
+
+    default_hub = "modelscope" if hub == "huggingface" else "huggingface"
+    monkeypatch.setenv("XINFERENCE_MODEL_SRC", default_hub)
+    with monkeypatch.context() as offline:
+        deny_network = Mock(
+            side_effect=pytest.fail.Exception("Unexpected network access")
+        )
+        offline.setattr(socket, "getaddrinfo", deny_network)
+        offline.setattr(socket.socket, "connect", deny_network)
+        offline.setattr(socket.socket, "connect_ex", deny_network)
+        model = create_image_model_instance(
+            "legacy",
+            name,
+            model_engine="vLLM",
+            enable_virtual_env=True,
+            _xinference_minimax_legacy_cache=True,
+        )
+    deny_network.assert_not_called()
+    assert model._model_path == str(legacy)
+    assert model.model_family.model_hub == hub
+    version_info = model.model_family.to_version_info()[0]
+    assert version_info["model_version"] == version
+    assert "model_revision" not in version_info
+    assert "model_hub" not in version_info
+
+    download = Mock(return_value=str(tmp_path / "scoped"))
+    monkeypatch.setattr(ImageCacheManager, "cache", download)
+    model = create_image_model_instance(
+        "scoped",
+        name,
+        model_engine="vLLM",
+        download_hub=default_hub,
+        enable_virtual_env=True,
+    )
+    download.assert_called_once()
+    revision = "main" if default_hub == "huggingface" else "master"
+    assert model.model_family.cache_name == f"{version}--{default_hub}--{revision}"
+
+    worker = types.SimpleNamespace(
+        address=address,
+        _download_artifact_cleanup_lock=asyncio.Lock(),
+        _cache_tracker_ref=types.SimpleNamespace(
+            list_deletable_models=AsyncMock(side_effect=tracker.list_deletable_models),
+            confirm_and_remove_model=AsyncMock(
+                side_effect=tracker.confirm_and_remove_model
+            ),
+        ),
+    )
+    worker.list_deletable_models = partial(WorkerActor.list_deletable_models, worker)
+    assert set(await worker.list_deletable_models(version)) == {str(legacy), str(index)}
+    assert await WorkerActor.confirm_and_remove_model(worker, version)
+    assert not legacy.exists()
+    assert not index.exists()
+    if layout == "coexisting":
+        assert (flat / index.name).read_text() == '{"layout":"flat"}'
+    assert tracker.list_cached_models(address, name) == []
+
+
 def test_minimax_virtualenv_dependencies_are_engine_scoped():
     from xoscar.virtualenv.uv import UVVirtualEnvManager
+
+    from ....core.utils import (
+        filter_virtualenv_packages_by_markers,
+        merge_virtual_env_packages,
+        normalize_sglang_kernel_packages,
+    )
 
     spec = _get_spec("MiniMax-H3-Image")
     omni = UVVirtualEnvManager.process_packages(spec.virtualenv.packages, engine="vLLM")
@@ -1034,6 +1244,27 @@ def test_minimax_virtualenv_dependencies_are_engine_scoped():
     )
     assert "diffusers>=0.43.0" in diffusers
     assert not any(p.startswith("vllm") for p in diffusers)
+    sglang = UVVirtualEnvManager.process_packages(
+        spec.virtualenv.packages, engine="SGLang"
+    )
+    assert Requirement("sglang[diffusion]>=1.0.0,<2") in map(Requirement, sglang)
+    assert "sglang-kernel" in sglang
+    assert {"numpy<2.3", "pandas<3"} <= set(sglang)
+    assert not spec.virtualenv.no_build_isolation  # xatlas can require a source build.
+    assert not any(p.startswith(("vllm", "torch", "diffusers")) for p in sglang)
+    assert not any(
+        pkg.startswith(("sglang", "numpy<", "pandas<")) for pkg in omni + diffusers
+    )
+
+    # Follow the worker's normalization with a legacy kernel explicitly supplied.
+    packages = merge_virtual_env_packages(spec.virtualenv.packages, ["sgl-kernel"])
+    packages = filter_virtualenv_packages_by_markers(
+        packages, "SGLang", "13.0", "linux"
+    )
+    packages, migrate_kernel = normalize_sglang_kernel_packages(packages)
+    assert migrate_kernel
+    assert "sglang-kernel" in packages
+    assert "sgl-kernel" not in packages
 
 
 @pytest.mark.parametrize("version", ["0.32.0", "0.33.0rc1", "0.34.0"])

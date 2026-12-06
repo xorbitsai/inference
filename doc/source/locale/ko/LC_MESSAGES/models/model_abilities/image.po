@@ -562,9 +562,21 @@ msgstr "Qwen-Image-2.1"
 msgid "Qwen-Image-2.1-Turbo"
 msgstr "Qwen-Image-2.1-Turbo"
 
-#: ../../source/models/model_abilities/image.rst
-msgid "The SGLang and vLLM engines support text-to-image only. Use ``diffusers`` for image-to-image generation."
-msgstr "SGLang과 vLLM 엔진은 텍스트에서 이미지를 생성하는 기능만 지원합니다. 기존 이미지에서 새 이미지를 생성할 때는 ``diffusers`` 엔진을 사용하세요."
+#: ../../source/models/model_abilities/image.rst:115
+msgid "MiniMax-H3-Image"
+msgstr "MiniMax-H3-Image"
+
+#: ../../source/models/model_abilities/image.rst:124
+msgid "These engines support text-to-image generation. The ``SGLang`` engine also supports image editing for MiniMax-H3-Image. Use ``diffusers`` for editing with the other models where supported."
+msgstr "이 엔진들은 텍스트에서 이미지를 생성하는 기능을 지원합니다. ``SGLang`` 엔진은 MiniMax-H3-Image를 사용한 이미지 편집도 지원합니다. 이미지 편집을 지원하는 다른 모델에서는 ``diffusers`` 를 사용하세요."
+
+#: ../../source/models/model_abilities/image.rst:140
+msgid ":ref:`MiniMax-H3-Image <models_builtin_minimax-h3-image>` supports text-to-image generation and editing with up to 16 ordered reference images on ``SGLang``. This engine requires ``sglang[diffusion]>=1.0.0,<2``. PyPI provides SGLang 1.0.0 Linux wheels for CPython 3.11 through 3.13. On ARM64, installing the diffusion extra builds ``xatlas`` from source and needs a C++ compiler. The ``vLLM`` engine supports text-to-image generation with ``vllm-omni==0.34.*`` and ``vllm==0.34.*``."
+msgstr ":ref:`MiniMax-H3-Image <models_builtin_minimax-h3-image>` 는 ``SGLang`` 에서 텍스트로 이미지를 생성하고, 순서가 지정된 참조 이미지를 최대 16장까지 사용해 이미지를 편집할 수 있습니다. 이 엔진에는 ``sglang[diffusion]>=1.0.0,<2`` 가 필요합니다. PyPI는 CPython 3.11부터 3.13까지 지원하는 SGLang 1.0.0 Linux wheel을 제공합니다. ARM64에서는 diffusion extra를 설치할 때 ``xatlas`` 를 소스에서 빌드하므로 C++ 컴파일러가 필요합니다. ``vLLM`` 엔진은 ``vllm-omni==0.34.*`` 와 ``vllm==0.34.*`` 로 텍스트에서 이미지를 생성할 수 있습니다."
+
+#: ../../source/models/model_abilities/image.rst:148
+msgid "Both engines use the native checkpoint from Hugging Face (``main``) or ModelScope (``master``). Generation uses six distilled steps with guidance scale 1. The SGLang sampler does not accept negative prompts. Each output in a multi-image response is generated in a separate engine request."
+msgstr "두 엔진 모두 Hugging Face (``main``) 또는 ModelScope (``master``)의 네이티브 체크포인트를 사용합니다. 이미지는 증류된 6단계와 가이던스 스케일 1을 사용하여 생성합니다. SGLang 샘플러는 네거티브 프롬프트를 지원하지 않습니다. 여러 이미지가 포함된 응답에서는 이미지마다 별도의 엔진 요청으로 생성합니다."
 
 #: ../../source/models/model_abilities/image.rst:425
 msgid "Qwen-Image-Edit-2511"
