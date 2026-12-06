@@ -172,3 +172,27 @@ async def test_non_persisted_decision_handoff_and_rollback(monkeypatch):
             worker, {"decision": {"dedicated": json.dumps(invalid)}}, replace=True
         )
     assert CustomModelState.capture(worker) == snapshot
+
+
+def test_get_decision_model_descriptions_includes_custom(monkeypatch, tmp_path):
+    """Custom decision models appear in get_decision_model_descriptions."""
+    import json
+
+    from xinference.model.decision import get_decision_model_descriptions
+
+    monkeypatch.setattr(registry, "families", {})
+    monkeypatch.setattr(
+        "xinference.model.decision.custom._registration_directory", lambda: tmp_path
+    )
+    row = _custom_decision_row()
+    family = CustomDecisionFamily.parse_raw(json.dumps(row))
+    registry.register(family, persist=True)
+
+    descriptions = get_decision_model_descriptions()
+    assert "dedicated" in descriptions
+    assert descriptions["dedicated"][0]["model_name"] == "dedicated"
+
+    # After unregistering, the custom model disappears
+    registry.unregister("dedicated", remove_file=False)
+    descriptions = get_decision_model_descriptions()
+    assert "dedicated" not in descriptions

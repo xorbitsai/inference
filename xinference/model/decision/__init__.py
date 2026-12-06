@@ -60,7 +60,16 @@ def register_builtin_model() -> None:
 
 
 def get_decision_model_descriptions() -> Dict[str, List[dict]]:
-    return {
+    descriptions: Dict[str, List[dict]] = {
         model_name: [spec.to_version_info() for spec in families[0].model_specs]
         for model_name, families in BUILTIN_DECISION_MODELS.items()
     }
+    # Include custom (user-defined / persisted) decision models so that
+    # the cache tracker can discover their versions after a restart.
+    from .custom import registry
+
+    for family in registry.get_custom_models():
+        descriptions[family.model_name] = [
+            spec.to_version_info() for spec in family.model_specs
+        ]
+    return descriptions
