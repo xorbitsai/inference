@@ -480,6 +480,15 @@ def purge_dir(d):
 
 
 def parse_model_version(model_version: str, model_type: str) -> Tuple:
+    if model_type == "decision":
+        from ..model.decision.core import get_decision_spec_by_version
+
+        spec = get_decision_spec_by_version(model_version)
+        result = (spec.model_name, spec.model_format, spec.quantization)
+        if spec.custom_registration or spec.model_hub != "huggingface":
+            return (*result, spec.model_hub)
+        return result
+
     results: List[str] = model_version.split("--")
     if model_type == "LLM":
         if len(results) != 4:
@@ -518,10 +527,6 @@ def parse_model_version(model_version: str, model_type: str) -> Tuple:
     elif model_type == "world":
         assert len(results) > 0, "World model_version parses failed!"
         return (results[0],)
-    elif model_type == "decision":
-        if len(results) != 3:
-            raise ValueError(f"Invalid decision model version: {model_version}")
-        return tuple(results)
     elif model_type == "3d":
         if len(results) != 2 or results[1] not in ("huggingface", "modelscope"):
             raise ValueError(f"Invalid 3D model version: {model_version}")

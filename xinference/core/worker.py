@@ -3515,6 +3515,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         """Resolve a launch's hub using this worker's local environment."""
         return resolve_model_download_hub(download_hub, model_path)
 
+    async def resolve_decision_model_version(self, model_version: str) -> Tuple:
+        from .utils import parse_model_version
+
+        return parse_model_version(model_version, "decision")
+
     @management_cleanup
     def release_devices(self, model_uid: str):
         for dev, model_uids in list(self._gpu_to_model_uids.items()):
@@ -6284,6 +6289,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     if model_path is None
                     else None
                 ),
+                model_version=kwargs.get("_xinference_decision_version"),
             )
             model_engine = decision_spec.model_engine
             assert model_engine is not None
@@ -7369,6 +7375,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 download_hub=(
                     download_hub if download_hub not in ("auto", "none") else None
                 ),
+                model_version=payload.get("_xinference_decision_version"),
             )
         elif model_type == "3d":
             from ..model.three_d.core import match_three_d_model

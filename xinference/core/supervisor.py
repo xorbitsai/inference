@@ -3634,6 +3634,71 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         f"Invalid MiniMax-H3-Image model version: {model_version}"
                     )
                 kwargs["download_hub"] = hub
+        elif (
+            model_type == "decision"
+            and self._worker_address_to_worker
+            and not self._has_inprocess_worker()
+        ):
+            from ..model.decision.core import BUILTIN_DECISION_MODELS
+
+            try:
+                local = parse_model_version(model_version, model_type)
+            except ValueError:
+                if not isinstance(model_version, str) or not model_version:
+                    raise
+                local = ()
+
+            async def resolve(worker):
+                if self._shares_model_registry(worker.address):
+                    return local
+                if local and local[0] in BUILTIN_DECISION_MODELS:
+                    # Built-in sources only need hub forwarding on older workers.
+                    family = await worker.get_model_registration("decision", local[0])
+                    if family and any(
+                        spec.cache_name == model_version for spec in family.model_specs
+                    ):
+                        return local
+                    return ()
+                return await worker.resolve_decision_model_version(model_version)
+
+            workers = list(self._worker_address_to_worker.values())
+            results = await asyncio.gather(
+                *(resolve(worker) for worker in workers), return_exceptions=True
+            )
+            matches = {
+                worker.address: result
+                for worker, result in zip(workers, results)
+                if isinstance(result, tuple) and result
+            }
+            pinned = {
+                device.worker_ip
+                for cfg in replica_config or []
+                for device in cfg.devices
+            }
+            for worker, result in zip(workers, results):
+                if isinstance(result, BaseException) and not isinstance(
+                    result, ValueError
+                ):
+                    if not matches or worker.address in pinned:
+                        raise RuntimeError(
+                            f"Could not resolve Decision model version on {worker.address}."
+                        ) from result
+            if not matches:
+                raise ValueError(
+                    f"Decision model version {model_version!r} is not registered."
+                )
+            parse_results = next(iter(matches.values()))
+            if any(result != parse_results for result in matches.values()):
+                raise ValueError(
+                    f"Decision model version {model_version!r} is ambiguous."
+                )
+            if not self.is_local_deployment():
+                if replica_config is None:
+                    kwargs["worker_ip"] = ",".join(matches)
+                elif pinned.difference(matches):
+                    raise ValueError(
+                        f"Each selected worker must have Decision model version {model_version!r}."
+                    )
         else:
             parse_results = parse_model_version(model_version, model_type)
 
@@ -3675,8 +3740,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         if model_type == "3d":
             kwargs["download_hub"] = parse_results[1]
         if model_type == "decision":
-            model_format = parse_results[1]
-            quantization = parse_results[2]
+            model_format, quantization = parse_results[1:3]
+            kwargs["download_hub"] = (
+                parse_results[3] if len(parse_results) == 4 else "huggingface"
+            )
+            kwargs["_xinference_decision_version"] = model_version
         if autoscaling is not None:
             kwargs["autoscaling"] = autoscaling
         return await self.launch_builtin_model(
