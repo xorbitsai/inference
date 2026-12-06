@@ -13,7 +13,7 @@
 # limitations under the License.
 
 import os
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Collection, Dict, List
 
 from ..multimodal import iter_message_media
 
@@ -26,11 +26,27 @@ def load_embedding_chat_template(model_path: str, model_label: str) -> str:
         return template_file.read()
 
 
+def load_chat_media(
+    value: Any, modality: str, fetch: Callable[[str], Any], *, model_label: str
+) -> Any:
+    """Convert local media paths to file URIs before loading them."""
+    if not isinstance(value, str):
+        return value
+    if not value.startswith(("http://", "https://", "data:", "file://")):
+        path = os.path.abspath(value)
+        if not os.path.exists(path):
+            raise FileNotFoundError(f"{model_label} {modality} not found: {path}")
+        value = f"file://{path}"
+    return fetch(value)
+
+
 def build_chat_embedding_inputs(
     messages_batch: List[List[Dict[str, Any]]],
     tokenizer: Any,
     chat_template: str,
     media_loaders: Dict[str, Callable[[Any], Any]],
+    *,
+    batched_modalities: Collection[str] = (),
 ) -> List[Dict[str, Any]]:
     """Render normalized messages and attach media using the caller's loaders."""
     inputs: List[Dict[str, Any]] = []
@@ -45,7 +61,11 @@ def build_chat_embedding_inputs(
         for modality, value in iter_message_media(messages):
             media[modality].append(media_loaders[modality](value))
         multimodal_data = {
-            modality: values[0] if len(values) == 1 else values
+            modality: (
+                values[0]
+                if len(values) == 1 and modality not in batched_modalities
+                else values
+            )
             for modality, values in media.items()
             if values
         }

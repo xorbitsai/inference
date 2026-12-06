@@ -91,6 +91,12 @@ The following is a list of built-in embedding models in Xinference:
 
    openembed-9b
 
+   ovis-omni-embedding-3b
+
+   ovis-vl-embedding-2b
+
+   ovis-vl-embedding-9b
+
    qwen3-embedding-0.6b
   
    qwen3-embedding-4b
