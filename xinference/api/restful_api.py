@@ -2875,7 +2875,7 @@ class RESTfulAPI(CancelMixin):
         return JSONResponse(content=progress_details)
 
     async def cancel_launch_model(self, model_uid: str) -> JSONResponse:
-        from ..core.supervisor import InitialModelLaunchStopping
+        from ..core.exceptions import InitialModelLaunchStopping
 
         try:
             await (await self._get_supervisor_ref()).cancel_launch_builtin_model(
@@ -3057,7 +3057,7 @@ class RESTfulAPI(CancelMixin):
     async def terminate_model(
         self, model_uid: str, launch_id: Optional[str] = None
     ) -> JSONResponse:
-        from ..core.supervisor import (
+        from ..core.exceptions import (
             InitialModelLaunchStopping,
             LaunchDeletePreconditionFailed,
             ModelAlreadyAbsent,

@@ -277,16 +277,11 @@ _AFFINITY_CAPACITY_TIMEOUT = 1
 _CHAT_ROUTING_PROBE_TIMEOUT = 0.1
 
 
-class LaunchDeletePreconditionFailed(ValueError):
-    """The DELETE does not identify the current initial launch."""
-
-
-class ModelAlreadyAbsent(ValueError):
-    """The model has neither active replicas nor a failed record to delete."""
-
-
-class InitialModelLaunchStopping(RuntimeError):
-    """The initial launch cleanup continues after the request deadline."""
+from .exceptions import (
+    InitialModelLaunchStopping,
+    LaunchDeletePreconditionFailed,
+    ModelAlreadyAbsent,
+)
 
 
 @dataclass
@@ -2637,6 +2632,15 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         raise RuntimeError("No available worker found")
 
     @log_sync(logger=logger)
+    def is_ready(self) -> bool:
+        """Return ``True`` when the supervisor actor is reachable.
+
+        Unlike :meth:`get_status`, this returns a primitive so the caller
+        does not need to import model runtime types to deserialize the
+        response.
+        """
+        return True
+
     def get_status(self) -> Dict:
         return {
             "uptime": int(time.time() - self._uptime),
@@ -3101,6 +3105,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         for worker in workers:
             f = await worker.get_model_registration(model_type, model_name)
             if f is not None:
+                # Convert Pydantic model instances to plain dicts so the
+                # API host does not need to import the model package (and
+                # transitively Torch) when deserializing the RPC result.
+                if hasattr(f, "model_dump"):
+                    return f.model_dump()
                 return f
 
         raise ValueError(f"Model {model_name} not found")

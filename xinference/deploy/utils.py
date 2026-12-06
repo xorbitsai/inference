@@ -1241,7 +1241,7 @@ def health_check(address: str, max_attempts: int, sleep_interval: int = 3) -> bo
                     address=address, uid=SUPERVISOR_ACTOR_UID
                 )
 
-                await supervisor_ref.get_status()
+                await supervisor_ref.is_ready()
                 return True
             except Exception as e:
                 logger.debug(f"Error while checking cluster: {e}")
