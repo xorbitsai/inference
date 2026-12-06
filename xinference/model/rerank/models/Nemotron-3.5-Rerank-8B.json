@@ -33,7 +33,7 @@
         }
       }
     ],
-    "updated_at": 1794873916,
+    "updated_at": 1796567646,
     "featured": false,
     "virtualenv": {
       "packages": [
@@ -43,10 +43,10 @@
         "accelerate ; #engine# == \"sentence_transformers\"",
         "accelerate ; #engine# == \"transformers\"",
         "Pillow",
-        "#system_torch# ; #engine# == \"sentence_transformers\"",
-        "#system_torch# ; #engine# == \"transformers\"",
-        "#system_torchvision# ; #engine# == \"sentence_transformers\"",
-        "#system_torchvision# ; #engine# == \"transformers\"",
+        "torch>=2.8.0 ; #engine# == \"sentence_transformers\"",
+        "torch>=2.8.0 ; #engine# == \"transformers\"",
+        "torchvision>=0.23.0 ; #engine# == \"sentence_transformers\"",
+        "torchvision>=0.23.0 ; #engine# == \"transformers\"",
         "vllm==0.32.0 ; #engine# == \"vllm\"",
         "transformers==5.19.0 ; #engine# == \"vllm\"",
         "#system_numpy# ; #engine# == \"vllm\""

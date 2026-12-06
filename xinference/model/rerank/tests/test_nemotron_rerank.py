@@ -29,7 +29,7 @@ from xinference.core.exceptions import InvalidModelRequestError
 from xinference.core.utils import filter_virtualenv_packages_by_markers
 from xinference.core.virtual_env_manager import expand_engine_dependency_placeholders
 from xinference.model.llm import media
-from xinference.model.rerank import _install
+from xinference.model.rerank import _install, nemotron
 from xinference.model.rerank.core import create_rerank_model_instance
 from xinference.model.rerank.nemotron import nemotron_messages
 from xinference.model.rerank.rerank_family import BUILTIN_RERANK_MODELS, match_rerank
@@ -309,7 +309,16 @@ def test_pair_count_validation(cls, monkeypatch):
         )
 
 
-def install_fake_vllm(monkeypatch, version="0.32.0", **attributes):
+def install_fake_vllm(
+    monkeypatch, version="0.32.0", *, transformers_version="5.19.0", **attributes
+):
+    installed = {"vllm": version, "transformers": transformers_version}
+    actual_version = nemotron.version
+    monkeypatch.setattr(
+        nemotron,
+        "version",
+        lambda name: installed[name] if name in installed else actual_version(name),
+    )
     module = ModuleType("vllm")
     module.__dict__.update(__version__=version, **attributes)
     monkeypatch.setitem(sys.modules, "vllm", module)
@@ -702,26 +711,23 @@ def test_vllm_load_uses_mean_pooling_without_activation(monkeypatch, model_name)
 
 
 @pytest.mark.parametrize(
-    "engine,module_name,version",
+    "engine,package,installed_version",
     [
         ("vllm", "vllm", "0.31.0"),
         ("transformers", "transformers", "5.19.0"),
-        ("sentence_transformers", "sentence_transformers", "6.0.0"),
+        ("sentence_transformers", "sentence-transformers", "6.0.0"),
     ],
 )
 def test_discovery_rejects_old_versions_without_virtualenv(
-    monkeypatch, engine, module_name, version
+    monkeypatch, engine, package, installed_version
 ):
-    from xinference.model.rerank import nemotron
-
     monkeypatch.setattr(nemotron, "virtual_env_allows_missing_engine", lambda: False)
     monkeypatch.setattr(nemotron, "check_dependency_available", lambda *args: True)
+    monkeypatch.setattr(nemotron, "requires", lambda _: [])
     monkeypatch.setattr(
-        nemotron.importlib,
-        "import_module",
-        lambda name: SimpleNamespace(
-            __version__=version if name == module_name else "99.0.0"
-        ),
+        nemotron,
+        "version",
+        lambda name: installed_version if name == package else "99.0.0",
     )
     assert nemotron.check_nemotron_dependencies(engine, MODEL)[0] is False
 
@@ -735,13 +741,73 @@ def test_nvfp4_requires_newer_vllm(monkeypatch, model_name):
     llm.assert_not_called()
 
 
-def test_sentence_transformers_load_keeps_raw_scores(monkeypatch):
-    import transformers
+@pytest.mark.parametrize("model_name", NVFP4_MODELS)
+@pytest.mark.parametrize("transformers_version", ["5.16.1", "5.17.0"])
+def test_nvfp4_transformers_minimum_in_discovery_and_load(
+    monkeypatch, model_name, transformers_version
+):
+    llm = Mock()
+    install_fake_vllm(
+        monkeypatch, "0.34.0", transformers_version=transformers_version, LLM=llm
+    )
+    monkeypatch.setattr(nemotron, "virtual_env_allows_missing_engine", lambda: False)
+    model = make_model(VLLMRerankModel, model_name)
+    result = model.match_json(model.model_family, model._model_spec, "none")
+    monkeypatch.setattr(nemotron, "virtual_env_allows_missing_engine", lambda: True)
+    if transformers_version == "5.16.1":
+        assert result[0] is False
+        assert "transformers>=5.17.0" in result[1]
+        with pytest.raises(ValueError, match="transformers>=5.17.0"):
+            model.load()
+        llm.assert_not_called()
+    else:
+        assert result is True
+        model.load()
+        llm.assert_called_once()
 
+
+@pytest.mark.parametrize(
+    "engine,cls",
+    [
+        ("transformers", NemotronTransformersRerankModel),
+        ("sentence_transformers", SentenceTransformerRerankModel),
+    ],
+)
+@pytest.mark.parametrize(
+    "torch_version,vision_version,required_torch,message",
+    [
+        ("2.7.1", "0.22.1", "2.7.1", "requires torch>=2.8.0"),
+        ("2.8.0", "0.22.1", "2.7.1", "requires torchvision>=0.23.0"),
+        ("2.8.0", "0.24.0", "2.9.0", "requires matching Torch and torchvision"),
+    ],
+)
+def test_bf16_rejects_an_incompatible_torch_stack(
+    monkeypatch, engine, cls, torch_version, vision_version, required_torch, message
+):
+    model = make_model(cls, "Nemotron-3.5-Rerank-1B-BF16")
+    installed = {"torch": torch_version, "torchvision": vision_version}
+    monkeypatch.setattr(nemotron, "version", lambda name: installed.get(name, "99.0.0"))
+    monkeypatch.setattr(nemotron, "requires", lambda _: [f"torch=={required_torch}"])
+    monkeypatch.setattr(nemotron, "virtual_env_allows_missing_engine", lambda: False)
+    result = nemotron.check_nemotron_dependencies(engine, model.model_family.model_name)
+    assert result[0] is False
+    assert message in result[1]
+    monkeypatch.setattr(nemotron, "virtual_env_allows_missing_engine", lambda: True)
+    with pytest.raises(ValueError, match=message):
+        model.load()
+
+
+def test_sentence_transformers_load_keeps_raw_scores(monkeypatch):
     from xinference.model import utils
 
     monkeypatch.setattr(utils, "neutralize_broken_torchcodec", lambda: None)
-    monkeypatch.setattr(transformers, "__version__", "5.20.0")
+    actual_version = nemotron.version
+    installed = {"transformers": "5.20.0", "sentence-transformers": "6.1.0"}
+    monkeypatch.setattr(
+        nemotron,
+        "version",
+        lambda name: installed[name] if name in installed else actual_version(name),
+    )
     constructor = Mock()
     module = ModuleType("sentence_transformers")
     module.__version__ = "6.1.0"
@@ -810,7 +876,12 @@ def test_native_transformers_does_not_claim_unrelated_models():
 def test_native_load_uses_sequence_classification_and_trust_policy(monkeypatch):
     import transformers
 
-    monkeypatch.setattr(transformers, "__version__", "5.20.0")
+    actual_version = nemotron.version
+    monkeypatch.setattr(
+        nemotron,
+        "version",
+        lambda name: "5.20.0" if name == "transformers" else actual_version(name),
+    )
     model = make_model(NemotronTransformersRerankModel)
     processor = Mock()
     loader = Mock()

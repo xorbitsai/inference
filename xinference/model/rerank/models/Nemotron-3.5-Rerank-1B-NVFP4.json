@@ -41,9 +41,6 @@
         "transformers==5.19.0 ; #engine# == \"vllm\"",
         "Pillow",
         "#system_numpy# ; #engine# == \"vllm\""
-      ],
-      "extra_index_url": [
-        "https://download.pytorch.org/whl/cu130"
       ]
     }
   }

@@ -3104,6 +3104,72 @@ def test_prepare_virtual_env_system_torch_injects_cuda_index_by_default(monkeypa
 
 
 @pytest.mark.parametrize(
+    "model_name", ["Nemotron-3.5-Rerank-8B", "Nemotron-3.5-Rerank-1B-BF16"]
+)
+@pytest.mark.parametrize("engine", ["transformers", "sentence_transformers"])
+def test_prepare_nemotron_rerank_bf16_upgrades_old_torch_stack(
+    monkeypatch, tmp_path, model_name, engine
+):
+    from importlib import metadata
+
+    from ...model.rerank.rerank_family import match_rerank
+
+    family = match_rerank(model_name, download_hub="huggingface")
+    manager = DummyVirtualEnvManager()
+    manager.env_path = str(tmp_path / "venv")
+    installed = {"torch": "2.7.1+cu128", "torchvision": "0.22.1+cu128"}
+    real_version = metadata.version
+    monkeypatch.setattr(
+        metadata,
+        "version",
+        lambda name: installed[name] if name in installed else real_version(name),
+    )
+    monkeypatch.setattr(worker_module, "get_pip_config_args", lambda: {})
+    monkeypatch.setattr("xoscar.virtualenv.platform.get_cuda_version", lambda: "12.8")
+
+    WorkerActor._prepare_virtual_env(
+        manager, family.virtualenv, None, model_engine=engine, model_name=model_name
+    )
+
+    [(packages, _)] = manager.calls
+    assert "transformers==5.20.0" in packages
+    assert "torch>=2.8.0" in packages
+    assert "torchvision>=0.23.0" in packages
+    assert "#system_torch#" not in packages
+    assert "#system_torchvision#" not in packages
+
+
+@pytest.mark.parametrize(
+    "model_name", ["Nemotron-3.5-Rerank-1B-NVFP4", "Nemotron-3.5-Rerank-8B-NVFP4"]
+)
+def test_prepare_nemotron_rerank_nvfp4_keeps_private_mirror(
+    monkeypatch, tmp_path, model_name
+):
+    from ...model.rerank.rerank_family import match_rerank
+
+    family = match_rerank(model_name, download_hub="huggingface")
+    manager = DummyVirtualEnvManager()
+    manager.env_path = str(tmp_path / "venv")
+    mirror = "http://pypiserver:8080/simple"
+    monkeypatch.setattr(
+        worker_module,
+        "get_pip_config_args",
+        lambda: {"index_url": mirror, "extra_index_url": mirror},
+    )
+    monkeypatch.setattr(worker_module, "XINFERENCE_VIRTUAL_ENV_OFFLINE_INSTALL", True)
+    monkeypatch.setattr("xoscar.virtualenv.platform.get_cuda_version", lambda: "13.0")
+
+    WorkerActor._prepare_virtual_env(
+        manager, family.virtualenv, None, model_engine="vllm", model_name=model_name
+    )
+
+    [(packages, options)] = manager.calls
+    assert "vllm==0.34.0" in packages
+    assert options["index_url"] == mirror
+    assert options["extra_index_url"] == mirror
+
+
+@pytest.mark.parametrize(
     "cuda_version, expected_indexes",
     [
         ("12.8", ["https://flashinfer.ai/whl"]),

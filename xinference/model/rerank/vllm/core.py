@@ -25,7 +25,7 @@ from ..nemotron import (
     check_nemotron_dependencies,
     nemotron_content,
     nemotron_messages,
-    nemotron_vllm_min_version,
+    validate_nemotron_dependencies,
     validate_nemotron_rerank_options,
 )
 
@@ -56,6 +56,10 @@ class VLLMRerankModel(RerankModel, BatchMixin):
         self._native_pooling = False
 
     def load(self):
+        model_name = self.model_family.model_name
+        is_nemotron = model_name in NEMOTRON_RERANK_MODELS
+        if is_nemotron:
+            validate_nemotron_dependencies("vllm", model_name)
         with dependency_import_guard("vllm"):
             if is_vacc_available():
                 import vllm_vacc  # noqa: F401
@@ -76,12 +80,7 @@ class VLLMRerankModel(RerankModel, BatchMixin):
         self._kwargs.pop("batch_size", None)
         self._kwargs.pop("batch_interval", None)
 
-        model_name = self.model_family.model_name
-        is_nemotron = model_name in NEMOTRON_RERANK_MODELS
         if is_nemotron:
-            min_version = nemotron_vllm_min_version(model_name)
-            if engine_version < Version(min_version):
-                raise ValueError(f"Nemotron reranker requires vllm>={min_version}")
             self._kwargs["runner"] = "pooling"
             self._kwargs.setdefault("dtype", "bfloat16")
             self._kwargs.setdefault("max_model_len", self.model_family.max_tokens)

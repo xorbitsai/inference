@@ -25,6 +25,7 @@ from ..nemotron import (
     check_nemotron_dependencies,
     nemotron_content,
     nemotron_messages,
+    validate_nemotron_dependencies,
 )
 from ..sentence_transformers.core import SentenceTransformerRerankModel
 from ..utils import preprocess_sentence
@@ -40,13 +41,9 @@ class NemotronTransformersRerankModel(SentenceTransformerRerankModel):
     """Native sequence-classification backend with shared rerank batching/output."""
 
     def load(self):
-        from packaging.version import Version
-
+        validate_nemotron_dependencies("transformers", self.model_family.model_name)
         with dependency_import_guard("transformers"):
-            import transformers
             from transformers import AutoModelForSequenceClassification, AutoProcessor
-        if Version(transformers.__version__) < Version("5.20.0"):
-            raise ValueError("Nemotron reranker requires transformers>=5.20.0")
         self._kwargs.pop("batch_size", None)
         self._kwargs.pop("batch_interval", None)
         flash_attn = self._kwargs.pop("enable_flash_attn", False)

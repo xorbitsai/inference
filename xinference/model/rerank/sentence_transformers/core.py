@@ -41,6 +41,7 @@ from ..nemotron import (
     check_nemotron_dependencies,
     nemotron_messages,
     prepare_nemotron_request,
+    validate_nemotron_dependencies,
     validate_nemotron_rerank_options,
 )
 from ..utils import is_qwen3_reranker, preprocess_sentence
@@ -125,21 +126,14 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
             self._use_fp16 = True
 
         if self.model_family.model_name in NEMOTRON_BF16_RERANK_MODELS:
-            from packaging.version import Version
-
             from ...utils import neutralize_broken_torchcodec
 
             neutralize_broken_torchcodec()
+            validate_nemotron_dependencies(
+                "sentence_transformers", self.model_family.model_name
+            )
             with dependency_import_guard("sentence_transformers"):
-                import sentence_transformers
-                import transformers
                 from sentence_transformers import CrossEncoder
-            if Version(transformers.__version__) < Version("5.20.0"):
-                raise ValueError("Nemotron reranker requires transformers>=5.20.0")
-            if Version(sentence_transformers.__version__) < Version("6.1.0"):
-                raise ValueError(
-                    "Nemotron reranker requires sentence-transformers>=6.1.0"
-                )
             model_kwargs = self._kwargs.pop("model_kwargs", {})
             model_kwargs.setdefault(
                 "dtype", "float16" if self._use_fp16 else "bfloat16"
