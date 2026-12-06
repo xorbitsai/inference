@@ -1,0 +1,44 @@
+[
+  {
+    "version": 2,
+    "model_name": "Tencent-Yuanbao-Reranker-v1.5-0.4B",
+    "type": "normal",
+    "language": [
+      "en",
+      "zh"
+    ],
+    "max_tokens": 8192,
+    "model_specs": [
+      {
+        "model_format": "pytorch",
+        "model_src": {
+          "huggingface": {
+            "model_id": "tencent/Tencent-Yuanbao-Reranker-v1.5-0.4B",
+            "model_revision": "main",
+            "quantizations": [
+              "none"
+            ]
+          },
+          "modelscope": {
+            "model_id": "Tencent-Yuanbao/Tencent-Yuanbao-Reranker-v1.5-0.4B",
+            "model_revision": "master",
+            "quantizations": [
+              "none"
+            ]
+          }
+        }
+      }
+    ],
+    "updated_at": 1796019498,
+    "featured": false,
+    "virtualenv": {
+      "packages": [
+        "transformers>=4.51.3 ; #engine# == \"sentence_transformers\"",
+        "accelerate ; #engine# == \"sentence_transformers\"",
+        "#system_torch# ; #engine# == \"sentence_transformers\"",
+        "#vllm_dependencies# ; #engine# == \"vllm\"",
+        "#system_numpy# ; #engine# == \"vllm\""
+      ]
+    }
+  }
+]

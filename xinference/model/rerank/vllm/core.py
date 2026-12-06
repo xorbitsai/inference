@@ -27,6 +27,14 @@ from ..nemotron import (
     nemotron_messages,
     validate_nemotron_rerank_options,
 )
+from ..utils import (
+    DEFAULT_RERANK_INSTRUCTION,
+    YUANBAO_V15_DOCUMENT_TEMPLATE,
+    YUANBAO_V15_QUERY_TEMPLATE,
+    YUANBAO_V15_SUFFIX,
+    is_yuanbao_reranker,
+    is_yuanbao_v15_reranker,
+)
 
 QWEN3_RERANK_TEMPLATE = int(os.getenv("XINFERENCE_QWEN3_RERANK_TEMPLATE", "1"))
 QWEN3_VL_RERANK_TEMPLATE_PATH = os.path.join(
@@ -92,7 +100,7 @@ class VLLMRerankModel(RerankModel, BatchMixin):
             "Qwen3-Reranker-0.6B",
             "Qwen3-Reranker-4B",
             "Qwen3-Reranker-8B",
-        } or model_name.startswith("Yuanbao-Reranker-"):
+        } or is_yuanbao_reranker(model_name):
             if "hf_overrides" not in self._kwargs:
                 self._kwargs["hf_overrides"] = {
                     "architectures": ["Qwen3ForSequenceClassification"],
@@ -311,7 +319,7 @@ class VLLMRerankModel(RerankModel, BatchMixin):
         self, documents: List[Any], query: Union[Any, List[Any]], **kwargs
     ) -> Tuple[List[Any], List[Any]]:
         enable_qwen3_rerank_template = kwargs.pop("enable_qwen3_rerank_template", None)
-        is_yuanbao = self.model_family.model_name.startswith("Yuanbao-Reranker-")
+        is_yuanbao = is_yuanbao_reranker(self.model_family.model_name)
         instruction = kwargs.pop("instruction", None) if is_yuanbao else None
         if kwargs:
             raise RuntimeError("Unexpected keyword arguments: {}".format(kwargs))
@@ -339,8 +347,9 @@ class VLLMRerankModel(RerankModel, BatchMixin):
                 or enable_qwen3_rerank_template is True
                 or QWEN3_RERANK_TEMPLATE
             ):
-                if instruction is None:
-                    instruction = "Given a web search query, retrieve relevant passages that answer the query"
+                is_yuanbao_v15 = is_yuanbao_v15_reranker(self.model_family.model_name)
+                if instruction is None or (is_yuanbao_v15 and not instruction):
+                    instruction = DEFAULT_RERANK_INSTRUCTION
                 prefix = (
                     "<|im_start|>system\nJudge whether the Document meets the requirements based on"
                     " the Query and the Instruct provided. "
@@ -350,6 +359,10 @@ class VLLMRerankModel(RerankModel, BatchMixin):
                 separator = "\n\n" if is_yuanbao else "\n"
                 query_template = "{prefix}<Instruct>: {instruction}{separator}<Query>: {query}{separator}"
                 document_template = "<Document>: {doc}{suffix}"
+                if is_yuanbao_v15:
+                    suffix = YUANBAO_V15_SUFFIX
+                    query_template = "{prefix}" + YUANBAO_V15_QUERY_TEMPLATE
+                    document_template = YUANBAO_V15_DOCUMENT_TEMPLATE + "{suffix}"
                 processed_queries = [
                     query_template.format(
                         prefix=prefix,
@@ -896,7 +909,9 @@ class VLLMRerankModel(RerankModel, BatchMixin):
         if model_spec.model_format not in ["pytorch"]:
             return False, "vLLM rerank engine only supports pytorch format"
         prefix = model_family.model_name.split("-", 1)[0]
-        if prefix not in SUPPORTED_MODELS_PREFIXES:
+        if prefix not in SUPPORTED_MODELS_PREFIXES and not is_yuanbao_reranker(
+            model_family.model_name
+        ):
             return (
                 False,
                 f"Model family {model_family.model_name} is not supported by vLLM rerank engine",

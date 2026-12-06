@@ -47,6 +47,10 @@ The following is a list of built-in rerank models in Xinference:
   
    r3-rerank-0.6b
   
+   tencent-yuanbao-reranker-v1.5-0.4b
+
+   tencent-yuanbao-reranker-v1.5-2b
+
    yuanbao-reranker-0.6b
   
    yuanbao-reranker-4b

@@ -42,7 +42,16 @@ from ..nemotron import (
     prepare_nemotron_request,
     validate_nemotron_rerank_options,
 )
-from ..utils import is_qwen3_reranker, preprocess_sentence
+from ..utils import (
+    DEFAULT_RERANK_INSTRUCTION,
+    YUANBAO_V15_DOCUMENT_TEMPLATE,
+    YUANBAO_V15_QUERY_TEMPLATE,
+    YUANBAO_V15_SUFFIX,
+    is_qwen3_reranker,
+    is_yuanbao_reranker,
+    is_yuanbao_v15_reranker,
+    preprocess_sentence,
+)
 
 logger = logging.getLogger(__name__)
 _RERANK_MIN_SPLIT_CHARS = 256
@@ -111,12 +120,15 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
             "enable_flash_attn", is_flash_attn_available()
         )
 
+        is_yuanbao_v15 = is_yuanbao_v15_reranker(self.model_family.model_name)
+
         self._kwargs.pop("batch_size", None)
         self._kwargs.pop("batch_interval", None)
 
         if (
             enable_flash_attn
             and self.model_family.model_name != NEMOTRON_RERANK_MODEL_NAME
+            and not is_yuanbao_v15
         ):
             logger.warning(
                 "flash_attn can only support fp16 and bf16, will force set `use_fp16` to True"
@@ -290,7 +302,7 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
             tokenizer = AutoTokenizer.from_pretrained(
                 self._model_path, padding_side="left"
             )
-            is_yuanbao = self.model_family.model_name.startswith("Yuanbao-Reranker-")
+            is_yuanbao = is_yuanbao_reranker(self.model_family.model_name)
             if is_yuanbao and tokenizer.pad_token_id is None:
                 tokenizer.pad_token = tokenizer.eos_token
             model_kwargs = {"device_map": "auto"}
@@ -301,7 +313,8 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
                 )
             if enable_flash_attn:
                 model_kwargs["attn_implementation"] = "flash_attention_2"
-                model_kwargs["torch_dtype"] = torch.float16
+                if not is_yuanbao_v15:
+                    model_kwargs["torch_dtype"] = torch.float16
             model_kwargs.update(self._kwargs)
             logger.debug("Loading qwen3 rerank with kwargs %s", model_kwargs)
             model = self._model = AutoModelForCausalLM.from_pretrained(
@@ -315,6 +328,8 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
                 "<|im_end|>\n<|im_start|>user\n"
             )
             suffix = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+            if is_yuanbao_v15:
+                suffix = YUANBAO_V15_SUFFIX
             prefix_tokens = tokenizer.encode(prefix, add_special_tokens=False)
             suffix_tokens = tokenizer.encode(suffix, add_special_tokens=False)
             input_prefix = [] if is_yuanbao else prefix_tokens
@@ -597,8 +612,14 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
                     self._token_tracking_data.input_tokens = per_doc_tokens
                     self._token_tracking_data.n_tokens = sum(per_doc_tokens)
         elif is_qwen3_reranker(self.model_family.model_name):
+            is_yuanbao_v15 = is_yuanbao_v15_reranker(self.model_family.model_name)
 
             def format_instruction(instruction, query, doc):
+                if is_yuanbao_v15:
+                    return YUANBAO_V15_QUERY_TEMPLATE.format(
+                        instruction=instruction or DEFAULT_RERANK_INSTRUCTION,
+                        query=query,
+                    ) + YUANBAO_V15_DOCUMENT_TEMPLATE.format(doc=doc)
                 if instruction is None:
                     if "r3-rerank" in self.model_family.model_name.lower():
                         instruction = (
@@ -606,10 +627,10 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
                             "that solves it."
                         )
                     else:
-                        instruction = "Given a web search query, retrieve relevant passages that answer the query"
+                        instruction = DEFAULT_RERANK_INSTRUCTION
                 separator = (
                     "\n\n"
-                    if self.model_family.model_name.startswith("Yuanbao-Reranker-")
+                    if is_yuanbao_reranker(self.model_family.model_name)
                     else "\n"
                 )
                 output = "<Instruct>: {instruction}{separator}<Query>: {query}{separator}<Document>: {doc}".format(
@@ -1113,7 +1134,7 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
                 return False, "Qwen3-VL reranker supports pytorch format only"
             return True
 
-        if model_family.model_name.startswith("Yuanbao-Reranker-"):
+        if is_yuanbao_reranker(model_family.model_name):
             if not XINFERENCE_ENABLE_VIRTUAL_ENV:
                 dep_check = check_dependency_available("transformers", "transformers")
                 if dep_check != True:
