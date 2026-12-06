@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlsplit, urlunsplit
 
+from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
 from .process_host import start_process
@@ -24,6 +25,10 @@ UPGRADE_INDEX_ENV = "XINFERENCE_UPGRADE_INDEX_URL"
 # Local service hosts also reap adopted children. These commands own their
 # Popen exit status until their explicit watcher has consumed it.
 active_command_pids: set[int] = set()
+
+
+class _ResolutionError(RuntimeError):
+    pass
 
 
 def validate_upgrade(
@@ -125,7 +130,13 @@ async def _command(
             if text.strip():
                 report(log=text)
             if process.returncode:
-                raise RuntimeError("Package upgrade command failed: " + text[-2000:])
+                error = (
+                    _ResolutionError
+                    if "No solution found when resolving dependencies"
+                    in raw + diagnostics
+                    else RuntimeError
+                )
+                raise error("Package upgrade command failed: " + text[-2000:])
             return raw if capture_all else text
         finally:
             if process.poll() is None:
@@ -215,15 +226,54 @@ assert Version(xinference.__version__) == Version(sys.argv[1]), 'Loaded code ver
 """
 
 PACKAGE_BASELINE = """
-import json
+import json, sys
 from importlib.metadata import distributions
+from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
-packages = {}
+installed = {}
 for dist in distributions():
     name = canonicalize_name(dist.metadata['Name'])
-    if name not in {'xinference', 'pip'}:
-        packages.setdefault(name, dist.version)
-print(json.dumps(packages))
+    installed.setdefault(name, dist)
+
+def requirements(dist, extra):
+    for spec in dist.requires or ():
+        requirement = Requirement(spec)
+        if requirement.marker is None or requirement.marker.evaluate({'extra': extra}):
+            yield requirement
+
+def runtime_dependencies():
+    # Model and operator extras are not part of Xinference's base environment.
+    # Extras that are active in a base requirement (e.g. jose[cryptography])
+    # are followed, but other extras cannot be recovered from installed metadata.
+    managed_extras = {'', 'guard'} if sys.argv[1] == 'guard' else {''}
+    pending = [('xinference', extra) for extra in managed_extras]
+    visited = set()
+    while pending:
+        name, extra = pending.pop()
+        if name not in installed or (name, extra) in visited:
+            continue
+        visited.add((name, extra))
+        for dep in requirements(installed[name], extra):
+            dep_name = canonicalize_name(dep.name)
+            pending.extend((dep_name, feature) for feature in ('', *dep.extras))
+
+    protected = set()
+    for name, dist in installed.items():
+        base = set(requirements(dist, ''))
+        for extra in dist.metadata.get_all('Provides-Extra', []):
+            if (name, extra) not in visited:
+                protected.update(
+                    canonicalize_name(dep.name) for dep in set(requirements(dist, extra)) - base
+                )
+    return sorted({name for name, _ in visited} - protected - {'xinference', 'pip'})
+
+packages = {name: dist.version for name, dist in installed.items() if name not in {'xinference', 'pip'}}
+try:
+    adjustable = runtime_dependencies()
+except InvalidRequirement:
+    # Unknown metadata cannot establish which dependencies are safe to unlock.
+    adjustable = []
+print(json.dumps([packages, adjustable]))
 """
 
 VERIFY_PACKAGES = """
@@ -244,6 +294,26 @@ def torch_backend(packages: Dict[str, str]) -> Optional[str]:
     if backend and re.fullmatch(r"cpu|cu\d+|rocm\d+(?:\.\d+)*|xpu", backend):
         return backend
     return None
+
+
+def _upgrade_requirements(
+    frozen: str, baseline: Dict[str, str], adjustable: set[str]
+) -> tuple[str, Dict[str, str]]:
+    pins = baseline.copy()
+    requirements = []
+    for line in frozen.splitlines():
+        # Keep editable installs, direct references, local builds and prereleases
+        # pinned, even when their package name belongs to the base dependency graph.
+        match = re.fullmatch(r"([\w.-]+)==([\w.!+-]+)", line)
+        if match:
+            name = canonicalize_name(match[1])
+            if name in adjustable and match[2] == baseline.get(name):
+                installed = Version(match[2])
+                if installed.local is None and not installed.is_prerelease:
+                    pins.pop(name)
+                    line = f"{name}>={installed}"
+        requirements.append(line + "\n")
+    return "".join(requirements), pins
 
 
 async def prepare_upgrade(
@@ -282,9 +352,8 @@ async def prepare_upgrade(
         ) as temporary:
             profile = Path(temporary)
             if preserve_packages:
-                # Preserve engines and configured runtime extensions, including
-                # editable/direct URL installs, without guessing their extras
-                # or distribution names. Xinference alone moves.
+                # Try the installed profile first, retaining engine and extension
+                # builds, including editable and direct reference installs.
                 frozen = await _command(
                     [
                         uv,
@@ -305,14 +374,20 @@ async def prepare_upgrade(
                     capture_all=True,
                 )
                 raw = await _command(
-                    [executable, "-I", "-c", PACKAGE_BASELINE],
+                    [
+                        executable,
+                        "-I",
+                        "-c",
+                        PACKAGE_BASELINE,
+                        "guard" if guard_enabled else "",
+                    ],
                     env,
                     profile,
                     lambda **fields: None,
                     timeout=60,
                     capture_all=True,
                 )
-                baseline = json.loads(raw)
+                baseline, adjustable = json.loads(raw)
                 backend = torch_backend(baseline)
                 if backend:
                     from ..core.virtual_env_manager import PYTORCH_PACKAGES
@@ -377,29 +452,95 @@ async def prepare_upgrade(
             python = str(
                 root / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
             )
-            await _command(
-                [
-                    uv,
-                    "--no-config",
-                    "pip",
-                    "install",
-                    "--python",
-                    python,
-                    "--prerelease",
-                    "disallow",
-                    "--refresh-package",
-                    "xinference",
-                    f"xinference{'[guard]' if guard_enabled else ''}=={Version(version)}",
-                    *(
-                        ["-r", str(requirements), "-c", str(constraints)]
-                        if requirements is not None
-                        else []
-                    ),
-                ],
-                env,
-                root.parent,
-                report,
+            install = [
+                uv,
+                "--no-config",
+                "pip",
+                "install",
+                "--python",
+                python,
+                "--prerelease",
+                "disallow",
+                "--refresh-package",
+                "xinference",
+            ]
+            target = (
+                f"xinference{'[guard]' if guard_enabled else ''}=={Version(version)}"
             )
+            if requirements is None:
+                await _command([*install, target], env, root.parent, report)
+            else:
+                assert constraints is not None and baseline is not None
+                try:
+                    await _command(
+                        [
+                            *install,
+                            target,
+                            "-r",
+                            str(requirements),
+                            "-c",
+                            str(constraints),
+                        ],
+                        env,
+                        root.parent,
+                        report,
+                    )
+                except _ResolutionError:
+                    from ..core.virtual_env_manager import PYTORCH_PACKAGES
+
+                    updated, pins = _upgrade_requirements(
+                        frozen, baseline, set(adjustable) - PYTORCH_PACKAGES
+                    )
+                    if pins == baseline:
+                        raise
+                    requirements.write_text(target + "\n" + updated)
+                    # Existing versions are resolver preferences. Keep exact
+                    # constraints for every other package, including packages
+                    # that were visible to Python but absent from uv freeze.
+                    lock = profile / "resolved.txt"
+                    lock.write_text(constraints.read_text())
+                    constraints.write_text(
+                        "".join(f"{name}=={value}\n" for name, value in pins.items())
+                    )
+                    await _command(
+                        [
+                            uv,
+                            "--no-config",
+                            "pip",
+                            "compile",
+                            str(requirements),
+                            "--constraint",
+                            str(constraints),
+                            "--output-file",
+                            str(lock),
+                            "--no-header",
+                            "--no-annotate",
+                            "--no-strip-extras",
+                            "--python",
+                            python,
+                            "--no-python-downloads",
+                            "--prerelease",
+                            "disallow",
+                            "--refresh-package",
+                            "xinference",
+                        ],
+                        env,
+                        profile,
+                        lambda **fields: None,
+                    )
+                    await _command(
+                        [*install, "-r", str(lock), "-c", str(constraints)],
+                        env,
+                        root.parent,
+                        report,
+                    )
+                    await _command(
+                        [uv, "--no-config", "pip", "check", "--python", python],
+                        env,
+                        root.parent,
+                        report,
+                    )
+                    baseline = pins
             await _command(
                 [python, "-I", "-c", VERIFY, str(Version(version))],
                 env,

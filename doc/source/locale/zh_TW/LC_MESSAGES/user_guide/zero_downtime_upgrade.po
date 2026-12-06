@@ -468,17 +468,20 @@ msgstr ""
 "``component`` 、 ``source_version`` 、 ``target_version`` 和 ``home`` "
 "的字典。掛鉤必須可安全重試，且相容仍在服務的元件。掛鉤失敗會停止升級；框架不會復原它對資料的修改。"
 
-#: ../source/user_guide/zero_downtime_upgrade.rst:26
+#: ../source/user_guide/zero_downtime_upgrade.rst:87
 msgid ""
-"Worker upgrades preserve the source environment's package versions, "
-"including inference engines and the Torch build. The new Worker environment "
-"reuses base Python packages and reinstalls the source environment's own "
-"packages. If the selected release requires incompatible dependencies, "
-"preparation fails and the existing Worker keeps serving; use a manually "
-"prepared compatible environment for that upgrade."
+"Worker upgrades first try the installed package versions. If the selected "
+"release requires newer dependencies, Xinference retries in the new "
+"environment with compatible updates to its core runtime dependencies. "
+"Xinference pins installed inference engines, Torch builds, extensions, and"
+" packages installed from direct references. If dependency resolution still"
+" fails, the current Worker keeps serving. Use a manually prepared "
+"compatible environment for that upgrade."
 msgstr ""
-"Worker 升級保留原環境的套件版本，包括推論引擎和 Torch 建置。新 Worker 環境重用基礎 Python "
-"的套件，並重新安裝原環境自己的套件。如果所選版本的相依套件不相容，準備程序會失敗，原 Worker 繼續服務；此時請使用手動準備的相容環境升級。"
+"升級 Worker 時，Xinference 會先嘗試沿用已安裝的套件版本。如果所選版本需要更新的相依套件，Xinference "
+"會在新環境中將核心執行階段相依套件更新至相容版本後重試。推論引擎、Torch "
+"組建、擴充功能，以及透過直接參照安裝的套件均會鎖定版本。如果仍無法解析相依套件，目前的 Worker "
+"會繼續提供服務。此時可使用手動準備的相容環境進行升級。"
 
 #: ../source/user_guide/zero_downtime_upgrade.rst:52
 msgid "Use a custom package source"
@@ -509,15 +512,14 @@ msgstr ""
 "前設定下方位址。接著在介面左下角版本處檢查並安裝更新。升級後，確認 ``GET /v1/cluster/version`` "
 "回傳你發佈的版本，且服務仍可處理請求。"
 
-#: ../source/user_guide/zero_downtime_upgrade.rst:28
+#: ../source/user_guide/zero_downtime_upgrade.rst:89
 msgid ""
-"API and Supervisor upgrades also preserve source packages when guard "
-"protection or ``XINFERENCE_EXTENSIONS`` is enabled. Guard-enabled upgrades "
-"install the target release's ``guard`` extra. Dependency conflicts fail "
-"preparation while the current component keeps serving."
+"API and Supervisor upgrades use the same dependency rules when guard "
+"protection or ``XINFERENCE_EXTENSIONS`` is enabled. Guard-enabled upgrades"
+" install the target release's ``guard`` extra."
 msgstr ""
-"啟用安全防護或 ``XINFERENCE_EXTENSIONS`` 時，API 和 Supervisor "
-"升級也會保留原環境的套件。啟用安全防護時還會安裝目標版本的 ``guard`` 額外相依套件。相依套件衝突會使準備程序失敗，目前元件繼續提供服務。"
+"啟用 Guard 保護或 ``XINFERENCE_EXTENSIONS`` 時，API 和 Supervisor "
+"升級會套用相同的相依套件規則。啟用 Guard 後，升級會安裝目標版本的 ``guard`` extra。"
 
 #: ../source/user_guide/zero_downtime_upgrade.rst:30
 msgid ""
