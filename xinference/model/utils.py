@@ -52,6 +52,7 @@ import torch
 from tqdm.auto import tqdm
 
 from ..constants import (
+    MAX_MEDIA_SEED,
     XINFERENCE_CACHE_DIR,
     XINFERENCE_DOWNLOAD_MAX_ATTEMPTS,
     XINFERENCE_ENABLE_VIRTUAL_ENV,
@@ -1411,9 +1412,6 @@ def set_all_random_seed(seed: int):
     np.random.seed(seed)
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
-
-
-MAX_MEDIA_SEED = 2**31 - 1
 
 
 def resolve_media_seed(seed: Any) -> Optional[int]:

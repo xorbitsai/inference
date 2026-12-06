@@ -78,3 +78,15 @@ class ModelCatalogUnavailableError(ModelCatalogUpdateError):
 
 class ModelReloadInProgress(RuntimeError):
     """A model-wide reload has admitted its replica snapshot."""
+
+
+class InitialModelLaunchStopping(RuntimeError):
+    """The initial launch cleanup continues after the request deadline."""
+
+
+class LaunchDeletePreconditionFailed(ValueError):
+    """The DELETE does not identify the current initial launch."""
+
+
+class ModelAlreadyAbsent(ValueError):
+    """The model has neither active replicas nor a failed record to delete."""

@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Dict, Optional
 
 import xoscar as xo
 
+from ..constants import SUPERVISOR_ACTOR_UID
 from ..core.supervisor_upgrade import PROTOCOL_VERSION, SupervisorGateway
 from ..core.worker_relaunch import validate_relaunch_options
 from .api_host import (
@@ -77,7 +78,7 @@ class SupervisorHost:
 
         self.pool = await xo.create_actor_pool(address=self.address, n_process=0)
         self.gateway = await xo.create_actor(
-            SupervisorGateway, address=self.address, uid="supervisor"
+            SupervisorGateway, address=self.address, uid=SUPERVISOR_ACTOR_UID
         )
         for cls in (
             CacheTrackerActor,
