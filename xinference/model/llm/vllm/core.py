@@ -110,6 +110,7 @@ from ..utils import (
 )
 from ..weight_cache import WeightCachedModel
 from .utils import vllm_check
+from .xavier.transport import XAVIER_V0_VERSION_CUTOFF
 
 logger = logging.getLogger(__name__)
 
@@ -2408,11 +2409,42 @@ class VLLMModel(WeightCachedModel, LLM):
             default_block_size = 128 if is_npu_available() else 256
         else:
             default_block_size = 16
-        # These sparse-attention backends select their own cache block size.
-        if not {"DeepseekV41ForCausalLM", QWEN4_MOE_ARCHITECTURE}.intersection(
-            architectures
-        ):
+        # A fixed block size of 16 rules out the sparse MLA backends used by
+        # DeepSeek-V3.2 and GLM-5 and some dense MLA backends used by DeepSeek-V3/R1.
+        is_mla = any(
+            arch in architectures
+            for arch in (
+                "DeepseekV3ForCausalLM",
+                "DeepseekV32ForCausalLM",
+                "GlmMoeDsaForCausalLM",
+            )
+        )
+        # The V4.1 and Qwen4 sparse layouts also select their own block size.
+        if not is_mla and not {
+            "DeepseekV41ForCausalLM",
+            QWEN4_MOE_ARCHITECTURE,
+        }.intersection(architectures):
             model_config.setdefault("block_size", default_block_size)
+        elif (
+            is_mla
+            and model_config.get("block_size") is None
+            and (
+                getattr(self, "_xavier_config", None)
+                or getattr(self, "_nixl_config", None)
+            )
+        ):
+            # Replicas that exchange KV blocks (Xavier, P/D) need one common
+            # page size, but vLLM's own choice depends on the GPU: FlashAttention
+            # MLA keeps 16 on Hopper while FlashInfer MLA picks 32 on Blackwell.
+            # Modern CUDA MLA backends except CUTLASS MLA accept 64. Xavier V0
+            # can use paged attention kernels that only accept sizes up to 32.
+            legacy_xavier = (
+                getattr(self, "_xavier_config", None)
+                and VLLM_VERSION < XAVIER_V0_VERSION_CUTOFF
+            )
+            model_config["block_size"] = (
+                default_block_size if legacy_xavier or is_npu_available() else 64
+            )
         if VLLM_VERSION < version.parse("0.18.0"):
             model_config.setdefault("swap_space", 4)
         model_config.setdefault("gpu_memory_utilization", 0.90)

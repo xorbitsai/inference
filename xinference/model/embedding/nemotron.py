@@ -39,6 +39,7 @@ MODEL_NAMES = {
     "Nemotron-3.5-Embed-1B-BF16",
     "Nemotron-3.5-Embed-1B-NVFP4",
     "Nemotron-3.5-Embed-8B-BF16",
+    "Nemotron-3.5-Embed-8B-NVFP4",
 }
 _EXIF_ORIENTATION = 0x0112
 _TRANSFORMERS_CHAT_TEMPLATE_RESERVED = frozenset(
@@ -252,9 +253,12 @@ def _unwrap_vllm_processor_error(exc: ValueError) -> Optional[Exception]:
     return None
 
 
-def check_dependencies(engine: str) -> Union[bool, Tuple[bool, str]]:
+def check_dependencies(
+    engine: str, model_name: Optional[str] = None
+) -> Union[bool, Tuple[bool, str]]:
+    min_vllm = "0.34.0" if model_name == "Nemotron-3.5-Embed-8B-NVFP4" else "0.32.0"
     requirements = (
-        [("vllm", "0.32.0"), ("transformers", "5.17.0")]
+        [("vllm", min_vllm), ("transformers", "5.17.0")]
         if engine == "vllm"
         # Transformers 5.20 imports torch.distributed.checkpoint.hf_storage.
         else [("torch", "2.8.0"), ("torchvision", "0.23.0"), ("transformers", "5.20.0")]
@@ -427,8 +431,10 @@ class _NemotronEmbeddingMixin(EmbeddingModel):
         pass
 
     @classmethod
-    def check_lib(cls) -> Union[bool, Tuple[bool, str]]:
-        return check_dependencies(cls.engine)
+    def check_lib(
+        cls, model_name: Optional[str] = None
+    ) -> Union[bool, Tuple[bool, str]]:
+        return check_dependencies(cls.engine, model_name)
 
     @classmethod
     def match_json(
@@ -447,7 +453,11 @@ class _NemotronEmbeddingMixin(EmbeddingModel):
                 False,
                 "Nemotron 3.5 Embed NVFP4 requires vLLM and NVFP4-capable GPUs.",
             )
-        return True if virtual_env_allows_missing_engine() else cls.check_lib()
+        return (
+            True
+            if virtual_env_allows_missing_engine()
+            else cls.check_lib(model_family.model_name)
+        )
 
     def _validate_dimensions(self, dimensions: Optional[int]) -> None:
         if dimensions is not None and (
@@ -778,7 +788,7 @@ class VLLMNemotronEmbeddingModel(_NemotronEmbeddingMixin, VLLMEmbeddingModel):
     engine = "vllm"
 
     def load(self) -> None:
-        dependencies = self.check_lib()
+        dependencies = self.check_lib(self.model_family.model_name)
         if dependencies != True:
             raise ImportError(dependencies[1])  # type: ignore[index]
         # Xinference loads models in a thread pool. Forking that thread can

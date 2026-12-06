@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import logging
-from typing import List, Optional
+from typing import Any, List, Optional, Set
 
 from ..._compat import Literal
 from ..custom import ModelRegistry
@@ -41,6 +41,43 @@ class ImageModelRegistry(ModelRegistry):
         super().__init__()
         self.models = UD_IMAGES
         self.builtin_models = list(BUILTIN_IMAGE_MODELS.keys())
+
+    def get_builtin_model_families(self) -> List[Any]:
+        from ..custom import flatten_builtin_families
+        from .core import BUILTIN_IMAGE_MODELS
+
+        return flatten_builtin_families(BUILTIN_IMAGE_MODELS)
+
+    def get_cache_dirs(self, model_family: Any) -> Set[str]:
+        from .cache_manager import ImageCacheManager
+        from .core import _image_cache_variants
+        from .minimax_h3 import (
+            MINIMAX_H3_IMAGE_NAME,
+            MINIMAX_H3_IMAGE_NATIVE_CACHE_ENGINES,
+            prepare_native_model_spec,
+        )
+
+        paths = {
+            ImageCacheManager.get_cache_dir_for_family(variant)
+            for _, variant in _image_cache_variants(model_family)
+        }
+        if model_family.model_name == MINIMAX_H3_IMAGE_NAME:
+            paths.update(
+                ImageCacheManager.get_cache_dir_for_family(
+                    prepare_native_model_spec(model_family, cache_name, legacy=True)
+                )
+                for cache_name in MINIMAX_H3_IMAGE_NATIVE_CACHE_ENGINES
+            )
+        return paths
+
+    def remove_ud_model_files(self, model_spec):
+        from .cache_manager import ImageCacheManager
+
+        # The cache link is named by ImageCacheManager (it may carry a
+        # model_format/quantization suffix), so remove that one and not the
+        # base CacheManager path, which can belong to another model.
+        cache_manager = ImageCacheManager(model_spec)
+        cache_manager.unregister_custom_model(self.model_type)
 
 
 def get_user_defined_images() -> List[ImageModelFamilyV2]:

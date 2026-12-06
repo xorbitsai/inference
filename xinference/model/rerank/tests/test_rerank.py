@@ -545,10 +545,11 @@ def test_auto_detect_tokenizer_types(monkeypatch, tokenizer_name, expected):
 )
 def test_auto_detect_type(model):
     from ..core import RerankModel
+    from ..nemotron import NEMOTRON_RERANK_MODELS
 
     if model["model_name"] == "minicpm-reranker":
         pytest.skip("MiniCPM reranker type auto-detection is not supported yet")
-    if model["model_name"] == "Nemotron-3.5-Rerank-8B":
+    if model["model_name"] in NEMOTRON_RERANK_MODELS:
         from transformers import __version__ as transformers_version
 
         # The shared CI stack uses Transformers 4 for FlagEmbedding. Exercise

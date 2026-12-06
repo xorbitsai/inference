@@ -1,0 +1,45 @@
+# Xinference built-in model documentation.
+# Copyright (C) 2026 XINFERENCE HOLDINGS PTE. LTD.
+# This file is distributed under the same license as Xinference.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: https://github.com/xorbitsai/inference/issues\n"
+"POT-Creation-Date: 2026-12-06 22:47+0800\n"
+"PO-Revision-Date: 2026-12-06 22:47+0800\n"
+"Last-Translator: Xinference Contributors\n"
+"Language: zh_CN\n"
+"Language-Team: zh_CN\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.18.0\n"
+
+#: ../../source/models/builtin/rerank/nemotron-3.5-rerank-1b-nvfp4.rst:5
+msgid "Nemotron-3.5-Rerank-1B-NVFP4"
+msgstr "Nemotron-3.5-Rerank-1B-NVFP4"
+
+#: ../../source/models/builtin/rerank/nemotron-3.5-rerank-1b-nvfp4.rst:7
+msgid "**Model Name:** Nemotron-3.5-Rerank-1B-NVFP4"
+msgstr "**模型名称：** Nemotron-3.5-Rerank-1B-NVFP4"
+
+#: ../../source/models/builtin/rerank/nemotron-3.5-rerank-1b-nvfp4.rst:8
+msgid "**Languages:** en, zh, multilingual"
+msgstr "**支持语言：** en、zh、多语言"
+
+#: ../../source/models/builtin/rerank/nemotron-3.5-rerank-1b-nvfp4.rst:9
+msgid "**Abilities:** rerank"
+msgstr "**能力：** 重排序"
+
+#: ../../source/models/builtin/rerank/nemotron-3.5-rerank-1b-nvfp4.rst:12
+msgid "Specifications"
+msgstr "规格"
+
+#: ../../source/models/builtin/rerank/nemotron-3.5-rerank-1b-nvfp4.rst:14
+msgid "**Model ID:** nvidia/Nemotron-3.5-Rerank-1B-NVFP4"
+msgstr "**模型 ID：** nvidia/Nemotron-3.5-Rerank-1B-NVFP4"
+
+#: ../../source/models/builtin/rerank/nemotron-3.5-rerank-1b-nvfp4.rst:16
+msgid "Execute the following command to launch the model::"
+msgstr "运行以下命令启动模型 ::"

@@ -165,6 +165,9 @@ def register_custom_model():
                 ) as fd:
                     user_defined_llm_family = CustomLLMFamilyV2.parse_raw(fd.read())
                     register_llm(user_defined_llm_family, persist=False)
+                    LLM_VERSION_INFOS.update(
+                        generate_llm_version_info(user_defined_llm_family)
+                    )
             except Exception as e:
                 warnings.warn(f"{user_defined_llm_dir}/{f} has error, {e}")
 
@@ -336,20 +339,20 @@ def _load_model_metadata():
     for family in BUILTIN_LLM_FAMILIES:
         _register_model_family_metadata(family)
 
-    register_custom_model()
 
-
-def _ensure_model_metadata(*, refresh: bool = False):
+def _ensure_model_metadata(*, refresh: bool = False, restore_custom: bool = False):
     # Replicas still need model-family metadata for chat templates, tool calls,
     # inherited capabilities and auxiliary files such as GGUF tokenizers.
     global _metadata_loaded
     with _metadata_lock:
         if refresh or not _metadata_loaded:
             _load_model_metadata()
+            if restore_custom:
+                register_custom_model()
             _metadata_loaded = True
 
 
-def _install():
+def _install(*, restore_custom: bool = True):
     from .llama_cpp.core import XllamaCppModel
     from .mlx.core import MLXChatModel, MLXModel, MLXVisionModel
     from .sglang.core import SGLANGChatModel, SGLANGModel, SGLANGVisionModel
@@ -377,7 +380,7 @@ def _install():
 
     # Distribution-specific engines are appended after the built-ins.
     _run_engine_registration_hooks(MODEL_TYPE_LLM, SUPPORTED_ENGINES)
-    _ensure_model_metadata(refresh=True)
+    _ensure_model_metadata(refresh=True, restore_custom=restore_custom)
 
     # Rebuild the engine and version registries from all currently live families.
     # Custom registration may have populated the old engine table as a side

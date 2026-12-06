@@ -19,6 +19,10 @@ class ImageCacheManager(CacheManager):
             cache_config[pattern_key] = self._checkpoint_files
             model_family = model_family.copy(update={"cache_config": cache_config})
         super().__init__(model_family)
+
+    @staticmethod
+    def get_cache_dir_for_family(model_family) -> str:
+        cache_dir = CacheManager.get_cache_dir_for_family(model_family)
         model_format = getattr(model_family, "model_format", None)
         quantization = getattr(model_family, "quantization", None)
         suffix_parts = []
@@ -28,7 +32,8 @@ class ImageCacheManager(CacheManager):
             suffix_parts.append(quantization)
         if suffix_parts:
             suffix = "-".join(suffix_parts)
-            self._cache_dir = f"{self._cache_dir}-{suffix}"
+            return f"{cache_dir}-{suffix}"
+        return cache_dir
 
     def get_cache_status(self):
         if self._checkpoint_files:

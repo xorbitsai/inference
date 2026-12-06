@@ -14,6 +14,8 @@
 
 from typing import Any, Dict, Optional
 
+from packaging.version import Version
+
 from ...xavier.transport import get_transport_host as get_transport_host
 from ...xavier.transport import gpu_pool_options as gpu_pool_options
 from ...xavier.transport import validate_gpu_cache_budget as validate_gpu_cache_budget
@@ -22,6 +24,7 @@ XAVIER_TRANSPORT_BACKEND_KEY = "vllm_transfer_backend_type"
 XAVIER_TRANSPORT_BACKEND_ALIAS_KEY = "transfer_backend_type"
 
 XAVIER_TRANSPORT_XAVIER = "xavier"
+XAVIER_V0_VERSION_CUTOFF = Version("0.11.0")
 
 XAVIER_CONNECTOR = "XavierConnector"
 XAVIER_CONNECTOR_MODULE = "xinference.model.llm.vllm.xavier.v1_connector"

@@ -59,6 +59,9 @@ def register_custom_model():
                         json.load(fd)
                     )
                     register_audio(user_defined_audio_family, persist=False)
+                    AUDIO_MODEL_DESCRIPTIONS.update(
+                        generate_audio_description(user_defined_audio_family)
+                    )
             except Exception as e:
                 warnings.warn(f"{user_defined_audio_dir}/{f} has error, {e}")
 
@@ -104,7 +107,7 @@ def _normalize_legacy_audio_model(
     model.cache_name = model.cache_name or default_model.cache_name
 
 
-def _install():
+def _install(*, restore_custom: bool = True):
     # Install models with intelligent merging based on timestamps
     from ..utils import install_models_with_merge
     from .engine import register_builtin_audio_engines
@@ -130,7 +133,7 @@ def _install():
     # Register one cache/version entry per engine variant. Hugging Face is the
     # preferred representative when the same variant has multiple hubs.
     for model_name, model_specs in BUILTIN_AUDIO_MODELS.items():
-        variants = {}
+        variants: Dict[str, AudioModelFamilyV2] = {}
         for model_spec in model_specs:
             version = model_spec.cache_name or model_spec.model_name
             current = variants.get(version)
@@ -145,7 +148,8 @@ def _install():
         for model_spec in model_specs:
             generate_engine_config_by_model_name(model_spec)
 
-    register_custom_model()
+    if restore_custom:
+        register_custom_model()
 
     # register model description
     for ud_audio in get_user_defined_audios():
