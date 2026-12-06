@@ -36,10 +36,12 @@ from ...utils import (
 )
 from ..core import RerankModel, RerankModelFamilyV2, RerankSpecV1
 from ..nemotron import (
-    NEMOTRON_RERANK_MODEL_NAME,
+    NEMOTRON_BF16_RERANK_MODELS,
+    NEMOTRON_NVFP4_RERANK_MODELS,
     check_nemotron_dependencies,
     nemotron_messages,
     prepare_nemotron_request,
+    validate_nemotron_dependencies,
     validate_nemotron_rerank_options,
 )
 from ..utils import is_qwen3_reranker, preprocess_sentence
@@ -116,29 +118,22 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
 
         if (
             enable_flash_attn
-            and self.model_family.model_name != NEMOTRON_RERANK_MODEL_NAME
+            and self.model_family.model_name not in NEMOTRON_BF16_RERANK_MODELS
         ):
             logger.warning(
                 "flash_attn can only support fp16 and bf16, will force set `use_fp16` to True"
             )
             self._use_fp16 = True
 
-        if self.model_family.model_name == NEMOTRON_RERANK_MODEL_NAME:
-            from packaging.version import Version
-
+        if self.model_family.model_name in NEMOTRON_BF16_RERANK_MODELS:
             from ...utils import neutralize_broken_torchcodec
 
             neutralize_broken_torchcodec()
+            validate_nemotron_dependencies(
+                "sentence_transformers", self.model_family.model_name
+            )
             with dependency_import_guard("sentence_transformers"):
-                import sentence_transformers
-                import transformers
                 from sentence_transformers import CrossEncoder
-            if Version(transformers.__version__) < Version("5.20.0"):
-                raise ValueError("Nemotron reranker requires transformers>=5.20.0")
-            if Version(sentence_transformers.__version__) < Version("6.1.0"):
-                raise ValueError(
-                    "Nemotron reranker requires sentence-transformers>=6.1.0"
-                )
             model_kwargs = self._kwargs.pop("model_kwargs", {})
             model_kwargs.setdefault(
                 "dtype", "float16" if self._use_fp16 else "bfloat16"
@@ -484,7 +479,7 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
             return self._rerank_vl(
                 documents, query, batch_offsets=batch_offsets, **kwargs
             )
-        if self.model_family.model_name == NEMOTRON_RERANK_MODEL_NAME:
+        if self.model_family.model_name in NEMOTRON_BF16_RERANK_MODELS:
             validate_nemotron_rerank_options(max_chunks_per_doc)
             return self._rerank_nemotron(documents, query, return_len, **kwargs)
         assert self._model is not None
@@ -782,7 +777,7 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
 
     @rerank.batch  # type: ignore
     def rerank(self, args_list, kwargs_list):
-        is_nemotron = self.model_family.model_name == NEMOTRON_RERANK_MODEL_NAME
+        is_nemotron = self.model_family.model_name in NEMOTRON_BF16_RERANK_MODELS
         results_with_index = []
         grouped = defaultdict(
             lambda: {
@@ -1078,10 +1073,14 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
     ) -> Union[bool, Tuple[bool, str]]:
         from ....constants import XINFERENCE_ENABLE_VIRTUAL_ENV
 
-        if model_family.model_name == NEMOTRON_RERANK_MODEL_NAME:
+        if model_family.model_name in NEMOTRON_NVFP4_RERANK_MODELS:
+            return False, "Nemotron NVFP4 rerank models require vLLM"
+        if model_family.model_name in NEMOTRON_BF16_RERANK_MODELS:
             if model_spec.model_format != "pytorch":
                 return False, "Nemotron reranker supports pytorch format only"
-            return check_nemotron_dependencies("sentence_transformers")
+            return check_nemotron_dependencies(
+                "sentence_transformers", model_family.model_name
+            )
 
         if model_family.model_name.lower() == "jina-reranker-m0":
             if not XINFERENCE_ENABLE_VIRTUAL_ENV:

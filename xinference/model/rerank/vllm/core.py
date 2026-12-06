@@ -21,10 +21,11 @@ from ...utils import check_dependency_available
 from ...vllm_load import VLLMPoolingLoad
 from ..core import RerankModel, RerankModelFamilyV2, RerankSpecV1
 from ..nemotron import (
-    NEMOTRON_RERANK_MODEL_NAME,
+    NEMOTRON_RERANK_MODELS,
     check_nemotron_dependencies,
     nemotron_content,
     nemotron_messages,
+    validate_nemotron_dependencies,
     validate_nemotron_rerank_options,
 )
 
@@ -55,6 +56,10 @@ class VLLMRerankModel(RerankModel, BatchMixin):
         self._native_pooling = False
 
     def load(self):
+        model_name = self.model_family.model_name
+        is_nemotron = model_name in NEMOTRON_RERANK_MODELS
+        if is_nemotron:
+            validate_nemotron_dependencies("vllm", model_name)
         with dependency_import_guard("vllm"):
             if is_vacc_available():
                 import vllm_vacc  # noqa: F401
@@ -75,11 +80,7 @@ class VLLMRerankModel(RerankModel, BatchMixin):
         self._kwargs.pop("batch_size", None)
         self._kwargs.pop("batch_interval", None)
 
-        model_name = self.model_family.model_name
-        is_nemotron = model_name == NEMOTRON_RERANK_MODEL_NAME
         if is_nemotron:
-            if Version(vllm_version) < Version("0.32.0"):
-                raise ValueError("Nemotron reranker requires vllm>=0.32.0")
             self._kwargs["runner"] = "pooling"
             self._kwargs.setdefault("dtype", "bfloat16")
             self._kwargs.setdefault("max_model_len", self.model_family.max_tokens)
@@ -187,7 +188,7 @@ class VLLMRerankModel(RerankModel, BatchMixin):
             Rerank: The reranked results.
         """
         query_list, documents = self._prepare_pairs(documents, query, **kwargs)
-        is_nemotron = self.model_family.model_name == NEMOTRON_RERANK_MODEL_NAME
+        is_nemotron = self.model_family.model_name in NEMOTRON_RERANK_MODELS
         if is_nemotron:
             validate_nemotron_rerank_options(max_chunks_per_doc)
         load = getattr(self, "_pooling_load", None)
@@ -684,7 +685,7 @@ class VLLMRerankModel(RerankModel, BatchMixin):
 
     @rerank.batch  # type: ignore
     def rerank(self, args_list, kwargs_list):
-        is_nemotron = self.model_family.model_name == NEMOTRON_RERANK_MODEL_NAME
+        is_nemotron = self.model_family.model_name in NEMOTRON_RERANK_MODELS
         is_qwen3_vl = self.model_family.model_name.startswith("Qwen3-VL-Reranker")
         results_with_index = []
         grouped = defaultdict(
@@ -866,10 +867,10 @@ class VLLMRerankModel(RerankModel, BatchMixin):
         model_spec: RerankSpecV1,
         quantization: str,
     ) -> Union[bool, Tuple[bool, str]]:
-        if model_family.model_name == NEMOTRON_RERANK_MODEL_NAME:
+        if model_family.model_name in NEMOTRON_RERANK_MODELS:
             if model_spec.model_format != "pytorch":
                 return False, "vLLM rerank engine only supports pytorch format"
-            return check_nemotron_dependencies("vllm")
+            return check_nemotron_dependencies("vllm", model_family.model_name)
         if model_family.model_name.startswith("Qwen3-VL-Reranker"):
             # In virtualenv mode vLLM (and a compatible version) can be
             # installed on demand, so only the missing-library / old-version

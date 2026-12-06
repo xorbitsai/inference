@@ -13,11 +13,12 @@
 # limitations under the License.
 """Input and dependency contracts for Nemotron 3.5 multimodal reranking."""
 
-import importlib
 from dataclasses import dataclass
+from importlib.metadata import PackageNotFoundError, requires, version
 from io import BytesIO
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+from packaging.requirements import Requirement
 from packaging.version import Version
 from urllib3.exceptions import HTTPError
 
@@ -26,6 +27,17 @@ from ..llm import media
 from ..utils import check_dependency_available, virtual_env_allows_missing_engine
 
 NEMOTRON_RERANK_MODEL_NAME = "Nemotron-3.5-Rerank-8B"
+NEMOTRON_BF16_RERANK_MODELS = frozenset(
+    {NEMOTRON_RERANK_MODEL_NAME, "Nemotron-3.5-Rerank-1B-BF16"}
+)
+NEMOTRON_NVFP4_RERANK_MODELS = frozenset(
+    {"Nemotron-3.5-Rerank-1B-NVFP4", "Nemotron-3.5-Rerank-8B-NVFP4"}
+)
+NEMOTRON_RERANK_MODELS = NEMOTRON_BF16_RERANK_MODELS | NEMOTRON_NVFP4_RERANK_MODELS
+
+
+def nemotron_vllm_min_version(model_name: str) -> str:
+    return "0.34.0" if model_name in NEMOTRON_NVFP4_RERANK_MODELS else "0.32.0"
 
 
 def validate_nemotron_rerank_options(max_chunks_per_doc: Optional[int]) -> None:
@@ -33,28 +45,72 @@ def validate_nemotron_rerank_options(max_chunks_per_doc: Optional[int]) -> None:
         raise ValueError("rerank hasn't support `max_chunks_per_doc` parameter.")
 
 
-def check_nemotron_dependencies(engine: str) -> Union[bool, Tuple[bool, str]]:
-    if virtual_env_allows_missing_engine():
+def check_nemotron_dependencies(
+    engine: str, model_name: str, *, for_discovery: bool = True
+) -> Union[bool, Tuple[bool, str]]:
+    if for_discovery and virtual_env_allows_missing_engine():
         return True
-    requirements = (
-        [("vllm", "vllm", "0.32.0")]
-        if engine == "vllm"
-        else [("transformers", "transformers", "5.20.0")]
-    )
+    if engine == "vllm":
+        requirements = [("vllm", nemotron_vllm_min_version(model_name))]
+        if model_name in NEMOTRON_NVFP4_RERANK_MODELS:
+            requirements.append(("transformers", "5.17.0"))
+    else:
+        # Transformers 5.20 imports torch.distributed.checkpoint.hf_storage.
+        requirements = [
+            ("torch", "2.8.0"),
+            ("torchvision", "0.23.0"),
+            ("torchaudio", "2.8.0"),
+            ("transformers", "5.20.0"),
+        ]
     if engine == "sentence_transformers":
-        requirements.append(("sentence_transformers", "sentence-transformers", "6.1.0"))
-    for module_name, package, minimum in requirements:
-        result = check_dependency_available(module_name, package)
+        requirements.append(("sentence-transformers", "6.1.0"))
+
+    installed = {}
+    for package, minimum in requirements:
+        try:
+            installed[package] = Version(version(package))
+        except PackageNotFoundError:
+            # Transformers can run without torchaudio, but imports it if present.
+            if package == "torchaudio":
+                continue
+            return False, f"Nemotron reranker requires {package}>={minimum}"
+        if installed[package] < Version(minimum):
+            return (
+                False,
+                f"Nemotron reranker requires {package}>={minimum}, "
+                f"current: {installed[package]}",
+            )
+    for companion in ("torchvision", "torchaudio"):
+        if companion not in installed:
+            continue
+        for dependency in requires(companion) or []:
+            requirement = Requirement(dependency)
+            if (
+                requirement.name.lower() == "torch"
+                and (requirement.marker is None or requirement.marker.evaluate())
+                and installed["torch"] not in requirement.specifier
+            ):
+                return (
+                    False,
+                    f"Nemotron reranker requires matching Torch and {companion}: "
+                    f"{companion} {installed[companion]} requires {requirement}, "
+                    f"current torch: {installed['torch']}",
+                )
+    for package in installed:
+        result = check_dependency_available(package.replace("-", "_"), package)
         if result is not True:
             return result
-        module = importlib.import_module(module_name)
-        if Version(module.__version__) < Version(minimum):
-            return False, f"Nemotron reranker requires {package}>={minimum}"
     if engine == "transformers":
         result = check_dependency_available("accelerate", "accelerate")
         if result is not True:
             return result
     return check_dependency_available("PIL", "Pillow")
+
+
+def validate_nemotron_dependencies(engine: str, model_name: str) -> None:
+    result = check_nemotron_dependencies(engine, model_name, for_discovery=False)
+    if isinstance(result, tuple):
+        raise ValueError(result[1])
 
 
 def nemotron_content(value: Any, *, query: bool = False) -> List[Dict[str, Any]]:
