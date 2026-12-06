@@ -44,23 +44,24 @@ interface Settings {
   xagent_status: 'not_configured' | 'setup_failed' | 'unreachable' | 'starting' | 'ready';
 }
 
-function AssistantSetupForm({
-  settings,
-  onSaved,
+function DefaultAssistantModelCard({
+  launch,
   onModelLaunched,
+  onModelSelected,
+  reload = false,
+  disabled = false,
 }: {
-  settings: Settings;
-  onSaved: (saved: Settings) => void;
+  launch: NonNullable<Settings['setup_model_launch']>;
   onModelLaunched: (updated: Settings) => void;
+  onModelSelected?: (modelUid: string) => void;
+  reload?: boolean;
+  disabled?: boolean;
 }) {
   const { t } = useI18n();
-  const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const [selectedModel, setSelectedModel] = useState('');
   const [loadingModel, setLoadingModel] = useState(false);
   const [launchedModelUid, setLaunchedModelUid] = useState<string>();
   const [progress, setProgress] = useState<LaunchProgressResponse>();
-  const launch = settings.setup_model_launch;
   const launchingUid = loadingModel && !launchedModelUid ? launch?.model_uid : undefined;
 
   useEffect(() => {
@@ -88,7 +89,7 @@ function AssistantSetupForm({
   }, [launchingUid]);
 
   async function loadDefaultModel() {
-    if (!launch || loadingModel) return;
+    if (disabled || loadingModel) return;
     setError('');
     setProgress(undefined);
     setLoadingModel(true);
@@ -102,7 +103,7 @@ function AssistantSetupForm({
         modelUid = launched.model_uid;
         // A failed settings refresh must not cause a second launch.
         setLaunchedModelUid(modelUid);
-        setSelectedModel(modelUid);
+        onModelSelected?.(modelUid);
       }
       const updated = await request.get<Settings>(settingsPath, { suppressGlobalError: true });
       onModelLaunched(updated);
@@ -118,6 +119,91 @@ function AssistantSetupForm({
       setLoadingModel(false);
     }
   }
+
+  const modelError =
+    launchedModelUid && !loadingModel ? t('assistant.setupModelRefreshFailed') : error;
+  const actionLabel = launchedModelUid
+    ? 'assistant.settingsRefresh'
+    : reload
+      ? 'assistant.settingsReloadModel'
+      : 'assistant.setupLoadDefaultModel';
+
+  return (
+    <div className="rounded-lg border bg-muted/25">
+      <div className="flex flex-wrap items-center justify-between gap-4 p-4">
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="grid size-10 shrink-0 place-items-center rounded-lg border bg-background text-muted-foreground">
+            <Cpu className="size-5" aria-hidden="true" />
+          </span>
+          <div className="min-w-0">
+            <p className="break-words font-semibold text-foreground">{launch.model_name}</p>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              {String(launch.model_size_in_billions).replace('_', '.')}B · {launch.quantization}
+            </p>
+          </div>
+        </div>
+        <div className="flex max-w-full flex-wrap items-center gap-2">
+          <Button type="button" onClick={loadDefaultModel} disabled={loadingModel || disabled}>
+            {loadingModel && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
+            {t(actionLabel)}
+          </Button>
+          {!reload && !loadingModel && (
+            <Link
+              href="/launch-model"
+              className={buttonVariants({
+                variant: 'ghost',
+                className: 'text-muted-foreground',
+              })}
+            >
+              {t('assistant.setupChooseOtherModel')}
+              <ChevronRight className="size-4" aria-hidden="true" />
+            </Link>
+          )}
+        </div>
+      </div>
+      {launchingUid && (
+        <div className="space-y-2 border-t px-4 py-3" role="status">
+          <p className="text-xs text-muted-foreground">
+            {t(
+              progress?.stage === 'downloading'
+                ? 'launchModel.stageDownloading'
+                : progress?.stage === 'installing_dependencies'
+                  ? 'launchModel.stageInstallingDependencies'
+                  : progress?.stage === 'loading'
+                    ? 'launchModel.stageLoading'
+                    : 'launchModel.stagePreparing'
+            )}
+          </p>
+          <Progress
+            className="h-1.5"
+            aria-label={t('launchModel.overallProgress')}
+            value={Math.min(normalizeProgress(progress?.progress), 99)}
+          />
+        </div>
+      )}
+      {modelError && (
+        <p role="alert" className="border-t px-4 py-3 text-destructive">
+          {modelError}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function AssistantSetupForm({
+  settings,
+  onSaved,
+  onModelLaunched,
+}: {
+  settings: Settings;
+  onSaved: (saved: Settings) => void;
+  onModelLaunched: (updated: Settings) => void;
+}) {
+  const { t } = useI18n();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [selectedModel, setSelectedModel] = useState('');
+  const launch = settings.setup_model_launch;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -153,85 +239,20 @@ function AssistantSetupForm({
   }
 
   if (settings.reusable_models.length === 0) {
-    const modelError =
-      launchedModelUid && !loadingModel ? t('assistant.setupModelRefreshFailed') : error;
     return (
       <div className="max-w-3xl space-y-3 text-sm">
         {launch ? (
-          <div className="rounded-lg border bg-muted/25">
-            <div className="flex flex-wrap items-center justify-between gap-4 p-4">
-              <div className="flex min-w-0 items-center gap-3">
-                <span className="grid size-10 shrink-0 place-items-center rounded-lg border bg-background text-muted-foreground">
-                  <Cpu className="size-5" aria-hidden="true" />
-                </span>
-                <div className="min-w-0">
-                  <p className="break-words font-semibold text-foreground">{launch.model_name}</p>
-                  <p className="mt-0.5 text-xs text-muted-foreground">
-                    {String(launch.model_size_in_billions).replace('_', '.')}B ·{' '}
-                    {launch.quantization}
-                  </p>
-                </div>
-              </div>
-              <div className="flex max-w-full flex-wrap items-center gap-2">
-                <Button type="button" onClick={loadDefaultModel} disabled={loadingModel}>
-                  {loadingModel && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
-                  {t(
-                    launchedModelUid
-                      ? 'assistant.settingsRefresh'
-                      : 'assistant.setupLoadDefaultModel'
-                  )}
-                </Button>
-                {!loadingModel && (
-                  <Link
-                    href="/launch-model"
-                    className={buttonVariants({
-                      variant: 'ghost',
-                      className: 'text-muted-foreground',
-                    })}
-                  >
-                    {t('assistant.setupChooseOtherModel')}
-                    <ChevronRight className="size-4" aria-hidden="true" />
-                  </Link>
-                )}
-              </div>
-            </div>
-            {launchingUid && (
-              <div className="space-y-2 border-t px-4 py-3" role="status">
-                <p className="text-xs text-muted-foreground">
-                  {t(
-                    progress?.stage === 'downloading'
-                      ? 'launchModel.stageDownloading'
-                      : progress?.stage === 'installing_dependencies'
-                        ? 'launchModel.stageInstallingDependencies'
-                        : progress?.stage === 'loading'
-                          ? 'launchModel.stageLoading'
-                          : 'launchModel.stagePreparing'
-                  )}
-                </p>
-                <Progress
-                  className="h-1.5"
-                  aria-label={t('launchModel.overallProgress')}
-                  value={Math.min(normalizeProgress(progress?.progress), 99)}
-                />
-              </div>
-            )}
-            {modelError && (
-              <p role="alert" className="border-t px-4 py-3 text-destructive">
-                {modelError}
-              </p>
-            )}
-          </div>
+          <DefaultAssistantModelCard
+            launch={launch}
+            onModelLaunched={onModelLaunched}
+            onModelSelected={setSelectedModel}
+          />
         ) : (
           <div className="space-y-2">
             <p className="text-muted-foreground">{t('assistant.setupNoModel')}</p>
             <Link href="/launch-model" className="text-primary underline underline-offset-4">
               {t('assistant.setupLaunchModel')}
             </Link>
-            {modelError && (
-              <p role="alert" className="text-destructive">
-                {modelError}
-              </p>
-            )}
           </div>
         )}
       </div>
@@ -521,6 +542,19 @@ export function AssistantSettingsPanel({ canEdit }: { canEdit: boolean }) {
                 </dd>
               </div>
             </dl>
+            {canEdit && settings.setup_model_launch && (
+              <div className="max-w-3xl">
+                <DefaultAssistantModelCard
+                  launch={settings.setup_model_launch}
+                  reload
+                  disabled={saving}
+                  onModelLaunched={(updated) => {
+                    setSettings(updated);
+                    window.dispatchEvent(new Event(ASSISTANT_SETTINGS_CHANGED_EVENT));
+                  }}
+                />
+              </div>
+            )}
             {saveError && (
               <p role="alert" className="text-sm text-destructive">
                 {saveError}

@@ -1980,6 +1980,7 @@ const ja = {
     settingsTitle: 'AI アシスタント',
     settingsEnable: 'アシスタントを有効にする',
     settingsModel: 'アシスタントモデル',
+    settingsReloadModel: 'モデルを再読み込み',
     settingsRefresh: '状態を更新',
     settingsLoadFailed: 'アシスタントの設定を読み込めませんでした。',
     settingsSaveFailed: 'アシスタントの設定を保存できませんでした。',

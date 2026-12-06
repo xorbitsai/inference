@@ -1177,6 +1177,7 @@ async def test_manual_assistant_setup_reuses_models_without_managed_startup(
                 for uid in ("existing", "replacement")
             }
         ),
+        get_instance_info=AsyncMock(return_value=[]),
         get_model_runtime_info=AsyncMock(
             return_value={"runtime_context_length": 16384}
         ),
@@ -1213,7 +1214,8 @@ async def test_manual_assistant_setup_reuses_models_without_managed_startup(
         ).json()
         default_launch = empty["setup_model_launch"]
         expected_launch = assistant_stack.AssistantSettings().launch()
-        assert default_launch.pop("model_uid") != expected_launch.pop("model_uid")
+        default_uid = default_launch.pop("model_uid")
+        assert default_uid != expected_launch.pop("model_uid")
         assert default_launch == expected_launch
         supervisor.list_assistant_reusable_models.return_value = reusable_models
         settings = (
@@ -1281,6 +1283,40 @@ async def test_manual_assistant_setup_reuses_models_without_managed_startup(
                 "/v1/assistant/setup", json=payload, headers=headers["admin"]
             )
         ).status_code == 409
+
+        supervisor.list_assistant_reusable_models.return_value = {}
+        unavailable = (
+            await client.get("/v1/assistant/settings", headers=headers["admin"])
+        ).json()
+        assert unavailable["model"]["status"] == "unavailable"
+        assert "setup_model_launch" not in unavailable
+
+        supervisor.list_assistant_reusable_models.return_value = {
+            default_uid: {"model_uid": default_uid, "model_name": "qwen3.5"}
+        }
+        selected = await client.put(
+            "/v1/assistant/settings",
+            headers=headers["admin"],
+            json={"reuse_model_uid": default_uid},
+        )
+        assert selected.status_code == 200, selected.text
+        assert "setup_model_launch" not in selected.json()
+
+        supervisor.list_assistant_reusable_models.return_value = {}
+        stopped = (
+            await client.get("/v1/assistant/settings", headers=headers["admin"])
+        ).json()
+        assert stopped["model"]["status"] == "unavailable"
+        assert stopped["setup_model_launch"] == {
+            **expected_launch,
+            "model_uid": default_uid,
+        }
+
+        supervisor.get_instance_info.return_value = [{"status": "LOADING"}]
+        loading = (
+            await client.get("/v1/assistant/settings", headers=headers["admin"])
+        ).json()
+        assert "setup_model_launch" not in loading
 
 
 @pytest.mark.parametrize("supports_pairing", [False, True])

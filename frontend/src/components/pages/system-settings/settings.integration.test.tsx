@@ -369,6 +369,57 @@ it('loads the default assistant model, shows progress, and retries a failed mode
   assert.equal(host.querySelector('[role="alert"]'), null);
 });
 
+it('reloads a stopped default assistant model under the saved UID', async () => {
+  const preset = {
+    model_uid: 'xinference-assistant-default',
+    model_name: 'qwen3.5',
+    model_size_in_billions: '0_8',
+    quantization: 'Q4_K_M',
+  };
+  let running = false;
+  const launches: unknown[] = [];
+  const originalGet = request.get;
+  request.get = (async (url: string) => {
+    if (url === '/v1/assistant/settings') {
+      return {
+        configured: true,
+        manual: true,
+        can_setup: false,
+        enabled: true,
+        can_select_model: true,
+        model: { status: running ? 'ready' : 'unavailable' },
+        reuse_model_uid: preset.model_uid,
+        reusable_models: running ? [preset] : [],
+        setup_model_launch: running ? undefined : preset,
+        xagent_status: 'ready',
+      };
+    }
+    return originalGet(url);
+  }) as typeof request.get;
+  request.post = (async (url: string, payload: unknown) => {
+    assert.equal(url, '/v1/models');
+    launches.push(payload);
+    running = true;
+    return { model_uid: preset.model_uid };
+  }) as typeof request.post;
+
+  await act(async () => root.render(<Page />));
+  await act(async () =>
+    host
+      .querySelector('[role="tab"][id$="assistant"]')!
+      .dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, button: 0 }))
+  );
+  assert.match(host.textContent!, /assistant\.settingsStatus\.unavailable/);
+  const reload = [...host.querySelectorAll('button')].find(
+    (button) => button.textContent === 'assistant.settingsReloadModel'
+  )!;
+  await act(async () => reload.click());
+  assert.deepEqual(launches, [preset]);
+  assert.equal(host.querySelector<HTMLSelectElement>('#assistant-model')!.value, preset.model_uid);
+  assert.match(host.textContent!, /assistant\.settingsStatus\.ready/);
+  assert.equal(reload.isConnected, false);
+});
+
 it('shows the saved OTLP key mask only as a placeholder', async () => {
   const input = await renderWithSavedOtlpApiKey();
   assert.deepEqual(

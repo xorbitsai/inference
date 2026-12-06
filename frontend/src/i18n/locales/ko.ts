@@ -1964,6 +1964,7 @@ const ko = {
     settingsTitle: 'AI 어시스턴트',
     settingsEnable: '어시스턴트 활성화',
     settingsModel: '어시스턴트 모델',
+    settingsReloadModel: '모델 다시 로드',
     settingsRefresh: '상태 새로 고침',
     settingsLoadFailed: '어시스턴트 설정을 불러오지 못했습니다.',
     settingsSaveFailed: '어시스턴트 설정을 저장하지 못했습니다.',
