@@ -369,7 +369,7 @@ it('loads the default assistant model, shows progress, and retries a failed mode
   assert.equal(host.querySelector('[role="alert"]'), null);
 });
 
-it('reloads a stopped default assistant model under the saved UID', async () => {
+it('retries a failed default assistant reload under the saved UID after remounting', async () => {
   const preset = {
     model_uid: 'xinference-assistant-default',
     model_name: 'qwen3.5',
@@ -399,22 +399,33 @@ it('reloads a stopped default assistant model under the saved UID', async () => 
   request.post = (async (url: string, payload: unknown) => {
     assert.equal(url, '/v1/models');
     launches.push(payload);
+    if (launches.length === 1) throw new Error('Launch failed');
     running = true;
     return { model_uid: preset.model_uid };
   }) as typeof request.post;
 
-  await act(async () => root.render(<Page />));
-  await act(async () =>
-    host
-      .querySelector('[role="tab"][id$="assistant"]')!
-      .dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, button: 0 }))
-  );
+  async function mountAssistantSettings() {
+    await act(async () => root.render(<Page />));
+    await act(async () =>
+      host
+        .querySelector('[role="tab"][id$="assistant"]')!
+        .dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, button: 0 }))
+    );
+    return [...host.querySelectorAll('button')].find(
+      (button) => button.textContent === 'assistant.settingsReloadModel'
+    )!;
+  }
+
+  const initialReload = await mountAssistantSettings();
   assert.match(host.textContent!, /assistant\.settingsStatus\.unavailable/);
-  const reload = [...host.querySelectorAll('button')].find(
-    (button) => button.textContent === 'assistant.settingsReloadModel'
-  )!;
+  await act(async () => initialReload.click());
+  assert.match(host.textContent!, /assistant\.setupLoadDefaultFailed/);
+
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  const reload = await mountAssistantSettings();
   await act(async () => reload.click());
-  assert.deepEqual(launches, [preset]);
+  assert.deepEqual(launches, [preset, preset]);
   assert.equal(host.querySelector<HTMLSelectElement>('#assistant-model')!.value, preset.model_uid);
   assert.match(host.textContent!, /assistant\.settingsStatus\.ready/);
   assert.equal(reload.isConnected, false);

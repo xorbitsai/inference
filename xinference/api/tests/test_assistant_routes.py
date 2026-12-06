@@ -1177,7 +1177,7 @@ async def test_manual_assistant_setup_reuses_models_without_managed_startup(
                 for uid in ("existing", "replacement")
             }
         ),
-        get_instance_info=AsyncMock(return_value=[]),
+        can_launch_model_uid=AsyncMock(return_value=True),
         get_model_runtime_info=AsyncMock(
             return_value={"runtime_context_length": 16384}
         ),
@@ -1312,11 +1312,21 @@ async def test_manual_assistant_setup_reuses_models_without_managed_startup(
             "model_uid": default_uid,
         }
 
-        supervisor.get_instance_info.return_value = [{"status": "LOADING"}]
-        loading = (
+        supervisor.can_launch_model_uid.return_value = False
+        busy = (
             await client.get("/v1/assistant/settings", headers=headers["admin"])
         ).json()
-        assert "setup_model_launch" not in loading
+        assert "setup_model_launch" not in busy
+
+    supervisor.can_launch_model_uid.return_value = True
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_app()), base_url="http://test"
+    ) as client:
+        retry = (
+            await client.get("/v1/assistant/settings", headers=headers["admin"])
+        ).json()
+        assert retry["setup_model_launch"] == stopped["setup_model_launch"]
+    supervisor.can_launch_model_uid.assert_awaited_with(default_uid)
 
 
 @pytest.mark.parametrize("supports_pairing", [False, True])

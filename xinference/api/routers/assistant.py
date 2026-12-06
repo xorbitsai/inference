@@ -483,8 +483,8 @@ def register_routes(api: RESTfulAPI) -> None:
                 and reuse_model_uid not in candidates
             ):
                 supervisor = await api._get_supervisor_ref()
-                can_reload_default = not await supervisor.get_instance_info(
-                    model_name=None, model_uid=_SETUP_MODEL_UID
+                can_reload_default = await supervisor.can_launch_model_uid(
+                    _SETUP_MODEL_UID
                 )
             setup_model_launch = None
             if (can_setup and not candidates) or can_reload_default:

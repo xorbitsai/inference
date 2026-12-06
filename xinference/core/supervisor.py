@@ -2158,6 +2158,19 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             if status == LaunchStatus.READY.name
         }
 
+    async def can_launch_model_uid(self, model_uid: str) -> bool:
+        """Check if a fresh launch can claim the UID without recovering old routes."""
+        infos = await self._status_guard_ref.get_instance_info(model_uid=model_uid)
+        lock = self._model_replica_locks.get(model_uid)
+        drain = self._manual_replica_drains.get(model_uid)
+        return (
+            model_uid not in self._model_uid_to_replica_info
+            and model_uid not in self._initial_model_launches
+            and (lock is None or not lock.locked())
+            and (drain is None or not drain.reserves_uid)
+            and all(info.status == LaunchStatus.ERROR.name for info in infos)
+        )
+
     async def reconcile_assistant_default(
         self, model_uid: str, reuse_uid: Optional[str], setup_id: Optional[str]
     ) -> None:
