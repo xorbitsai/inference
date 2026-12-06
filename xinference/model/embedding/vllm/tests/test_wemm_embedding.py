@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# CI: linux
+
 import sys
 import types
 from types import SimpleNamespace
@@ -89,6 +91,7 @@ def test_wemm_vllm_builds_prompt_and_multimodal_data(monkeypatch, tmp_path):
             {"type": "image", "image": str(image_path)},
             {"type": "text", "text": "caption"},
             {"type": "video", "video": str(video_path)},
+            {"type": "image", "image": "https://example.invalid/two.png"},
         ],
     }
 
@@ -103,7 +106,10 @@ def test_wemm_vllm_builds_prompt_and_multimodal_data(monkeypatch, tmp_path):
     embed_input = model._model.embed.call_args.args[0][0]
     assert embed_input["prompt"] == "rendered"
     assert embed_input["multi_modal_data"] == {
-        "image": f"image:file://{image_path}",
+        "image": [
+            f"image:file://{image_path}",
+            "image:https://example.invalid/two.png",
+        ],
         "video": f"video:file://{video_path}",
     }
     assert model._model.embed.call_args.kwargs == {

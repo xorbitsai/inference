@@ -1,0 +1,89 @@
+# Copyright (C) 2026, XINFERENCE HOLDINGS PTE. LTD.
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-06 12:09+0800\n"
+"PO-Revision-Date: 2026-12-06 12:10+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language: zh_TW\n"
+"Language-Team: zh_TW\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.18.0\n"
+
+#: ../../source/models/builtin/embedding/openembed-9b.rst:5
+msgid "OpenEmbed-9B"
+msgstr "OpenEmbed-9B"
+
+#: ../../source/models/builtin/embedding/openembed-9b.rst:7
+msgid "**Model Name:** OpenEmbed-9B"
+msgstr "**模型名稱:** OpenEmbed-9B"
+
+#: ../../source/models/builtin/embedding/openembed-9b.rst:8
+msgid "**Languages:** en"
+msgstr "**語言:** en"
+
+#: ../../source/models/builtin/embedding/openembed-9b.rst:9
+msgid "**Abilities:** embed"
+msgstr "**能力:** embed"
+
+#: ../../source/models/builtin/embedding/openembed-9b.rst:12
+msgid "Specifications"
+msgstr "規格"
+
+#: ../../source/models/builtin/embedding/openembed-9b.rst:14
+msgid "**Dimensions:** 4096"
+msgstr "**維度:** 4096"
+
+#: ../../source/models/builtin/embedding/openembed-9b.rst:15
+msgid "**Max Tokens:** 262144"
+msgstr "**最大 Token 數:** 262144"
+
+#: ../../source/models/builtin/embedding/openembed-9b.rst:16
+msgid "**Model ID:** UCSC-VLAA/OpenEmbed-9B"
+msgstr "**模型 ID:** UCSC-VLAA/OpenEmbed-9B"
+
+#: ../../source/models/builtin/embedding/openembed-9b.rst:17
+msgid ""
+"**Model Hubs**: `Hugging Face <https://huggingface.co/UCSC-VLAA/OpenEmbed-"
+"9B>`__, `ModelScope <https://modelscope.cn/models/UCSC-VLAA/OpenEmbed-"
+"9B>`__"
+msgstr ""
+"**模型儲存庫**: `Hugging Face <https://huggingface.co/UCSC-VLAA/OpenEmbed-"
+"9B>`__, `ModelScope <https://modelscope.cn/models/UCSC-VLAA/OpenEmbed-"
+"9B>`__"
+
+#: ../../source/models/builtin/embedding/openembed-9b.rst:19
+msgid "Execute the following command to launch the model::"
+msgstr "執行下列命令來啟動模型::"
+
+#: ../../source/models/builtin/embedding/openembed-9b.rst:24
+msgid "Multimodal embeddings"
+msgstr "多模態嵌入"
+
+#: ../../source/models/builtin/embedding/openembed-9b.rst:26
+msgid ""
+"Use ``--model-engine`` to select ``sentence_transformers`` (default) or "
+"``vllm``. Both engines embed text, images, and combined text and images "
+"through ``POST /v1/embeddings``. Send a list to embed multiple inputs in "
+"one request."
+msgstr ""
+"使用 ``--model-engine`` 選擇 ``sentence_transformers`` （預設）或 ``vllm`` 。兩個引擎皆可透過"
+" ``POST /v1/embeddings`` 處理文字、影像及兩者的組合。傳送清單即可在單一請求中嵌入多筆輸入。"
+
+#: ../../source/models/builtin/embedding/openembed-9b.rst:30
+msgid "This request body embeds one input of each type."
+msgstr "此請求本文各包含一筆不同類型的輸入。"
+
+#: ../../source/models/builtin/embedding/openembed-9b.rst:43
+msgid ""
+"Both engines return the L2-normalized vector of the final ``<embedding>`` "
+"token. The vLLM pooling engine defaults to ``max_model_len=16384``. "
+"Override this limit with ``--max_model_len`` at launch."
+msgstr ""
+"兩個引擎皆會回傳最後一個 ``<embedding>`` token 的 L2 正規化向量。vLLM pooling 引擎預設使用 "
+"``max_model_len=16384`` ，可在啟動時用 ``--max_model_len`` 調整此上限。"

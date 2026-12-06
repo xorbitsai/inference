@@ -1,0 +1,53 @@
+[
+  {
+    "version": 2,
+    "model_name": "OpenEmbed-4B",
+    "dimensions": 2560,
+    "max_tokens": 262144,
+    "model_ability": [
+      "embed_vision"
+    ],
+    "language": [
+      "en"
+    ],
+    "model_specs": [
+      {
+        "model_format": "pytorch",
+        "model_src": {
+          "huggingface": {
+            "model_id": "UCSC-VLAA/OpenEmbed-4B",
+            "model_revision": "main",
+            "quantizations": [
+              "none"
+            ]
+          },
+          "modelscope": {
+            "model_id": "UCSC-VLAA/OpenEmbed-4B",
+            "model_revision": "master",
+            "quantizations": [
+              "none"
+            ]
+          }
+        }
+      }
+    ],
+    "virtualenv": {
+      "packages": [
+        "sentence-transformers==6.3.0 ; #engine# == \"sentence_transformers\"",
+        "transformers==5.23.0 ; #engine# == \"sentence_transformers\"",
+        "#system_torch# ; #engine# == \"sentence_transformers\"",
+        "#system_torchvision# ; #engine# == \"sentence_transformers\"",
+        "vllm==0.34.0 ; #engine# == \"vllm\"",
+        "transformers==5.22.2 ; #engine# == \"vllm\"",
+        "flashinfer-cubin==0.7.3 ; #engine# == \"vllm\"",
+        "#system_numpy# ; #engine# == \"vllm\""
+      ],
+      "extra_index_url": [
+        "https://download.pytorch.org/whl/cu130",
+        "https://flashinfer.ai/whl"
+      ],
+      "index_strategy": "unsafe-best-match"
+    },
+    "updated_at": 1796515200
+  }
+]

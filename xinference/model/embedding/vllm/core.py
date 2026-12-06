@@ -18,8 +18,9 @@ import logging
 import os
 import uuid
 from contextlib import nullcontext
-from typing import Any, Dict, List, Optional, Tuple, Union, cast
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union, cast
 
+from ....core.exceptions import InvalidModelRequestError
 from ....core.replica_load import EngineLoad
 from ....device_utils import is_vacc_available
 from ....types import Embedding, EmbeddingData, EmbeddingUsage
@@ -34,9 +35,17 @@ from ..embeddinggemma2 import MODEL_NAME as EMBEDDINGGEMMA2_MODEL_NAME
 from ..embeddinggemma2 import load_prompts
 from ..embeddinggemma2 import normalize_inputs as normalize_embeddinggemma2_inputs
 from ..embeddinggemma2 import resolve_dtype, validate_dimensions
-from ..wemm import WeMMInput, is_wemm_model, iter_wemm_media, normalize_wemm_inputs
+from ..openembed import (
+    is_openembed_model,
+    load_openembed_image,
+    normalize_openembed_messages,
+    truncate_openembed_input,
+)
+from ..wemm import WeMMInput, is_wemm_model, normalize_wemm_inputs
+from .chat import build_chat_embedding_inputs, load_embedding_chat_template
 
 logger = logging.getLogger(__name__)
+OPENEMBED_MIN_VLLM_VERSION = "0.34.0"
 SUPPORTED_MODELS_PREFIXES = [
     "bge",
     "gte",
@@ -84,6 +93,7 @@ class VLLMEmbeddingModel(EmbeddingModel, BatchMixin):
             )
         self._kwargs.pop("batch_size", None)
         self._kwargs.pop("batch_interval", None)
+        is_openembed = is_openembed_model(self.model_family.model_name)
 
         if self.model_family.model_name in {
             "Qwen3-Embedding-0.6B",
@@ -109,6 +119,7 @@ class VLLMEmbeddingModel(EmbeddingModel, BatchMixin):
             and engine_version >= Version("0.19.0")
             and self.model_family.model_name != EMBEDDINGGEMMA2_MODEL_NAME
             and not is_wemm_model(self.model_family.model_name)
+            and not is_openembed
             and not self.model_family.model_name.startswith("Qwen3-VL-Embedding")
         )
         if load is not None and not native:
@@ -143,18 +154,32 @@ class VLLMEmbeddingModel(EmbeddingModel, BatchMixin):
             ) as file:
                 self._chat_template = file.read()
             self._model = LLM(model=self._model_path, runner="pooling", **self._kwargs)
+        elif is_openembed:
+            if engine_version < Version(OPENEMBED_MIN_VLLM_VERSION):
+                raise ValueError(
+                    f"OpenEmbed requires vLLM>={OPENEMBED_MIN_VLLM_VERSION}"
+                )
+            self._chat_template = load_embedding_chat_template(
+                self._model_path, "OpenEmbed"
+            )
+            self._kwargs.setdefault("gpu_memory_utilization", 0.6)
+            from vllm.config import PoolerConfig
+
+            self._kwargs["pooler_config"] = PoolerConfig(
+                task="embed", seq_pooling_type="LAST", use_activation=True
+            )
+            self._kwargs.setdefault("max_model_len", 16384)
+            limits = self._kwargs.get("limit_mm_per_prompt") or {}
+            if isinstance(limits, str):
+                limits = json.loads(limits)
+            self._kwargs["limit_mm_per_prompt"] = {**limits, "video": 0}
+            self._model = LLM(model=self._model_path, runner="pooling", **self._kwargs)
         elif is_wemm_model(self.model_family.model_name):
             if engine_version < Version("0.27.0"):
                 raise ValueError("WeMM-Embedding requires vLLM>=0.27.0")
-            template_path = os.path.join(
-                self._model_path, "embedding_chat_template.jinja"
+            self._chat_template = load_embedding_chat_template(
+                self._model_path, "WeMM-Embedding"
             )
-            if not os.path.isfile(template_path):
-                raise FileNotFoundError(
-                    f"Missing WeMM-Embedding chat template: {template_path}"
-                )
-            with open(template_path, encoding="utf-8") as template_file:
-                self._chat_template = template_file.read()
             self._kwargs.setdefault("gpu_memory_utilization", 0.6)
             self._model = LLM(model=self._model_path, runner="pooling", **self._kwargs)
         elif self.model_family.model_name.startswith("Qwen3-VL-Embedding"):
@@ -212,6 +237,7 @@ class VLLMEmbeddingModel(EmbeddingModel, BatchMixin):
 
         normalize_embedding = kwargs.get("normalize_embedding", True)
         dimensions = kwargs.get("dimensions", None)
+        is_openembed = is_openembed_model(self.model_family.model_name)
         if self.model_family.model_name == EMBEDDINGGEMMA2_MODEL_NAME:
             normalize_embedding = kwargs.get(
                 "normalize_embeddings", normalize_embedding
@@ -220,6 +246,18 @@ class VLLMEmbeddingModel(EmbeddingModel, BatchMixin):
             validate_dimensions(dimensions)
             if kwargs.get("return_sparse", False):
                 raise ValueError("EmbeddingGemma 2 does not support sparse embeddings.")
+        elif is_openembed:
+            if dimensions is not None and (
+                not isinstance(dimensions, int)
+                or dimensions != self.model_family.dimensions
+            ):
+                raise InvalidModelRequestError(
+                    f"OpenEmbed only supports its native embedding dimension "
+                    f"({self.model_family.dimensions})."
+                )
+            # vLLM's dimensions parameter is reserved for Matryoshka models.
+            dimensions = None
+            normalize_embedding = True
 
         assert self._model is not None
 
@@ -227,6 +265,7 @@ class VLLMEmbeddingModel(EmbeddingModel, BatchMixin):
         if (
             self._context_length is not None
             and not is_wemm_model(self.model_family.model_name)
+            and not is_openembed
             and self.model_family.model_name != EMBEDDINGGEMMA2_MODEL_NAME
         ):
             truncated_sentences = []
@@ -293,6 +332,10 @@ class VLLMEmbeddingModel(EmbeddingModel, BatchMixin):
         sentences, pool_params, model_uid = self._prepare_embedding(sentences, **kwargs)
         if self.model_family.model_name == EMBEDDINGGEMMA2_MODEL_NAME:
             outputs = self._embed_embeddinggemma2(sentences, pool_params, **kwargs)
+        elif is_openembed_model(self.model_family.model_name):
+            outputs = self._embed_openembed(
+                sentences, pool_params, kwargs.get("prompt")
+            )
         elif is_wemm_model(self.model_family.model_name):
             outputs = self._embed_wemm(sentences, pool_params)
         elif self.model_family.model_name.startswith("Qwen3-VL-Embedding"):
@@ -458,57 +501,79 @@ class VLLMEmbeddingModel(EmbeddingModel, BatchMixin):
         )
         return result
 
+    def _truncate_value(self, value: Any, n_tokens: int) -> Any:
+        if isinstance(value, (str, dict)) and is_openembed_model(
+            self.model_family.model_name
+        ):
+            return truncate_openembed_input(
+                value,
+                n_tokens,
+                lambda text, limit: self._truncate_text(
+                    text, limit, add_special_tokens=False
+                ),
+            )
+        return super()._truncate_value(value, n_tokens)
+
+    def _embed_openembed(self, inputs: Any, pool_params: Any, prompt: Optional[str]):
+        assert self._chat_template is not None
+        samples = inputs if isinstance(inputs, list) else [inputs]
+        messages_batch = [
+            normalize_openembed_messages(sample, prompt=prompt) for sample in samples
+        ]
+        mm_config = self._model.model_config.get_multimodal_config()
+        image_limit = mm_config.get_limit_per_prompt("image")
+        if any(
+            sum(block["type"] == "image" for block in messages[0]["content"])
+            > image_limit
+            for messages in messages_batch
+        ):
+            raise InvalidModelRequestError(
+                f"At most {image_limit} image(s) may be provided in one prompt."
+            )
+
+        prompts = build_chat_embedding_inputs(
+            messages_batch,
+            self._tokenizer,
+            self._chat_template,
+            {"image": load_openembed_image},
+        )
+        # The template already ends in <embedding>. Tokenizing with special
+        # tokens would append a second one via the tokenizer.
+        return self._embed_sync(
+            prompts,
+            pooling_params=pool_params,
+            tokenization_kwargs={"add_special_tokens": False},
+        )
+
     def _embed_wemm(self, inputs: WeMMInput, pool_params):
+        messages_batch = normalize_wemm_inputs(inputs)
         from vllm.multimodal.utils import fetch_image, fetch_video
 
-        messages_batch = normalize_wemm_inputs(inputs)
         assert self._model is not None
         assert self._chat_template is not None
 
-        def _media_url(value: Any, modality: str) -> Any:
+        def load_media(value: Any, modality: str, fetch: Callable[[str], Any]) -> Any:
             if not isinstance(value, str):
                 return value
-            if value.startswith(("http://", "https://", "data:", "file://")):
-                return value
-            path = os.path.abspath(value)
-            if not os.path.exists(path):
-                raise FileNotFoundError(f"WeMM-Embedding {modality} not found: {path}")
-            return f"file://{path}"
-
-        vllm_inputs: List[Dict[str, Any]] = []
-        for messages in messages_batch:
-            prompt = self._tokenizer.apply_chat_template(
-                messages,
-                tokenize=False,
-                add_generation_prompt=False,
-                chat_template=self._chat_template,
-            )
-            media: Dict[str, List[Any]] = {"image": [], "video": []}
-            for modality, value in iter_wemm_media(messages):
-                url_or_data = _media_url(value, modality)
-                if modality == "image":
-                    media[modality].append(
-                        fetch_image(url_or_data)
-                        if isinstance(url_or_data, str)
-                        else url_or_data
+            if not value.startswith(("http://", "https://", "data:", "file://")):
+                path = os.path.abspath(value)
+                if not os.path.exists(path):
+                    raise FileNotFoundError(
+                        f"WeMM-Embedding {modality} not found: {path}"
                     )
-                else:
-                    media[modality].append(
-                        fetch_video(url_or_data)
-                        if isinstance(url_or_data, str)
-                        else url_or_data
-                    )
-            multi_modal_data = {
-                modality: values[0] if len(values) == 1 else values
-                for modality, values in media.items()
-                if values
-            }
-            item: Dict[str, Any] = {"prompt": prompt}
-            if multi_modal_data:
-                item["multi_modal_data"] = multi_modal_data
-            vllm_inputs.append(item)
+                value = f"file://{path}"
+            return fetch(value)
 
-        return self._embed_sync(vllm_inputs, pooling_params=pool_params)
+        prompts = build_chat_embedding_inputs(
+            messages_batch,
+            self._tokenizer,
+            self._chat_template,
+            {
+                "image": lambda value: load_media(value, "image", fetch_image),
+                "video": lambda value: load_media(value, "video", fetch_video),
+            },
+        )
+        return self._embed_sync(prompts, pooling_params=pool_params)
 
     def _embed_vl(
         self, inputs: Union[str, List[str], Dict[str, Any], List[Dict[str, Any]]]
@@ -643,7 +708,10 @@ class VLLMEmbeddingModel(EmbeddingModel, BatchMixin):
                 return True
             return cls._check_embeddinggemma2_support()
         required_vllm_version = None
-        if is_wemm_model(model_family.model_name):
+        is_openembed = is_openembed_model(model_family.model_name)
+        if is_openembed:
+            required_vllm_version = OPENEMBED_MIN_VLLM_VERSION
+        elif is_wemm_model(model_family.model_name):
             required_vllm_version = "0.27.0"
         elif model_family.model_name.startswith("Qwen3-VL-Embedding"):
             required_vllm_version = "0.14.0"
@@ -674,7 +742,7 @@ class VLLMEmbeddingModel(EmbeddingModel, BatchMixin):
         if model_spec.model_format not in ["pytorch"]:
             return False, "vLLM embedding engine only supports pytorch format"
         prefix = model_family.model_name.split("-", 1)[0]
-        if prefix not in SUPPORTED_MODELS_PREFIXES:
+        if prefix not in SUPPORTED_MODELS_PREFIXES and not is_openembed:
             return (
                 False,
                 f"Model family {model_family.model_name} is not in the supported model prefix list for vLLM embeddings",

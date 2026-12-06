@@ -17,6 +17,7 @@
 # CI: linux
 
 import asyncio
+import base64
 import io
 import json
 import sys
@@ -1279,6 +1280,18 @@ async def test_embedding_token_array_input(api_client, value, expected):
     )
 
 
+@pytest.mark.asyncio
+async def test_embedding_mixed_batch_preserves_empty_text(api_client):
+    inputs = ["", {"image": "one.png", "text": ""}, ""]
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/embeddings", json={"model": "test", "input": inputs}
+        )
+
+    assert response.status_code == 200, response.text
+    api_client.model.create_embedding.assert_awaited_once_with(inputs, model_uid="test")
+
+
 class _TiktokenDecodingEngine(EmbeddingModel, BatchMixin):
     """Batching engine that decodes token arrays like the real engines do."""
 
@@ -1354,27 +1367,239 @@ class _ListRejectingEngine(_TiktokenDecodingEngine):
         return super()._create_embedding(sentences, **kwargs)
 
 
-async def _post_concurrently(api_client, engine, inputs, **options):
-    """Send ``inputs`` as concurrent /v1/embeddings requests through the real
-    route, ``ModelActor`` and batcher of ``engine``."""
+async def _post_embedding_requests(api_client, engine, requests):
+    """Use the actual embeddings route, ModelActor, and engine batcher."""
     actor = ModelActor("test:123", "test:345", engine, "test-rep0")  # type: ignore
     actor._model_state = "ready"
     actor.record_metrics = AsyncMock()
     api_client.model.create_embedding.side_effect = actor.create_embedding
 
-    async def post(client, value):
-        return await client.post(
-            "/v1/embeddings", json={"model": "test", "input": value, **options}
-        )
+    async def post(client, payload):
+        return await client.post("/v1/embeddings", json={"model": "test", **payload})
 
     try:
         async with api_client.client as client:
-            return await asyncio.gather(*(post(client, v) for v in inputs))
+            return await asyncio.gather(
+                *(post(client, payload) for payload in requests)
+            )
     finally:
         task = engine._process_batch_task
         if task is not None:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+
+async def _post_concurrently(api_client, engine, inputs, **options):
+    requests = [{"input": value, **options} for value in inputs]
+    return await _post_embedding_requests(api_client, engine, requests)
+
+
+def _openembed_test_image(size):
+    image = io.BytesIO()
+    Image.new("RGB", size, "red").save(image, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(image.getvalue()).decode()
+
+
+def _openembed_batch_stub(monkeypatch, engine_name):
+    import torch
+    from transformers.models.qwen2_vl.image_processing_qwen2_vl import smart_resize
+
+    from ...model.embedding.sentence_transformers.core import (
+        SentenceTransformerEmbeddingModel,
+    )
+    from ...model.embedding.vllm.core import VLLMEmbeddingModel
+
+    family = SimpleNamespace(
+        model_name="OpenEmbed-0.8B",
+        dimensions=1024,
+        max_tokens=262144,
+        model_specs=[None],
+        to_description=lambda: {},
+    )
+    seen = []
+
+    def tokenize(text, *, add_special_tokens, truncation, max_length):
+        # The published tokenizer appends a special token. An ordinary text
+        # budget should count text tokens only.
+        tokens = text.split()
+        if truncation:
+            tokens = tokens[: max(0, max_length - int(add_special_tokens))]
+        if add_special_tokens:
+            tokens.append("<embedding>")
+        return SimpleNamespace(input_ids=tokens)
+
+    tokenizer = Mock(side_effect=tokenize)
+    tokenizer.decode.side_effect = lambda tokens, **_: " ".join(
+        token for token in tokens if token != "<embedding>"
+    )
+
+    def check_image(image):
+        smart_resize(image.height, image.width)
+
+    if engine_name == "sentence_transformers":
+        sentence_transformers = ModuleType("sentence_transformers")
+        sentence_transformers.SentenceTransformer = object
+        monkeypatch.setitem(sys.modules, "sentence_transformers", sentence_transformers)
+        engine = SentenceTransformerEmbeddingModel(
+            "test-rep0", "unused", family, batch_interval=0.02
+        )
+
+        def encode(conversations, *, batch_size, convert_to_tensor):
+            outputs = []
+            for start in range(0, len(conversations), batch_size):
+                for (message,) in conversations[start : start + batch_size]:
+                    content = message["content"]
+                    for item in content:
+                        if item["type"] == "image":
+                            check_image(item["image"])
+                    seen.append(content)
+                    outputs.append([1.0, 0.0])
+            return torch.tensor(outputs)
+
+        engine._model = SimpleNamespace(encode=Mock(side_effect=encode))
+    else:
+        vllm = ModuleType("vllm")
+        vllm.__version__ = "0.34.0"
+        vllm.PoolingParams = SimpleNamespace
+        monkeypatch.setitem(sys.modules, "vllm", vllm)
+        limits = SimpleNamespace(get_limit_per_prompt=lambda modality: 1)
+        engine = VLLMEmbeddingModel("test-rep0", "unused", family, batch_interval=0.02)
+        engine._chat_template = "test chat template"
+
+        def render(messages, **kwargs):
+            (message,) = messages
+            content = message["content"]
+            seen.append(content)
+            return (
+                "".join(item["text"] for item in content if item["type"] == "text")
+                + "<embedding>"
+            )
+
+        def embed(prompts, **kwargs):
+            outputs = []
+            for prompt in prompts:
+                assert prompt["prompt"].endswith("<embedding>")
+                assert kwargs["tokenization_kwargs"] == {"add_special_tokens": False}
+                image = prompt.get("multi_modal_data", {}).get("image")
+                if isinstance(image, list):
+                    raise ValueError(
+                        "At most 1 image(s) may be provided in one request."
+                    )
+                if image is not None:
+                    check_image(image)
+                outputs.append(
+                    SimpleNamespace(outputs=SimpleNamespace(embedding=[1.0, 0.0]))
+                )
+            return outputs
+
+        tokenizer.apply_chat_template.side_effect = render
+        engine._model = SimpleNamespace(
+            embed=Mock(side_effect=embed),
+            model_config=SimpleNamespace(get_multimodal_config=lambda: limits),
+            llm_engine=SimpleNamespace(has_unfinished_requests=lambda: False),
+        )
+    engine._tokenizer = tokenizer
+    return engine, seen
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "engine_name,case,detail",
+    [
+        (engine, case, detail)
+        for engine in ("sentence_transformers", "vllm")
+        for case, detail in (
+            ("content_type", "content type"),
+            ("content_type_with_truncation", "content type"),
+            ("prompt", "prompt"),
+            ("image_geometry", "aspect ratio"),
+        )
+    ]
+    + [
+        ("sentence_transformers", "zero_batch_size", "batch_size"),
+        ("sentence_transformers", "negative_batch_size", "batch_size"),
+        ("vllm", "image_limit", "image"),
+    ],
+)
+async def test_openembed_bad_input_does_not_fail_concurrent_request(
+    api_client, monkeypatch, engine_name, case, detail
+):
+    engine, encoded = _openembed_batch_stub(monkeypatch, engine_name)
+    image = _openembed_test_image((14, 14))
+    requests = {
+        "content_type": {"input": {"content": [{"type": [], "text": "bad"}]}},
+        "prompt": {"input": "bad", "prompt": 7},
+        "image_geometry": {"input": {"image": _openembed_test_image((201, 1))}},
+        "zero_batch_size": {"input": "bad", "batch_size": 0},
+        "negative_batch_size": {"input": "bad", "batch_size": -1},
+        "image_limit": {"input": {"image": [image, image]}},
+    }
+    options = {}
+    if case == "content_type_with_truncation":
+        case = "content_type"
+        options["truncate_prompt_tokens"] = 2
+    bad, good = await _post_embedding_requests(
+        api_client,
+        engine,
+        [{**requests[case], **options}, {"input": "valid text continues", **options}],
+    )
+
+    assert (bad.status_code, good.status_code) == (400, 200), (bad.text, good.text)
+    assert detail in bad.json()["detail"]
+    assert good.json()["data"][0]["embedding"] == [1.0, 0.0]
+    if options:
+        assert encoded == [[{"type": "text", "text": "valid text"}]]
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine_name", ["sentence_transformers", "vllm"])
+@pytest.mark.parametrize("limit", [0, 2])
+async def test_openembed_truncates_assembled_text_before_rendering(
+    api_client, monkeypatch, engine_name, limit
+):
+    engine, encoded = _openembed_batch_stub(monkeypatch, engine_name)
+    text = "one two three"
+    image = _openembed_test_image((14, 14))
+    inputs = [
+        {"text": text},
+        {"content": text},
+        {"messages": [{"content": [{"type": "text", "text": text}]}]},
+        {
+            "content": [
+                {"type": "text", "text": "four"},
+                {"type": "image", "image": image},
+                {"type": "text", "text": "five six"},
+            ]
+        },
+        "seven eight nine",
+    ]
+    (response,) = await _post_concurrently(
+        api_client, engine, [inputs], truncate_prompt_tokens=limit
+    )
+
+    assert response.status_code == 200, response.text
+    assert [item["index"] for item in response.json()["data"]] == list(
+        range(len(inputs))
+    )
+    assert [
+        next(item["text"] for item in content if item["type"] == "text")
+        for content in encoded
+    ] == (
+        ["one two", "one two", "one two", "four five", "seven eight"]
+        if limit
+        else [""] * len(inputs)
+    )
+    (image_item, _) = encoded[3]
+    assert image_item["type"] == "image"
+    if engine_name == "sentence_transformers":
+        processed_image = image_item["image"]
+    else:
+        assert image_item["image"] == image
+        prompts = engine._model.embed.call_args.args[0]
+        processed_image = prompts[3]["multi_modal_data"]["image"]
+    assert processed_image.size == (14, 14)
+    assert processed_image.getpixel((0, 0)) == (255, 0, 0)
 
 
 @pytest.mark.asyncio
