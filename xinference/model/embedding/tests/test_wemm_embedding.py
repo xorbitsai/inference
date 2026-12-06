@@ -26,7 +26,8 @@ from xinference.api.schemas.requests import CreateEmbeddingRequest
 from xinference.model.embedding import _install
 from xinference.model.utils import get_engine_params_by_name_with_virtual_env
 
-from ..wemm import ensure_wemm_video_reader, iter_wemm_media, normalize_wemm_inputs
+from ..multimodal import iter_message_media
+from ..wemm import ensure_wemm_video_reader, normalize_wemm_inputs
 
 
 def test_wemm_builtin_specs_have_both_sources_and_revisions():
@@ -117,7 +118,7 @@ def test_normalize_wemm_interleaved_message_and_openai_media_keys():
         {"type": "text", "text": "find this"},
         {"type": "video", "video": "clip.mp4"},
     ]
-    assert list(iter_wemm_media(messages)) == [
+    assert list(iter_message_media(messages)) == [
         ("image", "image.jpg"),
         ("video", "clip.mp4"),
     ]

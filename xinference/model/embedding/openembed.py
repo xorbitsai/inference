@@ -15,7 +15,7 @@
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
 from ...core.exceptions import InvalidModelRequestError
-from .wemm import normalize_wemm_messages
+from .multimodal import normalize_embedding_messages
 
 if TYPE_CHECKING:
     from PIL.Image import Image as PILImage
@@ -50,7 +50,7 @@ def normalize_openembed_messages(
 ) -> List[Dict[str, Any]]:
     """Build the official conversation: one user turn, images first, then text."""
     try:
-        messages = normalize_wemm_messages(sample, model_name="OpenEmbed")
+        messages = normalize_embedding_messages(sample, model_name="OpenEmbed")
     except ValueError as exc:
         raise InvalidModelRequestError(str(exc)) from exc
     if len(messages) != 1 or messages[0]["role"] != "user":

@@ -39,13 +39,9 @@ def model(monkeypatch, tmp_path):
     vllm.LLM = Mock()
     config = ModuleType("vllm.config")
     config.PoolerConfig = SimpleNamespace
-    utils = ModuleType("vllm.multimodal.utils")
-    utils.fetch_image = Mock(side_effect=AssertionError("Use Xinference media policy"))
-    utils.fetch_video = Mock()
     for name, module in {
         "vllm": vllm,
         "vllm.config": config,
-        "vllm.multimodal.utils": utils,
     }.items():
         monkeypatch.setitem(sys.modules, name, module)
     monkeypatch.setattr(

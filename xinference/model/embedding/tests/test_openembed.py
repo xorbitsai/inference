@@ -27,6 +27,7 @@ from ..embed_family import (
 from ..openembed import normalize_openembed_messages
 from ..sentence_transformers.core import SentenceTransformerEmbeddingModel
 from ..vllm.core import VLLMEmbeddingModel
+from ..wemm import normalize_wemm_inputs
 
 
 @pytest.mark.parametrize(
@@ -89,6 +90,40 @@ def test_openembed_api_batch_uses_official_message_layout():
             {"type": "image", "image": "three.png"},
             {"type": "text", "text": "first second"},
         ],
+    ]
+
+
+def test_openembed_and_wemm_apply_their_own_message_order():
+    sample = {
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "first"},
+                    {"type": "image_url", "image_url": {"url": "one.png"}},
+                    {"type": "text", "text": "second"},
+                ],
+            }
+        ]
+    }
+    image = {"type": "image", "image": "one.png"}
+    assert normalize_openembed_messages(sample, prompt="Find: ") == [
+        {
+            "role": "user",
+            "content": [image, {"type": "text", "text": "Find: first second"}],
+        }
+    ]
+    assert normalize_wemm_inputs(sample) == [
+        [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "first"},
+                    image,
+                    {"type": "text", "text": "second"},
+                ],
+            }
+        ]
     ]
 
 
