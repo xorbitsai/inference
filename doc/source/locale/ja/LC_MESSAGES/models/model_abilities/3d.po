@@ -1,0 +1,368 @@
+# Xinference documentation translation.
+# Copyright (C) 2026 XINFERENCE HOLDINGS PTE. LTD.
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference VERSION\n"
+"Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
+"POT-Creation-Date: 2026-11-29 00:00+0000\n"
+"PO-Revision-Date: 2026-11-29 00:00+0000\n"
+"Last-Translator: Xinference documentation contributors\n"
+"Language: ja\n"
+"Language-Team: ja <LL@li.org>\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.19.0\n"
+
+#: models/model_abilities/3d.rst:4
+msgid "3D Model Generation (Experimental)"
+msgstr "3D モデル生成（実験的）"
+
+#: models/model_abilities/3d.rst:6
+msgid ""
+"Models with the ``image_to_mesh`` ability take a reference image and "
+"return a GLB mesh. Launch them with the ``3d`` model type."
+msgstr ""
+"``image_to_mesh`` に対応するモデルは参照画像を受け取り、GLB メッシュを返します。モデルタイプに ``3d`` "
+"を指定して起動します。"
+
+#: models/model_abilities/3d.rst:9
+msgid ""
+"The :ref:`Hunyuan3D-2.1 <models_builtin_hunyuan3d-2.1>` adapter generates "
+"an untextured GLB mesh (white mesh) from one reference image. This model "
+"is subject to the `Tencent Hunyuan 3D 2.1 Community License Agreement "
+"<https://huggingface.co/tencent/Hunyuan3D-2.1/blob/main/LICENSE>`_."
+msgstr ""
+":ref:`Hunyuan3D-2.1 <models_builtin_hunyuan3d-2.1>` アダプターは、1 "
+"枚の参照画像からテクスチャのない GLB メッシュ（白色メッシュ）を生成します。このモデルには `Tencent Hunyuan 3D 2.1 "
+"Community License Agreement "
+"<https://huggingface.co/tencent/Hunyuan3D-2.1/blob/main/LICENSE>`_ "
+"が適用されます。"
+
+#: ../doc/source/models/model_abilities/3d.rst:17
+msgid ""
+"The :ref:`Pixal3D <models_builtin_pixal3d>` adapter uses the "
+"TRELLIS.2-based single-image pipeline. It removes the background from "
+"opaque images, estimates the camera with MoGe-2, and exports either a "
+"white mesh or a PBR-textured GLB."
+msgstr ""
+":ref:`Pixal3D <models_builtin_pixal3d>` アダプターは、TRELLIS.2 "
+"ベースの単一画像推論パイプラインを使用します。不透明な画像の背景を除去し、MoGe-2 でカメラパラメーターを推定して、白色メッシュまたは PBR"
+" テクスチャ付きの GLB を出力します。"
+
+#: models/model_abilities/3d.rst:15
+msgid "Launch"
+msgstr "モデルの起動"
+
+#: models/model_abilities/3d.rst:17
+msgid ""
+"The native engine requires Linux and one NVIDIA CUDA GPU per replica. "
+"Install PyTorch 2.10 or later with CUDA support and enable the Xinference "
+"model virtual environment to install the adapter's Python dependencies."
+msgstr ""
+"ネイティブエンジンには Linux と、レプリカごとに 1 台の NVIDIA CUDA GPU が必要です。CUDA に対応した PyTorch "
+"2.10 以降をインストールし、Xinference のモデル仮想環境を有効にしてアダプターの Python 依存関係をインストールします。"
+
+#: models/model_abilities/3d.rst:21
+msgid ""
+"Obtain the Shape runtime from the official `Hunyuan3D-2.1 source "
+"repository <https://github.com/Tencent-"
+"Hunyuan/Hunyuan3D-2.1/tree/82920d643c0dc2f7bfd7255f45f62d386edfe60c>`_. "
+"Use revision ``82920d643c0dc2f7bfd7255f45f62d386edfe60c`` or a compatible "
+"runtime prepared from it. Before starting each Worker that will serve the "
+"model, set ``XINFERENCE_HUNYUAN3D_RUNTIME_ROOT`` to the trusted absolute "
+"path of the checkout (containing ``hy3dshape/hy3dshape``) or a prepared "
+"root directly containing the ``hy3dshape`` package. For Docker, mount the "
+"source read-only from outside the build context and set the variable to "
+"the path inside the Worker container."
+msgstr ""
+"Shape ランタイムは公式の `Hunyuan3D-2.1 ソースリポジトリ <https://github.com/Tencent-"
+"Hunyuan/Hunyuan3D-2.1/tree/82920d643c0dc2f7bfd7255f45f62d386edfe60c>`_ "
+"から入手します。リビジョン "
+"``82920d643c0dc2f7bfd7255f45f62d386edfe60c``、またはそこから準備した互換ランタイムを使います。モデルを実行する各ワーカーを起動する前に、``XINFERENCE_HUNYUAN3D_RUNTIME_ROOT``"
+" に信頼できる絶対パスを設定します。対象は ``hy3dshape/hy3dshape`` を含むチェックアウトか、直下に "
+"``hy3dshape`` パッケージがある準備済みのディレクトリです。Docker "
+"では、ビルドコンテキスト外にあるソースを読み取り専用でマウントし、ワーカーコンテナ内のパスを変数に設定します。"
+
+#: models/model_abilities/3d.rst:31
+msgid ""
+"For local deployment, start Xinference with the runtime path set in its "
+"environment. In a cluster, set the same variable on each eligible "
+"``xinference-worker`` process before starting it."
+msgstr ""
+"ローカルにデプロイする場合は、ランタイムのパスを環境変数に設定してから Xinference を起動します。クラスターでは、対象となる各 "
+"``xinference-worker`` プロセスに同じ変数を設定してから起動します。"
+
+#: models/model_abilities/3d.rst:40
+msgid ""
+"After Xinference starts, run the launch command in a separate terminal. "
+"This example uses ModelScope weights from the ``master`` revision. Hugging"
+" Face weights from the ``main`` revision are also supported."
+msgstr ""
+"Xinference を起動した後、別のターミナルでモデルの起動コマンドを実行します。この例では ModelScope の ``master`` "
+"リビジョンの重みを使います。Hugging Face の ``main`` リビジョンの重みにも対応しています。"
+
+#: models/model_abilities/3d.rst:55
+msgid "Launch TRELLIS.2-4B"
+msgstr "TRELLIS.2-4B の起動"
+
+#: models/model_abilities/3d.rst:57
+msgid ""
+":ref:`TRELLIS.2-4B <models_builtin_trellis.2-4b>` accepts one reference "
+"image and generates either an untextured mesh or a GLB with PBR textures. "
+"The official runtime requires Linux, an NVIDIA CUDA GPU with at least 24 GB "
+"of GPU memory, and a CUDA toolkit compatible with the installed PyTorch "
+"build."
+msgstr ""
+":ref:`TRELLIS.2-4B <models_builtin_trellis.2-4b>` は、参照画像 1 枚からテクスチャなしのメッシュ、または PBR テクスチャ付きの GLB を生成します。"
+"公式ランタイムには、Linux、24 GB 以上の GPU メモリを搭載した NVIDIA CUDA GPU、インストール済みの PyTorch ビルドと互換性のある CUDA Toolkit が必要です。"
+
+#: models/model_abilities/3d.rst:62
+msgid ""
+"Check out the official `TRELLIS.2 runtime "
+"<https://github.com/microsoft/TRELLIS.2/tree/75fbf0183001ed9876c8dbb35de6b68552ee08bd>`_ "
+"with its submodules. Prepare the `official inference dependencies "
+"<https://github.com/microsoft/TRELLIS.2/blob/75fbf0183001ed9876c8dbb35de6b68552ee08bd/setup.sh>`_ "
+"in the Python environment used by the model process. GLB export uses "
+"CuMesh, FlexGEMM, O-Voxel, and nvdiffrast. For the default attention "
+"backend, install a FlashAttention build compatible with the GPU and "
+"PyTorch."
+msgstr ""
+"公式の `TRELLIS.2 ランタイム <https://github.com/microsoft/TRELLIS.2/tree/75fbf0183001ed9876c8dbb35de6b68552ee08bd>`_ をサブモジュールとともにチェックアウトします。"
+"モデルプロセスが使用する Python 環境に `公式の推論依存パッケージ <https://github.com/microsoft/TRELLIS.2/blob/75fbf0183001ed9876c8dbb35de6b68552ee08bd/setup.sh>`_ をインストールします。"
+"GLB のエクスポートには CuMesh、FlexGEMM、O-Voxel、nvdiffrast を使用します。"
+"デフォルトのアテンションバックエンドを使うには、GPU と PyTorch に対応する FlashAttention ビルドをインストールします。"
+
+#: models/model_abilities/3d.rst:70
+msgid ""
+"Set ``XINFERENCE_TRELLIS2_RUNTIME_ROOT`` before starting each eligible "
+"Worker. Use a trusted absolute checkout path containing the ``trellis2`` "
+"package. For Docker, mount the checkout read-only and use the path inside "
+"the container."
+msgstr ""
+"モデルを実行する各ワーカーを起動する前に、``XINFERENCE_TRELLIS2_RUNTIME_ROOT`` を設定します。"
+"``trellis2`` パッケージを含むチェックアウトの、信頼できる絶対パスを指定します。"
+"Docker ではチェックアウトを読み取り専用でマウントし、コンテナ内のパスを指定します。"
+
+#: models/model_abilities/3d.rst:88
+msgid ""
+"This example installs the dependencies in the Worker environment. To use a "
+"Xinference model virtual environment, install compatible extension wheels "
+"in the model environment instead."
+msgstr ""
+"この例では、ワーカーの環境に依存パッケージをインストールします。"
+"Xinference のモデル仮想環境を使う場合は、その環境に互換性のある拡張パッケージの wheel をインストールします。"
+
+#: models/model_abilities/3d.rst:92
+msgid ""
+"Xinference caches the pipeline checkpoints, the TRELLIS-image-large sparse "
+"structure decoder, DINOv3, and RMBG-2.0 using the selected hub. The model "
+"loads these files from the local cache. ModelScope uses the ``master`` "
+"revision and Hugging Face uses ``main``. For Hugging Face, the Worker needs "
+"access to the gated `DINOv3 "
+"<https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m>`_ and "
+"`RMBG-2.0 <https://huggingface.co/briaai/RMBG-2.0>`_ repositories. Check "
+"the RMBG-2.0 terms for your intended use with either hub."
+msgstr ""
+"Xinference は、選択したハブからパイプラインのチェックポイント、TRELLIS-image-large の疎構造デコーダー、DINOv3、RMBG-2.0 を取得してキャッシュします。"
+"モデルはこれらのファイルをローカルキャッシュから読み込みます。"
+"ModelScope では ``master``、Hugging Face では ``main`` リビジョンを使います。"
+"Hugging Face を使う場合、ワーカーにはアクセス制限付きの `DINOv3 <https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m>`_ と `RMBG-2.0 <https://huggingface.co/briaai/RMBG-2.0>`_ の各リポジトリへのアクセス権が必要です。"
+"どちらのハブを使う場合も、用途に応じて RMBG-2.0 の利用条件を確認してください。"
+
+#: ../doc/source/models/model_abilities/3d.rst:108
+msgid "Launch Pixal3D"
+msgstr "Pixal3D の起動"
+
+#: ../doc/source/models/model_abilities/3d.rst:110
+msgid ""
+"Install the CUDA extensions from the official `TRELLIS.2 setup "
+"instructions <https://github.com/microsoft/TRELLIS.2#installation>`_ and "
+"the additional dependencies listed in the `Pixal3D installation "
+"instructions <https://github.com/TencentARC/Pixal3D#installation>`_ in "
+"the same Python environment as the worker. Build or install NATTEN for "
+"the worker's PyTorch, CUDA, GPU architecture, and Python versions."
+msgstr ""
+"Worker と同じ Python 環境に、公式の `TRELLIS.2 セットアップ手順 "
+"<https://github.com/microsoft/TRELLIS.2#installation>`_ に従って CUDA "
+"拡張機能をインストールし、`Pixal3D のインストール手順 "
+"<https://github.com/TencentARC/Pixal3D#installation>`_ "
+"に記載されている追加の依存関係を導入します。Worker の PyTorch、CUDA、GPU アーキテクチャ、Python バージョンに合った "
+"NATTEN をビルドまたはインストールしてください。"
+
+#: ../doc/source/models/model_abilities/3d.rst:117
+msgid ""
+"With the Xinference model virtual environment enabled, the catalog "
+"supplies the common Python dependencies and matches the worker's PyTorch,"
+" torchvision, and NumPy versions. Make the ABI-matched CUDA extensions, "
+"MoGe, and the compatible ``utils3d`` package available to the model "
+"process before launching. The command below uses the prepared worker "
+"environment directly."
+msgstr ""
+"Xinference のモデル仮想環境を有効にすると、カタログが共通の Python 依存関係を指定し、Worker の "
+"PyTorch、torchvision、NumPy のバージョンに合わせます。起動前に、ABI が適合する CUDA "
+"拡張機能、MoGe、および互換性のある ``utils3d`` "
+"パッケージをモデルプロセスから利用できるようにしてください。以下のコマンドは、準備済みの Worker 環境を直接使用します。"
+
+#: ../doc/source/models/model_abilities/3d.rst:123
+msgid ""
+"Check out `Pixal3D "
+"<https://github.com/TencentARC/Pixal3D/tree/f7cf38429b0bd264f1995f0f8743a88b1c728b94>`_"
+" and `NAF "
+"<https://github.com/valeoai/NAF/tree/37f2dfc180f2de53d98bd601109c0da0dd6b0f43>`_"
+" from their official repositories into sibling directories named "
+"``Pixal3D`` and ``NAF``. Set ``XINFERENCE_PIXAL3D_RUNTIME_ROOT`` to the "
+"absolute path of the Pixal3D checkout before starting each worker. To use"
+" the upstream low-VRAM 1024 cascade with stage-by-stage CPU offloading, "
+"set ``XINFERENCE_PIXAL3D_LOW_VRAM=1``. The standard mode uses the 1536 "
+"cascade."
+msgstr ""
+"公式リポジトリから `Pixal3D "
+"<https://github.com/TencentARC/Pixal3D/tree/f7cf38429b0bd264f1995f0f8743a88b1c728b94>`_"
+" と `NAF "
+"<https://github.com/valeoai/NAF/tree/37f2dfc180f2de53d98bd601109c0da0dd6b0f43>`_"
+" を、同じ親ディレクトリの下に ``Pixal3D`` と ``NAF`` という名前でチェックアウトします。各 Worker "
+"の起動前に、``XINFERENCE_PIXAL3D_RUNTIME_ROOT`` を Pixal3D "
+"のチェックアウト先の絶対パスに設定します。段階ごとに CPU へオフロードする上流の低 VRAM 向け 1024 "
+"カスケードを使うには、``XINFERENCE_PIXAL3D_LOW_VRAM=1`` を設定します。標準モードでは 1536 "
+"カスケードを使用します。"
+
+#: ../doc/source/models/model_abilities/3d.rst:141
+msgid ""
+"The cache reads the single-image ``pipeline.json`` to select the main "
+"checkpoints. DINOv3, RMBG-2.0, and MoGe-2 use ModelScope when their "
+"required files are available there and fall back to Hugging Face when "
+"files are missing. NAF uses its official release checkpoint. The cache "
+"records the selected sources in ``pixal3d-sources.json``."
+msgstr ""
+"キャッシュは単一画像推論用の ``pipeline.json`` "
+"を読み取り、主要なチェックポイントを選択します。DINOv3、RMBG-2.0、MoGe-2 は必要なファイルが ModelScope "
+"にあればそこから取得し、ファイルがなければ Hugging Face にフォールバックします。NAF "
+"は公式リリースのチェックポイントを使用します。キャッシュは取得元を ``pixal3d-sources.json`` に記録します。"
+
+#: models/model_abilities/3d.rst:55
+msgid "Generate a mesh"
+msgstr "メッシュの生成"
+
+#: ../doc/source/models/model_abilities/3d.rst:150
+msgid ""
+"``POST /v1/meshes/generations`` accepts multipart fields ``model`` (the "
+"running model UID) and ``image`` (one PNG or JPEG up to 16 MiB and 4096 "
+"pixels per side). The bounding box of nontransparent pixels must be at "
+"least 3 pixels wide and 3 pixels high. Optional fields are "
+"``request_id``, ``seed`` (-1 for random or an integer from 0 to "
+"2147483647), and ``num_inference_steps`` (1 to 50, with a default of 50 "
+"for Hunyuan3D-2.1 and 12 for Pixal3D). The Hunyuan3D-2.1 adapter uses an "
+"octree resolution of 256 for mesh extraction. The response body contains "
+"GLB bytes with media type ``model/gltf-binary``. If authentication is "
+"enabled, include a bearer token with ``models:read``."
+msgstr ""
+"``POST /v1/meshes/generations`` は multipart フィールドとして ``model`` （実行中のモデル "
+"UID）と ``image`` （16 MiB 以下で一辺が 4096 ピクセル以下の PNG または JPEG 画像 1 "
+"枚）を受け取ります。不透明ピクセルの境界ボックスは幅、高さともに 3 ピクセル以上必要です。オプションのフィールドは "
+"``request_id``、``seed`` （ランダムなら -1、または 0 から 2147483647 "
+"までの整数）、``num_inference_steps`` （1 から 50、既定値は Hunyuan3D-2.1 が 50、Pixal3D が"
+" 12）です。Hunyuan3D-2.1 アダプターはメッシュの抽出に八分木解像度 256 を使用します。レスポンスボディはメディアタイプ "
+"``model/gltf-binary`` の GLB バイト列です。認証を有効にしている場合は、``models:read`` 権限を持つ "
+"Bearer トークンを指定してください。"
+
+#: models/model_abilities/3d.rst:75
+msgid ""
+"Both Python clients expose ``image_to_mesh()`` on the model handle. Pass "
+"image bytes or a local file path. Use ``output_path`` to download to a "
+"file, or omit it to receive the GLB bytes."
+msgstr ""
+"両方の Python クライアントでモデルハンドルの ``image_to_mesh()`` "
+"を使用できます。画像のバイト列またはローカルファイルのパスを渡します。``output_path`` を指定するとファイルに保存し、省略すると "
+"GLB のバイト列を返します。"
+
+#: models/model_abilities/3d.rst:89
+#, python-brace-format
+msgid ""
+"While the request runs, use ``GET /v1/requests/{request_id}/progress`` to"
+" poll progress, or ``POST "
+"/v1/models/{model_uid}/requests/{request_id}/abort`` to cancel it. The "
+"corresponding client methods are ``get_progress`` and ``abort_request``."
+msgstr ""
+"リクエスト実行中は ``GET /v1/requests/{request_id}/progress`` で進捗を確認し、``POST "
+"/v1/models/{model_uid}/requests/{request_id}/abort`` "
+"でキャンセルできます。対応するクライアントメソッドは ``get_progress`` と ``abort_request`` です。"
+
+#: models/model_abilities/3d.rst:95
+msgid "Texture generation"
+msgstr "テクスチャの生成"
+
+#: ../doc/source/models/model_abilities/3d.rst:191
+msgid ""
+"Hunyuan3D-2.1 supports white meshes. Pixal3D also supports embedded base-"
+"color and metallic-roughness textures with UV coordinates."
+msgstr ""
+"Hunyuan3D-2.1 は白色メッシュに対応します。Pixal3D は UV "
+"座標を持つ埋め込みベースカラーおよびメタリック・ラフネステクスチャにも対応します。"
+
+#: models/model_abilities/3d.rst:99
+msgid ""
+"If the running model description reports ``supports_mesh_texture: true``,"
+" add the optional multipart field ``textured=true`` or pass "
+"``textured=True`` to ``image_to_mesh()`` in either Python client. The "
+"default is an untextured mesh."
+msgstr ""
+"実行中のモデルの詳細に ``supports_mesh_texture: true`` が表示される場合は、オプションの multipart "
+"フィールド ``textured=true`` を追加するか、どちらかの Python クライアントの ``image_to_mesh()`` に"
+" ``textured=True`` を渡します。既定ではテクスチャなしのメッシュを生成します。"
+
+#: models/model_abilities/3d.rst:150
+msgid ""
+"TRELLIS.2-4B uses 12 inference steps by default. Add ``textured=true`` to "
+"generate a GLB with embedded base-color and metallic-roughness textures."
+msgstr ""
+"TRELLIS.2-4B のデフォルトの推論ステップ数は 12 です。"
+"``textured=true`` を追加すると、ベースカラーとメタリック・ラフネスのテクスチャを埋め込んだ GLB を生成します。"
+
+#: models/model_abilities/3d.rst:105
+msgid "Web UI preview and downloads"
+msgstr "Web UI でのプレビューとダウンロード"
+
+#: models/model_abilities/3d.rst:107
+msgid ""
+"Open a deployed 3D model under **Running Models**, upload a reference "
+"image, and select **Generate**. Models that support textures offer "
+"**White mesh** and **Textured mesh** under **Mesh output**."
+msgstr ""
+"**実行中のモデル** からデプロイ済みの 3D モデルを開き、参照画像をアップロードして **生成** を選択します。テクスチャ対応モデルでは、"
+" **メッシュ出力** で **白色メッシュ** または **テクスチャ付き** を選べます。"
+
+#: models/model_abilities/3d.rst:111
+msgid ""
+"The result panel previews the GLB. Open **Download** to choose a format. "
+"Each format uses the same generated mesh. Downloads remain available when"
+" the preview cannot load."
+msgstr ""
+"結果パネルに GLB のプレビューが表示されます。 **ダウンロード** "
+"を開き、形式を選択してください。すべての形式で同じ生成済みメッシュを使用します。プレビューを読み込めない場合もダウンロードできます。"
+
+#: models/model_abilities/3d.rst:115
+msgid "**GLB** saves the original GLB bytes."
+msgstr "**GLB** は元の GLB データをそのまま保存します。"
+
+#: models/model_abilities/3d.rst:116
+msgid ""
+"**OBJ** saves an ``.obj`` for an untextured mesh. For a textured mesh, "
+"the ZIP contains the OBJ, its MTL file, and the PNG textures."
+msgstr ""
+"**OBJ** はテクスチャなしのメッシュを ``.obj`` として保存します。テクスチャ付きのメッシュでは、OBJ、対応する MTL "
+"ファイル、PNG テクスチャを含む ZIP を保存します。"
+
+#: models/model_abilities/3d.rst:118
+msgid ""
+"**FBX** saves a binary ``.fbx`` for an untextured mesh. For a textured "
+"mesh, the ZIP contains the FBX and its PNG textures."
+msgstr ""
+"**FBX** はテクスチャなしのメッシュをバイナリ ``.fbx`` として保存します。テクスチャ付きのメッシュでは、FBX と PNG "
+"テクスチャを含む ZIP を保存します。"
+
+#: models/model_abilities/3d.rst:120
+msgid "**STL** saves triangle geometry in a binary ``.stl`` file."
+msgstr "**STL** は三角形のジオメトリをバイナリ ``.stl`` ファイルに保存します。"

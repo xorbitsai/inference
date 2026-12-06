@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Dict, List, Optional, Union
 
 from typing_extensions import TypedDict
 
+from ...core.exceptions import InvalidModelRequestError
 from ...device_utils import (
     get_available_device,
     get_device_preferred_dtype,
@@ -257,7 +258,7 @@ class WhisperModel:
         timestamp_granularities: Optional[List[str]] = None,
     ):
         if not self._model_spec.multilingual:
-            raise RuntimeError(
+            raise InvalidModelRequestError(
                 f"Model {self._model_spec.model_name} is not suitable for translations."
             )
         if prompt is not None:
@@ -332,7 +333,7 @@ class WhisperModel:
         task: str = "transcribe",
     ):
         if task == "translate" and not self._model_spec.multilingual:
-            raise RuntimeError(
+            raise InvalidModelRequestError(
                 f"Model {self._model_spec.model_name} is not suitable for translations."
             )
         if prompt is not None:

@@ -6,6 +6,8 @@ const { transformSync } = require('next/dist/build/swc');
 
 const frontendRoot = path.resolve(__dirname, '..');
 const resolveFilename = Module._resolveFilename;
+// The mesh conversion tests load an ESM-only exporter through native import().
+const preserveDynamicImport = path.basename(process.argv[1] ?? '') === 'mesh-export.test.ts';
 
 Module._resolveFilename = function (request, parent, isMain, options) {
   const resolvedRequest = request.startsWith('@/')
@@ -31,6 +33,7 @@ function compile(module, filename) {
     },
     module: {
       type: 'commonjs',
+      ignoreDynamic: preserveDynamicImport,
     },
   });
 

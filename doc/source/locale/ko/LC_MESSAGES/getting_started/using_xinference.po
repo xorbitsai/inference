@@ -608,3 +608,102 @@ msgstr ""
 "worker에 동일한 ``XOSCAR_AUTH_KEY`` 를 설정하세요. HTTP API 인증은 actor 포트를 보호하지 않으며, 키를"
 " 설정하지 않거나 비워 두면 actor 전송은 인증되지 않습니다. 배포 환경의 네트워크 제어로 actor 포트 접근을 신뢰된 클러스터 "
 "피어로 제한하세요."
+
+#: ../../getting_started/using_xinference.rst:418
+msgid "Start with the Local Assistant"
+msgstr "로컬 어시스턴트와 함께 시작하기"
+
+#: ../../getting_started/using_xinference.rst:418
+msgid "Install an assistant-compatible Xagent build with its bundled web UI and make the ``xagent`` executable available on ``PATH``. The following command starts both services."
+msgstr "웹 UI가 포함된 어시스턴트 호환 Xagent를 설치하고 ``PATH``에서 ``xagent`` 실행 파일을 사용할 수 있게 합니다. 다음 명령으로 두 서비스를 시작합니다."
+
+#: ../../getting_started/using_xinference.rst:418
+msgid "On first use, enter the Xinference administrator credentials in the terminal. For unattended setup, set ``XINFERENCE_ASSISTANT_ADMIN_USERNAME`` and ``XINFERENCE_ASSISTANT_ADMIN_PASSWORD``. The launcher loads the assistant model and configures the Xagent Agent. Open the assistant from the Xinference console when it is ready. Restarting reuses the saved resources."
+msgstr "처음 사용할 때 터미널에 Xinference 관리자 자격 증명을 입력합니다. 무인 설정에는 ``XINFERENCE_ASSISTANT_ADMIN_USERNAME``과 ``XINFERENCE_ASSISTANT_ADMIN_PASSWORD``를 설정합니다. 실행기는 어시스턴트 모델을 로드하고 Xagent 에이전트를 구성합니다. 준비가 완료되면 Xinference 콘솔에서 어시스턴트를 엽니다. 다시 시작하면 저장된 리소스를 재사용합니다."
+
+#: ../../getting_started/using_xinference.rst:418
+msgid "Use ``--assistant-config`` with a YAML file to override the ``model`` launch parameters, ``xagent_executable``, or ``xagent_port``."
+msgstr "YAML 파일과 함께 ``--assistant-config``를 사용하면 ``model``의 실행 매개 변수, ``xagent_executable`` 또는 ``xagent_port``를 변경할 수 있습니다."
+
+#: ../../getting_started/using_xinference.rst:448
+msgid "To provision an existing Xagent, set ``xagent_url`` in the YAML file. Configure its ``XAGENT_XINFERENCE_WIDGET_BINDING_FILE`` to read ``assistant/binding.json`` in ``XINFERENCE_HOME``, and set ``XAGENT_XINFERENCE_WIDGET_MCP_URL`` to the Xinference ``/v1/assistant/mcp`` URL. Set the same secret in ``XAGENT_XINFERENCE_WIDGET_SHARED_SECRET`` on Xagent and ``XINFERENCE_ASSISTANT_SHARED_SECRET`` on Xinference. If Xinference uses a private address, allow its origin and IP in Xagent's model and MCP private endpoint settings."
+msgstr "기존 Xagent를 구성하려면 YAML 파일에서 ``xagent_url``을 설정합니다. Xagent의 ``XAGENT_XINFERENCE_WIDGET_BINDING_FILE``이 ``XINFERENCE_HOME``의 ``assistant/binding.json``을 읽도록 구성하고, ``XAGENT_XINFERENCE_WIDGET_MCP_URL``을 Xinference의 ``/v1/assistant/mcp`` URL로 설정합니다. Xagent의 ``XAGENT_XINFERENCE_WIDGET_SHARED_SECRET``과 Xinference의 ``XINFERENCE_ASSISTANT_SHARED_SECRET``에 같은 비밀 값을 설정합니다. Xinference가 비공개 주소를 사용하면 Xagent의 모델 및 MCP 비공개 엔드포인트 설정에서 해당 오리진과 IP 주소를 허용합니다."
+
+#: ../../source/getting_started/using_xinference.rst:455
+msgid "Set Up the Assistant on Existing Services"
+msgstr "기존 서비스에 어시스턴트 설정하기"
+
+#: ../../source/getting_started/using_xinference.rst:457
+msgid ""
+"For an existing local or distributed Xinference cluster and Xagent "
+"deployment, initialize both administrator accounts first. Configure the "
+"Xinference API and Xagent with the same secret as described in "
+":doc:`environments`. Set ``XINFERENCE_ASSISTANT_BINDING_FILE`` and "
+"``XAGENT_XINFERENCE_WIDGET_BINDING_FILE`` on the respective services. Both "
+"services must be able to read the binding file written by the setup command. "
+"Share its directory when using separate containers or hosts."
+msgstr ""
+"기존 로컬 또는 분산 Xinference 클러스터와 Xagent 배포를 사용하는 경우 먼저 두 관리자 계정을 초기화합니다. "
+":doc:`environments` 에 설명된 대로 Xinference API와 Xagent에 동일한 비밀을 설정합니다. 각 서비스에서 "
+"``XINFERENCE_ASSISTANT_BINDING_FILE`` 과 "
+"``XAGENT_XINFERENCE_WIDGET_BINDING_FILE`` 을 설정합니다. 두 서비스는 설정 명령이 작성한 바인딩 파일을 "
+"읽을 수 있어야 합니다. 별도의 컨테이너나 호스트를 사용하는 경우 해당 디렉터리를 공유합니다."
+
+#: ../../source/getting_started/using_xinference.rst:470
+msgid ""
+"The command configures the model, Agent, and Widget binding and then exits. "
+"Use ``--config`` to provide the same model settings as the local launcher. "
+"Set ``model.worker_ip`` to select a Worker, ``xinference_url`` for the "
+"address Xagent uses to reach Xinference, and ``xagent_widget_url`` when the "
+"Widget has its own public address. Run setup again with the same binding file"
+" and endpoints to reuse the resources."
+msgstr ""
+"이 명령은 모델, 에이전트, 위젯 바인딩을 구성하고 종료됩니다. ``--config`` 로 로컬 런처와 동일한 모델 설정을 제공할 수 "
+"있습니다. 워커를 선택하려면 ``model.worker_ip`` 를, Xagent가 Xinference에 접근할 주소를 지정하려면 "
+"``xinference_url`` 을 설정합니다. 위젯에 별도 공개 주소가 있으면 ``xagent_widget_url`` 을 설정합니다. "
+"같은 바인딩 파일과 엔드포인트로 setup을 다시 실행하면 리소스가 재사용됩니다."
+
+#: getting_started/using_xinference.rst:477
+msgid "After setup, open **System Settings > AI Assistant** as an administrator. The default model is Qwen3.5 0.8B (Q4_K_M). You can also select a running language model that supports tool calling. After Xinference switches to that instance, Xinference stops the dedicated model and pauses its autostart. Switch back to the default to start the dedicated model again. If a reused instance is no longer running, the assistant reports it as unavailable."
+msgstr "설정을 마친 뒤 관리자 계정으로 로그인하고 **시스템 설정 > AI 어시스턴트** 메뉴를 엽니다. 기본 모델은 Qwen3.5 0.8B(Q4_K_M)입니다. 도구 호출을 지원하는 실행 중인 언어 모델도 선택할 수 있습니다. Xinference가 해당 인스턴스로 전환하면 Xinference는 전용 모델을 중지하고 자동 시작을 일시 중지합니다. 기본값으로 돌아가면 전용 모델을 다시 시작합니다. 재사용 중인 인스턴스가 중지되면 어시스턴트가 사용할 수 없다고 표시합니다."
+
+#: ../../getting_started/using_xinference.rst:484
+msgid "Xagent uses the same model endpoint when Xinference switches instances. Set ``model_alias`` in the assistant YAML to change its model ID. ``context_window`` sets the context exposed to Xagent and defaults to the dedicated model's runtime context. A reused instance must support that context per request."
+msgstr "Xinference가 인스턴스를 전환해도 Xagent는 같은 모델 엔드포인트를 사용합니다. 어시스턴트 YAML에서 ``model_alias`` 를 지정하면 모델 ID를 바꿀 수 있습니다. ``context_window`` 는 Xagent에 제공되는 컨텍스트이며 기본값은 전용 모델의 런타임 컨텍스트입니다. 재사용할 인스턴스는 요청당 이 컨텍스트 크기를 지원해야 합니다."
+
+#: getting_started/using_xinference.rst:498
+msgid "If assistant setup or model selection reports an older serving process after a zero-downtime upgrade, relaunch that model with the current Xinference version."
+msgstr "무중단 업그레이드 후 어시스턴트 설정 또는 모델 선택 중에 이전 버전의 모델 프로세스가 표시되면 현재 Xinference 버전으로 해당 모델을 다시 시작하세요."
+
+#: ../../source/getting_started/using_xinference.rst:492
+msgid ""
+"For a regular Xinference startup with advanced authentication, an "
+"administrator can set up the assistant in **System Settings > AI "
+"Assistant**. Run a version of Xagent that supports automatic assistant "
+"setup. If no language model with tool calling is running, click **Load "
+"default model** to launch and select Qwen3.5 0.8B (Q4_K_M). If a compatible "
+"model is already running, select it from the list. Enter the service URLs "
+"and Xagent administrator credentials, then enable the assistant. Xinference "
+"uses the Xagent API to configure the Agent, MCP connector, and signed "
+"Widget. If Xagent has no administrator, Xinference initializes the account "
+"with the submitted credentials. The Xinference URL must be reachable under "
+"Xagent's network policy."
+msgstr ""
+"고급 인증을 켠 상태로 Xinference를 일반 실행한 경우 관리자는 **시스템 설정 > AI 어시스턴트** 에서 어시스턴트를 설정할 "
+"수 있습니다. 어시스턴트 자동 설정을 지원하는 버전의 Xagent를 실행합니다. 도구 호출을 지원하는 언어 모델이 실행 중이 아니면 "
+"**Load default model** 을 클릭하여 Qwen3.5 0.8B(Q4_K_M)를 시작하고 선택합니다. 호환되는 모델이 이미 "
+"실행 중이면 목록에서 선택합니다. 서비스 URL과 Xagent 관리자 자격 증명을 입력한 뒤 어시스턴트를 활성화합니다. "
+"Xinference는 Xagent API를 사용해 에이전트, MCP 커넥터, 서명된 위젯을 구성합니다. Xagent에 관리자가 없으면 "
+"입력한 자격 증명으로 계정을 초기화합니다. Xagent의 네트워크 정책에 따라 Xinference URL에 연결할 수 있어야 합니다."
+
+#: ../../source/getting_started/using_xinference.rst:38
+msgid ""
+"To start Xagent and the dedicated assistant model automatically, use "
+":ref:`assistant_local`."
+msgstr "Xagent와 전용 어시스턴트 모델을 자동으로 시작하려면 :ref:`assistant_local`\\ 을 참고하세요."
+
+#: ../../source/getting_started/using_xinference.rst:433
+msgid ""
+"Xinference automatically launches the dedicated Qwen3.5 0.8B (Q4_K_M) model "
+"when the assistant starts."
+msgstr "어시스턴트를 시작하면 Xinference가 전용 Qwen3.5 0.8B(Q4_K_M) 모델을 자동으로 로드합니다."

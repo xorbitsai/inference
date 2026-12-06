@@ -659,7 +659,7 @@ async def test_mlx_api_accepts_json_string_chat_template_kwargs(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("context", ["not-json", "null", "[]", None, [], True])
+@pytest.mark.parametrize("context", ["not-json", "null", "[]", [], True])
 async def test_mlx_chat_still_rejects_invalid_chat_options(mlx_priority_model, context):
     model, actor = mlx_priority_model
     with pytest.raises(TypeError, match="chat_template_kwargs"):
@@ -678,7 +678,6 @@ async def test_mlx_chat_still_rejects_invalid_chat_options(mlx_priority_model, c
         "not-json",
         "null",
         "[]",
-        None,
         [],
         True,
     ],
@@ -713,3 +712,34 @@ async def test_mlx_completion_capacity_probe_preserves_ignored_chat_options(
     await actor.generate("hello", config)
     model._batch_model.generate.assert_awaited_once()
     assert config == original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["chat", "generate"])
+async def test_mlx_explicit_null_chat_options_match_omission(
+    mlx_priority_model, method
+):
+    import json
+    from unittest.mock import AsyncMock
+
+    model, actor = mlx_priority_model
+    model._batch_model.generate = AsyncMock(
+        return_value=(
+            "ok",
+            {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4},
+        )
+    )
+    null_config = {"max_tokens": 4, "chat_template_kwargs": None}
+    omitted_config = {"max_tokens": 4}
+    # null is a valid value that means unset, so it keeps the normal batch capacity.
+    assert model.get_request_priority_capacity(null_config) == 4
+    assert model.get_request_priority_capacity(omitted_config) == 4
+
+    prompt = [{"role": "user", "content": "hello"}] if method == "chat" else "hello"
+    null_result = await getattr(actor, method)(prompt, dict(null_config))
+    omitted_result = await getattr(actor, method)(prompt, dict(omitted_config))
+
+    calls = model._batch_model.generate.await_args_list
+    assert len(calls) == 2
+    assert calls[0] == calls[1]
+    assert json.loads(null_result)["choices"] == json.loads(omitted_result)["choices"]

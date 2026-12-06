@@ -1,0 +1,272 @@
+# Xinference Enterprise and hosted services.
+# Copyright (C) 2026 Xinference Holdings Pte. Ltd
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-03 22:15+0800\n"
+"PO-Revision-Date: 2026-12-03 18:00+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: ko <LL@li.org>\n"
+"Language: ko\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"Generated-By: Babel 2.18.0\n"
+
+#: ../../source/enterprise.rst:4
+msgid "Enterprise and hosted services"
+msgstr "Enterprise 및 호스팅 서비스"
+
+#: ../../source/enterprise.rst:6
+msgid ""
+"Xinference Enterprise adds active/standby high availability, centralized "
+"security and access governance, and integrated observability to the open-"
+"source inference platform. Deploy it in your own cloud or data center."
+msgstr ""
+"Xinference Enterprise는 오픈 소스 추론 플랫폼에 액티브/스탠바이 고가용성, 중앙 보안 및 접근 권한 관리, 통합 관측 "
+"기능을 추가합니다. 자체 클라우드나 데이터 센터에 배포할 수 있습니다."
+
+#: ../../source/enterprise.rst:10
+msgid ""
+"Enterprise includes the SaaS edition as a delivery option for larger "
+"deployments."
+msgstr "Enterprise에는 대규모 배포를 위한 제공 방식으로 SaaS 버전도 포함됩니다."
+
+#: ../../source/enterprise.rst:13
+msgid "Open source and Enterprise"
+msgstr "오픈 소스와 Enterprise"
+
+#: ../../source/enterprise.rst:22
+msgid "Capability"
+msgstr "기능"
+
+#: ../../source/enterprise.rst:23
+msgid "Open source"
+msgstr "오픈 소스"
+
+#: ../../source/enterprise.rst:24
+msgid "Enterprise"
+msgstr "Enterprise"
+
+#: ../../source/enterprise.rst:25
+msgid "Active/standby control plane and automatic failover"
+msgstr "제어부 액티브/스탠바이 구성 및 자동 장애 조치"
+
+#: ../../source/enterprise.rst:26 ../../source/enterprise.rst:29
+#: ../../source/enterprise.rst:32 ../../source/enterprise.rst:35
+#: ../../source/enterprise.rst:38 ../../source/enterprise.rst:41
+#: ../../source/enterprise.rst:44 ../../source/enterprise.rst:47
+msgid "|not-included|"
+msgstr "|not-included|"
+
+#: ../../source/enterprise.rst:131
+msgid "Not included"
+msgstr "미포함"
+
+#: ../../source/enterprise.rst:27 ../../source/enterprise.rst:30
+#: ../../source/enterprise.rst:33 ../../source/enterprise.rst:36
+#: ../../source/enterprise.rst:39 ../../source/enterprise.rst:42
+#: ../../source/enterprise.rst:45 ../../source/enterprise.rst:48
+#: ../../source/enterprise.rst:50 ../../source/enterprise.rst:51
+#: ../../source/enterprise.rst:53 ../../source/enterprise.rst:54
+#: ../../source/enterprise.rst:56 ../../source/enterprise.rst:57
+#: ../../source/enterprise.rst:59 ../../source/enterprise.rst:60
+#: ../../source/enterprise.rst:62 ../../source/enterprise.rst:63
+msgid "|included|"
+msgstr "|included|"
+
+#: ../../source/enterprise.rst:125
+msgid "Included"
+msgstr "포함"
+
+#: ../../source/enterprise.rst:28
+msgid "Centralized roles and page/API permissions"
+msgstr "역할과 페이지/API 권한 중앙 관리"
+
+#: ../../source/enterprise.rst:31
+msgid "Enterprise SSO and account binding"
+msgstr "기업용 SSO 및 계정 연결"
+
+#: ../../source/enterprise.rst:34
+msgid "Inference tracing and usage analytics console"
+msgstr "추론 추적 및 사용량 분석 콘솔"
+
+#: ../../source/enterprise.rst:37
+msgid "Autoscaling with GPU pools and replica bounds"
+msgstr "자동 확장·축소(GPU 풀／레플리카 수 범위)"
+
+#: ../../source/enterprise.rst:40
+msgid "Multiple database backends"
+msgstr "다양한 데이터베이스 백엔드 지원"
+
+#: ../../source/enterprise.rst:43
+msgid "OpenAI-compatible Batch / Files APIs"
+msgstr "OpenAI 호환 Batch／Files API"
+
+#: ../../source/enterprise.rst:46
+msgid "Fine-tuning jobs and checkpoint resume"
+msgstr "파인튜닝 작업 및 체크포인트 재개"
+
+#: ../../source/enterprise.rst:49
+msgid "Multi-engine, heterogeneous and distributed serving"
+msgstr "다중 엔진／이기종 하드웨어／분산 추론"
+
+#: ../../source/enterprise.rst:52
+msgid "Web UI / CLI / OpenAI-compatible APIs"
+msgstr "Web UI／CLI／OpenAI 호환 API"
+
+#: ../../source/enterprise.rst:55
+msgid "Accounts / API keys / OIDC login"
+msgstr "계정／API 키／OIDC 로그인"
+
+#: ../../source/enterprise.rst:58
+msgid "Metrics / logs / audit / OpenTelemetry export"
+msgstr "지표／로그／감사／OpenTelemetry 내보내기"
+
+#: ../../source/enterprise.rst:61
+msgid "Online manual replica scaling"
+msgstr "온라인 수동 레플리카 증감"
+
+#: ../../source/enterprise.rst:65
+msgid "|included| Included · |not-included| Not included"
+msgstr "|included| 포함 · |not-included| 미포함"
+
+#: ../../source/enterprise.rst:0
+msgid "Scope and deployment requirements"
+msgstr "비교 범위 및 배포 조건"
+
+#: ../../source/enterprise.rst:69
+msgid ""
+"Comparison covers built-in edition features. Model, engine, and hardware "
+"availability depends on the deployment."
+msgstr "각 버전에 내장된 기능을 비교합니다. 지원 모델, 엔진 및 하드웨어는 배포 구성에 따라 다릅니다."
+
+#: ../../source/enterprise.rst:71
+msgid ""
+"Autoscaling is available for supported embedding, reranking, image, video, and"
+" audio model/engine combinations. Configure GPU resources, replica bounds, and"
+" scaling thresholds. The current policy uses automatic placement and one GPU "
+"per replica."
+msgstr ""
+"자동 확장·축소는 지원되는 임베딩, 리랭킹, 이미지, 비디오 및 오디오 모델·엔진 조합에서 사용할 수 있습니다. GPU 리소스, 레플리카 "
+"수의 범위와 확장·축소 임계값을 구성해야 합니다. 현재 정책은 자동 배치를 사용하며 레플리카당 GPU 한 개를 사용합니다."
+
+#: ../../source/enterprise.rst:75
+msgid ""
+"High availability uses active/standby candidates with database-backed leader "
+"election and fencing. Supported running models on healthy Workers can remain "
+"loaded during takeover. Enable it with a shared database and a load balancer "
+"or virtual IP; it does not replay requests or recover a failed Worker."
+msgstr ""
+"고가용성은 액티브/스탠바이 후보 노드와 데이터베이스 기반 리더 선출 및 펜싱을 사용합니다. 인계 중에도 정상 Worker의 지원 모델은 로드"
+" 상태를 유지할 수 있습니다. 공유 데이터베이스와 로드 밸런서 또는 가상 IP를 구성해 활성화합니다. 요청을 재실행하거나 장애 Worker를"
+" 복구하지 않습니다."
+
+#: ../../source/enterprise.rst:80
+msgid ""
+"Enterprise security and access governance combines centrally managed roles, "
+"page/API permissions and SSO account bindings. Monitoring and tracing "
+"connection credentials are encrypted and access is permission-checked."
+msgstr ""
+"Enterprise의 보안 및 접근 권한 관리는 중앙 관리 역할, 페이지/API 권한, SSO 계정 연결을 결합합니다. 모니터링과 추적 "
+"연결의 자격 증명은 암호화하여 저장하며 접근 시 권한을 확인합니다."
+
+#: ../../source/enterprise.rst:84
+msgid ""
+"Integrated observability adds an inference trace browser and dashboards for "
+"request latency, errors and reported token usage. Configure the supported "
+"monitoring and tracing integrations to enable these views."
+msgstr ""
+"통합 관측 기능은 추론 추적 조회와 요청 지연, 오류 및 보고된 토큰 사용량 대시보드를 제공합니다. 이 화면을 사용하려면 지원되는 모니터링 "
+"및 추적 연동을 구성해야 합니다."
+
+#: ../../source/enterprise.rst:88
+msgid ""
+"Fine-tuning requires a separately configured training environment on selected "
+"Workers. Supported training methods and hardware depend on the deployment. "
+"Enterprise extensions require a commercial license."
+msgstr ""
+"파인튜닝에는 선택한 Worker에 별도로 구성된 학습 환경이 필요합니다. 지원 학습 방법과 하드웨어는 배포에 따라 다릅니다. "
+"Enterprise 확장에는 상용 라이선스가 필요합니다."
+
+#: ../../source/enterprise.rst:93
+msgid "Hosted inference services"
+msgstr "호스팅 추론 서비스"
+
+#: ../../source/enterprise.rst:95
+msgid ""
+"Use the Xinference Model API for LLMs, embeddings, OCR/document parsing, and"
+" video generation without operating inference infrastructure. The following "
+"services have different operators and hosting locations."
+msgstr ""
+"Xinference Model API로 추론 인프라를 직접 운영하지 않고 LLM, 임베딩, OCR/문서 분석, 동영상 생성을 사용할 수 "
+"있습니다. 다음 서비스는 운영 주체와 호스팅 지역이 다릅니다."
+
+#: ../../source/enterprise.rst:104
+msgid "Service"
+msgstr "서비스"
+
+#: ../../source/enterprise.rst:105
+msgid "Operator"
+msgstr "운영 주체"
+
+#: ../../source/enterprise.rst:106
+msgid "Hosting location"
+msgstr "호스팅 지역"
+
+#: ../../source/enterprise.rst:107
+msgid "`Xinference Model API <https://cloud.xinference.co/en/hosted-models>`_"
+msgstr "`Xinference Model API <https://cloud.xinference.co/en/hosted-models>`_"
+
+#: ../../source/enterprise.rst:108
+msgid "Operated by the Xinference team."
+msgstr "Xinference 팀이 직접 운영합니다."
+
+#: ../../source/enterprise.rst:109
+msgid "Australia"
+msgstr "호주"
+
+#: ../../source/enterprise.rst:110
+msgid "`Tuas AI <https://tuas.ai>`_"
+msgstr "`Tuas AI <https://tuas.ai>`_"
+
+#: ../../source/enterprise.rst:111
+msgid "Operated and managed by Tuas AI, powered by Xinference."
+msgstr "Tuas AI가 운영·관리하며 Xinference가 기술 기반을 제공합니다(powered by Xinference)."
+
+#: ../../source/enterprise.rst:112
+msgid "Singapore"
+msgstr "싱가포르"
+
+#: ../../source/enterprise.rst:114
+msgid ""
+"Xinference Cloud also offers managed dedicated deployments. Contact the "
+"Xinference team to discuss a dedicated deployment and its hosting location."
+msgstr "Xinference Cloud는 관리형 전용 배포도 제공합니다. 전용 배포와 호스팅 지역은 Xinference 팀에 문의하세요."
+
+#: ../../source/enterprise.rst:118
+msgid "Contact"
+msgstr "문의"
+
+#: ../../source/enterprise.rst:120
+msgid ""
+"`Enterprise enquiry form "
+"<https://docs.google.com/forms/d/e/1FAIpQLSf3f_G6aayz27RMiY8XI2XYXimhlH7H4GpktP6Qq1_7e9VFmQ/viewform>`_"
+msgstr ""
+"`Enterprise 문의 양식 "
+"<https://docs.google.com/forms/d/e/1FAIpQLSf3f_G6aayz27RMiY8XI2XYXimhlH7H4GpktP6Qq1_7e9VFmQ/viewform>`_"
+
+#: ../../source/enterprise.rst:122
+msgid ""
+"For Enterprise licensing, deployment options, and support, visit the "
+"`Enterprise overview <https://xinference.co/enterprise.html>`_ or email "
+"`info@xinference.co <mailto:info@xinference.co>`_. For the Singapore-hosted "
+"service, contact `Tuas AI <https://tuas.ai>`_."
+msgstr ""
+"Enterprise 라이선스, 배포 옵션 및 지원은 `Enterprise 소개 "
+"<https://xinference.co/enterprise.html>`_ 또는 `info@xinference.co "
+"<mailto:info@xinference.co>`_ 를 이용하세요. 싱가포르 호스팅 서비스는 `Tuas AI "
+"<https://tuas.ai>`_ 에 문의하세요."

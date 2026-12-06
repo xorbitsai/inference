@@ -1,0 +1,15 @@
+.. _models_builtin_{{ model_name|lower }}:
+
+{{ model_name }}
+{{ "=" * ([model_name|length, 8] | max) }}
+
+- **Model name** ``{{ model_name }}``
+- **Model family** ``{{ model_family }}``
+- **Abilities** ``{{ model_ability|join(', ') }}``
+{% if model_src.huggingface -%}
+- **Hugging Face model ID** ``{{ model_src.huggingface.model_id }}``
+{% endif -%}
+{% if model_src.modelscope -%}
+- **ModelScope model ID** ``{{ model_src.modelscope.model_id }}``
+{% endif %}
+See :ref:`3d` for launch and inference examples.

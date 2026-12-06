@@ -24,11 +24,7 @@ from ....utils import dependency_import_guard
 from ...scheduler.request import InferenceRequest
 from ..core import chat_context_var
 from ..llm_family import LLMFamilyV2, LLMSpecV1, register_transformer
-from ..utils import (
-    GLM4_TOOL_CALL_FAMILY,
-    generate_chat_completion,
-    generate_completion_chunk,
-)
+from ..utils import generate_chat_completion, generate_completion_chunk
 from .core import PytorchChatModel, PytorchModelConfig, register_non_default_model
 
 logger = logging.getLogger(__name__)
@@ -98,15 +94,12 @@ class ChatglmPytorchChatModel(PytorchChatModel):
 
     def _handle_tools(self, messages, generate_config):
         """Convert openai tools to ChatGLM tools."""
-        if self.model_family.model_name not in GLM4_TOOL_CALL_FAMILY:
+        if generate_config is None or generate_config.get("tools") is None:
             return None
-        if generate_config is None:
-            return None
-        tools = generate_config.pop("tools", None)
-        if tools is None:
+        if self.model_family.chat_tool_parser_group != "glm4":
             return None
         # Convert an iterable to a list
-        tools = list(tools)
+        tools = list(generate_config.pop("tools"))
         tool_choice = generate_config.pop("tool_choice", "none")
         messages[:] = self._process_messages(
             messages, tools=tools, tool_choice=tool_choice

@@ -25,13 +25,15 @@ import sys
 import threading
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Dict, Mapping, MutableMapping, Optional
+from typing import Any, Dict, Mapping, MutableMapping, Optional, Tuple
 
 from .system_settings_store import (
+    MAX_SETTINGS_INT,
     SYSTEM_SETTINGS_VERSION,
     get_system_settings_file_lock,
     load_system_settings_document,
     load_system_settings_document_for_update,
+    lock_system_settings_document,
     write_or_remove_system_settings_document,
     write_system_settings_document,
 )
@@ -40,6 +42,7 @@ logger = logging.getLogger(__name__)
 
 SECRET_MASK = "********"
 OTEL_PROTOCOLS = {"http/protobuf", "grpc"}
+MAX_OTEL_SETTING_INT = MAX_SETTINGS_INT
 
 ENV_ENABLE_OTEL = "XINFERENCE_ENABLE_OTEL"
 ENV_OTLP_BASE_ENDPOINT = "XINFERENCE_OTLP_BASE_ENDPOINT"
@@ -54,6 +57,23 @@ ENV_OTEL_MAX_EXPORT_BATCH_SIZE = "XINFERENCE_OTEL_MAX_EXPORT_BATCH_SIZE"
 ENV_OTEL_METRIC_EXPORT_INTERVAL = "XINFERENCE_OTEL_METRIC_EXPORT_INTERVAL"
 ENV_OTEL_BATCH_EXPORT_TIMEOUT = "XINFERENCE_OTEL_BATCH_EXPORT_TIMEOUT"
 ENV_OTEL_METRIC_EXPORT_TIMEOUT = "XINFERENCE_OTEL_METRIC_EXPORT_TIMEOUT"
+
+_OTEL_INT_ENV = {
+    "otel_batch_export_schedule_delay": ENV_OTEL_BATCH_EXPORT_SCHEDULE_DELAY,
+    "otel_max_queue_size": ENV_OTEL_MAX_QUEUE_SIZE,
+    "otel_max_export_batch_size": ENV_OTEL_MAX_EXPORT_BATCH_SIZE,
+    "otel_metric_export_interval": ENV_OTEL_METRIC_EXPORT_INTERVAL,
+    "otel_batch_export_timeout": ENV_OTEL_BATCH_EXPORT_TIMEOUT,
+    "otel_metric_export_timeout": ENV_OTEL_METRIC_EXPORT_TIMEOUT,
+}
+
+
+def _is_oversized_otel_int(value: object) -> bool:
+    return isinstance(value, int) and value > MAX_OTEL_SETTING_INT
+
+
+def has_oversized_otel_ints(settings: Mapping[str, Any]) -> bool:
+    return any(_is_oversized_otel_int(settings.get(field)) for field in _OTEL_INT_ENV)
 
 
 @dataclass(frozen=True)
@@ -126,17 +146,12 @@ class OpenTelemetrySettings:
             )
 
         positive_ints: Dict[str, int] = {}
-        for field in (
-            "otel_batch_export_schedule_delay",
-            "otel_max_queue_size",
-            "otel_max_export_batch_size",
-            "otel_metric_export_interval",
-            "otel_batch_export_timeout",
-            "otel_metric_export_timeout",
-        ):
+        for field in _OTEL_INT_ENV:
             value = data[field]
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"{field} must be an integer greater than 0")
+            if _is_oversized_otel_int(value):
+                raise ValueError(f"{field} must not exceed {MAX_OTEL_SETTING_INT}")
             positive_ints[field] = value
 
         if (
@@ -172,9 +187,11 @@ class ObservabilitySettings:
 
     @property
     def revision(self) -> str:
-        return hashlib.sha256(
-            json.dumps(self.to_dict(), sort_keys=True).encode()
-        ).hexdigest()
+        return self.revision_for(self.to_dict())
+
+    @staticmethod
+    def revision_for(data: Dict[str, Any]) -> str:
+        return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
     def to_dict(self) -> Dict[str, Any]:
         return {"opentelemetry": self.opentelemetry.to_dict()}
@@ -328,7 +345,13 @@ class ObservabilitySettingsStore:
         return default
 
     @staticmethod
-    def _parse_positive_int(environ: Mapping[str, str], name: str, default: int) -> int:
+    def _parse_positive_int(
+        environ: Mapping[str, str],
+        name: str,
+        default: int,
+        *,
+        minimum_if_oversized: int = 1,
+    ) -> int:
         raw = environ.get(name)
         if raw is None or raw == "":
             return default
@@ -337,10 +360,12 @@ class ObservabilitySettingsStore:
         except (TypeError, ValueError):
             logger.warning("Invalid %s value; using default %s", name, default)
             return default
-        if value < 1:
-            logger.warning("Invalid %s value; using default %s", name, default)
-            return default
-        return value
+        if _is_oversized_otel_int(value):
+            default = max(default, minimum_if_oversized)
+        elif value >= 1:
+            return value
+        logger.warning("Invalid %s value; using %s", name, default)
+        return default
 
     @staticmethod
     def _parse_sampling_rate(
@@ -375,9 +400,14 @@ class ObservabilitySettingsStore:
             )
             protocol = "http/protobuf"
 
-        max_queue_size = cls._parse_positive_int(environ, ENV_OTEL_MAX_QUEUE_SIZE, 2048)
         max_export_batch_size = cls._parse_positive_int(
             environ, ENV_OTEL_MAX_EXPORT_BATCH_SIZE, 512
+        )
+        max_queue_size = cls._parse_positive_int(
+            environ,
+            ENV_OTEL_MAX_QUEUE_SIZE,
+            2048,
+            minimum_if_oversized=max_export_batch_size,
         )
         if max_export_batch_size > max_queue_size:
             max_export_batch_size = min(512, max_queue_size)
@@ -419,6 +449,68 @@ class ObservabilitySettingsStore:
             ),
         )
 
+    @classmethod
+    def startup_from_host(
+        cls,
+        data: Mapping[str, Any],
+        *,
+        startup: Optional[ObservabilitySettings] = None,
+    ) -> ObservabilitySettings:
+        """Normalize a Host snapshot, using defaults for a startup baseline itself."""
+        runtime, _ = cls.repair_host_snapshot(data, startup=startup)
+        return runtime
+
+    @classmethod
+    def repair_host_snapshot(
+        cls,
+        data: Mapping[str, Any],
+        *,
+        startup: Optional[ObservabilitySettings] = None,
+        inherited_environment: Optional[Mapping[str, str]] = None,
+    ) -> Tuple[ObservabilitySettings, Optional[str]]:
+        """Return repaired settings and the saved revision if the repair matches GET."""
+        settings = data.get("opentelemetry")
+        if not isinstance(settings, Mapping) or not has_oversized_otel_ints(settings):
+            return ObservabilitySettings.from_dict(data), None
+
+        baseline = startup or cls._settings_from_environment(
+            inherited_environment or {}
+        )
+        repaired = {
+            **data,
+            "opentelemetry": cls._replace_oversized_ints(
+                settings, baseline.opentelemetry
+            ),
+        }
+        runtime = ObservabilitySettings.from_dict(repaired)
+        # A legacy Host may have applied previously saved values before
+        # capturing the inherited environment.
+        if startup is None or runtime.to_dict() != repaired:
+            return runtime, None
+        return runtime, ObservabilitySettings.revision_for(dict(data))
+
+    def replace_oversized_ints(self, settings: Mapping[str, Any]) -> Dict[str, Any]:
+        """Use startup values for oversized integers from saved or hosted settings."""
+        return self._replace_oversized_ints(settings, self._startup.opentelemetry)
+
+    @staticmethod
+    def _replace_oversized_ints(
+        settings: Mapping[str, Any], startup: OpenTelemetrySettings
+    ) -> Dict[str, Any]:
+        replacements = {
+            field: getattr(startup, field)
+            for field in _OTEL_INT_ENV
+            if _is_oversized_otel_int(settings.get(field))
+        }
+        # Keep the other saved field when a replacement would break the ordering.
+        queue = "otel_max_queue_size"
+        batch = "otel_max_export_batch_size"
+        if queue in replacements and batch not in replacements:
+            replacements[queue] = max(replacements[queue], settings[batch])
+        elif batch in replacements and queue not in replacements:
+            replacements[batch] = min(replacements[batch], settings[queue])
+        return {**settings, **replacements}
+
     def _load_saved(self) -> Optional[ObservabilitySettings]:
         if not self._path.is_file():
             return None
@@ -445,7 +537,9 @@ class ObservabilitySettingsStore:
                 )
             startup_settings.update(saved)
             return ObservabilitySettings(
-                opentelemetry=OpenTelemetrySettings.from_dict(startup_settings)
+                opentelemetry=OpenTelemetrySettings.from_dict(
+                    self.replace_oversized_ints(startup_settings)
+                )
             )
         except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
             logger.warning(
@@ -501,11 +595,13 @@ class ObservabilitySettingsStore:
         if not isinstance(incoming_key, str):
             raise ValueError("otlp_api_key must be a string")
 
-        with self._lock:
+        with self._lock, lock_system_settings_document(self._path):
+            incoming_key = incoming_key.strip()
             full_opentelemetry = dict(incoming_opentelemetry)
+            # A client may send back a mask from before the last key rotation.
             full_opentelemetry["otlp_api_key"] = (
                 self._current.opentelemetry.otlp_api_key
-                if "*" in incoming_key
+                if incoming_key == SECRET_MASK or incoming_key[4:-4] == SECRET_MASK
                 else incoming_key
             )
             settings = ObservabilitySettings.from_dict(
@@ -517,7 +613,7 @@ class ObservabilitySettingsStore:
             return self.public_dict(settings)
 
     def reset(self) -> Dict[str, Any]:
-        with self._lock:
+        with self._lock, lock_system_settings_document(self._path):
             try:
                 payload = load_system_settings_document(self._path)
             except (OSError, ValueError, TypeError, json.JSONDecodeError):

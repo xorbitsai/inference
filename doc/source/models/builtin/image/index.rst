@@ -73,11 +73,21 @@ The following is a list of built-in image models in Xinference:
 
    krea-2-turbo
 
+   lightonocr-3-0.8b
+
+   lightonocr-3-1b
+
+   lightonocr-3-4b
+
    mineru2.5
 
    ming-image-0.1-design
 
    ming-image-0.1-design-layer
+
+   ming-image-0.2-design
+
+   ming-image-0.2-design-layer
 
    minicpm-ocr-1.0
 
@@ -89,6 +99,10 @@ The following is a list of built-in image models in Xinference:
 
    navidc-ocr
 
+   ocria-1
+
+   ocria-nano-1
+
    ovisocr2
 
    ovisocr3
@@ -97,6 +111,8 @@ The following is a list of built-in image models in Xinference:
   
    paddleocr-vl-1.6
   
+   paddleocr-vl-1.8
+
    qwen-image
   
    qwen-image-2.1
@@ -127,6 +143,12 @@ The following is a list of built-in image models in Xinference:
   
    sensenova-u1.5-8b-mot
   
+   sensenova-u1.6-8b-mot
+
+   sensenova-u1.6-8b-mot-gguf
+
+   sensenova-u1.6-8b-mot-native
+
    stable-diffusion-2-inpainting
   
    stable-diffusion-inpainting

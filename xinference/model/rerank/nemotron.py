@@ -19,7 +19,9 @@ from io import BytesIO
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from packaging.version import Version
+from urllib3.exceptions import HTTPError
 
+from ...core.exceptions import InvalidModelRequestError
 from ..llm import media
 from ..utils import check_dependency_available, virtual_env_allows_missing_engine
 
@@ -72,22 +74,30 @@ def nemotron_content(value: Any, *, query: bool = False) -> List[Dict[str, Any]]
             if any(
                 key in value for key in ("video", "video_url", "audio", "audio_url")
             ):
-                raise ValueError(
+                raise InvalidModelRequestError(
                     "Nemotron reranker supports only text and image documents"
                 )
     else:
-        raise ValueError("Nemotron reranker inputs must be strings or dictionaries")
+        raise InvalidModelRequestError(
+            "Nemotron reranker inputs must be strings or dictionaries"
+        )
     if not isinstance(content, list) or not content:
-        raise ValueError("Nemotron reranker content must be a non-empty list")
+        raise InvalidModelRequestError(
+            "Nemotron reranker content must be a non-empty list"
+        )
     normalized = []
     images = 0
     for block in content:
         if not isinstance(block, dict):
-            raise ValueError("Nemotron reranker content items must be dictionaries")
+            raise InvalidModelRequestError(
+                "Nemotron reranker content items must be dictionaries"
+            )
         kind = block.get("type")
         if kind == "text":
             if not isinstance(block.get("text"), str):
-                raise ValueError("Nemotron reranker text must be a string")
+                raise InvalidModelRequestError(
+                    "Nemotron reranker text must be a string"
+                )
             normalized.append({"type": "text", "text": block["text"]})
         elif kind in ("image", "image_url") and not query:
             image = block.get(kind)
@@ -96,17 +106,19 @@ def nemotron_content(value: Any, *, query: bool = False) -> List[Dict[str, Any]]
             if not isinstance(image, str) or not image.startswith(
                 ("http://", "https://", "data:image/")
             ):
-                raise ValueError(
+                raise InvalidModelRequestError(
                     "Nemotron reranker image must be an image URL or data URL"
                 )
             images += 1
             normalized.append({"type": "image", "image": image})
         else:
-            raise ValueError(
+            raise InvalidModelRequestError(
                 "Nemotron reranker requires text queries and text/image documents"
             )
     if images > 1:
-        raise ValueError("Nemotron reranker supports at most one image per document")
+        raise InvalidModelRequestError(
+            "Nemotron reranker supports at most one image per document"
+        )
     return normalized
 
 
@@ -124,9 +136,20 @@ def _prepare_document(document: Any) -> _PreparedDocument:
         if block["type"] == "image":
             from PIL import Image, ImageOps
 
-            data = media.load_media_bytes(block["image"])
-            with Image.open(BytesIO(data)) as image:
-                block["image"] = ImageOps.exif_transpose(image).convert("RGB")
+            try:
+                data = media.load_media_bytes(block["image"])
+                with Image.open(BytesIO(data)) as image:
+                    block["image"] = ImageOps.exif_transpose(image).convert("RGB")
+            except (
+                HTTPError,
+                OSError,
+                SyntaxError,
+                ValueError,
+                Image.DecompressionBombError,
+            ) as exc:
+                raise InvalidModelRequestError(
+                    f"Cannot load Nemotron reranker image: {exc}"
+                ) from exc
     return _PreparedDocument(document, content)
 
 
@@ -134,8 +157,7 @@ def prepare_nemotron_request(
     documents: List[Any], query: Any
 ) -> List[_PreparedDocument]:
     """Prepare one request before adding any of its documents to a batch."""
-    if documents:
-        nemotron_content(query, query=True)
+    nemotron_content(query, query=True)
     return [_prepare_document(document) for document in documents]
 
 

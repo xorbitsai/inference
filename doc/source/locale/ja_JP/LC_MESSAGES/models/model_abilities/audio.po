@@ -152,3 +152,48 @@ msgstr ""
 "ウェイトが必要です。Xinference では、これらをこのチェックポイント用のエンジンとして登録していません。指示構文の詳細は `上流のモデルカード "
 "<https://huggingface.co/dots-studio/dots.tts.edit>`_ と `ランタイムの使用例 "
 "<https://github.com/studio-dots-ai/dots.tts>`_ を参照してください。"
+
+#: ../../source/models/model_abilities/audio.rst:73
+msgid ":ref:`MOSS-Transcribe-Diarize <models_builtin_moss-transcribe-diarize>`"
+msgstr ""
+":ref:`MOSS-Transcribe-Diarize <models_builtin_moss-transcribe-diarize>`"
+
+#: ../../source/models/model_abilities/audio.rst:278
+msgid "Speaker diarization with MOSS-Transcribe-Diarize"
+msgstr "MOSS-Transcribe-Diarize による話者ダイアライゼーション"
+
+#: ../../source/models/model_abilities/audio.rst:280
+msgid ""
+"MOSS-Transcribe-Diarize defaults to ``transformers``. Linux workers with "
+"NVIDIA GPUs can also launch it with ``--model-engine vLLM`` or ``--model-"
+"engine SGLang-Omni``. Use an isolated model virtual environment for the "
+"engine dependencies. SGLang-Omni 0.2.0 targets CUDA 13 and Python 3.11–3.12. "
+"The bundled vLLM 0.34.0 configuration uses CUDA 13 wheels and requires Python"
+" 3.11 or later. Transformers and vLLM use FFmpeg to decode uploaded audio. On"
+" Linux ARM64, installing SGLang-Omni from PyPI requires OpenFst 1.8.3 "
+"development files to build its pinned Pynini dependency."
+msgstr ""
+"MOSS-Transcribe-Diarize の既定エンジンは ``transformers`` です。NVIDIA GPU を搭載した Linux "
+"ワーカーでは、``--model-engine vLLM`` または ``--model-engine SGLang-Omni`` "
+"でも起動できます。エンジンの依存関係はモデル専用の仮想環境にインストールしてください。SGLang-Omni 0.2.0 は CUDA 13 と "
+"Python 3.11–3.12 を対象としています。同梱の vLLM 0.34.0 設定では CUDA 13 向けの wheel を使用し、Python"
+" 3.11 以降が必要です。Transformers と vLLM は、アップロードされた音声のデコードに FFmpeg を使います。Linux "
+"ARM64 で SGLang-Omni を PyPI からインストールする場合は、指定バージョンの Pynini のビルドに OpenFst 1.8.3 "
+"の開発用ファイルが必要です。"
+
+#: ../../source/models/model_abilities/audio.rst:289
+msgid ""
+"All three engines use the same transcription response. The default "
+"``response_format=json`` returns the transcript in ``text``. Use "
+"``response_format=diarized_json`` for speaker-labeled ``segments``. Each "
+"segment includes ``id``, ``type``, ``start`` and ``end`` in seconds, "
+"``text``, and an anonymous ``speaker`` label such as ``S01``."
+msgstr ""
+"3 つのエンジンは同じ形式で応答します。既定の ``response_format=json`` は文字起こしを ``text`` "
+"に返します。話者ラベル付きの ``segments`` を取得するには ``response_format=diarized_json`` "
+"を指定します。各セグメントには ``id``、``type``、秒単位の ``start`` と ``end``、``text``、および ``S01``"
+" などの匿名話者ラベル ``speaker`` が含まれます。"
+
+#: ../../source/models/model_abilities/audio.rst:368
+msgid "A model that cannot translate, such as an English-only Whisper model (``*.en``) or a speech recognition model without a translation task, rejects the request with HTTP 400 and a ``detail`` message. Use the Transcription API with these models."
+msgstr "英語専用の Whisper モデル（``*.en``）や翻訳タスクを持たない音声認識モデルなど、翻訳できないモデルは HTTP 400 と ``detail`` メッセージでリクエストを拒否します。これらのモデルでは Transcription API を使用してください。"

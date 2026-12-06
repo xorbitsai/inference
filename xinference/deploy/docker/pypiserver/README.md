@@ -21,6 +21,10 @@ remote references before attempting egress. Preinstall those exact source
 revisions in a custom runtime image when the corresponding model is needed
 air-gapped.
 
+For MiniCPM5-15B-A2.5B, the bundled mirror supports the Transformers recipe.
+Its vLLM recipe needs the CUDA 13.2 nightly wheel page, and its SGLang recipe
+needs a GitHub source ZIP. Both recipes require online virtualenv installation.
+
 ## How the build works
 
 1. **`generate_package_lists.py`** loads `ENGINE_VIRTUALENV_PACKAGES` and the
@@ -33,6 +37,9 @@ air-gapped.
    other non-wheel direct references, such as source archives.
    Audio8-TTS's SGLang-Omni dependencies are omitted from the mirror while
    that model path requires a remote source archive.
+   Recipes that declare online-only installation are listed in
+   `manifest.json` under `online_only_model_engines` with the reason for
+   each exclusion.
    Runtime venvs select only the dependencies for the launched model and format.
    Known integrations awaiting an upstream release are explicitly recorded in
    `manifest.json` as `deferred_model_pins`. Preflight checks these requirements
@@ -47,10 +54,15 @@ air-gapped.
    direct wheel URLs are downloaded with their dependencies, and sdist-only
    downloads are built into wheels. Unsupported direct references are recorded
    and skipped by the downloader.
+   Hash mismatches are retried with pip's cache disabled, up to three attempts
+   in total. Persistent hash mismatches fail the build. Source archive fallbacks
+   preserve requested extras when fetching the built wheel's dependencies,
+   including when the same base wheel is already in the mirror.
 3. **`selfcheck.py`** (a dedicated build stage) re-resolves every
    shared runtime constraint, index-compatible engine set, pin and direct wheel
    against the baked mirror alone (`--disable-fallback`). The selfcheck server
-   caches package directory entries and file digests across resolver requests.
+   caches package directory entries and file digests across resolver requests
+   and uses polling to keep read-only file access from invalidating the cache.
    Any resolution gap fails the image build. The selfcheck reports Git and
    non-wheel direct references as unsupported.
 
@@ -63,7 +75,7 @@ multiple versions, and any sdists that could not be built into wheels).
 PRs run a lightweight dependency preflight for Linux amd64 and arm64 on Python
 3.12. The release workflow runs the same gate before starting Docker builds.
 It fetches only Simple API index metadata, checks version ranges, Requires-Python
-and wheel Python/architecture tags for the same manylinux 2.34 target as the
+and wheel Python/architecture tags for the same manylinux 2.35 target as the
 build, and accepts published sdists. The CUDA index comes from each manifest;
 a regression test keeps the default Python target aligned with the Dockerfile.
 It does not download artifacts, install engines or build images. Index request errors fail
@@ -77,7 +89,8 @@ image build and offline selfcheck remain required for releases.
 Run the same quick check from the repository root:
 
 ```bash
-python -m pip install pydantic packaging orjson pytest
+python -m pip install pydantic packaging orjson pytest \
+  'pypiserver[cache]==2.3.2' watchdog==7.1.1
 python -m pytest -q --confcutdir=xinference/deploy/docker/pypiserver/tests \
   xinference/deploy/docker/pypiserver/tests
 for arch in amd64 arm64; do

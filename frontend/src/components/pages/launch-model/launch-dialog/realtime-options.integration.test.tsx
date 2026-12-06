@@ -285,8 +285,8 @@ describe('Web UI structured parameter submission', () => {
     serverHistory = [];
     globalThis.setInterval = (() => {
       intervals += 1;
-      return 1 as unknown as ReturnType<typeof setInterval>;
-    }) as typeof setInterval;
+      return 1;
+    }) as unknown as typeof setInterval;
     globalThis.clearInterval = (() => {}) as typeof clearInterval;
     toast.error = ((message: unknown) => {
       errors.push(String(message));
@@ -390,7 +390,7 @@ describe('Web UI structured parameter submission', () => {
     it(`keeps rendering and sends no launch request for ${JSON.stringify(value)}`, async () => {
       await setOptions(value);
       assert.ok(document.querySelector('form'));
-      assert.deepEqual(errors, []); // No errors while typing / comparing history.
+      assert.equal(errors.length, 0); // No errors while typing / comparing history.
       await submit();
       assert.equal(posts.length, 0);
       assert.equal(intervals, 0);

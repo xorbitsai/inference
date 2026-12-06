@@ -331,6 +331,21 @@ The following is a list of built-in LLM in Xinference:
      - 262144
      - Hy-MT2-7B is a dense multilingual translation model from Tencent Hunyuan, supporting 33 languages with balanced performance for general-purpose high-quality translation.
 
+   * - :ref:`hy-mt3-1.8b <models_llm_hy-mt3-1.8b>`
+     - chat
+     - 8192
+     - Hy-MT3-1.8B is a lightweight dense multilingual translation model from Tencent Hunyuan. It supports 102 languages and follows translation instructions.
+
+   * - :ref:`hy-mt3-30b-a3b <models_llm_hy-mt3-30b-a3b>`
+     - chat
+     - 8192
+     - Hy-MT3-30B-A3B is a mixture-of-experts multilingual translation model from Tencent Hunyuan. It supports 102 languages and follows translation instructions.
+
+   * - :ref:`hy-mt3-7b <models_llm_hy-mt3-7b>`
+     - chat
+     - 8192
+     - Hy-MT3-7B is a dense multilingual translation model from Tencent Hunyuan. It supports 102 languages and follows translation instructions.
+
    * - :ref:`internlm3-instruct <models_llm_internlm3-instruct>`
      - chat, tools
      - 32768
@@ -480,6 +495,11 @@ The following is a list of built-in LLM in Xinference:
      - chat
      - 32768
      - MiniCPM4 series are highly efficient large language models (LLMs) designed explicitly for end-side devices, which achieves this efficiency through systematic innovation in four key dimensions: model architecture, training data, training algorithms, and inference systems.
+
+   * - :ref:`minicpm5-15b-a2.5b <models_llm_minicpm5-15b-a2.5b>`
+     - chat, reasoning, hybrid, tools
+     - 524288
+     - MiniCPM5-15B-A2.5B is a text mixture-of-experts model with 15 billion total parameters and 2.5 billion active parameters per token. It supports configurable thinking and XML-style tool calls.
 
    * - :ref:`minicpm5-1b <models_llm_minicpm5-1b>`
      - chat, reasoning, hybrid, tools
@@ -761,6 +781,11 @@ The following is a list of built-in LLM in Xinference:
      - 262144
      - Qwen3.8-2.4T-A95B is a text-only Mixture-of-Experts model with 2.4 trillion total parameters and 95 billion activated parameters, designed for coding, research, professional work, and long-horizon agentic tasks.
 
+   * - :ref:`qwen4-35b-a3b <models_llm_qwen4-35b-a3b>`
+     - chat, vision, tools, reasoning, hybrid
+     - 1048576
+     - Qwen4-35B-A3B is a multimodal mixture-of-experts model with 35B main-model parameters, 3B active per token, a 20B n-gram embedding table, and a 2B multi-token prediction module. It supports tool calling and configurable reasoning.
+
    * - :ref:`qwenlong-l1 <models_llm_qwenlong-l1>`
      - chat
      - 32768
@@ -997,6 +1022,12 @@ The following is a list of built-in LLM in Xinference:
   
    hy-mt2-7b
   
+   hy-mt3-1.8b
+
+   hy-mt3-30b-a3b
+
+   hy-mt3-7b
+
    internlm3-instruct
   
    internvl3
@@ -1057,6 +1088,8 @@ The following is a list of built-in LLM in Xinference:
   
    minicpm4
   
+   minicpm5-15b-a2.5b
+
    minicpm5-1b
   
    minimax-m2
@@ -1168,6 +1201,7 @@ The following is a list of built-in LLM in Xinference:
   
    qwen3.8-max
   
+   qwen4-35b-a3b
    qwenlong-l1
   
    qwq-32b

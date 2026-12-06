@@ -19,6 +19,9 @@ import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
 
 from xinference.core.system_settings_store import SystemSettingsStore
 
@@ -60,6 +63,48 @@ def test_defaults_without_saved_file(tmp_path):
         "hub_detect_timeout": 3.0,
         "model_download_workers": 2,
     }
+
+
+def test_assistant_write_serializes_with_download_settings_across_processes(
+    tmp_path, monkeypatch
+):
+    from xinference.core import system_settings_store
+
+    path = tmp_path / "system-settings.json"
+    store = SystemSettingsStore(str(path), environ={})
+    write_document = system_settings_store.write_system_settings_document
+    with subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import sys; from pathlib import Path; "
+            "from xinference.core.assistant_settings import update_assistant_preferences; "
+            "print('ready', flush=True); input(); "
+            "update_assistant_preferences(Path(sys.argv[1]), enabled=False)",
+            str(path),
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as worker:
+        assert worker.stdin is not None and worker.stdout is not None
+        assert worker.stdout.readline().strip() == "ready"
+
+        def write(path, document):
+            worker.stdin.write("\n")
+            worker.stdin.flush()
+            with pytest.raises(subprocess.TimeoutExpired):
+                worker.wait(timeout=0.5)
+            write_document(path, document)
+
+        monkeypatch.setattr(
+            system_settings_store, "write_system_settings_document", write
+        )
+        store.save_public({**store.get_public(), "model_download_workers": 5})
+        assert worker.wait(timeout=10) == 0
+    saved = json.loads(path.read_text())
+    assert saved["assistant"] == {"enabled": False}
+    assert saved["settings"]["model_download_workers"] == 5
 
 
 def test_startup_baseline_uses_environment(tmp_path):
@@ -341,6 +386,65 @@ def test_invalid_saved_file_falls_back_to_startup(tmp_path):
     )
 
     assert store.get().download_source == "modelscope"
+
+
+@pytest.mark.parametrize("field", ["download_max_attempts", "model_download_workers"])
+def test_save_rejects_oversized_integer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    path = tmp_path / "system-settings.json"
+    store = SystemSettingsStore(str(path), environ={})
+    apply = Mock()
+    monkeypatch.setattr(store, "apply_to_environment", apply)
+    limit = 2**53 - 1
+    accepted = {**store.get_public(), field: limit}
+    assert store.save_public(accepted) == accepted
+    disk = path.read_bytes()
+
+    with pytest.raises(ValueError, match=rf"{field} must not exceed {limit}"):
+        store.save_public({**accepted, field: limit + 1})
+
+    assert store.get_public() == accepted
+    assert path.read_bytes() == disk
+    apply.assert_called_once_with(store.get())
+
+
+@pytest.mark.parametrize("oversized", [2**53, 2**64])
+def test_oversized_saved_integer_uses_field_default(
+    tmp_path: Path, oversized: int
+) -> None:
+    path = tmp_path / "system-settings.json"
+    saved = {
+        "download_max_attempts": oversized,
+        "download_source": "modelscope",
+        "model_download_workers": 6,
+        "hf_token": "legacy-secret",
+    }
+    path.write_text(json.dumps({"version": 1, "settings": saved}), encoding="utf-8")
+    disk = path.read_bytes()
+    store = SystemSettingsStore(
+        str(path), environ={"XINFERENCE_DOWNLOAD_MAX_ATTEMPTS": "7"}
+    )
+
+    assert store.get().to_dict() == {
+        **store.get_startup().to_dict(),
+        **saved,
+        "download_max_attempts": 3,
+    }
+    assert path.read_bytes() == disk
+
+
+def test_oversized_environment_integers_use_field_defaults(tmp_path: Path) -> None:
+    store = SystemSettingsStore(
+        str(tmp_path / "system-settings.json"),
+        environ={
+            "XINFERENCE_DOWNLOAD_MAX_ATTEMPTS": str(2**53),
+            "XINFERENCE_MODEL_DOWNLOAD_WORKERS": str(2**53),
+        },
+    )
+    settings = store.get_startup()
+
+    assert (settings.download_max_attempts, settings.model_download_workers) == (3, 2)
 
 
 def test_missing_saved_fields_use_startup_values(tmp_path):

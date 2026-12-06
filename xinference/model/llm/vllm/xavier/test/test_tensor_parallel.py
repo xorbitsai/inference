@@ -209,11 +209,10 @@ def test_only_prefix_cacheable_groups_are_shared(connector_module, shared_config
         assert load.local_transfers_by_group == {1: {2: {40: 1, 41: 2}}}
         assert instance._get_local_transfer_map(load, "index", 2) == {40: 1, 41: 2}
         # Only the prefix-cacheable group identifies the request's blocks.
-        instance.request_finished = lambda request, block_ids: block_ids
-        assert instance.request_finished_all_groups(None, ([9], [1, 2], [0, 5])) == [
-            1,
-            2,
-        ]
+        instance.request_finished = lambda request, block_ids: (False, block_ids)
+        assert instance.request_finished_all_groups(
+            SimpleNamespace(request_id="r"), ([9], [1, 2], [0, 5])
+        ) == (False, [1, 2])
     finally:
         instance.shutdown()
 
@@ -819,6 +818,240 @@ def test_tp_workers_hand_their_shard_over_without_waiting(
     finally:
         for worker, _ in workers:
             worker.shutdown()
+        _close_shard_actor(actor)
+
+
+def test_finished_request_keeps_its_blocks_for_tp_staging(
+    connector_module, shared_config, monkeypatch
+):
+    shared_config.parallel_config.tensor_parallel_size = 2
+    scheduler = connector_module.XavierConnector(
+        shared_config, None, _groups((["layer"], _spec()))
+    )
+    empty_step = SimpleNamespace(
+        scheduled_new_reqs=[],
+        scheduled_cached_reqs=SimpleNamespace(req_ids=[]),
+        num_scheduled_tokens={},
+    )
+    try:
+        meta = connector_module.XavierConnectorMetadata()
+        scheduler._add_store_request(meta, "r", list(range(50)), [[1, 2, 3, 4]], 48)
+        hashes = meta.store_requests[0].block_hashes
+        assert len(hashes) == 3
+        # Without vLLM's keep-alive hook an idle engine could stop with the
+        # blocks held: they are freed at once.
+        request = SimpleNamespace(request_id="r", num_computed_tokens=48)
+        assert scheduler.request_finished_all_groups(request, ([1, 2, 3],)) == (
+            False,
+            None,
+        )
+        assert not scheduler.has_pending_push_work()
+
+        monkeypatch.setattr(
+            connector_module.KVConnectorBase_V1,
+            "has_pending_push_work",
+            lambda self: False,
+            raising=False,
+        )
+        scheduler._add_store_request(meta, "r", list(range(50)), [[1, 2, 3, 4]], 48)
+        # The request holds other blocks after a preemption, and only the
+        # first two are computed completely.
+        request = SimpleNamespace(request_id="r", num_computed_tokens=40)
+        assert scheduler.request_finished_all_groups(request, ([7, 8, 9],)) == (
+            True,
+            None,
+        )
+        drains = scheduler.build_connector_meta(empty_step).drain_requests
+        assert drains == [
+            connector_module.XavierStoreRequest("r", [7, 8], hashes[:2], [[7, 8]])
+        ]
+        assert not scheduler.build_connector_meta(empty_step).drain_requests
+        # The engine keeps stepping until every worker reported the request.
+        assert scheduler.has_pending_push_work()
+        scheduler.update_connector_output(SimpleNamespace(finished_sending=None))
+        assert scheduler.has_pending_push_work()
+        scheduler.update_connector_output(SimpleNamespace(finished_sending={"r"}))
+        assert not scheduler.has_pending_push_work()
+        # Without a store request there is nothing to stage.
+        assert scheduler.request_finished_all_groups(request, ([7, 8],)) == (
+            False,
+            None,
+        )
+    finally:
+        scheduler.shutdown()
+
+
+def test_drain_skips_blocks_that_were_cached_when_scheduled(
+    connector_module, shared_config, monkeypatch
+):
+    monkeypatch.setattr(
+        connector_module.KVConnectorBase_V1,
+        "has_pending_push_work",
+        lambda self: False,
+        raising=False,
+    )
+    shared_config.parallel_config.tensor_parallel_size = 2
+    scheduler = connector_module.XavierConnector(
+        shared_config, None, _groups((["layer"], _spec()))
+    )
+    try:
+        # The first block came from the prefix cache or the store.
+        new = SimpleNamespace(
+            req_id="r",
+            prompt_token_ids=list(range(50)),
+            block_ids=([1, 2, 3, 4],),
+            num_computed_tokens=16,
+        )
+        meta = connector_module.XavierConnectorMetadata()
+        scheduler._build_store_meta(
+            SimpleNamespace(
+                scheduled_new_reqs=[new],
+                scheduled_cached_reqs=SimpleNamespace(req_ids=[]),
+                num_scheduled_tokens={"r": 34},
+            ),
+            meta,
+        )
+        hashes = meta.store_requests[0].block_hashes
+        request = SimpleNamespace(request_id="r", num_computed_tokens=50)
+        assert scheduler.request_finished_all_groups(request, ([1, 2, 3, 4],)) == (
+            True,
+            None,
+        )
+        drains = scheduler.build_connector_meta(
+            SimpleNamespace(
+                scheduled_new_reqs=[],
+                scheduled_cached_reqs=SimpleNamespace(req_ids=[]),
+                num_scheduled_tokens={},
+            )
+        ).drain_requests
+        assert drains == [
+            # The last, partial block is not offered either.
+            connector_module.XavierStoreRequest("r", [2, 3], hashes[1:3], [[2, 3]])
+        ]
+        assert not scheduler.__dict__.get("_drain_from")
+    finally:
+        scheduler.shutdown()
+
+
+def test_resumed_request_never_drains_blocks_it_did_not_compute(
+    connector_module, shared_config, monkeypatch
+):
+    monkeypatch.setattr(
+        connector_module.KVConnectorBase_V1,
+        "has_pending_push_work",
+        lambda self: False,
+        raising=False,
+    )
+    shared_config.parallel_config.tensor_parallel_size = 2
+    scheduler = connector_module.XavierConnector(
+        shared_config, None, _groups((["layer"], _spec()))
+    )
+    tokens = list(range(50))
+    try:
+        new = SimpleNamespace(
+            req_id="r",
+            prompt_token_ids=tokens,
+            block_ids=([1, 2, 3, 4],),
+            num_computed_tokens=0,
+        )
+        meta = connector_module.XavierConnectorMetadata()
+        scheduler._build_store_meta(
+            SimpleNamespace(
+                scheduled_new_reqs=[new],
+                scheduled_cached_reqs=SimpleNamespace(req_ids=[]),
+                num_scheduled_tokens={"r": 48},
+            ),
+            meta,
+        )
+        assert len(meta.store_requests[0].block_hashes) == 3
+        # Preempted and resumed in a new block table: the step computes only
+        # part of the first block, then the request is cancelled.
+        meta = connector_module.XavierConnectorMetadata()
+        scheduler._build_store_meta(
+            SimpleNamespace(
+                scheduled_new_reqs=[],
+                scheduled_cached_reqs=SimpleNamespace(
+                    req_ids=["r"],
+                    num_computed_tokens=[0],
+                    new_block_ids=[([9],)],
+                    resumed_req_ids={"r"},
+                ),
+                num_scheduled_tokens={"r": 10},
+            ),
+            meta,
+        )
+        assert not meta.store_requests
+        request = SimpleNamespace(request_id="r", num_computed_tokens=10)
+        assert scheduler.request_finished_all_groups(request, ([9],)) == (
+            False,
+            None,
+        )
+        assert not scheduler.has_pending_push_work()
+    finally:
+        scheduler.shutdown()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="requires /dev/shm")
+def test_finished_requests_are_staged_before_their_blocks_are_freed(
+    connector_module, shared_config, monkeypatch
+):
+    shared_config.parallel_config.tensor_parallel_size = 2
+    tracker = SimpleNamespace(
+        unregister_blocks=AsyncMock(), register_snapshot_blocks=AsyncMock()
+    )
+    actor = _shard_actor(tracker, monkeypatch)
+    worker, calls = _handover(
+        connector_module, shared_config, actor, 0, torch.zeros(8, 2, 4)
+    )
+    monkeypatch.setattr(connector_module, "_MAX_SHARD_STAGE_BYTES", 2 * 4 * 4)
+    Request = connector_module.XavierStoreRequest
+    finished = Request("done", [1, 2, 3], [11, 12, 13], [[1, 2, 3]])
+    live = Request("live", [5], [15], [[5]])
+
+    def step(store=(), drains=()):
+        meta = connector_module.XavierConnectorMetadata(
+            store_requests=list(store), drain_requests=list(drains)
+        )
+        worker._connector_metadata = meta
+        worker._get_connector_metadata = lambda: meta
+        worker.wait_for_save()
+        jobs = worker._shard_stage.jobs
+        if jobs:
+            worker._call(asyncio.wait([job[0] for job in jobs]))
+        sent, _ = worker.get_finished(set())
+        return sent
+
+    try:
+        # One row per step: the finished request goes first, and it is
+        # reported once, when its last block left the device. The actor
+        # does not confirm rank 0's rows alone; they are not staged twice.
+        assert step([live], [finished]) == set()
+        assert step([live]) == set()
+        assert step([live]) == {"done"}
+        assert step([live]) == set()
+        staged = [keys for call in calls for _, _, keys in call[1]]
+        assert staged == [[11], [12], [13], [15]]
+
+        # The last request of an idle engine: steps without new work still
+        # stage it, one batch at a time.
+        assert step(drains=[Request("last", [2, 3], [21, 22], [[2, 3]])]) == set()
+        assert step() == {"last"}
+        staged = [keys for call in calls for _, _, keys in call[1]]
+        assert staged[-2:] == [[21], [22]]
+
+        # Staging that makes no progress releases the blocks after a while.
+        worker._save_shard_blocks = lambda pending: True
+        assert step(drains=[Request("stalled", [6], [16], [[6]])]) == set()
+        later = time.monotonic() + connector_module._SHARD_DRAIN_STALL_SECONDS + 1
+        monkeypatch.setattr(connector_module.time, "monotonic", lambda: later)
+        assert step() == {"stalled"}
+
+        # A worker that cannot stage releases a finished request at once.
+        worker._kv_schema_complete = False
+        worker._register_kv_schema = AsyncMock(return_value=False)
+        assert step(drains=[Request("early", [7], [17], [[7]])]) == {"early"}
+    finally:
+        worker.shutdown()
         _close_shard_actor(actor)
 
 

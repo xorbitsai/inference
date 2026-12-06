@@ -5,6 +5,7 @@
 import asyncio
 import json
 import logging.config
+import os
 import sys
 from pathlib import Path
 
@@ -18,17 +19,25 @@ def main():
     path = Path(sys.argv[1])
     configuration = json.loads(path.read_text())
     path.unlink()
-    baseline = SystemSettings.from_dict(configuration["settings"])
-    apply_system_settings(baseline)
+    apply_system_settings(SystemSettings.from_legacy_dict(configuration["settings"]))
+    snapshot_revision = None
     if "observability" in configuration:
         from ..core.observability_settings_store import (
-            ObservabilitySettings,
+            ObservabilitySettingsStore,
             apply_observability_settings,
         )
 
-        apply_observability_settings(
-            ObservabilitySettings.from_dict(configuration["observability"])
+        baseline = configuration.get("observability_baseline")
+        runtime, snapshot_revision = ObservabilitySettingsStore.repair_host_snapshot(
+            configuration["observability"],
+            startup=(
+                ObservabilitySettingsStore.startup_from_host(baseline)
+                if baseline is not None
+                else None
+            ),
+            inherited_environment=os.environ,
         )
+        apply_observability_settings(runtime)
     logging_conf = configuration.get("logging_conf")
     from .utils import update_all_formatter_addresses, update_logging_config_addresses
 
@@ -51,6 +60,7 @@ def main():
                 service_address=configuration["service_address"],
                 standby=True,
                 local_deployment=configuration.get("local_deployment"),
+                observability_snapshot_revision=snapshot_revision,
                 address=configuration["address"],
                 uid=SupervisorActor.default_uid(),
             )

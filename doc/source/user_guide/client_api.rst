@@ -100,6 +100,34 @@ More details refer to: https://platform.openai.com/docs/api-reference/chat?lang=
         max_tokens=1024
     )
 
+Inline PDF attachments
+======================
+
+For vision-capable models, Chat Completions accepts Base64 PDF data in a user message's ``file.file_data``. Xinference renders up to 20 PDF pages per request as images, subject to the model's image limits. Install ``xinference[image]`` to enable PDF rendering.
+
+.. code-block:: python
+
+    import base64
+    from pathlib import Path
+
+    pdf = base64.b64encode(Path("report.pdf").read_bytes()).decode("ascii")
+    client.chat.completions.create(
+        model=model_uid,
+        messages=[{
+            "role": "user",
+            "content": [
+                {
+                    "type": "file",
+                    "file": {
+                        "filename": "report.pdf",
+                        "file_data": f"data:application/pdf;base64,{pdf}",
+                    },
+                },
+                {"type": "text", "text": "Summarize this report."},
+            ],
+        }],
+    )
+
 Agent cache lifecycle
 =====================
 
@@ -543,6 +571,10 @@ TRT-LLM versions exposing a native ``priority`` parameter use native scheduling 
 Other engines use a per-replica priority queue before engine submission. Active requests are bounded by the engine's configured batch or parallel capacity; serial paths run one request at a time. Waiting requests run in priority order, with FIFO for equal priorities. This queue does not preempt running requests. Non-batching Transformers models now run one request at a time even when priority is omitted. Waiting requests count toward ``request_limits``; a full limit also rejects later requests with higher priority.
 
 Xinference now checks client-supplied ``request_id`` values for all engines, including requests without ``priority``. IDs must be unique among active requests on a replica. After an abort, the ID is blocked for 30 seconds by default; use a fresh ID for retries, or configure ``block_duration`` in the abort request.
+
+Image requests under ``/v1/images`` (generations, variations, inpainting, edits, OCR and document analysis), the ``/sdapi/v1`` image routes, and video, world and mesh generation also return HTTP 409 when the ``request_id`` conflicts, as chat and completion requests do. If the earlier request is still running, retry with a fresh ID or after it finishes; after an abort, retry with a fresh ID or once the ``block_duration`` block expires. A streaming image edit that a replica rejects after the SSE response has started keeps its HTTP 200 status; the stream ends with an ``error`` event whose ``type`` is ``request_id_conflict`` and whose ``error`` holds the conflict message.
+
+The abort request body is optional, and so is ``block_duration`` in it: without either, the ID is blocked for the default 30 seconds. A body must be a JSON object, and ``block_duration``, when present, must be a number of seconds; otherwise the abort returns HTTP 400 and the request keeps running.
 
 With the Xinference Python client, pass ``generate_config={"priority": -10}`` to ``model.chat()`` or ``model.generate()``. With the OpenAI Python client, use ``extra_body``:
 

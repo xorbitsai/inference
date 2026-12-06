@@ -41,7 +41,7 @@ import {
 import { createRandomSeed, MAX_SEED, parseScalarSeed } from '../seed-utils';
 import { getSpeechOptions } from '../speech-options';
 import type { CapabilityFormProps } from '../types';
-import { isJsonObject } from '../utils';
+import { isJsonObject, usesFixedVideoSampling } from '../utils';
 import { DOCUMENT_UPLOAD_ACCEPT, validateDocumentFile } from '../document-upload-utils';
 
 const SPEECH_RESPONSE_FORMAT_OPTIONS = ['mp3', 'wav', 'flac', 'ogg'].map((value) => ({
@@ -359,14 +359,18 @@ function VideoFields({ form, model }: Pick<CapabilityFormProps, 'form' | 'model'
         >
           <Input type="number" />
         </FormField>
-        <InferenceStepsField form={form} model={model} />
-        <FormField
-          name="guidance_scale"
-          label={t('runningModels.detail.guidanceScale')}
-          normalize={normalizeNumberInput}
-        >
-          <Input type="number" min={1} max={20} step={0.1} />
-        </FormField>
+        {!usesFixedVideoSampling(model.model_name) && (
+          <>
+            <InferenceStepsField form={form} model={model} />
+            <FormField
+              name="guidance_scale"
+              label={t('runningModels.detail.guidanceScale')}
+              normalize={normalizeNumberInput}
+            >
+              <Input type="number" min={1} max={20} step={0.1} />
+            </FormField>
+          </>
+        )}
         <ScalarSeedField form={form} />
       </div>
     </>
@@ -775,6 +779,48 @@ function WorldGenerationFields({ model }: Pick<CapabilityFormProps, 'model'>) {
 
 export function TextToWorldPanel({ model }: CapabilityFormProps) {
   return <WorldGenerationFields model={model} />;
+}
+
+export function ImageToMeshPanel({ form, model }: CapabilityFormProps) {
+  const { t } = useI18n();
+  return (
+    <>
+      <FormField name="image" rules={[{ required: true }]}>
+        <FileUpload accept="image/*" label={t('runningModels.detail.uploadImage')} />
+      </FormField>
+      {model.supports_mesh_texture === true && (
+        <fieldset className="space-y-1.5">
+          <legend className="text-sm font-medium">{t('runningModels.detail.meshOutput')}</legend>
+          <FormField name="textured">
+            <Segmented
+              block
+              options={[
+                { label: t('runningModels.detail.meshOutputWhite'), value: 'false' },
+                { label: t('runningModels.detail.meshOutputTextured'), value: 'true' },
+              ]}
+            />
+          </FormField>
+        </fieldset>
+      )}
+      <ScalarSeedField form={form} />
+      <FormField
+        name="num_inference_steps"
+        label={t('runningModels.detail.inferenceSteps')}
+        normalize={normalizeNumberInput}
+        rules={[
+          {
+            validator: (value) =>
+              value == null ||
+              value === '' ||
+              (typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 50),
+            message: t('runningModels.detail.meshInferenceStepsValidation'),
+          },
+        ]}
+      >
+        <Input type="number" min={1} max={50} step={1} />
+      </FormField>
+    </>
+  );
 }
 
 export function ImageToWorldPanel({ model }: CapabilityFormProps) {

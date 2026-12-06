@@ -61,7 +61,11 @@ from ...utils import dependency_import_guard
 from .core import chat_context_var
 from .media import load_media_bytes
 from .reasoning_parser import ReasoningParser
-from .tool_parsers.abstract_tool_parser import ToolArgumentsDelta, request_tools_var
+from .tool_parsers.abstract_tool_parser import (
+    ToolArgumentsDelta,
+    request_tool_state_var,
+    request_tools_var,
+)
 from .tool_parsers.argument_stream import ArgumentStream
 from .tool_parsers.glm4_tool_parser import Glm4ToolParser
 from .tool_parsers.llama3_tool_parser import Llama3StreamState, Llama3ToolParser
@@ -173,8 +177,11 @@ _CONTEXT_LENGTH_KEYS: Tuple[str, ...] = (
     "max_sequence_length",
     "seq_length",
     "max_position_embeddings",
-    "sliding_window",
 )
+# A sliding attention window is not a context length. Use it only when a config
+# declares none of the keys above: Qwen2 and Qwen2.5 set sliding_window=131072
+# (with use_sliding_window=False) next to max_position_embeddings=32768.
+_FALLBACK_CONTEXT_LENGTH_KEYS: Tuple[str, ...] = ("sliding_window",)
 
 
 def _get_config_value(config: Union[dict, Any], key: str) -> Any:
@@ -184,18 +191,41 @@ def _get_config_value(config: Union[dict, Any], key: str) -> Any:
 
 
 def _collect_context_length_candidates(
-    config: Union[dict, Any], nested_attrs: Iterable[str]
+    config: Union[dict, Any],
+    nested_attrs: Iterable[str],
+    keys: Tuple[str, ...] = _CONTEXT_LENGTH_KEYS,
 ) -> List[int]:
     candidates: List[int] = []
-    for key in _CONTEXT_LENGTH_KEYS:
+    for key in keys:
         value = _get_config_value(config, key)
         if value is not None:
             candidates.append(value)
     for nested_attr in nested_attrs:
         nested = _get_config_value(config, nested_attr)
         if nested is not None:
-            candidates.extend(_collect_context_length_candidates(nested, nested_attrs))
+            candidates.extend(
+                _collect_context_length_candidates(nested, nested_attrs, keys)
+            )
     return candidates
+
+
+def _context_length_candidates(
+    config: Union[dict, Any], nested_attrs: Iterable[str]
+) -> List[int]:
+    """Valid declared context lengths, or valid sliding windows when none is declared."""
+    from .context_length import normalize_runtime_positive_int
+
+    # Both passes and the nested recursion walk nested_attrs, so it must be reusable.
+    nested_attrs = tuple(nested_attrs)
+    for keys in (_CONTEXT_LENGTH_KEYS, _FALLBACK_CONTEXT_LENGTH_KEYS):
+        candidates = [
+            value
+            for raw in _collect_context_length_candidates(config, nested_attrs, keys)
+            if (value := normalize_runtime_positive_int(raw)) is not None
+        ]
+        if candidates:
+            return candidates
+    return []
 
 
 def get_context_length_from_config(
@@ -213,7 +243,7 @@ def get_context_length_from_config(
 
         validate_context_length(context_length)
         return context_length
-    candidates = _collect_context_length_candidates(config, nested_attrs)
+    candidates = _context_length_candidates(config, nested_attrs)
     if not candidates:
         return 2048
     return max(candidates)
@@ -227,6 +257,43 @@ QWEN_TOOL_CALL_FAMILY: Set[str] = set()
 GLM5_TOOL_CALL_FAMILY: Set[str] = set()
 KIMI_K3_TOOL_CALL_FAMILY: Set[str] = set()
 MINICPM5_TOOL_CALL_FAMILY: Set[str] = set()
+
+TOOL_CALL_FAMILIES_BY_PARSER_GROUP = {
+    "deepseek": DEEPSEEK_TOOL_CALL_FAMILY,
+    "gemma": GEMMA_TOOL_CALL_FAMILY,
+    "glm4": GLM4_TOOL_CALL_FAMILY,
+    "glm5": GLM5_TOOL_CALL_FAMILY,
+    "kimi-k3": KIMI_K3_TOOL_CALL_FAMILY,
+    "llama3": LLAMA3_TOOL_CALL_FAMILY,
+    "minicpm5": MINICPM5_TOOL_CALL_FAMILY,
+    "qwen": QWEN_TOOL_CALL_FAMILY,
+}
+CHAT_TEMPLATE_TOOL_PARSER_GROUPS = frozenset(
+    {"deepseek", "gemma", "glm5", "llama3", "minicpm5", "qwen"}
+)
+MULTIMODAL_CHAT_TEMPLATE_TOOL_PARSER_GROUPS = CHAT_TEMPLATE_TOOL_PARSER_GROUPS - {
+    "deepseek",
+    "llama3",
+}
+
+
+def get_tool_parser_group(tool_parser: Optional[str]) -> Optional[str]:
+    if tool_parser is None:
+        return None
+    if tool_parser in ("qwen", "seed-oss") or tool_parser.startswith("minimax"):
+        return "qwen"
+    if tool_parser.startswith("deepseek"):
+        return "deepseek"
+    return tool_parser if tool_parser in TOOL_CALL_FAMILIES_BY_PARSER_GROUP else None
+
+
+def supports_chat_tools(model_family: str) -> bool:
+    """Whether the family is registered with a Chat Completions tool parser."""
+    return any(
+        model_family in families
+        for families in TOOL_CALL_FAMILIES_BY_PARSER_GROUP.values()
+    )
+
 
 QWEN_TOOL_CALL_SYMBOLS = ["<tool_call>", "</tool_call>"]
 
@@ -765,7 +832,9 @@ class ChatModelMixin:
         generate_config: Optional[Union[dict, Any]],
         reasoning_parser: Optional[ReasoningParser] = None,
     ) -> Optional[dict]:
-        if generate_config and "chat_template_kwargs" in generate_config:
+        # An explicit null (sent by clients that serialize unset fields) means unset,
+        # as everywhere else chat_template_kwargs is read.
+        if generate_config and generate_config.get("chat_template_kwargs") is not None:
             kwargs = generate_config["chat_template_kwargs"]
             if isinstance(kwargs, str):
                 try:
@@ -1240,7 +1309,8 @@ class ChatModelMixin:
 
     @staticmethod
     def _to_chat_completion(
-        completion: Completion, reasoning_parser: Optional[ReasoningParser] = None
+        completion: Union[Completion, ChatCompletion],
+        reasoning_parser: Optional[ReasoningParser] = None,
     ) -> ChatCompletion:
         # prepare reasoning content
         if reasoning_parser:
@@ -1251,6 +1321,10 @@ class ChatModelMixin:
             for choice in completion["choices"]:
                 message = choice["message"]  # type: ignore
                 text = message["content"]  # Original content from the message
+                if not isinstance(text, str) or not text:
+                    # No visible text (None or "", e.g. a tool-call-only
+                    # message): keep it, including reasoning_content, as is.
+                    continue
 
                 if reasoning_parser and reasoning_parser.check_content_parser():
                     # Parse into reasoning and content parts
@@ -1263,6 +1337,7 @@ class ChatModelMixin:
                         message["reasoning_content"] = reasoning_val
             return cast(ChatCompletion, completion)
 
+        completion = cast(Completion, completion)
         choices = []
         for i, choice in enumerate(completion["choices"]):
             content = choice["text"]
@@ -1323,6 +1398,7 @@ class ChatModelMixin:
         tool_result = None
         finish_reason = None
         token = request_tools_var.set(tools)
+        state_token = request_tool_state_var.set(tool_call_state)
         try:
             if isinstance(self.tool_parser, Glm4ToolParser) and "name" in c:
                 tool_result = self.tool_parser.extract_tool_calls_streaming(
@@ -1418,6 +1494,7 @@ class ChatModelMixin:
                             tool_result = (suffix, None, None)
                 previous_texts[-1] = current_text
         finally:
+            request_tool_state_var.reset(state_token)
             request_tools_var.reset(token)
         if tool_result is None and not finish_reason:
             return None
@@ -1605,10 +1682,9 @@ class ChatModelMixin:
                 if tool_content:
                     failed_contents.append(tool_content)
 
-        # Determine the final content
-        if tool_calls:
-            # For tool calls, the main content should be empty or contain only non-tool parts
-            content = "".join(failed_contents) if failed_contents else ""
+        # Some parsers filter protocol markers even when no call was recovered.
+        if tool_calls or getattr(self.tool_parser, "filters_plain_text", False):
+            content = "".join(failed_contents)
         else:
             # For non-tool calls, use the processed content from reasoning parser
             content = text

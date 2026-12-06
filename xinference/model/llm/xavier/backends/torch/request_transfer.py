@@ -2,10 +2,12 @@
 # Licensed under the Apache License, Version 2.0.
 """Bounded cross-layer Gloo messages for Xavier V1 snapshot reads."""
 
+import ctypes
 import math
 from dataclasses import dataclass
-from typing import List, Tuple
+from typing import List, Sequence, Tuple, Union
 
+import numpy as np
 import torch
 
 MAX_REQUEST_BYTES = 16 * 1024 * 1024
@@ -104,6 +106,101 @@ def collect_reads(store, reads):
     return sources
 
 
+class _HostMemory:
+    """Read-only strided rows over host memory that the caller keeps alive."""
+
+    def __init__(self, address: int, rows: int, nbytes: int, stride: int):
+        self.__array_interface__ = {
+            "version": 3,
+            "data": (address, True),
+            "shape": (rows, nbytes),
+            "strides": (stride, 1),
+            "typestr": "|u1",
+        }
+
+
+def gather_host_rows(addresses: List[int], nbytes: int, out: torch.Tensor) -> None:
+    """Copy ``nbytes`` at each host address into consecutive rows of ``out``.
+
+    One single-threaded NumPy copy for all rows. A torch copy per block hands
+    the GIL back once per call, and torch starts an OpenMP team for each
+    calling thread; in a busy actor process both made restores copy at about
+    100 MB/s. The view spans the addresses, but only the given rows are read,
+    so the caller must keep exactly those bytes alive.
+    """
+    if out.dtype != torch.uint8 or out.numel() != len(addresses) * nbytes:
+        raise ValueError("Invalid Xavier host copy size or dtype")
+    if not addresses or nbytes == 0:
+        return
+    target = out.numpy().reshape(len(addresses), nbytes)
+    low = min(addresses)
+    offsets = np.asarray(addresses, dtype=np.int64) - low
+    stride = math.gcd(*offsets.tolist()) or nbytes
+    rows = int(offsets.max()) // stride + 1
+    source = np.asarray(_HostMemory(low, rows, nbytes, stride))
+    index = offsets // stride
+    if stride == nbytes:
+        np.take(source, index, axis=0, out=target, mode="clip")
+    else:
+        # A take from a non-contiguous view first copies all of its rows,
+        # including memory between the blocks. Index only the blocks.
+        np.copyto(target, source[index])
+
+
+# memmove that keeps the GIL while it copies. Torch and NumPy copies release
+# the GIL and must win it back afterwards; in the busy actor process that can
+# take a whole switch interval, so a call per row or page held stores of long
+# prefixes to about 100 MB/s. Copying one row holds the GIL for microseconds.
+_MEMMOVE = ctypes.PYFUNCTYPE(
+    ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t
+)(
+    ctypes.cast(ctypes.memmove, ctypes.c_void_p).value  # type: ignore[arg-type]
+)
+
+HostBytes = Union[torch.Tensor, np.ndarray]
+
+
+def host_bytes_address(part: HostBytes) -> Tuple[int, int]:
+    """Address and size of contiguous host bytes, or ValueError."""
+    if isinstance(part, torch.Tensor):
+        if part.device.type != "cpu" or not part.is_contiguous():
+            raise ValueError("Xavier host copies need contiguous CPU tensors")
+        return part.data_ptr(), part.nbytes
+    if not part.flags.c_contiguous:
+        raise ValueError("Xavier host copies need contiguous arrays")
+    return part.ctypes.data, part.nbytes
+
+
+def copy_host_rows(packed: HostBytes, count: int, nbytes: int) -> List[torch.Tensor]:
+    """Owned copies of the first ``count`` rows of ``nbytes`` in ``packed``.
+
+    Every row gets storage of its own, so a store that evicts one row frees
+    its memory. The copies keep the GIL (see ``_MEMMOVE``).
+    """
+    address, size = host_bytes_address(packed)
+    if count * nbytes > size:
+        raise ValueError("Invalid Xavier host row copy size")
+    rows = []
+    for index in range(count):
+        row = np.empty(nbytes, dtype=np.uint8)
+        _MEMMOVE(row.ctypes.data, address + index * nbytes, nbytes)
+        rows.append(torch.from_numpy(row))
+    return rows
+
+
+def write_host_bytes(address: int, size: int, parts: Sequence[HostBytes]) -> None:
+    """Copy contiguous host ``parts`` back to back into ``size`` bytes at
+    ``address``, keeping the GIL (see ``_MEMMOVE``). They must fill it exactly.
+    """
+    sources = [host_bytes_address(part) for part in parts]
+    if sum(nbytes for _, nbytes in sources) != size:
+        raise ValueError("Xavier host parts do not fill the destination")
+    offset = 0
+    for source, nbytes in sources:
+        _MEMMOVE(address + offset, source, nbytes)
+        offset += nbytes
+
+
 def write_reads(sources, reads, out):
     """Copy collected blocks into ``out`` in read order.
 
@@ -112,6 +209,22 @@ def write_reads(sources, reads, out):
     """
     if out.dtype != torch.uint8 or out.numel() != sum(read.nbytes for read in reads):
         raise ValueError("Invalid Xavier cross-layer payload size or dtype")
+    if all(block.is_contiguous() for blocks in sources for block in blocks):
+        # Reads are laid out back to back, so consecutive reads with equal
+        # block sizes are one gather.
+        offset = 0
+        addresses: List[int] = []
+        size = 0
+        for read, blocks in zip(reads, sources):
+            block_bytes = math.prod(read.block_shape) * read.dtype.itemsize
+            if addresses and block_bytes != size:
+                end = offset + len(addresses) * size
+                gather_host_rows(addresses, size, out[offset:end])
+                offset, addresses = end, []
+            size = block_bytes
+            addresses.extend(block.data_ptr() for block in blocks)
+        gather_host_rows(addresses, size, out[offset:])
+        return
     offset = 0
     for read, blocks in zip(reads, sources):
         end = offset + read.nbytes

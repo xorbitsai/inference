@@ -1,0 +1,10 @@
+.. _models_decision_{{ model_name }}:
+
+{{ model_name }}
+{{ "=" * ([model_name|length, 8]|max) }}
+
+{{ model_description }}
+
+{% for spec in model_specs %}
+* {{ spec.engines | join(', ') }} ({{ spec.model_format }}, {{ spec.quantization }}): `{{ spec.model_src.huggingface.model_id }} <https://huggingface.co/{{ spec.model_src.huggingface.model_id }}>`_
+{% endfor %}

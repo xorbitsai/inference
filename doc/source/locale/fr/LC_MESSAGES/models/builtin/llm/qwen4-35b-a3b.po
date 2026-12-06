@@ -1,0 +1,193 @@
+# French translations for Xinference.
+# Copyright (C) 2026 ORGANIZATION
+# This file is distributed under the same license as the Xinference project.
+# FIRST AUTHOR <EMAIL@ADDRESS>, 2026.
+#
+#, fuzzy
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference VERSION\n"
+"Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
+"POT-Creation-Date: 2026-12-04 17:27+0800\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language: fr\n"
+"Language-Team: fr <LL@li.org>\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.14.0\n"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:5
+msgid "qwen4-35b-a3b"
+msgstr "qwen4-35b-a3b"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:7
+msgid "**Context Length:** 1048576"
+msgstr "**Longueur du contexte:** 1048576"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:8
+msgid "**Model Name:** qwen4-35b-a3b"
+msgstr "**Nom du modèle:** qwen4-35b-a3b"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:9
+msgid "**Languages:** en, zh"
+msgstr "**Langues:** anglais, chinois"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:10
+msgid "**Abilities:** chat, vision, tools, reasoning, hybrid"
+msgstr ""
+"**Capacités:** conversation, vision, appels d’outils, raisonnement, mode de réflexion "
+"hybride"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:11
+msgid ""
+"**Description:** Qwen4-35B-A3B is a multimodal mixture-of-experts model with 35B main-"
+"model parameters, 3B active per token, a 20B n-gram embedding table, and a 2B multi-"
+"token prediction module. It supports tool calling and configurable reasoning."
+msgstr ""
+"**Description:** Qwen4-35B-A3B est un modèle multimodal à mélange d’experts. Son "
+"modèle principal compte 35 milliards de paramètres, dont 3 milliards actifs par jeton."
+" Il comprend une table de plongements de n-grammes de 20 milliards de paramètres et un"
+" module de prédiction multijetons de 2 milliards. Il prend en charge les appels "
+"d’outils et le raisonnement configurable."
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:15
+msgid "Runtime requirements"
+msgstr "Prérequis d’exécution"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:17
+msgid "Set ``XINFERENCE_TRUST_REMOTE_CODE=1`` on the worker to load the Qwen4 tokenizer shipped with the checkpoint."
+msgstr "Définissez ``XINFERENCE_TRUST_REMOTE_CODE=1`` sur le worker pour charger le tokenizer de Qwen4 fourni avec le checkpoint."
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:20
+msgid ""
+"For vLLM, run the Xinference worker in a Qwen4-enabled vLLM environment, such as "
+"``vllm/vllm-openai:qwen4``. Install ``qwen-omni-utils`` and ``tiktoken`` in that "
+"environment and add ``--disable-virtual-env`` when launching the model."
+msgstr ""
+"Pour vLLM, exécutez le worker Xinference dans un environnement vLLM compatible avec "
+"Qwen4, par exemple ``vllm/vllm-openai:qwen4``. Installez-y ``qwen-omni-utils`` et "
+"``tiktoken``, puis ajoutez ``--disable-virtual-env`` au lancement du modèle."
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:24
+msgid ""
+"For SGLang, Xinference's model virtual environment uses the upstream Qwen4 source "
+"build and requires Python 3.11 or newer. If the worker already runs in "
+"``lmsysorg/sglang:qwen4``, install ``qwen-vl-utils`` and ``tiktoken`` there and add "
+"``--disable-virtual-env``."
+msgstr ""
+"Pour SGLang, l’environnement virtuel du modèle utilise la compilation de Qwen4 à "
+"partir du code source de SGLang et exige Python 3.11 ou une version ultérieure. Si le "
+"worker utilise déjà ``lmsysorg/sglang:qwen4``, installez-y ``qwen-vl-utils`` et "
+"``tiktoken``, puis ajoutez ``--disable-virtual-env``."
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:29
+msgid ""
+"Through Xinference, vLLM accepts text, images and video, and SGLang accepts text and "
+"images. Both accept ``reasoning_effort`` values ``off``, ``low``, ``high`` and "
+"``xhigh``. The model defaults to ``high`` with thinking enabled. Use ``--enable-"
+"thinking`` when launching from the CLI."
+msgstr ""
+"Dans Xinference, vLLM accepte le texte, les images et la vidéo, et SGLang accepte le "
+"texte et les images. Les deux acceptent les valeurs ``off``, ``low``, ``high`` et "
+"``xhigh`` pour ``reasoning_effort``. Quand le raisonnement est activé, ``high`` est la"
+" valeur par défaut. Utilisez ``--enable-thinking`` au lancement depuis la CLI."
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:36
+msgid "Specifications"
+msgstr "Spécifications"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:40
+msgid "Model Spec 1 (pytorch, 35 Billion)"
+msgstr "Model Spec 1 (pytorch, 35 Billion)"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:42
+msgid "**Model Format:** pytorch"
+msgstr "**Format du modèle:** pytorch"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:43 models/builtin/llm/qwen4-35b-a3b.rst:59
+msgid "**Model Size (in billions):** 35"
+msgstr "**Taille du modèle (en milliards de paramètres):** 35"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:44
+msgid "**Quantizations:** none"
+msgstr "**Quantifications:** none"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:45 models/builtin/llm/qwen4-35b-a3b.rst:61
+msgid "**Engines**: vLLM, SGLang"
+msgstr "**Moteurs**: vLLM, SGLang"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:46
+msgid "**Model ID:** Qwen/Qwen4-35B-A3B"
+msgstr "**Identifiant du modèle:** Qwen/Qwen4-35B-A3B"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:47
+msgid ""
+"**Model Hubs**:  `Hugging Face <https://huggingface.co/Qwen/Qwen4-35B-A3B>`__, "
+"`ModelScope <https://modelscope.cn/models/Qwen/Qwen4-35B-A3B>`__"
+msgstr ""
+"**Model Hubs**:  `Hugging Face <https://huggingface.co/Qwen/Qwen4-35B-A3B>`__, "
+"`ModelScope <https://modelscope.cn/models/Qwen/Qwen4-35B-A3B>`__"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:49 models/builtin/llm/qwen4-35b-a3b.rst:65
+msgid ""
+"Execute the following command to launch the model, remember to replace "
+"``${quantization}`` with your chosen quantization method from the options listed "
+"above::"
+msgstr ""
+"Exécutez la commande suivante pour lancer le modèle en remplaçant ``${quantization}`` "
+"par l’une des méthodes de quantification indiquées ci-dessus :"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:56
+msgid "Model Spec 2 (fp8, 35 Billion)"
+msgstr "Model Spec 2 (fp8, 35 Billion)"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:58
+msgid "**Model Format:** fp8"
+msgstr "**Format du modèle:** fp8"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:60
+msgid "**Quantizations:** FP8"
+msgstr "**Quantifications:** FP8"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:62
+msgid "**Model ID:** Qwen/Qwen4-35B-A3B-FP8"
+msgstr "**Identifiant du modèle:** Qwen/Qwen4-35B-A3B-FP8"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:63
+msgid ""
+"**Model Hubs**:  `Hugging Face <https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8>`__, "
+"`ModelScope <https://modelscope.cn/models/Qwen/Qwen4-35B-A3B-FP8>`__"
+msgstr ""
+"**Model Hubs**:  `Hugging Face <https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8>`__, "
+"`ModelScope <https://modelscope.cn/models/Qwen/Qwen4-35B-A3B-FP8>`__"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:34
+msgid "On Apple Silicon, MLX uses ``mlx-vlm>=0.8.3`` for text and image inputs with the ``oQ4e`` checkpoint. Set ``XINFERENCE_MODEL_SRC=modelscope`` on the worker to download the checkpoint. If you disable the model virtual environment, install ``mlx-lm``, ``mlx-vlm>=0.8.3``, ``tiktoken`` and ``xgrammar`` in the worker environment."
+msgstr "Sur Apple Silicon, MLX utilise ``mlx-vlm>=0.8.3`` pour traiter les entrées texte et image avec le checkpoint ``oQ4e``. Définissez ``XINFERENCE_MODEL_SRC=modelscope`` sur le worker pour télécharger le checkpoint. Si vous désactivez l’environnement virtuel du modèle, installez ``mlx-lm``, ``mlx-vlm>=0.8.3``, ``tiktoken`` et ``xgrammar`` dans l’environnement du worker."
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:76
+msgid "Model Spec 3 (mlx, 35 Billion)"
+msgstr "Spécification du modèle 3 (mlx, 35 milliards)"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:79
+msgid "**Model Format:** mlx"
+msgstr "**Format du modèle:** mlx"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:81
+msgid "**Quantizations:** oQ4e"
+msgstr "**Quantifications:** oQ4e"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:82
+msgid "**Engines**: MLX"
+msgstr "**Moteurs**: MLX"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:83
+msgid "**Model ID:** mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
+msgstr "**Identifiant du modèle:** mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:84
+msgid "**Model Hubs**:  `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__"
+msgstr "**Dépôts de modèles**:  `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__"

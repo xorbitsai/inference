@@ -114,6 +114,20 @@ def register_routes(api: "RESTfulAPI") -> None:
         ) -> Response:
             return await api.upsert_autostart_model(request, user)
 
+        @router.post("/v1/autostart/models/assistant-claim", include_in_schema=False)
+        async def claim_assistant_autostart_model(
+            request: Request,
+            user: Any = Security(auth, scopes=["models:write"]),
+        ) -> Response:
+            return await api.upsert_autostart_model(request, user, assistant_claim=True)
+
+        @router.post("/v1/autostart/models/assistant-release", include_in_schema=False)
+        async def release_assistant_autostart_model(
+            request: Request,
+            user: Any = Security(auth, scopes=["models:write"]),
+        ) -> Response:
+            return await api.release_assistant_autostart_model(request)
+
         get_autostart_config_handler = get_autostart_config_handler_authed
         upsert_autostart_model_handler = upsert_autostart_model_handler_authed
     else:
@@ -145,7 +159,7 @@ def register_routes(api: "RESTfulAPI") -> None:
         methods=["POST"],
     )
     router.add_api_route(
-        "/v1/autostart/models/{model_uid}",
+        "/v1/autostart/models/{model_uid:path}",
         api.remove_autostart_model,
         methods=["DELETE"],
         dependencies=([Security(auth, scopes=["models:write"])] if is_auth else None),
@@ -224,6 +238,19 @@ def register_routes(api: "RESTfulAPI") -> None:
         methods=["DELETE"],
         dependencies=([Security(auth, scopes=["models:write"])] if is_auth else None),
     )
+    for method, endpoint in (
+        ("POST", api.begin_model_replica_drain),
+        ("GET", api.get_model_replica_drain),
+        ("DELETE", api.cancel_model_replica_drain),
+    ):
+        router.add_api_route(
+            "/v1/models/{model_uid}/replicas/{replica_id}/drain",
+            endpoint,
+            methods=[method],
+            dependencies=(
+                [Security(auth, scopes=["models:write"])] if is_auth else None
+            ),
+        )
     router.add_api_route(
         "/v1/models/{model_uid}/requests/{request_id}/abort",
         api.abort_request,
@@ -231,7 +258,7 @@ def register_routes(api: "RESTfulAPI") -> None:
         dependencies=([Security(auth, scopes=["models:read"])] if is_auth else None),
     )
     router.add_api_route(
-        "/v1/models/{model_uid}/progress",
+        "/v1/models/{model_uid:path}/progress",
         api.get_launch_model_progress,
         methods=["GET"],
         dependencies=([Security(auth, scopes=["models:read"])] if is_auth else None),

@@ -7,7 +7,7 @@ import { eventBus } from '@/lib/event-bus';
 import { RequestEvents } from '@/constants';
 import { requestManager } from '@/lib/request-manager';
 import { removeAuthTokens } from '@/lib/auth-storage';
-import type { AuthBanNotification } from '@/lib/request';
+import type { AuthBanNotification, UnauthorizedNotification } from '@/lib/request';
 import { useI18n } from '@/contexts/i18n-context';
 
 import { requestErrorExtensions } from '@/lib/request-extensions';
@@ -53,16 +53,16 @@ export default function RequestProvider({ children }: PropsWithChildren) {
   const { t } = useI18n();
   useEffect(() => {
     /** 401 */
-    const handleUnauthorized = async (message?: string) => {
-      if (message) toast.error(message);
-
-      // clear token;
-      removeAuthTokens();
-      router.replace('/login');
-      // restore lock
-      setTimeout(() => {
-        requestManager.reset401();
-      }, 1000);
+    const handleUnauthorized = async (payload?: string | UnauthorizedNotification) => {
+      const { message, auth } =
+        typeof payload === 'string' ? { message: payload, auth: undefined } : payload || {};
+      try {
+        if (!(await removeAuthTokens(auth))) return;
+        if (message) toast.error(message);
+        router.replace('/login');
+      } finally {
+        setTimeout(() => requestManager.reset401(), 1000);
+      }
     };
 
     /** 403 */

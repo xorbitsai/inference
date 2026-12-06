@@ -1,0 +1,262 @@
+# Xinference Enterprise and hosted services.
+# Copyright (C) 2026 Xinference Holdings Pte. Ltd
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-03 22:15+0800\n"
+"PO-Revision-Date: 2026-12-03 18:00+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: zh_TW <LL@li.org>\n"
+"Language: zh_TW\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"Generated-By: Babel 2.18.0\n"
+
+#: ../../source/enterprise.rst:4
+msgid "Enterprise and hosted services"
+msgstr "企業版與託管服務"
+
+#: ../../source/enterprise.rst:6
+msgid ""
+"Xinference Enterprise adds active/standby high availability, centralized "
+"security and access governance, and integrated observability to the open-"
+"source inference platform. Deploy it in your own cloud or data center."
+msgstr "Xinference 企業版面向正式營運環境，重點提供主備高可用性、安全與權限治理、統一可觀測能力，可部署於自有雲端或資料中心。"
+
+#: ../../source/enterprise.rst:10
+msgid ""
+"Enterprise includes the SaaS edition as a delivery option for larger "
+"deployments."
+msgstr "企業版包含 SaaS 版本，可作為較大規模部署的交付形態。"
+
+#: ../../source/enterprise.rst:13
+msgid "Open source and Enterprise"
+msgstr "開源版與企業版"
+
+#: ../../source/enterprise.rst:22
+msgid "Capability"
+msgstr "能力"
+
+#: ../../source/enterprise.rst:23
+msgid "Open source"
+msgstr "開源版"
+
+#: ../../source/enterprise.rst:24
+msgid "Enterprise"
+msgstr "企業版"
+
+#: ../../source/enterprise.rst:25
+msgid "Active/standby control plane and automatic failover"
+msgstr "控制平面主備高可用性與自動接管"
+
+#: ../../source/enterprise.rst:26 ../../source/enterprise.rst:29
+#: ../../source/enterprise.rst:32 ../../source/enterprise.rst:35
+#: ../../source/enterprise.rst:38 ../../source/enterprise.rst:41
+#: ../../source/enterprise.rst:44 ../../source/enterprise.rst:47
+msgid "|not-included|"
+msgstr "|not-included|"
+
+#: ../../source/enterprise.rst:131
+msgid "Not included"
+msgstr "未包含"
+
+#: ../../source/enterprise.rst:27 ../../source/enterprise.rst:30
+#: ../../source/enterprise.rst:33 ../../source/enterprise.rst:36
+#: ../../source/enterprise.rst:39 ../../source/enterprise.rst:42
+#: ../../source/enterprise.rst:45 ../../source/enterprise.rst:48
+#: ../../source/enterprise.rst:50 ../../source/enterprise.rst:51
+#: ../../source/enterprise.rst:53 ../../source/enterprise.rst:54
+#: ../../source/enterprise.rst:56 ../../source/enterprise.rst:57
+#: ../../source/enterprise.rst:59 ../../source/enterprise.rst:60
+#: ../../source/enterprise.rst:62 ../../source/enterprise.rst:63
+msgid "|included|"
+msgstr "|included|"
+
+#: ../../source/enterprise.rst:125
+msgid "Included"
+msgstr "包含"
+
+#: ../../source/enterprise.rst:28
+msgid "Centralized roles and page/API permissions"
+msgstr "角色與頁面／API 權限統一管理"
+
+#: ../../source/enterprise.rst:31
+msgid "Enterprise SSO and account binding"
+msgstr "企業單一登入（SSO）與帳號綁定"
+
+#: ../../source/enterprise.rst:34
+msgid "Inference tracing and usage analytics console"
+msgstr "推論追蹤與用量分析主控台"
+
+#: ../../source/enterprise.rst:37
+msgid "Autoscaling with GPU pools and replica bounds"
+msgstr "自動擴縮容（GPU 池／副本上下限）"
+
+#: ../../source/enterprise.rst:40
+msgid "Multiple database backends"
+msgstr "多種資料庫後端支援"
+
+#: ../../source/enterprise.rst:43
+msgid "OpenAI-compatible Batch / Files APIs"
+msgstr "相容 OpenAI 的 Batch／Files API"
+
+#: ../../source/enterprise.rst:46
+msgid "Fine-tuning jobs and checkpoint resume"
+msgstr "微調工作與檢查點續訓"
+
+#: ../../source/enterprise.rst:49
+msgid "Multi-engine, heterogeneous and distributed serving"
+msgstr "多引擎／異質硬體／分散式推論"
+
+#: ../../source/enterprise.rst:52
+msgid "Web UI / CLI / OpenAI-compatible APIs"
+msgstr "Web UI／CLI／OpenAI 相容 API"
+
+#: ../../source/enterprise.rst:55
+msgid "Accounts / API keys / OIDC login"
+msgstr "帳號／API Key／OIDC 登入"
+
+#: ../../source/enterprise.rst:58
+msgid "Metrics / logs / audit / OpenTelemetry export"
+msgstr "指標／日誌／稽核／OpenTelemetry 匯出"
+
+#: ../../source/enterprise.rst:61
+msgid "Online manual replica scaling"
+msgstr "線上手動增減副本"
+
+#: ../../source/enterprise.rst:65
+msgid "|included| Included · |not-included| Not included"
+msgstr "|included| 包含 · |not-included| 未包含"
+
+#: ../../source/enterprise.rst:0
+msgid "Scope and deployment requirements"
+msgstr "比較範圍與部署條件"
+
+#: ../../source/enterprise.rst:69
+msgid ""
+"Comparison covers built-in edition features. Model, engine, and hardware "
+"availability depends on the deployment."
+msgstr "依各版本內建能力比較。模型、引擎與硬體的適用範圍取決於部署設定。"
+
+#: ../../source/enterprise.rst:71
+msgid ""
+"Autoscaling is available for supported embedding, reranking, image, video, and"
+" audio model/engine combinations. Configure GPU resources, replica bounds, and"
+" scaling thresholds. The current policy uses automatic placement and one GPU "
+"per replica."
+msgstr ""
+"自動擴縮容適用於受支援的嵌入、重排序、影像、影片及音訊模型／引擎組合。須設定 GPU 資源、副本上下限及擴縮容閾值。目前策略使用自動排程，每個副本使用一張 "
+"GPU。"
+
+#: ../../source/enterprise.rst:75
+msgid ""
+"High availability uses active/standby candidates with database-backed leader "
+"election and fencing. Supported running models on healthy Workers can remain "
+"loaded during takeover. Enable it with a shared database and a load balancer "
+"or virtual IP; it does not replay requests or recover a failed Worker."
+msgstr ""
+"高可用性採用主備候選節點，透過資料庫租約選主並隔離失效控制者。接管時，健康 Worker "
+"上受支援的模型程序可維持載入狀態。須主動啟用，並設定共用資料庫及負載平衡器或虛擬 IP；不會重播請求或復原故障的 Worker。"
+
+#: ../../source/enterprise.rst:80
+msgid ""
+"Enterprise security and access governance combines centrally managed roles, "
+"page/API permissions and SSO account bindings. Monitoring and tracing "
+"connection credentials are encrypted and access is permission-checked."
+msgstr "企業安全與權限治理包括集中管理的角色、頁面／API 授權及 SSO 帳號綁定。監控與追蹤連線憑證加密儲存，存取受權限控制。"
+
+#: ../../source/enterprise.rst:84
+msgid ""
+"Integrated observability adds an inference trace browser and dashboards for "
+"request latency, errors and reported token usage. Configure the supported "
+"monitoring and tracing integrations to enable these views."
+msgstr "統一可觀測能力提供推論請求追蹤介面，以及請求耗時、錯誤與模型回報的 Token 用量分析。須設定受支援的監控與追蹤整合。"
+
+#: ../../source/enterprise.rst:88
+msgid ""
+"Fine-tuning requires a separately configured training environment on selected "
+"Workers. Supported training methods and hardware depend on the deployment. "
+"Enterprise extensions require a commercial license."
+msgstr "微調需要在選定的 Worker 上另行設定訓練環境。支援的訓練方法與硬體取決於部署。企業擴充功能需要商業授權。"
+
+#: ../../source/enterprise.rst:93
+msgid "Hosted inference services"
+msgstr "託管推論服務"
+
+#: ../../source/enterprise.rst:95
+msgid ""
+"Use the Xinference Model API for LLMs, embeddings, OCR/document parsing, and"
+" video generation without operating inference infrastructure. The following "
+"services have different operators and hosting locations."
+msgstr ""
+"Xinference Model API "
+"支援大型語言模型、Embedding、OCR／文件解析和影片生成，無需自行部署與維運推理基礎設施。以下服務的營運方與託管地區各不相同。"
+
+#: ../../source/enterprise.rst:104
+msgid "Service"
+msgstr "服務"
+
+#: ../../source/enterprise.rst:105
+msgid "Operator"
+msgstr "營運方"
+
+#: ../../source/enterprise.rst:106
+msgid "Hosting location"
+msgstr "託管地區"
+
+#: ../../source/enterprise.rst:107
+msgid "`Xinference Model API <https://cloud.xinference.co/en/hosted-models>`_"
+msgstr "`Xinference Model API <https://cloud.xinference.co/en/hosted-models>`_"
+
+#: ../../source/enterprise.rst:108
+msgid "Operated by the Xinference team."
+msgstr "由 Xinference 團隊自行營運。"
+
+#: ../../source/enterprise.rst:109
+msgid "Australia"
+msgstr "澳洲"
+
+#: ../../source/enterprise.rst:110
+msgid "`Tuas AI <https://tuas.ai>`_"
+msgstr "`Tuas AI <https://tuas.ai>`_"
+
+#: ../../source/enterprise.rst:111
+msgid "Operated and managed by Tuas AI, powered by Xinference."
+msgstr "由 Tuas AI 營運與管理，powered by Xinference。"
+
+#: ../../source/enterprise.rst:112
+msgid "Singapore"
+msgstr "新加坡"
+
+#: ../../source/enterprise.rst:114
+msgid ""
+"Xinference Cloud also offers managed dedicated deployments. Contact the "
+"Xinference team to discuss a dedicated deployment and its hosting location."
+msgstr "Xinference Cloud 也提供託管的專屬部署。請聯絡 Xinference 團隊，討論專屬部署方案及其託管地區。"
+
+#: ../../source/enterprise.rst:118
+msgid "Contact"
+msgstr "聯絡我們"
+
+#: ../../source/enterprise.rst:120
+msgid ""
+"`Enterprise enquiry form "
+"<https://docs.google.com/forms/d/e/1FAIpQLSf3f_G6aayz27RMiY8XI2XYXimhlH7H4GpktP6Qq1_7e9VFmQ/viewform>`_"
+msgstr ""
+"`企業版諮詢表單 "
+"<https://docs.google.com/forms/d/e/1FAIpQLSf3f_G6aayz27RMiY8XI2XYXimhlH7H4GpktP6Qq1_7e9VFmQ/viewform>`_"
+
+#: ../../source/enterprise.rst:122
+msgid ""
+"For Enterprise licensing, deployment options, and support, visit the "
+"`Enterprise overview <https://xinference.co/enterprise.html>`_ or email "
+"`info@xinference.co <mailto:info@xinference.co>`_. For the Singapore-hosted "
+"service, contact `Tuas AI <https://tuas.ai>`_."
+msgstr ""
+"企業版授權、部署方案與支援，請參閱 `企業版介紹 <https://xinference.co/enterprise.html>`_ 或寄信至 "
+"`info@xinference.co <mailto:info@xinference.co>`_。新加坡託管服務請聯絡 `Tuas AI "
+"<https://tuas.ai>`_。"

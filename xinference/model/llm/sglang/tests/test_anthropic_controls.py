@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from ...core import chat_context_var
+from ...llm_family import LLMFamilyV2
 from ...reasoning_parser import ReasoningParser
 from ..core import SGLANGChatModel, SGLANGModel, SGLANGVisionModel
 
@@ -18,9 +19,11 @@ def model(cls=SGLANGChatModel):
     instance.model_family = SimpleNamespace(
         model_name="qwen3",
         model_family="qwen3",
+        chat_tool_parser_group="qwen",
         stop=None,
         chat_template="template",
         model_ability=["chat", "vision"],
+        has_architecture=lambda architecture: architecture == "Qwen3ForCausalLM",
     )
     instance.reasoning_parser = ReasoningParser(
         reasoning_content=True,
@@ -397,6 +400,16 @@ async def test_vision_preparation_includes_tools_and_consumes_template_kwargs(
     from PIL import Image
 
     instance = model(SGLANGVisionModel)
+    instance.model_family = LLMFamilyV2(
+        version=2,
+        model_name="qwen3-vl-test",
+        architectures=["Qwen3VLForConditionalGeneration"],
+        model_lang=["en"],
+        model_specs=[],
+        model_ability=["chat", "vision"],
+        tool_parser="qwen",
+        chat_template="template",
+    )
     colors = [(255, 0, 0), (0, 0, 255)][:image_count]
     source_images = [Image.new("RGB", (16, 16), color) for color in colors]
     monkeypatch.setitem(

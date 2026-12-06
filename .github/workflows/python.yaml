@@ -6,20 +6,43 @@ on:
       - main
   pull_request:
     types: ['opened', 'reopened', 'synchronize', 'ready_for_review']
+  # A maintainer's approval starts the remaining Python versions; see the
+  # "Detect maintainer approval" step.
+  pull_request_review:
+    types: ['submitted']
   # Run this full cross-platform suite manually before releases.
   workflow_dispatch:
 
 concurrency:
   # Main pushes must not cancel manual full-suite checks.
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Review runs keep separate groups so a reviewer without write access
+  # cannot replace a valid approval queued before the permission check.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request_review' && github.run_id || '' }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'pull_request_review' }}
 
 jobs:
   lint:
+    name: lint (${{ matrix.os }}, ${{ matrix.python-version }})
     needs: [changes]
-    # A push event cannot tell whether its branch belongs to a draft PR, so
-    # branch CI is driven by pull_request events and push is limited to main.
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
+    # A qualifying approval runs lint for the older matrix.
+    if: >-
+      ${{
+        github.event_name != 'pull_request_review' ||
+        (needs.changes.outputs.reviewer_can_write == 'true' && needs.changes.outputs.docs_only != 'true')
+      }}
+    concurrency:
+      # Serialize reservations for the same PR head without dropping the
+      # queued push lint when several approvals arrive.
+      group: ${{ github.workflow }}-lint-${{ github.ref }}-${{ github.event.pull_request.head.sha || github.run_id }}
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+      checks: read
+    outputs:
+      full_matrix: ${{ steps.reserve.outputs.full_matrix }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -95,12 +118,21 @@ jobs:
       - name: Test live account permissions
         if: ${{ needs.changes.outputs.docs_only != 'true' }}
         run: cd frontend && npm run test:permissions
+      - name: Test browser authentication lifecycle
+        if: ${{ needs.changes.outputs.docs_only != 'true' }}
+        run: cd frontend && npm run test:auth-bans
+      - name: Test launch history ownership
+        if: ${{ needs.changes.outputs.docs_only != 'true' }}
+        run: cd frontend && npm run test:launch-history
       - name: Test user management authorization
         if: ${{ needs.changes.outputs.docs_only != 'true' }}
         run: cd frontend && npm run test:user-management
       - name: Test catalog refresh controls
         if: ${{ needs.changes.outputs.docs_only != 'true' }}
         run: cd frontend && npm run test:catalog-refresh
+      - name: Test launch recommendations and hosted API alternatives
+        if: ${{ needs.changes.outputs.docs_only != 'true' }}
+        run: cd frontend && npm run test:recommendation
       - name: Test persistent model favorites
         if: ${{ needs.changes.outputs.docs_only != 'true' }}
         run: cd frontend && npm run test:model-favorites
@@ -110,12 +142,18 @@ jobs:
       - name: Test model launch visibility and progress
         if: ${{ needs.changes.outputs.docs_only != 'true' }}
         run: cd frontend && npm run test:launch-progress
+      - name: Test cluster information and per-device metrics
+        if: ${{ needs.changes.outputs.docs_only != 'true' }}
+        run: cd frontend && npm run test:cluster-gpu
       - name: Test model and service upgrade controls
         if: ${{ needs.changes.outputs.docs_only != 'true' }}
         run: cd frontend && npm run test:model-reload && npm run test:worker-relaunch && npm run test:service-relaunch && npm run test:software-update && npm run test:sidebar
       - name: Test capability-aware chat reasoning controls
         if: ${{ needs.changes.outputs.docs_only != 'true' }}
         run: cd frontend && npm run test:chat-reasoning
+      - name: Test media generation forms
+        if: ${{ needs.changes.outputs.docs_only != 'true' }}
+        run: cd frontend && npm run test:capability-task-panel
       - name: Test benchmark page
         if: ${{ needs.changes.outputs.docs_only != 'true' }}
         run: cd frontend && npm run test:benchmarks
@@ -132,7 +170,24 @@ jobs:
       - name: Serve static export from backend
         if: ${{ needs.changes.outputs.docs_only != 'true' }}
         run: |
-          pip install fastapi httpx pytest xoscar
+          # Use the backend's supported FastAPI range for the static export smoke test.
+          fastapi_requirement="$(python - <<'PY'
+          from packaging.requirements import Requirement
+
+          try:
+              import tomllib
+          except ModuleNotFoundError:
+              import tomli as tomllib
+
+          with open("pyproject.toml", "rb") as project:
+              dependencies = tomllib.load(project)["project"]["dependencies"]
+          fastapi_requirement = next(
+              spec for spec in dependencies if Requirement(spec).name.lower() == "fastapi"
+          )
+          print(fastapi_requirement)
+          PY
+          )"
+          pip install "$fastapi_requirement" httpx pytest xoscar
           pytest --noconftest -vv \
             xinference/api/tests/test_frontend_static.py \
             xinference/api/tests/test_frontend_static_real_export.py
@@ -144,11 +199,89 @@ jobs:
           pip install psutil
           pytest --noconftest -vv xinference/deploy/test/test_worker_host.py
 
+      # Recheck the current maintainer verdict after lint. Either event can
+      # schedule the older versions, even if the approval arrived mid-lint.
+      - name: Detect maintainer approval
+        id: approval
+        if: ${{ needs.changes.outputs.docs_only != 'true' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "pull_request_review" ]; then
+            python .github/scripts/python_ci_approval.py "$REPO" --pull-request "$PR_NUMBER"
+          else
+            echo "approved=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Check for an older Python matrix reservation
+        id: matrix
+        if: ${{ steps.approval.outputs.approved == 'true' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          TEST_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          unavailable() {
+            echo "::warning::could not verify older Python matrix reservations"
+            exit 0
+          }
+
+          if [ -n "$HEAD_SHA" ]; then
+            # GitHub lists check runs on the PR head. The reservation step
+            # identifies the exact merge commit that actually passed lint.
+            gh api --paginate "repos/$REPO/commits/$HEAD_SHA/check-runs?filter=all&per_page=100" \
+              --jq '.check_runs[]
+                    | select(.app.slug == "github-actions" and .name == "lint (ubuntu-latest, 3.10)")
+                    | select(.status == "completed" and .conclusion == "success")
+                    | . as $check
+                    | (.details_url // "" | capture("/runs/(?<id>[0-9]+)/job/[0-9]+")?) as $run
+                    | select($run.id != env.GITHUB_RUN_ID)
+                    | [$check.id, $run.id] | @tsv' > lint-checks.tsv || unavailable
+
+            while IFS=$'\t' read -r job_id run_id; do
+              reserved=$(gh api "repos/$REPO/actions/jobs/$job_id" \
+                --jq 'any(.steps[]?; .name == ("Reserve older Python tests for " + env.TEST_SHA) and .conclusion == "success")') || unavailable
+              if [ "$reserved" != "true" ]; then
+                continue
+              fi
+              valid=$(gh api "repos/$REPO/actions/runs/$run_id" \
+                --jq '.path == ".github/workflows/python.yaml" and .conclusion != "cancelled" and .conclusion != "stale"') || unavailable
+              if [ "$valid" = "true" ]; then
+                echo "Run $run_id already reserved the older Python versions."
+                exit 0
+              fi
+            done < lint-checks.tsv
+          fi
+          echo "available=true" >> "$GITHUB_OUTPUT"
+      # The next lint job can see this success before GitHub creates the
+      # older-version checks. Failed or cancelled lint cannot reserve them.
+      - name: Reserve older Python tests for ${{ github.sha }}
+        id: reserve
+        if: ${{ steps.matrix.outputs.available == 'true' }}
+        run: echo "full_matrix=true" >> "$GITHUB_OUTPUT"
+
 
   changes:
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
+    # Non-approval reviews do not need a runner. Approval permissions are
+    # checked against the repository before starting lint.
+    if: >-
+      ${{
+        (github.event_name != 'pull_request' || github.event.pull_request.draft == false) &&
+        (github.event_name != 'pull_request_review' || github.event.review.state == 'approved')
+      }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
+      reviewer_can_write: ${{ steps.reviewer.outputs.approved }}
       gpu: ${{ steps.gpu.outputs.gpu }}
       groups: ${{ steps.gpu.outputs.groups }}
       platform: ${{ steps.platform.outputs.platform }}
@@ -163,13 +296,23 @@ jobs:
           fetch-depth: 0
           submodules: recursive
 
+      - name: Check approving reviewer's repository permissions
+        id: reviewer
+        if: ${{ github.event_name == 'pull_request_review' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REVIEWER: ${{ github.event.review.user.login || github.actor }}
+        run: python3 .github/scripts/python_ci_approval.py "$REPO" --reviewer "$REVIEWER"
+
       - name: Detect GPU CI changes
         id: gpu
         shell: bash
         run: |
           set -uo pipefail
 
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
+          if [ "${{ github.event_name }}" = "pull_request" ] \
+              || [ "${{ github.event_name }}" = "pull_request_review" ]; then
             base_sha="${{ github.event.pull_request.base.sha }}"
             head_sha="${{ github.event.pull_request.head.sha }}"
             # Match GitHub's PR diff: exclude commits added to the base branch
@@ -372,10 +515,11 @@ jobs:
           echo "install=$install" >> "$GITHUB_OUTPUT"
           echo "Installer CI required: $install"
 
+
   install_script:
     name: Install Script CI
     needs: [lint, changes]
-    if: ${{ needs.changes.outputs.install == 'true' }}
+    if: ${{ github.event_name != 'pull_request_review' && needs.changes.outputs.install == 'true' }}
     permissions:
       contents: read
     uses: ./.github/workflows/install-script.yaml
@@ -384,7 +528,7 @@ jobs:
     name: build_test_job (${{ matrix.os }}, ${{ matrix.python-version }}, ${{ matrix.module }})
     runs-on: ${{ matrix.os }}
     needs: [lint, changes]
-    if: ${{ needs.changes.outputs.docs_only != 'true' }}
+    if: ${{ github.event_name != 'pull_request_review' && needs.changes.outputs.docs_only != 'true' }}
     env:
       CONDA_ENV: test
       TEST_SUITE: full
@@ -395,10 +539,12 @@ jobs:
       fail-fast: false
       matrix:
         os: [ "ubuntu-latest" ]
-        python-version: [ "3.10", "3.11", "3.12", "3.13", "3.14" ]
+        # Every run tests the newest Python. The older versions are in
+        # full_matrix_linux_test_job below.
+        python-version: [ "3.14" ]
         module: [ "xinference" ]
 
-    # Share installation and test commands with the platform jobs below.
+    # Share installation and test commands with the jobs below.
     steps: &python-test-steps
       - name: Check out code
         uses: actions/checkout@v7
@@ -449,7 +595,7 @@ jobs:
           pip install -e ".[dev]"
           pip install "xllamacpp>=0.2.0"
           if [ "$OS" == "ubuntu-latest" ]; then
-            pip install "soundfile>=0.13.1"
+            pip install "soundfile>=0.13.1" trimesh
           fi
           if [ "$MODULE" == "metal" ]; then
             conda install -c conda-forge "ffmpeg<7"
@@ -538,6 +684,7 @@ jobs:
           # CLI/services, and one small llama.cpp inference smoke test.
           PLATFORM_TEST_PATHS: >-
             xinference/api/tests/test_auth_store_provider.py
+            xinference/api/tests/test_security_routes.py
             xinference/api/tests/test_launch_history.py
             xinference/api/tests/test_launch_history_provider.py
             xinference/api/tests/test_model_favorites.py
@@ -547,6 +694,7 @@ jobs:
             xinference/api/tests/test_realtime_api.py
             xinference/client/tests
             xinference/core/tests/test_download_task_store.py
+            xinference/core/tests/test_download_management.py
             xinference/core/tests/test_monitor_config_store.py
             xinference/core/tests/test_router_assignment_store.py
             xinference/core/tests/test_router_config_store.py
@@ -572,6 +720,8 @@ jobs:
             xinference/model/tests/test_llmman.py
             xinference/model/tests/test_oci_utils.py
             xinference/model/tests/test_utils.py
+            xinference/model/three_d/tests/test_registry.py
+            xinference/model/decision/tests
             xinference/tests/test_build_backend.py
             xinference/tests/test_logging_filters.py
             xinference/tests/test_persisted_secret.py
@@ -589,11 +739,19 @@ jobs:
             xinference/model/audio/tests/test_cosyvoice_security.py
             xinference/model/audio/tests/test_audio8_tts.py
             xinference/model/audio/tests/test_dots_tts.py
+            xinference/model/audio/tests/test_fireredasr2.py
             xinference/model/audio/tests/test_kokoro.py::test_kokoro_dependencies_exclude_broken_preshed
             xinference/model/audio/tests/test_funasr_realtime.py
             xinference/model/audio/tests/test_funasr_realtime_probe.py
             xinference/model/audio/tests/test_funasr_realtime_sdk.py
+            xinference/model/audio/tests/test_moss_transcribe_diarize.py
+            xinference/model/audio/tests/test_moss_transcribe_diarize_completion.py
+            xinference/model/audio/tests/test_moss_transcribe_diarize_preflight.py
+            xinference/model/audio/tests/test_moss_transcribe_diarize_sglang.py
+            xinference/model/audio/tests/test_moss_transcribe_diarize_upload.py
+            xinference/model/audio/tests/test_moss_transcribe_diarize_vllm.py
             xinference/model/audio/tests/test_qwen3_asr.py
+            xinference/model/three_d/tests
             xinference/model/llm/tests/test_audio_url.py
             xinference/model/llm/transformers/tests/test_qwen2_audio.py
             xinference/model/llm/sglang/tests/test_xavier.py
@@ -619,6 +777,7 @@ jobs:
             xinference/model/llm/vllm/tests/test_distributed_executor_v1.py
             xinference/model/llm/vllm/tests/test_executor_routing.py
             xinference/model/llm/vllm/tests/test_speculative_config.py
+            xinference/model/llm/vllm/tests/test_rope_scaling.py
             xinference/model/llm/vllm/xavier/test/test_profiling.py
             xinference/model/llm/vllm/xavier/test/test_actor_loop.py
             xinference/model/llm/vllm/tests/test_pd.py
@@ -754,7 +913,7 @@ jobs:
   platform_test_job:
     name: build_test_job (${{ matrix.os }}, ${{ matrix.python-version }}, xinference)
     needs: [lint, changes]
-    if: ${{ needs.changes.outputs.platform == 'true' }}
+    if: ${{ github.event_name != 'pull_request_review' && needs.changes.outputs.platform == 'true' }}
     runs-on: ${{ matrix.os }}
     env:
       CONDA_ENV: test
@@ -765,14 +924,59 @@ jobs:
       # Both Python endpoints always use the same trigger and test suite.
       matrix:
         os: [ "macos-latest", "windows-latest" ]
-        python-version: [ "3.10", "3.14" ]
+        python-version: [ "3.14" ]
+        module: [ "xinference" ]
+    steps: *python-test-steps
+
+  # Only the run that passed lint and reserved the older versions adds them.
+  full_matrix_linux_test_job:
+    name: build_test_job (${{ matrix.os }}, ${{ matrix.python-version }}, ${{ matrix.module }})
+    runs-on: ${{ matrix.os }}
+    needs: [lint, changes]
+    if: >-
+      ${{
+        needs.lint.result == 'success' &&
+        needs.lint.outputs.full_matrix == 'true' &&
+        needs.changes.outputs.docs_only != 'true'
+      }}
+    env:
+      CONDA_ENV: test
+      TEST_SUITE: full
+    defaults: *python-test-defaults
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ "ubuntu-latest" ]
+        python-version: [ "3.10", "3.11", "3.12", "3.13" ]
+        module: [ "xinference" ]
+    steps: *python-test-steps
+
+  full_matrix_platform_test_job:
+    name: build_test_job (${{ matrix.os }}, ${{ matrix.python-version }}, xinference)
+    needs: [lint, changes]
+    if: >-
+      ${{
+        needs.lint.result == 'success' &&
+        needs.lint.outputs.full_matrix == 'true' &&
+        needs.changes.outputs.platform == 'true'
+      }}
+    runs-on: ${{ matrix.os }}
+    env:
+      CONDA_ENV: test
+      TEST_SUITE: ${{ needs.changes.outputs.platform_suite }}
+    defaults: *python-test-defaults
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ "macos-latest", "windows-latest" ]
+        python-version: [ "3.10" ]
         module: [ "xinference" ]
     steps: *python-test-steps
 
   metal_test_job:
     name: build_test_job (${{ matrix.os }}, ${{ matrix.python-version }}, metal)
     needs: [lint, changes]
-    if: ${{ needs.changes.outputs.metal == 'true' }}
+    if: ${{ github.event_name != 'pull_request_review' && needs.changes.outputs.metal == 'true' }}
     runs-on: ${{ matrix.os }}
     env:
       CONDA_ENV: test

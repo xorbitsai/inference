@@ -16,7 +16,7 @@ import logging
 import os
 import uuid
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Literal, Optional, Union, cast
+from typing import Any, Callable, Dict, Literal, Optional, Set, Union, cast
 
 import torch
 
@@ -180,16 +180,75 @@ def is_gcu_available() -> bool:
 # ---------------------------------------------------------------------------
 
 
+def nvml_device_handle(index: int):
+    """NVML handle to query for the GPU at NVML ``index``.
+
+    A single-slice worker container uses a numeric CUDA_VISIBLE_DEVICES=0 and
+    selects the slice by UUID in NVIDIA_VISIBLE_DEVICES. NVML enumerates the
+    parent GPU, whose memory and process queries can be denied in MIG mode.
+    Query the matching slice, or the sole accessible slice if no MIG UUID was
+    specified and enumeration succeeded. The caller must have initialized NVML.
+    """
+    import pynvml
+
+    handle = pynvml.nvmlDeviceGetHandleByIndex(index)
+    try:
+        current_mode, _ = pynvml.nvmlDeviceGetMigMode(handle)
+    except Exception:
+        # The optional mode probe must not block ordinary GPU queries, also
+        # with an NVML binding or stand-in that lacks the MIG API or NVMLError.
+        return handle
+    if current_mode != pynvml.NVML_DEVICE_MIG_ENABLE:
+        return handle
+    try:
+        max_count = pynvml.nvmlDeviceGetMaxMigDeviceCount(handle)
+        get_mig_handle = pynvml.nvmlDeviceGetMigDeviceHandleByIndex
+    except AttributeError:
+        return handle
+    except (pynvml.NVMLError_FunctionNotFound, pynvml.NVMLError_NotSupported):
+        return handle
+
+    selectors = os.getenv("NVIDIA_VISIBLE_DEVICES", "").split(",")
+    visible = {item for item in map(str.strip, selectors) if item.startswith("MIG-")}
+    mig_handles = []
+    inaccessible = None
+    for mig_index in range(max_count):
+        try:
+            mig_handles.append(get_mig_handle(handle, mig_index))
+        except pynvml.NVMLError_NotFound:
+            continue
+        except pynvml.NVMLError_NoPermission as error:
+            inaccessible = error
+
+    if visible:
+        matched = []
+        for mig_handle in mig_handles:
+            mig_uuid = pynvml.nvmlDeviceGetUUID(mig_handle)
+            if isinstance(mig_uuid, bytes):
+                mig_uuid = mig_uuid.decode()
+            if mig_uuid in visible:
+                matched.append(mig_handle)
+        # An explicitly selected single slice identifies the device even when
+        # the container has no permission to access other slices.
+        if len(matched) == 1 and (inaccessible is None or len(visible) == 1):
+            return matched[0]
+    elif inaccessible is None and len(mig_handles) == 1:
+        return mig_handles[0]
+    if inaccessible is not None:
+        # The worker must treat the sample as incomplete.
+        raise inaccessible
+    return handle
+
+
 def _get_info_by_pynvml(gpu_id: int) -> Dict[str, Union[str, int, float]]:
     import pynvml
     from pynvml import (
-        nvmlDeviceGetHandleByIndex,
         nvmlDeviceGetMemoryInfo,
         nvmlDeviceGetName,
         nvmlDeviceGetUtilizationRates,
     )
 
-    handler = nvmlDeviceGetHandleByIndex(gpu_id)
+    handler = nvml_device_handle(gpu_id)
     gpu_name = nvmlDeviceGetName(handler)
     try:
         mem_info = nvmlDeviceGetMemoryInfo(handler)
@@ -225,6 +284,7 @@ def _get_info_by_pynvml(gpu_id: int) -> Dict[str, Union[str, int, float]]:
             total=mem_info.total,
             used=mem_info.used,
             free=mem_info.free,
+            used_memory_mib=mem_info.used / 1024**2,
             free_memory_mib=mem_info.free / 1024**2,
             total_memory_mib=mem_info.total / 1024**2,
         )
@@ -253,6 +313,7 @@ def _get_metax_gpu_mem_info(gpu_id: int) -> Dict[str, Union[str, int, float]]:
         "total": total,
         "used": used,
         "free": total - used,
+        "used_memory_mib": used / 1024**2,
         "free_memory_mib": (total - used) / 1024**2,
         "total_memory_mib": total / 1024**2,
         "util": 0,
@@ -288,6 +349,31 @@ def _get_gcu_mem_info(gpu_id: int) -> Dict[str, float]:
 # ---------------------------------------------------------------------------
 
 
+# Devices whose info query failed, so a device that stays unreachable is warned
+# about once rather than on every GPU info poll.
+_unqueryable_device_ids: Set[int] = set()
+
+
+def _get_gpu_info_or_skip(
+    get_mem_info_fn: Callable[[int], Dict], device_id: int
+) -> Optional[Dict]:
+    # One device that cannot be queried, for example a GPU that has fallen off
+    # the bus, is left out instead of hiding every other device's info.
+    try:
+        info = get_mem_info_fn(device_id)
+    except Exception as e:
+        if device_id not in _unqueryable_device_ids:
+            _unqueryable_device_ids.add(device_id)
+            logger.warning("Skipping GPU %d: failed to get its info: %s", device_id, e)
+        else:
+            logger.debug("Skipping GPU %d: failed to get its info: %s", device_id, e)
+        return None
+    if device_id in _unqueryable_device_ids:
+        _unqueryable_device_ids.discard(device_id)
+        logger.info("GPU %d is reporting its info again", device_id)
+    return info
+
+
 def _collect_gpu_info_with_env(
     env_name: str,
     device_count_fn: Callable[[], int],
@@ -305,16 +391,20 @@ def _collect_gpu_info_with_env(
 
         if not env_val:
             for i in range(device_count):
-                res[f"gpu-{i}"] = get_mem_info_fn(i)
+                info = _get_gpu_info_or_skip(get_mem_info_fn, i)
+                if info is not None:
+                    res[f"gpu-{i}"] = info
         else:
             ids = env_val.split(",")
             for logical_id, id_str in enumerate(ids):
                 try:
                     physical_id = int(id_str.strip())
-                    if 0 <= physical_id < device_count:
-                        res[f"gpu-{logical_id}"] = get_mem_info_fn(physical_id)
                 except ValueError:
                     continue
+                if 0 <= physical_id < device_count:
+                    info = _get_gpu_info_or_skip(get_mem_info_fn, physical_id)
+                    if info is not None:
+                        res[f"gpu-{logical_id}"] = info
 
         return res
     except Exception as e:
@@ -441,6 +531,7 @@ def get_npu_info() -> Dict:
                         "total": total,
                         "used": used,
                         "free": total - used,
+                        "used_memory_mib": used,
                         "free_memory_mib": total - used,
                         "total_memory_mib": total,
                         "device_index": len(all_devices),
@@ -653,8 +744,9 @@ def gpu_count():
 def get_gpu_info() -> Dict:
     """Return backend device information.
 
-    Optional ``free_memory_mib`` is a measured, normalized memory value. Its
-    absence means unknown; legacy ``free`` may have backend-specific units or
+    Optional ``total_memory_mib``, ``used_memory_mib`` and
+    ``free_memory_mib`` are measured, normalized memory values. Their
+    absence means unknown; legacy counters may have backend-specific units or
     sentinel values. ``device_index`` maps composite device keys to scheduling
     indices when provided by the backend.
     """
@@ -678,7 +770,6 @@ def get_per_process_gpu_memory(*, strict: bool = False) -> Dict[int, Dict[int, i
             NVMLError,
             nvmlDeviceGetComputeRunningProcesses,
             nvmlDeviceGetCount,
-            nvmlDeviceGetHandleByIndex,
             nvmlInit,
             nvmlShutdown,
         )
@@ -694,7 +785,7 @@ def get_per_process_gpu_memory(*, strict: bool = False) -> Dict[int, Dict[int, i
         device_count = nvmlDeviceGetCount()
         for i in range(device_count):
             try:
-                handle = nvmlDeviceGetHandleByIndex(i)
+                handle = nvml_device_handle(i)
                 processes = nvmlDeviceGetComputeRunningProcesses(handle)
             except NVMLError:
                 if strict:

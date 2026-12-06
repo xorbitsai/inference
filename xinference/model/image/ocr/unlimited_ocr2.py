@@ -91,6 +91,20 @@ class UnlimitedOCR2Model(OCRModel):
             return cls.DEFAULT_PROMPT
         return prompt
 
+    @classmethod
+    def _prepare_page_prompt(cls, prompt: Optional[str], page_count: int) -> str:
+        text = cls._normalize_prompt(prompt)
+        prefix = "<PAGE><image>" * page_count
+        if "<image>" not in text and "<PAGE>" not in text:
+            return prefix + text
+        if (
+            not text.startswith(prefix)
+            or text.count("<image>") != page_count
+            or text.count("<PAGE>") != page_count
+        ):
+            raise ValueError("Prompt must contain one <PAGE><image> per image")
+        return text
+
     def ocr(
         self,
         image: Union[PIL.Image.Image, List[PIL.Image.Image]],

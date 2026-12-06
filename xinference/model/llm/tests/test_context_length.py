@@ -145,6 +145,63 @@ def test_mlx_runtime_override_wins_over_nested_architecture_context():
 
 
 @pytest.mark.parametrize(
+    "config,expected",
+    [
+        # Qwen2-7B-Instruct and Qwen2.5-7B-Instruct config.json
+        (
+            {
+                "max_position_embeddings": 32768,
+                "sliding_window": 131072,
+                "use_sliding_window": False,
+            },
+            32768,
+        ),
+        # Mistral-7B-Instruct-v0.1 config.json
+        ({"max_position_embeddings": 32768, "sliding_window": 4096}, 32768),
+        (
+            {
+                "sliding_window": 131072,
+                "text_config": {"max_position_embeddings": 32768},
+            },
+            32768,
+        ),
+        ({"sliding_window": 4096}, 4096),
+        ({}, 2048),
+    ],
+)
+def test_sliding_window_is_not_a_context_length(config, expected):
+    from ..utils import get_context_length_from_config
+
+    assert get_context_length_from_config(config) == expected
+
+
+@pytest.mark.parametrize("declared", [0, -1, True, None])
+def test_invalid_declared_length_falls_back_to_a_valid_window(declared):
+    from ..core import LLM
+    from ..utils import get_context_length_from_config
+
+    config = {"max_position_embeddings": declared, "sliding_window": 4096}
+    assert get_context_length_from_config(config) == 4096
+    model = SimpleNamespace(
+        _context_length=None,
+        _pytorch_model_config={},
+        _model=SimpleNamespace(config=config),
+    )
+    assert LLM.get_runtime_context_length(model) == 4096
+
+
+def test_nested_window_is_found_with_iterator_nested_attrs():
+    from ..utils import get_context_length_from_config
+
+    config = {"text_config": {"sliding_window": 4096}}
+    assert get_context_length_from_config(config, iter(("text_config",))) == 4096
+    config = {
+        "text_config": {"max_position_embeddings": 32768, "sliding_window": 131072}
+    }
+    assert get_context_length_from_config(config, iter(("text_config",))) == 32768
+
+
+@pytest.mark.parametrize(
     "name,size",
     [
         ("qwen3.5", 9),

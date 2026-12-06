@@ -1,0 +1,46 @@
+# MOSS-Transcribe-Diarize translations for Xinference.
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-11-29 11:54+0800\n"
+"PO-Revision-Date: 2026-11-29 11:54+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: ko\n"
+"Language: ko\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: ../../source/models/builtin/audio/moss-transcribe-diarize.rst:5
+msgid "MOSS-Transcribe-Diarize"
+msgstr "MOSS-Transcribe-Diarize"
+
+#: ../../source/models/builtin/audio/moss-transcribe-diarize.rst:7
+msgid "**Model Name:** MOSS-Transcribe-Diarize"
+msgstr "**모델 이름:** MOSS-Transcribe-Diarize"
+
+#: ../../source/models/builtin/audio/moss-transcribe-diarize.rst:8
+msgid "**Model Family:** moss_transcribe_diarize"
+msgstr "**모델 계열:** moss_transcribe_diarize"
+
+#: ../../source/models/builtin/audio/moss-transcribe-diarize.rst:9
+msgid "**Abilities:** ['audio2text']"
+msgstr "**기능:** ['audio2text']"
+
+#: ../../source/models/builtin/audio/moss-transcribe-diarize.rst:10
+msgid "**Multilingual:** True"
+msgstr "**다국어 지원:** 예"
+
+#: ../../source/models/builtin/audio/moss-transcribe-diarize.rst:13
+msgid "Specifications"
+msgstr "사양"
+
+#: ../../source/models/builtin/audio/moss-transcribe-diarize.rst:15
+msgid "**Model ID:** OpenMOSS-Team/MOSS-Transcribe-Diarize"
+msgstr "**모델 ID:** OpenMOSS-Team/MOSS-Transcribe-Diarize"
+
+#: ../../source/models/builtin/audio/moss-transcribe-diarize.rst:17
+msgid "Execute the following command to launch the model::"
+msgstr "다음 명령으로 모델을 실행합니다::"

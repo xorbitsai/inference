@@ -1,0 +1,5 @@
+bootstrap: true
+binding_file: /run/xinference-assistant/binding.json
+xinference_url: http://xinference:9997
+xagent_url: http://backend:8000
+xagent_widget_probe_url: http://nginx:80

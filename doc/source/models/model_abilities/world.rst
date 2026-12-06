@@ -4,6 +4,8 @@
 World (Experimental)
 ====================
 
+.. versionadded:: v3.3.0
+
 World models generate an environment video from a prompt and, when supported,
 an initial image. Xinference exposes one synchronous API for the first version:
 

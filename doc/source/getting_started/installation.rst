@@ -3,7 +3,8 @@
 ============
 Installation
 ============
-Xinference can be installed with the :ref:`one-command installer <one_line_install>` or :ref:`pip <pip_installation>`. Choose the installer for a managed tool environment, or pip to use an existing Python environment.
+
+Choose the :ref:`one-command installer <one_line_install>`, :ref:`pip <pip_installation>`, or :ref:`Docker Compose <installation_docker_compose>`.
 
 .. _one_line_install:
 
@@ -24,6 +25,14 @@ On Windows, run this in PowerShell::
 
 Set ``XINFERENCE_START=0`` to install without starting. Use ``XINFERENCE_VERSION`` to pin a release, ``XINFERENCE_PYTHON`` to select Python, ``XINFERENCE_EXTRAS`` to preinstall backends, and ``XINFERENCE_TOOL_DIR`` to change the uv tool store. ``XINFERENCE_HOME`` controls persistent model data; it is separate from the tool environment.
 
+.. versionadded:: v5.0.0
+
+For releases with the AI Assistant, the installer installs ``xagent-ai>=0.9.1`` by default in a separate uv environment. Foreground startup and newly registered services start both components. The first setup on a clean data directory stores the generated administrator login in ``assistant/admin.json`` under ``XINFERENCE_HOME``. For an existing administrator, set ``XINFERENCE_ASSISTANT_ADMIN_USERNAME`` and ``XINFERENCE_ASSISTANT_ADMIN_PASSWORD`` when initializing the assistant. Set ``XINFERENCE_XAGENT_PACKAGE`` to pin a compatible Xagent version or use a candidate wheel. Set ``XINFERENCE_INSTALL_XAGENT=0`` to skip preparing Xagent.
+
+When the installer starts the assistant, Xinference automatically launches a
+dedicated Qwen3.5 0.8B (Q4_K_M) model. The first launch downloads the model weights
+if they are not cached.
+
 On Linux and Windows, ``XINFERENCE_BACKEND=auto`` selects PyTorch for the detected GPU driver or CPU. Override it with ``cpu``, ``cu128``, or another backend supported by uv. macOS uses its native PyTorch wheel. Recent PyTorch wheels require Apple Silicon; Intel Macs may resolve older dependencies or fail installation. Model virtual environments install engine dependencies on demand. Engine platform restrictions still apply, including Linux-only vLLM and Apple-Silicon-only MLX.
 
 To run without a persistent tool installation, use ``uvx``. This requires uv; the first invocation downloads the Python environment and dependencies::
@@ -38,7 +47,9 @@ Upgrading an installation
 
    Starting with v4.2.0, administrators can upgrade a running deployment from the Web UI: click the version at the bottom left, check for updates, then choose **Install and upgrade**. Existing models continue serving while components are replaced. See :ref:`zero_downtime_upgrade` for requirements and supported deployments.
 
-Run the same one-command installer again to update to the latest stable release. Set ``XINFERENCE_VERSION`` each time to select a specific release, including a downgrade. Without this variable, a previously pinned installation also updates to the latest stable release. If the selected version, Python, extras, and PyTorch backend are unchanged, the installer keeps the existing environment and does not restart a running service.
+Run the same one-command installer again to update to the latest stable release. Set ``XINFERENCE_VERSION`` each time to select a specific release, including a downgrade. Without this variable, a previously pinned installation also updates to the latest stable release. If the selected version, Python, extras, and PyTorch backend are unchanged and no new Xagent environment is needed, the installer keeps the existing environment without restarting a running service.
+
+With the default ``XINFERENCE_START=1``, the installer restarts a running managed service to activate a replacement Xagent environment. For example, rerunning the installer with the new default ``xagent-ai>=0.9.1`` replaces an environment recorded under the old ``xagent-ai`` default, even if the installed Xagent version already meets the new requirement.
 
 The default ``XINFERENCE_SERVICE=auto`` detects an existing managed service for this tool environment. Upgrades preserve its service account, address, port, data directory, and registration. Python, extras, and the PyTorch backend are also retained unless explicitly overridden. Run as the original installation account and reuse any custom ``XINFERENCE_TOOL_DIR`` and ``UV_TOOL_BIN_DIR``. Stop a foreground server before updating it.
 
@@ -179,8 +190,8 @@ Currently, supported models include:
 - ``GLM-4.7-Flash``
 - ``glm-5``, ``glm-5.1``, ``glm-5.2``, ``glm-5.3``
 - ``DeepSeek-V4-Flash``, ``DeepSeek-V4-Flash-0731``, ``DeepSeek-V4-Pro``
-- ``Hy-MT2-1.8B``, ``Hy-MT2-7B``
-- ``Hy-MT2-30B-A3B``
+- ``Hy-MT2-1.8B``, ``Hy-MT2-7B``, ``Hy-MT3-1.8B``, ``Hy-MT3-7B``
+- ``Hy-MT2-30B-A3B``, ``Hy-MT3-30B-A3B``
 
 .. vllm_end
 
@@ -267,3 +278,26 @@ their dependencies may conflict.
    ---------------
 
    * :ref:`Ascend NPU <installation_npu>`
+
+Docker Compose deployment
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. _installation_docker_compose:
+
+.. versionadded:: v5.0.0
+
+Starting with Xinference 5.0.0, we recommend Docker Compose with the AI Assistant
+for Docker deployments. This configuration starts Xinference and Xagent together.
+
+Xinference automatically launches the dedicated Qwen3.5 0.8B (Q4_K_M) model
+when the assistant starts.
+
+.. code-block:: bash
+
+   git clone https://github.com/xorbitsai/inference.git
+   cd inference/xinference/deploy/docker
+   docker compose -f docker-compose.yml -f docker-compose.assistant.yml up -d
+
+For CPU-only hosts, add ``-f docker-compose.cpu.yml`` before
+``-f docker-compose.assistant.yml``. See :ref:`using_docker_compose` for
+prerequisites, the initial login, and remote access.

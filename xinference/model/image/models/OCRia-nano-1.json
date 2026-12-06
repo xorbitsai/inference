@@ -1,0 +1,30 @@
+[
+  {
+    "version": 2,
+    "model_name": "OCRia-nano-1",
+    "model_family": "ocr",
+    "model_ability": ["ocr"],
+    "virtualenv": {
+      "packages": [
+        "liteparse==2.21.4",
+        "onnxruntime>=1.24.3,<2 ; python_version >= '3.11'"
+      ]
+    },
+    "model_specs": [
+      {
+        "model_format": "onnx",
+        "model_src": {
+          "huggingface": {
+            "model_id": "llamaindex/OCRia-nano-1",
+            "model_revision": "main"
+          },
+          "modelscope": {
+            "model_id": "llamaindex/OCRia-nano-1",
+            "model_revision": "master",
+            "cache_name": "OCRia-nano-1-modelscope"
+          }
+        }
+      }
+    ]
+  }
+]

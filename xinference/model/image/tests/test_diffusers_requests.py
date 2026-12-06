@@ -379,3 +379,43 @@ def test_image_edits_with_mask_keeps_the_input_size(monkeypatch):
     assert (kwargs["width"], kwargs["height"]) == (64, 48)
     assert kwargs["prompt"] == "a cat on the bench"
     assert kwargs["mask_image"].size == (64, 48)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", ["abc", "1024", "512x512x2", "-512x512"])
+async def test_image_engines_reject_invalid_sizes(size):
+    from .. import BUILTIN_IMAGE_MODELS, _install
+    from ..fibo2 import Fibo2ImageModel
+    from ..hidream_o1 import HiDreamO1Model
+    from ..sglang.core import SGLangDiffusionModel
+    from ..vllm.core import VLLMDiffusionModel
+
+    _install()
+    detail = f"Invalid image size: {size!r}"
+    spec = BUILTIN_IMAGE_MODELS["Qwen-Image"][0]
+    for engine in (VLLMDiffusionModel, SGLangDiffusionModel):
+        model = engine("uid", "/path", model_spec=spec)
+        model._model = Mock()
+        with pytest.raises(InvalidModelRequestError, match=detail):
+            await model.text_to_image("a fox", size=size)
+        assert model._model.mock_calls == []
+
+    hidream = HiDreamO1Model(
+        "uid", model_spec=BUILTIN_IMAGE_MODELS["HiDream-O1-Image"][0]
+    )
+    hidream._generate = Mock()
+    for call in (
+        lambda: hidream.text_to_image("a fox", size=size),
+        lambda: hidream.image_to_image(Image.new("RGB", (8, 8)), "a fox", size=size),
+    ):
+        with pytest.raises(InvalidModelRequestError, match=detail):
+            call()
+    hidream._generate.assert_not_called()
+
+    fibo = Fibo2ImageModel(
+        "uid", "/path", model_spec=BUILTIN_IMAGE_MODELS["Fibo-2.0-edit-turbo"][0]
+    )
+    fibo._call_model = Mock()
+    with pytest.raises(InvalidModelRequestError, match=detail):
+        fibo.image_to_image(Image.new("RGB", (8, 8)), "a fox", size=size)
+    fibo._call_model.assert_not_called()

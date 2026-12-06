@@ -5,8 +5,16 @@ import { useRouter, usePathname } from 'next/navigation';
 import { toast } from 'sonner';
 import { NO_AUTH, LOGIN_PATH, SETUP_PATH } from '@/constants';
 import { useGlobal } from '@/contexts/global-context';
-import { getAccessToken, getRefreshToken, setNoAuthToken } from '@/lib/auth-storage';
+import {
+  getAccessToken,
+  getAuthSnapshot,
+  isPasswordChangeRequired,
+  isAuthStorageEvent,
+  getRefreshToken,
+  setNoAuthToken,
+} from '@/lib/auth-storage';
 import { getApiUrl } from '@/lib/utils';
+import { withAuthMutation } from '@/lib/auth-refresh-lock';
 import type { ClusterAuth } from '@/types/services';
 
 interface SetupStatus {
@@ -31,7 +39,7 @@ async function fetchNeedsSetup(): Promise<boolean> {
 export default function AppInit() {
   const router = useRouter();
   const pathname = usePathname();
-  const { setClusterAuth, fetchGlobalAfterAuth } = useGlobal();
+  const { clusterAuth, globalReady, setClusterAuth, fetchGlobalAfterAuth } = useGlobal();
 
   const initialized = useRef(false);
 
@@ -68,7 +76,7 @@ export default function AppInit() {
       setClusterAuth(clusterAuth);
       // no_auth (login not required)
       if (clusterAuth?.auth === false) {
-        setNoAuthToken();
+        await setNoAuthToken();
         if (pathname === LOGIN_PATH || pathname === SETUP_PATH) router.push('/');
         fetchGlobalAfterAuth();
         return;
@@ -78,6 +86,19 @@ export default function AppInit() {
       const refreshToken = getRefreshToken();
       // If auth is true && already logged in -> request global APIs directly
       if ((token && token !== NO_AUTH) || refreshToken) {
+        // A committed password change may leave revoked strings if cleanup fails.
+        // Only the originating login may stay here; a newer login proceeds normally.
+        const recovery = new URLSearchParams(window.location.search);
+        if (
+          pathname === LOGIN_PATH &&
+          recovery.has('reauthenticate') &&
+          recovery.get('reauthenticate') === (getAuthSnapshot().session ?? '')
+        )
+          return;
+        if (isPasswordChangeRequired()) {
+          if (pathname !== LOGIN_PATH) router.replace(LOGIN_PATH);
+          return;
+        }
         if (pathname === LOGIN_PATH || pathname === SETUP_PATH) router.push('/');
         fetchGlobalAfterAuth();
         return;
@@ -101,6 +122,47 @@ export default function AppInit() {
     };
     init();
   }, [pathname, router, setClusterAuth, fetchGlobalAfterAuth]);
+
+  useEffect(() => {
+    // Permission guards can stop API calls after credentials disappear, so a
+    // missing login must not depend on a later request returning 401.
+    if (clusterAuth?.auth !== true) return;
+    if (pathname === LOGIN_PATH || pathname === SETUP_PATH) return;
+    const checkLogin = () => {
+      const token = getAccessToken();
+      if (
+        isPasswordChangeRequired() ||
+        (globalReady && (!token || token === NO_AUTH) && !getRefreshToken())
+      ) {
+        router.replace(LOGIN_PATH);
+      }
+    };
+    const checkVisibleLogin = () => {
+      if (document.visibilityState === 'visible') checkLogin();
+    };
+    let active = true;
+    const checkSharedLogin = (event: StorageEvent) => {
+      if (!isAuthStorageEvent(event)) return;
+      // Read after a credential writer finishes, rather than during pair publication.
+      void withAuthMutation(() => {
+        if (active) checkLogin();
+      }).catch(() => {
+        if (active) checkLogin();
+      });
+    };
+    checkLogin();
+    window.addEventListener('storage', checkSharedLogin);
+    window.addEventListener('xinference-auth-change', checkLogin);
+    window.addEventListener('focus', checkLogin);
+    document.addEventListener('visibilitychange', checkVisibleLogin);
+    return () => {
+      active = false;
+      window.removeEventListener('storage', checkSharedLogin);
+      window.removeEventListener('xinference-auth-change', checkLogin);
+      window.removeEventListener('focus', checkLogin);
+      document.removeEventListener('visibilitychange', checkVisibleLogin);
+    };
+  }, [clusterAuth?.auth, globalReady, pathname, router]);
 
   return null;
 }

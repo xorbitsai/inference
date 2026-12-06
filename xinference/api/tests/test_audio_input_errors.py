@@ -16,12 +16,14 @@
 
 import asyncio
 from contextlib import aclosing
+from functools import partial
 from types import SimpleNamespace
 from typing import cast
 
+import httpx
 import pytest
 import xoscar as xo
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 from starlette.datastructures import FormData
 
 from ...core.exceptions import InvalidAudioInputError
@@ -119,6 +121,7 @@ class _InvalidAudioActor(xo.StatelessActor):
 class _Request:
     def __init__(self, form):
         self._form = form
+        self.headers = {"content-type": "multipart/form-data"}
         self.state = SimpleNamespace()
 
     async def form(self):
@@ -160,6 +163,74 @@ class _API:
 
     async def _report_error_event(self, *args):
         raise AssertionError("client input errors must not be reported as model errors")
+
+
+def test_moss_diarized_response_passes_strict_openai_validation(monkeypatch):
+    import json
+    from functools import partial
+    from unittest.mock import AsyncMock
+
+    import openai
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from openai.types import audio as audio_types
+
+    from ...model.audio import moss_transcribe_diarize as moss
+
+    if not hasattr(audio_types, "TranscriptionDiarized"):
+        pytest.skip("The installed OpenAI SDK predates diarized_json")
+
+    model = moss.MossTranscribeDiarizeModel(
+        "MOSS-Transcribe-Diarize", ".", SimpleNamespace()
+    )
+    model._processor = SimpleNamespace(
+        feature_extractor=SimpleNamespace(sampling_rate=16000)
+    )
+    monkeypatch.setattr(moss, "_decode_audio", lambda audio, rate: bytes(rate))
+    monkeypatch.setattr(model, "_generate", lambda *args: "[0.10][S01]Hello.[0.80]")
+
+    async def transcribe(**kwargs):
+        return json.dumps(model.transcriptions(**kwargs))
+
+    monkeypatch.setattr(
+        restful_api_module,
+        "require_model",
+        AsyncMock(return_value=SimpleNamespace(transcriptions=transcribe)),
+    )
+    app = FastAPI()
+    app.add_api_route(
+        "/v1/audio/transcriptions",
+        partial(RESTfulAPI.create_transcriptions, cast(RESTfulAPI, _API())),
+        methods=["POST"],
+    )
+    with openai.OpenAI(
+        api_key="test",
+        base_url="http://testserver/v1",
+        http_client=TestClient(app),
+        _strict_response_validation=True,
+    ) as client:
+        request = {"model": "MOSS-Transcribe-Diarize", "file": ("audio.wav", b"audio")}
+        response = client.audio.transcriptions.create(
+            **request, response_format="diarized_json"
+        )
+        with pytest.raises(openai.BadRequestError) as error:
+            client.audio.transcriptions.create(
+                **request, response_format="verbose_json"
+            )
+
+    assert "json and diarized_json" in error.value.response.json()["detail"]
+    assert isinstance(response, audio_types.TranscriptionDiarized)
+    assert response.text == "Hello."
+    assert response.duration == 1.0
+    assert response.task == "transcribe"
+    (segment,) = response.segments
+    assert (segment.id, segment.type) == ("seg_001", "transcript.text.segment")
+    assert (segment.start, segment.end, segment.speaker, segment.text) == (
+        0.1,
+        0.8,
+        "S01",
+        "Hello.",
+    )
 
 
 async def test_speech_cleanup_releases_admission_when_remote_close_fails():
@@ -331,6 +402,43 @@ def invalid_audio_api(monkeypatch):
 
     monkeypatch.setattr(restful_api_module, "require_model", fake_require_model)
     return _API()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_name", ["FireRedASR2-AED", "FireRedASR2-LLM"])
+async def test_fireredasr2_verbose_transcription_returns_400(monkeypatch, model_name):
+    from ...model.audio.core import match_audio
+    from ...model.audio.fireredasr2 import FireRedASR2Model
+
+    spec = match_audio(model_name, download_hub="huggingface")
+    model = FireRedASR2Model(model_name, ".", spec)
+
+    async def transcriptions(**kwargs):
+        return model.transcriptions(**kwargs)
+
+    async def fake_require_model(*args):
+        return SimpleNamespace(transcriptions=transcriptions)
+
+    monkeypatch.setattr(restful_api_module, "require_model", fake_require_model)
+    app = FastAPI()
+    app.add_api_route(
+        "/v1/audio/transcriptions",
+        partial(RESTfulAPI.create_transcriptions, _API()),
+        methods=["POST"],
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/v1/audio/transcriptions",
+            data={"model": model_name, "response_format": "verbose_json"},
+            files={"file": ("audio.wav", b"audio", "audio/wav")},
+        )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == (
+        "Unsupported response format: verbose_json. FireRedASR2 supports only 'json'."
+    )
 
 
 @pytest.mark.asyncio

@@ -1,0 +1,44 @@
+[
+  {
+    "version": 1,
+    "model_name": "TRELLIS.2-4B",
+    "model_family": "TRELLIS.2-4B",
+    "model_description": "TRELLIS.2-4B generates an untextured or PBR-textured 3D mesh from a single image.",
+    "model_format": "pytorch",
+    "model_ability": [
+      "image_to_mesh"
+    ],
+    "supports_mesh_texture": true,
+    "default_generate_config": {
+      "num_inference_steps": 12
+    },
+    "virtualenv": {
+      "packages": [
+        "#system_torch# ; #engine# == \"native\"",
+        "#system_torchvision#",
+        "easydict",
+        "kornia",
+        "numpy",
+        "opencv-python-headless",
+        "pillow>=10",
+        "plyfile",
+        "safetensors",
+        "timm",
+        "tqdm",
+        "transformers>=4.56.0",
+        "trimesh>=4.4",
+        "zstandard"
+      ]
+    },
+    "model_src": {
+      "huggingface": {
+        "model_id": "microsoft/TRELLIS.2-4B",
+        "model_revision": "main"
+      },
+      "modelscope": {
+        "model_id": "microsoft/TRELLIS.2-4B",
+        "model_revision": "master"
+      }
+    }
+  }
+]

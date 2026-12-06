@@ -68,14 +68,6 @@ msgstr ""
 "mount）方式掛載同目錄下的 ``pip.conf`` 與 ``./wheels``，因此只下載 ``docker-compose.yml`` "
 "是不夠的："
 
-#: ../../source/getting_started/using_docker_compose.rst:26
-msgid "Quick Start (GPU)"
-msgstr "快速開始（GPU）"
-
-#: ../../source/getting_started/using_docker_compose.rst:27
-msgid "Start Xinference with all GPUs of the host:"
-msgstr "使用主機上所有 GPU 啟動 Xinference："
-
 #: ../../source/getting_started/using_docker_compose.rst:33
 msgid "Wait until the service is healthy, then verify:"
 msgstr "等待服務進入健康（healthy）狀態後進行驗證："
@@ -406,3 +398,42 @@ msgstr ""
 "distributed.yml`` 中的所有 supervisor/worker 服務。在 ``.env`` 中設定同一個產生的值，或在執行 "
 "Compose 前將其匯出；未設定或為空時，actor 訊息仍未驗證。請使用包含 Xoscar 0.12.0 "
 "或更新版本的映像檔，並在啟用或輪替密鑰前遵循 :ref:`actor_transport_authentication` 的說明。"
+
+#: ../../getting_started/using_docker_compose.rst:35
+msgid "Sign in at ``http://127.0.0.1:9997``. Xagent listens on ``127.0.0.1:8000`` by default. For remote access, set ``XINFERENCE_ASSISTANT_XAGENT_URL`` to the public HTTPS URL of Xagent and route it through your reverse proxy. Use ``XAGENT_PORT`` to change the local port, ``XAGENT_BIND_HOST`` to change its bind address, and ``XINFERENCE_ASSISTANT_SUBNET`` if the assistant network overlaps an existing network. ``XAGENT_BACKEND_IMAGE`` and ``XAGENT_FRONTEND_IMAGE`` select the images and default to Xagent 0.9.1."
+msgstr "請透過 ``http://127.0.0.1:9997`` 登入。Xagent 預設監聽 ``127.0.0.1:8000``。遠端存取時，將 ``XINFERENCE_ASSISTANT_XAGENT_URL`` 設為反向代理公開的 HTTPS 網址。可用 ``XAGENT_PORT``、``XAGENT_BIND_HOST`` 和 ``XINFERENCE_ASSISTANT_SUBNET`` 調整連接埠、監聽位址和子網路。``XAGENT_BACKEND_IMAGE`` 和 ``XAGENT_FRONTEND_IMAGE`` 用於指定映像，預設使用 Xagent 0.9.1。"
+
+#: ../../source/getting_started/using_docker_compose.rst:28
+msgid "Quick Start with the AI Assistant"
+msgstr "快速部署 AI 助理"
+
+#: ../../source/getting_started/using_docker_compose.rst:32
+msgid ""
+"The assistant overlay starts Xagent alongside Xinference and automatically "
+"launches a dedicated Qwen3.5 0.8B (Q4_K_M) model for the assistant. On a GPU"
+" host, start the stack with::"
+msgstr ""
+"助理設定會隨 Xinference 啟動 Xagent，並自動載入專用的 Qwen3.5 0.8B（Q4_K_M）模型。在 GPU "
+"主機上執行以下命令來啟動整套服務::"
+
+#: ../../source/getting_started/using_docker_compose.rst:38
+msgid ""
+"For CPU, add ``-f docker-compose.cpu.yml`` before ``-f docker-"
+"compose.assistant.yml``. This configuration uses an assistant-compatible "
+"Xinference image and pulls the published Xagent images. Xinference and "
+"Xagent keep their data in persistent volumes. On first startup, read the "
+"generated Xinference login locally::"
+msgstr ""
+"使用 CPU 時，請在 ``-f docker-compose.assistant.yml`` 前加上 ``-f docker-"
+"compose.cpu.yml``。這項設定使用支援助理的 Xinference 映像檔，並拉取已發布的 Xagent 映像檔。Xinference 和"
+" Xagent 都透過持久磁碟區儲存資料。首次啟動後，請在本機查看產生的 Xinference 登入憑證::"
+
+#: ../../source/getting_started/using_docker_compose.rst:46
+msgid "Start Xinference Only (GPU)"
+msgstr "僅啟動 Xinference（GPU）"
+
+#: ../../source/getting_started/using_docker_compose.rst:48
+msgid ""
+"Use the base Compose file to start just Xinference with all GPUs of the "
+"host."
+msgstr "使用基礎 Compose 檔案啟動獨立的 Xinference 服務，使用主機上的所有 GPU。"

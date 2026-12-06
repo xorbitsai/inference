@@ -226,13 +226,60 @@ async def oidc_callback(request: Request) -> Response:
     )
     refresh_token = auth.create_refresh_token(user["id"])
 
-    # Return HTML that stores tokens and redirects to main page
+    # Return HTML that stores tokens and redirects to main page.
+    session_id = secrets.token_urlsafe(24)
+    password_change_required = "true" if user.get("must_change_password") else "false"
     html = f"""
     <html><body><script>
-    sessionStorage.setItem('token', '{access_token}');
-    sessionStorage.setItem('refresh_token', '{refresh_token}');
-    document.cookie = 'token={access_token}; path=/';
-    window.location.href = '/';
+    const showStorageError = () => {{
+      document.body.textContent = 'Could not save your sign-in. Allow browser site storage and try again. ';
+      const link = document.createElement('a');
+      link.href = '/login';
+      link.textContent = 'Return to sign in';
+      document.body.appendChild(link);
+    }};
+    try {{
+      // Same database/store and short mutation boundary as auth-storage.ts.
+      const opening = indexedDB.open('xinference-auth-locks', 1);
+      opening.onupgradeneeded = () => opening.result.createObjectStore('locks');
+      opening.onerror = showStorageError;
+      opening.onblocked = showStorageError;
+      opening.onsuccess = () => {{
+        const db = opening.result;
+        try {{
+          const tx = db.transaction('locks', 'readwrite');
+          tx.onabort = () => {{ db.close(); showStorageError(); }};
+          tx.objectStore('locks').get('refresh').onsuccess = () => {{
+            try {{
+              localStorage.removeItem('xinference_auth_session');
+              localStorage.removeItem('token');
+              localStorage.removeItem('refresh_token');
+              localStorage.removeItem('xinference_password_change_required');
+              localStorage.setItem('token', '{access_token}');
+              localStorage.setItem('refresh_token', '{refresh_token}');
+              if ({password_change_required})
+                localStorage.setItem('xinference_password_change_required', '{session_id}');
+              localStorage.setItem('xinference_auth_session', '{session_id}');
+            }} catch (error) {{
+              for (const key of ['xinference_auth_session', 'token', 'refresh_token', 'xinference_password_change_required']) {{
+                try {{ localStorage.removeItem(key); }} catch {{}}
+              }}
+              tx.abort();
+            }}
+          }};
+          tx.oncomplete = () => {{
+            db.close();
+            document.cookie = 'token={access_token}; path=/';
+            window.location.href = '/';
+          }};
+        }} catch (error) {{
+          db.close();
+          showStorageError();
+        }}
+      }};
+    }} catch (error) {{
+      showStorageError();
+    }}
     </script></body></html>
     """
     return HTMLResponse(content=html)

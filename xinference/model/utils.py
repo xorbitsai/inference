@@ -27,6 +27,7 @@ import threading
 from abc import ABC, abstractmethod
 from contextvars import ContextVar
 from copy import deepcopy
+from fnmatch import fnmatchcase
 from json import JSONDecodeError
 from numbers import Integral
 from pathlib import Path
@@ -1055,10 +1056,17 @@ def symlink_local_file(path: str, local_dir: str, relpath: str) -> str:
     return local_dir_filepath
 
 
-def create_symlink(download_dir: str, cache_dir: str):
-    for subdir, dirs, files in os.walk(download_dir):
+def create_symlink(
+    download_dir: str, cache_dir: str, allow_patterns: Optional[List[str]] = None
+):
+    for subdir, _, files in os.walk(download_dir):
         for file in files:
             relpath = os.path.relpath(os.path.join(subdir, file), download_dir)
+            if allow_patterns is not None and not any(
+                fnmatchcase(Path(relpath).as_posix(), pattern)
+                for pattern in allow_patterns
+            ):
+                continue
             if os.path.normcase(os.path.normpath(relpath)) == os.path.normcase(
                 CACHE_SOURCE_MANIFEST
             ):
@@ -1132,6 +1140,30 @@ def retry_snapshot_download(
     download_workers = os.environ.get("HF_HUB_DOWNLOAD_WORKERS")
     if download_workers is not None:
         kwargs.setdefault("max_workers", int(download_workers))
+    downloaders = _cancellable_downloaders_var.get()
+    if downloaders and getattr(download_func, "__module__", "").startswith(
+        "modelscope."
+    ):
+        from inspect import signature
+
+        if "progress_callbacks" in signature(download_func).parameters:
+            downloader = downloaders[-1]
+
+            class CancellationCallback:
+                def __init__(self, filename: str, file_size: int):
+                    self.end()
+
+                def update(self, size: int) -> None:
+                    self.end()
+
+                def end(self) -> None:
+                    if downloader.cancelled:
+                        downloader.raise_error()
+
+            kwargs["progress_callbacks"] = [
+                CancellationCallback,
+                *(kwargs.get("progress_callbacks") or ()),
+            ]
     return retry_download(download_func, model_name, model_info, *args, **kwargs)
 
 
@@ -1840,7 +1872,15 @@ def _clean_engine_param(param: Dict[str, Any], class_field: str) -> Dict[str, An
         cleaned["support_draft_model"] = bool(support_draft_model)
     model_class = param.get(class_field)
     if (
-        class_field in ("audio_class", "image_class", "video_class", "rerank_class")
+        class_field
+        in (
+            "audio_class",
+            "image_class",
+            "video_class",
+            "rerank_class",
+            "ocr_class",
+            "decision_class",
+        )
         and model_class
         and _adapter_supports_replica_autoscaling(model_class)
     ):
@@ -2363,6 +2403,34 @@ def _get_engine_params_by_name(
             world_families, supported_world_engines, "world"
         )
         _apply_engine_host_checks(engine_params, supported_world_engines)
+        return engine_params
+
+    if model_type == "decision":
+        from .decision.core import get_decision_engines
+
+        return get_decision_engines(model_name, bool(enable_virtual_env))
+
+    if model_type == "3d":
+        from .three_d.core import BUILTIN_THREE_D_MODELS, REGISTRY_LOCK
+        from .three_d.engine import THREE_D_ENGINES, get_supported_engines_for_model
+
+        with REGISTRY_LOCK:
+            if model_name not in THREE_D_ENGINES:
+                return None
+            available_engines = deepcopy(THREE_D_ENGINES[model_name])
+            three_d_families = list(BUILTIN_THREE_D_MODELS.get(model_name, []))
+        for engine, params in available_engines.items():
+            _append_available_engine(engine, params, "three_d_class")
+        supported_three_d_engines = get_supported_engines_for_model(three_d_families)
+        _validate_available_image_engines(
+            three_d_families,
+            supported_three_d_engines,
+            "3d",
+        )
+        _collect_supported_image_engines(
+            three_d_families, supported_three_d_engines, "3d"
+        )
+        _apply_engine_host_checks(engine_params, supported_three_d_engines)
         return engine_params
 
     return None
@@ -3012,9 +3080,48 @@ def _get_engine_params_by_name_with_virtual_env(
         _apply_engine_host_checks(engine_params, supported_world_engines)
         return engine_params
 
+    elif model_type == "decision":
+        from .decision.core import get_decision_engines
+
+        return get_decision_engines(model_name, bool(enable_virtual_env))
+
+    elif model_type == "3d":
+        from .three_d.core import BUILTIN_THREE_D_MODELS, REGISTRY_LOCK
+        from .three_d.engine import THREE_D_ENGINES, get_supported_engines_for_model
+
+        with REGISTRY_LOCK:
+            if model_name not in THREE_D_ENGINES:
+                return None
+            available_engines = deepcopy(THREE_D_ENGINES[model_name])
+            three_d_families = list(BUILTIN_THREE_D_MODELS.get(model_name, []))
+        for engine, params in available_engines.items():
+            _append_available_engine(engine, params, "three_d_class")
+        supported_three_d_engines = get_supported_engines_for_model(three_d_families)
+        three_d_engine_markers: Set[str] = set()
+        for family in three_d_families:
+            three_d_engine_markers |= _collect_virtualenv_engine_markers(family)
+        _validate_available_image_engines(
+            three_d_families,
+            supported_three_d_engines,
+            "3d",
+            three_d_engine_markers,
+            enable_virtual_env,
+        )
+        _collect_supported_image_engines(
+            three_d_families, supported_three_d_engines, "3d"
+        )
+        _apply_virtualenv_engine_overrides(
+            engine_params,
+            supported_three_d_engines,
+            three_d_engine_markers,
+            enable_virtual_env,
+        )
+        _apply_engine_host_checks(engine_params, supported_three_d_engines)
+        return engine_params
+
     raise ValueError(
         "Cannot support model_engine for "
-        f"{model_type}, only available for LLM, embedding, rerank, image, audio, video, world"
+        f"{model_type}, only available for LLM, embedding, rerank, image, audio, video, world, 3d, decision"
     )
 
 

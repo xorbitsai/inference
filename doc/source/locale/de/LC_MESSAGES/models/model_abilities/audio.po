@@ -297,6 +297,10 @@ msgstr ""
 "Sie können die Translation-API über cURL, den OpenAI Client oder den Python-"
 "Client von Xinference ausprobieren:"
 
+#: ../../source/models/model_abilities/audio.rst:368
+msgid "A model that cannot translate, such as an English-only Whisper model (``*.en``) or a speech recognition model without a translation task, rejects the request with HTTP 400 and a ``detail`` message. Use the Transcription API with these models."
+msgstr "Ein Modell, das nicht übersetzen kann, etwa ein nur englischsprachiges Whisper-Modell (``*.en``) oder ein Spracherkennungsmodell ohne Übersetzungsaufgabe, lehnt die Anfrage mit HTTP 400 und einer ``detail``-Meldung ab. Verwenden Sie für diese Modelle die Transcription API."
+
 #: ../../source/models/model_abilities/audio.rst:213
 msgid "Speech"
 msgstr "Sprache"
@@ -1142,3 +1146,48 @@ msgstr ""
 "registriert. Die vollständige Anweisungssyntax finden Sie in der `Upstream-"
 "Modellkarte <https://huggingface.co/dots-studio/dots.tts.edit>`_ und den "
 "`Laufzeitbeispielen <https://github.com/studio-dots-ai/dots.tts>`_."
+
+#: ../../source/models/model_abilities/audio.rst:73
+msgid ":ref:`MOSS-Transcribe-Diarize <models_builtin_moss-transcribe-diarize>`"
+msgstr ""
+":ref:`MOSS-Transcribe-Diarize <models_builtin_moss-transcribe-diarize>`"
+
+#: ../../source/models/model_abilities/audio.rst:278
+msgid "Speaker diarization with MOSS-Transcribe-Diarize"
+msgstr "Sprecherzuordnung mit MOSS-Transcribe-Diarize"
+
+#: ../../source/models/model_abilities/audio.rst:280
+msgid ""
+"MOSS-Transcribe-Diarize defaults to ``transformers``. Linux workers with "
+"NVIDIA GPUs can also launch it with ``--model-engine vLLM`` or ``--model-"
+"engine SGLang-Omni``. Use an isolated model virtual environment for the "
+"engine dependencies. SGLang-Omni 0.2.0 targets CUDA 13 and Python 3.11–3.12. "
+"The bundled vLLM 0.34.0 configuration uses CUDA 13 wheels and requires Python"
+" 3.11 or later. Transformers and vLLM use FFmpeg to decode uploaded audio. On"
+" Linux ARM64, installing SGLang-Omni from PyPI requires OpenFst 1.8.3 "
+"development files to build its pinned Pynini dependency."
+msgstr ""
+"MOSS-Transcribe-Diarize verwendet standardmäßig ``transformers``. Auf Linux-"
+"Workern mit NVIDIA-GPUs lässt sich das Modell auch mit ``--model-engine "
+"vLLM`` oder ``--model-engine SGLang-Omni`` starten. Installieren Sie die "
+"Engine-Abhängigkeiten in einer isolierten virtuellen Modellumgebung. SGLang-"
+"Omni 0.2.0 ist für CUDA 13 und Python 3.11–3.12 vorgesehen. Die mitgelieferte"
+" Konfiguration für vLLM 0.34.0 verwendet Wheels für CUDA 13 und erfordert "
+"Python 3.11 oder neuer. Transformers und vLLM dekodieren hochgeladene "
+"Audiodateien mit FFmpeg. Bei der Installation von SGLang-Omni aus PyPI unter "
+"Linux ARM64 werden die Entwicklungsdateien von OpenFst 1.8.3 benötigt, um die"
+" festgelegte Pynini-Version zu bauen."
+
+#: ../../source/models/model_abilities/audio.rst:289
+msgid ""
+"All three engines use the same transcription response. The default "
+"``response_format=json`` returns the transcript in ``text``. Use "
+"``response_format=diarized_json`` for speaker-labeled ``segments``. Each "
+"segment includes ``id``, ``type``, ``start`` and ``end`` in seconds, "
+"``text``, and an anonymous ``speaker`` label such as ``S01``."
+msgstr ""
+"Alle drei Engines verwenden dasselbe Transkriptionsformat. Standardmäßig "
+"liefert ``response_format=json`` das Transkript in ``text``. Verwenden Sie "
+"``response_format=diarized_json`` für ``segments`` mit Sprecherzuordnung. "
+"Jedes Segment enthält ``id``, ``type``, ``start`` und ``end`` in Sekunden, "
+"``text`` und eine anonyme Sprecherkennung ``speaker`` wie ``S01``."

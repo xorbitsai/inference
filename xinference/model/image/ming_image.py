@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
 from PIL import Image as PILImage
 
+from ...core.exceptions import InvalidModelRequestError
 from .sdapi import SDAPIDiffusionModelMixin
 from .utils import handle_image_result, resolve_image_seed_list
 
@@ -32,6 +33,33 @@ if TYPE_CHECKING:
     from .core import ImageModelFamilyV2
 
 logger = logging.getLogger(__name__)
+
+# The longest side and largest area in the upstream text-to-image buckets.
+_MAX_TEXT_TO_IMAGE_SIDE = 4096
+_MAX_TEXT_TO_IMAGE_PIXELS = 2432 * 1824
+
+
+def _parse_text_to_image_size(size: str) -> tuple[int, int]:
+    match = re.fullmatch(r"\s*([0-9]{1,4})\s*[xX*×]\s*([0-9]{1,4})\s*", size)
+    if match is None:
+        raise InvalidModelRequestError(
+            "Ming-Image size must be WIDTHxHEIGHT with each side "
+            f"between 1 and {_MAX_TEXT_TO_IMAGE_SIDE} pixels"
+        )
+    width, height = map(int, match.groups())
+    if min(width, height) < 1 or max(width, height) > _MAX_TEXT_TO_IMAGE_SIDE:
+        raise InvalidModelRequestError(
+            f"Ming-Image size requires each side between 1 and {_MAX_TEXT_TO_IMAGE_SIDE} pixels"
+        )
+    if width * height > _MAX_TEXT_TO_IMAGE_PIXELS:
+        raise InvalidModelRequestError(
+            f"Ming-Image size must contain at most {_MAX_TEXT_TO_IMAGE_PIXELS} pixels"
+        )
+    if max(width, height) > 4 * min(width, height):
+        raise InvalidModelRequestError(
+            "Ming-Image width-to-height ratio must be between 1:4 and 4:1"
+        )
+    return width, height
 
 
 class MingImageModel(SDAPIDiffusionModelMixin):
@@ -139,15 +167,27 @@ class MingImageModel(SDAPIDiffusionModelMixin):
         )
         if task != "layer-decompose" and config.get("num_layers") is not None:
             raise ValueError(
-                "num_layers is only supported by Ming-Image-0.1-Design-Layer"
+                "num_layers is only supported for Ming-Image layer decomposition"
             )
         resolution = config.get("resolution")
-        if size:
+        width = height = None
+        if task == "text-to-image" and size is not None:
+            requested_width, requested_height = _parse_text_to_image_size(size)
+            if requested_width != requested_height or (
+                self._model_spec.model_name == "Ming-Image-0.2-Design"
+                and requested_width not in self._infer.TASK_RESOLUTION_BUCKETS[task]
+            ):
+                width, height = requested_width, requested_height
+                resolution = None
+            else:
+                resolution = requested_width
+        elif size:
             dimensions = [int(value) for value in re.split(r"\D+", size) if value]
             if len(dimensions) != 2 or min(dimensions) <= 0:
                 raise ValueError(f"Invalid image size: {size!r}")
             resolution = max(dimensions)
-        resolution = self._infer.resolve_task_resolution(task, resolution)
+        if width is None:
+            resolution = self._infer.resolve_task_resolution(task, resolution)
         steps = config.get("num_inference_steps", config.get("steps"))
         cfg = config.get("guidance_scale", config.get("cfg"))
         sampling = self._profile.resolve_sampling_parameters(steps=steps, cfg=cfg)
@@ -199,6 +239,8 @@ class MingImageModel(SDAPIDiffusionModelMixin):
                         prompt=prompt,
                         input_image=temporary,
                         resolution=resolution,
+                        width=width,
+                        height=height,
                         sampling=sampling,
                         seed=seed,
                         num_layers=num_layers,

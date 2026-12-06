@@ -1,0 +1,63 @@
+[
+  {
+    "model_name": "d3-lite",
+    "model_size_in_billions": 0.8,
+    "model_description": "d3-lite answers choice, yes/no, and score questions about text and up to one image through System One.",
+    "version": 1,
+    "model_family": "D3",
+    "model_ability": [
+      "decision",
+      "vision"
+    ],
+    "model_specs": [
+      {
+        "model_format": "pytorch",
+        "quantization": "none",
+        "engines": [
+          "vLLM",
+          "MLX"
+        ],
+        "model_src": {
+          "huggingface": {
+            "model_id": "vllm-sr/d3-lite",
+            "model_revision": "6c01fba14e74f63b70e1ef442b0b6d1b934339d5"
+          },
+          "modelscope": {
+            "model_id": "vllm-sr/d3-lite",
+            "model_revision": "ad87ad866bd12f192998077ff694e4f661390884"
+          }
+        },
+        "virtualenv": {
+          "packages": [
+            "vllm>=0.34,<0.35; sys_platform == 'linux'",
+            "mlx-decision>=1.4.0,<2; sys_platform == 'darwin' and platform_machine == 'arm64'"
+          ]
+        },
+        "mlx_backend": "mlx-decision"
+      },
+      {
+        "model_format": "pytorch",
+        "quantization": "fp8-online",
+        "engines": [
+          "vLLM"
+        ],
+        "model_src": {
+          "huggingface": {
+            "model_id": "vllm-sr/d3-lite",
+            "model_revision": "6c01fba14e74f63b70e1ef442b0b6d1b934339d5"
+          },
+          "modelscope": {
+            "model_id": "vllm-sr/d3-lite",
+            "model_revision": "ad87ad866bd12f192998077ff694e4f661390884"
+          }
+        },
+        "virtualenv": {
+          "packages": [
+            "vllm>=0.34,<0.35"
+          ]
+        },
+        "vllm_online_quantization": "fp8_per_tensor"
+      }
+    ]
+  }
+]

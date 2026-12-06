@@ -26,10 +26,11 @@ class HostedServer(Server):
             return run_api_loop(self.serve(sockets=sockets))
         return super().run(sockets=sockets)
 
-    def __init__(self, config, api, configuration):
+    def __init__(self, config, api, configuration, *, has_host_baseline: bool = False):
         super().__init__(config)
         self.api = api
         self.configuration = configuration
+        self.has_host_baseline = has_host_baseline
         self.activation = asyncio.Event()
         self.writer = None
         self.control_task = None
@@ -132,13 +133,44 @@ class HostedServer(Server):
             self.should_exit = True
         self.begin_drain()
 
+    async def _observability_state(self):
+        from ..core.observability_settings_store import (
+            has_oversized_otel_ints,
+            observability_runtime_state,
+        )
+        from .api_host import host_request
+
+        store = self.api._observability_settings_store
+        runtime = store.get_runtime()
+        state = observability_runtime_state(runtime)
+        if not self.has_host_baseline:
+            return state
+        try:
+            saved = (await host_request("observability-settings", operation="get"))[
+                "opentelemetry"
+            ]
+        except (OSError, asyncio.TimeoutError):
+            return state
+        if not has_oversized_otel_ints(saved):
+            return state
+        # GET masks the key, but the legacy revision includes it. Hash the
+        # key actually applied here so a different key leaves the API pending.
+        snapshot = {
+            "opentelemetry": {
+                **saved,
+                "otlp_api_key": runtime.opentelemetry.otlp_api_key,
+            }
+        }
+        repaired, revision = store.repair_host_snapshot(
+            snapshot, startup=store.get_startup()
+        )
+        if revision is not None and repaired == runtime:
+            state["revision"] = revision
+        return state
+
     async def notify(self, state, **fields):
         if state == "ready":
-            from ..core.observability_settings_store import observability_runtime_state
-
-            fields["observability"] = observability_runtime_state(
-                self.api._observability_settings_store.get_runtime()
-            )
+            fields["observability"] = await self._observability_state()
         self.writer.write(json.dumps({"state": state, **fields}).encode() + b"\n")
         await self.writer.drain()
 
@@ -186,9 +218,9 @@ def main():
     from .api_host import host_request
 
     baseline = asyncio.run(host_request("settings", operation="baseline"))
-    apply_system_settings(SystemSettings.from_dict(baseline))
+    apply_system_settings(SystemSettings.from_legacy_dict(baseline))
     from ..core.observability_settings_store import (
-        ObservabilitySettings,
+        ObservabilitySettingsStore,
         apply_observability_settings,
     )
 
@@ -199,8 +231,11 @@ def main():
     except ValueError as error:
         if str(error) != "Unknown API host command":
             raise
-    else:
-        apply_observability_settings(ObservabilitySettings.from_dict(baseline))
+        baseline = None
+    if baseline is not None:
+        apply_observability_settings(
+            ObservabilitySettingsStore.startup_from_host(baseline)
+        )
     api = RESTfulAPI(
         configuration["supervisor_address"],
         configuration["host"],
@@ -212,7 +247,9 @@ def main():
     listener = inherited_listener(configuration["listener_fd"])
     api.serve(
         logging_conf=configuration.get("logging_conf"),
-        server_factory=lambda config: HostedServer(config, api, configuration),
+        server_factory=lambda config: HostedServer(
+            config, api, configuration, has_host_baseline=baseline is not None
+        ),
         sockets=[listener],
     )
 

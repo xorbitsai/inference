@@ -10,6 +10,7 @@ import re
 import signal
 import uuid
 from bisect import bisect_left
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
@@ -30,6 +31,7 @@ from ..model_request_logging import get_model_request_id
 from ..responses import JSONResponse
 
 if TYPE_CHECKING:
+    from ..replica_drain import ReplicaDrainRequests
     from ..restful_api import RESTfulAPI
 
 logger = logging.getLogger(__name__)
@@ -140,7 +142,9 @@ async def get_supervisor_info(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-async def _relaunch_service(request: Request, command: str) -> JSONResponse:
+async def _relaunch_service(
+    request: Request, command: str, tracker: Optional[ReplicaDrainRequests] = None
+) -> JSONResponse:
     from ...deploy.api_host import host_request
 
     try:
@@ -154,12 +158,38 @@ async def _relaunch_service(request: Request, command: str) -> JSONResponse:
             raise ValueError("Expected python_executable, request_id and/or version")
         validate_relaunch_options(body.get("python_executable"), body.get("request_id"))
         validate_upgrade(body.get("version"), body.get("python_executable"))
-        result = await host_request(command, **body)
+        with tracker.admit_relaunch() if tracker is not None else nullcontext():
+            result = await host_request(command, **body)
         return JSONResponse(content=result, status_code=202)
     except (ValueError, TypeError) as error:
         raise HTTPException(status_code=400, detail=str(error))
     except RuntimeError as error:
         raise HTTPException(status_code=409, detail=str(error))
+
+
+def _operation_not_found(kind: str, operation_id: str) -> HTTPException:
+    return HTTPException(
+        status_code=404, detail=f"{kind} operation {operation_id} not found"
+    )
+
+
+def _is_cache_operation_not_found(
+    error: BaseException, cache_uid: str, *, running: bool = False
+) -> bool:
+    """Match the Supervisor's built-in ``RuntimeError`` for a missing operation.
+
+    The Supervisor keeps raising ``RuntimeError`` instead of a dedicated
+    subclass so that a ``SupervisorGateway`` from an older release can still
+    deserialize the error during a rolling upgrade. Only the message for the
+    requested UID counts as "not found"; other ``RuntimeError``s are state
+    conflicts. ``running`` selects the cancel variant ("is not running").
+    """
+    expected = f"Cache operation {cache_uid} "
+    if running:
+        expected += "is not running"
+    else:
+        expected += "does not exist"
+    return isinstance(error, RuntimeError) and error.args == (expected,)
 
 
 async def _get_service_relaunch(operation_id: str, command: str) -> JSONResponse:
@@ -169,8 +199,15 @@ async def _get_service_relaunch(operation_id: str, command: str) -> JSONResponse
         return JSONResponse(
             content=await host_request(command, operation_id=operation_id)
         )
-    except KeyError as error:
-        raise HTTPException(status_code=404, detail=str(error))
+    except KeyError:
+        raise _operation_not_found(
+            (
+                "Supervisor relaunch"
+                if command.startswith("supervisor")
+                else "API relaunch"
+            ),
+            operation_id,
+        )
     except RuntimeError as error:
         raise HTTPException(status_code=409, detail=str(error))
 
@@ -187,7 +224,8 @@ async def _list_service_relaunches(command: str) -> JSONResponse:
 async def relaunch_api(
     request: Request, api: "RESTfulAPI" = Depends(get_api)
 ) -> JSONResponse:
-    return await _relaunch_service(request, "relaunch")
+    tracker = getattr(api, "_replica_drain_requests", None)
+    return await _relaunch_service(request, "relaunch", tracker)
 
 
 async def get_api_relaunch(
@@ -270,6 +308,43 @@ async def relaunch_worker(
         raise HTTPException(status_code=409, detail=str(error))
 
 
+class WorkerHandoffRecoveryRequest(BaseModel):
+    ticket: str
+    target_incarnation: str
+    target_exit_verified: bool = False
+
+
+async def get_pending_worker_handoff(
+    worker_address: str, api: "RESTfulAPI" = Depends(get_api)
+) -> JSONResponse:
+    supervisor = await api._get_supervisor_ref()
+    try:
+        return JSONResponse(
+            content=await supervisor.get_pending_worker_handoff(worker_address)
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="No pending Worker handoff")
+
+
+async def recover_confirmed_worker_handoff(
+    worker_address: str,
+    body: WorkerHandoffRecoveryRequest,
+    api: "RESTfulAPI" = Depends(get_api),
+) -> JSONResponse:
+    if not body.target_exit_verified:
+        raise HTTPException(status_code=400, detail="Verify the target process exited")
+    supervisor = await api._get_supervisor_ref()
+    try:
+        result = await supervisor.recover_confirmed_worker_handoff(
+            worker_address, body.ticket, body.target_incarnation
+        )
+        return JSONResponse(content=result)
+    except (WorkerJournalError, asyncio.TimeoutError) as error:
+        raise HTTPException(status_code=503, detail=str(error))
+    except RuntimeError as error:
+        raise HTTPException(status_code=409, detail=str(error))
+
+
 async def get_worker_relaunch(
     operation_id: str, api: "RESTfulAPI" = Depends(get_api)
 ) -> JSONResponse:
@@ -278,8 +353,8 @@ async def get_worker_relaunch(
         return JSONResponse(content=await supervisor.get_worker_relaunch(operation_id))
     except WorkerJournalError as error:
         raise HTTPException(status_code=503, detail=str(error))
-    except KeyError as error:
-        raise HTTPException(status_code=404, detail=str(error))
+    except KeyError:
+        raise _operation_not_found("Worker relaunch", operation_id)
 
 
 async def list_worker_relaunches(api: "RESTfulAPI" = Depends(get_api)) -> JSONResponse:
@@ -468,6 +543,8 @@ async def cancel_cache_model(
         await supervisor_ref.cancel_cache_builtin_model(cache_uid)
         return JSONResponse(content=None)
     except RuntimeError as e:
+        if _is_cache_operation_not_found(e, cache_uid, running=True):
+            raise _operation_not_found("Cache", cache_uid) from e
         raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
         logger.error(e, exc_info=True)
@@ -483,6 +560,8 @@ async def delete_cache_download(
         result = await supervisor_ref.delete_cache_builtin_model(cache_uid)
         return JSONResponse(content=result)
     except RuntimeError as e:
+        if _is_cache_operation_not_found(e, cache_uid):
+            raise _operation_not_found("Cache", cache_uid) from e
         raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -500,6 +579,8 @@ async def pause_cache_model(
         result = await supervisor_ref.pause_cache_builtin_model(cache_uid)
         return JSONResponse(content=result)
     except RuntimeError as e:
+        if _is_cache_operation_not_found(e, cache_uid):
+            raise _operation_not_found("Cache", cache_uid) from e
         raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
         logger.error(e, exc_info=True)
@@ -515,6 +596,8 @@ async def resume_cache_model(
         result = await supervisor_ref.resume_cache_builtin_model(cache_uid)
         return JSONResponse(content=result)
     except RuntimeError as e:
+        if _is_cache_operation_not_found(e, cache_uid):
+            raise _operation_not_found("Cache", cache_uid) from e
         raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
         logger.error(e, exc_info=True)
@@ -659,8 +742,8 @@ async def get_progress(
             _rpc_operation_request_id=request_id,
         )
         return JSONResponse(content=result)
-    except KeyError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    except KeyError:
+        raise _operation_not_found("Request", request_id)
     except Exception as e:
         logger.error(e, exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
@@ -2361,6 +2444,18 @@ def register_routes(api: "RESTfulAPI") -> None:
     router.add_api_route(
         "/v1/workers/{worker_address}/relaunch",
         relaunch_worker,
+        methods=["POST"],
+        dependencies=([Security(auth, scopes=["admin"])] if is_auth else None),
+    )
+    router.add_api_route(
+        "/v1/workers/{worker_address}/handoff",
+        get_pending_worker_handoff,
+        methods=["GET"],
+        dependencies=([Security(auth, scopes=["admin"])] if is_auth else None),
+    )
+    router.add_api_route(
+        "/v1/workers/{worker_address}/handoff/recover",
+        recover_confirmed_worker_handoff,
         methods=["POST"],
         dependencies=([Security(auth, scopes=["admin"])] if is_auth else None),
     )

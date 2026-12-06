@@ -32,6 +32,12 @@ from .worker_host import HOST_PID, HOST_SOCKET, ProcessOwner, _enable_subreaper
 logger = logging.getLogger(__name__)
 
 
+def _supervisor_uid() -> str:
+    from ..core.supervisor import SupervisorActor
+
+    return SupervisorActor.default_uid()
+
+
 def _runtime_environment() -> Dict[str, str]:
     environment = {
         key: value for key, value in os.environ.items() if key != API_HOST_ENV
@@ -98,7 +104,6 @@ class LocalHost(APIHost):
             XINFERENCE_HEALTH_CHECK_FAILURE_THRESHOLD,
             XINFERENCE_HEALTH_CHECK_INTERVAL,
         )
-        from ..core.supervisor import SupervisorActor
         from .local import LOCAL_SUPERVISOR_UID
         from .utils import health_check
 
@@ -140,6 +145,9 @@ class LocalHost(APIHost):
             _wait_process(self.cluster, diagnostics)
         )
         deadline = time.monotonic() + STARTUP_TIMEOUT
+        # Registration requests are served by this event loop during startup.
+        supervisor_uid = await asyncio.to_thread(_supervisor_uid)
+
         while self.cluster.pid not in self.owner.workers:
             if (exit_code := self.cluster.poll()) is not None:
                 raise RuntimeError(
@@ -161,12 +169,15 @@ class LocalHost(APIHost):
         ):
             raise RuntimeError("Local cluster failed its startup health check")
         host = self.supervisor_host = SupervisorHost(
-            self.configuration, self.directory, self.settings_store
+            self.configuration,
+            self.directory,
+            self.settings_store,
+            observability_store=self.observability_store,
         )
         (self.directory / "start_supervisor.py").write_text(START_SUPERVISOR)
         host.gateway = await xo.actor_ref(
             address=self.configuration["supervisor_address"],
-            uid=SupervisorActor.default_uid(),
+            uid=supervisor_uid,
         )
         source = await xo.actor_ref(
             address=self.configuration["supervisor_address"], uid=LOCAL_SUPERVISOR_UID

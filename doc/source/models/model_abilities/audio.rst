@@ -70,6 +70,22 @@ Audio to text
 * :ref:`Belle-whisper-large-v3-zh <models_builtin_belle-whisper-large-v3-zh>`
 * :ref:`SenseVoiceSmall <models_builtin_sensevoicesmall>`
 * :ref:`Paraformer-zh <models_builtin_paraformer-zh>`
+* :ref:`MOSS-Transcribe-Diarize <models_builtin_moss-transcribe-diarize>`
+* :ref:`FireRedASR2-AED <models_builtin_fireredasr2-aed>`
+* :ref:`FireRedASR2-LLM <models_builtin_fireredasr2-llm>`
+
+FireRedASR2-AED and FireRedASR2-LLM run independently and transcribe Chinese,
+English, and code-switched speech through ``/v1/audio/transcriptions``.
+Both models support the ``json`` response format.
+Both models use the FFmpeg executable bundled in the ``imageio-ffmpeg`` wheel.
+Xinference installs it in the model virtual environment. If you disable the
+virtual environment, install the platform wheel in the model's Python
+environment. LLM requires Python 3.11 or later.
+Xinference converts uploads to 16 kHz mono PCM. Submit audio of at least 25 ms,
+up to 60 seconds per request for AED or 40 seconds for LLM. Split longer
+recordings before upload.
+Both models are available on Hugging Face and ModelScope. To use ModelScope,
+set ``XINFERENCE_MODEL_SRC=modelscope`` when starting Xinference.
 
 Audio engines
 ~~~~~~~~~~~~~
@@ -273,7 +289,30 @@ We can try Transcription API out either via cURL, OpenAI Client, or Xinference's
       "text": "Imagine the wildest idea that you've ever had, and you're curious about how it might scale to something that's a 100, a 1,000 times bigger. This is a place where you can get to do that."
     }
 
+Speaker diarization with MOSS-Transcribe-Diarize
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
+MOSS-Transcribe-Diarize defaults to ``transformers``. Linux workers with NVIDIA
+GPUs can also launch it with ``--model-engine vLLM`` or
+``--model-engine SGLang-Omni``. Use an isolated model virtual environment for
+the engine dependencies. SGLang-Omni 0.2.0 targets CUDA 13 and Python 3.11–3.12.
+The bundled vLLM 0.34.0 configuration uses CUDA 13 wheels and requires Python
+3.11 or later. Transformers and vLLM use FFmpeg to decode uploaded audio.
+On Linux ARM64, installing SGLang-Omni from PyPI requires OpenFst 1.8.3
+development files to build its pinned Pynini dependency.
+
+All three engines use the same transcription response. The default
+``response_format=json`` returns the transcript in ``text``. Use
+``response_format=diarized_json`` for speaker-labeled ``segments``. Each
+segment includes ``id``, ``type``, ``start`` and ``end`` in seconds,
+``text``, and an anonymous ``speaker`` label such as ``S01``.
+
+.. code-block:: bash
+
+   curl http://localhost:9997/v1/audio/transcriptions \
+     -F model=MOSS-Transcribe-Diarize \
+     -F file=@meeting.mp3 \
+     -F response_format=diarized_json
 
 Translation
 --------------------
@@ -325,6 +364,11 @@ We can try Translation API out either via cURL, OpenAI Client, or Xinference's p
     {
       "text": "Hello, my name is Wolfgang and I come from Germany. Where are you heading today?"
     }
+
+A model that cannot translate, such as an English-only Whisper model (``*.en``)
+or a speech recognition model without a translation task, rejects the request
+with HTTP 400 and a ``detail`` message. Use the Transcription API with these
+models.
 
 
 Speech

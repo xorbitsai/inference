@@ -1,0 +1,52 @@
+[
+  {
+    "version": 1,
+    "model_name": "hunyuan3d-2.1",
+    "model_family": "Hunyuan3D-2.1",
+    "model_description": "Hunyuan3D-2.1 generates an untextured 3D mesh from a single image.",
+    "model_format": "pytorch",
+    "model_ability": [
+      "image_to_mesh"
+    ],
+    "default_generate_config": {
+      "num_inference_steps": 50
+    },
+    "cache_config": {
+      "allow_patterns": [
+        "hunyuan3d-dit-v2-1/config.yaml",
+        "hunyuan3d-dit-v2-1/model.fp16.ckpt"
+      ]
+    },
+    "virtualenv": {
+      "packages": [
+        "#system_torch# ; #engine# == \"native\"",
+        "#system_torchvision#",
+        "opencv-python-headless==4.10.0.84",
+        "numpy==1.26.4",
+        "pandas<3",
+        "pillow>=10",
+        "trimesh==4.4.7",
+        "transformers==4.46.3",
+        "diffusers==0.30.0",
+        "huggingface-hub==0.36.2",
+        "einops==0.8.0",
+        "scikit-image==0.24.0",
+        "pymeshlab==2025.7.post1",
+        "omegaconf>=2.3.0",
+        "timm>=1.0.0,<2",
+        "pyyaml>=6",
+        "tqdm"
+      ]
+    },
+    "model_src": {
+      "huggingface": {
+        "model_id": "tencent/Hunyuan3D-2.1",
+        "model_revision": "main"
+      },
+      "modelscope": {
+        "model_id": "Tencent-Hunyuan/Hunyuan3D-2.1",
+        "model_revision": "master"
+      }
+    }
+  }
+]

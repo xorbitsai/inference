@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# CI: linux
+
 import os.path
 
 import requests
@@ -172,6 +174,77 @@ def test_funasr_converts_timestamps_without_sentence_info():
         model.convert_to_openai_format({**input_data, "sentence_info": None})
         == expected
     )
+
+
+def test_funasr_converts_sentences_of_speaker_model():
+    model = _new_funasr_model()
+
+    response = model.convert_to_openai_format(
+        {
+            "text": "hello. world.",
+            "timestamp": [[1000, 1500], [1500, 2500]],
+            "sentence_info": [
+                {"text": "hello.", "start": 1000, "end": 1500, "spk": 0},
+                {"text": "world.", "start": 1500, "end": 2500, "spk": 1},
+            ],
+        }
+    )
+
+    assert response["segments"] == [
+        {"id": 0, "start": 1.0, "end": 1.5, "text": "hello.", "speaker": 0},
+        {"id": 1, "start": 1.5, "end": 2.5, "text": "world.", "speaker": 1},
+    ]
+
+
+def test_funasr_converts_sentences_without_speaker(monkeypatch):
+    """``sentence_timestamp=True`` on a model without a speaker model, such as
+    paraformer-zh, returns sentences that have no ``spk``."""
+    _install_fake_funasr(monkeypatch)
+    result = {
+        "key": "audio",
+        "text": "hello. world.",
+        "timestamp": [[1000, 1500], [1500, 2500]],
+        "sentence_info": [
+            {"text": "hello.", "start": 1000, "end": 1500, "timestamp": [[1000, 1500]]},
+            {"text": "world.", "start": 1500, "end": 2500, "timestamp": [[1500, 2500]]},
+        ],
+    }
+
+    response = _new_funasr_model([result]).transcriptions(
+        b"audio", response_format="verbose_json", sentence_timestamp=True
+    )
+
+    assert response["segments"] == [
+        {"id": 0, "start": 1.0, "end": 1.5, "text": "hello."},
+        {"id": 1, "start": 1.5, "end": 2.5, "text": "world."},
+    ]
+    assert len(response["words"]) == 2
+
+
+def test_funasr_converts_vad_segment_sentences():
+    """With ``spk_mode="vad_segment"`` FunASR 1.2.7 puts the text of a
+    sentence under ``sentence`` and sets no ``text``."""
+    model = _new_funasr_model()
+
+    response = model.convert_to_openai_format(
+        {
+            "text": "hello world",
+            "timestamp": [[1000, 1500], [1500, 2500]],
+            "sentence_info": [
+                {
+                    "sentence": "hello world",
+                    "start": 900,
+                    "end": 2600,
+                    "timestamp": [[1000, 1500], [1500, 2500]],
+                    "spk": 0,
+                }
+            ],
+        }
+    )
+
+    assert response["segments"] == [
+        {"id": 0, "start": 0.9, "end": 2.6, "text": "hello world", "speaker": 0}
+    ]
 
 
 def test_funasr_rejects_empty_audio():

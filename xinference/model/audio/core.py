@@ -15,8 +15,9 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
-from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Type, Union
 
+from ...utils import get_model_python_version
 from ..core import CacheableModelSpec, VirtualEnvSettings
 from ..utils import ModelInstanceInfoMixin
 
@@ -326,6 +327,7 @@ def create_audio_model_instance(
     enable_virtual_env = kwargs.pop("enable_virtual_env", None)
     cache_only = kwargs.pop("_xinference_cache_only", False)
     model_python_executable = kwargs.pop("_xinference_model_python_executable", None)
+    model_env = kwargs.pop("_xinference_model_env", None)
     model_name, model_engine = resolve_audio_model_name_and_engine(
         model_name, model_engine, use_default_engine=True
     )
@@ -335,11 +337,25 @@ def create_audio_model_instance(
         model_engine=model_engine,
         quantization=quantization,
     )
-    audio_cls = None
+    audio_cls: Optional[Type[AudioEngineModel]] = None
 
     if model_spec.model_family == "dots_tts_edit" and not cache_only:
         if not is_dots_tts_python_supported(model_python_executable):
             raise ValueError("dots.tts.edit requires Python 3.10 through 3.12.")
+
+    if (
+        model_spec.model_family == "fireredasr2"
+        and model_spec.model_name == "FireRedASR2-LLM"
+        and not cache_only
+    ):
+        version = get_model_python_version(
+            model_python_executable, model_name=model_spec.model_name
+        )
+        if version < (3, 11):
+            raise ValueError(
+                "FireRedASR2-LLM requires Python 3.11 or newer "
+                f"(found {version[0]}.{version[1]})."
+            )
 
     if model_spec.model_family == "ace_step_1_5":
         if not is_ace_step_python_supported():
@@ -356,10 +372,37 @@ def create_audio_model_instance(
     if model_spec.model_family == "yue2" and model_spec.model_name not in AUDIO_ENGINES:
         raise ValueError("YuE2 requires an NVIDIA CUDA device.")
 
+    if cache_only and (model_engine or model_spec.engine or "").lower() == "vllm":
+        from .vllm import VLLMQwen3ASRAudioModel
+
+        # The download worker uses the model's metadata without loading vLLM.
+        if VLLMQwen3ASRAudioModel.is_model_family_supported(model_spec):
+            audio_cls = VLLMQwen3ASRAudioModel
+            model_engine = "vLLM"
+
+    if audio_cls is None and (model_spec.engine or "").lower() == "vllm":
+        available_engines = AUDIO_ENGINES.get(model_spec.model_name, {})
+        has_vllm_engine = any(engine.lower() == "vllm" for engine in available_engines)
+        if not has_vllm_engine:
+            if model_engine is not None and model_engine.lower() != "vllm":
+                raise ValueError(
+                    f"Audio model {model_spec.model_name} cannot be run on engine "
+                    f"{model_engine}; it requires the vLLM engine on Linux with an "
+                    "NVIDIA CUDA device and does not support falling back to a "
+                    "non-vLLM loader."
+                )
+            raise ValueError(
+                f"Audio model {model_spec.model_name} requires the vLLM engine on "
+                "Linux with an NVIDIA CUDA device; falling back to a non-vLLM "
+                "loader is not supported."
+            )
+
     # Engine-aware dispatch for model families with multiple engines
     # (e.g. qwen3_asr on transformers or vLLM). Families without registered
     # engines keep the legacy dispatch below.
-    if model_spec.model_name in AUDIO_ENGINES or model_engine is not None:
+    if audio_cls is None and (
+        model_spec.model_name in AUDIO_ENGINES or model_engine is not None
+    ):
         from .engine_family import (
             check_engine_by_model_name_and_engine,
             check_engine_by_model_name_and_engine_with_virtual_env,
@@ -403,6 +446,35 @@ def create_audio_model_instance(
             CosyVoiceModel._check_model_trust(model_spec)
         else:
             Audio8TTSModel._check_model_trust(model_spec)
+
+    if model_spec.model_family == "fireredasr2" and (
+        model_path is not None or getattr(model_spec, "model_uri", None) is not None
+    ):
+        model_spec = model_spec.copy(deep=True)
+        model_spec.is_builtin = False
+
+    if model_spec.model_family == "moss_transcribe_diarize":
+        from .engine import MossTranscribeDiarizeAudioEngine
+        from .moss_transcribe_diarize import MossTranscribeDiarizeModel
+
+        if not cache_only:
+            check_host = getattr(audio_cls, "check_host", None)
+            if check_host is not None:
+                host_result = check_host()
+                if isinstance(host_result, tuple):
+                    raise ValueError(host_result[1])
+        if model_path is not None or getattr(model_spec, "model_uri", None):
+            model_spec = model_spec.copy()
+            model_spec.is_builtin = False
+        MossTranscribeDiarizeModel.check_model_trust(model_spec)
+        if (
+            not cache_only
+            and audio_cls is not None
+            and issubclass(audio_cls, MossTranscribeDiarizeAudioEngine)
+        ):
+            audio_cls.check_launch(
+                bool(enable_virtual_env), model_python_executable, model_env
+            )
 
     if model_spec.model_family == "zonos3_mini":
         if audio_cls is None:
@@ -515,6 +587,12 @@ def create_audio_model_instance(
     elif model_spec.model_family == "qwen3_asr":
         if (model_spec.engine or "").lower() == "mlx":
             model = MLXAudioSTTModel(model_uid, model_path, model_spec, **kwargs)
+        elif (model_spec.engine or "").lower() == "vllm":
+            raise ValueError(
+                f"Audio model {model_spec.model_name} requires the vLLM engine on "
+                "Linux with an NVIDIA CUDA device; falling back to a non-vLLM "
+                "loader is not supported."
+            )
         else:
             model = Qwen3ASRModel(model_uid, model_path, model_spec, **kwargs)
     elif model_spec.model_family == "qwen3_tts":

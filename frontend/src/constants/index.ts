@@ -1,5 +1,7 @@
 export const XINFERENCE_DOCS_URL = 'https://inference.readthedocs.io';
 export const XINFERENCE_BASE_URL = 'https://xinference.co';
+// Use Cloud's English fallback until matching localized routes are available.
+export const XINFERENCE_MODEL_API_URL = 'https://cloud.xinference.co/en/hosted-models';
 export const XINFERENCE_CN_URL = 'https://xinference.cn';
 export const XINFERENCE_GITHUB = 'https://github.com/xorbitsai';
 export const XAGENT_BASE_URL = 'https://xagent.co';
@@ -37,10 +39,12 @@ export enum ModelType {
   LLM = 'LLM',
   Embedding = 'embedding',
   Rerank = 'rerank',
+  Decision = 'decision',
   Image = 'image',
   Audio = 'audio',
   Video = 'video',
   World = 'world',
+  ThreeD = '3d',
   Custom = 'custom',
   Flexible = 'flexible',
 }
@@ -48,6 +52,7 @@ export enum ModelType {
 export enum ModelAbility {
   Generate = 'generate',
   Chat = 'chat',
+  Decision = 'decision',
   Vision = 'vision',
   Tools = 'tools',
   Reasoning = 'reasoning',
@@ -76,6 +81,7 @@ export enum ModelAbility {
   Text2world = 'text2world',
   Image2world = 'image2world',
   Video2world = 'video2world',
+  ImageToMesh = 'image_to_mesh',
   Ocr = 'ocr',
   Firstlastframe2video = 'firstlastframe2video',
   Text2audioVoiceCloning = 'text2audio_voice_cloning',
@@ -93,3 +99,4 @@ export const CUSTOM_MODEL_OPTIONS = [
   { value: ModelType.Audio, labelKey: 'model.audioModels' },
   { value: ModelType.Flexible, labelKey: 'model.flexibleModels' },
 ];
+export const ASSISTANT_SETTINGS_CHANGED_EVENT = 'xinference-assistant-settings-change';

@@ -2,9 +2,9 @@
 
 **Xinference（Xorbits Inference）是一个开源分布式推理平台。**
 
-从本地单机到分布式集群，Xinference 在异构硬件上部署和运行模型。内置 300 多个模型，覆盖语言、视觉、文本嵌入（Embedding）、重排（Rerank）、图像、音频、视频和世界模型（实验性）。也可以注册自己的模型，包括通过 Flexible 类型运行传统机器学习模型。通过 Web UI 管理部署，使用 OpenAI 兼容接口、Python SDK 或命令行调用模型。
+从本地单机到分布式集群，Xinference 在异构硬件上部署和运行模型。内置 400 多个模型，覆盖语言、视觉、文本嵌入（Embedding）、重排（Rerank）、图像、音频、视频、决策模型（Decision，实验性）、3D 生成（实验性）和世界模型（实验性）。也可以注册自己的模型，包括通过 Flexible 类型运行传统机器学习模型。通过 Web UI 管理部署，使用 OpenAI 兼容接口、Python SDK 或命令行调用模型。
 
-[快速开始](#快速开始) · [主要功能](#主要功能) · [选型对比](#选型对比) · [自托管安装](https://inference.readthedocs.io/zh-cn/latest/getting_started/installation.html) · [文档](https://inference.readthedocs.io/zh-cn/latest/) · [模型目录](https://inference.readthedocs.io/zh-cn/latest/models/builtin/index.html) · [发布记录](https://github.com/xorbitsai/inference/releases) · [Xinference 企业版](https://xinference.cn)
+[快速开始](#快速开始) · [主要功能](#主要功能) · [选型对比](#选型对比) · [自托管安装](https://inference.readthedocs.io/zh-cn/latest/getting_started/installation.html) · [文档](https://inference.readthedocs.io/zh-cn/latest/) · [模型目录](https://inference.readthedocs.io/zh-cn/latest/models/builtin/index.html) · [发布记录](https://github.com/xorbitsai/inference/releases) · [企业版与托管服务](#企业版与托管服务)
 
 [![GitHub release](https://img.shields.io/github/v/release/xorbitsai/inference?logo=github&label=release&style=flat-square)](https://github.com/xorbitsai/inference/releases)
 [![PyPI version](https://img.shields.io/pypi/v/xinference?logo=pypi&style=flat-square)](https://pypi.org/project/xinference/)
@@ -26,9 +26,11 @@
 
 ## 快速开始
 
+**Xinference 5.0 新增 AI 助手。** 一键安装和带 AI 助手的 Docker Compose 部署会随 Xinference 启动 Xagent，并自动加载专用的 Qwen3.5 0.8B（Q4_K_M）模型。 [查看 5.0 新功能](https://inference.readthedocs.io/zh-cn/latest/getting_started/release_notes.html#release-5-0-overview)
+
 ### 1. 启动服务
 
-首次部署时，Xinference 会下载模型，并按需安装所选引擎的依赖。
+以下 pip 示例仅启动 Xinference。
 
 ```bash
 pip install xinference
@@ -40,6 +42,8 @@ xinference-local --host 127.0.0.1
 ### 2. 启动聊天模型
 
 在 **Launch Model（启动模型）** 搜索 `qwen3.5` 并打开启动面板。点击 **Recommend configuration（推荐配置）**，Xinference 会根据当前硬件填好配置。确认后点击 **Deploy（部署）**。
+
+首次部署时，Xinference 会下载模型，并按需安装所选引擎的依赖。
 
 ![应用推荐配置后的完整 Qwen3.5 启动面板](../assets/guide-launch-recommend-auto.webp)
 
@@ -66,7 +70,7 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 
 | 类别 | Xinference 支持的能力 |
 | --- | --- |
-| 模型目录 | 内置 300 多个模型，覆盖语言、视觉、文本嵌入、重排、图像、音频、视频和世界模型（实验性）。也可以注册自己的模型，包括用于传统机器学习的 Flexible 模型。 [内置模型](https://inference.readthedocs.io/zh-cn/latest/models/builtin/index.html) |
+| 模型目录 | 内置 400 多个模型，覆盖语言、视觉、文本嵌入、重排、图像、音频、视频、决策模型（Decision，实验性）、3D 生成（实验性）和世界模型（实验性）。也可以注册自己的模型，包括用于传统机器学习的 Flexible 模型。 [内置模型](https://inference.readthedocs.io/zh-cn/latest/models/builtin/index.html) |
 | 推理引擎与硬件 | 大语言模型可按支持情况选择 vLLM、SGLang、TRT-LLM、Transformers、llama.cpp 或 MLX。不同引擎支持的硬件各有范围，覆盖 CPU、GPU、Apple Silicon 和部分寒武纪 MLU 配置。 [推理后端](https://inference.readthedocs.io/zh-cn/latest/user_guide/backends.html) · [MLU 支持](https://github.com/xorbitsai/inference/pull/3693) |
 | 分布式推理 | 支持单机运行、增加 Worker 和模型副本，也可以让支持的大模型跨 Worker 运行。符合条件的部署可进行异构 Prefill/Decode 分离。 [分布式推理](https://inference.readthedocs.io/zh-cn/latest/user_guide/distributed_inference.html) · [P/D 分离](https://inference.readthedocs.io/zh-cn/latest/user_guide/pd_separation.html) |
 | 接口与工具 | 提供兼容 OpenAI 和 Anthropic 的接口，支持的模型可使用流式输出和工具调用。可以通过 Web UI、CLI 或 Python SDK 部署和管理模型。 [客户端指南](https://inference.readthedocs.io/zh-cn/latest/user_guide/client_api.html) · [工具调用](https://inference.readthedocs.io/zh-cn/latest/models/model_abilities/tools.html) |
@@ -84,25 +88,27 @@ curl --fail-with-body http://127.0.0.1:9997/v1/chat/completions \
 | **CUDA ↔ Metal 异构 P/D** | ![支持][compare-supported] | ![官方文档未列出支持][compare-undocumented] | ![官方文档未列出支持][compare-undocumented] | ![官方文档未列出支持][compare-undocumented] |
 | **同一模型 ID 混用不同引擎的副本** | ![支持][compare-supported] | ![部分支持或需集成][compare-partial] | ![部分支持或需集成][compare-partial] | ![部分支持或需集成][compare-partial] |
 | **复用 GPU 权重逐副本更新配置** | ![支持][compare-supported] | ![官方文档未列出支持][compare-undocumented] | ![官方文档未列出支持][compare-undocumented] | ![官方文档未列出支持][compare-undocumented] |
-| 模型目录 | ![支持][compare-supported] 300+ | ![支持][compare-supported] | ![部分支持或需集成][compare-partial] | ![部分支持或需集成][compare-partial] |
+| 模型目录 | ![支持][compare-supported] 400+ | ![支持][compare-supported] | ![部分支持或需集成][compare-partial] | ![部分支持或需集成][compare-partial] |
 | 模型部署 Web UI | ![支持][compare-supported] | ![支持][compare-supported] | ![部分支持或需集成][compare-partial] | ![官方文档未列出支持][compare-undocumented] |
 | 向量嵌入与重排 | ![支持][compare-supported] | ![支持][compare-supported] | ![支持][compare-supported] | ![支持][compare-supported] |
 | 图像与视频生成 | ![支持][compare-supported] | ![支持][compare-supported] | ![官方文档未列出支持][compare-undocumented] | ![支持][compare-supported] |
 | 语音识别与合成 | ![支持][compare-supported] | ![支持][compare-supported] | ![官方文档未列出支持][compare-undocumented] | ![部分支持或需集成][compare-partial] |
+| 决策 API（选择／是否／评分） | ![支持][compare-supported] | ![支持][compare-supported] | ![官方文档未列出支持][compare-undocumented] | ![支持][compare-supported] |
+| 图生 3D 网格 | ![支持][compare-supported] | ![支持][compare-supported] | ![官方文档未列出支持][compare-undocumented] | ![官方文档未列出支持][compare-undocumented] |
 
 ![][compare-supported] 支持 · ![][compare-partial] 部分支持或需集成 · ![][compare-undocumented] 官方文档未列出支持
 
 <details>
 <summary>对比口径与来源</summary>
 
-按开源版本的官方文档对比。具体引擎和硬件支持取决于模型。CUDA ↔ Metal 异构 P/D 需要兼容的模型和引擎组合。
+按开源版本的官方文档对比。具体引擎和硬件支持取决于模型。CUDA ↔ Metal 异构 P/D 需要兼容的模型和引擎组合。决策与 3D 两行按内置服务接口比较。Xinference 的决策模型、3D 模型及 Dynamo v1.7.0 的决策 API 均为实验性功能。
 
 Xinference 支持不同引擎的副本在同一模型 ID 下同时提供服务。LocalAI 在同一模型名下配置有序的故障转移链，将请求发给第一个可用目标。KServe 和 Dynamo 可以在多个独立部署间路由。GPU 权重复用适用于受支持的 vLLM 和 SGLang 配置。
 
-- **Xinference** · [模型目录](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [推理后端](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [分布式部署](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [CUDA 与 Metal 跨引擎 P/D](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html#nvidia-and-mlx-cross-engine-p-d) · [新增副本指定引擎](https://inference.readthedocs.io/en/latest/user_guide/launch.html#replica) · [逐副本更新配置](https://inference.readthedocs.io/en/latest/user_guide/launch.html#reconfigure-and-upgrade-running-models)
-- **LocalAI** · [模型与部署能力](https://localai.io/docs/features/index.html) · [引擎与硬件](https://localai.io/docs/reference/index.print.html) · [分布式部署](https://localai.io/docs/features/distributed-mode/) · [模型别名与故障转移](https://localai.io/docs/features/model-failover/index.html)
-- **KServe** · [部署与硬件](https://kserve.github.io/website/docs/intro) · [内置生成式运行时](https://kserve.github.io/website/docs/model-serving/generative-inference/overview) · [Kubeflow 模型目录](https://www.kubeflow.org/docs/components/hub/installation/) · [Kubeflow Web UI](https://www.kubeflow.org/docs/ecosystem/kserve/webapp/) · [灰度发布](https://kserve.github.io/website/docs/model-serving/generative-inference/llmisvc/canary-rollout-observability)
-- **NVIDIA Dynamo** · [部署、硬件与引擎](https://docs.dynamo.nvidia.com/dynamo) · [部署配方](https://docs.dynamo.nvidia.com/dynamo/recipes/browse) · [图像、视频与语音合成](https://docs.dynamo.nvidia.com/dynamo/diffusion/overview) · [嵌入与重排支持](https://docs.dynamo.nvidia.com/dynamo/reference/releases/v1-6-0) · [多部署路由](https://docs.dynamo.nvidia.com/dynamo/reference/components/global-router-configuration)
+- **Xinference** · [模型目录](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [推理后端](https://inference.readthedocs.io/en/latest/user_guide/backends.html) · [分布式部署](https://inference.readthedocs.io/en/latest/user_guide/distributed_inference.html) · [CUDA 与 Metal 跨引擎 P/D](https://inference.readthedocs.io/en/latest/user_guide/pd_separation.html#nvidia-and-mlx-cross-engine-p-d) · [新增副本指定引擎](https://inference.readthedocs.io/en/latest/user_guide/launch.html#replica) · [逐副本更新配置](https://inference.readthedocs.io/en/latest/user_guide/launch.html#reconfigure-and-upgrade-running-models) · [决策模型指南](https://inference.readthedocs.io/zh-cn/latest/models/model_abilities/decision.html) · [3D 模型指南](https://inference.readthedocs.io/zh-cn/latest/models/model_abilities/3d.html)
+- **LocalAI** · [模型与部署能力](https://localai.io/docs/features/index.html) · [引擎与硬件](https://localai.io/docs/reference/index.print.html) · [分布式部署](https://localai.io/docs/features/distributed-mode/) · [模型别名与故障转移](https://localai.io/docs/features/model-failover/index.html) · [决策 API](https://localai.io/docs/api/decisions/) · [3D 生成](https://localai.io/docs/models/capabilities/vision/3d-generation/)
+- **KServe** · [部署与硬件](https://kserve.github.io/website/docs/intro) · [内置生成式运行时](https://kserve.github.io/website/docs/model-serving/generative-inference/overview) · [Kubeflow 模型目录](https://www.kubeflow.org/docs/components/hub/installation/) · [Kubeflow Web UI](https://www.kubeflow.org/docs/ecosystem/kserve/webapp/) · [灰度发布](https://kserve.github.io/website/docs/model-serving/generative-inference/llmisvc/canary-rollout-observability) · [服务运行时](https://kserve.github.io/website/docs/concepts/resources/servingruntime)
+- **NVIDIA Dynamo** · [部署、硬件与引擎](https://docs.dynamo.nvidia.com/dynamo) · [部署配方](https://docs.dynamo.nvidia.com/dynamo/recipes/browse) · [图像、视频与语音合成](https://docs.dynamo.nvidia.com/dynamo/diffusion/overview) · [嵌入与重排支持](https://docs.dynamo.nvidia.com/dynamo/reference/releases/v1-6-0) · [多部署路由](https://docs.dynamo.nvidia.com/dynamo/reference/components/global-router-configuration) · [决策 API（v1.7.0）](https://docs.dynamo.nvidia.com/dynamo/v1.7.0/reference/api/decisions)
 
 </details>
 
@@ -112,27 +118,36 @@ Xinference 支持不同引擎的副本在同一模型 ID 下同时提供服务�
 
 ## 近期更新
 
-[查看 v4.2.0 发布说明](https://github.com/xorbitsai/inference/releases/tag/v4.2.0)
+[查看 v5.0.0 发布说明](https://github.com/xorbitsai/inference/releases/tag/v5.0.0)
 
 <details>
-<summary>最近两个版本新增的内置模型（v4.1、v4.2）</summary>
+<summary>最近两个版本新增的内置模型（v4.3、v5.0）</summary>
 
-- 内置支持 [Audio8-TTS-Realistic-0.6b](https://huggingface.co/Edge0/Audio8-TTS-Realistic-0.6b): [#6003](https://github.com/xorbitsai/inference/pull/6003)
-- 内置支持 [MiniCPM-OCR-1.0](https://huggingface.co/openbmb/MiniCPM-OCR-1.0): [#5916](https://github.com/xorbitsai/inference/pull/5916)
-- 内置支持 [OvisOCR3](https://huggingface.co/ATH-MaaS/OvisOCR3): [#5914](https://github.com/xorbitsai/inference/pull/5914)
-- 内置支持 [Unlimited-OCR-2](https://huggingface.co/baidu/Unlimited-OCR-2): [#5913](https://github.com/xorbitsai/inference/pull/5913)
-- 内置支持 [FLUX 3 Image Klein](https://huggingface.co/black-forest-labs/flux-3-image-klein): [#5792](https://github.com/xorbitsai/inference/pull/5792)
-- 内置支持 FIBO 2.0 系列（[Dev](https://huggingface.co/briaai/Fibo-2.0-dev)、[Edit Turbo](https://huggingface.co/briaai/Fibo-2.0-edit-turbo)）: [#5790](https://github.com/xorbitsai/inference/pull/5790)
-- 内置支持 Ming-3.0 TTS 系列（[Tiny](https://huggingface.co/inclusionAI/Ming-3.0-tts-tiny)、[0.5B](https://huggingface.co/inclusionAI/Ming-3.0-tts-0.5B)）: [#5788](https://github.com/xorbitsai/inference/pull/5788)
-- 内置支持 [Xiaomi-OCR-0](https://huggingface.co/SeerRay-Lab/Xiaomi-OCR-0): [#5764](https://github.com/xorbitsai/inference/pull/5764)
-- 内置支持 [MOSS-Image-SFT](https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT): [#5755](https://github.com/xorbitsai/inference/pull/5755)
-- 内置支持 [DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017): [#5753](https://github.com/xorbitsai/inference/pull/5753)
-- 内置支持 Iris-3B 系列（[Base](https://huggingface.co/speridlabs/iris-3b)、[Turbo](https://huggingface.co/speridlabs/iris-3b/tree/main/turbo)）: [#5686](https://github.com/xorbitsai/inference/pull/5686)
-- 内置支持 MiniCPM-V-4.7 系列（[1B](https://huggingface.co/openbmb/MiniCPM-V-4.7-1B)、[35B-A3B](https://huggingface.co/openbmb/MiniCPM-V-4.7-35B-A3B)）: [#5676](https://github.com/xorbitsai/inference/pull/5676)
-- 内置支持 Qwen3.8-Flash-Next 系列（[Base](https://huggingface.co/Qwen/Qwen3.8-Flash-Next)、[FP8](https://huggingface.co/Qwen/Qwen3.8-Flash-Next-FP8)）: [#5673](https://github.com/xorbitsai/inference/pull/5673)
-- 内置支持 GLM-5.3 系列（[BF16](https://huggingface.co/zai-org/GLM-5.3-BF16)、[FP8](https://huggingface.co/zai-org/GLM-5.3)）: [#5666](https://github.com/xorbitsai/inference/pull/5666)
-- 内置支持 [Qwen-Image-2.1-Turbo](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo): [#5665](https://github.com/xorbitsai/inference/pull/5665)
-- 内置支持 [DeepSeek-V4.1-Flash](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash): [#5661](https://github.com/xorbitsai/inference/pull/5661)
+- 内置支持 [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B): [#6323](https://github.com/xorbitsai/inference/pull/6323)
+- 内置支持 [PaddleOCR-VL-1.8](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8): [#6306](https://github.com/xorbitsai/inference/pull/6306)
+- 内置支持 [Pixal3D](https://huggingface.co/TencentARC/Pixal3D): [#6288](https://github.com/xorbitsai/inference/pull/6288)
+- 内置支持 [Ming-Image-0.2-Design-Layer](https://huggingface.co/inclusionAI/Ming-Image-0.2-Design-Layer): [#6284](https://github.com/xorbitsai/inference/pull/6284)
+- 内置支持 [TRELLIS.2-4B](https://huggingface.co/microsoft/TRELLIS.2-4B): [#6269](https://github.com/xorbitsai/inference/pull/6269)
+- 内置支持 D3 系列（[D3](https://huggingface.co/vllm-sr/d3)、[Edge](https://huggingface.co/vllm-sr/d3-edge)、[Flash](https://huggingface.co/vllm-sr/d3-flash)、[Lite](https://huggingface.co/vllm-sr/d3-lite)、[Mini](https://huggingface.co/vllm-sr/d3-mini)、[Nano](https://huggingface.co/vllm-sr/d3-nano)）: [#6262](https://github.com/xorbitsai/inference/pull/6262)
+- 内置支持 [Clef Omni](https://huggingface.co/Cloudflare/clef-omni): [#6262](https://github.com/xorbitsai/inference/pull/6262)
+- 内置支持 OCRia 系列（[OCRia-1](https://huggingface.co/llamaindex/OCRia-1)、[OCRia-nano-1](https://huggingface.co/llamaindex/OCRia-nano-1)）: [#6250](https://github.com/xorbitsai/inference/pull/6250)
+- 内置支持 [Clef Flash](https://huggingface.co/Cloudflare/clef-flash): [#6246](https://github.com/xorbitsai/inference/pull/6246)
+- 内置支持 [Hunyuan3D-2.1](https://huggingface.co/tencent/Hunyuan3D-2.1): [#6229](https://github.com/xorbitsai/inference/pull/6229)
+- 内置支持 [MOSS-Transcribe-Diarize](https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize): [#6221](https://github.com/xorbitsai/inference/pull/6221)
+- 内置支持 FireRedASR2 系列（[AED](https://huggingface.co/FireRedTeam/FireRedASR2-AED)、[LLM](https://huggingface.co/FireRedTeam/FireRedASR2-LLM)）: [#6219](https://github.com/xorbitsai/inference/pull/6219)
+- 内置支持 [Ming-Image-0.2-Design](https://huggingface.co/inclusionAI/Ming-Image-0.2-Design): [#6218](https://github.com/xorbitsai/inference/pull/6218)
+- 内置支持 LightOnOCR-3 系列（[0.8B](https://huggingface.co/lightonai/LightOnOCR-3-0.8B)、[1B](https://huggingface.co/lightonai/LightOnOCR-3-1B)、[4B](https://huggingface.co/lightonai/LightOnOCR-3-4B)）: [#6212](https://github.com/xorbitsai/inference/pull/6212)
+- 内置支持 Hy-MT3 系列（[1.8B](https://huggingface.co/tencent/Hy-MT3-1.8B)、[7B](https://huggingface.co/tencent/Hy-MT3-7B)、[30B-A3B](https://huggingface.co/tencent/Hy-MT3-30B-A3B)）: [#6211](https://github.com/xorbitsai/inference/pull/6211)
+- 内置支持 Phai-M1 系列（[Dev](https://huggingface.co/PhaiModelLab/Phai-M1)、[Distilled](https://huggingface.co/PhaiModelLab/Phai-M1)）: [#6210](https://github.com/xorbitsai/inference/pull/6210)
+- 内置支持 SenseNova-U1.6-8B-MoT 系列（[Base](https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT)、[Native](https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT-Native)、[GGUF](https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT-GGUF)）: [#6209](https://github.com/xorbitsai/inference/pull/6209)
+- 内置支持 LTX-2.5 系列（[Distilled](https://huggingface.co/Lightricks/LTX-2.5-Diffusers)、[Dev](https://huggingface.co/Lightricks/LTX-2.5-Diffusers)）: [#6202](https://github.com/xorbitsai/inference/pull/6202)
+- 内置支持 [Oruk-Fourier-2B](https://huggingface.co/oruk/oruk-fourier-2b): [#6177](https://github.com/xorbitsai/inference/pull/6177)
+- 内置支持 Nemotron 3.5 Embed 系列（[1B BF16](https://huggingface.co/nvidia/Nemotron-3.5-Embed-1B-BF16)、[1B NVFP4](https://huggingface.co/nvidia/Nemotron-3.5-Embed-1B-NVFP4)、[8B BF16](https://huggingface.co/nvidia/Nemotron-3.5-Embed-8B-BF16)）: [#6148](https://github.com/xorbitsai/inference/pull/6148)
+- 内置支持 [ZONOS3-Mini](https://huggingface.co/Zyphra/ZONOS3-Mini): [#6172](https://github.com/xorbitsai/inference/pull/6172)
+- 内置支持 [Nemotron-3.5-Rerank-8B](https://huggingface.co/nvidia/Nemotron-3.5-Rerank-8B-BF16): [#6143](https://github.com/xorbitsai/inference/pull/6143)
+- 内置支持 Yuanbao-Reranker 系列（[0.6B](https://huggingface.co/Yuanbao-Search/Yuanbao-Reranker-0.6B)、[4B](https://huggingface.co/Yuanbao-Search/Yuanbao-Reranker-4B)、[8B](https://huggingface.co/Yuanbao-Search/Yuanbao-Reranker-8B)）: [#6137](https://github.com/xorbitsai/inference/pull/6137)
+- 内置支持 [MiniMax-H3-Image](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image): [#6125](https://github.com/xorbitsai/inference/pull/6125)
+- 内置支持 [dots.tts.edit-v1.1](https://huggingface.co/dots-studio/dots.tts.edit): [#6117](https://github.com/xorbitsai/inference/pull/6117)
 
 </details>
 
@@ -155,11 +170,63 @@ Xinference 支持不同引擎的副本在同一模型 ID 下同时提供服务�
 
 **应用与开发框架** · [LangChain](https://reference.langchain.com/python/langchain-community/llms/xinference/Xinference) · [LlamaIndex](https://developers.llamaindex.ai/python/framework/integrations/llm/xinference_local_deployment/) · [FastGPT](https://doc.fastgpt.cn/zh-CN/self-host/custom-models/xinference) · [RAGFlow](https://github.com/infiniflow/ragflow) · [MaxKB](https://github.com/1Panel-dev/MaxKB) · [Chatbox](https://chatboxai.app/)
 
+## 企业版与托管服务
+
 ### Xinference 企业版
 
-Xinference 企业版支持部署到自己的云环境或数据中心。Xinference Cloud 提供托管的独占部署，Model API 提供可直接调用的托管模型接口。 [企业版官网](https://xinference.cn)
+Xinference 企业版面向生产环境，重点提供主备高可用、安全与权限治理、统一可观测能力，可部署在自有云或数据中心。
 
-**商务咨询** · [企业微信（扫码联系）](https://xinference.cn/images/WeCom.jpg) · [飞书表单（提交需求）](https://w8v6grm432.feishu.cn/share/base/form/shrcn9u1EBXQxmGMqILEjguuGoh)
+企业版包含 SaaS 版本，可作为较大规模部署的交付形态。
+
+| 能力 | 开源版 | **企业版** |
+| --- | :---: | :---: |
+| **控制平面主备高可用与自动接管** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **角色与页面／API 权限统一管理** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **企业单点登录（SSO）与账号绑定** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **推理追踪与用量分析控制台** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **自动扩缩容（GPU 池／副本上下限）** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **多种数据库后端支持** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **兼容 OpenAI 的 Batch／Files API** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| **微调任务与断点续训** | ![未包含][compare-undocumented] | ![包含][compare-supported] |
+| 多引擎／异构硬件／分布式推理 | ![包含][compare-supported] | ![包含][compare-supported] |
+| Web UI／CLI／OpenAI 兼容 API | ![包含][compare-supported] | ![包含][compare-supported] |
+| 账号／API Key／OIDC 登录 | ![包含][compare-supported] | ![包含][compare-supported] |
+| 指标／日志／审计／OpenTelemetry 导出 | ![包含][compare-supported] | ![包含][compare-supported] |
+| 在线手动增减副本 | ![包含][compare-supported] | ![包含][compare-supported] |
+
+![包含][compare-supported] 包含 · ![未包含][compare-undocumented] 未包含
+
+<details>
+<summary>对比口径与部署条件</summary>
+
+按各版本内置能力对比。模型、引擎和硬件的适用范围取决于部署配置。
+
+自动扩缩容适用于受支持的文本嵌入、重排、图像、视频和音频模型／引擎组合。需配置 GPU 资源、副本上下限和扩缩容阈值。当前策略使用自动调度，每个副本使用一张 GPU。
+
+高可用采用主备候选节点，通过数据库租约选主并隔离失效控制者。接管时，健康 Worker 上受支持的模型进程可保持加载。需主动启用并配置共享数据库及负载均衡器或虚拟 IP；不会重放请求或恢复已故障的 Worker。
+
+企业安全与权限治理包括集中管理的角色、页面／API 授权和 SSO 账号绑定。监控与追踪连接凭据加密保存，访问受权限控制。
+
+统一可观测能力提供推理请求追踪界面，以及请求耗时、错误和模型返回的 Token 用量分析。需要配置受支持的监控与追踪集成。
+
+微调需要在选定 Worker 上单独配置训练环境。支持的训练方法和硬件取决于部署。企业扩展需要商业许可证。
+
+</details>
+
+[查看开源版与企业版完整对比](https://inference.readthedocs.io/zh-cn/latest/enterprise.html) · [企业版官网](https://xinference.cn)
+
+**商务咨询** · [企业版咨询表单](https://docs.google.com/forms/d/e/1FAIpQLSf3f_G6aayz27RMiY8XI2XYXimhlH7H4GpktP6Qq1_7e9VFmQ/viewform) · [企业微信（扫码联系）](https://xinference.cn/images/WeCom.jpg)
+
+### 托管推理服务
+
+Xinference Model API 支持大语言模型、Embedding、OCR／文档解析和视频生成，无需自行部署和运维推理基础设施。以下服务的运营方和托管地区不同。
+
+| 服务 | 运营方 | 托管地区 |
+| --- | --- | --- |
+| [Xinference Model API](https://cloud.xinference.co/en/hosted-models) | 由 Xinference 团队自行运营。 | 澳大利亚 |
+| [Tuas AI](https://tuas.ai) | 由 Tuas AI 运营和管理，powered by Xinference。 | 新加坡 |
+
+Xinference Cloud 还提供托管的专属部署。请联系 Xinference 团队，讨论专属部署方案及其托管地区。
 
 ## 参与其中
 

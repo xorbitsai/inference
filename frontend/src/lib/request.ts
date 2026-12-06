@@ -5,19 +5,25 @@ import { eventBus } from '@/lib/event-bus';
 import { requestManager } from '@/lib/request-manager';
 import { validateRequestErrorExtensions } from '@/lib/request-extension-types';
 import { requestErrorExtensions } from '@/lib/request-extensions';
-import { getApiUrl } from '@/lib/utils';
+import { decodeJwtPayload, getApiUrl } from '@/lib/utils';
 import {
   getAccessToken,
   getRefreshToken,
-  setAccessToken,
-  setRefreshToken,
+  getAuthSnapshot,
+  isCurrentAuth,
+  markPasswordChangeRequired,
+  publishRefreshedTokens,
+  type AuthSnapshot,
 } from '@/lib/auth-storage';
+import { withAuthRefreshLock } from '@/lib/auth-refresh-lock';
 
 declare module 'axios' {
   export interface AxiosRequestConfig {
     noTimeout?: boolean;
     skipAuthRefresh?: boolean;
+    expectedUserId?: number;
     _retry?: boolean;
+    _auth?: AuthSnapshot;
     errorMessages?: Record<number, string>;
     suppressGlobalError?: boolean;
   }
@@ -30,6 +36,11 @@ type LooseResponse = any;
 interface TokenResponse {
   access_token?: string;
   refresh_token?: string;
+}
+
+export interface UnauthorizedNotification {
+  message?: string;
+  auth?: AuthSnapshot;
 }
 
 export interface AuthBanNotification {
@@ -51,8 +62,6 @@ const requestInstance = axios.create({
   timeout: 60000,
 });
 
-let refreshTokenPromise: Promise<string> | null = null;
-
 function shouldRefreshToken(status: number, config?: AxiosRequestConfig): boolean {
   if (status !== 401 || !config || config._retry || config.skipAuthRefresh) {
     return false;
@@ -66,35 +75,90 @@ function shouldRefreshToken(status: number, config?: AxiosRequestConfig): boolea
   return Boolean(getRefreshToken());
 }
 
-async function refreshAccessToken(): Promise<string> {
-  if (!refreshTokenPromise) {
-    refreshTokenPromise = (async () => {
-      const refreshToken = getRefreshToken();
-      if (!refreshToken) {
-        throw new Error('Missing refresh token');
-      }
-
-      const response = await axios.post<TokenResponse>(`${getApiUrl()}/v1/auth/refresh`, {
-        refresh_token: refreshToken,
-      });
-      const accessToken = response.data?.access_token;
-
-      if (!accessToken) {
-        throw new Error('Missing access token');
-      }
-
-      setAccessToken(accessToken);
-      if (response.data?.refresh_token) {
-        setRefreshToken(response.data.refresh_token);
-      }
-
-      return accessToken;
-    })().finally(() => {
-      refreshTokenPromise = null;
-    });
+function replacementAccessToken(expected: AuthSnapshot): string {
+  const current = getAuthSnapshot();
+  if (
+    current.session === expected.session &&
+    current.accessToken &&
+    current.accessToken !== NO_AUTH
+  ) {
+    return current.accessToken;
   }
+  throw new axios.CanceledError('Login changed while refreshing credentials');
+}
+async function performRefresh(expected: AuthSnapshot): Promise<string> {
+  let entered = false;
+  try {
+    return await withAuthRefreshLock(async (ownsLock) => {
+      entered = true;
+      if (!isCurrentAuth(expected)) return replacementAccessToken(expected);
+      if (!expected.refreshToken) throw new axios.CanceledError('Missing refresh token');
+      if (!expected.session) throw new Error('Missing auth session');
+      try {
+        const response = await axios.post<TokenResponse>(
+          getApiUrl() + '/v1/auth/refresh',
+          { refresh_token: expected.refreshToken },
+          { timeout: 10_000 }
+        );
+        if (!isCurrentAuth(expected)) return replacementAccessToken(expected);
+        if (!(await ownsLock())) throw new axios.CanceledError('Refresh lease expired');
+        const accessToken = response.data?.access_token;
+        if (!accessToken) throw new Error('Missing access token');
+        if (
+          !(await publishRefreshedTokens(
+            expected,
+            accessToken,
+            response.data?.refresh_token,
+            ownsLock.owner
+          ))
+        ) {
+          if (!isCurrentAuth(expected)) return replacementAccessToken(expected);
+          throw new axios.CanceledError('Refresh ownership lost');
+        }
+        return accessToken;
+      } catch (error) {
+        if (!isCurrentAuth(expected)) return replacementAccessToken(expected);
+        if (!(await ownsLock().catch(() => false))) {
+          throw new axios.CanceledError('Refresh lease lost');
+        }
+        throw error;
+      }
+    });
+  } catch (error) {
+    // Failure to coordinate is not proof that the shared login is invalid.
+    if (!entered) throw new axios.CanceledError('Auth refresh lock unavailable');
+    throw error;
+  }
+}
 
-  return refreshTokenPromise;
+let refreshFlight: { expected: AuthSnapshot; promise: Promise<string> } | undefined;
+async function refreshAccessToken(expected = getAuthSnapshot()): Promise<string> {
+  const pending = refreshFlight?.expected;
+  if (
+    !pending ||
+    pending.session !== expected.session ||
+    pending.accessToken !== expected.accessToken ||
+    pending.refreshToken !== expected.refreshToken
+  ) {
+    const flight = { expected, promise: performRefresh(expected) };
+    flight.promise = flight.promise.finally(() => {
+      if (refreshFlight === flight) refreshFlight = undefined;
+    });
+    refreshFlight = flight;
+  }
+  await refreshFlight!.promise;
+  return replacementAccessToken(expected);
+}
+
+export async function refreshAccessTokenIfExpiring(withinMs: number) {
+  const expiresAt = decodeJwtPayload(getAccessToken())?.exp;
+  if (
+    typeof expiresAt === 'number' &&
+    expiresAt * 1000 - Date.now() <= withinMs &&
+    getRefreshToken()
+  ) {
+    await refreshAccessToken();
+  }
 }
 
 /** Request Interception */
@@ -103,7 +167,20 @@ requestInstance.interceptors.request.use(
     if (config.noTimeout) {
       config.timeout = 0;
     }
-    const token = getAccessToken();
+    const current = getAuthSnapshot();
+    // Account-dependent operations must use the actor captured by their caller.
+    if (
+      config.expectedUserId !== undefined &&
+      (!Number.isFinite(config.expectedUserId) ||
+        Number(decodeJwtPayload(current.accessToken)?.user_id) !== config.expectedUserId)
+    ) {
+      throw new axios.CanceledError('Account changed before self-service request');
+    }
+    if (config._auth && config._auth.session !== current.session) {
+      throw new axios.CanceledError('Login changed before request dispatch');
+    }
+    config._auth = current;
+    const token = config._auth.accessToken;
     if (!token || token === NO_AUTH) {
       return config;
     }
@@ -122,6 +199,7 @@ requestInstance.interceptors.response.use(
     return response.data;
   },
   async (error) => {
+    if (axios.isCancel(error)) return Promise.reject(error);
     const response = error.response;
     const originalRequest = error.config as AxiosRequestConfig | undefined;
     if (!response) {
@@ -135,16 +213,56 @@ requestInstance.interceptors.response.use(
 
     if (shouldRefreshToken(status, originalRequest)) {
       try {
-        const token = await refreshAccessToken();
+        const token = await refreshAccessToken(originalRequest?._auth);
         if (originalRequest) {
           originalRequest._retry = true;
           originalRequest.headers = originalRequest.headers || {};
           originalRequest.headers.Authorization = 'Bearer ' + token;
           return requestInstance(originalRequest);
         }
-      } catch {
-        // Keep the existing 401/403/default handling below when refresh fails.
+      } catch (refreshError) {
+        if (axios.isCancel(refreshError)) return Promise.reject(refreshError);
+        const refreshStatus = axios.isAxiosError(refreshError)
+          ? refreshError.response?.status
+          : undefined;
+        // A transient transport/server failure is not proof that the login expired.
+        if (refreshStatus !== 400 && refreshStatus !== 401 && originalRequest?._auth?.session) {
+          if (!originalRequest.suppressGlobalError)
+            eventBus.emit(
+              RequestEvents.SERVER_ERROR,
+              refreshError instanceof Error
+                ? refreshError.message
+                : 'Token refresh temporarily unavailable'
+            );
+          return Promise.reject(refreshError);
+        }
+        // A late failure must not invalidate a replacement login/rotation.
+        if (originalRequest?._auth && !isCurrentAuth(originalRequest._auth)) {
+          return Promise.reject(error);
+        }
       }
+    }
+
+    const body = response.data;
+    if (typeof Blob !== 'undefined' && body instanceof Blob) {
+      const contentType = response.headers?.['content-type'] || body.type;
+      if (/^application\/(?:json|[\w.+-]+\+json)(?:\s*;|$)/i.test(contentType)) {
+        try {
+          const data: unknown = JSON.parse(await body.text());
+          if (data && typeof data === 'object') response.data = data;
+        } catch {
+          // Keep the original response and HTTP error for unreadable error bodies.
+        }
+      }
+    }
+
+    if (
+      status === 403 &&
+      response.data?.detail === 'Password change required before using this account.'
+    ) {
+      // Also recover older sessions that predate the persisted login hint.
+      await markPasswordChangeRequired(originalRequest?._auth).catch(() => false);
+      return Promise.reject(error);
     }
 
     const errorMessage =
@@ -196,9 +314,15 @@ requestInstance.interceptors.response.use(
 
     switch (status) {
       case 401: {
+        if (originalRequest?._auth && !isCurrentAuth(originalRequest._auth)) {
+          return Promise.reject(error);
+        }
         /** trigger only once */
         if (requestManager.canHandle401()) {
-          eventBus.emit(RequestEvents.UNAUTHORIZED, errorMessage);
+          eventBus.emit<UnauthorizedNotification>(RequestEvents.UNAUTHORIZED, {
+            message: errorMessage,
+            auth: originalRequest?._auth,
+          });
         }
         break;
       }
@@ -223,25 +347,40 @@ requestInstance.interceptors.response.use(
   }
 );
 
+// Capture before Axios queues its asynchronous interceptor, including callers
+// without an explicit form owner. Preserve stronger caller-provided ownership.
+function bindAuth(url: string, config?: AxiosRequestConfig): AxiosRequestConfig {
+  // Logout revokes the refresh token in its body, independently of a newer login.
+  if (url === '/v1/auth/logout' && !config?._auth && config?.expectedUserId === undefined)
+    return config ?? {};
+  const auth = config?._auth ?? getAuthSnapshot();
+  const id = Number(decodeJwtPayload(auth.accessToken)?.user_id);
+  return {
+    ...config,
+    _auth: auth,
+    expectedUserId: config?.expectedUserId ?? (Number.isSafeInteger(id) && id > 0 ? id : undefined),
+  };
+}
+
 const request = {
-  get<T = LooseResponse>(url: string, config?: AxiosRequestConfig) {
-    return requestInstance.get<LooseResponse, T>(url, config);
+  async get<T = LooseResponse>(url: string, config?: AxiosRequestConfig) {
+    return requestInstance.get<LooseResponse, T>(url, bindAuth(url, config));
   },
 
-  post<T = LooseResponse>(url: string, data?: LooseResponse, config?: AxiosRequestConfig) {
-    return requestInstance.post<LooseResponse, T, LooseResponse>(url, data, config);
+  async post<T = LooseResponse>(url: string, data?: LooseResponse, config?: AxiosRequestConfig) {
+    return requestInstance.post<LooseResponse, T, LooseResponse>(url, data, bindAuth(url, config));
   },
 
-  put<T = LooseResponse>(url: string, data?: LooseResponse, config?: AxiosRequestConfig) {
-    return requestInstance.put<LooseResponse, T, LooseResponse>(url, data, config);
+  async put<T = LooseResponse>(url: string, data?: LooseResponse, config?: AxiosRequestConfig) {
+    return requestInstance.put<LooseResponse, T, LooseResponse>(url, data, bindAuth(url, config));
   },
 
-  patch<T = LooseResponse>(url: string, data?: LooseResponse, config?: AxiosRequestConfig) {
-    return requestInstance.patch<LooseResponse, T, LooseResponse>(url, data, config);
+  async patch<T = LooseResponse>(url: string, data?: LooseResponse, config?: AxiosRequestConfig) {
+    return requestInstance.patch<LooseResponse, T, LooseResponse>(url, data, bindAuth(url, config));
   },
 
-  delete<T = LooseResponse>(url: string, config?: AxiosRequestConfig) {
-    return requestInstance.delete<LooseResponse, T>(url, config);
+  async delete<T = LooseResponse>(url: string, config?: AxiosRequestConfig) {
+    return requestInstance.delete<LooseResponse, T>(url, bindAuth(url, config));
   },
 };
 export default request;

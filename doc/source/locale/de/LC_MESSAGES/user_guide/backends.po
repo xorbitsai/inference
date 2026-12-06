@@ -483,6 +483,14 @@ msgstr "``glm-5``, ``glm-5.1``"
 msgid "``DeepSeek-V4-Flash``, ``DeepSeek-V4-Pro``"
 msgstr "``DeepSeek-V4-Flash``, ``DeepSeek-V4-Pro``"
 
+#: doc/source/user_guide/backends.rst:175
+msgid "``Hy-MT2-1.8B``, ``Hy-MT2-7B``, ``Hy-MT3-1.8B``, ``Hy-MT3-7B``"
+msgstr "``Hy-MT2-1.8B``, ``Hy-MT2-7B``, ``Hy-MT3-1.8B``, ``Hy-MT3-7B``"
+
+#: doc/source/user_guide/backends.rst:176
+msgid "``Hy-MT2-30B-A3B``, ``Hy-MT3-30B-A3B``"
+msgstr "``Hy-MT2-30B-A3B``, ``Hy-MT3-30B-A3B``"
+
 #: ../../source/user_guide/backends.rst:179
 msgid ""
 "Besides LLMs, vLLM can also serve embedding models. Model families whose "
@@ -738,3 +746,155 @@ msgstr ""
 "1.2.1 bleibt die validierte Basis. Anfragepriorität erfordert eine native"
 " Prioritäts-API; ältere Versionen lehnen ausdrücklich angegebenes "
 "``priority`` ab. Siehe :doc:`client_api`."
+
+#: ../../source/user_guide/backends.rst:194
+msgid "LMCache MP with tensor and pipeline parallelism"
+msgstr "LMCache MP mit Tensor- und Pipelineparallelität"
+
+#: ../../source/user_guide/backends.rst:194
+msgid ""
+"Install compatible builds of vLLM and LMCache in the model environment. "
+"Start the LMCache MP server on the GPU worker and configure its memory "
+"and disk tiers there."
+msgstr ""
+"Installieren Sie kompatible Builds von vLLM und LMCache in der "
+"Modellumgebung. Starten Sie den LMCache-MP-Server auf dem GPU-Worker und "
+"konfigurieren Sie dort die Speicher- und Datenträgerebenen."
+
+#: ../../source/user_guide/backends.rst:203
+msgid ""
+"Launch a single vLLM replica with ``kv_transfer_config`` and set "
+"``enable_xavier=False``. An active Xavier deployment manages its own "
+"connector and rejects explicit ``kv_transfer_config``. The module path "
+"selects the connector shipped by LMCache. Use the model-specific flags "
+"and cache settings in the `LMCache recipes "
+"<https://docs.lmcache.ai/recipes/index.html>`_ for hybrid models."
+msgstr ""
+"Starten Sie ein einzelnes vLLM-Replikat mit ``kv_transfer_config`` und "
+"setzen Sie ``enable_xavier=False``. Eine aktive Xavier-Bereitstellung "
+"verwaltet ihren eigenen Connector und lehnt ein explizit gesetztes "
+"``kv_transfer_config`` ab. Der Modulpfad wählt den von LMCache "
+"bereitgestellten Connector aus. Verwenden Sie für hybride Modelle die "
+"modellspezifischen Optionen und Cache-Einstellungen aus den `LMCache-"
+"Anleitungen <https://docs.lmcache.ai/recipes/index.html>`_."
+
+#: ../../source/user_guide/backends.rst:238
+msgid ""
+"The ``native_mp`` executor in this example requires vLLM 0.28 or newer. "
+"Pass ``kv_transfer_config`` as an object in the Python client or REST "
+"API, or as a JSON string using ``--kv_transfer_config`` on the CLI."
+msgstr ""
+"Der Executor ``native_mp`` in diesem Beispiel benötigt vLLM ab Version "
+"0.28. Übergeben Sie ``kv_transfer_config`` im Python-Client oder in der "
+"REST-API als Objekt oder auf der Kommandozeile über "
+"``--kv_transfer_config`` als JSON-Zeichenkette."
+
+#: ../../source/user_guide/backends.rst:242
+msgid ""
+"To split a supported model across two pipeline stages on the same worker,"
+" set ``tensor_parallel_size=1`` and ``pipeline_parallel_size=2`` in this "
+"example. Both stages connect to the same LMCache MP server. Xavier V1 "
+"requires ``pipeline_parallel_size=1``."
+msgstr ""
+"Um ein unterstütztes Modell auf demselben Worker auf zwei Pipeline-Stufen"
+" aufzuteilen, setzen Sie in diesem Beispiel ``tensor_parallel_size=1`` "
+"und ``pipeline_parallel_size=2``. Beide Stufen verbinden sich mit "
+"demselben LMCache-MP-Server. Xavier V1 erfordert "
+"``pipeline_parallel_size=1``."
+
+#: ../../source/user_guide/backends.rst:261
+msgid "LMCache MP for SGLang"
+msgstr "LMCache MP für SGLang"
+
+#: ../../source/user_guide/backends.rst:263
+msgid ""
+"Use a compatible LMCache release and an SGLang build with LMCache unified"
+" radix cache support. Run the LMCache MP server on the GPU worker. Save "
+"its endpoint in a YAML file on that worker and pass the absolute path as "
+"``lmcache_config_file``. Use ``enable_lmcache=True`` for an ordinary "
+"replica with Xavier disabled. Follow the `SGLang setup in the LMCache "
+"guide <https://docs.lmcache.ai/getting_started/quickstart.html>`_ for the"
+" server and model cache settings."
+msgstr ""
+"Verwenden Sie eine kompatible LMCache-Version und einen SGLang-Build mit "
+"Unterstützung für den vereinheitlichten Radix-Cache von LMCache. Starten "
+"Sie den LMCache-MP-Server auf dem GPU-Worker. Speichern Sie den Endpunkt "
+"dort in einer YAML-Datei und übergeben Sie den absoluten Pfad als "
+"``lmcache_config_file``. Setzen Sie ``enable_lmcache=True`` für ein "
+"reguläres Replikat mit deaktiviertem Xavier. Die Einstellungen für Server"
+" und Modell-Cache finden Sie in der `LMCache-Anleitung für SGLang "
+"<https://docs.lmcache.ai/getting_started/quickstart.html>`_."
+
+#: ../../source/user_guide/backends.rst:303
+msgid ""
+"Keep ``pp_size=1`` with SGLang 0.5.23 and LMCache 0.5.6 or 0.5.8. With "
+"two pipeline stages, generation can stall while the connector waits for a"
+" pipeline collective. Xavier shared caching also requires ``pp_size=1``."
+msgstr ""
+"Belassen Sie ``pp_size=1`` mit SGLang 0.5.23 und LMCache 0.5.6 oder "
+"0.5.8. Bei zwei Pipeline-Stufen kann die Generierung anhalten, während "
+"der Connector auf eine kollektive Pipeline-Operation wartet. Auch der "
+"gemeinsame Xavier-Cache erfordert ``pp_size=1``."
+
+#: ../../source/user_guide/backends.rst:321
+msgid ""
+"To use LMCache with MLX, enable Xavier and run the LMCache storage actor "
+"on a Linux supervisor. Each ordinary replica runs on one Metal worker. "
+"See :ref:`user_guide_vllm_enhancement` for storage settings."
+msgstr ""
+"Aktivieren Sie Xavier für LMCache mit MLX und führen Sie den LMCache-"
+"Speicherakteur auf einem Linux-Supervisor aus. Jedes reguläre Replikat "
+"läuft auf einem Metal-Worker. Die Speichereinstellungen stehen in "
+":ref:`user_guide_vllm_enhancement`."
+
+#: ../../source/user_guide/backends.rst:370
+msgid "LMCache MP for TRT-LLM"
+msgstr "LMCache MP für TRT-LLM"
+
+#: ../../source/user_guide/backends.rst:372
+msgid ""
+"Use a TensorRT-LLM build with the ``lmcache-mp`` connector preset and a "
+"compatible LMCache release. The TP=2 example also requires ``tensorrt-"
+"llm>=1.4.0rc3,<1.5``. Run the LMCache MP server on the GPU worker and set"
+" ``PYTHONHASHSEED=0`` for both the server and the model environment. See "
+"the `LMCache TRT-LLM guide "
+"<https://docs.lmcache.ai/integrations/tensorrt_llm.html>`_ for install "
+"and server settings."
+msgstr ""
+"Verwenden Sie einen TensorRT-LLM-Build mit dem Connector-Preset "
+"``lmcache-mp`` und eine kompatible LMCache-Version. Das TP=2-Beispiel "
+"erfordert außerdem ``tensorrt-llm>=1.4.0rc3,<1.5``. Starten Sie den "
+"LMCache-MP-Server auf dem GPU-Worker und setzen Sie ``PYTHONHASHSEED=0`` "
+"in der Server- und Modellumgebung. Installation und Servereinstellungen "
+"stehen in der `LMCache-Anleitung für TRT-LLM "
+"<https://docs.lmcache.ai/integrations/tensorrt_llm.html>`_."
+
+#: ../../source/user_guide/backends.rst:379
+msgid ""
+"For LMCache 0.5.6, set ``use_kv_cache_manager_v2=False`` in "
+"``kv_cache_config``. The V1 KV cache manager allocates memory that the MP"
+" connector can share via CUDA IPC."
+msgstr ""
+"Setzen Sie für LMCache 0.5.6 in ``kv_cache_config`` den Wert "
+"``use_kv_cache_manager_v2=False``. Der V1-KV-Cache-Manager weist Speicher"
+" zu, den der MP-Connector über CUDA IPC teilen kann."
+
+#: ../../source/user_guide/backends.rst:383
+msgid ""
+"Use an LMCache server build with the TRT-LLM cross-layer KV layout fix. "
+"Unpatched LMCache 0.5.6 and 0.5.8 fail during KV pool registration."
+msgstr ""
+"Verwenden Sie einen LMCache-Server-Build mit der Korrektur für das "
+"schichtübergreifende KV-Layout von TRT-LLM. Ungepatchtes LMCache 0.5.6 "
+"oder 0.5.8 scheitert bei der Registrierung des KV-Pools."
+
+#: ../../source/user_guide/backends.rst:386
+msgid ""
+"Pass ``kv_connector_config`` as an object in the Python client or REST "
+"API, or as a JSON string using ``--kv_connector_config`` on the CLI. Use "
+"an ordinary replica with Xavier disabled."
+msgstr ""
+"Übergeben Sie ``kv_connector_config`` als Objekt im Python-Client oder in"
+" der REST-API oder als JSON-Zeichenkette über ``--kv_connector_config`` "
+"auf der Kommandozeile. Verwenden Sie ein reguläres Replikat mit "
+"deaktiviertem Xavier."

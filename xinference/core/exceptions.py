@@ -27,6 +27,14 @@ class ModelNotReadyError(Exception):
     pass
 
 
+class AssistantModelUnavailableError(ModelNotReadyError):
+    """The admitted replica cannot serve the assistant binding."""
+
+    def __init__(self, detail: str | dict):
+        super().__init__(detail)
+        self.detail = detail
+
+
 class InvalidModelRequestError(ValueError):
     """Raised by explicit model validators for invalid request parameters."""
 

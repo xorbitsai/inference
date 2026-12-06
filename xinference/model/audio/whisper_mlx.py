@@ -17,6 +17,7 @@ import logging
 import tempfile
 from typing import TYPE_CHECKING, List, Optional
 
+from ...core.exceptions import InvalidModelRequestError
 from ...utils import dependency_import_guard, dependency_import_message
 from .utils import MLXModelThreadMixin
 
@@ -113,7 +114,7 @@ class WhisperMLXModel(MLXModelThreadMixin):
         timestamp_granularities: Optional[List[str]] = None,
     ):
         if not self._model_spec.multilingual:
-            raise RuntimeError(
+            raise InvalidModelRequestError(
                 f"Model {self._model_spec.model_name} is not suitable for translations."
             )
         return self._call(

@@ -54,7 +54,9 @@ from ....utils import dependency_import_guard, dependency_import_message
 from ...utils import check_dependency_available
 from .. import LLMFamilyV2, LLMSpecV1
 from ..core import LLM, chat_context_var, get_model_speculative_tokens_default
+from ..llm_family import MINICPM5_MOE_ARCHITECTURE
 from ..media import materialize_messages_media, media_workspace
+from ..qwen4 import QWEN4_MOE_ARCHITECTURE, qwen4_chat_context, qwen4_prompt_ids
 from ..tool_controls import (
     convert_forced_completion,
     is_forced_tool_choice,
@@ -64,12 +66,7 @@ from ..tool_controls import (
     stream_forced_completion,
 )
 from ..utils import (
-    DEEPSEEK_TOOL_CALL_FAMILY,
-    GEMMA_TOOL_CALL_FAMILY,
-    GLM5_TOOL_CALL_FAMILY,
-    LLAMA3_TOOL_CALL_FAMILY,
-    MINICPM5_TOOL_CALL_FAMILY,
-    QWEN_TOOL_CALL_FAMILY,
+    CHAT_TEMPLATE_TOOL_PARSER_GROUPS,
     QWEN_TOOL_CALL_SYMBOLS,
     ChatModelMixin,
     continuous_usage_requested,
@@ -197,8 +194,10 @@ SGLANG_SUPPORTED_CHAT_MODELS = [
     "HYV3ForCausalLM",
     "Spark2_5ForCausalLM",
     "BailingMoeV3ForCausalLM",
+    MINICPM5_MOE_ARCHITECTURE,
 ]
 SGLANG_SUPPORTED_VISION_MODEL_LIST = [
+    QWEN4_MOE_ARCHITECTURE,
     "Qwen4ExpForConditionalGeneration",
     "Qwen2_5_VLForConditionalGeneration",
     "Qwen3VLForConditionalGeneration",
@@ -219,6 +218,7 @@ LING3_FLASH_SGLANG_LAUNCH_TIMEOUT = 900.0
 # generic five-minute server wait, especially for replicas loading together.
 DEEPSEEK_V41_SGLANG_LAUNCH_TIMEOUT = 3600.0
 MINICPMV47_MIN_SGLANG_VERSION = Version("0.5.23")
+HY_MT3_MOE_MIN_SGLANG_VERSION = Version("0.5.12")
 # deepseek-recipe rendering (sglang.srt.parser.deepseek_recipe_renderer).
 DEEPSEEK_V41_MIN_SGLANG_VERSION = Version("0.5.23")
 
@@ -241,12 +241,43 @@ def _image_data_url(path: str) -> str:
         return f"data:{mime};base64," + base64.b64encode(stream.read()).decode()
 
 
+def _qwen4_runtime_error() -> Optional[str]:
+    if sys.version_info < (3, 11):
+        return "Qwen4's SGLang build requires Python 3.11 or newer."
+    if _virtual_env_allows_missing_sglang():
+        # The built-in model pins the upstream day-zero source build.
+        return None
+    try:
+        from sglang.srt.configs.qwen4_exp import Qwen4MoeConfig
+
+        if Qwen4MoeConfig.model_type == "qwen4_moe":
+            return None
+    except ImportError:
+        pass
+    return "Qwen4 requires a Qwen4-enabled SGLang build (lmsysorg/sglang:qwen4)."
+
+
 def _get_sglang_version() -> Optional[Version]:
     try:
         runtime = getattr(sys.modules.get("sglang"), "__version__", None)
         return Version(runtime or package_version("sglang"))
     except (PackageNotFoundError, InvalidVersion):
         return None
+
+
+def _minicpm5_moe_runtime_error(*, allow_virtual_env: bool = True) -> Optional[str]:
+    if sys.version_info < (3, 11):
+        return "MiniCPM5 MoE requires Python 3.11 or newer for SGLang."
+    if allow_virtual_env and _virtual_env_allows_missing_sglang():
+        return None
+    try:
+        from sglang.srt.configs.minicpm5 import MiniCPM5Config
+
+        if MiniCPM5Config.model_type == "minicpm5_moe":
+            return None
+    except ImportError:
+        pass
+    return "MiniCPM5 MoE requires a SGLang build with native MiniCPM5 MoE support."
 
 
 def _minicpmv47_compatibility_error(
@@ -298,8 +329,10 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         model_path: str,
         model_config: Optional[SGLANGModelConfig],
     ):
-        super().__init__(model_uid, model_family, model_path)
-        self.validate_launch(model_family)
+        LLM.__init__(self, model_uid, model_family, model_path)
+        # Every instance needs the base checkpoint checks. Request-specific
+        # preflight runs in the factory before caching, with its venv setting.
+        SGLANGModel.validate_launch(model_family)
         self._model_config = model_config
         self._engine = None
         self._address = model_config.pop("address", None)  # type: ignore
@@ -309,6 +342,11 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         self._loading_thread = None
         self._loading_error = None
         self._init_weight_cache(model_config or {})
+        if getattr(
+            self, "_weight_cache_option", False
+        ) is None and model_family.has_architecture(MINICPM5_MOE_ARCHITECTURE):
+            # On GB10, CUDA IPC weights can fail during the first prefill.
+            self._weight_cache_option = False
         self._xavier_handoff = None
         self._nixl_handoff = None
         self._active_request_ids: set[str] = set()
@@ -319,6 +357,20 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         return self._driver_info
 
     def load(self):
+        if self._model_config.get("enable_lmcache") and (
+            self._model_config.get("_xavier_cache_config") is not None
+            or self._model_config.get("_nixl_config") is not None
+        ):
+            raise ValueError(
+                "SGLang native LMCache requires a replica without Xavier or P/D"
+            )
+
+        is_minicpm5_moe = self.model_family.has_architecture(MINICPM5_MOE_ARCHITECTURE)
+        if is_minicpm5_moe:
+            error = _minicpm5_moe_runtime_error(allow_virtual_env=False)
+            if error:
+                raise ValueError(error)
+
         with dependency_import_guard(
             "sglang", install_hint="Install with `pip install 'sglang[all]'`."
         ):
@@ -376,7 +428,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                 register()
                 HookRegistry.apply_hooks()
         reasoning_content = self._model_config.pop("reasoning_content")
-        enable_thinking = self._model_config.pop("enable_thinking", False)
+        enable_thinking = self._model_config.pop("enable_thinking", is_minicpm5_moe)
         self.prepare_parse_reasoning_content(
             reasoning_content, enable_thinking=enable_thinking
         )
@@ -390,10 +442,11 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         )
 
         # Fix: GH#2169
-        if sgl.__version__ >= "0.2.14":
-            self._model_config.setdefault("triton_attention_reduce_in_fp32", False)
-        else:
-            self._model_config.setdefault("attention_reduce_in_fp32", False)
+        if not is_minicpm5_moe:
+            if sgl.__version__ >= "0.2.14":
+                self._model_config.setdefault("triton_attention_reduce_in_fp32", False)
+            else:
+                self._model_config.setdefault("attention_reduce_in_fp32", False)
 
         # gen port for sgl Runtime,
         # this is useful for sglang service on a same machine.
@@ -422,6 +475,9 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
             key: "***" if key in ("api_key", "admin_api_key") else value
             for key, value in self._model_config.items()
         }
+        # Runtime receives native LMCache settings from _model_config. With
+        # SGLang 0.5.23 and LMCache 0.5.6 or 0.5.8, PP>1 can stall when one
+        # stage enters a cache collective while its peer sends pipeline output.
         if self._n_worker > 1:
             # distributed inference
             self._model_config["nnodes"] = self._n_worker
@@ -650,8 +706,17 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
             model_config.setdefault("skip_server_warmup", True)
         model_config.setdefault("log_level", "info")
         model_config.setdefault("launch_timeout", self._get_launch_timeout())
+        if (
+            self.model_family.has_architecture(QWEN4_MOE_ARCHITECTURE)
+            and not model_config["trust_remote_code"]
+        ):
+            raise ValueError(
+                "Qwen4's native tokenizer requires XINFERENCE_TRUST_REMOTE_CODE=1"
+            )
         model_config.setdefault("reasoning_content", False)
-        if self.model_family.has_architecture("BailingMoeV3ForCausalLM"):
+        if self.model_family.has_architecture(
+            "BailingMoeV3ForCausalLM", QWEN4_MOE_ARCHITECTURE
+        ):
             model_config.setdefault("enable_thinking", True)
         self._apply_fp4_config(model_config)
 
@@ -1537,7 +1602,11 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
 
             # Send these exact token IDs to SGLang, avoiding a second tokenizer
             # pass with potentially different BOS defaults in its HTTP server.
-            tokens = await asyncio.to_thread(self._get_tokenizer().encode, prompt)
+            tokens = (
+                prompt
+                if isinstance(prompt, list)
+                else await asyncio.to_thread(self._get_tokenizer().encode, prompt)
+            )
             await bind_cache_session(
                 self._xavier_cache_config,
                 cache_session,
@@ -1810,6 +1879,24 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
 
 class SGLANGChatModel(SGLANGModel):
     @classmethod
+    def validate_launch(cls, model_family: "LLMFamilyV2") -> None:
+        super().validate_launch(model_family)
+        if model_family.has_architecture(MINICPM5_MOE_ARCHITECTURE):
+            error = _minicpm5_moe_runtime_error()
+            if error:
+                raise ValueError(error)
+        if (
+            model_family.model_name == "Hy-MT3-30B-A3B"
+            and not _virtual_env_allows_missing_sglang()
+        ):
+            installed = _get_sglang_version()
+            if installed is None or installed < HY_MT3_MOE_MIN_SGLANG_VERSION:
+                raise ValueError(
+                    "Hy-MT3-30B-A3B requires SGLang >= "
+                    f"{HY_MT3_MOE_MIN_SGLANG_VERSION} (found {installed or 'not installed'})"
+                )
+
+    @classmethod
     def match_json(
         cls, llm_family: "LLMFamilyV2", llm_spec: "LLMSpecV1", quantization: str
     ) -> Union[bool, Tuple[bool, str]]:
@@ -1837,6 +1924,10 @@ class SGLANGChatModel(SGLANGModel):
             )
         if "chat" not in llm_family.model_ability:
             return False, "SGLang chat engine requires chat ability"
+        if llm_family.has_architecture(MINICPM5_MOE_ARCHITECTURE):
+            error = _minicpm5_moe_runtime_error()
+            if error:
+                return False, error
         if not SGLANG_INSTALLED and not _virtual_env_allows_missing_sglang():
             return False, _SGLANG_IMPORT_ERROR or "SGLang could not be loaded"
         return True
@@ -1887,7 +1978,6 @@ class SGLANGChatModel(SGLANGModel):
         messages = self.prefill_messages(messages)
         # fix: Object of type list_iterator is not JSON serializable
         tools = list(generate_config.pop("tools", [])) if generate_config else None
-        model_family = self.model_family.model_family or self.model_family.model_name
         chat_template_kwargs = (
             self._get_chat_template_kwargs_from_generate_config(
                 generate_config, self.reasoning_parser
@@ -1896,16 +1986,14 @@ class SGLANGChatModel(SGLANGModel):
         )
         chat_context_var.set(chat_template_kwargs)
         full_context_kwargs = chat_template_kwargs.copy()
-        if tools:
-            if (
-                model_family in QWEN_TOOL_CALL_FAMILY
-                or model_family in LLAMA3_TOOL_CALL_FAMILY
-                or model_family in GEMMA_TOOL_CALL_FAMILY
-                or model_family in DEEPSEEK_TOOL_CALL_FAMILY
-                or model_family in GLM5_TOOL_CALL_FAMILY
-                or model_family in MINICPM5_TOOL_CALL_FAMILY
-            ):
-                full_context_kwargs["tools"] = tools
+        if (
+            tools
+            and self.model_family.chat_tool_parser_group
+            in CHAT_TEMPLATE_TOOL_PARSER_GROUPS
+        ):
+            full_context_kwargs["tools"] = tools
+        if self.model_family.has_architecture(MINICPM5_MOE_ARCHITECTURE):
+            full_context_kwargs["tokenizer"] = self._get_tokenizer()
         full_prompt = self.get_full_context(
             messages, chat_template, **full_context_kwargs
         )
@@ -1915,6 +2003,20 @@ class SGLANGChatModel(SGLANGModel):
 
 class SGLANGVisionModel(SGLANGModel):
     _deepseek_recipe: Any = None
+
+    @classmethod
+    def validate_launch(cls, llm_family: LLMFamilyV2) -> None:
+        super().validate_launch(llm_family)
+        if llm_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
+            if not cls._is_linux() or not cls._has_cuda_device():
+                raise ValueError("Qwen4's SGLang backend requires Linux with CUDA")
+            error = _qwen4_runtime_error()
+            if error:
+                raise ValueError(error)
+            if not XINFERENCE_TRUST_REMOTE_CODE:
+                raise ValueError(
+                    "Qwen4's native tokenizer requires XINFERENCE_TRUST_REMOTE_CODE=1"
+                )
 
     async def _prepare_deepseek_v41_inputs(
         self, messages: List[Dict], generate_config: Dict
@@ -1996,6 +2098,10 @@ class SGLANGVisionModel(SGLANGModel):
             return False, "SGLang vision engine requires CUDA GPUs"
         if not cls._is_linux():
             return False, "SGLang vision engine is only supported on Linux"
+        if llm_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
+            error = _qwen4_runtime_error()
+            if error:
+                return False, error
         is_minicpmv47 = llm_family.has_architecture(
             "MiniCPMV4_7ForConditionalGeneration"
         )
@@ -2112,30 +2218,43 @@ class SGLANGVisionModel(SGLANGModel):
             raise ValueError("Not support video input now.")
 
         tools = list(generate_config.pop("tools", [])) if generate_config else None
-        # Handle empty chat_template by falling back to tokenizer's chat_template
-        chat_template = self.model_family.chat_template
-        tokenizer = None
-        if not chat_template:
-            tokenizer = self._get_tokenizer(None)
-            if tokenizer is not None:
-                chat_template = getattr(tokenizer, "chat_template", None)
-        if not chat_template:
-            raise ValueError(
-                f"chat_template is required for model {self.model_uid}, but none was provided."
+        if self.model_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
+            chat_template_kwargs = qwen4_chat_context(
+                self._get_chat_template_kwargs_from_generate_config(generate_config)
+                or {},
+                self.reasoning_parser.enable_thinking,
             )
-        chat_template_kwargs = (
-            self._get_chat_template_kwargs_from_generate_config(
-                generate_config, self.reasoning_parser
+            prompt = await asyncio.to_thread(
+                qwen4_prompt_ids,
+                self._get_tokenizer(),
+                messages,
+                tools,
+                chat_template_kwargs,
             )
-            or {}
-        )
+        else:
+            chat_template = self.model_family.chat_template
+            tokenizer = None
+            if not chat_template:
+                tokenizer = self._get_tokenizer(None)
+                if tokenizer is not None:
+                    chat_template = getattr(tokenizer, "chat_template", None)
+            if not chat_template:
+                raise ValueError(
+                    f"chat_template is required for model {self.model_uid}, but none was provided."
+                )
+            chat_template_kwargs = (
+                self._get_chat_template_kwargs_from_generate_config(
+                    generate_config, self.reasoning_parser
+                )
+                or {}
+            )
+            full_context_kwargs = chat_template_kwargs.copy()
+            if tools:
+                full_context_kwargs["tools"] = tools
+            prompt = self.get_full_context(
+                messages, chat_template, tokenizer=tokenizer, **full_context_kwargs
+            )
         chat_context_var.set(chat_template_kwargs)
-        full_context_kwargs = chat_template_kwargs.copy()
-        if tools:
-            full_context_kwargs["tools"] = tools
-        prompt = self.get_full_context(
-            messages, chat_template, tokenizer=tokenizer, **full_context_kwargs
-        )
 
         base64_images: Optional[List[str]] = None
         if images:

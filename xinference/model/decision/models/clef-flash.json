@@ -1,0 +1,88 @@
+[
+  {
+    "version": 1,
+    "model_name": "clef-flash",
+    "model_description": "Clef Flash scores typed questions about text and images in one forward pass.",
+    "model_ability": [
+      "decision",
+      "vision"
+    ],
+    "model_size_in_billions": 9,
+    "model_specs": [
+      {
+        "model_format": "pytorch",
+        "quantization": "none",
+        "engines": [
+          "vLLM",
+          "SGLang",
+          "Transformers"
+        ],
+        "virtualenv": {
+          "packages": [
+            "vllm>=0.34.0 ; #engine# == \"vllm\"",
+            "sglang>=0.5.23 ; #engine# == \"sglang\"",
+            "transformers==5.10.2 ; #engine# == \"transformers\"",
+            "torch>=2.11.0 ; #engine# == \"transformers\"",
+            "torchvision>=0.26.0 ; #engine# == \"transformers\"",
+            "accelerate ; #engine# == \"transformers\"",
+            "pillow"
+          ]
+        },
+        "model_src": {
+          "huggingface": {
+            "model_id": "Cloudflare/clef-flash",
+            "model_revision": "22b75507981345858dd152fbd9a6f8c0c4068b0a"
+          },
+          "modelscope": {
+            "model_id": "Cloudflare/clef-flash",
+            "model_revision": "b1694c80d0e1a819b669b5649c75f1a13c7adfd2"
+          }
+        }
+      },
+      {
+        "model_format": "gguf",
+        "quantization": "Q4_K_M",
+        "engines": [
+          "llama.cpp"
+        ],
+        "model_file": "Clef-Flash-Q4_K_M.gguf",
+        "projector_file": "mmproj-Clef-Flash-Q8_0.gguf",
+        "cache_config": {
+          "allow_patterns": [
+            "Clef-Flash-Q4_K_M.gguf",
+            "mmproj-Clef-Flash-Q8_0.gguf"
+          ]
+        },
+        "virtualenv": {
+          "packages": [
+            "xllamacpp>=2026.11.12815"
+          ]
+        },
+        "model_src": {
+          "huggingface": {
+            "model_id": "ggml-org/Clef-Flash-GGUF",
+            "model_revision": "c3d925454595d792d5333da8b35f3c09911f7568"
+          }
+        }
+      },
+      {
+        "model_format": "mlx",
+        "quantization": "8bit",
+        "engines": [
+          "MLX"
+        ],
+        "virtualenv": {
+          "packages": [
+            "mlx-vlm>=0.8.1"
+          ]
+        },
+        "model_src": {
+          "huggingface": {
+            "model_id": "nativ-community/clef-flash-MLX-8bit",
+            "model_revision": "8f9beb2e63474d547c70810b41b468d3b4a84932"
+          }
+        }
+      }
+    ]
+  }
+]

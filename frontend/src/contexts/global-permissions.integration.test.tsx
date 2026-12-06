@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-require-imports -- Load UI after jsdom. */
 import assert from 'node:assert/strict';
+import { indexedDB } from 'fake-indexeddb';
 import { it } from 'node:test';
 import { createServer } from 'node:http';
 import React, { act, useEffect, useRef } from 'react';
@@ -14,7 +15,12 @@ Object.assign(globalThis, {
   Event: dom.window.Event,
   IS_REACT_ACT_ENVIRONMENT: true,
 });
+Object.defineProperty(window, 'indexedDB', { configurable: true, value: indexedDB });
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: dom.window.navigator });
+Object.defineProperty(window, 'matchMedia', {
+  configurable: true,
+  value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+});
 for (const key of [
   'Element',
   'HTMLElement',
@@ -100,7 +106,7 @@ it('refreshes menus and direct-page grants from the server while JWT scopes rema
   document.body.append(host);
   const root = createRoot(host);
   const token = tokenFor(1);
-  setAccessToken(token);
+  await setAccessToken(token);
   try {
     await act(async () => {
       root.render(
@@ -117,7 +123,7 @@ it('refreshes menus and direct-page grants from the server while JWT scopes rema
     await act(async () => {
       window.dispatchEvent(new Event('focus'));
     });
-    assert.equal(sessionStorage.getItem('token'), token);
+    assert.equal(window.localStorage.getItem('token'), token);
     assert.equal(host.querySelector('output')?.getAttribute('data-admin'), 'false');
     assert.equal(host.querySelector('output')?.getAttribute('data-catalog'), 'false');
     assert.equal(host.querySelector('output')?.getAttribute('data-cache'), 'false');
@@ -129,7 +135,7 @@ it('refreshes menus and direct-page grants from the server while JWT scopes rema
     assert.equal(host.querySelector('output')?.getAttribute('data-cache'), 'true');
     assert.equal(host.querySelector('output')?.getAttribute('data-read'), 'false');
     await act(async () => {
-      removeAuthTokens();
+      await removeAuthTokens();
     });
     assert.equal(host.querySelector('output')?.getAttribute('data-admin'), 'false');
   } finally {
@@ -156,7 +162,7 @@ it('ignores old account responses and out-of-order polls within the current acco
   const host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
-  setAccessToken(tokenFor(1));
+  await setAccessToken(tokenFor(1));
   try {
     await act(async () => {
       root.render(
@@ -167,7 +173,7 @@ it('ignores old account responses and out-of-order polls within the current acco
     });
     assert.equal(pending.length, 1);
     await act(async () => {
-      setAccessToken(tokenFor(2));
+      await setAccessToken(tokenFor(2));
     });
     assert.equal(pending.length, 2);
     await act(async () => {
@@ -249,12 +255,13 @@ it('keeps form state across same-user token rotation, transient errors and metad
         pendingProfile ? await pendingProfile : { permissions: ['admin'], source: 'local' }
       ) as T;
     }
+    if (url === '/v1/assistant') return { enabled: false } as T;
     return {} as T;
   };
   const host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
-  setAccessToken(tokenFor(1));
+  await setAccessToken(tokenFor(1));
   try {
     await act(async () => {
       root.render(
@@ -271,7 +278,7 @@ it('keeps form state across same-user token rotation, transient errors and metad
       finishProfile = resolve;
     });
     await act(async () => {
-      setAccessToken(tokenFor(1, 1));
+      await setAccessToken(tokenFor(1, 1));
     });
     assert.equal(host.querySelector('#draft'), draft);
     await act(async () => {
@@ -301,7 +308,7 @@ it('keeps form state across same-user token rotation, transient errors and metad
       finishProfile = resolve;
     });
     await act(async () => {
-      setAccessToken(tokenFor(2));
+      await setAccessToken(tokenFor(2));
     });
     assert.equal(host.querySelector('#draft'), null);
     await act(async () => {
@@ -309,7 +316,7 @@ it('keeps form state across same-user token rotation, transient errors and metad
     });
     assert.equal(host.querySelector('#draft'), null);
     await act(async () => {
-      removeAuthTokens();
+      await removeAuthTokens();
     });
     assert.equal(host.querySelector('#draft'), null);
   } finally {
@@ -333,7 +340,7 @@ it('retains unrestricted virtualenv access in no-auth mode and hides OIDC passwo
   document.body.append(host);
   const root = createRoot(host);
   try {
-    setAccessToken('no_auth');
+    await setAccessToken('no_auth');
     await act(async () => {
       root.render(
         <GlobalProvider initClusterAuth={{ auth: false }}>
@@ -348,7 +355,7 @@ it('retains unrestricted virtualenv access in no-auth mode and hides OIDC passwo
       root.unmount();
     });
     const oidcRoot = createRoot(host);
-    setAccessToken(tokenFor(2));
+    await setAccessToken(tokenFor(2));
     try {
       await act(async () => {
         oidcRoot.render(
@@ -427,6 +434,7 @@ it('reports each wrong-current-password response without the generic 403 notific
   document.body.append(host);
   const root = createRoot(host);
   try {
+    await setAccessToken(tokenFor(1));
     await act(async () => {
       root.render(
         <ChangePasswordDialog
@@ -491,6 +499,7 @@ for (const minLength of [8, 12]) {
     document.body.append(host);
     const root = createRoot(host);
     try {
+      await setAccessToken(tokenFor(1));
       await act(async () => {
         root.render(
           <ChangePasswordDialog

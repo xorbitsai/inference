@@ -1,0 +1,139 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-01 00:00+0000\n"
+"PO-Revision-Date: 2026-12-01 00:00+0000\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: zh_CN\n"
+"Language: zh_CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "Decision Models (Experimental)"
+msgstr "决策模型（实验性）"
+
+msgid ""
+"Decision models answer several named questions about the same input through "
+"``/v1/systemone``. They accept text or structured JSON and optionally one "
+"PNG, JPEG, or WebP image as a Base64 data URL. They return yes/no "
+"probabilities, choices with option probabilities, or scores over ordered "
+"levels."
+msgstr ""
+"决策模型通过 ``/v1/systemone`` 回答针对同一份输入的多个具名问题。输入支持文本或结构化 JSON，也可附带一张以 Base64 数据 "
+"URL 表示的 PNG、JPEG 或 WebP 图片。模型返回是非概率、带各选项概率的选择结果，或有序等级的评分。"
+
+msgid "Launch the model"
+msgstr "启动模型"
+
+msgid "Clef Flash supports the following engines. Xinference can install their dependencies in the model's virtual environment."
+msgstr "Clef Flash 支持以下引擎。Xinference 可以在模型的虚拟环境中安装所需依赖。"
+
+msgid "Engine"
+msgstr "引擎"
+
+msgid "Checkpoint"
+msgstr "检查点"
+
+msgid "Runtime"
+msgstr "运行环境"
+
+msgid "vLLM 0.34.0 or newer on Linux with one GPU"
+msgstr "Linux 单 GPU，vLLM 0.34.0 或更新版本"
+
+msgid "SGLang 0.5.23 or newer on Linux with one GPU"
+msgstr "Linux 单 GPU，SGLang 0.5.23 或更新版本"
+
+msgid "BF16 weights"
+msgstr "BF16 权重"
+
+msgid "Transformers 5.10.2 and PyTorch 2.11 or newer"
+msgstr "Transformers 5.10.2 和 PyTorch 2.11 或更新版本"
+
+msgid "xllamacpp 2026.11.12815 or newer"
+msgstr "xllamacpp 2026.11.12815 或更新版本"
+
+msgid "8-bit MLX"
+msgstr "8 位 MLX"
+
+msgid "mlx-vlm 0.8.1 or newer on Apple Silicon"
+msgstr "Apple Silicon，mlx-vlm 0.8.1 或更新版本"
+
+msgid "For SGLang, the static GPU memory fraction for weights and caches defaults to 0.88. Set ``--mem_fraction_static`` at launch to tune this budget."
+msgstr "SGLang 默认将 0.88 作为权重和缓存的静态显存比例。启动模型时可通过 ``--mem_fraction_static`` 调整这一比例。"
+
+msgid "The GGUF vision projector is required for images. The built-in GGUF registration downloads it with the weights. For a local GGUF path, place the projector next to the weights."
+msgstr "处理图片需要 GGUF 视觉投影器。内置 GGUF 注册会随权重下载该文件。使用本地 GGUF 路径时，请将投影器放在权重的同一目录。"
+
+msgid "Ask a decision question"
+msgstr "提出决策问题"
+
+msgid ""
+"For the Python client, use ``client.get_model(\"d3-edge\").decide(state, "
+"questions)``. The API returns an ``answers`` object keyed by question name "
+"and includes token usage. Each engine's confidence values reflect its "
+"decision implementation."
+msgstr ""
+"使用 Python 客户端时，调用 ``client.get_model(\"d3-edge\").decide(state, "
+"questions)``。API 返回以问题名为键的 ``answers`` 对象和 token 用量。置信度取决于各引擎的决策实现。"
+
+#: ../../source/models/model_abilities/decision.rst:45
+msgid "Choose quantization"
+msgstr "选择量化"
+
+#: ../../source/models/model_abilities/decision.rst:48
+msgid ""
+"In the Web UI, select the model engine, model format, and quantization in "
+"the Decision launch dialog. The choices come from the model registration. "
+"Clef Flash offers Q4_K_M with llama.cpp and 8bit with MLX."
+msgstr ""
+"在 Web UI 的决策模型启动弹窗中，选择模型引擎、模型格式和量化。可选项来自模型注册。Clef Flash 在 llama.cpp 下提供 "
+"Q4_K_M，在 MLX 下提供 8bit。"
+
+#: ../../source/models/model_abilities/decision.rst:50
+msgid ""
+"On vLLM, D3 27B offers the prequantized ``fp8`` checkpoint. Its weights are "
+"about 31.9 GB and one GPU must also have room for the runtime. D3 Flash, "
+"Mini, Nano, Lite, and Edge offer ``fp8-online``, which loads the original "
+"checkpoint and quantizes the language model's linear layers during startup. "
+"The vision encoder and decision readout keep their checkpoint precision."
+msgstr ""
+"D3 27B 在 vLLM 下提供预量化权重 ``fp8``，权重约 31.9 GB，单张 GPU 还需留出运行时显存。D3 "
+"Flash、Mini、Nano、Lite 和 Edge 提供 "
+"``fp8-online``，加载原始权重并在启动时量化语言模型的线性层。视觉编码器和决策头保留权重原有精度。"
+
+#: ../../source/models/model_abilities/decision.rst:10
+msgid "Built-in Decision models"
+msgstr "内置决策模型"
+
+#: ../../source/models/model_abilities/decision.rst:16
+msgid "Model"
+msgstr "模型"
+
+#: ../../source/models/model_abilities/decision.rst:17
+msgid "Size"
+msgstr "大小"
+
+#: ../../source/models/model_abilities/decision.rst:44
+msgid ""
+"Clef Omni and the D3 family use vLLM 0.34.x on Linux with one GPU per "
+"replica."
+msgstr "Clef Omni 和 D3 系列使用 Linux 上的 vLLM 0.34.x，每个副本使用一张 GPU。"
+
+#: ../../source/models/model_abilities/decision.rst:119
+msgid ""
+"A running vLLM language model that advertises the ``decision`` ability can "
+"also answer text-only questions through ``/v1/systemone``. Use the running "
+"model's UID in the request."
+msgstr ""
+"运行中的 vLLM 语言模型如果声明了 ``decision`` 能力，也可以通过 ``/v1/systemone`` "
+"回答纯文本问题。在请求中填入该运行模型的 UID。"
+
+#: ../../source/models/model_abilities/decision.rst:46
+msgid "D3 on Apple Silicon uses ``mlx-decision`` 1.4.0 or newer and Python 3.12 or newer. Select MLX with ``pytorch`` and ``none`` to load the original BF16 checkpoint. Xinference installs ``mlx-decision`` in the model's virtual environment when it is enabled."
+msgstr "D3 在 Apple Silicon 上需要 ``mlx-decision`` 1.4.0 或更高版本和 Python 3.12 或更高版本。选择 MLX 引擎、``pytorch`` 格式和 ``none`` 量化即可加载原始 BF16 权重。启用模型虚拟环境时，Xinference 会在其中安装 ``mlx-decision``。"
+
+#: ../../source/models/model_abilities/decision.rst:122
+msgid "A replica processes one decision request at a time. Replica policy extensions can inspect engine load and move waiting requests to an idle replica."
+msgstr "每个副本一次处理一个决策请求。副本策略扩展可以查看引擎负载，并将等待中的请求迁移到空闲副本。"

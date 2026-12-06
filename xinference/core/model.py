@@ -66,6 +66,7 @@ logger = logging.getLogger(__name__)
 
 from ..device_utils import empty_cache
 from .exceptions import (
+    AssistantModelUnavailableError,
     BatchRequestRedirect,
     InvalidModelRequestError,
     ModelNotReadyError,
@@ -561,6 +562,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         model_python_executable: Optional[str] = None,
         worker_status_token: Optional[str] = None,
         replica_admission: Optional[Dict[str, Any]] = None,
+        assistant_setup_id: Optional[str] = None,
     ):
         super().__init__()
         self._generation_python_executable = model_python_executable
@@ -573,6 +575,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         self._supervisor_address = supervisor_address
         self._worker_address = worker_address
         self._replica_model_uid = replica_model_uid
+        self._assistant_setup_id = assistant_setup_id
         self._model = model
         if _is_backend(model, "llm.core", "LLM"):
             from ..model.llm import _ensure_model_metadata
@@ -622,9 +625,9 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             if mode == "serialized" or (
                 mode == "native"
                 and self._lock is not None
-                and self._model_description.get("model_type") == "rerank"
+                and self._model_description.get("model_type") in {"rerank", "decision"}
             ):
-                # Rerank calls finish under the lock. Keep their waiters movable.
+                # These calls finish under the lock. Keep their waiters movable.
                 self._serialized_replica_admission = SerializedReplicaAdmission(
                     replica_admission["queue_capacity"],
                     replica_admission["queue_timeout_ms"] / 1000,
@@ -647,7 +650,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         if model_type == "video":
             engine_label = model_engine or ""
             format_label = ""
-        elif model_type in ("audio", "image", "world"):
+        elif model_type in ("audio", "image", "3d", "world"):
             engine_label = model_engine or ""
             format_label = ""
         else:
@@ -1024,7 +1027,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         with redirect_streams_to_logger():
             self._model.load()
 
-    async def wait_for_load(self):
+    async def wait_for_load(self) -> bool:
         if hasattr(self._model, "wait_for_load"):
             await asyncio.to_thread(self._model.wait_for_load)
         if self.__dict__.get("_replica_concurrency") is not None:
@@ -1049,6 +1052,13 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             self._replica_idle_since = time.monotonic()
         await self._start_realtime_runtime()
         self._model_state = "ready"
+        try:
+            return await self.supports_decision()
+        except Exception:
+            logger.warning(
+                "Failed to check decision support for %s", self, exc_info=True
+            )
+            return False
 
     async def _start_realtime_runtime(self):
         async with self._realtime_start_lock:
@@ -1132,6 +1142,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         if not isinstance(self._model, LLM):
             return None
         return await asyncio.to_thread(self._model.get_runtime_context_length)
+
+    async def get_assistant_runtime_context_length(self) -> Optional[int]:
+        """Report the live limit from an actor that enforces it in assistant chat."""
+        return await self.get_runtime_context_length()
 
     def get_audio_capabilities(self) -> Dict[str, Any]:
         """Describe the loaded adapter, rather than inferring from its UID."""
@@ -1852,6 +1866,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         self, output_type: str, fn: Callable, *args, **kwargs
     ):
         priority_managed = kwargs.pop("_priority_managed", False)
+        cancel_async_on_abort = kwargs.pop("_cancel_async_on_abort", False)
         autoscaled = self.__dict__.get("_replica_concurrency") is not None
         wait_for_sync_on_cancel = (
             kwargs.pop("_wait_for_sync_on_cancel", False)
@@ -1865,7 +1880,8 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 if autoscaled:
                     return await _await_owned_task(
                         asyncio.create_task(fn(*args, **kwargs)),
-                        cancel_on_cancel=self._has_redistributable_batch()
+                        cancel_on_cancel=cancel_async_on_abort
+                        or self._has_redistributable_batch()
                         or getattr(
                             self._model, "_cancel_async_request_on_abort", False
                         ),
@@ -2120,6 +2136,29 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         from ..request_priority import CHAT_PRIORITY_HINT
 
         self._require_ready()
+        expected_setup_id = kwargs.pop("_expected_assistant_setup_id", None)
+        minimum_context = kwargs.pop("_minimum_context_window", None)
+        if (
+            expected_setup_id is not None
+            and self._assistant_setup_id != expected_setup_id
+        ):
+            raise AssistantModelUnavailableError(
+                "The running model does not belong to this assistant setup."
+            )
+        if minimum_context is not None:
+            from .assistant_settings import assistant_context_issue
+
+            # The request-limit decorator has admitted this chat. Reload
+            # must wait for its serving slot before replacing the engine.
+            try:
+                capacity = await asyncio.wait_for(
+                    self.get_runtime_context_length(), timeout=3
+                )
+            except Exception:
+                capacity = None
+            issue = assistant_context_issue(capacity, minimum_context)
+            if issue:
+                raise AssistantModelUnavailableError(issue)
         self._validate_cache_salt(args, kwargs)
         raw_params = kwargs.get("raw_params")
         args, kwargs = self._prepare_request_priority(
@@ -2197,7 +2236,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
     async def abort_request(
         self,
         request_id: str,
-        block_duration: int = XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
+        block_duration: float = XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
         stream_uid: Optional[str] = None,
     ) -> str:
         from ..model.scheduler.core import AbortRequestMessage
@@ -2439,6 +2478,21 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
 
         return await self._call_wrapper_json(_describe)
 
+    async def supports_decision(self) -> bool:
+        self._require_ready()
+        supports = getattr(self._model, "supports_decision", None)
+        return supports is not None and supports()
+
+    @request_limit
+    async def decision(self, payload: Dict, request_id: str) -> bytes:
+        self._require_ready()
+        run = getattr(self._model, "async_decision", None)
+        if run is None:
+            raise NotImplementedError("This model engine does not support decision")
+        return await self._call_wrapper_json(
+            run, payload, request_id=request_id, _cancel_async_on_abort=True
+        )
+
     @request_limit
     @log_async(logger=logger)
     async def rerank(
@@ -2523,8 +2577,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 temperature,
                 timestamp_granularities,
             )
-        raise AttributeError(
-            f"Model {self._model.model_spec} is not for creating translations."
+        # A client asking an adapter without a translation method is a request
+        # error, like the models that raise InvalidModelRequestError themselves.
+        raise InvalidModelRequestError(
+            f"Model {self.model_uid()} does not support translations."
         )
 
     @request_limit
@@ -2772,6 +2828,24 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             )
         raise AttributeError(f"Model {self._model.model_spec} is not for docanalyze.")
 
+    @rpc_context
+    @request_limit
+    async def decide(self, payload: dict, *, request_id: Optional[str] = None) -> bytes:
+        from ..model.decision.runtime import DecisionModel
+        from .exceptions import InvalidModelRequestError
+
+        self._require_ready()
+        if not isinstance(self._model, DecisionModel):
+            raise InvalidModelRequestError(
+                "The requested model does not support decision inference."
+            )
+        return await self._call_wrapper_json(
+            self._model.decide,
+            payload,
+            _priority_request_id=request_id,
+            _wait_for_sync_on_cancel=True,
+        )
+
     @request_limit
     @log_async(logger=logger, ignore_kwargs=["image"])
     async def infer(
@@ -2878,6 +2952,49 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         raise AttributeError(
             f"Model {self._model.model_spec} is not for creating video from first-last-frame."
         )
+
+    @request_limit
+    @xo.generator
+    @log_async(logger=logger, ignore_kwargs=["image"])
+    async def image_to_mesh(
+        self,
+        *,
+        image: bytes,
+        seed: Optional[int] = None,
+        num_inference_steps: Optional[int] = None,
+        request_id: Optional[str] = None,
+        textured: bool = False,
+    ):
+        self._require_ready()
+        generate = getattr(self._model, "image_to_mesh", None)
+        if generate is None:
+            raise InvalidModelRequestError(
+                "The selected model does not support image-to-mesh generation."
+            )
+        if textured and not getattr(
+            getattr(self._model, "model_family", None), "supports_mesh_texture", False
+        ):
+            raise InvalidModelRequestError(
+                "The selected model does not support textured mesh generation."
+            )
+        if request_id and hasattr(self._model, "register_request"):
+            self._model.register_request(request_id)
+        try:
+            progressor = await self._get_progressor(request_id)
+            with progressor:
+                return await self._call_wrapper_binary(
+                    generate,
+                    image,
+                    seed=seed,
+                    num_inference_steps=num_inference_steps,
+                    progressor=progressor,
+                    request_id=request_id,
+                    _wait_for_sync_on_cancel=True,
+                    **({"textured": True} if textured else {}),
+                )
+        finally:
+            if request_id and hasattr(self._model, "unregister_request"):
+                self._model.unregister_request(request_id)
 
     @request_limit
     @log_async(logger=logger, ignore_kwargs=["image", "video"])
@@ -3239,4 +3356,5 @@ class ModelGenerationActor(ModelActor):
             model_engine=snapshot.get("model_engine", snapshot["engine"]),
             request_limits=snapshot["request_limits"],
             model_python_executable=snapshot.get("model_python_executable"),
+            assistant_setup_id=snapshot.get("assistant_setup_id"),
         )

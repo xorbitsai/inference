@@ -179,3 +179,7 @@ msgid ""
 "change do not apply to them."
 msgstr "OIDC 使用者沒有本機密碼，因此本機密碼登入與密碼變更不適用於他們。"
 
+
+#: ../../source/user_guide/oidc_sso.rst
+msgid "OIDC login follows the shared-tab sign-out and upgrade behavior described in :ref:`browser_login_sessions`."
+msgstr "OIDC 登入遵循 :ref:`browser_login_sessions` 中說明的跨分頁登出及升級行為。"
