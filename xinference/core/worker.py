@@ -1288,8 +1288,8 @@ class LaunchInfo(DownloadInfo):
     sub_pools: Optional[List[str]] = None
 
 
-class _CachePathOwnershipError(ValueError):
-    """The paths to remove could not be verified as exclusively owned."""
+class _CacheDeletionRefused(ValueError):
+    """A worker could not safely proceed with cache deletion."""
 
 
 class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
@@ -5877,6 +5877,18 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         GGUF, and lightning artifacts).  This helper deliberately stops before
         virtualenv preparation, sub-pool creation, actor creation, and ``load``.
         """
+        address = getattr(self, "address", None)
+        llm_selection_failed = False
+
+        @contextmanager
+        def llm_selection() -> Iterator[None]:
+            nonlocal llm_selection_failed
+            try:
+                yield
+            except (Exception, asyncio.CancelledError):
+                llm_selection_failed = True
+                raise
+
         if model_type.lower() == "audio":
             # Derive startup context here, overriding any client-supplied
             # kwargs. Only the trusted selected interpreter may be probed.
@@ -5890,6 +5902,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             model_kwargs = {
                 **model_kwargs,
                 "_xinference_model_python_executable": model_python_executable,
+            }
+        elif model_type == "LLM":
+            model_kwargs = {
+                **model_kwargs,
+                "_xinference_llm_selection": llm_selection(),
             }
         upload_progress_task: Optional[asyncio.Task] = None
         succeeded_event = threading.Event()
@@ -5955,26 +5972,18 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                         # thread exits, even when its caller is cancelled.
                         model = await finish_before_cancelling(create)
                         succeeded_event.set()
-                    except (Exception, asyncio.CancelledError):
-                        if getattr(self, "_cache_tracker_ref", None) is not None:
-                            uncertain_cache_workers.add(self.address)
-                        raise
                     finally:
                         if original_hf_workers is not None:
                             os.environ["HF_HUB_DOWNLOAD_WORKERS"] = original_hf_workers
                         else:
                             os.environ.pop("HF_HUB_DOWNLOAD_WORKERS", None)
-        finally:
-            # Exiting CancellableDownloader signals this reporter to finish.
-            if upload_progress_task is not None:
-                await upload_progress_task
-
-        family = model.model_family
-        projector = model_kwargs.get("multimodal_projector")
-        default_projector = getattr(family, "multimodal_projector", None)
-        if projector is not None:
-            family.multimodal_projector = projector
-        try:
+            # Publish while the producer is still admitted, even if the
+            # independent progress reporter has already failed.
+            family = model.model_family
+            projector = model_kwargs.get("multimodal_projector")
+            default_projector = getattr(family, "multimodal_projector", None)
+            if projector is not None:
+                family.multimodal_projector = projector
             version_info = family.to_version_info()
             if model_type == "LLM":
                 # A model-only download or local projector shares the weight cache
@@ -5992,9 +6001,19 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 model_name, version_info, model_type=model_type
             )
         except (Exception, asyncio.CancelledError):
-            if getattr(self, "_cache_tracker_ref", None) is not None:
-                uncertain_cache_workers.add(self.address)
+            if address is not None and not llm_selection_failed:
+                uncertain_cache_workers.add(address)
             raise
+        finally:
+            # Exiting CancellableDownloader signals this reporter to finish.
+            if upload_progress_task is not None:
+                try:
+                    await upload_progress_task
+                except (Exception, asyncio.CancelledError):
+                    # A Flexible launcher can write outside its reported model_uri.
+                    if model_type == "flexible" and address is not None:
+                        uncertain_cache_workers.add(address)
+                    raise
         logger.debug(
             "Model files prepared: request_id=%s, operation_uid=%s",
             request_id,
@@ -8812,7 +8831,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             or not WorkerActor._is_path_within(entry, real_root)
             or not WorkerActor._is_path_within(path, cache_root)
         ):
-            raise ValueError(
+            raise _CacheDeletionRefused(
                 f"Refusing to delete model path outside the Xinference cache "
                 f"directory: {path}"
             )
@@ -8931,18 +8950,22 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             getattr(self, "_download_artifact_cleanup_lock", None) or asyncio.Lock()
         )
         if guard.locked() or admission.locked():
-            raise ValueError(f"Cache operations are active on {self.address}.")
+            raise _CacheDeletionRefused(
+                f"Cache operations are active on {self.address}."
+            )
         async with admission, guard:
             if getattr(self, "_cache_uid_to_download_info", None) or getattr(
                 self, "_model_uid_launching_guard", None
             ):
-                raise ValueError(f"Cache producers are active on {self.address}.")
+                raise _CacheDeletionRefused(
+                    f"Cache producers are active on {self.address}."
+                )
             if (
                 self.address in uncertain_cache_workers
                 or getattr(self, "_pending_cache_inventory_ref", None)
                 or self._cache_tracker_ref is None
             ):
-                raise ValueError(
+                raise _CacheDeletionRefused(
                     f"Cache ownership for {model_version!r} is uncertain on {self.address}."
                 )
             yield
@@ -9043,11 +9066,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 self.address, target
             )
         except ValueError as exc:
-            raise _CachePathOwnershipError(str(exc)) from exc
+            raise _CacheDeletionRefused(str(exc)) from exc
         except AttributeError as exc:
             if "has no attribute 'get_other_cache_paths'" not in str(exc):
                 raise
-            raise ValueError(
+            raise _CacheDeletionRefused(
                 "The cache tracker cannot verify cache ownership."
             ) from exc
         try:
@@ -9058,11 +9081,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 [target[3], *paths], [*others, *declared_paths]
             )
         except (OSError, ValueError) as exc:
-            raise _CachePathOwnershipError(
+            raise _CacheDeletionRefused(
                 f"Cannot verify cache paths on {self.address}: {exc}"
             ) from exc
         if shared:
-            raise _CachePathOwnershipError(
+            raise _CacheDeletionRefused(
                 f"Cache files for {target[2]!r} have another owner on {self.address}."
             )
 
@@ -9115,27 +9138,29 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                         else:
                             reparse_tag: int = getattr(info, "st_reparse_tag", 0)
                             if not stat.S_ISREG(info.st_mode) or reparse_tag:
-                                raise ValueError(
+                                raise _CacheDeletionRefused(
                                     f"Invalid cache producer lock: {lock_path}"
                                 )
                             fd = os.open(lock_path, flags)
                         stack.callback(os.close, fd)
                         if not os.path.samestat(os.fstat(fd), os.lstat(lock_path)):
-                            raise ValueError(
+                            raise _CacheDeletionRefused(
                                 f"Cache producer lock changed: {lock_path}"
                             )
                         acquired = lock_descriptor(fd, blocking=False)
                     except OSError as exc:
-                        raise ValueError(
+                        raise _CacheDeletionRefused(
                             f"Cannot verify cache producer locks on {self.address}: {exc}"
                         ) from exc
                     if not acquired:
-                        raise ValueError(
+                        raise _CacheDeletionRefused(
                             f"Cache producers are active on {self.address}."
                         )
                 paths = WorkerActor._discover_cache_removal_paths(model_version, path)
                 if conversion_lock is None and f"{path}.mlx-video.lock" in paths:
-                    raise ValueError(f"Cache producers are active on {self.address}.")
+                    raise _CacheDeletionRefused(
+                        f"Cache producers are active on {self.address}."
+                    )
                 await WorkerActor._check_cache_ownership(self, target, paths)
                 yield paths, locks
 
@@ -9156,7 +9181,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 return await WorkerActor._confirm_and_remove_model_files(
                     self, expected_target, [path for path in paths if path not in locks]
                 )
-        except _CachePathOwnershipError as exc:
+        except _CacheDeletionRefused as exc:
             logger.warning("%s", exc)
             return False
 

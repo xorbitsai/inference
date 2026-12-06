@@ -18,6 +18,7 @@
 
 import asyncio
 import json
+from contextlib import AsyncExitStack
 from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -2005,10 +2006,24 @@ async def test_flexible_registration_does_not_block_cache_deletion(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stage", ["preflight", "final-check"])
-async def test_cache_delete_continues_after_late_tracker_conflict(
+@pytest.mark.parametrize(
+    "stage",
+    [
+        "preflight",
+        "preflight-busy",
+        "final-check",
+        "final-check-busy",
+        "final-check-active-producer",
+        "final-check-producer-lock",
+        "unexpected-error",
+    ],
+)
+async def test_cache_delete_continues_after_late_refusal(
     tmp_path, cache_cluster, cache_api_client, stage
 ):
+    from filelock import FileLock, Timeout
+
+    from xinference.core.cache_metadata import cache_operation_lock
     from xinference.core.tests.test_cache_removal import cache_locations, cache_row
     from xinference.core.worker import WorkerActor
 
@@ -2018,50 +2033,83 @@ async def test_cache_delete_continues_after_late_tracker_conflict(
     a, b, c = (tmp_path / address for address in ("a", "b", "c"))
     first, second, third = (make_worker(path.name, path) for path in (a, b, c))
     extra = tmp_path / "second-owner"
-    extra.write_text("image", encoding="utf-8")
+    lock_path = b.with_suffix(".mlx-video.lock")
+    expected_b = cache_locations(tracker, "b")
 
     async def add_owner():
+        extra.write_text("image", encoding="utf-8")
         await WorkerActor.update_cache_status(
             second, "shared", cache_row(extra, "image")
         )
+        expected_b.add(("shared", "image", "shared", str(extra)))
+
+    def check_ownership(address, target):
+        if address == "b":
+            raise RuntimeError("unexpected tracker failure")
+        return tracker.get_other_cache_paths(address, target)
 
     async def remove_first(**kwargs):
         assert await WorkerActor.confirm_and_remove_model(first, **kwargs) is True
         assert not a.exists()
-        await add_owner()
+        if stage == "final-check":
+            await add_owner()
+        elif stage == "final-check-busy":
+            await stack.enter_async_context(cache_operation_lock(second.address))
+        elif stage == "final-check-active-producer":
+            second._cache_uid_to_download_info = {"producer": object()}
+        elif stage == "final-check-producer-lock":
+            stack.enter_context(FileLock(lock_path, preserve_lock_file=True))
+        elif stage == "unexpected-error":
+            second._cache_tracker_ref.get_other_cache_paths.side_effect = (
+                check_ownership
+            )
         return True
 
-    if stage == "preflight":
-        await add_owner()
-    else:
-        first.confirm_and_remove_model.side_effect = remove_first
-
     params = {"model_version": "shared"}
-    async with client:
+    async with AsyncExitStack() as stack, client:
+        if stage == "preflight":
+            await add_owner()
+        elif stage == "preflight-busy":
+            await stack.enter_async_context(cache_operation_lock(second.address))
+        else:
+            first.confirm_and_remove_model.side_effect = remove_first
         preview = await client.get("/v1/cache/models/files", params=params)
         deletion = await client.delete("/v1/cache/models", params=params)
+        if stage == "final-check-producer-lock":
+            assert lock_path.is_file()
+            with pytest.raises(Timeout):
+                with FileLock(lock_path, timeout=0, preserve_lock_file=True):
+                    pytest.fail("Producer lock was released during deletion")
 
-    if stage == "preflight":
+    if stage.startswith("preflight"):
+        detail = (
+            "multiple owners" if stage == "preflight" else "Cache operations are active"
+        )
         for response in (preview, deletion):
             assert response.status_code == 400
-            assert "multiple owners" in response.json()["detail"]
+            assert detail in response.json()["detail"]
         for worker in (first, second, third):
             worker.confirm_and_remove_model.assert_not_awaited()
         assert a.exists() and c.exists()
     else:
         assert preview.status_code == 200
         assert set(preview.json()["paths"]) == {str(a), str(b), str(c)}
-        third.confirm_and_remove_model.assert_awaited_once()
-        assert not a.exists() and not c.exists()
-        assert not cache_locations(tracker, "a") and not cache_locations(tracker, "c")
-        assert deletion.status_code == 200, deletion.text
-        assert deletion.json() == {"result": False}
+        assert not a.exists() and not cache_locations(tracker, "a")
+        second.confirm_and_remove_model.assert_awaited_once()
+        if stage == "unexpected-error":
+            assert deletion.status_code == 500
+            assert deletion.json() == {"detail": "unexpected tracker failure"}
+            third.confirm_and_remove_model.assert_not_awaited()
+            assert c.exists() and cache_locations(tracker, "c")
+        else:
+            assert deletion.status_code == 200, deletion.text
+            assert deletion.json() == {"result": False}
+            third.confirm_and_remove_model.assert_awaited_once()
+            assert not c.exists() and not cache_locations(tracker, "c")
     assert b.read_text(encoding="utf-8") == "b"
-    assert extra.read_text(encoding="utf-8") == "image"
-    assert cache_locations(tracker, "b") == {
-        ("shared", "rerank", "shared", str(b)),
-        ("shared", "image", "shared", str(extra)),
-    }
+    if stage in ("preflight", "final-check"):
+        assert extra.read_text(encoding="utf-8") == "image"
+    assert cache_locations(tracker, "b") == expected_b
 
 
 @pytest.mark.asyncio

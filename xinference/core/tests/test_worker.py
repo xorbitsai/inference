@@ -5432,8 +5432,7 @@ async def test_remove_model_cache_refuses_active_mlx_conversion(tmp_path, monkey
             self.address = "127.0.0.1:0"
 
     try:
-        with pytest.raises(ValueError, match="Cache producers are active"):
-            await remove_test_cache(_Worker(), "wan-mlx")
+        assert await remove_test_cache(_Worker(), "wan-mlx") is False
         assert cache_dir.is_dir()
     finally:
         finish_conversion.set()

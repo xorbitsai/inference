@@ -21,12 +21,14 @@ from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Iterator
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from .... import constants
 from ....core import worker as worker_module
+from ....core.cache_metadata import uncertain_cache_workers
 from ....core.tests.test_cache_removal import remove_test_cache
 from ....core.worker import WorkerActor
 from ...cache_manager import CacheManager
@@ -287,10 +289,19 @@ def test_phai_m1_factory_rejects_device_map_before_downloading(
 
 
 @pytest.fixture
-def cache_worker(monkeypatch):
+def worker_address(tmp_path: Path) -> Iterator[str]:
+    address = str(tmp_path)
+    try:
+        yield address
+    finally:
+        uncertain_cache_workers.discard(address)
+
+
+@pytest.fixture
+def cache_worker(monkeypatch, worker_address):
     monkeypatch.setattr(worker_module, "XINFERENCE_LOG_CONSOLE", True)
     worker = SimpleNamespace(
-        address="127.0.0.1:0",
+        address=worker_address,
         _check_model_is_valid=Mock(),
         _download_artifact_cleanup_lock=asyncio.Lock(),
         _cache_uid_to_download_info={},
@@ -455,7 +466,7 @@ async def test_worker_phai_m1_cancels_base_download_then_reclaims_checkpoint(
 @pytest.mark.parametrize("removed", VARIANTS)
 @pytest.mark.parametrize("shared_reference", [False, True])
 async def test_worker_phai_m1_reclaims_cache_after_last_reference(
-    catalog, hub_cache, tmp_path, hub, first, removed, shared_reference
+    catalog, hub_cache, tmp_path, worker_address, hub, first, removed, shared_reference
 ):
     second = "distilled" if first == "dev" else "dev"
     managers = {
@@ -501,7 +512,7 @@ async def test_worker_phai_m1_reclaims_cache_after_last_reference(
         ),
         confirm_and_remove_model=AsyncMock(),
     )
-    worker = SimpleNamespace(address="127.0.0.1:0", _cache_tracker_ref=tracker)
+    worker = SimpleNamespace(address=worker_address, _cache_tracker_ref=tracker)
     model_version = f"Phai-M1-{removed}"
     cache_dir = cache_dirs[model_version]
 

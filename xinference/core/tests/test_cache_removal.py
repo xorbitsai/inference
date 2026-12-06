@@ -17,6 +17,7 @@
 import asyncio
 import os
 import subprocess
+import threading
 from functools import partial
 from importlib import import_module
 from pathlib import Path
@@ -94,8 +95,10 @@ def cache_cluster(tmp_path, monkeypatch):
     supervisor._cache_tracker_ref = ref
     supervisor._worker_address_to_worker = {}
 
-    def worker(address, checkpoint=None):
-        w = SimpleNamespace(address=address, _cache_tracker_ref=ref)
+    def worker(address, checkpoint=None, *, actor=None):
+        w = SimpleNamespace() if actor is None else actor
+        w.address = address
+        w._cache_tracker_ref = ref
         w.list_deletable_models = AsyncMock(
             wraps=partial(WorkerActor.list_deletable_models, w)
         )
@@ -155,8 +158,32 @@ def cache_only_worker(cache_cluster, tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_invalid_llm_quantization_keeps_unrelated_cache_deletable(
+    cache_only_worker, tmp_path, monkeypatch
+):
+    from ...model.cache_manager import CacheManager
+
+    supervisor, tracker, worker, path, cache = cache_only_worker
+    monkeypatch.setattr(CacheManager, "is_initialized", False)
+
+    with pytest.raises(
+        ValueError, match="Model not found.*quantization: invalid-quantization"
+    ):
+        await cache("invalid-quantization")
+
+    assert list(tmp_path.iterdir()) == [path]
+    assert await supervisor.list_deletable_models("shared") == [str(path)]
+    assert await supervisor.confirm_and_remove_model("shared") is True
+    assert not path.exists()
+    assert not cache_locations(tracker, worker.address)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error, match", [(ValueError, "after cache write"), (asyncio.CancelledError, None)]
+)
 async def test_cache_write_failure_keeps_deletion_blocked_after_inventory(
-    cache_only_worker, monkeypatch
+    cache_only_worker, monkeypatch, error, match
 ):
     from ...model.llm.cache_manager import LLMCacheManager
 
@@ -170,10 +197,10 @@ async def test_cache_write_failure_keeps_deletion_blocked_after_inventory(
         output = Path(manager.get_cache_dir())
         output.mkdir(parents=True)
         (output / "weights").write_text("qwen", encoding="utf-8")
-        raise ValueError("failure after cache write")
+        raise error("failure after cache write")
 
     monkeypatch.setattr(LLMCacheManager, "cache", write_then_fail)
-    with pytest.raises(ValueError, match="after cache write"):
+    with pytest.raises(error, match=match):
         await cache("none")
     assert output is not None
 
@@ -200,6 +227,245 @@ async def test_cache_write_failure_keeps_deletion_blocked_after_inventory(
     assert (model_name, "LLM", model_version, str(output)) in cache_locations(
         tracker, worker.address
     )
+
+
+@pytest.mark.asyncio
+async def test_flexible_nested_match_failure_keeps_deletion_blocked(
+    cache_only_worker, tmp_path, monkeypatch
+):
+    from ...model.flexible import core as flexible_core
+    from ...model.llm.core import create_llm_model_instance
+
+    supervisor, _, worker, path, _ = cache_only_worker
+    output = tmp_path / "flexible-weights"
+    spec = flexible_core.FlexibleModelSpec(model_name="nested-llm", launcher="test.run")
+
+    def launcher(model_uid, model_spec, **kwargs):
+        output.write_text("weights", encoding="utf-8")
+        return create_llm_model_instance(
+            model_uid,
+            "qwen2.5-instruct",
+            "transformers",
+            model_format="pytorch",
+            model_size_in_billions="0_5",
+            quantization="invalid-quantization",
+            download_hub="huggingface",
+            **kwargs,
+        )
+
+    monkeypatch.setattr(flexible_core, "match_flexible_model", lambda name: spec)
+    monkeypatch.setattr(flexible_core, "get_launcher", lambda name: launcher)
+    with pytest.raises(
+        ValueError, match="Model not found.*quantization: invalid-quantization"
+    ):
+        await WorkerActor.cache_builtin_model(
+            worker,
+            cache_uid="flexible-test",
+            model_name=spec.model_name,
+            model_size_in_billions=None,
+            model_format=None,
+            quantization=None,
+            model_engine=None,
+            model_type="flexible",
+        )
+
+    assert output.read_text(encoding="utf-8") == "weights"
+    with pytest.raises(ValueError, match="ownership.*uncertain"):
+        await supervisor.list_deletable_models("shared")
+    with pytest.raises(ValueError, match="ownership.*uncertain"):
+        await supervisor.confirm_and_remove_model("shared")
+    assert path.exists()
+
+
+@pytest.fixture
+def checkpoint_launch(cache_cluster, tmp_path, monkeypatch):
+    from ...model.llm.cache_manager import LLMCacheManager
+    from .test_cancel_launch_cleanup import _make_worker
+
+    supervisor, tracker, make_worker = cache_cluster
+    worker = make_worker(str(tmp_path), tmp_path / "unique", actor=_make_worker())
+    worker.update_cache_status = partial(WorkerActor.update_cache_status, worker)
+    monkeypatch.setattr(constants, "XINFERENCE_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(worker_module, "XINFERENCE_LOG_CONSOLE", True)
+    output = tmp_path / "v2" / "qwen2_5-instruct-pytorch-0_5b-none" / "weights"
+
+    def write_checkpoint(manager):
+        assert Path(manager.get_cache_dir()) == output.parent
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text("weights", encoding="utf-8")
+        return str(output.parent)
+
+    monkeypatch.setattr(LLMCacheManager, "cache", write_checkpoint)
+    launch = partial(
+        worker.launch_builtin_model,
+        model_uid="qwen-rep0",
+        model_name="qwen2.5-instruct",
+        model_size_in_billions="0_5",
+        model_format="pytorch",
+        quantization="none",
+        model_engine="transformers",
+        download_hub="huggingface",
+        enable_virtual_env=True,
+        n_gpu=None,
+    )
+    return supervisor, tracker, worker, output, launch
+
+
+@pytest.mark.asyncio
+async def test_local_llm_launch_rejects_invalid_quantization_before_cache(
+    checkpoint_launch, tmp_path
+):
+    supervisor, _, _, output, launch = checkpoint_launch
+    local_model = tmp_path / "local-model"
+    local_model.mkdir()
+
+    with pytest.raises(
+        ValueError, match="Model not found.*quantization: invalid-quantization"
+    ):
+        await launch(
+            quantization="invalid-quantization",
+            model_path=str(local_model),
+            download_hub=None,
+        )
+
+    assert not output.exists()
+    assert await supervisor.list_deletable_models("shared") == [
+        str(tmp_path / "unique")
+    ]
+    assert await supervisor.confirm_and_remove_model("shared") is True
+    assert local_model.is_dir()
+
+
+@pytest.mark.asyncio
+async def test_launch_publishes_cache_despite_progress_reporter_failure(
+    checkpoint_launch,
+):
+    supervisor, tracker, worker, output, launch = checkpoint_launch
+    reporter_error = RuntimeError("download reporter failed")
+    worker._upload_download_progress = WorkerActor._upload_download_progress
+    progress = worker._get_progressor.return_value
+
+    def report(_fraction, _message, details):
+        if details["stage"] == "loading":
+            assert output.read_text(encoding="utf-8") == "weights"
+            raise reporter_error
+
+    progress.set_progress.side_effect = report
+    with pytest.raises(RuntimeError, match="download reporter failed") as exc:
+        await launch()
+
+    assert exc.value is reporter_error
+    version = "qwen2.5-instruct--0_5B--pytorch--none"
+    assert ("qwen2.5-instruct", "LLM", version, str(output.parent)) in cache_locations(
+        tracker, worker.address
+    )
+    assert str(output.parent) in await supervisor.list_deletable_models(version)
+
+
+@pytest.mark.asyncio
+async def test_flexible_reporter_failure_keeps_unlocated_checkpoint_guarded(
+    checkpoint_launch, tmp_path, monkeypatch
+):
+    from ...model.flexible import core
+
+    supervisor, tracker, worker, _, launch = checkpoint_launch
+    spec = core.FlexibleModelSpec(model_name="custom-checkpoint", launcher="test.run")
+    weights = tmp_path / "flexible-weights"
+    reporter_error = RuntimeError("download reporter failed")
+
+    def launcher(model_uid, model_spec, **kwargs):
+        weights.write_bytes(b"weights")
+        return core.FlexibleModel(model_uid, str(weights), model_spec)
+
+    def report(_fraction, _message, details):
+        if details["stage"] == "loading":
+            assert weights.read_bytes() == b"weights"
+            raise reporter_error
+
+    monkeypatch.setattr(core, "match_flexible_model", lambda name: spec)
+    monkeypatch.setattr(core, "get_launcher", lambda name: launcher)
+    worker._upload_download_progress = WorkerActor._upload_download_progress
+    worker._get_progressor.return_value.set_progress.side_effect = report
+    with pytest.raises(RuntimeError) as exc:
+        await launch(model_type="flexible", model_name=spec.model_name)
+
+    assert exc.value is reporter_error
+    [row] = tracker.get_model_versions(spec.model_name, "flexible")
+    assert row["model_file_location"] == {worker.address: None}
+    with pytest.raises(ValueError, match="ownership.*uncertain"):
+        await supervisor.list_deletable_models("shared")
+    with pytest.raises(ValueError, match="ownership.*uncertain"):
+        await supervisor.confirm_and_remove_model("shared")
+    assert weights.read_bytes() == b"weights"
+
+
+@pytest.mark.asyncio
+async def test_failed_launch_cache_publication_keeps_deletion_blocked(
+    checkpoint_launch,
+):
+    supervisor, _, worker, output, launch = checkpoint_launch
+    tracker_error = RuntimeError("cache publication failed")
+    worker._cache_tracker_ref.record_model_version.side_effect = tracker_error
+
+    with pytest.raises(RuntimeError, match="cache publication failed") as exc:
+        await launch()
+
+    assert exc.value is tracker_error
+    assert output.read_text(encoding="utf-8") == "weights"
+    with pytest.raises(ValueError, match="ownership.*uncertain"):
+        await supervisor.confirm_and_remove_model("shared")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["reporter", "publication"])
+async def test_launch_cancellation_keeps_written_cache_safe(checkpoint_launch, stage):
+    supervisor, tracker, worker, output, launch = checkpoint_launch
+    loop = asyncio.get_running_loop()
+    waiting = asyncio.Event()
+    release_reporter = threading.Event()
+
+    def wait_for_reporter(_fraction, _message, details):
+        if details["stage"] == "loading":
+            loop.call_soon_threadsafe(waiting.set)
+            assert release_reporter.wait(10)
+
+    async def wait_for_tracker(*args):
+        waiting.set()
+        await asyncio.Future()
+
+    if stage == "reporter":
+        worker._upload_download_progress = WorkerActor._upload_download_progress
+        worker._get_progressor.return_value.set_progress.side_effect = wait_for_reporter
+    else:
+        worker._cache_tracker_ref.record_model_version.side_effect = wait_for_tracker
+
+    launch_task = asyncio.create_task(launch())
+    try:
+        await asyncio.wait_for(waiting.wait(), 10)
+        assert output.read_text(encoding="utf-8") == "weights"
+        with pytest.raises(ValueError, match="Cache (operations|producers) are active"):
+            await supervisor.list_deletable_models("shared")
+    finally:
+        launch_task.cancel()
+        release_reporter.set()
+        with pytest.raises(asyncio.CancelledError):
+            await launch_task
+
+    if stage == "reporter":
+        version = "qwen2.5-instruct--0_5B--pytorch--none"
+        assert (
+            "qwen2.5-instruct",
+            "LLM",
+            version,
+            str(output.parent),
+        ) in cache_locations(tracker, worker.address)
+        assert str(output.parent) in await supervisor.list_deletable_models(version)
+    else:
+        with pytest.raises(ValueError, match="ownership.*uncertain"):
+            await supervisor.list_deletable_models("shared")
+        with pytest.raises(ValueError, match="ownership.*uncertain"):
+            await supervisor.confirm_and_remove_model("shared")
+        assert output.read_text(encoding="utf-8") == "weights"
 
 
 @pytest.mark.asyncio
