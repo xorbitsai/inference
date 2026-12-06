@@ -13,6 +13,8 @@
 # limitations under the License.
 from typing import Any, Dict, List, Literal, Optional, cast
 
+from ..constants import XINFERENCE_ENABLE_VIRTUAL_ENV
+
 
 def tag_model_type(
     version_info: Dict[str, List[Dict]], model_type: str
@@ -57,6 +59,8 @@ def get_cached_model_engines(
     model_type: str,
     model_version: str,
     engine_params: Optional[Dict[str, Any]],
+    *,
+    enable_virtual_env: bool = XINFERENCE_ENABLE_VIRTUAL_ENV,
 ) -> Optional[List[str]]:
     """Match a cached artifact against discovery on the worker owning its files."""
     if engine_params is None:
@@ -166,9 +170,26 @@ def get_cached_model_engines(
                         f"{model_name}--"
                     )
             elif model_type == "decision":
-                matches = (
-                    model_version
-                    == f"{model_name}--{param['model_format']}--{param['quantization']}"
+                from ..model.decision.core import (
+                    decision_engine_error,
+                    get_decision_family,
+                )
+
+                decision_family = get_decision_family(model_name)
+                matches = decision_family is not None and any(
+                    spec.cache_name == model_version
+                    and engine in spec.engines
+                    and spec.model_format == param.get("model_format")
+                    and spec.quantization == param.get("quantization")
+                    # Discovery merges MLX rows across different backend packages.
+                    and (
+                        engine != "MLX"
+                        or decision_engine_error(
+                            engine, spec, check_package=not enable_virtual_env
+                        )
+                        is None
+                    )
+                    for spec in decision_family.model_specs
                 )
             elif model_type == "3d":
                 from ..model.three_d.core import BUILTIN_THREE_D_MODELS, REGISTRY_LOCK
