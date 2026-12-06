@@ -54,11 +54,11 @@ msgstr "firstlastframe-to-video インターフェースは、最初のフレー
 
 #: ../../source/models/model_abilities/video.rst:38
 msgid "Each endpoint returns the generated videos as ``b64_json`` (the default) or as ``url``. Pass ``response_format`` inside the JSON-encoded ``kwargs`` string, as in the text-to-video request below. The image-to-video and firstlastframe-to-video endpoints read the same JSON string from their ``kwargs`` form field, and a top-level ``response_format`` field is not read. Any other value is rejected with HTTP 400 before generation starts."
-msgstr "各エンドポイントは、生成した動画を ``b64_json``（デフォルト）または ``url`` として返します。``response_format`` は、以下の text-to-video リクエストのように JSON エンコードされた ``kwargs`` 文字列の中で指定してください。image-to-video と firstlastframe-to-video のエンドポイントは同じ JSON 文字列を ``kwargs`` フォームフィールドから読み取り、トップレベルの ``response_format`` フィールドは読み取られません。それ以外の値は、生成を開始する前に HTTP 400 で拒否されます。"
+msgstr "各エンドポイントは、生成した動画を ``b64_json`` （デフォルト）または ``url`` として返します。``response_format`` は、以下の text-to-video リクエストのように JSON エンコードされた ``kwargs`` 文字列の中で指定してください。image-to-video と firstlastframe-to-video のエンドポイントは同じ JSON 文字列を ``kwargs`` フォームフィールドから読み取り、トップレベルの ``response_format`` フィールドは読み取られません。それ以外の値は、生成を開始する前に HTTP 400 で拒否されます。"
 
 #: ../../source/models/model_abilities/video.rst:49
 msgid "For LTX-2.5 and LTX-2.5-Dev, a ``seed`` in ``kwargs`` can be any integer from ``-(2**63)`` to ``2**64 - 1``, and ``-1`` is a fixed seed rather than a random one. For the other ``diffusers`` video models, including MiniMax-H3 and Phai-M1, and for the native MiniMax-H3 engines, a ``seed`` must be ``-1`` (a random seed) or an integer from 0 to 2147483647. Other values are rejected with HTTP 400 before generation starts."
-msgstr "LTX-2.5 と LTX-2.5-Dev では、``kwargs`` 内の ``seed`` に ``-(2**63)`` から ``2**64 - 1`` までの任意の整数を指定でき、``-1`` はランダムではなく固定のシードです。MiniMax-H3 や Phai-M1 を含むその他の ``diffusers`` 動画モデルと、ネイティブの MiniMax-H3 エンジンでは、``seed`` は ``-1``（ランダムなシード）または 0 から 2147483647 までの整数である必要があります。それ以外の値は、生成を開始する前に HTTP 400 で拒否されます。"
+msgstr "LTX-2.5 と LTX-2.5-Dev では、``kwargs`` 内の ``seed`` に ``-(2**63)`` から ``2**64 - 1`` までの任意の整数を指定でき、``-1`` はランダムではなく固定のシードです。MiniMax-H3 や Phai-M1 を含むその他の ``diffusers`` 動画モデルと、ネイティブの MiniMax-H3 エンジンでは、``seed`` は ``-1`` （ランダムなシード）または 0 から 2147483647 までの整数である必要があります。それ以外の値は、生成を開始する前に HTTP 400 で拒否されます。"
 
 #: ../../source/models/model_abilities/video.rst:39
 msgid "Supported models"
