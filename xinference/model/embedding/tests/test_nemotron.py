@@ -84,6 +84,13 @@ def test_catalog_and_engine_discovery(name):
             if name.endswith("NVFP4")
             else {"vllm", "transformers", "sentence_transformers"}
         )
+        if name.endswith("NVFP4"):
+            packages = filter_virtualenv_packages_by_markers(
+                family.virtualenv.packages, "vllm", "13.0"
+            )
+            min_vllm = "0.34.0" if "8B" in name else "0.32.0"
+            assert f"vllm>={min_vllm}" in packages
+            assert "transformers>=5.17.0,<5.20.0" in packages
         # Discovery uses the Hugging Face spec, as does the registry refresh.
         family = match_embedding(name, "pytorch", "none")
         generate_engine_config_by_model_name(family, engines)
@@ -154,6 +161,30 @@ def test_old_dependencies_are_rejected(monkeypatch, engine, package, installed):
     result = nemotron.check_dependencies(engine)
     assert result[0] is False
     assert package in result[1]
+
+
+@pytest.mark.parametrize(
+    "name,vllm_version,supported",
+    [
+        ("Nemotron-3.5-Embed-1B-NVFP4", "0.32.0", True),
+        ("Nemotron-3.5-Embed-8B-NVFP4", "0.33.0", False),
+        ("Nemotron-3.5-Embed-8B-NVFP4", "0.34.0", True),
+    ],
+)
+def test_nvfp4_vllm_version(monkeypatch, name, vllm_version, supported):
+    versions = {"vllm": vllm_version, "transformers": "5.19.0"}
+    monkeypatch.setattr(nemotron, "version", versions.__getitem__)
+    monkeypatch.setattr(nemotron, "check_dependency_available", lambda *_: True)
+    monkeypatch.setattr(nemotron, "virtual_env_allows_missing_engine", lambda: False)
+    family = match_embedding(name, "pytorch", "none")
+    result = CLASSES[2].match_json(family, family.model_specs[0], "none")
+    if supported:
+        assert result is True
+    else:
+        assert result[0] is False
+        assert "requires vllm>=0.34.0" in result[1]
+        with pytest.raises(ImportError, match="requires vllm>=0.34.0"):
+            make_model(CLASSES[2], name=name).load()
 
 
 @pytest.mark.parametrize("cls", CLASSES[:2])
@@ -759,21 +790,22 @@ async def test_vllm_context_error_is_request_local(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "cls,start_method",
+    "cls,start_method,name",
     [
-        (CLASSES[0], None),
-        (CLASSES[1], None),
-        (CLASSES[2], None),
-        (CLASSES[2], "forkserver"),
+        (CLASSES[0], None, "Nemotron-3.5-Embed-1B-BF16"),
+        (CLASSES[1], None, "Nemotron-3.5-Embed-1B-BF16"),
+        (CLASSES[2], None, "Nemotron-3.5-Embed-1B-BF16"),
+        (CLASSES[2], "forkserver", "Nemotron-3.5-Embed-1B-BF16"),
+        (CLASSES[2], None, "Nemotron-3.5-Embed-8B-NVFP4"),
     ],
 )
-def test_load_uses_official_entry_points(monkeypatch, cls, start_method):
-    monkeypatch.setattr(nemotron, "check_dependencies", lambda _: True)
+def test_load_uses_official_entry_points(monkeypatch, cls, start_method, name):
+    monkeypatch.setattr(nemotron, "check_dependencies", lambda *_: True)
     transformers = ModuleType("transformers")
     transformers.AutoModel = MagicMock()
     transformers.AutoProcessor = MagicMock()
     monkeypatch.setitem(sys.modules, "transformers", transformers)
-    model = make_model(cls, device="cpu")
+    model = make_model(cls, name=name, device="cpu")
     if cls is CLASSES[1]:
         st = ModuleType("sentence_transformers")
         st.SentenceTransformer = MagicMock()
@@ -804,6 +836,10 @@ def test_load_uses_official_entry_points(monkeypatch, cls, start_method):
         assert os.environ["VLLM_WORKER_MULTIPROC_METHOD"] == (start_method or "spawn")
         assert vllm.LLM.call_args.kwargs["max_model_len"] == 32768
         assert vllm.LLM.call_args.kwargs["pooler_config"]["pooling_type"] == "MEAN"
+        if name.endswith("NVFP4"):
+            assert vllm.LLM.call_args.kwargs["compilation_config"] == {
+                "compile_mm_encoder": True
+            }
 
 
 @pytest.fixture(scope="module")
