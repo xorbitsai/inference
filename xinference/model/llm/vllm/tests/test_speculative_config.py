@@ -289,3 +289,22 @@ def test_mla_replicas_sharing_kv_keep_npu_default_block_size(
     model._xavier_config = {"role": "prefill", "gpu_cache_bytes": 0}
 
     assert model._sanitize_model_config(dict(launch_config))["block_size"] == 16
+
+
+@pytest.mark.parametrize("vllm_version", ["0.8.5", "0.10.2"])
+@pytest.mark.parametrize(
+    ("launch_config", "expected"),
+    [({}, 16), ({"block_size": None}, 16), ({"block_size": 32}, 32)],
+    ids=["omitted", "null", "explicit"],
+)
+def test_mla_legacy_xavier_keeps_supported_block_size(
+    monkeypatch, tmp_path, vllm_version, launch_config, expected
+):
+    from .. import core
+
+    monkeypatch.setattr(core, "VLLM_VERSION", version.parse(vllm_version))
+    monkeypatch.setattr(core, "is_npu_available", lambda: False)
+    model = _model_for_config("DeepseekV3ForCausalLM", model_path=tmp_path)
+    model._xavier_config = {"role": "hybrid", "block_tracker_uid": "tracker"}
+
+    assert model._sanitize_model_config(dict(launch_config))["block_size"] == expected

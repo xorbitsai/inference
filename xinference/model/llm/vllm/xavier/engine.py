@@ -25,6 +25,7 @@ from .transport import (
     XAVIER_CONNECTOR,
     XAVIER_CONNECTOR_MODULE,
     XAVIER_TRANSPORT_XAVIER,
+    XAVIER_V0_VERSION_CUTOFF,
     set_xavier_transport_backend,
 )
 
@@ -336,7 +337,7 @@ class XavierEngine:
             and version.parse(VLLM_VERSION) < version.parse("0.32.0")
         ):
             raise ValueError("Xavier hybrid prefix sharing requires vLLM >= 0.32.0")
-        if version.parse(VLLM_VERSION) < version.parse("0.11.0"):
+        if version.parse(VLLM_VERSION) < XAVIER_V0_VERSION_CUTOFF:
             from .legacy_engine import XavierEngine as LegacyXavierEngine
 
             return LegacyXavierEngine.from_engine_args(

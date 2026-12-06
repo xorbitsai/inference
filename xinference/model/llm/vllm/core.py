@@ -110,6 +110,7 @@ from ..utils import (
 )
 from ..weight_cache import WeightCachedModel
 from .utils import vllm_check
+from .xavier.transport import XAVIER_V0_VERSION_CUTOFF
 
 logger = logging.getLogger(__name__)
 
@@ -2435,10 +2436,14 @@ class VLLMModel(WeightCachedModel, LLM):
             # Replicas that exchange KV blocks (Xavier, P/D) need one common
             # page size, but vLLM's own choice depends on the GPU: FlashAttention
             # MLA keeps 16 on Hopper while FlashInfer MLA picks 32 on Blackwell.
-            # Every CUDA MLA backend except CUTLASS MLA accepts 64, dense or
-            # sparse; NPU keeps the previous default.
+            # Modern CUDA MLA backends except CUTLASS MLA accept 64. Xavier V0
+            # can use paged attention kernels that only accept sizes up to 32.
+            legacy_xavier = (
+                getattr(self, "_xavier_config", None)
+                and VLLM_VERSION < XAVIER_V0_VERSION_CUTOFF
+            )
             model_config["block_size"] = (
-                default_block_size if is_npu_available() else 64
+                default_block_size if legacy_xavier or is_npu_available() else 64
             )
         if VLLM_VERSION < version.parse("0.18.0"):
             model_config.setdefault("swap_space", 4)
