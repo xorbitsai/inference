@@ -444,6 +444,13 @@ class PytorchModel(LLM):
     def _create_chunked_engine(self):
         from .chunked_prefill import ChunkedPrefillEngine, extract_engine_config
 
+        if not self.supports_chunked_prompt_preparation():
+            logger.info(
+                "Chunked prefill disabled for %s: adapter uses custom prompt "
+                "preparation (legacy batching is used instead)",
+                self.model_uid,
+            )
+            return None
         try:
             engine = ChunkedPrefillEngine(
                 self, extract_engine_config(self._pytorch_model_config)
@@ -621,6 +628,23 @@ class PytorchModel(LLM):
     # ------------------------------------------------------------------
     # Chunked prefill hooks
     # ------------------------------------------------------------------
+    def supports_chunked_prompt_preparation(self) -> bool:
+        """Whether this adapter's prompt preparation fits chunked batching.
+
+        The default tokenizer hook only accepts plain string prompts.  Chat
+        adapters that return message lists (custom prefill inputs, e.g. Gemma3)
+        must override ``build_prompt_token_ids`` as well; otherwise the chunked
+        path would fail on the first request and the model keeps the legacy
+        batching implementation.
+        """
+        if type(self).build_prompt_token_ids is not PytorchModel.build_prompt_token_ids:
+            return True
+        default_chat_model = globals().get("PytorchChatModel")
+        full_prompt = getattr(type(self), "_get_full_prompt", None)
+        if default_chat_model is None or full_prompt is None:
+            return True
+        return full_prompt is default_chat_model._get_full_prompt
+
     def build_prompt_token_ids(
         self, prompts: List, req_list: List[InferenceRequest]
     ) -> List[List[int]]:

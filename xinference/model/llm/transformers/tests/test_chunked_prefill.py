@@ -1015,3 +1015,348 @@ def test_mixed_length_padding_is_bounded(monkeypatch, tmp_path):
             req.extra_kwargs["chunked_cache_len"] + 1 for req, _tokens in batch.specs
         )
         assert batch.padded_slots == real
+
+
+# ---------------------------------------------------------------------------
+# Review findings regression tests
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_prompt_preparation_failure_delivers_error(monkeypatch, tmp_path):
+    """A chat-template failure during async preparation must complete the
+    request (error) instead of silently dropping it from the waiting queue."""
+    torch.manual_seed(61)
+    model = _make_model(
+        monkeypatch,
+        tmp_path,
+        _config(
+            enable_chunked_prefill=True,
+            prefill_chunk_size=3,
+            max_num_batched_tokens=16,
+        ),
+    )
+    scheduler = model._batch_scheduler
+    assert isinstance(scheduler, ChunkedPrefillScheduler)
+
+    def full_prompt(messages, tools, generate_config):
+        if any("boom" in str(message.get("content")) for message in messages):
+            raise ValueError("template exploded")
+        return "hello"
+
+    monkeypatch.setattr(model, "_get_full_prompt", full_prompt)
+
+    results = await asyncio.gather(
+        _chat(model, "boom prompt", {"max_tokens": 2, "request_id": "bad-req"}),
+        _chat(model, "fine prompt", {"max_tokens": 2}),
+        return_exceptions=True,
+    )
+    assert isinstance(results[0], Exception)
+    assert "template exploded" in str(results[0])
+    assert not isinstance(results[1], Exception)
+    assert "bad-req" not in scheduler._id_to_req
+
+    # the same request id can be reused after the failure was delivered
+    retried = await _chat(
+        model, "fine prompt", {"max_tokens": 2, "request_id": "bad-req"}
+    )
+    assert retried["choices"][0]["message"]["content"]
+    assert "bad-req" not in scheduler._id_to_req
+    await model.stop_scheduler()
+
+
+@pytest.mark.asyncio
+async def test_prompt_preparation_failure_stream_reports_error(monkeypatch, tmp_path):
+    torch.manual_seed(62)
+    model = _make_model(
+        monkeypatch,
+        tmp_path,
+        _config(
+            enable_chunked_prefill=True,
+            prefill_chunk_size=3,
+            max_num_batched_tokens=16,
+        ),
+    )
+    scheduler = model._batch_scheduler
+    assert isinstance(scheduler, ChunkedPrefillScheduler)
+
+    def full_prompt(messages, tools, generate_config):
+        raise ValueError("stream template exploded")
+
+    monkeypatch.setattr(model, "_get_full_prompt", full_prompt)
+    stream = await model.chat(
+        [{"role": "user", "content": "boom"}],
+        {"max_tokens": 2, "stream": True, "request_id": "bad-stream"},
+    )
+    saw_error = False
+    try:
+        async for _chunk in stream:
+            pass
+    except Exception as exc:  # the queue surfaces stream errors as exceptions
+        saw_error = True
+        assert "stream template exploded" in str(exc)
+    assert saw_error
+    assert "bad-stream" not in scheduler._id_to_req
+    await model.stop_scheduler()
+
+
+def test_adapter_prompt_gate(monkeypatch, tmp_path):
+    """Adapters returning message lists (custom prefill inputs) must not select
+    chunked batching unless they also override the tokenizer hook."""
+    from ..core import PytorchChatModel
+
+    class _MessagesChat(PytorchChatModel):
+        def _get_full_prompt(self, messages, tools, generate_config):
+            return messages
+
+    class _CustomHookChat(_MessagesChat):
+        def build_prompt_token_ids(self, prompts, req_list):
+            return [[1]]
+
+    instance = object.__new__(_MessagesChat)
+    assert instance.supports_chunked_prompt_preparation() is False
+    custom = object.__new__(_CustomHookChat)
+    assert custom.supports_chunked_prompt_preparation() is True
+    # the plain chat model keeps the default string prompt path
+    plain = object.__new__(PytorchChatModel)
+    assert plain.supports_chunked_prompt_preparation() is True
+
+
+@pytest.mark.asyncio
+async def test_custom_prompt_adapter_falls_back_to_legacy(monkeypatch, tmp_path):
+    from ..core import PytorchChatModel
+
+    class _MessagesAdapter(PytorchChatModel):
+        def _get_full_prompt(self, messages, tools, generate_config):
+            return messages
+
+    model = _MessagesAdapter(
+        "adapter-0",
+        _family(),
+        str(tmp_path),
+        _config(enable_chunked_prefill=True, prefill_chunk_size=3),
+    )
+    from transformers import LlamaForCausalLM
+
+    inner = LlamaForCausalLM(_llama_config()).eval()
+
+    def _load(**kwargs):
+        return inner, _WordTokenizer()
+
+    monkeypatch.setattr(model, "_load_model", _load)
+    model.load()
+    try:
+        assert model._chunked_engine is None
+        assert isinstance(model._batch_scheduler, BatchScheduler)
+    finally:
+        model.stop()
+
+
+async def _stream_text_and_reason(model, prompt, config):
+    stream = await model.chat(
+        [{"role": "user", "content": prompt}], dict(config, stream=True)
+    )
+    deltas = []
+    finish_reason = None
+    async for chunk in stream:
+        choice = chunk["choices"][0] if chunk.get("choices") else {}
+        delta = choice.get("delta") or {}
+        deltas.append(delta.get("content") or "")
+        if choice.get("finish_reason") is not None:
+            finish_reason = choice["finish_reason"]
+    return "".join(deltas), finish_reason
+
+
+@pytest.mark.asyncio
+async def test_stop_string_at_max_tokens_parity(monkeypatch, tmp_path):
+    """A stop string completed on the last allowed token wins over the length
+    cap, exactly like the legacy step batching."""
+    torch.manual_seed(63)
+    legacy = _make_model(monkeypatch, tmp_path, _config(enable_chunked_prefill=False))
+    torch.manual_seed(63)
+    chunked = _make_model(
+        monkeypatch,
+        tmp_path,
+        _config(
+            enable_chunked_prefill=True,
+            prefill_chunk_size=3,
+            max_num_batched_tokens=16,
+        ),
+    )
+    prompt = "stop boundary prompt"
+    base_config = {"max_tokens": 6, "temperature": 0.0}
+    baseline = await _chat(legacy, prompt, base_config)
+    text = baseline["choices"][0]["message"]["content"]
+    assert text
+
+    # choose a suffix that only occurs at the end of the generated text, so the
+    # stop string completes exactly on the last allowed token
+    stop_str = None
+    for length in range(1, min(len(text), 8) + 1):
+        candidate = text[-length:]
+        if text.find(candidate) == len(text) - length:
+            stop_str = candidate
+            break
+    assert stop_str, f"no unique suffix in {text!r}"
+    expected_text = text[: -len(stop_str)]
+
+    stop_config = {"max_tokens": 6, "temperature": 0.0, "stop": [stop_str]}
+    legacy_result = await _chat(legacy, prompt, stop_config)
+    chunked_result = await _chat(chunked, prompt, stop_config)
+    legacy_content = legacy_result["choices"][0]["message"]["content"]
+    chunked_content = chunked_result["choices"][0]["message"]["content"]
+    assert legacy_content == expected_text, f"legacy={legacy_content!r}"
+    assert chunked_content == legacy_content
+    assert chunked_result["choices"][0]["finish_reason"] == "stop"
+    assert chunked_result["usage"] == legacy_result["usage"]
+
+    legacy_stream = await _stream_text_and_reason(legacy, prompt, stop_config)
+    chunked_stream = await _stream_text_and_reason(chunked, prompt, stop_config)
+    assert chunked_stream == legacy_stream
+    assert chunked_stream[1] == "stop"
+
+    await legacy.stop_scheduler()
+    await chunked.stop_scheduler()
+
+
+def test_qwen2_vl_chunked_prompt_keeps_template_kwargs():
+    """The chunked tokenizer hook must forward per-request chat template kwargs
+    (e.g. enable_thinking) to the processor, like direct chat does."""
+    from ..multimodal.qwen2_vl import Qwen2VLChatModel
+
+    model = object.__new__(Qwen2VLChatModel)
+    calls = []
+
+    class _RecordingProcessor:
+        def apply_chat_template(
+            self, messages, tokenize=False, add_generation_prompt=True, **kwargs
+        ):
+            calls.append(dict(kwargs))
+            return "rendered"
+
+        def __call__(
+            self,
+            text=None,
+            images=None,
+            videos=None,
+            padding=False,
+            return_tensors="pt",
+        ):
+            return {"input_ids": torch.tensor([[7, 8, 9]])}
+
+    model._processor = _RecordingProcessor()
+    model.reasoning_parser = None
+    reqs = [
+        types.SimpleNamespace(
+            generate_config={"chat_template_kwargs": {"enable_thinking": True}}
+        ),
+        types.SimpleNamespace(
+            generate_config={"chat_template_kwargs": {"enable_thinking": False}}
+        ),
+    ]
+    prompts = [
+        [{"role": "user", "content": "think"}],
+        [{"role": "user", "content": "no think"}],
+    ]
+    token_ids = model.build_prompt_token_ids(prompts, reqs)
+    assert token_ids == [[7, 8, 9], [7, 8, 9]]
+    assert calls[0]["enable_thinking"] is True
+    assert calls[1]["enable_thinking"] is False
+
+
+def test_multimodal_runner_is_singleton(monkeypatch, tmp_path):
+    """Concurrent first calls must create exactly one runner/loop thread."""
+    import concurrent.futures
+    import threading
+
+    torch.manual_seed(64)
+    model = _make_multimodal_model(monkeypatch, tmp_path)
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            runners = list(pool.map(lambda _: model._get_chunked_runner(), range(8)))
+        assert len({id(runner) for runner in runners}) == 1
+        names = [
+            thread.name
+            for thread in threading.enumerate()
+            if thread.name.startswith("xinference-chunked-")
+        ]
+        assert names == [f"xinference-chunked-{model.model_uid}"]
+
+        def chat(index):
+            return model.chat(
+                [{"role": "user", "content": f"hello {index}"}],
+                {"max_tokens": 2, "temperature": 0.0},
+            )
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(chat, range(2)))
+        assert all(result["choices"][0]["message"]["content"] for result in results)
+    finally:
+        model.stop()
+
+
+@pytest.mark.asyncio
+async def test_multimodal_abort_dispatches_to_runner_loop(monkeypatch, tmp_path):
+    """abort_request from the actor loop must be dispatched to the runner loop
+    instead of touching its asyncio state from another loop."""
+    torch.manual_seed(65)
+    model = _make_multimodal_model(monkeypatch, tmp_path)
+    try:
+        result = model.chat([{"role": "user", "content": "warm up"}], {"max_tokens": 2})
+        assert result["choices"][0]["message"]["content"]
+        assert model._chunked_runner is not None
+        unknown = await model.abort_request("missing-request-id")
+        assert unknown in ("NOT_FOUND", None)
+    finally:
+        model.stop()
+
+
+@pytest.mark.asyncio
+async def test_multimodal_abort_during_prompt_preparation(monkeypatch, tmp_path):
+    """Abort while the prompt preparation is still pending: the caller must
+    terminate and the scheduler must release the request id and KV cache."""
+    import threading
+    import time
+
+    torch.manual_seed(66)
+    model = _make_multimodal_model(monkeypatch, tmp_path)
+    engine = model._chunked_engine
+    assert engine is not None
+    gate = threading.Event()
+    original_prefetch = engine.prefetch_requests
+
+    def slow_prefetch(req_list):
+        gate.wait(10.0)
+        return original_prefetch(req_list)
+
+    monkeypatch.setattr(engine, "prefetch_requests", slow_prefetch)
+    outcome = {}
+
+    def run():
+        try:
+            outcome["chunks"] = list(
+                model.chat(
+                    [{"role": "user", "content": "abort prep"}],
+                    {"max_tokens": 3, "stream": True, "request_id": "abort-prep"},
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 - abort surfaces as an error
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    time.sleep(0.3)
+    try:
+        aborted = await model.abort_request("abort-prep")
+        assert aborted is not None
+    finally:
+        gate.set()
+        thread.join(timeout=15)
+    try:
+        assert not thread.is_alive()
+        assert "error" in outcome or outcome.get("chunks") is not None
+        scheduler = model._batch_scheduler
+        assert scheduler is not None
+        assert "abort-prep" not in scheduler._id_to_req
+    finally:
+        model.stop()

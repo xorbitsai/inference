@@ -73,8 +73,12 @@ Chunked prefills
 For the ``transformers`` engine, long prompts are split into chunks and
 prefilled incrementally: each prefill request advances by one chunk per
 scheduler step, bounded by ``prefill_chunk_size`` and by the per-step token
-budget.  Requests that are already decoding keep making progress every step, so
-a single long prompt no longer blocks the whole batch.  The KV cache is kept per
+budget.  When only one request is in flight it may use the whole per-step token
+budget (``max_num_batched_tokens``), so a single prefill can advance by more
+than ``prefill_chunk_size`` tokens; the chunk setting bounds how much of the
+budget one request may take while other prefills compete for it.  Requests that
+are already decoding keep making progress every step, so a single long prompt
+no longer blocks the whole batch.  The KV cache is kept per
 request without padding, so device memory scales with the tokens that were
 really computed instead of the longest sequence in the batch; the batch cache
 used by a forward pass is gathered from those exact caches and padded only
@@ -91,7 +95,7 @@ with ``--<option> <value>`` on the command line:
 
 * ``max_num_seqs`` (default ``16``): maximum number of concurrently running requests.
 * ``max_num_batched_tokens`` (default ``8192``): token budget of one scheduler step.
-* ``prefill_chunk_size`` (default ``4096``): maximum prompt tokens prefilled per request per step.
+* ``prefill_chunk_size`` (default ``4096``): how many prompt tokens one request may prefill per step while other prefills compete. A lone prefill request may use the whole ``max_num_batched_tokens`` budget, so it can exceed this value.
 * ``max_padding_ratio`` (default ``3.0``): maximum padding waste of a gathered batch relative to its real tokens.
 * ``max_batch_cache_bytes`` (default ``1073741824``): memory budget of one gathered batch cache.
 * ``kv_cache_block_size`` (default ``64``): token granularity of per-request cache allocation.
