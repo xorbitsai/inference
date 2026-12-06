@@ -247,6 +247,8 @@ def test_draft_model_cache_dir():
     assert target_cache_dir.endswith("gemma-4-mlx-2b-bf16")
     # no declared quantizations, so the drafter has a single cache dir
     assert draft_cache_dir == f"{target_cache_dir}-draft"
+    with pytest.raises(ValueError, match="is not available"):
+        CacheManager(family, use_draft_model=True, draft_quantization="4bit")
 
 
 def test_draft_model_quantization_selection():

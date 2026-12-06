@@ -1,0 +1,479 @@
+# Copyright 2022-2026 Xinference Holdings Pte. Ltd
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Custom models must not reuse the cache directory of another model."""
+
+import os
+import subprocess
+import sys
+import unicodedata
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
+import pytest
+
+from ... import constants
+from ..cache_manager import CacheManager
+
+
+@pytest.fixture
+def isolated_cache_home(tmp_path, monkeypatch):
+    monkeypatch.setattr(constants, "XINFERENCE_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(constants, "XINFERENCE_MODEL_DIR", str(tmp_path / "model"))
+    monkeypatch.setattr(CacheManager, "is_initialized", False)
+    weights = tmp_path / "weights"
+    weights.mkdir()
+    return weights
+
+
+def _volume_ignores_case(monkeypatch, ignores_case):
+    from ..llm import custom as llm_custom
+
+    # stands in for the cache volume, so the result does not depend on the host
+    monkeypatch.setattr(llm_custom, "_volume_ignores_case", lambda path: ignores_case)
+
+
+def _image(name, weights):
+    from ..image.custom import CustomImageModelFamilyV2, ImageModelRegistry
+
+    family = CustomImageModelFamilyV2(
+        model_family="stable_diffusion",
+        model_name=name,
+        model_uri=str(weights),
+        model_ability=["text2image"],
+    )
+    return ImageModelRegistry(), family
+
+
+def _audio(name, weights, cache_name=None):
+    from ..audio.custom import AudioModelRegistry, CustomAudioModelFamilyV2
+
+    family = CustomAudioModelFamilyV2(
+        model_family="whisper",
+        model_name=name,
+        model_uri=str(weights),
+        multilingual=True,
+        model_ability=["audio2text"],
+        cache_name=cache_name,
+    )
+    return AudioModelRegistry(), family
+
+
+def _llm(name, weights):
+    from ..llm.custom import LLMModelRegistry
+    from ..llm.llm_family import CustomLLMFamilyV2, PytorchLLMSpecV2
+
+    family = CustomLLMFamilyV2(
+        version=2,
+        context_length=2048,
+        model_name=name,
+        model_family="my-family",
+        model_lang=["en"],
+        model_ability=["generate"],
+        model_specs=[
+            PytorchLLMSpecV2(
+                model_format="pytorch",
+                model_size_in_billions=1,
+                quantization="none",
+                model_uri=str(weights),
+            )
+        ],
+    )
+    return LLMModelRegistry(), family
+
+
+def _embedding(name, weights):
+    from ..embedding.core import TransformersEmbeddingSpecV1
+    from ..embedding.custom import CustomEmbeddingModelFamilyV2, EmbeddingModelRegistry
+
+    family = CustomEmbeddingModelFamilyV2(
+        model_name=name,
+        dimensions=1024,
+        max_tokens=8192,
+        language=["en"],
+        model_specs=[
+            TransformersEmbeddingSpecV1(
+                model_format="pytorch", model_uri=str(weights), quantization="none"
+            )
+        ],
+    )
+    return EmbeddingModelRegistry(), family
+
+
+def _rerank(name, weights):
+    from ..rerank.core import TransformersRerankSpecV1
+    from ..rerank.custom import CustomRerankModelFamilyV2, RerankModelRegistry
+
+    family = CustomRerankModelFamilyV2(
+        model_name=name,
+        language=["en"],
+        model_specs=[
+            TransformersRerankSpecV1(
+                model_format="pytorch", model_uri=str(weights), quantization="none"
+            )
+        ],
+    )
+    return RerankModelRegistry(), family
+
+
+@pytest.mark.parametrize(
+    "make, name, builtin",
+    [
+        # "." becomes "_" in cache directory names
+        (_image, "FLUX_1-dev", "FLUX.1-dev"),
+        (_audio, "whisper-base_en", "whisper-base.en"),
+    ],
+)
+@pytest.mark.parametrize("ignores_case", [True, False])
+def test_custom_model_cannot_share_a_builtin_cache_directory(
+    isolated_cache_home, monkeypatch, make, name, builtin, ignores_case
+):
+    _volume_ignores_case(monkeypatch, ignores_case)
+    registry, family = make(name, isolated_cache_home)
+
+    with pytest.raises(ValueError, match=f"{builtin}.*same cache directory"):
+        registry.register(family, persist=False)
+    assert family not in registry.get_custom_models()
+
+
+def test_custom_audio_cannot_reuse_a_builtin_cache_name(
+    isolated_cache_home, monkeypatch
+):
+    from ..audio import BUILTIN_AUDIO_MODELS
+
+    _volume_ignores_case(monkeypatch, False)
+    builtin = next(
+        family
+        for families in BUILTIN_AUDIO_MODELS.values()
+        for family in families
+        if family.cache_name
+    )
+    # e.g. a definition copied from a built-in one and given a new name
+    registry, family = _audio(
+        "my-audio-model", isolated_cache_home, cache_name=builtin.cache_name
+    )
+
+    with pytest.raises(ValueError, match=f"{builtin.model_name}.*cache directory"):
+        registry.register(family, persist=False)
+    assert family not in registry.get_custom_models()
+
+
+@pytest.mark.parametrize(
+    "make, name, builtin",
+    [
+        (_image, "flux.1-DEV", "FLUX.1-dev"),
+        (_audio, "Whisper-Base.en", "whisper-base.en"),
+        (_embedding, "BGE-M3", "bge-m3"),
+        (_rerank, "BGE-Reranker-v2-M3", "bge-reranker-v2-m3"),
+    ],
+)
+@pytest.mark.parametrize("ignores_case", [True, False])
+def test_custom_model_named_like_a_builtin_up_to_case(
+    isolated_cache_home, monkeypatch, make, name, builtin, ignores_case
+):
+    _volume_ignores_case(monkeypatch, ignores_case)
+    registry, family = make(name, isolated_cache_home)
+
+    if ignores_case:  # one directory on such a volume
+        with pytest.raises(ValueError, match=f"{builtin}.*same cache directory"):
+            registry.register(family, persist=False)
+        assert family not in registry.get_custom_models()
+    else:
+        registry.check_cache_identity(family)
+
+
+@pytest.mark.parametrize("make", [_image, _audio, _embedding, _rerank])
+def test_custom_model_with_its_own_cache_directory_is_accepted(
+    isolated_cache_home, monkeypatch, make
+):
+    _volume_ignores_case(monkeypatch, True)
+    registry, family = make("my-custom-model", isolated_cache_home)
+
+    registry.check_cache_identity(family)
+    # A registered custom model is checked like a built-in one.
+    registry.models = [family]
+    _, twin = make("MY-CUSTOM-MODEL", isolated_cache_home)
+    with pytest.raises(ValueError, match="my-custom-model.*same cache directory"):
+        registry.check_cache_identity(twin)
+
+
+def test_custom_model_cannot_share_a_cache_directory_with_another_model_type(
+    isolated_cache_home, monkeypatch
+):
+    _volume_ignores_case(monkeypatch, False)
+    image_registry, image = _image("sample.v1", isolated_cache_home)
+    audio_registry, audio = _audio("sample_v1", isolated_cache_home)
+
+    image_registry.register(image, persist=False)
+    try:
+        # Image and audio models both cache under v2/, both here as "sample_v1".
+        with pytest.raises(
+            ValueError, match="existing image model sample.v1.*same cache directory"
+        ):
+            audio_registry.register(audio, persist=False)
+        assert audio not in audio_registry.get_custom_models()
+    finally:
+        image_registry.unregister("sample.v1", remove_file=False)
+
+
+def test_unregistering_a_custom_image_removes_only_its_own_cache_link(
+    isolated_cache_home, monkeypatch
+):
+    from ..image.cache_manager import ImageCacheManager
+
+    _volume_ignores_case(monkeypatch, False)
+    registry, first = _image("sample.v1", isolated_cache_home)
+    _, second = _image("sample_v1", isolated_cache_home)
+    second.model_format = "pytorch"
+
+    registry.register(first, persist=True)
+    registry.register(second, persist=True)
+    try:
+        links = [
+            ImageCacheManager(family).get_cache_dir() for family in (first, second)
+        ]
+        assert [os.path.basename(link) for link in links] == [
+            "sample_v1",
+            "sample_v1-pytorch",
+        ]
+        for link in links:
+            try:
+                os.symlink(isolated_cache_home, link, target_is_directory=True)
+            except OSError as e:  # e.g. Windows without symlink privilege
+                pytest.skip(f"cannot create symlinks: {e}")
+
+        registry.unregister("sample_v1")
+
+        assert os.path.islink(links[0])
+        assert not os.path.lexists(links[1])
+    finally:
+        registry.unregister("sample.v1", raise_error=False)
+        registry.unregister("sample_v1", raise_error=False)
+
+
+@pytest.mark.parametrize(
+    "model_type, name",
+    [
+        ("video", "CogVideoX-5b"),
+        ("world", "Astra"),
+        ("3d", "Pixal3D--huggingface"),
+    ],
+)
+def test_custom_audio_respects_other_builtin_caches(
+    isolated_cache_home, model_type, name
+):
+    registry, family = _audio(name, isolated_cache_home)
+    with pytest.raises(ValueError, match=f"existing {model_type} model .*cache"):
+        registry.register(family, persist=False)
+
+
+def test_custom_audio_respects_builtin_decision_cache(isolated_cache_home):
+    from ..decision.core import BUILTIN_DECISION_MODELS
+
+    builtin = BUILTIN_DECISION_MODELS["clef-flash"][0]
+    registry, family = _audio(
+        "registry-audio",
+        isolated_cache_home,
+        cache_name=builtin.model_specs[0].cache_name,
+    )
+    with pytest.raises(ValueError, match="existing decision model clef-flash.*cache"):
+        registry.register(family, persist=False)
+
+
+@pytest.mark.parametrize(
+    "quantizations, selected",
+    [(None, None), (["bf16", "4bit"], "4bit")],
+    ids=["unquantized", "declared-quantization"],
+)
+@pytest.mark.parametrize("llm_first", [True, False])
+def test_custom_audio_respects_llm_drafter_cache(
+    isolated_cache_home, quantizations, selected, llm_first
+):
+    from ..llm.cache_manager import LLMCacheManager
+
+    llm_registry, llm = _llm("registry-drafter", isolated_cache_home)
+    llm.model_specs[0].draft_model_id = "example/drafter"
+    llm.model_specs[0].draft_quantizations = quantizations
+    draft_cache = LLMCacheManager(
+        llm, use_draft_model=True, draft_quantization=selected
+    ).get_cache_dir()
+    audio_registry, audio = _audio(
+        "registry-drafter-audio",
+        isolated_cache_home,
+        cache_name=os.path.basename(draft_cache),
+    )
+
+    first, second = (llm_registry, llm), (audio_registry, audio)
+    if not llm_first:
+        first, second = second, first
+    first_registry, first_model = first
+    second_registry, second_model = second
+    first_registry.register(first_model, persist=False)
+    try:
+        with pytest.raises(ValueError, match="same cache directory"):
+            second_registry.register(second_model, persist=False)
+    finally:
+        llm_registry.unregister(llm.model_name, raise_error=False, remove_file=False)
+        audio_registry.unregister(
+            audio.model_name, raise_error=False, remove_file=False
+        )
+
+
+def test_unicode_probe_matches_the_cache_volume(tmp_path):
+    from ..custom import _volume_aliases_unicode
+
+    composed = tmp_path / "caf\u00e9"
+    composed.mkdir()
+    alternate = tmp_path / unicodedata.normalize("NFD", composed.name)
+    expected = alternate.exists() and composed.samefile(alternate)
+    before = set(tmp_path.iterdir())
+    assert _volume_aliases_unicode(str(tmp_path / "model")) is expected
+    assert set(tmp_path.iterdir()) == before
+
+
+@pytest.mark.parametrize("aliases_unicode", [True, False])
+def test_custom_registry_respects_unicode_aliases(
+    isolated_cache_home, monkeypatch, aliases_unicode
+):
+    from .. import custom
+
+    _volume_ignores_case(monkeypatch, False)
+    monkeypatch.setattr(
+        custom, "_volume_aliases_unicode", lambda _path: aliases_unicode, raising=False
+    )
+    composed = "registry-caf\u00e9"
+    decomposed = unicodedata.normalize("NFD", composed)
+    image_registry, image = _image(composed, isolated_cache_home)
+    audio_registry, audio = _audio(decomposed, isolated_cache_home)
+    image_registry.register(image, persist=False)
+    try:
+        if aliases_unicode:
+            with pytest.raises(ValueError, match="existing image model .*cache"):
+                audio_registry.register(audio, persist=False)
+        else:
+            audio_registry.register(audio, persist=False)
+    finally:
+        image_registry.unregister(image.model_name, remove_file=False)
+        audio_registry.unregister(
+            audio.model_name, raise_error=False, remove_file=False
+        )
+
+
+def test_custom_audio_respects_native_image_cache(isolated_cache_home):
+    from ..image.cache_manager import ImageCacheManager
+    from ..image.core import BUILTIN_IMAGE_MODELS, _image_cache_variants
+    from ..image.minimax_h3 import MINIMAX_H3_IMAGE_NAME
+
+    image = BUILTIN_IMAGE_MODELS[MINIMAX_H3_IMAGE_NAME][0]
+    native = next(
+        variant for engine, variant in _image_cache_variants(image) if engine == "vLLM"
+    )
+    registry, family = _audio(
+        "registry-audio",
+        isolated_cache_home,
+        cache_name=os.path.basename(ImageCacheManager.get_cache_dir_for_family(native)),
+    )
+    with pytest.raises(
+        ValueError, match="existing image model MiniMax-H3-Image.*cache"
+    ):
+        registry.register(family, persist=False)
+
+
+@pytest.mark.parametrize("make_model", [_image, _llm], ids=["image", "llm"])
+def test_cross_type_cache_check_and_registration_share_a_lock(
+    isolated_cache_home, make_model
+):
+    other_registry, other = make_model("registry.race", isolated_cache_home)
+    (cache_path,) = other_registry.get_cache_dirs(other)
+    audio_registry, audio = _audio(
+        "registry-race-audio",
+        isolated_cache_home,
+        cache_name=os.path.basename(cache_path),
+    )
+    assert other_registry.lock is audio_registry.lock
+    barrier = Barrier(2, timeout=10)
+
+    def register(registry, family):
+        barrier.wait()
+        try:
+            registry.register(family, persist=False)
+        except ValueError as exc:
+            assert "same cache directory" in str(exc)
+            return False
+        return True
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(register, other_registry, other)
+            second = pool.submit(register, audio_registry, audio)
+            assert first.result(timeout=15) != second.result(timeout=15)
+    finally:
+        other_registry.unregister(
+            other.model_name, raise_error=False, remove_file=False
+        )
+        audio_registry.unregister(
+            audio.model_name, raise_error=False, remove_file=False
+        )
+
+
+def test_unregistering_flexible_preserves_another_models_cache(isolated_cache_home):
+    from ..flexible.core import FlexibleModelSpec
+    from ..flexible.custom import FlexibleModelRegistry
+
+    registry = FlexibleModelRegistry()
+    family = FlexibleModelSpec(
+        model_name="registry-local-model",
+        model_uri=str(isolated_cache_home),
+        launcher="test.launcher",
+    )
+    cache_path = CacheManager(family).get_cache_dir()
+    try:
+        os.symlink(isolated_cache_home, cache_path, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"cannot create symlink: {exc}")
+    registry.register(family, persist=True)
+    registry.unregister(family.model_name)
+    assert os.path.islink(cache_path)
+
+
+def test_restore_custom_models_after_loading_all_builtin_catalogs(
+    isolated_cache_home, tmp_path
+):
+    _, conflict = _audio("FLUX_1-dev", isolated_cache_home)
+    _, independent = _audio("registry-startup-audio", isolated_cache_home)
+    directory = tmp_path / "model" / "v2" / "audio"
+    directory.mkdir(parents=True)
+    for model in (conflict, independent):
+        (directory / f"{model.model_name}.json").write_text(model.json())
+
+    env = dict(os.environ, XINFERENCE_HOME=str(tmp_path))
+    env.pop("XINFERENCE_MODEL_UID", None)
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from xinference.model.audio import get_user_defined_audios;"
+            "from xinference.model.audio.core import get_audio_model_descriptions;"
+            "assert [m.model_name for m in get_user_defined_audios()] "
+            "== ['registry-startup-audio'];"
+            "assert 'registry-startup-audio' in get_audio_model_descriptions()",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "same cache directory" in result.stderr
+    assert (directory / f"{conflict.model_name}.json").is_file()

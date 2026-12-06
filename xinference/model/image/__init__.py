@@ -16,6 +16,7 @@ import codecs
 import json
 import os
 import warnings
+from typing import Any, Dict, List
 
 from ..._model_catalog import read_model_records
 from ...constants import XINFERENCE_MODEL_DIR
@@ -62,11 +63,14 @@ def register_custom_model():
                         json.load(fd)
                     )
                     register_image(user_defined_image_family, persist=False)
+                    IMAGE_MODEL_DESCRIPTIONS.update(
+                        generate_image_description(user_defined_image_family)
+                    )
             except Exception as e:
                 warnings.warn(f"{user_defined_image_dir}/{f} has error, {e}")
 
 
-def _install():
+def _install(*, restore_custom: bool = True):
     # Install models with intelligent merging based on timestamps
     from ..utils import install_models_with_merge
     from .engine import register_builtin_image_engines
@@ -102,8 +106,8 @@ def _install():
 
     register_builtin_image_engines()
     register_builtin_ocr_engines()
-    new_image_engines = {}
-    new_ocr_engines = {}
+    new_image_engines: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
+    new_ocr_engines: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
     for model_specs in BUILTIN_IMAGE_MODELS.values():
         for model_spec in model_specs:
             if model_spec.model_ability and "ocr" not in model_spec.model_ability:
@@ -111,7 +115,8 @@ def _install():
             if model_spec.model_ability and "ocr" in model_spec.model_ability:
                 generate_engine_config_by_model_name(model_spec, new_ocr_engines)
 
-    register_custom_model()
+    if restore_custom:
+        register_custom_model()
 
     user_defined_images = get_user_defined_images()
     for ud_image in user_defined_images:
