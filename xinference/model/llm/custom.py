@@ -98,8 +98,11 @@ class LLMModelRegistry(ModelRegistry):
         # Specs of one family (e.g. its Hugging Face and ModelScope entries)
         # share a cache directory by design.
         return {
-            LLMCacheManager.get_cache_dir_for_spec(llm_family.model_name, spec)
+            path
             for spec in llm_family.model_specs
+            for path in LLMCacheManager.get_cache_dirs_for_spec(
+                llm_family.model_name, spec
+            )
         }
 
     def add_ud_model(self, model_spec):

@@ -17,6 +17,7 @@
 import os
 import subprocess
 import sys
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
@@ -288,6 +289,85 @@ def test_custom_audio_respects_builtin_decision_cache(isolated_cache_home):
     )
     with pytest.raises(ValueError, match="existing decision model clef-flash.*cache"):
         registry.register(family, persist=False)
+
+
+@pytest.mark.parametrize(
+    "quantizations, selected",
+    [(None, None), (["bf16", "4bit"], "4bit")],
+    ids=["unquantized", "declared-quantization"],
+)
+@pytest.mark.parametrize("llm_first", [True, False])
+def test_custom_audio_respects_llm_drafter_cache(
+    isolated_cache_home, quantizations, selected, llm_first
+):
+    from ..llm.cache_manager import LLMCacheManager
+
+    llm_registry, llm = _llm("registry-drafter", isolated_cache_home)
+    llm.model_specs[0].draft_model_id = "example/drafter"
+    llm.model_specs[0].draft_quantizations = quantizations
+    draft_cache = LLMCacheManager(
+        llm, use_draft_model=True, draft_quantization=selected
+    ).get_cache_dir()
+    audio_registry, audio = _audio(
+        "registry-drafter-audio",
+        isolated_cache_home,
+        cache_name=os.path.basename(draft_cache),
+    )
+
+    first, second = (llm_registry, llm), (audio_registry, audio)
+    if not llm_first:
+        first, second = second, first
+    first_registry, first_model = first
+    second_registry, second_model = second
+    first_registry.register(first_model, persist=False)
+    try:
+        with pytest.raises(ValueError, match="same cache directory"):
+            second_registry.register(second_model, persist=False)
+    finally:
+        llm_registry.unregister(llm.model_name, raise_error=False, remove_file=False)
+        audio_registry.unregister(
+            audio.model_name, raise_error=False, remove_file=False
+        )
+
+
+def test_unicode_probe_matches_the_cache_volume(tmp_path):
+    from ..custom import _volume_aliases_unicode
+
+    composed = tmp_path / "caf\u00e9"
+    composed.mkdir()
+    alternate = tmp_path / unicodedata.normalize("NFD", composed.name)
+    expected = alternate.exists() and composed.samefile(alternate)
+    before = set(tmp_path.iterdir())
+    assert _volume_aliases_unicode(str(tmp_path / "model")) is expected
+    assert set(tmp_path.iterdir()) == before
+
+
+@pytest.mark.parametrize("aliases_unicode", [True, False])
+def test_custom_registry_respects_unicode_aliases(
+    isolated_cache_home, monkeypatch, aliases_unicode
+):
+    from .. import custom
+
+    _volume_ignores_case(monkeypatch, False)
+    monkeypatch.setattr(
+        custom, "_volume_aliases_unicode", lambda _path: aliases_unicode, raising=False
+    )
+    composed = "registry-caf\u00e9"
+    decomposed = unicodedata.normalize("NFD", composed)
+    image_registry, image = _image(composed, isolated_cache_home)
+    audio_registry, audio = _audio(decomposed, isolated_cache_home)
+    image_registry.register(image, persist=False)
+    try:
+        if aliases_unicode:
+            with pytest.raises(ValueError, match="existing image model .*cache"):
+                audio_registry.register(audio, persist=False)
+        else:
+            audio_registry.register(audio, persist=False)
+    finally:
+        image_registry.unregister(image.model_name, remove_file=False)
+        audio_registry.unregister(
+            audio.model_name, raise_error=False, remove_file=False
+        )
 
 
 def test_custom_audio_respects_native_image_cache(isolated_cache_home):

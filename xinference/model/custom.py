@@ -16,7 +16,9 @@ import codecs
 import json
 import logging
 import os
+import tempfile
 import threading
+import unicodedata
 import warnings
 from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Set, Tuple, Type
 
@@ -32,6 +34,25 @@ def flatten_builtin_families(builtin_models: Dict[str, Any]) -> List[Any]:
     for value in list(builtin_models.values()):
         families.extend(value if isinstance(value, list) else [value])
     return families
+
+
+def _volume_aliases_unicode(path: str) -> bool:
+    """Check whether the cache parent aliases canonical Unicode spellings."""
+    parent = os.path.dirname(os.path.abspath(path))
+    try:
+        os.makedirs(parent, exist_ok=True)
+        with tempfile.TemporaryDirectory(
+            prefix=".xinference-\u00e9-", dir=parent
+        ) as probe:
+            alternate = unicodedata.normalize("NFD", os.path.basename(probe))
+            try:
+                alias_stat = os.lstat(os.path.join(parent, alternate))
+            except FileNotFoundError:
+                return False
+            return os.path.samestat(os.lstat(probe), alias_stat)
+    except OSError as exc:
+        logger.debug("Cannot probe Unicode aliases in %s: %s", parent, exc)
+        return True
 
 
 # Model types whose caches live side by side in ``XINFERENCE_CACHE_DIR/v2``.
@@ -126,11 +147,15 @@ class ModelRegistry:
             return
         # Keep case-only variants apart only when the cache parent supplies
         # evidence that its entries are case-sensitive.
-        ignores_case = _volume_ignores_case(min(wanted))
+        sample = min(wanted)
+        ignores_case = _volume_ignores_case(sample)
+        aliases_unicode = _volume_aliases_unicode(sample)
 
         def key(path: str) -> str:
             path = os.path.normpath(path)
-            return path.casefold() if ignores_case else path
+            if ignores_case:
+                path = path.casefold()
+            return unicodedata.normalize("NFC", path) if aliases_unicode else path
 
         wanted_keys = {key(path) for path in wanted}
         for model_type, model_name, paths in self._iter_cache_owners():
