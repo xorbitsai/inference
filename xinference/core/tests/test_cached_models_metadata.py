@@ -576,7 +576,9 @@ async def test_real_image_registration_sharing_rerank_cache(
     supervisor, tracker, make_worker = cache_cluster
     selected = make_worker(str(tmp_path))
     name = "shared-rerank-image-cache"
-    monkeypatch.setattr(constants, "XINFERENCE_CACHE_DIR", str(tmp_path))
+    cache_root = str(tmp_path / "cache")
+    monkeypatch.setattr(worker_module, "XINFERENCE_CACHE_DIR", cache_root)
+    monkeypatch.setattr(constants, "XINFERENCE_CACHE_DIR", cache_root)
     monkeypatch.setattr(constants, "XINFERENCE_MODEL_DIR", str(tmp_path / "models"))
     image = CustomImageModelFamilyV2(
         model_name=name,
@@ -590,7 +592,8 @@ async def test_real_image_registration_sharing_rerank_cache(
     (source / "weights").write_text("reranker", encoding="utf-8")
     make_cache_link(entry, source)
     address = selected.address
-    tracker.record_model_version({name: [cache_row(entry, version=name)]}, address)
+    inventory = {name: [cache_row(entry, version=name)]}
+    tracker.record_model_version(inventory, address)
     selected._custom_register_type_to_cls = {
         "image": (
             CustomImageModelFamilyV2,
@@ -606,8 +609,14 @@ async def test_real_image_registration_sharing_rerank_cache(
         await WorkerActor.register_model(selected, "image", image.json(), True)
         assert any(f.model_name == name for f in get_user_defined_images())
         if publication_fails:
+            ref.record_model_version.assert_awaited_once()
+            monkeypatch.setattr(
+                worker_module, "get_model_version_infos", lambda: inventory
+            )
             ref.record_model_version.side_effect = tracker.record_model_version
+            selected._pending_cache_inventory_ref = ref
             await WorkerActor._record_model_versions_best_effort(selected, ref)
+            assert selected._pending_cache_inventory_ref is None
             with pytest.raises(ValueError, match="ownership.*uncertain"):
                 await supervisor.confirm_and_remove_model(name)
         else:

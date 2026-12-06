@@ -129,6 +129,49 @@ def test_scoped_unregister_retires_last_uncached_declaration():
     assert tracker.get_model_version_count("shared", "rerank") == 1
 
 
+def test_flexible_refresh_keeps_a_reported_path():
+    from .test_cache_removal import cache_row
+
+    tracker = CacheTrackerActor()
+    path = "/cache/shared"
+    resolved = {**cache_row(path, "flexible", "demo"), "launcher": "demo.run"}
+    registration = {**resolved, "model_file_location": None}
+    tracker.record_model_version(
+        {"demo": [registration], "shared": [cache_row(path)]}, "w"
+    )
+    tracker.record_model_version({"demo": [resolved]}, "w")
+    tracker.record_model_version({"demo": [registration]}, "w")
+
+    target = tracker.get_deletion_targets("shared", ["w"])["w"]
+    assert tracker.get_other_cache_paths("w", target) == [path]
+
+
+@pytest.mark.parametrize("launcher_first", [True, False])
+def test_incomplete_flexible_report_is_worker_specific(launcher_first):
+    from .test_cache_removal import cache_row
+
+    tracker = CacheTrackerActor()
+    incomplete = {**cache_row("", "flexible", "demo"), "model_file_location": None}
+    registration = {**incomplete, "launcher": "demo.run"}
+    reports = [("a", registration), ("b", incomplete)]
+    if not launcher_first:
+        reports.reverse()
+    for address, report in reports:
+        tracker.record_model_version(
+            {"demo": [report], "shared": [cache_row("/cache/shared")]}, address
+        )
+
+    tracker.record_model_version({"demo": [registration]}, "b")
+    tracker.rebind_worker("a", "replacement")
+    targets = tracker.get_deletion_targets("shared", ["replacement", "b"])
+    assert tracker.get_other_cache_paths("replacement", targets["replacement"]) == []
+    with pytest.raises(ValueError, match="incomplete cache report"):
+        tracker.get_other_cache_paths("b", targets["b"])
+    tracker.rebind_worker("replacement", "b")
+    with pytest.raises(ValueError, match="incomplete cache report"):
+        tracker.get_other_cache_paths("b", targets["b"])
+
+
 @pytest.mark.parametrize("cached", [True, False])
 def test_projectors_share_a_target_but_keep_their_metadata(cached):
     tracker = CacheTrackerActor()

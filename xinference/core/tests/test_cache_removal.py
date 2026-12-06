@@ -21,7 +21,7 @@ from functools import partial
 from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 
@@ -123,6 +123,85 @@ def cache_locations(tracker, address):
     }
 
 
+@pytest.fixture
+def cache_only_worker(cache_cluster, tmp_path, monkeypatch):
+    supervisor, tracker, make_worker = cache_cluster
+    path = tmp_path / "unique"
+    worker = make_worker(str(tmp_path), path)
+    monkeypatch.setattr(constants, "XINFERENCE_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(worker_module, "XINFERENCE_LOG_CONSOLE", True)
+    worker._download_model_files = partial(WorkerActor._download_model_files, worker)
+    worker._check_model_is_valid = partial(WorkerActor._check_model_is_valid, worker)
+    worker._upload_download_progress = Mock()
+    worker._get_progressor = AsyncMock(return_value=MagicMock())
+    worker._download_artifact_cleanup_lock = asyncio.Lock()
+    worker._cache_uid_to_download_info = {}
+    worker._launch_semaphore = asyncio.Semaphore(1)
+
+    async def cache(quantization):
+        return await WorkerActor.cache_builtin_model(
+            worker,
+            cache_uid="qwen-download",
+            model_name="qwen2.5-instruct",
+            model_size_in_billions="0_5",
+            model_format="pytorch",
+            quantization=quantization,
+            model_engine="transformers",
+            download_hub="huggingface",
+            enable_virtual_env=True,
+        )
+
+    return supervisor, tracker, worker, path, cache
+
+
+@pytest.mark.asyncio
+async def test_cache_write_failure_keeps_deletion_blocked_after_inventory(
+    cache_only_worker, monkeypatch
+):
+    from ...model.llm.cache_manager import LLMCacheManager
+
+    supervisor, tracker, worker, path, cache = cache_only_worker
+    model_name = "qwen2.5-instruct"
+    model_version = "qwen2.5-instruct--0_5B--pytorch--none"
+    output = None
+
+    def write_then_fail(manager):
+        nonlocal output
+        output = Path(manager.get_cache_dir())
+        output.mkdir(parents=True)
+        (output / "weights").write_text("qwen", encoding="utf-8")
+        raise ValueError("failure after cache write")
+
+    monkeypatch.setattr(LLMCacheManager, "cache", write_then_fail)
+    with pytest.raises(ValueError, match="after cache write"):
+        await cache("none")
+    assert output is not None
+
+    async def assert_blocked():
+        with pytest.raises(ValueError, match="ownership.*uncertain"):
+            await supervisor.list_deletable_models("shared")
+        with pytest.raises(ValueError, match="ownership.*uncertain"):
+            await supervisor.confirm_and_remove_model("shared")
+        worker.confirm_and_remove_model.assert_not_awaited()
+        assert path.exists()
+
+    await assert_blocked()
+    report = {
+        "shared": [cache_row(path)],
+        model_name: [cache_row(output, "LLM", model_version)],
+    }
+    monkeypatch.setattr(worker_module, "get_model_version_infos", lambda: report)
+    ref = worker._cache_tracker_ref
+    await WorkerActor._record_model_versions_best_effort(worker, ref)
+    ref.record_model_version.assert_awaited_once_with(report, worker.address)
+    await assert_blocked()
+
+    assert (output / "weights").read_text(encoding="utf-8") == "qwen"
+    assert (model_name, "LLM", model_version, str(output)) in cache_locations(
+        tracker, worker.address
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("late_worker", [False, True])
 async def test_cache_delete_freezes_selected_workers(
@@ -141,11 +220,7 @@ async def test_cache_delete_freezes_selected_workers(
         return removed
 
     first.confirm_and_remove_model.side_effect = remove_first
-    if late_worker:
-        assert await supervisor.confirm_and_remove_model("shared") is True
-    else:
-        with pytest.raises(ValueError, match="ownership.*changed on b"):
-            await supervisor.confirm_and_remove_model("shared")
+    assert await supervisor.confirm_and_remove_model("shared") is late_worker
     assert not a.exists()
     assert not cache_locations(tracker, "a")
     assert b.read_text(encoding="utf-8") == "b"
