@@ -684,36 +684,41 @@ class ChunkedPrefillEngine:
 
         Safe to run from a worker thread: the scheduler uses it to tokenize
         waiting requests while the GPU is busy (lower TTFT under load) and to
-        rank admission by prefix-cache hits.
+        rank admission by prefix-cache hits.  A failing template/processor is
+        recorded as a terminal error on that request only, so it cannot poison
+        its neighbours in a later admission step.
         """
         if not self.supported:
             return
-        pending = [
-            req
-            for req in req_list
-            if req.is_prefill
-            and not req.stopped
-            and not req.extra_kwargs.get("chunk_prompt_tokens")
-        ]
-        if not pending:
-            return
-        self._model_obj.prepare_batch_inference(pending)
-        alive = [req for req in pending if not req.stopped]
-        if not alive:
-            return
-        missing = [
-            req for req in alive if not req.extra_kwargs.get("chunk_prompt_tokens")
-        ]
-        if missing:
-            prompts = [
-                req.full_prompt if req.full_prompt is not None else req.prompt
-                for req in missing
-            ]
-            token_ids_list = self._model_obj.build_prompt_token_ids(prompts, missing)
-            for req, token_ids in zip(missing, token_ids_list):
-                req.extra_kwargs["chunk_prompt_tokens"] = [
-                    int(token) for token in token_ids
-                ]
+        for req in req_list:
+            if (
+                not req.is_prefill
+                or req.stopped
+                or req.extra_kwargs.get("chunk_prompt_tokens")
+            ):
+                continue
+            try:
+                self._model_obj.prepare_batch_inference([req])
+                if req.stopped:
+                    continue
+                if not req.extra_kwargs.get("chunk_prompt_tokens"):
+                    prompt = (
+                        req.full_prompt if req.full_prompt is not None else req.prompt
+                    )
+                    token_ids = self._model_obj.build_prompt_token_ids([prompt], [req])[
+                        0
+                    ]
+                    req.extra_kwargs["chunk_prompt_tokens"] = [
+                        int(token) for token in token_ids
+                    ]
+            except Exception as e:
+                logger.warning(
+                    "Prompt preparation failed for request %s: %s",
+                    req.request_id,
+                    e,
+                )
+                req.stopped = True
+                req.error_msg = str(e)
 
     def prefix_match_length(self, tokens: Sequence[int]) -> int:
         """Length of the cached prompt prefix that ``tokens`` can reuse."""
@@ -743,7 +748,27 @@ class ChunkedPrefillEngine:
         ]
         if not pending:
             return
-        self._model_obj.prepare_batch_inference(pending)
+        # Requests prepared on the worker thread already carry their token ids
+        # (and their rendered prompt/tools); do not render them a second time
+        # on the scheduler loop.
+        unprepared = [
+            req for req in pending if not req.extra_kwargs.get("chunk_prompt_tokens")
+        ]
+        if unprepared:
+            try:
+                self._model_obj.prepare_batch_inference(unprepared)
+            except Exception as e:
+                # Isolate a failing prompt so its neighbours in the same
+                # admission step still make progress.
+                logger.warning("Batch prompt preparation failed: %s", e)
+                for req in unprepared:
+                    if req.stopped:
+                        continue
+                    try:
+                        self._model_obj.prepare_batch_inference([req])
+                    except Exception as req_exc:
+                        req.stopped = True
+                        req.error_msg = str(req_exc)
         alive = [req for req in pending if not req.stopped]
         if not alive:
             return
@@ -755,11 +780,33 @@ class ChunkedPrefillEngine:
                 req.full_prompt if req.full_prompt is not None else req.prompt
                 for req in missing
             ]
-            token_ids_list = self._model_obj.build_prompt_token_ids(prompts, missing)
-            for req, token_ids in zip(missing, token_ids_list):
-                req.extra_kwargs["chunk_prompt_tokens"] = [
-                    int(token) for token in token_ids
-                ]
+            try:
+                token_ids_list = self._model_obj.build_prompt_token_ids(
+                    prompts, missing
+                )
+            except Exception as e:
+                logger.warning("Batch prompt tokenization failed: %s", e)
+                token_ids_list = None
+            if token_ids_list is None:
+                for req, prompt in zip(missing, prompts):
+                    try:
+                        token_ids = self._model_obj.build_prompt_token_ids(
+                            [prompt], [req]
+                        )[0]
+                        req.extra_kwargs["chunk_prompt_tokens"] = [
+                            int(token) for token in token_ids
+                        ]
+                    except Exception as req_exc:
+                        req.stopped = True
+                        req.error_msg = str(req_exc)
+            else:
+                for req, token_ids in zip(missing, token_ids_list):
+                    req.extra_kwargs["chunk_prompt_tokens"] = [
+                        int(token) for token in token_ids
+                    ]
+        alive = [req for req in pending if not req.stopped]
+        if not alive:
+            return
         context_len = self._model_obj.get_context_len()
         for req in alive:
             try:
