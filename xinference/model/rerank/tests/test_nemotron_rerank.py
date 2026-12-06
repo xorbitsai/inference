@@ -774,20 +774,31 @@ def test_nvfp4_transformers_minimum_in_discovery_and_load(
     ],
 )
 @pytest.mark.parametrize(
-    "torch_version,vision_version,required_torch,message",
+    "overrides,companion_requirements,message",
     [
-        ("2.7.1", "0.22.1", "2.7.1", "requires torch>=2.8.0"),
-        ("2.8.0", "0.22.1", "2.7.1", "requires torchvision>=0.23.0"),
-        ("2.8.0", "0.24.0", "2.9.0", "requires matching Torch and torchvision"),
+        ({"torch": "2.7.1"}, {}, "requires torch>=2.8.0"),
+        ({"torchvision": "0.22.1"}, {}, "requires torchvision>=0.23.0"),
+        ({"torchaudio": "2.7.1"}, {}, "requires torchaudio>=2.8.0"),
+        (
+            {"torchvision": "0.24.0"},
+            {"torchvision": ["torch==2.9.0"]},
+            "requires matching Torch and torchvision",
+        ),
+        (
+            {"torchaudio": "2.9.0"},
+            {"torchaudio": ["torch==2.9.0"]},
+            "requires matching Torch and torchaudio",
+        ),
     ],
 )
 def test_bf16_rejects_an_incompatible_torch_stack(
-    monkeypatch, engine, cls, torch_version, vision_version, required_torch, message
+    monkeypatch, engine, cls, overrides, companion_requirements, message
 ):
     model = make_model(cls, "Nemotron-3.5-Rerank-1B-BF16")
-    installed = {"torch": torch_version, "torchvision": vision_version}
+    installed = {"torch": "2.8.0", "torchvision": "0.23.0", "torchaudio": "2.8.0"}
+    installed.update(overrides)
     monkeypatch.setattr(nemotron, "version", lambda name: installed.get(name, "99.0.0"))
-    monkeypatch.setattr(nemotron, "requires", lambda _: [f"torch=={required_torch}"])
+    monkeypatch.setattr(nemotron, "requires", companion_requirements.get)
     monkeypatch.setattr(nemotron, "virtual_env_allows_missing_engine", lambda: False)
     result = nemotron.check_nemotron_dependencies(engine, model.model_family.model_name)
     assert result[0] is False
@@ -801,12 +812,10 @@ def test_sentence_transformers_load_keeps_raw_scores(monkeypatch):
     from xinference.model import utils
 
     monkeypatch.setattr(utils, "neutralize_broken_torchcodec", lambda: None)
-    actual_version = nemotron.version
-    installed = {"transformers": "5.20.0", "sentence-transformers": "6.1.0"}
+    validate = Mock()
     monkeypatch.setattr(
-        nemotron,
-        "version",
-        lambda name: installed[name] if name in installed else actual_version(name),
+        "xinference.model.rerank.sentence_transformers.core.validate_nemotron_dependencies",
+        validate,
     )
     constructor = Mock()
     module = ModuleType("sentence_transformers")
@@ -816,6 +825,7 @@ def test_sentence_transformers_load_keeps_raw_scores(monkeypatch):
     model = make_model(SentenceTransformerRerankModel)
     model._kwargs = {"enable_flash_attn": True}
     model.load()
+    validate.assert_called_once_with("sentence_transformers", MODEL)
     arguments = constructor.call_args.kwargs
     assert arguments["trust_remote_code"] is True
     assert isinstance(arguments["activation_fn"], torch.nn.Identity)
@@ -874,22 +884,20 @@ def test_native_transformers_does_not_claim_unrelated_models():
 
 
 def test_native_load_uses_sequence_classification_and_trust_policy(monkeypatch):
-    import transformers
-
-    actual_version = nemotron.version
+    validate = Mock()
     monkeypatch.setattr(
-        nemotron,
-        "version",
-        lambda name: "5.20.0" if name == "transformers" else actual_version(name),
+        "xinference.model.rerank.transformers.core.validate_nemotron_dependencies",
+        validate,
     )
     model = make_model(NemotronTransformersRerankModel)
     processor = Mock()
     loader = Mock()
-    monkeypatch.setattr(transformers.AutoProcessor, "from_pretrained", processor)
-    monkeypatch.setattr(
-        transformers.AutoModelForSequenceClassification, "from_pretrained", loader
-    )
+    module = ModuleType("transformers")
+    module.AutoProcessor = SimpleNamespace(from_pretrained=processor)
+    module.AutoModelForSequenceClassification = SimpleNamespace(from_pretrained=loader)
+    monkeypatch.setitem(sys.modules, "transformers", module)
     model.load()
+    validate.assert_called_once_with("transformers", MODEL)
     processor.assert_called_once_with("/unused")
     assert loader.call_args.kwargs["trust_remote_code"] is True
     assert loader.call_args.kwargs["device_map"] == "cpu"

@@ -33,7 +33,7 @@
         }
       }
     ],
-    "updated_at": 1796567646,
+    "updated_at": 1796568520,
     "featured": false,
     "virtualenv": {
       "packages": [
@@ -47,6 +47,8 @@
         "torch>=2.8.0 ; #engine# == \"transformers\"",
         "torchvision>=0.23.0 ; #engine# == \"sentence_transformers\"",
         "torchvision>=0.23.0 ; #engine# == \"transformers\"",
+        "torchaudio>=2.8.0 ; #engine# == \"sentence_transformers\"",
+        "torchaudio>=2.8.0 ; #engine# == \"transformers\"",
         "vllm==0.32.0 ; #engine# == \"vllm\"",
         "transformers==5.19.0 ; #engine# == \"vllm\"",
         "#system_numpy# ; #engine# == \"vllm\""

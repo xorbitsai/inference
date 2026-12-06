@@ -59,6 +59,7 @@ def check_nemotron_dependencies(
         requirements = [
             ("torch", "2.8.0"),
             ("torchvision", "0.23.0"),
+            ("torchaudio", "2.8.0"),
             ("transformers", "5.20.0"),
         ]
     if engine == "sentence_transformers":
@@ -69,6 +70,9 @@ def check_nemotron_dependencies(
         try:
             installed[package] = Version(version(package))
         except PackageNotFoundError:
+            # Transformers can run without torchaudio, but imports it if present.
+            if package == "torchaudio":
+                continue
             return False, f"Nemotron reranker requires {package}>={minimum}"
         if installed[package] < Version(minimum):
             return (
@@ -76,8 +80,10 @@ def check_nemotron_dependencies(
                 f"Nemotron reranker requires {package}>={minimum}, "
                 f"current: {installed[package]}",
             )
-    if "torchvision" in installed:
-        for dependency in requires("torchvision") or []:
+    for companion in ("torchvision", "torchaudio"):
+        if companion not in installed:
+            continue
+        for dependency in requires(companion) or []:
             requirement = Requirement(dependency)
             if (
                 requirement.name.lower() == "torch"
@@ -86,11 +92,11 @@ def check_nemotron_dependencies(
             ):
                 return (
                     False,
-                    "Nemotron reranker requires matching Torch and torchvision: "
-                    f"torchvision {installed['torchvision']} requires {requirement}, "
+                    f"Nemotron reranker requires matching Torch and {companion}: "
+                    f"{companion} {installed[companion]} requires {requirement}, "
                     f"current torch: {installed['torch']}",
                 )
-    for package, _ in requirements:
+    for package in installed:
         result = check_dependency_available(package.replace("-", "_"), package)
         if result is not True:
             return result

@@ -3117,7 +3117,11 @@ def test_prepare_nemotron_rerank_bf16_upgrades_old_torch_stack(
     family = match_rerank(model_name, download_hub="huggingface")
     manager = DummyVirtualEnvManager()
     manager.env_path = str(tmp_path / "venv")
-    installed = {"torch": "2.7.1+cu128", "torchvision": "0.22.1+cu128"}
+    installed = {
+        "torch": "2.7.1+cu128",
+        "torchvision": "0.22.1+cu128",
+        "torchaudio": "2.7.1+cu128",
+    }
     real_version = metadata.version
     monkeypatch.setattr(
         metadata,
@@ -3135,8 +3139,10 @@ def test_prepare_nemotron_rerank_bf16_upgrades_old_torch_stack(
     assert "transformers==5.20.0" in packages
     assert "torch>=2.8.0" in packages
     assert "torchvision>=0.23.0" in packages
+    assert "torchaudio>=2.8.0" in packages
     assert "#system_torch#" not in packages
     assert "#system_torchvision#" not in packages
+    assert "#system_torchaudio#" not in packages
 
 
 @pytest.mark.parametrize(
