@@ -291,9 +291,12 @@ def resolve_pd_block_size(configs: List[ReplicaConfig], kwargs: Dict[str, Any]) 
     leave the other role on the engine default. Resolve it once here: share a
     single explicit size with every replica and reject conflicting sizes.
     """
+    default_size = kwargs.get("block_size")
     sizes = []
     for cfg in configs:
-        size = cfg.engine_config.get("block_size", kwargs.get("block_size"))
+        size = cfg.engine_config.get("block_size")
+        if size is None:
+            size = default_size
         if size is not None and size not in sizes:
             sizes.append(size)
     if len(sizes) > 1:
@@ -303,3 +306,5 @@ def resolve_pd_block_size(configs: List[ReplicaConfig], kwargs: Dict[str, Any]) 
         )
     if sizes:
         kwargs["block_size"] = sizes[0]
+    else:
+        kwargs.pop("block_size", None)

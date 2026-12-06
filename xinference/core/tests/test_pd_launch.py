@@ -907,12 +907,16 @@ async def test_nixl_launch_skips_xavier_collectives(launch_runtime):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("transport", ["xavier", "nixl"])
 @pytest.mark.parametrize("role_index", [0, 1])
+@pytest.mark.parametrize(
+    "other_config", [{}, {"block_size": None}], ids=["omitted", "null"]
+)
 async def test_one_role_block_size_reaches_every_vllm_pd_replica(
-    launch_runtime, transport, role_index
+    launch_runtime, transport, role_index, other_config
 ):
     supervisor, workers, _, _ = launch_runtime
     kwargs = launch_kwargs()
     kwargs["replica_config"][role_index].engine_config = {"block_size": 16}
+    kwargs["replica_config"][1 - role_index].engine_config = dict(other_config)
     await supervisor.launch_builtin_model(
         **kwargs, vllm_transfer_backend_type=transport
     )
@@ -928,9 +932,13 @@ async def test_one_role_block_size_reaches_every_vllm_pd_replica(
     "launch_options,engine_configs,expected",
     [
         ({}, [{}, {}], None),
+        ({}, [{"block_size": None}, {}], None),
+        ({"block_size": None}, [{"block_size": None}, {"block_size": None}], None),
         ({}, [{"block_size": 32}, {"block_size": 32}], 32),
         ({"block_size": 32}, [{}, {}], 32),
         ({"block_size": 32}, [{"block_size": 32}, {}], 32),
+        ({"block_size": 32}, [{"block_size": None}, {"block_size": None}], 32),
+        ({"block_size": 32}, [{"block_size": 64}, {"block_size": 64}], 64),
     ],
 )
 async def test_vllm_pd_replicas_share_block_size(
@@ -945,7 +953,10 @@ async def test_vllm_pd_replicas_share_block_size(
     )
     for worker in workers:
         launch = worker.launch_builtin_model.call_args.kwargs
-        assert launch.get("block_size") == expected
+        if expected is None:
+            assert "block_size" not in launch
+        else:
+            assert launch["block_size"] == expected
 
 
 @pytest.mark.asyncio
@@ -956,6 +967,8 @@ async def test_vllm_pd_replicas_share_block_size(
         ({}, [{"block_size": 16}, {"block_size": 32}]),
         ({"block_size": 32}, [{"block_size": 16}, {}]),
         ({"block_size": 32}, [{}, {"block_size": 16}]),
+        ({"block_size": 32}, [{"block_size": 16}, {"block_size": None}]),
+        ({"block_size": 32}, [{"block_size": None}, {"block_size": 16}]),
     ],
 )
 async def test_conflicting_vllm_pd_block_sizes_fail_before_launch(
