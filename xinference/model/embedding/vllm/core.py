@@ -18,7 +18,10 @@ import logging
 import os
 import uuid
 from contextlib import nullcontext
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union, cast
+from typing import Any, Dict, List, Optional, Tuple, Union, cast
+
+from jinja2.exceptions import TemplateError
+from urllib3.exceptions import HTTPError
 
 from ....core.exceptions import InvalidModelRequestError
 from ....core.replica_load import EngineLoad
@@ -27,6 +30,7 @@ from ....types import Embedding, EmbeddingData, EmbeddingUsage
 from ....utils import dependency_import_guard, dependency_import_message
 from ...batch import BatchMixin
 from ...llm.context_length import ContextLengthExceeded, classify_vllm_context_error
+from ...llm.media import materialize_messages_media, media_workspace
 from ...utils import check_dependency_available
 from ...vllm_load import VLLMPoolingLoad
 from ..core import EmbeddingModel, EmbeddingModelFamilyV2, EmbeddingSpecV1
@@ -35,17 +39,24 @@ from ..embeddinggemma2 import MODEL_NAME as EMBEDDINGGEMMA2_MODEL_NAME
 from ..embeddinggemma2 import load_prompts
 from ..embeddinggemma2 import normalize_inputs as normalize_embeddinggemma2_inputs
 from ..embeddinggemma2 import resolve_dtype, validate_dimensions
+from ..multimodal import EmbeddingInput, normalize_embedding_inputs
 from ..openembed import (
     is_openembed_model,
     load_openembed_image,
     normalize_openembed_messages,
     truncate_openembed_input,
 )
+from ..ovis_vl import is_ovis_vl_model, validate_ovis_dimensions
 from ..wemm import WeMMInput, is_wemm_model, normalize_wemm_inputs
-from .chat import build_chat_embedding_inputs, load_embedding_chat_template
+from .chat import (
+    build_chat_embedding_inputs,
+    load_chat_media,
+    load_embedding_chat_template,
+)
 
 logger = logging.getLogger(__name__)
 OPENEMBED_MIN_VLLM_VERSION = "0.34.0"
+_OVIS_VL_MIN_VLLM = "0.34.0"
 SUPPORTED_MODELS_PREFIXES = [
     "bge",
     "gte",
@@ -94,6 +105,7 @@ class VLLMEmbeddingModel(EmbeddingModel, BatchMixin):
         self._kwargs.pop("batch_size", None)
         self._kwargs.pop("batch_interval", None)
         is_openembed = is_openembed_model(self.model_family.model_name)
+        is_ovis = is_ovis_vl_model(self.model_family.model_name)
 
         if self.model_family.model_name in {
             "Qwen3-Embedding-0.6B",
@@ -120,6 +132,7 @@ class VLLMEmbeddingModel(EmbeddingModel, BatchMixin):
             and self.model_family.model_name != EMBEDDINGGEMMA2_MODEL_NAME
             and not is_wemm_model(self.model_family.model_name)
             and not is_openembed
+            and not is_ovis
             and not self.model_family.model_name.startswith("Qwen3-VL-Embedding")
         )
         if load is not None and not native:
@@ -174,6 +187,12 @@ class VLLMEmbeddingModel(EmbeddingModel, BatchMixin):
                 limits = json.loads(limits)
             self._kwargs["limit_mm_per_prompt"] = {**limits, "video": 0}
             self._model = LLM(model=self._model_path, runner="pooling", **self._kwargs)
+        elif is_ovis:
+            if engine_version < Version(_OVIS_VL_MIN_VLLM):
+                raise ValueError(
+                    f"Ovis-VL-Embedding requires vLLM>={_OVIS_VL_MIN_VLLM}"
+                )
+            self._load_ovis_vl(LLM)
         elif is_wemm_model(self.model_family.model_name):
             if engine_version < Version("0.27.0"):
                 raise ValueError("WeMM-Embedding requires vLLM>=0.27.0")
@@ -212,6 +231,41 @@ class VLLMEmbeddingModel(EmbeddingModel, BatchMixin):
         if load is not None and not native:
             load.configure_sync(self._model)
 
+    def _load_ovis_vl(self, llm_cls):
+        from vllm.config import PoolerConfig
+
+        # The top-level repository contains Sentence Transformers metadata.
+        # The base model, its tokenizer and the embedding template live here.
+        model_path = os.path.join(self._model_path, "model")
+        with open(
+            os.path.join(model_path, "sentence_bert_config.json"), encoding="utf-8"
+        ) as config_file:
+            config = json.load(config_file)
+        self._chat_template = config["processing_kwargs"]["chat_template"][
+            "chat_template"
+        ]
+        with open(
+            os.path.join(self._model_path, "config_sentence_transformers.json"),
+            encoding="utf-8",
+        ) as config_file:
+            config = json.load(config_file)
+        self._prompts = config["prompts"]
+        self._default_prompt_name = config["default_prompt_name"]
+
+        self._kwargs.setdefault("gpu_memory_utilization", 0.6)
+        self._kwargs.setdefault(
+            "max_model_len", min(self.model_family.max_tokens, 16384)
+        )
+        # The checkpoint's video limits produce a dummy profile much larger
+        # than the serving context.
+        self._kwargs.setdefault("skip_mm_profiling", True)
+        self._kwargs.update(
+            runner="pooling",
+            convert="embed",
+            pooler_config=PoolerConfig(seq_pooling_type="LAST", use_activation=True),
+        )
+        self._model = llm_cls(model=model_path, **self._kwargs)
+
     def enable_engine_load_reporting(self) -> None:
         self._pooling_load = VLLMPoolingLoad()
 
@@ -238,6 +292,7 @@ class VLLMEmbeddingModel(EmbeddingModel, BatchMixin):
         normalize_embedding = kwargs.get("normalize_embedding", True)
         dimensions = kwargs.get("dimensions", None)
         is_openembed = is_openembed_model(self.model_family.model_name)
+        is_ovis = is_ovis_vl_model(self.model_family.model_name)
         if self.model_family.model_name == EMBEDDINGGEMMA2_MODEL_NAME:
             normalize_embedding = kwargs.get(
                 "normalize_embeddings", normalize_embedding
@@ -258,6 +313,15 @@ class VLLMEmbeddingModel(EmbeddingModel, BatchMixin):
             # vLLM's dimensions parameter is reserved for Matryoshka models.
             dimensions = None
             normalize_embedding = True
+        elif is_ovis:
+            validate_ovis_dimensions(dimensions, self.model_family.dimensions)
+            if kwargs.get("return_sparse", False):
+                raise InvalidModelRequestError(
+                    "Ovis-VL-Embedding does not support sparse embeddings."
+                )
+            # An explicit native dimension is a no-op for non-Matryoshka models.
+            dimensions = None
+            normalize_embedding = True
 
         assert self._model is not None
 
@@ -266,6 +330,7 @@ class VLLMEmbeddingModel(EmbeddingModel, BatchMixin):
             self._context_length is not None
             and not is_wemm_model(self.model_family.model_name)
             and not is_openembed
+            and not is_ovis
             and self.model_family.model_name != EMBEDDINGGEMMA2_MODEL_NAME
         ):
             truncated_sentences = []
@@ -336,6 +401,8 @@ class VLLMEmbeddingModel(EmbeddingModel, BatchMixin):
             outputs = self._embed_openembed(
                 sentences, pool_params, kwargs.get("prompt")
             )
+        elif is_ovis_vl_model(self.model_family.model_name):
+            outputs = self._embed_ovis_vl(sentences, pool_params, **kwargs)
         elif is_wemm_model(self.model_family.model_name):
             outputs = self._embed_wemm(sentences, pool_params)
         elif self.model_family.model_name.startswith("Qwen3-VL-Embedding"):
@@ -552,28 +619,82 @@ class VLLMEmbeddingModel(EmbeddingModel, BatchMixin):
         assert self._model is not None
         assert self._chat_template is not None
 
-        def load_media(value: Any, modality: str, fetch: Callable[[str], Any]) -> Any:
-            if not isinstance(value, str):
-                return value
-            if not value.startswith(("http://", "https://", "data:", "file://")):
-                path = os.path.abspath(value)
-                if not os.path.exists(path):
-                    raise FileNotFoundError(
-                        f"WeMM-Embedding {modality} not found: {path}"
-                    )
-                value = f"file://{path}"
-            return fetch(value)
-
         prompts = build_chat_embedding_inputs(
             messages_batch,
             self._tokenizer,
             self._chat_template,
             {
-                "image": lambda value: load_media(value, "image", fetch_image),
-                "video": lambda value: load_media(value, "video", fetch_video),
+                "image": lambda value: load_chat_media(
+                    value, "image", fetch_image, model_label="WeMM-Embedding"
+                ),
+                "video": lambda value: load_chat_media(
+                    value, "video", fetch_video, model_label="WeMM-Embedding"
+                ),
             },
         )
         return self._embed_sync(prompts, pooling_params=pool_params)
+
+    def _embed_ovis_vl(self, inputs: EmbeddingInput, pool_params, **kwargs):
+        from vllm.multimodal.utils import fetch_image, fetch_video
+
+        assert self._model is not None
+        assert self._chat_template is not None
+
+        prompt = kwargs.get("prompt")
+        if prompt is None:
+            prompt_name = kwargs.get("prompt_name") or self._default_prompt_name
+            if not isinstance(prompt_name, str) or prompt_name not in self._prompts:
+                raise InvalidModelRequestError(
+                    f"Unknown Ovis-VL-Embedding prompt name: {prompt_name!r}"
+                )
+            prompt = self._prompts[prompt_name]
+        if not isinstance(prompt, str):
+            raise InvalidModelRequestError("Ovis-VL-Embedding prompt must be a string.")
+
+        def load_video(url: str) -> Any:
+            # Decode all frames so the checkpoint's processor can sample at
+            # its configured FPS.
+            return fetch_video(url, video_io_kwargs={"num_frames": -1})
+
+        try:
+            messages_batch = normalize_embedding_inputs(
+                inputs, model_name=self.model_family.model_name
+            )
+            if prompt:
+                instruction = {
+                    "role": "system",
+                    "content": [{"type": "text", "text": prompt}],
+                }
+                messages_batch = [
+                    [instruction, *messages] for messages in messages_batch
+                ]
+            with media_workspace() as workspace:
+                for messages in messages_batch:
+                    materialize_messages_media(messages, workspace)
+                vllm_inputs = build_chat_embedding_inputs(
+                    messages_batch,
+                    self._tokenizer,
+                    self._chat_template,
+                    {
+                        "image": lambda value: load_chat_media(
+                            value, "image", fetch_image, model_label="Ovis-VL-Embedding"
+                        ),
+                        "video": lambda value: load_chat_media(
+                            value, "video", load_video, model_label="Ovis-VL-Embedding"
+                        ),
+                    },
+                    # An iterable MediaWithBytes must stay wrapped to preserve
+                    # the sampled video's metadata in vLLM.
+                    batched_modalities=("video",),
+                )
+        except (HTTPError, OSError, TemplateError, TypeError, ValueError) as exc:
+            raise InvalidModelRequestError(
+                f"Ovis-VL-Embedding could not process the input: {exc}"
+            ) from exc
+        for item in vllm_inputs:
+            if "video" in item.get("multi_modal_data", {}):
+                item["mm_processor_kwargs"] = {"do_sample_frames": True}
+        return self._embed_sync(vllm_inputs, pooling_params=pool_params)
 
     def _embed_vl(
         self, inputs: Union[str, List[str], Dict[str, Any], List[Dict[str, Any]]]
@@ -709,8 +830,11 @@ class VLLMEmbeddingModel(EmbeddingModel, BatchMixin):
             return cls._check_embeddinggemma2_support()
         required_vllm_version = None
         is_openembed = is_openembed_model(model_family.model_name)
+        is_ovis = is_ovis_vl_model(model_family.model_name)
         if is_openembed:
             required_vllm_version = OPENEMBED_MIN_VLLM_VERSION
+        elif is_ovis:
+            required_vllm_version = _OVIS_VL_MIN_VLLM
         elif is_wemm_model(model_family.model_name):
             required_vllm_version = "0.27.0"
         elif model_family.model_name.startswith("Qwen3-VL-Embedding"):
@@ -742,7 +866,7 @@ class VLLMEmbeddingModel(EmbeddingModel, BatchMixin):
         if model_spec.model_format not in ["pytorch"]:
             return False, "vLLM embedding engine only supports pytorch format"
         prefix = model_family.model_name.split("-", 1)[0]
-        if prefix not in SUPPORTED_MODELS_PREFIXES and not is_openembed:
+        if prefix not in SUPPORTED_MODELS_PREFIXES and not (is_openembed or is_ovis):
             return (
                 False,
                 f"Model family {model_family.model_name} is not in the supported model prefix list for vLLM embeddings",
