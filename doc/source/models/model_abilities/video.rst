@@ -46,8 +46,12 @@ with HTTP 400 before generation starts.
 
     {"model": "<MODEL_UID>", "prompt": "a cat", "kwargs": "{\"response_format\": \"url\"}"}
 
-A ``seed`` in ``kwargs`` must be ``-1`` (a random seed) or an integer from 0 to
-2147483647. Other values are rejected with HTTP 400 before generation starts.
+For LTX-2.5 and LTX-2.5-Dev, a ``seed`` in ``kwargs`` can be any integer from
+``-(2**63)`` to ``2**64 - 1``, and ``-1`` is a fixed seed rather than a random
+one. For the other ``diffusers`` video models, including MiniMax-H3 and
+Phai-M1, and for the native MiniMax-H3 engines, a ``seed`` must be ``-1`` (a
+random seed) or an integer from 0 to 2147483647. Other values are rejected with
+HTTP 400 before generation starts.
 
 Supported models
 -------------------
