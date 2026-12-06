@@ -94,6 +94,9 @@ def register_non_default_model(*architectures: str):
 
 class PytorchModel(LLM):
     allow_batch = True
+    # Multimodal models set this to True: their regular path is direct chat, so
+    # batching is only enabled when the chunked prefill engine works.
+    _require_chunked_batching = False
 
     def __init__(
         self,
@@ -110,6 +113,9 @@ class PytorchModel(LLM):
         )
         self._context_length: Optional[int] = None
         self._peft_model = peft_model
+        self._batch_scheduler: Optional[Any] = None
+        self._chunked_engine = None
+        self._chunked_runner = None
 
     def _sanitize_model_config(
         self, pytorch_model_config: Optional[PytorchModelConfig]
@@ -408,12 +414,47 @@ class PytorchModel(LLM):
         logger.debug(f"Model Memory: {self._model.get_memory_footprint()}")
 
         # Initialize batch scheduler if batching is enabled
-        self._batch_scheduler = None
-        if self._should_use_batching():
-            from ...scheduler.batch import BatchScheduler
+        self._init_batch_scheduler()
+        # Note: scheduler will be started when first request comes in
 
-            self._batch_scheduler = BatchScheduler(self)
-            # Note: scheduler will be started when first request comes in
+    def _init_batch_scheduler(self):
+        """Create the continuous batching scheduler for this model.
+
+        Models with a supported cache layout use chunked prefills; the others
+        keep the regular step batching.  Multimodal models only batch when the
+        chunked path is available, because their regular path is direct chat.
+        """
+        self._batch_scheduler = None
+        self._chunked_engine = None
+        if not self._should_use_batching():
+            return
+        engine = self._create_chunked_engine()
+        if engine is not None:
+            from ...scheduler.chunked import ChunkedPrefillScheduler
+
+            self._chunked_engine = engine
+            self._batch_scheduler = ChunkedPrefillScheduler(self)
+            return
+        if getattr(self, "_require_chunked_batching", False):
+            return
+        from ...scheduler.batch import BatchScheduler
+
+        self._batch_scheduler = BatchScheduler(self)
+
+    def _create_chunked_engine(self):
+        from .chunked_prefill import ChunkedPrefillEngine, extract_engine_config
+
+        try:
+            engine = ChunkedPrefillEngine(
+                self, extract_engine_config(self._pytorch_model_config)
+            )
+            if engine.probe():
+                return engine
+        except Exception as e:  # pragma: no cover - defensive
+            logger.warning(
+                "Could not initialise chunked prefill for %s: %s", self.model_uid, e
+            )
+        return None
 
     def _should_use_batching(self) -> bool:
         """Check if this model should use batch scheduling"""
@@ -576,6 +617,99 @@ class PytorchModel(LLM):
         if "generate" not in llm_family.model_ability:
             return False, "Transformers engine requires generate ability"
         return True
+
+    # ------------------------------------------------------------------
+    # Chunked prefill hooks
+    # ------------------------------------------------------------------
+    def build_prompt_token_ids(
+        self, prompts: List, req_list: List[InferenceRequest]
+    ) -> List[List[int]]:
+        """Tokenize prompts for the chunked prefill path.
+
+        Custom transformer implementations that already override
+        ``build_prefill_inputs`` / ``build_prefill_kwargs`` need to override
+        this hook with the same tokenization, otherwise the model keeps the
+        previous batching implementation.
+        """
+        assert isinstance(prompts[0], str)
+        inputs = self._tokenizer(list(prompts), padding=False).input_ids
+        return [list(token_ids) for token_ids in inputs]
+
+    def chunked_prefill_capabilities(self) -> Optional[Dict[str, Any]]:
+        engine = self._chunked_engine
+        return engine.capabilities() if engine is not None else None
+
+    def chunked_prefill_configured(self) -> bool:
+        return self._chunked_engine is not None
+
+    def prefetch_chunked_requests(self, req_list: List[InferenceRequest]) -> None:
+        if self._chunked_engine is not None:
+            self._chunked_engine.prefetch_requests(req_list)
+
+    def chunked_prefix_match_length(self, tokens) -> int:
+        if self._chunked_engine is None:
+            return 0
+        return self._chunked_engine.prefix_match_length(tokens)
+
+    def prepare_chunked_requests(self, req_list: List[InferenceRequest]) -> None:
+        if self._chunked_engine is not None:
+            self._chunked_engine.prepare_requests(req_list)
+
+    def chunked_forward(self, specs: List[Tuple[InferenceRequest, int]]):
+        if self._chunked_engine is None:  # pragma: no cover - defensive
+            raise RuntimeError("chunked prefill engine is not initialised")
+        return self._chunked_engine.run_batch(specs)
+
+    def chunked_launch(self, specs: List[Tuple[InferenceRequest, int]]):
+        if self._chunked_engine is None:  # pragma: no cover - defensive
+            raise RuntimeError("chunked prefill engine is not initialised")
+        return self._chunked_engine.launch_batch(specs)
+
+    def chunked_finish(self, pending):
+        if self._chunked_engine is None:  # pragma: no cover - defensive
+            raise RuntimeError("chunked prefill engine is not initialised")
+        return self._chunked_engine.finish_batch(pending)
+
+    def free_chunked_request(self, req: InferenceRequest) -> None:
+        if self._chunked_engine is not None:
+            self._chunked_engine.free_request(req)
+
+    def chunked_prefill_remaining(self, req: InferenceRequest) -> int:
+        if self._chunked_engine is None:  # pragma: no cover - defensive
+            return 0
+        return self._chunked_engine.remaining_prefill_tokens(req)
+
+    def chunked_request_cache_length(self, req: InferenceRequest) -> int:
+        if self._chunked_engine is None:  # pragma: no cover - defensive
+            return 0
+        return self._chunked_engine.request_cache_length(req)
+
+    def chunked_cache_memory_bytes(self) -> int:
+        if self._chunked_engine is None:
+            return 0
+        return self._chunked_engine.cache_memory_bytes()
+
+    def chunked_peak_cache_memory_bytes(self) -> int:
+        if self._chunked_engine is None:
+            return 0
+        return self._chunked_engine.peak_cache_memory_bytes()
+
+    def chunked_prefill_stats(self) -> Dict[str, float]:
+        stats: Dict[str, float] = {}
+        if self._chunked_engine is not None:
+            stats.update(self._chunked_engine.stats())
+            stats["peak_cache_memory_bytes"] = float(
+                self.chunked_peak_cache_memory_bytes()
+            )
+        if self._batch_scheduler is not None and hasattr(
+            self._batch_scheduler, "stats"
+        ):
+            stats.update(self._batch_scheduler.stats())
+        return stats
+
+    def clear_chunked_requests(self) -> None:
+        if self._chunked_engine is not None:
+            self._chunked_engine.reset()
 
     def build_prefill_attention_mask(
         self, batch_size: int, seq_length: int, reqs: List[InferenceRequest]

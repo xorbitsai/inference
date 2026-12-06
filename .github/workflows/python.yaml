@@ -716,6 +716,7 @@ jobs:
             xinference/model/llm/llama_cpp/tests/test_gguf.py
             xinference/model/llm/tests/test_cache_download_lock.py
             xinference/model/llm/tests/test_media.py
+            xinference/model/llm/transformers/tests/test_chunked_prefill.py
             xinference/model/rerank/tests/test_instinct.py
             xinference/model/tests/test_custom_registry.py
             xinference/model/tests/test_llmman.py
