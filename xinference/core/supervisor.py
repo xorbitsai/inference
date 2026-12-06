@@ -10063,6 +10063,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             )
             return ret
 
+        if len(self._worker_address_to_worker) > 1:
+            await self._cache_tracker_ref.get_deletion_paths(
+                model_version, list(self._worker_address_to_worker)
+            )
         for worker in self._worker_address_to_worker.values():
             path = await worker.list_deletable_models(model_version=model_version)
             ret.extend(path)
@@ -10086,6 +10090,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 model_version=model_version,
             )
             return ret
+        if len(self._worker_address_to_worker) > 1:
+            await self._cache_tracker_ref.get_deletion_paths(
+                model_version, list(self._worker_address_to_worker)
+            )
         ret = True
         for worker in self._worker_address_to_worker.values():
             # Await every worker: a failure on one must not skip the rest.

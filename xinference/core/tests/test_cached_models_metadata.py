@@ -23,6 +23,7 @@ import pytest
 
 from ..._model_catalog import model_package_name
 from .. import worker as worker_module
+from ..cache_metadata import get_model_version_infos
 from ..worker import WorkerActor
 
 
@@ -505,6 +506,111 @@ def model_version_catalog(monkeypatch):
     return {
         category: "LLM" if category == "llm" else category for category in categories
     }
+
+
+def test_startup_inventory_merges_shared_names(monkeypatch, model_version_catalog):
+    llm_versions = [
+        {
+            "model_version": "shared--7B--ggufv2--Q4_0",
+            "cache_status": False,
+            "model_file_location": None,
+            "multimodal_projector": projector,
+        }
+        for projector in ("one.gguf", "two.gguf")
+    ]
+    embedding = {
+        "model_version": "shared--384",
+        "cache_status": True,
+        "model_file_location": "/cache/embedding",
+    }
+    decision = {
+        "model_version": "shared--pytorch--none",
+        "cache_status": False,
+        "model_file_location": None,
+    }
+    rerank = {"model_version": "shared", "cache_status": False}
+    image = {"model_version": "shared", "cache_status": True}
+    for getter, rows in (
+        ("llm.get_llm_version_infos", llm_versions),
+        ("embedding.get_embedding_model_descriptions", [embedding]),
+        ("rerank.get_rerank_model_descriptions", [rerank]),
+        ("decision.get_decision_model_descriptions", [decision]),
+        ("image.get_image_model_descriptions", [image]),
+    ):
+        monkeypatch.setattr(
+            f"xinference.model.{getter}",
+            lambda rows=rows: {"shared": [row.copy() for row in rows]},
+        )
+    assert get_model_version_infos()["shared"] == [
+        *({**version, "model_type": "LLM"} for version in llm_versions),
+        {**embedding, "model_type": "embedding"},
+        {**rerank, "model_type": "rerank"},
+        {**decision, "model_type": "decision"},
+        {**image, "model_type": "image"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_shared_version_keeps_worker_paths_by_type(
+    monkeypatch, model_version_catalog
+):
+    from ..cache_tracker import CacheTrackerActor
+
+    tracker = CacheTrackerActor()
+    rerank_path = "/cache/shared-pytorch-none"
+    image_path = "/cache/shared"
+    rerank = {"model_version": "shared", "model_file_location": rerank_path}
+    image = {"model_version": "shared", "model_file_location": image_path}
+    decision = {
+        "model_version": "shared--pytorch--none",
+        "model_file_location": None,
+        "cache_status": False,
+    }
+
+    def report(getter, row):
+        monkeypatch.setattr(
+            f"xinference.model.{getter}", lambda: {"shared": [row.copy()]}
+        )
+
+    def publish(address):
+        tracker.record_model_version(get_model_version_infos(), address)
+
+    report("decision.get_decision_model_descriptions", decision)
+    report("rerank.get_rerank_model_descriptions", {**rerank, "cache_status": False})
+    publish("supervisor")
+    report("rerank.get_rerank_model_descriptions", {**rerank, "cache_status": True})
+    publish("worker-a")
+    report("rerank.get_rerank_model_descriptions", {**rerank, "cache_status": False})
+    report("image.get_image_model_descriptions", {**image, "cache_status": False})
+    publish("worker-b")
+
+    def listed(address):
+        return [
+            (row["model_type"], row["model_file_location"])
+            for row in tracker.list_cached_models(address, "shared")
+        ]
+
+    assert listed("worker-a") == [("rerank", rerank_path)]
+    assert listed("worker-b") == []
+    assert tracker.list_deletable_models("shared", "worker-a") == rerank_path
+
+    ref = SimpleNamespace(
+        update_cache_status=AsyncMock(side_effect=tracker.update_cache_status),
+        record_model_version=AsyncMock(side_effect=tracker.record_model_version),
+    )
+    worker = SimpleNamespace(address="worker-b", _cache_tracker_ref=ref)
+    await WorkerActor.update_cache_status(
+        worker, "shared", [{**image, "cache_status": True}], "image"
+    )
+    assert listed("worker-b") == [("image", image_path)]
+    with pytest.raises(ValueError, match="different types across workers"):
+        tracker.get_deletion_paths("shared", ["worker-a", "worker-b"])
+
+    await WorkerActor.update_cache_status(
+        worker, "shared", {**rerank, "cache_status": True}, "rerank"
+    )
+    with pytest.raises(ValueError, match="multiple cache paths"):
+        tracker.list_deletable_models("shared", "worker-b")
 
 
 @pytest.mark.asyncio

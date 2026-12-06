@@ -60,7 +60,12 @@ def register_builtin_model() -> None:
 
 
 def get_decision_model_descriptions() -> Dict[str, List[dict]]:
-    return {
+    from .custom import generate_decision_description, registry
+
+    descriptions = {
         model_name: [spec.to_version_info() for spec in families[0].model_specs]
         for model_name, families in BUILTIN_DECISION_MODELS.items()
     }
+    for family in registry.get_custom_models():
+        descriptions.update(generate_decision_description(family))
+    return descriptions
