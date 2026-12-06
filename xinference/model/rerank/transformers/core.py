@@ -21,7 +21,7 @@ from ....utils import dependency_import_guard
 from ...utils import allow_trust_remote_code
 from ..core import RerankModelFamilyV2, RerankSpecV1
 from ..nemotron import (
-    NEMOTRON_RERANK_MODEL_NAME,
+    NEMOTRON_BF16_RERANK_MODELS,
     check_nemotron_dependencies,
     nemotron_content,
     nemotron_messages,
@@ -148,11 +148,11 @@ class NemotronTransformersRerankModel(SentenceTransformerRerankModel):
         model_spec: RerankSpecV1,
         quantization: str,
     ) -> Union[bool, Tuple[bool, str]]:
-        if model_family.model_name != NEMOTRON_RERANK_MODEL_NAME:
+        if model_family.model_name not in NEMOTRON_BF16_RERANK_MODELS:
             return (
                 False,
-                "Transformers rerank engine supports Nemotron-3.5-Rerank-8B only",
+                "Transformers rerank engine supports Nemotron 3.5 BF16 models only",
             )
         if model_spec.model_format != "pytorch":
             return False, "Transformers rerank engine requires pytorch format"
-        return check_nemotron_dependencies("transformers")
+        return check_nemotron_dependencies("transformers", model_family.model_name)

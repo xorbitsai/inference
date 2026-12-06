@@ -33,7 +33,13 @@ The following is a list of built-in rerank models in Xinference:
   
    minicpm-reranker
   
+   nemotron-3.5-rerank-1b-bf16
+
+   nemotron-3.5-rerank-1b-nvfp4
+
    nemotron-3.5-rerank-8b
+
+   nemotron-3.5-rerank-8b-nvfp4
 
    qwen3-reranker-0.6b
   

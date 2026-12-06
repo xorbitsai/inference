@@ -1,3 +1,4 @@
+{% set nemotron = model_name.startswith('Nemotron-3.5-Rerank-') -%}
 .. _models_builtin_{{ model_name|lower }}:
 
 {{ "=" * model_name|length }}
@@ -16,3 +17,6 @@ Specifications
 Execute the following command to launch the model::
 
    xinference launch --model-name {{ model_name }} --model-type rerank
+   {%- if nemotron and model_name.endswith('-NVFP4') %} --model-engine vllm
+   {%- elif nemotron and model_name.endswith('-BF16') %} --model-engine sentence_transformers
+   {%- endif %}

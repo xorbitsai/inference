@@ -36,7 +36,8 @@ from ...utils import (
 )
 from ..core import RerankModel, RerankModelFamilyV2, RerankSpecV1
 from ..nemotron import (
-    NEMOTRON_RERANK_MODEL_NAME,
+    NEMOTRON_BF16_RERANK_MODELS,
+    NEMOTRON_NVFP4_RERANK_MODELS,
     check_nemotron_dependencies,
     nemotron_messages,
     prepare_nemotron_request,
@@ -116,14 +117,14 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
 
         if (
             enable_flash_attn
-            and self.model_family.model_name != NEMOTRON_RERANK_MODEL_NAME
+            and self.model_family.model_name not in NEMOTRON_BF16_RERANK_MODELS
         ):
             logger.warning(
                 "flash_attn can only support fp16 and bf16, will force set `use_fp16` to True"
             )
             self._use_fp16 = True
 
-        if self.model_family.model_name == NEMOTRON_RERANK_MODEL_NAME:
+        if self.model_family.model_name in NEMOTRON_BF16_RERANK_MODELS:
             from packaging.version import Version
 
             from ...utils import neutralize_broken_torchcodec
@@ -484,7 +485,7 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
             return self._rerank_vl(
                 documents, query, batch_offsets=batch_offsets, **kwargs
             )
-        if self.model_family.model_name == NEMOTRON_RERANK_MODEL_NAME:
+        if self.model_family.model_name in NEMOTRON_BF16_RERANK_MODELS:
             validate_nemotron_rerank_options(max_chunks_per_doc)
             return self._rerank_nemotron(documents, query, return_len, **kwargs)
         assert self._model is not None
@@ -782,7 +783,7 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
 
     @rerank.batch  # type: ignore
     def rerank(self, args_list, kwargs_list):
-        is_nemotron = self.model_family.model_name == NEMOTRON_RERANK_MODEL_NAME
+        is_nemotron = self.model_family.model_name in NEMOTRON_BF16_RERANK_MODELS
         results_with_index = []
         grouped = defaultdict(
             lambda: {
@@ -1078,10 +1079,14 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
     ) -> Union[bool, Tuple[bool, str]]:
         from ....constants import XINFERENCE_ENABLE_VIRTUAL_ENV
 
-        if model_family.model_name == NEMOTRON_RERANK_MODEL_NAME:
+        if model_family.model_name in NEMOTRON_NVFP4_RERANK_MODELS:
+            return False, "Nemotron NVFP4 rerank models require vLLM"
+        if model_family.model_name in NEMOTRON_BF16_RERANK_MODELS:
             if model_spec.model_format != "pytorch":
                 return False, "Nemotron reranker supports pytorch format only"
-            return check_nemotron_dependencies("sentence_transformers")
+            return check_nemotron_dependencies(
+                "sentence_transformers", model_family.model_name
+            )
 
         if model_family.model_name.lower() == "jina-reranker-m0":
             if not XINFERENCE_ENABLE_VIRTUAL_ENV:

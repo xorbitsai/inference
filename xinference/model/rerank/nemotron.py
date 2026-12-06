@@ -25,7 +25,17 @@ from ...core.exceptions import InvalidModelRequestError
 from ..llm import media
 from ..utils import check_dependency_available, virtual_env_allows_missing_engine
 
-NEMOTRON_RERANK_MODEL_NAME = "Nemotron-3.5-Rerank-8B"
+NEMOTRON_BF16_RERANK_MODELS = frozenset(
+    {"Nemotron-3.5-Rerank-8B", "Nemotron-3.5-Rerank-1B-BF16"}
+)
+NEMOTRON_NVFP4_RERANK_MODELS = frozenset(
+    {"Nemotron-3.5-Rerank-1B-NVFP4", "Nemotron-3.5-Rerank-8B-NVFP4"}
+)
+NEMOTRON_RERANK_MODELS = NEMOTRON_BF16_RERANK_MODELS | NEMOTRON_NVFP4_RERANK_MODELS
+
+
+def nemotron_vllm_min_version(model_name: str) -> str:
+    return "0.34.0" if model_name in NEMOTRON_NVFP4_RERANK_MODELS else "0.32.0"
 
 
 def validate_nemotron_rerank_options(max_chunks_per_doc: Optional[int]) -> None:
@@ -33,11 +43,13 @@ def validate_nemotron_rerank_options(max_chunks_per_doc: Optional[int]) -> None:
         raise ValueError("rerank hasn't support `max_chunks_per_doc` parameter.")
 
 
-def check_nemotron_dependencies(engine: str) -> Union[bool, Tuple[bool, str]]:
+def check_nemotron_dependencies(
+    engine: str, model_name: str
+) -> Union[bool, Tuple[bool, str]]:
     if virtual_env_allows_missing_engine():
         return True
     requirements = (
-        [("vllm", "vllm", "0.32.0")]
+        [("vllm", "vllm", nemotron_vllm_min_version(model_name))]
         if engine == "vllm"
         else [("transformers", "transformers", "5.20.0")]
     )
