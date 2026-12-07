@@ -323,11 +323,19 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         ):
             self._shard_gpu_budget = int(self._gpu_budget)
             self._gpu_budget = None
-        self._prefetch_shards = self._shard_gpu_budget > 0 and bool(
-            getattr(
-                getattr(vllm_config, "scheduler_config", None),
-                "max_num_inflight_kv_loads",
-                None,
+        self._prefetch_shards = (
+            self._tp_size > 1
+            and self._shared_snapshots
+            and (
+                self._shard_gpu_budget > 0
+                or self._xavier_config.get("cache_backend", {}).get("name") == "lmcache"
+            )
+            and bool(
+                getattr(
+                    getattr(vllm_config, "scheduler_config", None),
+                    "max_num_inflight_kv_loads",
+                    None,
+                )
             )
         )
         if parallel.pipeline_parallel_size != 1:
@@ -1145,14 +1153,15 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             local_hit_tokens=num_computed_tokens,
             prefetch_shards=prefetch_shards,
         )
-        with profile_stage(
-            "reserve_load", request_id=request.request_id, blocks=matched_blocks
-        ):
-            reserved = self._call(self._reserve_load_request(load))
-        if not reserved:
-            return 0, False
+        if not prefetch_shards:
+            with profile_stage(
+                "reserve_load", request_id=request.request_id, blocks=matched_blocks
+            ):
+                reserved = self._call(self._reserve_load_request(load))
+            if not reserved:
+                return 0, False
+            self._leased_requests[request.request_id] = load
         self._requests_need_load[request.request_id] = load
-        self._leased_requests[request.request_id] = load
         logger.debug(
             "Xavier V1 external cache hit: request=%s, blocks=%s, tokens=%s",
             request.request_id,
@@ -1548,6 +1557,10 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
 
     async def _reserve_load_request(self, request):
         transfer = await self._get_transfer_ref()
+        if request.prefetch_shards:
+            return await transfer.reserve_remote_shards_v1(
+                request.lease, request.transfers
+            )
         return await transfer.reserve_remote_blocks_v1(request.lease, request.transfers)
 
     async def _release_load_request(self, request):
@@ -1855,13 +1868,18 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         stream = None
         failed = False
         try:
-            device = next(iter(self._shard_rows.caches.values())).device
-            if device.type == "cuda":
-                if self._shard_prefetch_stream is None:
-                    self._shard_prefetch_stream = torch.cuda.Stream(device=device)
-                stream = self._shard_prefetch_stream
-                stream.wait_stream(torch.cuda.current_stream(device))
-            await self._load_shard_rows(request, stream)
+            # LMCache may read from storage while reserving the remote lease.
+            # Start that read in the worker's load job, outside scheduling.
+            if not await self._reserve_load_request(request):
+                failed = True
+            else:
+                device = next(iter(self._shard_rows.caches.values())).device
+                if device.type == "cuda":
+                    if self._shard_prefetch_stream is None:
+                        self._shard_prefetch_stream = torch.cuda.Stream(device=device)
+                    stream = self._shard_prefetch_stream
+                    stream.wait_stream(torch.cuda.current_stream(device))
+                await self._load_shard_rows(request, stream)
         except Exception:
             failed = True
             logger.warning("Xavier TP shard prefetch failed", exc_info=True)

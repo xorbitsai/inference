@@ -82,14 +82,19 @@ def test_tensor_parallel_gpu_budget_is_per_rank(connector_module, shared_config)
         instance.shutdown()
 
 
-@pytest.fixture
-def prefetch_config(shared_config):
+@pytest.fixture(params=["native", "lmcache"])
+def prefetch_config(shared_config, request):
     shared_config.parallel_config.tensor_parallel_size = 2
     shared_config.scheduler_config = SimpleNamespace(max_num_inflight_kv_loads=1)
+    options = (
+        {"gpu_cache_bytes": 1024}
+        if request.param == "native"
+        else {"cache_backend": {"name": "lmcache"}}
+    )
     shared_config.kv_transfer_config.get_from_extra_config = lambda *a: {
         "rank": 2,
         "role": "hybrid",
-        "gpu_cache_bytes": 1024,
+        **options,
     }
     return shared_config
 
@@ -118,7 +123,7 @@ def test_prefetched_shards_emit_metadata_without_a_scheduled_forward(
         assert scheduler.get_num_new_matched_tokens(request, 0) == (16, True)
         assert scheduler.get_num_new_matched_tokens(request, 0) == (16, True)
         scheduler._query_remote_blocks.assert_awaited_once()
-        scheduler._reserve_load_request.assert_awaited_once()
+        scheduler._reserve_load_request.assert_not_awaited()
 
         blocks = SimpleNamespace(get_block_ids=lambda: ([7],))
         scheduler.update_state_after_alloc(request, blocks, 16)
@@ -141,9 +146,11 @@ def test_prefetched_shards_emit_metadata_without_a_scheduled_forward(
         scheduler.shutdown()
 
 
-@pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize(
+    ("reserved", "failed"), [(True, False), (True, True), (False, False)]
+)
 def test_shard_prefetch_reports_completion_after_its_lease_is_released(
-    connector_module, prefetch_config, monkeypatch, failed
+    connector_module, prefetch_config, monkeypatch, reserved, failed
 ):
     worker = _worker(
         connector_module,
@@ -169,7 +176,8 @@ def test_shard_prefetch_reports_completion_after_its_lease_is_released(
     async def release(request):
         await allow_release.wait()
 
-    worker._load_shard_rows = restore
+    worker._reserve_load_request = AsyncMock(return_value=reserved)
+    worker._load_shard_rows = AsyncMock(side_effect=restore)
     worker._release_load_request = AsyncMock(side_effect=release)
 
     def get_transfer_results(instance, ids):
@@ -191,8 +199,12 @@ def test_shard_prefetch_reports_completion_after_its_lease_is_released(
         allow_release.set()
         result = worker.get_transfer_results({"request"})
         assert result.finished_recving == {"request"}
-        assert result.failed_recving == ({"request"} if failed else set())
+        assert result.failed_recving == (
+            {"request"} if failed or not reserved else set()
+        )
         assert not worker.get_transfer_results(set()).finished_recving
+        worker._reserve_load_request.assert_awaited_once_with(load)
+        assert worker._load_shard_rows.await_count == int(reserved)
         worker._release_load_request.assert_awaited_once_with(load)
     finally:
         allow_load.set()
@@ -530,6 +542,46 @@ async def test_lease_is_released_after_every_shard(monkeypatch):
     await TransferActor.release_remote_blocks_v1(actor, "other", transfers)
     assert remote.release_blocks_v1.await_count == 2
     assert not actor._shard_releases_v1
+
+
+@pytest.mark.asyncio
+async def test_shard_workers_share_one_source_reservation(monkeypatch):
+    import xoscar as xo
+
+    started = asyncio.Event()
+    ready = asyncio.Event()
+    transfers = {0: {44: 0}}
+
+    async def reserve(lease, requested_transfers):
+        assert lease == "lease" and requested_transfers == transfers
+        started.set()
+        await ready.wait()
+        return True
+
+    actor = SimpleNamespace(
+        _shard_reservations_v1={},
+        _world_addresses=["producer"],
+        reserve_remote_blocks_v1=AsyncMock(side_effect=reserve),
+    )
+    remote = SimpleNamespace(release_blocks_v1=AsyncMock())
+    monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=remote))
+    workers = [
+        asyncio.create_task(
+            TransferActor.reserve_remote_shards_v1(actor, "lease", transfers)
+        )
+        for _ in range(2)
+    ]
+    await asyncio.wait_for(started.wait(), timeout=2)
+    assert all(not worker.done() for worker in workers)
+    ready.set()
+    assert await asyncio.gather(*workers) == [True, True]
+    actor.reserve_remote_blocks_v1.assert_awaited_once()
+    await TransferActor.release_remote_blocks_v1(actor, "lease", transfers, 0, 2)
+    assert "lease" in actor._shard_reservations_v1
+    remote.release_blocks_v1.assert_not_awaited()
+    await TransferActor.release_remote_blocks_v1(actor, "lease", transfers, 1, 2)
+    assert not actor._shard_reservations_v1
+    remote.release_blocks_v1.assert_awaited_once_with("lease")
 
 
 @pytest.mark.asyncio

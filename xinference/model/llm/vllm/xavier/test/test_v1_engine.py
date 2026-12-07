@@ -271,17 +271,23 @@ def test_tensor_parallel_requires_shared_cpu_snapshots(
 
 
 @pytest.mark.parametrize(
-    ("scheduler_args", "world_size", "gpu_budget", "expected"),
+    ("scheduler_args", "world_size", "cache_options", "expected"),
     [
-        ({}, 3, 1024, None),
-        ({"max_num_inflight_kv_loads": None}, 3, 1024, 1),
-        ({"max_num_inflight_kv_loads": 4}, 3, 1024, 4),
-        ({"max_num_inflight_kv_loads": None}, 2, 1024, None),
-        ({"max_num_inflight_kv_loads": None}, 3, None, None),
+        ({}, 3, {"gpu_cache_bytes": 1024}, None),
+        ({"max_num_inflight_kv_loads": None}, 3, {"gpu_cache_bytes": 1024}, 1),
+        ({"max_num_inflight_kv_loads": 4}, 3, {"gpu_cache_bytes": 1024}, 4),
+        ({"max_num_inflight_kv_loads": None}, 2, {"gpu_cache_bytes": 1024}, None),
+        ({"max_num_inflight_kv_loads": None}, 3, {}, None),
+        (
+            {"max_num_inflight_kv_loads": None},
+            3,
+            {"cache_backend": {"name": "lmcache"}},
+            1,
+        ),
     ],
 )
 def test_tensor_parallel_accepts_per_rank_gpu_budget(
-    engine, scheduler_args, world_size, gpu_budget, expected
+    engine, scheduler_args, world_size, cache_options, expected
 ):
     module, factory = engine
     module.VLLM_VERSION = "0.34.0" if scheduler_args else "0.32.0"
@@ -296,7 +302,7 @@ def test_tensor_parallel_accepts_per_rank_gpu_budget(
             "role": "hybrid",
             "rank": 1,
             "world_size": world_size,
-            "gpu_cache_bytes": gpu_budget,
+            **cache_options,
         },
     )
     factory.assert_called_once()

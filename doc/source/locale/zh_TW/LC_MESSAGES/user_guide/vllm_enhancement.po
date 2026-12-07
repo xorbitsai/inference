@@ -611,5 +611,5 @@ msgid "With vLLM >= ``0.34.0``, multiple replicas using direct GPU sharing can a
 msgstr "使用 vLLM >= ``0.34.0`` 時，如果多個副本直接共享 GPU 快取，則所有執行槽位占用時可自動為一個排隊中的請求預先載入遠端前綴。對於經常跨副本命中前綴的工作負載，這可以縮短首個 token 的延遲。傳輸與正在解碼的請求共用 GPU 頻寬，可能拖慢解碼。啟用 CPU 後援的部署預設會在執行槽位空閒時開始載入。"
 
 #: ../../source/user_guide/vllm_enhancement.rst:86
-msgid "With vLLM >= ``0.34.0``, tensor-parallel replicas with a positive ``xavier_gpu_cache_bytes`` automatically prefetch one waiting request's remote KV while all execution slots are occupied. The request uses the restored prefix after every TP rank has finished loading its shard."
-msgstr "使用 vLLM >= ``0.34.0`` 時，如果張量平行副本的 ``xavier_gpu_cache_bytes`` 為正值，則所有執行槽位占用時會自動為一個排隊中的請求預先載入遠端 KV。所有 TP rank 載入各自的分片後，請求才會使用復原的前綴。"
+msgid "With vLLM >= ``0.34.0``, tensor-parallel replicas with a positive ``xavier_gpu_cache_bytes`` or the Xavier LMCache backend automatically prefetch one waiting request's remote KV while all execution slots are occupied. The request uses the restored prefix after every TP rank has finished loading its shard."
+msgstr "使用 vLLM >= ``0.34.0`` 時，如果張量平行副本的 ``xavier_gpu_cache_bytes`` 為正值，或使用 Xavier 的 LMCache 後端，則所有執行槽位占用時會自動為一個排隊中的請求預先載入遠端 KV。所有 TP rank 載入各自的分片後，請求才會使用復原的前綴。"

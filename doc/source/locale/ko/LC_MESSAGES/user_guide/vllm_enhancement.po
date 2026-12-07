@@ -631,5 +631,5 @@ msgid "With vLLM >= ``0.34.0``, multiple replicas using direct GPU sharing can a
 msgstr "vLLM >= ``0.34.0`` 에서는 GPU 간 직접 공유를 사용하는 여러 복제본이 모든 실행 슬롯이 사용 중일 때 대기 중인 요청 한 건의 원격 프리픽스를 자동으로 미리 불러올 수 있습니다. 복제본 간 프리픽스 적중이 잦은 워크로드에서 첫 토큰까지 걸리는 시간을 줄일 수 있습니다. 전송은 진행 중인 디코딩과 GPU 대역폭을 공유하므로 디코딩이 느려질 수도 있습니다. CPU 폴백을 사용하는 배포에서는 기본적으로 실행 슬롯이 비었을 때 불러오기를 시작합니다."
 
 #: ../../source/user_guide/vllm_enhancement.rst:86
-msgid "With vLLM >= ``0.34.0``, tensor-parallel replicas with a positive ``xavier_gpu_cache_bytes`` automatically prefetch one waiting request's remote KV while all execution slots are occupied. The request uses the restored prefix after every TP rank has finished loading its shard."
-msgstr "vLLM >= ``0.34.0`` 에서는 ``xavier_gpu_cache_bytes`` 가 양수인 텐서 병렬 복제본이 모든 실행 슬롯이 사용 중일 때 대기 중인 요청 한 건의 원격 KV 캐시를 자동으로 미리 불러옵니다. 모든 TP 랭크가 각자의 샤드를 불러온 뒤에 요청이 복원된 프리픽스를 사용합니다."
+msgid "With vLLM >= ``0.34.0``, tensor-parallel replicas with a positive ``xavier_gpu_cache_bytes`` or the Xavier LMCache backend automatically prefetch one waiting request's remote KV while all execution slots are occupied. The request uses the restored prefix after every TP rank has finished loading its shard."
+msgstr "vLLM >= ``0.34.0`` 에서는 ``xavier_gpu_cache_bytes`` 가 양수이거나 Xavier LMCache 백엔드를 사용하는 텐서 병렬 복제본이 모든 실행 슬롯이 사용 중일 때 대기 중인 요청 한 건의 원격 KV 캐시를 자동으로 미리 불러옵니다. 모든 TP 랭크가 각자의 샤드를 불러온 뒤에 요청이 복원된 프리픽스를 사용합니다."
