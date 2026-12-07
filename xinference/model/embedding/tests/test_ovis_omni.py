@@ -22,9 +22,9 @@ from unittest.mock import Mock
 import pytest
 import torch
 
-from .....core.exceptions import InvalidModelRequestError
-from ...core import EmbeddingModelFamilyV2
-from .. import ovis_omni
+from ....core.exceptions import InvalidModelRequestError
+from ..core import EmbeddingModelFamilyV2
+from ..transformers import ovis_omni
 
 
 @pytest.fixture

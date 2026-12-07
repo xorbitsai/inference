@@ -33,6 +33,7 @@ from typing import (
 
 import numpy as np
 import torch
+from jinja2.exceptions import TemplateError
 from urllib3.exceptions import HTTPError
 
 from ....core.exceptions import InvalidModelRequestError
@@ -1070,16 +1071,16 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
             encode_kwargs["normalize_embeddings"] = True
             encode_kwargs.setdefault("batch_size", 1)
             with torch.inference_mode():
-                outputs, all_token_nums = self._encode_ovis_vl(
-                    sentences, **encode_kwargs
-                )
+                outputs, input_count = self._encode_ovis_vl(sentences, **encode_kwargs)
             # Checkpoint pooling can normalize in BF16. Return unit vectors
             # at the precision used by the API.
             outputs = np.asarray(outputs, dtype=np.float32)
             norms = np.linalg.norm(outputs, axis=-1, keepdims=True)
             outputs = outputs / np.maximum(norms, 1e-12)
             all_embeddings = [outputs] if outputs.ndim == 1 else list(outputs)
-            token_counts = [1] * all_token_nums
+            # Sentence Transformers encode does not expose per-input token counts.
+            all_token_nums = -1 if input_count else 0
+            token_counts = [-1] * input_count
         elif is_wemm_model(self.model_family.model_name):
             # WeMM relies on Sentence Transformers 5.7's modality-aware
             # ``encode`` path. The local text-only helper above bypasses its
@@ -1289,6 +1290,7 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
             HTTPError,
             OSError,
             StopIteration,
+            TemplateError,
             TypeError,
             ValueError,
         ) as exc:

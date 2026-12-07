@@ -88,6 +88,7 @@ def test_ovis_vl_sentence_transformers_preserves_modalities_and_batch_order(
     assert np.linalg.norm(
         [item["embedding"] for item in result["data"]], axis=1
     ) == pytest.approx([1.0] * 4)
+    assert result["usage"] == {"prompt_tokens": -1, "total_tokens": -1}
     assert video_path is not None and not video_path.exists()
     with pytest.raises(InvalidModelRequestError, match="native dimension 2048"):
         model._create_embedding("sentence", dimensions=256)
