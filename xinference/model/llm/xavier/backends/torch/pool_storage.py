@@ -11,13 +11,13 @@ import numpy as np
 
 from ...contract import fingerprint_metadata
 from .. import lmcache
-from ..bytes.pools import PoolPageStore, _PoolKey
+from ..bytes.pools import _PoolKey, _PoolPageStoreBase
 
 logger = logging.getLogger(__name__)
 _MAX_BATCH_BYTES = 64 << 20
 
 
-class LMCachePoolPageStore(PoolPageStore):
+class LMCachePoolPageStore(_PoolPageStoreBase):
     def __init__(self, config: dict, deployment: str):
         super().__init__(config["cpu_bytes"])
         if not re.fullmatch(r"[A-Za-z0-9_-]+", deployment):
