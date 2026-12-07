@@ -48,7 +48,8 @@ class ChunkedBatchRunner:
             daemon=True,
         )
         self._start_lock = threading.Lock()
-        self._pending_lock = threading.Lock()
+        # Serialises submission admission with the shutdown snapshot.
+        self._lifecycle_lock = threading.Lock()
         self._pending_futures: set[Future] = set()
         self._started = False
         self._closed = False
@@ -68,11 +69,9 @@ class ChunkedBatchRunner:
                 pass
 
     def _ensure_started(self) -> None:
-        if self._closed:
-            raise RuntimeError("chunked batch runner is closed")
-        if self._started:
-            return
         with self._start_lock:
+            if self._closed:
+                raise RuntimeError("chunked batch runner is closed")
             if self._started:
                 return
             scheduler = getattr(self._model, "_batch_scheduler", None)
@@ -83,15 +82,31 @@ class ChunkedBatchRunner:
             self._started = True
 
     def _submit(self, coro) -> Future:
-        self._ensure_started()
-        future = asyncio.run_coroutine_threadsafe(coro, self._loop)
-        with self._pending_lock:
+        try:
+            self._ensure_started()
+        except Exception:
+            # The submission lost the shutdown race: never leave the coroutine
+            # unawaited.
+            close_coro = getattr(coro, "close", None)
+            if close_coro is not None:
+                close_coro()
+            raise
+        with self._lifecycle_lock:
+            if self._closed:
+                # The runner is shutting down: fail the submission promptly so
+                # the caller cannot block on a future the shutdown snapshot
+                # already missed.
+                close_coro = getattr(coro, "close", None)
+                if close_coro is not None:
+                    close_coro()
+                raise RuntimeError("chunked batch runner is closed")
+            future = asyncio.run_coroutine_threadsafe(coro, self._loop)
             self._pending_futures.add(future)
         future.add_done_callback(self._forget_future)
         return future
 
     def _forget_future(self, future: Future) -> None:
-        with self._pending_lock:
+        with self._lifecycle_lock:
             self._pending_futures.discard(future)
 
     def _abort_runner_request(self, request_id: Optional[str]) -> None:
@@ -238,17 +253,21 @@ class ChunkedBatchRunner:
     # lifecycle
     # ------------------------------------------------------------------
     def close(self) -> None:
-        with self._start_lock:
+        # Closing admission and taking the shutdown snapshot under the same
+        # lock makes the race with ``_submit`` unambiguous: a submission either
+        # registers before the snapshot (and is cleaned up below) or observes
+        # ``_closed`` and fails with a terminal error.
+        with self._lifecycle_lock:
             if self._closed:
                 return
             self._closed = True
+            pending = list(self._pending_futures)
+        with self._start_lock:
             started = self._started
             self._started = False
         # Wake up callers blocked in ``.result()`` first, then let their
         # coroutines unwind on the runner loop before the scheduler drains the
         # remaining request state.
-        with self._pending_lock:
-            pending = list(self._pending_futures)
         for future in pending:
             if not future.done():
                 future.cancel()

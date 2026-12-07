@@ -680,6 +680,13 @@ class ChunkedPrefillScheduler(BatchScheduler):
                     else:
                         # Should be unreachable; protects against a hot loop.
                         await asyncio.sleep(0.001)
+                else:
+                    # ``step`` can make progress without a suspending await
+                    # (putting chunks into the unbounded output queues does not
+                    # suspend the producer).  Yield so stream consumers, new
+                    # submissions and abort handlers on this loop can run
+                    # between active steps.
+                    await asyncio.sleep(0)
             except asyncio.CancelledError:
                 logger.debug("Chunked prefill scheduler stopped")
                 raise

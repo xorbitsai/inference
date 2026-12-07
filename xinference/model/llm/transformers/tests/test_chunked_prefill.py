@@ -1567,3 +1567,156 @@ def test_stream_setup_timeout_aborts_request(monkeypatch, tmp_path):
     assert scheduler._id_to_req == {}
     assert engine._step_stats["forwards"] == forwards_before
     model.stop()
+
+
+# ---------------------------------------------------------------------------
+# Third review round regression tests
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_stream_chunks_arrive_during_generation(monkeypatch, tmp_path):
+    """The scheduler must yield between active steps so stream consumers get
+    chunks while generation is still running (not only when it finished)."""
+    import time
+
+    torch.manual_seed(75)
+    model = _make_model(
+        monkeypatch,
+        tmp_path,
+        _config(
+            enable_chunked_prefill=True,
+            prefill_chunk_size=4,
+            max_num_batched_tokens=16,
+        ),
+    )
+    original_launch = model.chunked_launch
+    original_forward = model.chunked_forward
+
+    def slow_launch(specs):
+        result = original_launch(specs)
+        time.sleep(0.01)
+        return result
+
+    def slow_forward(specs):
+        result = original_forward(specs)
+        time.sleep(0.01)
+        return result
+
+    monkeypatch.setattr(model, "chunked_launch", slow_launch)
+    monkeypatch.setattr(model, "chunked_forward", slow_forward)
+
+    stream = await model.chat(
+        [{"role": "user", "content": "stream early"}],
+        {"stream": True, "max_tokens": 12, "temperature": 0.0},
+    )
+    chunks: List[dict] = []
+
+    async def consume():
+        async for chunk in stream:
+            chunks.append(chunk)
+
+    task = asyncio.create_task(consume())
+    try:
+        deadline = time.time() + 5
+        while not chunks and time.time() < deadline:
+            await asyncio.sleep(0.005)
+        assert chunks, "no stream chunk arrived"
+        assert not task.done(), "first chunk only arrived after generation finished"
+    finally:
+        await asyncio.gather(task, return_exceptions=True)
+        await model.stop_scheduler()
+
+
+@pytest.mark.asyncio
+async def test_short_request_completes_before_long_neighbor(monkeypatch, tmp_path):
+    """A short request submitted while a long request is decoding must be able
+    to finish before that long neighbour (cooperative scheduling)."""
+    import time
+
+    torch.manual_seed(76)
+    model = _make_model(
+        monkeypatch,
+        tmp_path,
+        _config(
+            enable_chunked_prefill=True,
+            prefill_chunk_size=4,
+            max_num_batched_tokens=16,
+        ),
+    )
+    original_launch = model.chunked_launch
+    original_forward = model.chunked_forward
+
+    def slow_launch(specs):
+        result = original_launch(specs)
+        time.sleep(0.01)
+        return result
+
+    def slow_forward(specs):
+        result = original_forward(specs)
+        time.sleep(0.01)
+        return result
+
+    monkeypatch.setattr(model, "chunked_launch", slow_launch)
+    monkeypatch.setattr(model, "chunked_forward", slow_forward)
+
+    order: List[str] = []
+    long_task = asyncio.create_task(
+        _chat(model, "long neighbor", {"max_tokens": 20, "temperature": 0.0})
+    )
+    long_task.add_done_callback(lambda _task: order.append("long"))
+    await asyncio.sleep(0.05)
+    short_task = asyncio.create_task(
+        _chat(model, "short", {"max_tokens": 1, "temperature": 0.0})
+    )
+    short_task.add_done_callback(lambda _task: order.append("short"))
+    try:
+        await asyncio.gather(long_task, short_task)
+        assert order == ["short", "long"], order
+    finally:
+        await model.stop_scheduler()
+
+
+def test_runner_close_racing_submission_is_atomic(monkeypatch, tmp_path):
+    """A submission racing ``close()`` must either be included in the shutdown
+    snapshot or fail promptly; it must never leave a blocked caller."""
+    import threading
+    import time
+
+    torch.manual_seed(77)
+    model = _make_multimodal_model(monkeypatch, tmp_path)
+    runner = model._get_chunked_runner()
+    entered = threading.Event()
+    release = threading.Event()
+    original_ensure = runner._ensure_started
+
+    def gated_ensure():
+        entered.set()
+        release.wait(5.0)
+        original_ensure()
+
+    monkeypatch.setattr(runner, "_ensure_started", gated_ensure)
+    outcome = {}
+
+    def submit():
+        try:
+            outcome["result"] = model.chat(
+                [{"role": "user", "content": "race"}], {"max_tokens": 2}
+            )
+        except BaseException as exc:  # noqa: BLE001 - terminal-error contract
+            outcome["error"] = exc
+
+    submit_thread = threading.Thread(target=submit, daemon=True)
+    submit_thread.start()
+    assert entered.wait(5.0)
+    stop_thread = threading.Thread(target=model.stop, daemon=True)
+    stop_thread.start()
+    time.sleep(0.2)
+    release.set()
+    submit_thread.join(timeout=10)
+    stop_thread.join(timeout=10)
+    assert not submit_thread.is_alive(), "submission stayed blocked after close"
+    assert not stop_thread.is_alive(), "close stayed blocked on the submission"
+    assert "error" in outcome, "the losing submission must fail with a terminal error"
+    with runner._lifecycle_lock:
+        assert not runner._pending_futures
