@@ -40,7 +40,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 _MAX_OFFERS = 16
-_LOOKUP_TIMEOUT = 0.5
+_PUBLICATION_TIMEOUT = 0.5
 
 
 @dataclass
@@ -142,8 +142,52 @@ class XavierHybridGPUConnector(XavierConnector):
         ):
             return previous.external_tokens, previous.external_tokens > 0
 
+        if previous is not None:
+            self._prefetch_lookups[request_id] = None
+        self._requests_need_load.pop(request_id, None)
+
+        def lookup():
+            return self._find_gpu_prefix(request, num_computed_tokens, can_lookup)
+
+        if can_lookup and request_id in self._prefetch_lookups:
+            completed = self._poll_prefetch_lookup(
+                request_id, num_computed_tokens, lookup
+            )
+            if completed is None:
+                return None, False
+            result = completed.result()
+        else:
+            self._cancel_prefetch_lookup(request_id)
+            result = self._call(self._run_prefetch_lookup(request_id, lookup))
+        offer, phases = result or (None, None)
+        self._session_admissions.add(request_id)
+        if phases is not None:
+            self._order_session_prefixes(phases)
+
+        external_tokens = 0
+        if offer is not None:
+            rank, ticket, tokens, groups = offer
+            if num_computed_tokens < tokens < request.num_tokens:
+                self._requests_need_load[request_id] = XavierLoadRequest(
+                    request_id,
+                    {rank: {}},
+                    lease=ticket,
+                    remote_blocks_by_group=groups,
+                    local_hit_tokens=num_computed_tokens,
+                )
+                external_tokens = tokens - num_computed_tokens
+        if request_id in self._prefetch_lookups:
+            # A full running batch or load budget can revisit its queue head
+            # each decode step. Reuse its short-lived lookup, including misses.
+            self._prefetch_lookups[request_id] = _PrefetchLookup(
+                num_computed_tokens,
+                external_tokens,
+                monotonic() + _PREFETCH_LOOKUP_INTERVAL,
+            )
+        return external_tokens, external_tokens > 0
+
+    async def _find_gpu_prefix(self, request, num_computed_tokens, can_lookup):
         first_admission = request.request_id not in self._session_admissions
-        self._session_admissions.add(request.request_id)
         sessions = (
             list(
                 {
@@ -155,7 +199,6 @@ class XavierHybridGPUConnector(XavierConnector):
             if first_admission
             else []
         )
-        self._requests_need_load.pop(request.request_id, None)
         keys = []
         lookup_options = {}
         if can_lookup:
@@ -181,50 +224,19 @@ class XavierHybridGPUConnector(XavierConnector):
                     )
                 ]
         if not keys and not lookup_options and not sessions:
-            return 0, False
+            return None, None
         if sessions:
             lookup_options["session_ids"] = sessions
 
-        async def lookup():
-            tracker = await self._get_tracker_ref()
-            return await tracker.query_gpu_prefix(self._rank, keys, **lookup_options)
-
-        try:
-            offer = self._call(asyncio.wait_for(lookup(), _LOOKUP_TIMEOUT))
-        except Exception:
-            logger.debug("Xavier GPU prefix lookup unavailable", exc_info=True)
-            offer = None
-        else:
-            if sessions:
-                offer, phases = offer
-                self._order_session_prefixes(phases)
-
-        external_tokens = 0
-        if offer is not None:
-            rank, ticket, tokens, groups = offer
-            if num_computed_tokens < tokens < request.num_tokens:
-                self._requests_need_load[request_id] = XavierLoadRequest(
-                    request_id,
-                    {rank: {}},
-                    lease=ticket,
-                    remote_blocks_by_group=groups,
-                    local_hit_tokens=num_computed_tokens,
-                )
-                external_tokens = tokens - num_computed_tokens
-        if request_id in self._prefetch_lookups:
-            # A full running batch or load budget can revisit its queue head
-            # each decode step. Reuse its short-lived lookup, including misses.
-            self._prefetch_lookups[request_id] = _PrefetchLookup(
-                num_computed_tokens,
-                external_tokens,
-                monotonic() + _PREFETCH_LOOKUP_INTERVAL,
-            )
-        return external_tokens, external_tokens > 0
+        tracker = await self._get_tracker_ref()
+        result = await tracker.query_gpu_prefix(self._rank, keys, **lookup_options)
+        return result if sessions else (result, None)
 
     def get_external_cache_hit_sources(self, request, num_external_tokens):
         return {CacheHitSource.P2P: num_external_tokens}
 
     def update_state_after_alloc(self, request, blocks, num_external_tokens):
+        self._cancel_prefetch_lookup(request.request_id)
         self._prefetch_lookups.pop(request.request_id, None)
         load = self._requests_need_load.pop(request.request_id, None)
         if load is None or num_external_tokens <= 0:
@@ -258,6 +270,7 @@ class XavierHybridGPUConnector(XavierConnector):
         return metadata
 
     def request_finished_all_groups(self, request, block_ids):
+        self._cancel_prefetch_lookup(request.request_id)
         self._prefetch_lookups.pop(request.request_id, None)
         self._session_admissions.discard(request.request_id)
         self._requests_need_load.pop(request.request_id, None)
@@ -391,7 +404,7 @@ class XavierHybridGPUConnector(XavierConnector):
             )
 
         try:
-            self._call(asyncio.wait_for(publish(), _LOOKUP_TIMEOUT))
+            self._call(asyncio.wait_for(publish(), _PUBLICATION_TIMEOUT))
         except Exception:
             # Keep the fence even if publication timed out after the RPC ran.
             logger.debug("Xavier GPU prefix publication unavailable", exc_info=True)
@@ -437,7 +450,7 @@ class XavierHybridGPUConnector(XavierConnector):
             await tracker.remove_gpu_prefix(self._rank, offer.key, ticket)
 
         try:
-            self._call(asyncio.wait_for(unpublish(), _LOOKUP_TIMEOUT))
+            self._call(asyncio.wait_for(unpublish(), _PUBLICATION_TIMEOUT))
         except Exception:
             logger.debug("Xavier GPU prefix directory unavailable", exc_info=True)
 

@@ -18,6 +18,7 @@ import sys
 import time
 import uuid
 from collections import OrderedDict
+from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import (
@@ -93,6 +94,9 @@ _EXPORT_REFRESH_SECONDS = 1.0
 _MAX_HASH_CACHE_TOKENS = 128 * 1024
 _MAX_HASH_CACHE_ENTRIES = 128
 _PREFETCH_LOOKUP_INTERVAL = 0.1
+_PREFETCH_LOOKUP_TIMEOUT = 0.5
+# vLLM's load budget applies after discovery. Limit concurrent tracker probes.
+_MAX_PENDING_PREFETCH_LOOKUPS = 4
 # Suffix that qualifies a layer name with the TP rank owning that shard.
 _TP_SHARD_SEPARATOR = "@tp"
 
@@ -400,6 +404,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         self._requests_need_load: Dict[str, XavierLoadRequest] = {}
         self._leased_requests: Dict[str, XavierLoadRequest] = {}
         self._gpu_load_jobs: Dict[asyncio.Task, List[str]] = {}
+        self._pending_prefetch_lookups: dict[str, tuple[int, asyncio.Task[Any]]] = {}
         self._shard_prefetch_lookups: dict[str, _PrefetchLookup] = {}
         self._shard_prefetch_attempted: set[str] = set()
         self._failed_shard_loads: set[str] = set()
@@ -443,6 +448,8 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         self._local_read_checked = False
 
     def shutdown(self):
+        for request_id in list(getattr(self, "_pending_prefetch_lookups", ())):
+            self._cancel_prefetch_lookup(request_id)
         XavierConnector._close_shard_stage(self)
         local_read = getattr(self, "_local_read", None)
         if local_read is not None:
@@ -900,9 +907,14 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         self._call(self._register_blocks(pending))
 
     def may_load_async(self, request: "Request") -> bool:
+        if not getattr(self, "_prefetch_shards", False):
+            hook = getattr(super(), "may_load_async", None)
+            if hook is not None:
+                return hook(request)
+            params = getattr(request, "kv_transfer_params", None)
+            return bool(params and params.get("do_remote_prefill"))
         return (
-            getattr(self, "_prefetch_shards", False)
-            and self._is_consumer
+            self._is_consumer
             and request.num_computed_tokens == 0
             and request.request_id not in self._shard_prefetch_attempted
             and not getattr(request, "resumable", False)
@@ -1046,13 +1058,16 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 local_hit_tokens=num_computed_tokens,
             )
             return tokens - num_computed_tokens, True
-        prefetch_shards = self.may_load_async(request)
+        prefetch_shards = False
         if getattr(self, "_prefetch_shards", False):
             if (
                 not _can_read_prefix(request)
                 or request.request_id in self._shard_prefetch_attempted
             ):
+                self._cancel_prefetch_lookup(request.request_id)
+                self._shard_prefetch_lookups.pop(request.request_id, None)
                 return 0, False
+            prefetch_shards = self.may_load_async(request)
             lookup = self._shard_prefetch_lookups.get(request.request_id)
             if (
                 prefetch_shards
@@ -1061,17 +1076,18 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 and time.monotonic() < lookup.retry_at
             ):
                 return lookup.external_tokens, lookup.external_tokens > 0
+            self._shard_prefetch_lookups.pop(request.request_id, None)
 
-        tokens, asynchronous = self._match_snapshot_prefix(
+        external_tokens, asynchronous = self._match_snapshot_prefix(
             request, num_computed_tokens, mm_keys, prefetch_shards=prefetch_shards
         )
-        if prefetch_shards:
+        if prefetch_shards and external_tokens is not None:
             self._shard_prefetch_lookups[request.request_id] = _PrefetchLookup(
                 num_computed_tokens,
-                tokens or 0,
+                external_tokens,
                 time.monotonic() + _PREFETCH_LOOKUP_INTERVAL,
             )
-        return tokens, asynchronous
+        return external_tokens, asynchronous
 
     def _match_snapshot_prefix(
         self,
@@ -1080,7 +1096,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         mm_keys: tuple,
         *,
         prefetch_shards: bool,
-    ) -> tuple[int, bool]:
+    ) -> tuple[int | None, bool]:
         self._requests_need_load.pop(request.request_id, None)
         previous = self._leased_requests.pop(request.request_id, None)
         if previous is not None:
@@ -1088,64 +1104,23 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         if not self._is_consumer:
             return 0, False
 
-        token_ids = list(request.prompt_token_ids or [])
-        external_token_count = max(len(token_ids) - 1, 0)
-        if external_token_count - num_computed_tokens < self._block_size:
-            return 0, False
+        def lookup():
+            return self._find_snapshot_prefix(request, num_computed_tokens, mm_keys)
 
-        local_hit_blocks = num_computed_tokens // self._block_size
-        probe_tokens = min(
-            external_token_count, (local_hit_blocks + 1) * self._block_size
-        )
-        hashes = self._build_xavier_hashes(
-            token_ids[:probe_tokens],
-            getattr(request, "cache_salt", None),
-            *((mm_keys,) if mm_keys else ()),
-        )
-        if not hashes:
-            return 0, False
-
-        query_hashes = hashes[local_hit_blocks:]
-        if not query_hashes:
-            return 0, False
-
-        if self._local_directory is not None:
-            present = self._local_directory.contains(query_hashes[0][0])
-            if present is False:
-                return 0, False
-            if not self._local_directory.valid:
-                self._local_directory.close()
-                self._local_directory = None
-                self._directory_retry_at = 0.0
-                self._directory_disabled = False
-        remote = self._call(self._query_remote_blocks(request.request_id, query_hashes))
-        # A remote prefix must contain the first uncached block. Cold requests
-        # need neither hashes nor a directory RPC payload for the whole prompt.
-        # Positive probes still use authoritative queries and snapshot leases.
-        if not self._build_contiguous_transfers(query_hashes, remote)[1]:
-            return 0, False
-        if probe_tokens < external_token_count:
-            hashes = self._build_xavier_hashes(
-                token_ids[:external_token_count],
-                getattr(request, "cache_salt", None),
-                *((mm_keys,) if mm_keys else ()),
+        if prefetch_shards:
+            completed = self._poll_prefetch_lookup(
+                request.request_id, num_computed_tokens, lookup
             )
-            query_hashes = hashes[local_hit_blocks:]
-            remainder = self._call(
-                self._query_remote_blocks(request.request_id, query_hashes[1:])
-            )
-            for rank, blocks in remainder.items():
-                remote.setdefault(rank, set()).update(blocks)
-        transfers, matched_blocks = self._build_contiguous_transfers(
-            query_hashes, remote
-        )
-        if matched_blocks == 0:
+            if completed is None:
+                return None, False
+            match = completed.result()
+        else:
+            self._cancel_prefetch_lookup(request.request_id)
+            match = self._call(lookup())
+        if match is None:
             return 0, False
 
-        matched_tokens = min(
-            matched_blocks * self._block_size,
-            external_token_count - num_computed_tokens,
-        )
+        transfers, matched_blocks, matched_tokens = match
         load = XavierLoadRequest(
             request_id=request.request_id,
             transfers=transfers,
@@ -1170,9 +1145,75 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         )
         return matched_tokens, prefetch_shards or self._gpu_budget is not None
 
+    async def _find_snapshot_prefix(
+        self, request: "Request", num_computed_tokens: int, mm_keys: tuple
+    ) -> tuple[Dict[int, Dict[int, int]], int, int] | None:
+        token_ids = list(request.prompt_token_ids or [])
+        external_token_count = max(len(token_ids) - 1, 0)
+        if external_token_count - num_computed_tokens < self._block_size:
+            return None
+
+        local_hit_blocks = num_computed_tokens // self._block_size
+        probe_tokens = min(
+            external_token_count, (local_hit_blocks + 1) * self._block_size
+        )
+        hashes = self._build_xavier_hashes(
+            token_ids[:probe_tokens],
+            getattr(request, "cache_salt", None),
+            *((mm_keys,) if mm_keys else ()),
+        )
+        if not hashes:
+            return None
+
+        query_hashes = hashes[local_hit_blocks:]
+        if not query_hashes:
+            return None
+
+        if self._local_directory is not None:
+            present = self._local_directory.contains(query_hashes[0][0])
+            if present is False:
+                return None
+            if not self._local_directory.valid:
+                self._local_directory.close()
+                self._local_directory = None
+                self._directory_retry_at = 0.0
+                self._directory_disabled = False
+        remote = await self._query_remote_blocks(request.request_id, query_hashes)
+        # A remote prefix must contain the first uncached block. Cold requests
+        # need neither hashes nor a directory RPC payload for the whole prompt.
+        # Positive probes still use authoritative queries and snapshot leases.
+        if not self._build_contiguous_transfers(query_hashes, remote)[1]:
+            return None
+        if probe_tokens < external_token_count:
+            hashes = self._build_xavier_hashes(
+                token_ids[:external_token_count],
+                getattr(request, "cache_salt", None),
+                *((mm_keys,) if mm_keys else ()),
+            )
+            query_hashes = hashes[local_hit_blocks:]
+            remainder = await self._query_remote_blocks(
+                request.request_id, query_hashes[1:]
+            )
+            for rank, blocks in remainder.items():
+                remote.setdefault(rank, set()).update(blocks)
+        transfers, matched_blocks = self._build_contiguous_transfers(
+            query_hashes, remote
+        )
+        if matched_blocks == 0:
+            return None
+
+        matched_tokens = min(
+            matched_blocks * self._block_size,
+            external_token_count - num_computed_tokens,
+        )
+        return transfers, matched_blocks, matched_tokens
+
     def update_state_after_alloc(
         self, request: "Request", blocks: "KVCacheBlocks", num_external_tokens: int
     ):
+        if getattr(self, "_prefetch_shards", False):
+            self._cancel_prefetch_lookup(request.request_id)
+            self._shard_prefetch_lookups.pop(request.request_id, None)
         salt = getattr(request, "cache_salt", None)
         if salt is not None:
             if not hasattr(self, "_request_cache_salts"):
@@ -1249,7 +1290,6 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         )
         if load_request.prefetch_shards:
             self._shard_prefetch_attempted.add(request.request_id)
-            self._shard_prefetch_lookups.pop(request.request_id, None)
         if self._direct_handoff and not load_request.lease.startswith("history:"):
             request.kv_transfer_params["do_remote_prefill"] = False
         logger.debug(
@@ -1390,6 +1430,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             return False, None
         self._chunked_prefill.pop(request.request_id, None)
         if getattr(self, "_prefetch_shards", False):
+            self._cancel_prefetch_lookup(request.request_id)
             self._shard_prefetch_attempted.discard(request.request_id)
             self._shard_prefetch_lookups.pop(request.request_id, None)
         pending = self._requests_need_load.get(request.request_id)
@@ -1498,6 +1539,50 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
 
     def take_events(self) -> Iterable:
         return ()
+
+    async def _run_prefetch_lookup(
+        self, request_id: str, lookup: Callable[[], Awaitable[Any]]
+    ) -> Any:
+        try:
+            return await asyncio.wait_for(lookup(), _PREFETCH_LOOKUP_TIMEOUT)
+        except Exception:
+            logger.debug(
+                "Xavier prefix lookup unavailable for %s", request_id, exc_info=True
+            )
+            return None
+
+    def _poll_prefetch_lookup(
+        self, request_id: str, local_tokens: int, lookup: Callable[[], Awaitable[Any]]
+    ) -> asyncio.Task[Any] | None:
+        # Advance the actor loop without waiting for the tracker on the engine
+        # scheduling path. vLLM can schedule other requests until this is ready.
+        pending = self._pending_prefetch_lookups.get(request_id)
+        if pending is not None:
+            tokens, task = pending
+            if tokens == local_tokens:
+                if not task.done():
+                    self._call(asyncio.sleep(0))
+                if task.done():
+                    del self._pending_prefetch_lookups[request_id]
+                    return task
+                return None
+            self._cancel_prefetch_lookup(request_id)
+        if len(self._pending_prefetch_lookups) < _MAX_PENDING_PREFETCH_LOOKUPS:
+
+            async def start() -> asyncio.Task[Any]:
+                return asyncio.create_task(
+                    self._run_prefetch_lookup(request_id, lookup)
+                )
+
+            self._pending_prefetch_lookups[request_id] = local_tokens, self._call(
+                start()
+            )
+        return None
+
+    def _cancel_prefetch_lookup(self, request_id: str) -> None:
+        pending = getattr(self, "_pending_prefetch_lookups", {}).pop(request_id, None)
+        if pending is not None:
+            pending[1].cancel()
 
     def _call(self, coro):
         # vLLM creates the KV connector inside EngineCore after CUDA/JIT

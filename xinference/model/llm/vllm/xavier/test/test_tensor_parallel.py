@@ -105,7 +105,13 @@ def test_prefetched_shards_emit_metadata_without_a_scheduled_forward(
     scheduler = connector_module.XavierConnector(
         prefetch_config, None, _groups((["layer"], _spec()))
     )
-    scheduler._query_remote_blocks = AsyncMock(return_value={1: {(1, 3, 0)}})
+    release_lookup = asyncio.Event()
+
+    async def delayed_lookup(*args):
+        await release_lookup.wait()
+        return {1: {(1, 3, 0)}}
+
+    scheduler._query_remote_blocks = AsyncMock(side_effect=delayed_lookup)
     scheduler._reserve_load_request = AsyncMock(return_value=True)
     release = scheduler._release_load_request = AsyncMock()
     request = SimpleNamespace(
@@ -120,6 +126,14 @@ def test_prefetched_shards_emit_metadata_without_a_scheduled_forward(
         assert scheduler.get_num_new_matched_tokens(request, 0) == (0, False)
         request.skip_reading_external_kv = False
         assert scheduler.may_load_async(request)
+        # The scheduler can keep stepping while discovery waits for the tracker.
+        for _ in range(3):
+            assert scheduler.get_num_new_matched_tokens(request, 0) == (None, False)
+        scheduler._query_remote_blocks.assert_awaited_once()
+        assert not scheduler._requests_need_load
+        release_lookup.set()
+        _, lookup = scheduler._pending_prefetch_lookups[request.request_id]
+        scheduler._call(lookup)
         assert scheduler.get_num_new_matched_tokens(request, 0) == (16, True)
         assert scheduler.get_num_new_matched_tokens(request, 0) == (16, True)
         scheduler._query_remote_blocks.assert_awaited_once()
