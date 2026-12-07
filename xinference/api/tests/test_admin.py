@@ -1896,6 +1896,54 @@ async def test_get_model_request_body_rejects_hit_without_body_fields(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "projectors", [0, 2], ids=["text-only", "shared-projector-directory"]
+)
+async def test_gguf_cache_routes_after_inventory_rebuild(
+    tmp_path, monkeypatch, cache_cluster, cache_api_client, projectors
+):
+    from xinference import constants
+    from xinference.core.cache_metadata import tag_model_type
+    from xinference.core.worker import WorkerActor
+    from xinference.model.llm.core import generate_llm_version_info
+    from xinference.model.llm.llm_family import get_llm_family_by_name
+
+    monkeypatch.setattr(constants, "XINFERENCE_CACHE_DIR", str(tmp_path))
+    name = "qwen3.5"
+    version = "qwen3.5--0_8B--ggufv2--Q4_K_M"
+    cache = tmp_path / "v2" / "qwen3_5-ggufv2-0_8b-Q4_K_M"
+    cache.mkdir(parents=True)
+    weights = cache / "Qwen3.5-0.8B-Q4_K_M.gguf"
+    weights.write_bytes(b"GGUF")
+    for projector in ("mmproj-BF16.gguf", "mmproj-F16.gguf")[:projectors]:
+        (cache / projector).write_bytes(b"GGUF")
+
+    supervisor, tracker, make_worker = cache_cluster
+    worker = make_worker(str(tmp_path))
+    worker.list_cached_models = partial(WorkerActor.list_cached_models, worker)
+    rows = generate_llm_version_info(get_llm_family_by_name(name))
+    tracker.record_model_version(tag_model_type(rows, "LLM"), worker.address)
+
+    api, client = cache_api_client
+    api._get_supervisor_ref.return_value = supervisor
+    params = {"model_version": version}
+    async with client:
+        listing = await client.get("/v1/cache/models", params={"model_name": name})
+        preview = await client.get("/v1/cache/models/files", params=params)
+        deletion = await client.delete("/v1/cache/models", params=params)
+
+    for response in (listing, preview, deletion):
+        assert response.status_code == 200, response.text
+    assert deletion.json() == {"result": True}
+    listed = [(row["model_version"], row["path"]) for row in listing.json()["list"]]
+    assert listed == [(version, str(cache))]
+    assert preview.json()["paths"] == [str(cache)]
+    assert not weights.exists()
+    worker.confirm_and_remove_model.assert_awaited_once()
+    assert not tracker.list_cached_models(worker.address, name)
+
+
+@pytest.mark.asyncio
 async def test_cache_preview_and_delete_return_400_for_multiple_owners(
     cache_api_client,
 ):
