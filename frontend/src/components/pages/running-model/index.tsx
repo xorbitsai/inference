@@ -1,5 +1,6 @@
 'use client';
 
+import { modelInstanceUrl } from '@/lib/model-instance-url';
 import { isAxiosError } from 'axios';
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -463,7 +464,7 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
   }, []);
 
   const fetchReplicas = useCallback((modelUid: string) => {
-    request.get(`/v1/models/${encodeURIComponent(modelUid)}/replicas`).then((res) => {
+    request.get(modelInstanceUrl(modelUid, '/replicas')).then((res) => {
       setReplicaLogs((prev) => ({
         ...prev,
         [modelUid]: Array.isArray(res) ? res : [],
@@ -518,9 +519,9 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
     if (!deleteTarget || isTokenRouterModel(deleteTarget)) return;
     setDeleteConfirmLoading(true);
     const launchId = deleteTarget.instance?.launch_id;
-    const query = launchId ? `?launch_id=${encodeURIComponent(launchId)}` : '';
+    const query = launchId ? `launch_id=${encodeURIComponent(launchId)}` : '';
     request
-      .delete(`/v1/models/${encodeURIComponent(deleteTarget.id)}${query}`)
+      .delete(modelInstanceUrl(deleteTarget.id, '', query))
       .then(() => {
         setDeleteConfirmOpen(false);
         setSelectedModelUid((current) => (current === deleteTarget.id ? undefined : current));
@@ -546,7 +547,7 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
     if (!activeModel || isTokenRouterModel(activeModel) || !deleteReplicaId) return;
     setDeleteReplicaLoading(true);
     request
-      .delete(`/v1/models/${activeModel.id}/replicas/${deleteReplicaId}`)
+      .delete(modelInstanceUrl(activeModel.id, `/replicas/${deleteReplicaId}`))
       .then((res) => {
         setDeleteReplicaId(undefined);
         if (res?.remaining_replicas > 0) {
@@ -749,7 +750,11 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
                 aria-label={t('runningModels.detail.modelDetails')}
                 onClick={() =>
                   activeModel?.id &&
-                  router.push(`/running-model/${encodeURIComponent(activeModel.id)}`)
+                  router.push(
+                    activeModel.id.includes('/')
+                      ? `/running-model/__shell__?model_uid=${encodeURIComponent(activeModel.id)}`
+                      : `/running-model/${encodeURIComponent(activeModel.id)}`
+                  )
                 }
                 className="h-8 text-muted-foreground"
               >
@@ -1236,7 +1241,7 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
           if (!cancelLaunchUid) return;
           setCancelLaunchLoading(true);
           request
-            .post(`/v1/models/${encodeURIComponent(cancelLaunchUid)}/cancel`)
+            .post(modelInstanceUrl(cancelLaunchUid, '/cancel'))
             .then(() => {
               setCancelLaunchUid(undefined);
               fetchModels();

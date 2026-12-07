@@ -30,6 +30,7 @@ from ..common import (
     normalize_endpoint,
     read_file_input,
 )
+from .restful_client import _model_instance_path
 
 if TYPE_CHECKING:
     from ...types import (
@@ -1821,7 +1822,7 @@ class AsyncClient:
         ``get_model_reload_status`` to wait for ready/error after HTTP 202.
         """
         await self._ensure_initialized()
-        url = f"{self.base_url}/v1/models/{quote(model_uid, safe='')}/reload"
+        url = self.base_url + _model_instance_path(model_uid, "/reload")
         payload = {"model_config": model_config, "drain_timeout": drain_timeout}
         if python_executable is not None:
             payload["python_executable"] = python_executable
@@ -1841,7 +1842,7 @@ class AsyncClient:
     async def get_model_runtime_info(self, model_uid: str) -> Dict[str, Any]:
         """Return runtime_context_length (tokens, or None) and per-replica limits."""
         await self._ensure_initialized()
-        url = f"{self.base_url}/v1/models/{quote(model_uid, safe='')}/runtime"
+        url = self.base_url + _model_instance_path(model_uid, "/runtime")
         response = await self.session.get(url, headers=self._headers)
         if response.status != 200:
             raise RuntimeError(
@@ -1855,7 +1856,7 @@ class AsyncClient:
     async def get_model_reload_status(self, model_uid: str) -> Dict[str, Any]:
         """Return the latest reload operation, including its stage and error."""
         await self._ensure_initialized()
-        url = f"{self.base_url}/v1/models/{quote(model_uid, safe='')}/reload"
+        url = self.base_url + _model_instance_path(model_uid, "/reload")
         response = await self.session.get(url, headers=self._headers)
         if response.status != 200:
             raise RuntimeError(
@@ -1868,7 +1869,7 @@ class AsyncClient:
     async def get_model_reload_config(self, model_uid: str) -> Dict[str, Any]:
         """Return editable parameters, their types and current explicit values."""
         await self._ensure_initialized()
-        url = f"{self.base_url}/v1/models/{quote(model_uid, safe='')}/reload/config"
+        url = self.base_url + _model_instance_path(model_uid, "/reload/config")
         response = await self.session.get(url, headers=self._headers)
         if response.status != 200:
             raise RuntimeError(
@@ -1895,7 +1896,7 @@ class AsyncClient:
         """
 
         await self._ensure_initialized()
-        url = f"{self.base_url}/v1/models/{model_uid}"
+        url = f"{self.base_url}{_model_instance_path(model_uid)}"
 
         response = await self.session.delete(url, headers=self._headers)
         if response.status != 200:
@@ -1943,7 +1944,7 @@ class AsyncClient:
             when more than one replica is requested.
         """
         await self._ensure_initialized()
-        url = f"{self.base_url}/v1/models/{model_uid}/replicas"
+        url = self.base_url + _model_instance_path(model_uid, "/replicas")
         payload: Dict[str, Any] = {}
         if replica_config is not None:
             payload["replica_config"] = replica_config
@@ -1966,7 +1967,7 @@ class AsyncClient:
         """Terminate a specific replica of a running model."""
 
         await self._ensure_initialized()
-        url = f"{self.base_url}/v1/models/{model_uid}/replicas/{replica_id}"
+        url = self.base_url + _model_instance_path(model_uid, f"/replicas/{replica_id}")
 
         response = await self.session.delete(url, headers=self._headers)
         if response.status != 200:
@@ -1998,7 +1999,7 @@ class AsyncClient:
             Report failure to get the wanted model with given model_uid. Provide details of failure through error message.
         """
         await self._ensure_initialized()
-        url = f"{self.base_url}/v1/models/{model_uid}/progress"
+        url = self.base_url + _model_instance_path(model_uid, "/progress")
 
         response = await self.session.get(url, headers=self._headers)
         if response.status != 200:
@@ -2024,7 +2025,7 @@ class AsyncClient:
             Report failure to get the wanted model with given model_uid. Provide details of failure through error message.
         """
         await self._ensure_initialized()
-        url = f"{self.base_url}/v1/models/{model_uid}/cancel"
+        url = self.base_url + _model_instance_path(model_uid, "/cancel")
 
         response = await self.session.post(url, headers=self._headers)
         if response.status != 200:
@@ -2082,7 +2083,7 @@ class AsyncClient:
         """
 
         await self._ensure_initialized()
-        url = f"{self.base_url}/v1/models/{model_uid}"
+        url = f"{self.base_url}{_model_instance_path(model_uid)}"
         response = await self.session.get(url, headers=self._headers)
         if response.status != 200:
             raise RuntimeError(
@@ -2185,7 +2186,7 @@ class AsyncClient:
         """
 
         await self._ensure_initialized()
-        url = f"{self.base_url}/v1/models/{model_uid}"
+        url = f"{self.base_url}{_model_instance_path(model_uid)}"
         response = await self.session.get(url, headers=self._headers)
         if response.status != 200:
             raise RuntimeError(
@@ -2493,7 +2494,9 @@ class AsyncClient:
             Return empty dict.
         """
         await self._ensure_initialized()
-        url = f"{self.base_url}/v1/models/{model_uid}/requests/{request_id}/abort"
+        url = self.base_url + _model_instance_path(
+            model_uid, f"/requests/{request_id}/abort"
+        )
         response = await self.session.post(
             url, headers=self._headers, json={"block_duration": block_duration}
         )

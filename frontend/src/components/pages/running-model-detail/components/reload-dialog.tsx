@@ -1,5 +1,6 @@
 'use client';
 
+import { modelInstanceUrl } from '@/lib/model-instance-url';
 import { useEffect, useId, useState } from 'react';
 import { isAxiosError } from 'axios';
 import {
@@ -103,7 +104,8 @@ export function ReloadDialog({
   const [submitting, setSubmitting] = useState(false);
   const [python, setPython] = useState('');
   const [submittedValues, setSubmittedValues] = useState<Record<string, string | boolean>>({});
-  const url = `/v1/models/${encodeURIComponent(modelUid)}/reload`;
+  const url = modelInstanceUrl(modelUid, '/reload');
+  const configUrl = modelInstanceUrl(modelUid, '/reload/config');
   const busy = submitting || job?.status === 'reloading';
 
   useEffect(() => {
@@ -115,7 +117,7 @@ export function ReloadDialog({
     setPython('');
     setSubmittedValues({});
     Promise.all([
-      request.get<ReloadConfig>(`${url}/config`, { suppressGlobalError: true }),
+      request.get<ReloadConfig>(configUrl, { suppressGlobalError: true }),
       request.get<ReloadStatus>(url, { suppressGlobalError: true }),
     ])
       .then(([metadata, status]) => {
@@ -136,7 +138,7 @@ export function ReloadDialog({
     return () => {
       active = false;
     };
-  }, [open, url]);
+  }, [open, url, configUrl]);
 
   useEffect(() => {
     if (!open || job?.status !== 'reloading') return;
@@ -149,7 +151,7 @@ export function ReloadDialog({
         if (status.status === 'error') {
           // Keep the form busy until the new comparison baseline is available.
           try {
-            const metadata = await request.get<ReloadConfig>(`${url}/config`, {
+            const metadata = await request.get<ReloadConfig>(configUrl, {
               suppressGlobalError: true,
             });
             if (!active) return;
@@ -184,7 +186,7 @@ export function ReloadDialog({
       active = false;
       clearTimeout(timer);
     };
-  }, [open, job?.status, url, onReady, onOpenChange, submittedValues]);
+  }, [open, job?.status, url, configUrl, onReady, onOpenChange, submittedValues]);
 
   const engineVersions = [
     ...new Set(

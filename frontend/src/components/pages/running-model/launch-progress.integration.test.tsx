@@ -81,7 +81,7 @@ let successes: string[];
 let warnings: string[];
 
 const uid = 'model/one';
-const progressUrl = '/v1/models/model%2Fone/progress';
+const progressUrl = '/v1/model-instances/progress?model_uid=model%2Fone';
 function instance(status = 'LOADING', created = 1) {
   return {
     model_uid: uid,
@@ -175,21 +175,22 @@ beforeEach(async () => {
     if (failReads.has(url)) throw new Error('temporary failure');
     if (url === '/v1/models') return structuredClone({ data: models }) as T;
     if (url === '/v1/models/instances') return structuredClone(instances) as T;
-    if (url.endsWith('/progress')) return structuredClone(progress) as T;
+    if (url.split('?')[0].endsWith('/progress')) return structuredClone(progress) as T;
     if (url === '/v1/cluster/info') return { workers: [] } as T;
     if (url === '/v1/autostart/models/summary') return { models: [] } as T;
     return [] as T;
   };
   request.post = async <T,>(url: string) => {
     posts.push(url);
-    if (url.endsWith('/cancel')) instances = [];
+    if (url.split('?')[0].endsWith('/cancel')) instances = [];
     return {} as T;
   };
   request.delete = async <T,>(url: string) => {
     deletes.push(url);
     if (failDelete) throw new Error('delete failed');
     instances = instances.filter(
-      (item) => `/v1/models/${encodeURIComponent(String(item.model_uid))}` !== url
+      (item) =>
+        String(item.model_uid) !== new URL(url, 'http://localhost').searchParams.get('model_uid')
     );
     return null as T;
   };
@@ -395,7 +396,7 @@ it('cancels the selected launch using its encoded UID', async () => {
   ].find((item) => item.textContent === 'runningModels.cancelLaunch')!;
   assert.ok(confirm);
   await act(async () => confirm.click());
-  assert.deepEqual(posts, ['/v1/models/model%2Fone/cancel']);
+  assert.deepEqual(posts, ['/v1/model-instances/cancel?model_uid=model%2Fone']);
   assert.match(host.textContent!, /runningModels.noRunningModels/);
 });
 
@@ -414,7 +415,7 @@ it('can cancel an initial launch with both ready and loading replicas', async ()
     ...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
   ].find((item) => item.textContent === 'runningModels.cancelLaunch')!;
   await act(async () => confirm.click());
-  assert.deepEqual(posts, ['/v1/models/model%2Fone/cancel']);
+  assert.deepEqual(posts, ['/v1/model-instances/cancel?model_uid=model%2Fone']);
 });
 
 it('keeps an established model usable during scale-up without offering initial-launch cancellation', async () => {
@@ -454,7 +455,7 @@ it('can delete an instance while its initial launch is in progress', async () =>
   ].find((item) => item.textContent === 'runningModels.terminateConfirmOk')!;
   assert.ok(confirm);
   await act(async () => confirm.click());
-  assert.deepEqual(deletes, ['/v1/models/model%2Fone?launch_id=launch-one']);
+  assert.deepEqual(deletes, ['/v1/model-instances?model_uid=model%2Fone&launch_id=launch-one']);
 });
 
 it('refreshes a stale delete confirmation without deleting the replacement', async () => {
@@ -473,7 +474,7 @@ it('refreshes a stale delete confirmation without deleting the replacement', asy
   await act(async () => confirm.click());
   assert.equal(document.querySelector('[role="alertdialog"]'), null);
   assert.ok(reads.length > readCount);
-  assert.deepEqual(deletes, ['/v1/models/model%2Fone?launch_id=old']);
+  assert.deepEqual(deletes, ['/v1/model-instances?model_uid=model%2Fone&launch_id=old']);
 });
 
 it('uses termination wording while a failed launch is still cleaning up', async () => {
@@ -487,7 +488,7 @@ it('uses termination wording while a failed launch is still cleaning up', async 
   assert.ok(confirm);
   assert.ok(dialog!.textContent?.includes('runningModels.terminateConfirmBody'));
   await act(async () => confirm.click());
-  assert.deepEqual(deletes, ['/v1/models/model%2Fone?launch_id=stopping']);
+  assert.deepEqual(deletes, ['/v1/model-instances?model_uid=model%2Fone&launch_id=stopping']);
 });
 
 it('clears a failed launch without a running model and keeps it removed after remount', async () => {
@@ -500,7 +501,7 @@ it('clears a failed launch without a running model and keeps it removed after re
     (item) => item.textContent === 'runningModels.clearFailedRecord'
   )!;
   await act(async () => clear.click());
-  assert.deepEqual(deletes, ['/v1/models/model%2Fone']);
+  assert.deepEqual(deletes, ['/v1/model-instances?model_uid=model%2Fone']);
   assert.match(host.textContent!, /runningModels.noRunningModels/);
   await act(async () => root.unmount());
   host.remove();
@@ -546,7 +547,7 @@ it('keeps the confirmed deletion target when the selected model changes', async 
     ...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
   ].find((item) => item.textContent === 'runningModels.clearFailedRecord')!;
   await act(async () => clear.click());
-  assert.deepEqual(deletes, ['/v1/models/model%2Fone']);
+  assert.deepEqual(deletes, ['/v1/model-instances?model_uid=model%2Fone']);
   assert.match(host.textContent!, /second/);
 });
 
@@ -625,7 +626,8 @@ it('keeps an add-replica request and dialog bound to the selected model snapshot
   instances = [instance('READY')];
   const get = request.get;
   request.get = (<T,>(url: string) => {
-    if (url.endsWith('/replicas')) return Promise.resolve(instance('READY').replica_statuses as T);
+    if (url.split('?')[0].endsWith('/replicas'))
+      return Promise.resolve(instance('READY').replica_statuses as T);
     return get<T>(url);
   }) as typeof request.get;
   let finish!: () => void;
@@ -643,7 +645,7 @@ it('keeps an add-replica request and dialog bound to the selected model snapshot
     (b) => b.textContent === 'runningModels.addReplica'
   )!;
   await act(async () => confirm.click());
-  assert.deepEqual(posts, ['/v1/models/model%2Fone/replicas']);
+  assert.deepEqual(posts, ['/v1/model-instances/replicas?model_uid=model%2Fone']);
   models = [{ ...running(), id: 'second', model_name: 'another' }];
   instances = [{ ...instance('READY'), model_uid: 'second', model_name: 'another' }];
   await act(async () => context.mock.timers.tick(2000));
@@ -652,7 +654,7 @@ it('keeps an add-replica request and dialog bound to the selected model snapshot
   assert.equal(document.querySelector('[role="dialog"]'), null);
   assert.deepEqual(successes, ['runningModels.addReplicaSuccess']);
   assert.equal(posts.length, 1);
-  assert.ok(reads.includes('/v1/models/model%2Fone/progress'));
+  assert.ok(reads.includes('/v1/model-instances/progress?model_uid=model%2Fone'));
   await act(async () => button('runningModels.addReplica')!.click());
   assert.equal(document.querySelector('[role="dialog"] input')?.getAttribute('value'), 'second');
   assert.ok(document.querySelector('[role="dialog"]'));
@@ -695,7 +697,7 @@ it('keeps waiting for 181 seconds despite READY replicas, then closes before a s
     finishRefresh = resolve;
   });
   request.get = (<T,>(url: string, config?: { signal?: AbortSignal }) => {
-    if (url.endsWith('/replicas')) {
+    if (url.split('?')[0].endsWith('/replicas')) {
       reads.push(url);
       if (slow) {
         finalSignal = config?.signal;
@@ -730,7 +732,7 @@ for (const failedQuery of ['replicas', 'progress']) {
     context.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
     const post = deferReplicaPost();
     await startReplicaAddition();
-    failReads.add(`/v1/models/model%2Fone/${failedQuery}`);
+    failReads.add(`/v1/model-instances/${failedQuery}?model_uid=model%2Fone`);
     await act(async () => post.resolve({}));
     assert.equal(document.querySelector('[role="dialog"]'), null);
     assert.deepEqual(successes, ['runningModels.addReplicaSuccess']);

@@ -345,6 +345,28 @@ async def test_entering_reuse_rejects_a_stale_default_binding(
 
 
 @pytest.mark.asyncio
+async def test_remove_autostart_model_accepts_legacy_dot_segment_uid(tmp_path):
+    from xinference.core.launch_history_store import LaunchHistoryStore
+
+    uid = ".."
+    launch = {"model_uid": uid, "model_name": "qwen3", "model_type": "LLM"}
+    store = LaunchHistoryStore(str(tmp_path / "launch-history.db"))
+    store.upsert_autostart({"launch": launch}, "owner")
+    assert [entry["launch"]["model_uid"] for entry in store.list_autostart()] == [uid]
+
+    supervisor = _DummySupervisor([])
+    supervisor._launch_history_store = store
+    supervisor._autostart_model_states = {}
+    supervisor.get_autostart_model_summary = AsyncMock(return_value={"models": []})
+
+    await SupervisorActor.remove_autostart_model(supervisor, uid)
+
+    assert store.list_autostart() == []
+    with pytest.raises(ValueError, match="model_uid"):
+        normalize_launch_payload(launch)
+
+
+@pytest.mark.asyncio
 async def test_moving_the_dedicated_uid_keeps_reuse_and_both_reservations_paused(
     tmp_path, monkeypatch
 ):

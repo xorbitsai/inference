@@ -263,30 +263,40 @@ afterEach(async () => {
   Date.now = originalDateNow;
 });
 
-it('uses the encoded submitted UID for launch polling and cancellation', async () => {
-  const paths: string[] = [];
-  const get = request.get;
-  const post = request.post;
-  request.get = ((url, ...args) => {
-    if (url.startsWith('/v1/models/')) paths.push(url);
-    return get(url, ...args);
-  }) as typeof request.get;
-  request.post = ((url, ...args) => {
-    if (url.endsWith('/cancel')) paths.push(url);
-    return post(url, ...args);
-  }) as typeof request.post;
+for (const [uid, instancePath, query] of [
+  ['qwen3.5#1', '/v1/models/qwen3.5%231', ''],
+  ['team/qwen3.5#1', '/v1/model-instances', '?model_uid=team%2Fqwen3.5%231'],
+]) {
+  it(`uses the submitted UID ${uid} for launch polling and cancellation`, async () => {
+    const paths: string[] = [];
+    let submittedUid: string | undefined;
+    const get = request.get;
+    const post = request.post;
+    request.get = ((url, ...args) => {
+      if (url.startsWith(instancePath)) paths.push(url);
+      return get(url, ...args);
+    }) as typeof request.get;
+    request.post = ((url, ...args) => {
+      if (url === '/v1/models') submittedUid = (args[0] as { model_uid?: string }).model_uid;
+      if (url.split('?')[0].endsWith('/cancel')) paths.push(url);
+      return post(url, ...args);
+    }) as typeof request.post;
 
-  await act(async () => form.setFieldsValue({ model_uid: 'qwen3.5#1' }));
-  await deploy();
-  await tick();
-  await stop();
+    await act(async () => form.setFieldsValue({ model_uid: uid }));
+    await deploy();
+    assert.equal(submittedUid, uid);
+    await act(async () => form.setFieldsValue({ model_uid: 'edited-after-submit' }));
+    assert.equal(form.getFieldValue('model_uid'), 'edited-after-submit');
+    await tick();
+    await stop();
 
-  assert.deepEqual(paths, [
-    '/v1/models/qwen3.5%231/progress',
-    '/v1/models/qwen3.5%231/replicas',
-    '/v1/models/qwen3.5%231/cancel',
-  ]);
-});
+    assert.deepEqual(paths, [
+      `${instancePath}/progress${query}`,
+      `${instancePath}/replicas${query}`,
+      `${instancePath}/cancel${query}`,
+    ]);
+  });
+}
 
 it('shows replica progress without an overall launch bar', async () => {
   await act(async () => {

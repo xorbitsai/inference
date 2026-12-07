@@ -1,5 +1,6 @@
 'use client';
 
+import { modelInstanceUrl } from '@/lib/model-instance-url';
 import { type FormEvent, useEffect, useState } from 'react';
 import { isAxiosError } from 'axios';
 import { ChevronRight, Cpu, Loader2, RefreshCw, Sparkles } from 'lucide-react';
@@ -66,7 +67,7 @@ function DefaultAssistantModelCard({
 
   useEffect(() => {
     if (!launchingUid) return;
-    const path = `/v1/models/${encodeURIComponent(launchingUid)}/progress`;
+    const path = modelInstanceUrl(launchingUid, '/progress');
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {

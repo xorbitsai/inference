@@ -65,7 +65,7 @@ async function render(uid = 'demo') {
 }
 it('shows the serving limit and each replica, using the native endpoint', async () => {
   request.get = async <T,>(url: string) => {
-    assert.equal(url, '/v1/models/model%2Fname/runtime');
+    assert.equal(url, '/v1/model-instances/runtime?model_uid=model%2Fname');
     return {
       runtime_context_length: 4096,
       replicas: [
@@ -150,7 +150,8 @@ it('shows the loaded value as the primary context and shares it with chat', asyn
   }
   mockModule('next/navigation', {
     useRouter: () => ({ back() {} }),
-    usePathname: () => '/running-model/qwen3.5%231',
+    usePathname: () => '/running-model/__shell__',
+    useSearchParams: () => new URLSearchParams('model_uid=team%2Fqwen3.5%231'),
   });
   mockModule('@/components/ui/page-container', {
     default: ({ children }: { children: React.ReactNode }) => <main>{children}</main>,
@@ -175,12 +176,12 @@ it('shows the loaded value as the primary context and shares it with chat', asyn
   let loadedLength = 33604;
   let calls = 0;
   request.get = async <T,>(url: string) => {
-    if (url.endsWith('/runtime')) {
-      assert.equal(url, '/v1/models/qwen3.5%231/runtime');
+    if (url.split('?')[0].endsWith('/runtime')) {
+      assert.equal(url, '/v1/model-instances/runtime?model_uid=team%2Fqwen3.5%231');
       calls += 1;
       return { runtime_context_length: loadedLength, replicas: [] } as T;
     }
-    assert.equal(url, '/v1/models/qwen3.5%231');
+    assert.equal(url, '/v1/model-instances?model_uid=team%2Fqwen3.5%231');
     return {
       model_type: 'LLM',
       model_name: 'qwen3',

@@ -1,5 +1,6 @@
 'use client';
 
+import { modelInstanceUrl } from '@/lib/model-instance-url';
 import { type FC, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Info, WandSparkles, Code } from 'lucide-react';
 import { useRouter } from 'next/navigation';
@@ -189,7 +190,7 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
 
     setLoading(true);
     request
-      .get<RunningModelDetailType>(`/v1/models/${encodeURIComponent(modelUid)}`)
+      .get<RunningModelDetailType>(modelInstanceUrl(modelUid))
       .then((res) => {
         const newModelDetail = transformRunningModelDetail(res) as RunningModelDetailType;
         setSelectAbility(getDefaultModelAbility(newModelDetail.model_ability));

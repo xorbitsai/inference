@@ -1,5 +1,7 @@
 'use client';
 
+import { modelInstanceUrl } from '@/lib/model-instance-url';
+
 import { useCallback, useEffect, useId, useMemo, useState, useRef } from 'react';
 import { Ban, Download, Rocket, Sparkles } from 'lucide-react';
 import { toast } from 'sonner';
@@ -1915,10 +1917,12 @@ export default function LaunchDialog({
 
   const fetchProgress = useCallback(async () => {
     const launchId = visibleLaunchIdRef.current;
-    const modelPath = `/v1/models/${encodeURIComponent(launchCancellationRef.current.modelUid)}`;
+    const { modelUid } = launchCancellationRef.current;
     const [progressResult, replicaResult] = await Promise.allSettled([
-      request.get<number | string | LaunchProgressResponse>(`${modelPath}/progress`),
-      request.get<unknown>(`${modelPath}/replicas`),
+      request.get<number | string | LaunchProgressResponse>(
+        modelInstanceUrl(modelUid, '/progress')
+      ),
+      request.get<unknown>(modelInstanceUrl(modelUid, '/replicas')),
     ]);
     if (pollingRef.current === null || launchId !== visibleLaunchIdRef.current) return;
 
@@ -1971,7 +1975,7 @@ export default function LaunchDialog({
     setCanceling(true);
 
     try {
-      await request.post(`/v1/models/${encodeURIComponent(cancellation.modelUid)}/cancel`);
+      await request.post(modelInstanceUrl(cancellation.modelUid, '/cancel'));
       cancellation.canceled = true;
       if (launchId !== visibleLaunchIdRef.current) return;
       visibleLaunchIdRef.current += 1;

@@ -131,8 +131,8 @@ beforeEach(() => {
   request.get = async <T,>(url: string) => {
     reads.push(url);
     if (failReads) throw new Error('offline');
-    if (url.endsWith('/replicas')) return structuredClone(replicas) as T;
-    if (url.endsWith('/progress'))
+    if (url.split('?')[0].endsWith('/replicas')) return structuredClone(replicas) as T;
+    if (url.split('?')[0].endsWith('/progress'))
       return {
         replicas: replicas.map((r) => ({
           ...r,
@@ -170,7 +170,7 @@ it('waits 181 seconds, deduplicates clicks, preserves four GPU arguments and fix
     void hook.submit('another', { replica: 2 });
   });
   assert.equal(posts.length, 1);
-  assert.equal(posts[0].url, '/v1/models/model%2Fone/replicas');
+  assert.equal(posts[0].url, '/v1/model-instances/replicas?model_uid=model%2Fone');
   assert.deepEqual(posts[0].body, body);
   assert.equal(posts[0].config?.noTimeout, true);
   assert.equal(posts[0].config?.suppressGlobalError, true);
@@ -289,7 +289,7 @@ it('ignores a previous final refresh failure after a new operation starts', asyn
   const slow = deferred();
   const get = request.get;
   request.get = (<T,>(url: string) =>
-    url.endsWith('/replicas') ? slow.promise : get<T>(url)) as typeof request.get;
+    url.split('?')[0].endsWith('/replicas') ? slow.promise : get<T>(url)) as typeof request.get;
   await act(async () => post.resolve({}));
   assert.equal(hook.operation?.phase, 'succeeded');
   await act(async () => hook.reset());
@@ -309,7 +309,7 @@ it('ignores final refresh failure after unmount', async () => {
   const slow = deferred();
   const get = request.get;
   request.get = (<T,>(url: string) =>
-    url.endsWith('/replicas') ? slow.promise : get<T>(url)) as typeof request.get;
+    url.split('?')[0].endsWith('/replicas') ? slow.promise : get<T>(url)) as typeof request.get;
   await act(async () => post.resolve({}));
   await act(async () => root!.unmount());
   root = undefined;

@@ -15,6 +15,14 @@ def register_routes(api: "RESTfulAPI") -> None:
     auth = api._auth_service
     is_auth = api.is_authenticated()
 
+    def add_instance_route(
+        path: str, endpoint: Callable[..., Any], **kwargs: Any
+    ) -> None:
+        router.add_api_route(path, endpoint, **kwargs)
+        # Keep the legacy paths and offer an unambiguous lookup by query UID.
+        suffix = path.split("}", 1)[1]
+        router.add_api_route(f"/v1/model-instances{suffix}", endpoint, **kwargs)
+
     # --- must be registered before /v1/models/{model_uid} to avoid conflicts ---
     router.add_api_route(
         "/v1/models/recommend",
@@ -70,7 +78,7 @@ def register_routes(api: "RESTfulAPI") -> None:
         dependencies=([Security(auth, scopes=["models:write"])] if is_auth else None),
     )
 
-    router.add_api_route(
+    add_instance_route(
         "/v1/models/{model_uid:path}/runtime",
         api.get_model_runtime_info,
         methods=["GET"],
@@ -178,61 +186,61 @@ def register_routes(api: "RESTfulAPI") -> None:
         methods=["POST"],
         dependencies=([Security(auth, scopes=["models:write"])] if is_auth else None),
     )
-    router.add_api_route(
+    add_instance_route(
         "/v1/models/{model_uid}",
         api.describe_model,
         methods=["GET"],
         dependencies=([Security(auth, scopes=["models:list"])] if is_auth else None),
     )
-    router.add_api_route(
+    add_instance_route(
         "/v1/models/{model_uid}",
         api.terminate_model,
         methods=["DELETE"],
         dependencies=([Security(auth, scopes=["models:write"])] if is_auth else None),
     )
-    router.add_api_route(
+    add_instance_route(
         "/v1/models/{model_uid}/cache_sessions",
         api.update_cache_session,
         methods=["POST"],
         dependencies=([Security(auth, scopes=["models:read"])] if is_auth else None),
     )
-    router.add_api_route(
+    add_instance_route(
         "/v1/models/{model_uid}/reload",
         api.reload_model,
         methods=["POST"],
         dependencies=([Security(auth, scopes=["models:write"])] if is_auth else None),
     )
-    router.add_api_route(
+    add_instance_route(
         "/v1/models/{model_uid}/reload",
         api.get_model_reload_status,
         methods=["GET"],
         dependencies=([Security(auth, scopes=["models:list"])] if is_auth else None),
     )
-    router.add_api_route(
+    add_instance_route(
         "/v1/models/{model_uid}/reload/config",
         api.get_model_reload_config,
         methods=["GET"],
         dependencies=([Security(auth, scopes=["models:list"])] if is_auth else None),
     )
-    router.add_api_route(
+    add_instance_route(
         "/v1/models/{model_uid}/events",
         api.get_model_events,
         methods=["GET"],
         dependencies=([Security(auth, scopes=["models:read"])] if is_auth else None),
     )
-    router.add_api_route(
+    add_instance_route(
         "/v1/models/{model_uid}/replicas",
         api.get_model_replicas,
         methods=["GET"],
         dependencies=([Security(auth, scopes=["models:list"])] if is_auth else None),
     )
-    router.add_api_route(
+    add_instance_route(
         "/v1/models/{model_uid}/replicas",
         api.add_model_replica,
         methods=["POST"],
         dependencies=([Security(auth, scopes=["models:write"])] if is_auth else None),
     )
-    router.add_api_route(
+    add_instance_route(
         "/v1/models/{model_uid}/replicas/{replica_id}",
         api.terminate_model_replica,
         methods=["DELETE"],
@@ -243,7 +251,7 @@ def register_routes(api: "RESTfulAPI") -> None:
         ("GET", api.get_model_replica_drain),
         ("DELETE", api.cancel_model_replica_drain),
     ):
-        router.add_api_route(
+        add_instance_route(
             "/v1/models/{model_uid}/replicas/{replica_id}/drain",
             endpoint,
             methods=[method],
@@ -251,19 +259,19 @@ def register_routes(api: "RESTfulAPI") -> None:
                 [Security(auth, scopes=["models:write"])] if is_auth else None
             ),
         )
-    router.add_api_route(
+    add_instance_route(
         "/v1/models/{model_uid}/requests/{request_id}/abort",
         api.abort_request,
         methods=["POST"],
         dependencies=([Security(auth, scopes=["models:read"])] if is_auth else None),
     )
-    router.add_api_route(
+    add_instance_route(
         "/v1/models/{model_uid:path}/progress",
         api.get_launch_model_progress,
         methods=["GET"],
         dependencies=([Security(auth, scopes=["models:read"])] if is_auth else None),
     )
-    router.add_api_route(
+    add_instance_route(
         "/v1/models/{model_uid}/cancel",
         api.cancel_launch_model,
         methods=["POST"],

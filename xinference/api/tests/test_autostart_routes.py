@@ -12,12 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# CI: linux
 import inspect
 from typing import get_type_hints
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from fastapi import Response
+from fastapi import FastAPI, Response
+from fastapi.testclient import TestClient
 
 from xinference.api.routers import models
 
@@ -107,6 +109,35 @@ async def test_auth_on_autostart_post_handler_forwards_user():
 
     assert response == {"models": []}
     api.upsert_autostart_model.assert_awaited_once_with(request, {"username": "alice"})
+
+
+@pytest.mark.parametrize(
+    "method, suffix, handler",
+    [
+        ("GET", "", "describe_model"),
+        ("DELETE", "", "terminate_model"),
+        ("GET", "/progress", "get_launch_model_progress"),
+        ("GET", "/replicas", "get_model_replicas"),
+        ("POST", "/replicas", "add_model_replica"),
+        ("POST", "/cancel", "cancel_launch_model"),
+        ("GET", "/runtime", "get_model_runtime_info"),
+    ],
+)
+def test_model_instance_route_preserves_namespaced_uid(method, suffix, handler):
+    api, captured = _register_and_capture(is_auth=False)
+
+    async def receive_uid(model_uid: str):
+        return {"model_uid": model_uid}
+
+    setattr(api, handler, receive_uid)
+    models.register_routes(api)
+    path = f"/v1/model-instances{suffix}"
+    app = FastAPI()
+    app.add_api_route(path, captured[(path, (method,))], methods=[method])
+    with TestClient(app) as client:
+        response = client.request(method, f"{path}?model_uid=team%2Fqwen3.5%231")
+    assert response.status_code == 200
+    assert response.json() == {"model_uid": "team/qwen3.5#1"}
 
 
 def test_autostart_full_config_put_route_is_not_registered():

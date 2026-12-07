@@ -1,5 +1,6 @@
 'use client';
 
+import { modelInstanceUrl } from '@/lib/model-instance-url';
 import {
   type ReactNode,
   useMemo,
@@ -185,7 +186,10 @@ const CapabilityTaskPanel = forwardRef<CapabilityTaskPanelMethod, CapabilityTask
 
       void request
         .post(
-          `/v1/models/${encodeURIComponent(activeRequest.modelUid)}/requests/${encodeURIComponent(activeRequest.requestId)}/abort`,
+          modelInstanceUrl(
+            activeRequest.modelUid,
+            `/requests/${encodeURIComponent(activeRequest.requestId)}/abort`
+          ),
           { block_duration: 30 }
         )
         .catch(() => undefined);
