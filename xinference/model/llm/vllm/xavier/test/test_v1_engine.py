@@ -284,6 +284,12 @@ def test_tensor_parallel_requires_shared_cpu_snapshots(
             {"cache_backend": {"name": "lmcache"}},
             1,
         ),
+        (
+            {"max_num_inflight_kv_loads": 0},
+            3,
+            {"cache_backend": {"name": "lmcache"}},
+            None,
+        ),
     ],
 )
 def test_tensor_parallel_accepts_per_rank_gpu_budget(
@@ -477,6 +483,7 @@ def test_hybrid_prefix_prefers_gpu(engine, hybrid_prefix_config, cpu_fallback):
     ("world_size", "gpu_prefix", "cpu_fallback", "scheduler_args", "expected"),
     [
         (3, True, False, {"max_num_inflight_kv_loads": None}, 1),
+        (3, True, False, {"max_num_inflight_kv_loads": 0}, None),
         (3, True, False, {"max_num_inflight_kv_loads": 4}, 4),
         (2, True, False, {"max_num_inflight_kv_loads": None}, None),
         (3, True, True, {"max_num_inflight_kv_loads": None}, None),
