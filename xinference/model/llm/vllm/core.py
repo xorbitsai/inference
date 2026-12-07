@@ -3907,13 +3907,23 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
     @classmethod
     def validate_launch(cls, llm_family: "LLMFamilyV2") -> None:
         if llm_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
-            error = _qwen4_runtime_error()
-            if error:
-                raise ValueError(error)
+            if not _virtual_env_allows_missing_vllm():
+                error = _qwen4_runtime_error()
+                if error:
+                    raise ValueError(error)
             if not XINFERENCE_TRUST_REMOTE_CODE:
                 raise ValueError(
                     "Qwen4's native tokenizer requires XINFERENCE_TRUST_REMOTE_CODE=1"
                 )
+
+    def load(self):
+        if self.model_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
+            # The worker constructs the model before installing its runtime.
+            # Check the installed registry in the model subprocess.
+            error = _qwen4_runtime_error()
+            if error:
+                raise ValueError(error)
+        return super().load()
 
     @classmethod
     def match_json(

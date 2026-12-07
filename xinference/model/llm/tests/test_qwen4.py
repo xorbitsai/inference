@@ -148,7 +148,7 @@ def test_vllm_virtualenv_discovery_without_worker_vllm(monkeypatch):
     assert isinstance(available["vLLM"], str)
 
 
-def test_vllm_launch_validates_installed_architecture_in_virtualenv(monkeypatch):
+def test_vllm_checks_installed_qwen4_architecture_at_load_in_virtualenv(monkeypatch):
     fake_registry = SimpleNamespace(
         get_supported_archs=lambda: ["Qwen4ExpForConditionalGeneration"]
     )
@@ -157,13 +157,27 @@ def test_vllm_launch_validates_installed_architecture_in_virtualenv(monkeypatch)
     )
     monkeypatch.setattr(vllm, "XINFERENCE_TRUST_REMOTE_CODE", True)
     family = match_llm(MODEL, "pytorch", 35, "none")
+    base_load = Mock()
+    monkeypatch.setattr(vllm.VLLMModel, "load", base_load)
+    model = object.__new__(vllm.VLLMMultiModel)
+    model.model_family = family
+
     context = Context()
     context.run(virtualenv_discovery_var.set, True)
     validate = vllm.VLLMMultiModel.validate_launch
+    context.run(validate, family)
+    with pytest.raises(ValueError, match="Qwen4-enabled"):
+        context.run(model.load)
+    base_load.assert_not_called()
+
+    context.run(virtualenv_discovery_var.set, False)
     with pytest.raises(ValueError, match="Qwen4-enabled"):
         context.run(validate, family)
+
     fake_registry.get_supported_archs = lambda: [QWEN4_MOE_ARCHITECTURE]
-    context.run(validate, family)
+    context.run(virtualenv_discovery_var.set, True)
+    context.run(model.load)
+    base_load.assert_called_once_with()
     monkeypatch.setattr(vllm, "XINFERENCE_TRUST_REMOTE_CODE", False)
     with pytest.raises(ValueError, match="XINFERENCE_TRUST_REMOTE_CODE=1"):
         context.run(validate, family)
