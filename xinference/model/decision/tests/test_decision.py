@@ -27,6 +27,7 @@ from httpx import Client, HTTPStatusError, MockTransport, Response
 from xinference.api.schemas.decisions import SystemOneRequest
 from xinference.core.exceptions import InvalidModelRequestError, RequestQueueFullError
 from xinference.core.model import ModelActor
+from xinference.core.replica_config import ReplicaConfig
 from xinference.core.replica_load import EngineLoad, ReplicaLoad
 from xinference.core.utils import parse_model_version
 from xinference.model.core import create_model_instance
@@ -323,6 +324,136 @@ def test_launch_decision_version_registered_only_on_worker(decision_runtime):
     assert response.status_code == 400, response.text
     assert "Each selected worker" in response.json()["detail"]
     assert not loaded
+    other.launch_builtin_model.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "placement", ["pinned", "automatic", "unresolved", "match-left", "cancelled"]
+)
+async def test_launch_decision_version_with_stalled_worker(
+    decision_runtime, monkeypatch, placement
+):
+    from xinference.core import supervisor as supervisor_module
+
+    _, specs, loaded, _, supervisor = decision_runtime
+    worker = supervisor._worker_address_to_worker["worker:1"]
+    supervisor._shared_worker_address = None
+    stalled = AsyncMock(address="stalled:1")
+
+    started = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def stall(*args):
+        if placement == "match-left":
+            del supervisor._worker_address_to_worker[worker.address]
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            finished.set()
+
+    stalled.get_model_registration.side_effect = stall
+    supervisor._worker_address_to_worker[stalled.address] = stalled
+    monkeypatch.setattr(supervisor_module, "_WORKER_METADATA_RPC_TIMEOUT", 0.01)
+
+    pinned = placement == "pinned"
+    config = (
+        [ReplicaConfig.from_dict({"devices": [{"worker_ip": worker.address}]})]
+        if pinned
+        else None
+    )
+    version = specs["huggingface"].cache_name
+    launch = supervisor.launch_model_by_version(
+        "demo",
+        "decision",
+        "Transformers",
+        version,
+        n_gpu="auto" if pinned else None,
+        replica_config=config,
+    )
+    if placement == "cancelled":
+        task = asyncio.create_task(launch)
+        await asyncio.wait_for(started.wait(), timeout=1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.wait_for(finished.wait(), timeout=1)
+        assert not loaded
+    elif placement in {"unresolved", "match-left"}:
+        if placement == "unresolved":
+            worker.get_model_registration = AsyncMock(return_value=None)
+        else:
+            supervisor._local_worker_address = stalled.address
+        with pytest.raises(RuntimeError, match=r"Could not resolve .*stalled:1"):
+            await asyncio.wait_for(launch, timeout=1)
+        assert not loaded
+    else:
+        assert await asyncio.wait_for(launch, timeout=1) == "demo"
+        assert [spec.cache_name for spec in loaded] == [version]
+    if pinned:
+        stalled.get_model_registration.assert_not_awaited()
+    else:
+        stalled.get_model_registration.assert_awaited_once_with(
+            "decision", specs["huggingface"].model_name
+        )
+    stalled.launch_builtin_model.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_missing_version_on_only_pinned_worker(decision_runtime):
+    _, _, _, _, supervisor = decision_runtime
+    supervisor._local_deployment = False
+    supervisor._shared_worker_address = None
+    pin = ReplicaConfig.from_dict({"devices": [{"worker_ip": "worker:1"}]})
+    with pytest.raises(ValueError, match="is not registered"):
+        await supervisor.launch_model_by_version(
+            "demo", "decision", "Transformers", "absent", replica_config=[pin]
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("placement", ["automatic", "pinned"])
+async def test_scale_up_uses_registered_decision_version(decision_runtime, placement):
+    _, specs, loaded, _, supervisor = decision_runtime
+    worker = supervisor._worker_address_to_worker["worker:1"]
+    worker.get_launch_args = AsyncMock(side_effect=worker.get_launch_args)
+    supervisor._status_guard_ref.get_replica_statuses.return_value = []
+    other = AsyncMock(address="other:1")
+    revision_a = specs["custom-first"].cache_name
+    revision_b = specs["custom-second"].cache_name
+
+    async def resolve(version):
+        if version == revision_a:
+            return parse_model_version(version, "decision")
+        raise ValueError(f"Decision model version {version!r} is not registered.")
+
+    async def launch_other(**kwargs):
+        await resolve(kwargs["_xinference_decision_version"])
+
+    other.resolve_decision_model_version.side_effect = resolve
+    other.launch_builtin_model.side_effect = launch_other
+    other.get_model_count.return_value = 0
+    other.get_gpu_allocation_status.return_value = {"total": []}
+    supervisor._worker_address_to_worker[other.address] = other
+
+    model_uid = await supervisor.launch_model_by_version(
+        "demo", "decision", "Transformers", revision_b, n_gpu=None
+    )
+    assert [spec.cache_name for spec in loaded] == [revision_b]
+
+    if placement == "pinned":
+        config = ReplicaConfig.from_dict(
+            {"devices": [{"worker_ip": other.address, "n_gpu": 0}]}
+        )
+        with pytest.raises(ValueError, match="Each selected worker"):
+            await supervisor.add_model_replica(model_uid, config)
+        assert [spec.cache_name for spec in loaded] == [revision_b]
+    else:
+        result = await supervisor.add_model_replica(model_uid)
+        assert result["worker_address"] == worker.address
+        assert [spec.cache_name for spec in loaded] == [revision_b, revision_b]
+        other.get_model_count.assert_not_awaited()
     other.launch_builtin_model.assert_not_awaited()
 
 
