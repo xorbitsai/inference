@@ -62,4 +62,9 @@ The following is a list of built-in rerank models in Xinference:
    yuanbao-reranker-4b
   
    yuanbao-reranker-8b
-  
+
+   zoowork-instinct-reranker-0.8b
+
+   zoowork-instinct-reranker-2b
+
+   zoowork-instinct-reranker-4b
