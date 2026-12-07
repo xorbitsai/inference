@@ -263,7 +263,7 @@ async def test_idle_replacement_engine_clears_previous_series(monkeypatch):
 
     # Replacement engine with no registered logger at all: still cleared.
     actor._model = SimpleNamespace(scheduler_metrics=lambda: [])
-    actor.__dict__["_scheduler_metrics_reported"][0] = 1
+    actor.__dict__["_scheduler_metrics_series"][0] = 1
     recorder.calls.clear()
     for _ in range(5):
         await asyncio.sleep(0)
@@ -271,4 +271,29 @@ async def test_idle_replacement_engine_clears_previous_series(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         await task
     assert recorder.calls and {v for *_, v in recorder.calls} == {0}
-    assert actor.__dict__["_scheduler_metrics_reported"] == {}
+    assert actor.__dict__["_scheduler_metrics_series"] == {}
+
+
+@pytest.mark.asyncio
+async def test_released_actor_stops_writing_and_new_owner_clears_taken_series(
+    monkeypatch,
+):
+    old, old_calls = _actor([_sample(0, True, waiting=6)], serve_count=1)
+    monkeypatch.setattr(model_module, "SCHEDULER_METRICS_INTERVAL", 0)
+    await old._export_scheduler_metrics()
+    assert await old.release_scheduler_metrics() == [0]
+    old_calls.calls.clear()
+    await old._export_scheduler_metrics()
+    await old._stop_scheduler_metrics()
+    assert old_calls.calls == []
+
+    # The new owner has one engine core and no sample yet, and is busy: the
+    # taken-over index 1 and the stale index 0 both clear.
+    new, new_calls = _actor([_sample(0, False)], serve_count=1)
+    new.__dict__["_scheduler_metrics_owner"] = False
+    await new._export_scheduler_metrics()
+    assert new_calls.calls == []
+    await new.acquire_scheduler_metrics([0, 1])
+    await new._export_scheduler_metrics()
+    zeroed = {(i, v) for n, _, i, v in new_calls.calls}
+    assert zeroed == {("0", 0), ("1", 0), ("0", 0.0), ("1", 0.0)}

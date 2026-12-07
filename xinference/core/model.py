@@ -72,6 +72,8 @@ _ZERO_SCHEDULER_GAUGES: Dict[str, Any] = {
     "running": 0,
     "kv_cache_usage": 0.0,
 }
+# Generation recorded for series taken over from a previous serving actor.
+_PREVIOUS_OWNER_GENERATION = object()
 
 from ..device_utils import empty_cache
 from .exceptions import (
@@ -3056,49 +3058,88 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
     async def _report_scheduler_metrics(self) -> None:
         """Export vLLM scheduler queue gauges every SCHEDULER_METRICS_INTERVAL.
 
-        Only models with ``scheduler_metrics`` (vLLM v1 LLMs) report. A stale
-        sample is zeroed while the actor serves nothing (the engine is idle)
-        and otherwise left at its last value (the engine may be stuck in a
-        step, which is what these gauges are for).
+        Only models with ``scheduler_metrics`` (vLLM v1 LLMs) report, and only
+        while this actor owns the replica's series (see
+        ``release_scheduler_metrics``). A stale sample is zeroed while the
+        actor serves nothing (the engine is idle) and otherwise left at its
+        last value (the engine may be stuck in a step, which is what these
+        gauges are for).
         """
-        # engine_index -> engine generation of the series this actor published.
-        # Recorded before each write so that stopping mid-export still clears it.
-        reported: Dict[int, Any] = self.__dict__.setdefault(
-            "_scheduler_metrics_reported", {}
-        )
         while True:
             await asyncio.sleep(SCHEDULER_METRICS_INTERVAL)
-            read = getattr(self._model, "scheduler_metrics", None)
-            if self._model_state != "ready" or not callable(read):
-                continue
             try:
-                samples = read()
-                current = {sample["engine_index"] for sample in samples}
-                # Engine cores that no longer exist (for example after a reload
-                # with fewer cores) must not keep their last queue value.
-                for index in [i for i in reported if i not in current]:
-                    await self._set_scheduler_gauges(index, _ZERO_SCHEDULER_GAUGES)
-                    reported.pop(index, None)
-                for sample in samples:
-                    index = sample["engine_index"]
-                    generation = sample.get("generation")
-                    replaced = index in reported and reported[index] != generation
-                    if sample["fresh"]:
-                        values = sample
-                    elif self._serve_count == 0 or replaced:
-                        # Idle, or the published value came from a replaced
-                        # engine that no longer owns those requests.
-                        values = _ZERO_SCHEDULER_GAUGES
-                    else:
-                        continue
-                    reported[index] = generation
-                    await self._set_scheduler_gauges(index, values)
+                async with self._scheduler_metrics_lock():
+                    await self._export_scheduler_metrics()
             except asyncio.CancelledError:
                 raise
             except Exception:
                 logger.debug(
                     "Failed to report scheduler metrics for %s", self, exc_info=True
                 )
+
+    def _scheduler_metrics_lock(self) -> asyncio.Lock:
+        # Held for a whole export round, so ownership changes wait for writes
+        # that are already in flight.
+        return self.__dict__.setdefault("_scheduler_metrics_lock_obj", asyncio.Lock())
+
+    def _scheduler_metrics_reported(self) -> Dict[int, Any]:
+        # engine_index -> engine generation of the series this actor published.
+        # Recorded before each write so that stopping mid-export still clears it.
+        return self.__dict__.setdefault("_scheduler_metrics_series", {})
+
+    async def _export_scheduler_metrics(self) -> None:
+        if not self.__dict__.get("_scheduler_metrics_owner", True):
+            return
+        read = getattr(self._model, "scheduler_metrics", None)
+        if self._model_state != "ready" or not callable(read):
+            return
+        reported = self._scheduler_metrics_reported()
+        samples = read()
+        current = {sample["engine_index"] for sample in samples}
+        # Engine cores that no longer exist (for example after a reload with
+        # fewer cores) must not keep their last queue value.
+        for index in [i for i in reported if i not in current]:
+            await self._set_scheduler_gauges(index, _ZERO_SCHEDULER_GAUGES)
+            reported.pop(index, None)
+        for sample in samples:
+            index = sample["engine_index"]
+            generation = sample.get("generation")
+            replaced = index in reported and reported[index] != generation
+            if sample["fresh"]:
+                values = sample
+            elif self._serve_count == 0 or replaced:
+                # Idle, or the published value came from a replaced engine
+                # that no longer owns those requests.
+                values = _ZERO_SCHEDULER_GAUGES
+            else:
+                continue
+            reported[index] = generation
+            await self._set_scheduler_gauges(index, values)
+
+    async def release_scheduler_metrics(self) -> List[int]:
+        """Stop writing the replica's scheduler gauges; another actor serves it.
+
+        Waits for an export round already in progress, so no write from this
+        actor lands after it returns. Returns the published engine indices for
+        the new owner to take over (``acquire_scheduler_metrics``).
+        """
+        async with self._scheduler_metrics_lock():
+            self._scheduler_metrics_owner = False
+            reported = self._scheduler_metrics_reported()
+            indices = sorted(reported)
+            reported.clear()
+            return indices
+
+    async def acquire_scheduler_metrics(self, indices: List[int]) -> None:
+        """Own the replica's scheduler gauges, including series published by
+        the previous serving actor at ``indices``: they are cleared unless this
+        actor's engine reports them."""
+        async with self._scheduler_metrics_lock():
+            reported = self._scheduler_metrics_reported()
+            for index in indices:
+                # An unknown generation is replaced on the next export.
+                reported.setdefault(index, _PREVIOUS_OWNER_GENERATION)
+            self._scheduler_metrics_owner = True
 
     async def _set_scheduler_gauges(self, index: int, values: Dict[str, Any]) -> None:
         labels = {**self._metrics_labels, "engine_index": str(index)}
@@ -3123,14 +3164,20 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             await task
         except (asyncio.CancelledError, Exception):
             pass
-        # Zero the series so a stopped replica does not keep reporting a queue.
-        reported = self.__dict__.get("_scheduler_metrics_reported", {})
-        for index in list(reported):
-            reported.pop(index, None)
-            try:
-                await self._set_scheduler_gauges(index, _ZERO_SCHEDULER_GAUGES)
-            except Exception:
-                logger.debug("Failed to zero scheduler metrics", exc_info=True)
+        async with self._scheduler_metrics_lock():
+            reported = self._scheduler_metrics_reported()
+            if not self.__dict__.get("_scheduler_metrics_owner", True):
+                # Another generation serves the replica and owns its series.
+                reported.clear()
+                return
+            # Zero the series so a stopped replica does not keep reporting a
+            # queue.
+            for index in list(reported):
+                reported.pop(index, None)
+                try:
+                    await self._set_scheduler_gauges(index, _ZERO_SCHEDULER_GAUGES)
+                except Exception:
+                    logger.debug("Failed to zero scheduler metrics", exc_info=True)
 
     async def get_pending_requests_count(self):
         return self._pending_requests.qsize()
@@ -3450,3 +3497,5 @@ class ModelGenerationActor(ModelActor):
             model_python_executable=snapshot.get("model_python_executable"),
             assistant_setup_id=snapshot.get("assistant_setup_id"),
         )
+        # Until committed, a candidate must not write the replica's series.
+        self._scheduler_metrics_owner = False

@@ -91,6 +91,174 @@ class ServingGeneration(ModelGenerationMixin, xo.StatelessActor):
         return chunks()
 
 
+GAUGES = {}
+
+
+class GaugeGeneration(ServingGeneration):
+    """Publishes vLLM scheduler gauges with ModelActor's exporter."""
+
+    def __init__(self, name, waiting, owner=True):
+        super().__init__(name)
+        self.sample = {
+            "engine_index": 0,
+            "generation": name,
+            "fresh": True,
+            "waiting": waiting,
+            "skipped_waiting": 0,
+            "running": 1,
+            "kv_cache_usage": 0.1,
+        }
+        self._model.scheduler_metrics = lambda: [dict(self.sample)]
+        self._model_state = "ready"
+        self._metrics_labels = {"model": "model-rep0"}
+        self._scheduler_metrics_owner = owner
+        self.write_gate = None
+
+    # Test controls act on this actor even after it forwards requests, like
+    # the exporter task and cleanup that run inside a retired actor.
+    _LOCAL_TEST_METHODS = {
+        "hold_writes",
+        "wait_for_held_write",
+        "release_writes",
+        "set_sample",
+        "export_once",
+        "stop_metrics",
+    }
+
+    async def __on_receive__(self, message):
+        if message[0] in self._LOCAL_TEST_METHODS:
+            return await xo.StatelessActor.__on_receive__(self, message)
+        return await super().__on_receive__(message)
+
+    async def __post_create__(self):
+        # The real exporter loop; tests also export on demand.
+        self._scheduler_metrics_task = asyncio.create_task(
+            self._report_scheduler_metrics()
+        )
+
+    async def record_metrics(self, name, op, kwargs):
+        GAUGES[name, kwargs["labels"]["engine_index"]] = kwargs["value"]
+        if self.write_gate is not None:
+            self.write_entered.set()
+            await self.write_gate.wait()
+
+    def hold_writes(self):
+        self.write_entered = asyncio.Event()
+        self.write_gate = asyncio.Event()
+
+    async def wait_for_held_write(self):
+        await self.write_entered.wait()
+
+    def release_writes(self):
+        self.write_gate.set()
+        self.write_gate = None
+
+    def set_sample(self, **values):
+        self.sample.update(values)
+
+    async def export_once(self):
+        async with self._scheduler_metrics_lock():
+            await self._export_scheduler_metrics()
+
+    async def stop_metrics(self):
+        await self._stop_scheduler_metrics()
+
+    _report_scheduler_metrics = ModelActor._report_scheduler_metrics
+    _scheduler_metrics_lock = ModelActor._scheduler_metrics_lock
+    _scheduler_metrics_reported = ModelActor._scheduler_metrics_reported
+    _export_scheduler_metrics = ModelActor._export_scheduler_metrics
+    _set_scheduler_gauges = ModelActor._set_scheduler_gauges
+    _stop_scheduler_metrics = ModelActor._stop_scheduler_metrics
+    release_scheduler_metrics = ModelActor.release_scheduler_metrics
+    acquire_scheduler_metrics = ModelActor.acquire_scheduler_metrics
+
+
+WAITING = ("vllm_num_requests_waiting", "0")
+
+
+@pytest.mark.asyncio
+async def test_commit_transfers_scheduler_gauges_to_the_serving_generation():
+    GAUGES.clear()
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as source_pool:
+        async with await xo.create_actor_pool("127.0.0.1", n_process=0) as target_pool:
+            source = await xo.create_actor(
+                GaugeGeneration,
+                "old",
+                7,
+                uid="old",
+                address=source_pool.external_address,
+            )
+            target = await xo.create_actor(
+                GaugeGeneration,
+                "new",
+                5,
+                False,
+                uid="new",
+                address=target_pool.external_address,
+            )
+            await source.export_once()
+            assert GAUGES[WAITING] == 7
+            # An unpublished candidate must not write the replica's series.
+            await target.export_once()
+            assert GAUGES[WAITING] == 7
+
+            await source.commit_model_generation(target, "upgrade", True, "cache")
+            await target.export_once()
+            assert GAUGES[WAITING] == 5
+
+            # The retired engine goes idle: its exporter and cleanup would
+            # zero the series the replacement now owns.
+            await source.set_sample(fresh=False, waiting=0, running=0)
+            await source.export_once()
+            await asyncio.wait_for(
+                source.wait_for_generation_retirement(source.address, source.uid), 5
+            )
+            await source.stop_metrics()
+            assert GAUGES[WAITING] == 5
+            # The serving generation still clears its own series on stop.
+            await target.stop_metrics()
+            assert GAUGES[WAITING] == 0
+
+
+@pytest.mark.asyncio
+async def test_commit_waits_for_an_export_already_in_progress():
+    GAUGES.clear()
+    async with await xo.create_actor_pool("127.0.0.1", n_process=0) as source_pool:
+        async with await xo.create_actor_pool("127.0.0.1", n_process=0) as target_pool:
+            source = await xo.create_actor(
+                GaugeGeneration,
+                "old",
+                7,
+                uid="old",
+                address=source_pool.external_address,
+            )
+            target = await xo.create_actor(
+                GaugeGeneration,
+                "new",
+                5,
+                False,
+                uid="new",
+                address=target_pool.external_address,
+            )
+            await source.hold_writes()
+            export = asyncio.create_task(source.export_once())
+            await asyncio.wait_for(source.wait_for_held_write(), 5)
+            commit = asyncio.create_task(
+                source.commit_model_generation(target, "upgrade", True, "cache")
+            )
+            await asyncio.sleep(0.1)
+            # The hand-off waits until the old generation's writes land.
+            assert not commit.done()
+            await source.release_writes()
+            await asyncio.wait_for(asyncio.gather(export, commit), 5)
+            await target.export_once()
+            await source.export_once()
+            assert GAUGES[WAITING] == 5
+            await asyncio.wait_for(
+                source.wait_for_generation_retirement(source.address, source.uid), 5
+            )
+
+
 @pytest.mark.asyncio
 async def test_another_replacement_waits_for_previous_generation_to_finish():
     actor = ServingGeneration("current")

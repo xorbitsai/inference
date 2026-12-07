@@ -45,6 +45,9 @@ LOCAL_METHODS = {
     "close_model_generations",
     "fail_generation_reload",
     "handle_generation_pool_exit",
+    # Scheduler gauge ownership belongs to each actor, not the serving one.
+    "release_scheduler_metrics",
+    "acquire_scheduler_metrics",
 }
 
 
@@ -411,8 +414,56 @@ class ModelGenerationMixin:
             "stage": "ready",
             "weights_reused": weights_reused,
         }
+        transfer = self._start_scheduler_metrics_transfer(previous, target)
         self._start_generation_retirement(previous)
+        await asyncio.shield(transfer)
         return True
+
+    def _start_scheduler_metrics_transfer(self, previous, target):
+        """Hand the replica's scheduler gauges to the serving generation.
+
+        Both generations publish under the same replica labels; only the
+        serving one may write them. Retirement waits for the hand-off, so a
+        retired generation cannot clear the new generation's values.
+        """
+        task = asyncio.create_task(
+            self._transfer_scheduler_metrics(
+                previous, target, self.__dict__.get("_scheduler_metrics_transfer")
+            )
+        )
+        self._scheduler_metrics_transfer = task
+        return task
+
+    async def _transfer_scheduler_metrics(self, previous, target, earlier):
+        if earlier is not None:
+            await asyncio.gather(asyncio.shield(earlier), return_exceptions=True)
+        indices = []
+        try:
+            if previous is None:
+                release = getattr(self, "release_scheduler_metrics", None)
+                if release is not None:
+                    indices = await release()
+            else:
+                # A generation that already exited cannot write either.
+                indices = await xo.wait_for(
+                    previous.release_scheduler_metrics(), timeout=5
+                )
+        except Exception:
+            logger.debug("Could not release scheduler metrics", exc_info=True)
+        try:
+            if target is None:
+                acquire = getattr(self, "acquire_scheduler_metrics", None)
+                if acquire is not None:
+                    await acquire(indices)
+            else:
+                await target.acquire_scheduler_metrics(indices)
+        except Exception:
+            logger.debug("Could not hand over scheduler metrics", exc_info=True)
+
+    async def _wait_scheduler_metrics_transfer(self):
+        transfer = self.__dict__.get("_scheduler_metrics_transfer")
+        if transfer is not None:
+            await asyncio.gather(asyncio.shield(transfer), return_exceptions=True)
 
     def _start_generation_retirement(self, previous):
         key = _generation_key(previous)
@@ -487,6 +538,7 @@ class ModelGenerationMixin:
                     retiring.remove(previous)
                     self._serving_generation = previous
                     retiring.append(current)
+                    self._start_scheduler_metrics_transfer(current, previous)
                     self._start_generation_retirement(current)
                     serving_operation = self.__dict__.get(
                         "_generation_operation_ids", {}
@@ -516,6 +568,9 @@ class ModelGenerationMixin:
         retiring = self.__dict__.get("_retiring_generations", [])
         key = _generation_key(previous)
         try:
+            # The retired generation must stop writing the replica's gauges
+            # before its engine and pool go away.
+            await self._wait_scheduler_metrics_transfer()
             while True:
                 if key in self.__dict__.get("_failed_generation_addresses", ()):
                     break
