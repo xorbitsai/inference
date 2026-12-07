@@ -3126,18 +3126,14 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             await self._set_scheduler_gauges(index, values)
 
     async def _set_scheduler_gauges(self, index: int, values: Dict[str, Any]) -> None:
+        replica_model_uid = self._replica_model_uid
+        if replica_model_uid is None:
+            return
+        worker = await self._get_worker_ref()
         labels = {**self._metrics_labels, "engine_index": str(index)}
-        for name, key in (
-            ("vllm_num_requests_waiting", "waiting"),
-            ("vllm_num_requests_skipped_waiting", "skipped_waiting"),
-            ("vllm_num_requests_running", "running"),
-            ("vllm_kv_cache_usage_ratio", "kv_cache_usage"),
-        ):
-            value = values.get(key)
-            if value is not None:
-                await self.record_metrics(
-                    name, "set", {"labels": labels, "value": value}
-                )
+        await worker.record_vllm_scheduler_gauges(
+            replica_model_uid, self.address, os.getpid(), labels, values
+        )
 
     async def _stop_scheduler_metrics(self) -> None:
         task = self.__dict__.get("_scheduler_metrics_task")

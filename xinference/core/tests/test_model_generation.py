@@ -143,11 +143,13 @@ class GaugeGeneration(ServingGeneration):
     async def _handle_pending_requests(self):
         pass
 
-    async def record_metrics(self, name, op, kwargs):
-        index = kwargs["labels"].get("engine_index")
-        if index is None:
-            return
-        GAUGES[name, index] = kwargs["value"]
+    async def _get_worker_ref(self):
+        worker = await super()._get_worker_ref()
+        worker.record_vllm_scheduler_gauges = self.record_vllm_scheduler_gauges
+        return worker
+
+    async def record_vllm_scheduler_gauges(self, uid, address, pid, labels, values):
+        GAUGES[WAITING_GAUGE, labels["engine_index"]] = values["waiting"]
         if self.write_gate is not None:
             self.write_entered.set()
             await self.write_gate.wait()

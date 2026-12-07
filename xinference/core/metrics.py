@@ -108,6 +108,12 @@ vllm_kv_cache_usage_ratio = Gauge(
     "xinference:vllm_kv_cache_usage_ratio",
     "Fraction of the vLLM KV cache in use, per engine core (0..1).",
 )
+_VLLM_SCHEDULER_GAUGES = {
+    "waiting": vllm_num_requests_waiting,
+    "skipped_waiting": vllm_num_requests_skipped_waiting,
+    "running": vllm_num_requests_running,
+    "kv_cache_usage": vllm_kv_cache_usage_ratio,
+}
 model_request_limit_gauge = Gauge(
     "xinference:model_request_limit",
     "Maximum concurrent request limit for the model.",
@@ -493,6 +499,27 @@ def _drop_series(collector, labels: Dict[str, str]) -> None:
         collector.values.pop(labels, None)
     except Exception:
         pass
+
+
+def set_vllm_scheduler_gauges(labels: Dict[str, str], values: Dict[str, Any]) -> None:
+    for field, collector in _VLLM_SCHEDULER_GAUGES.items():
+        value = values.get(field)
+        if value is not None:
+            collector.set(labels, value)
+
+
+def clear_vllm_scheduler_gauges(
+    model_uid: str, replica_index: int, worker_address: str
+) -> None:
+    replica_label = str(replica_index)
+    for collector in _VLLM_SCHEDULER_GAUGES.values():
+        for labels, _ in collector.get_all():
+            if (
+                labels.get("model_uid") == model_uid
+                and labels.get("replica_index") == replica_label
+                and labels.get("worker_address") == worker_address
+            ):
+                _drop_series(collector, labels)
 
 
 def _sync_gauge_series(

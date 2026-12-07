@@ -115,6 +115,8 @@ logger = logging.getLogger(__name__)
 # A scheduler sample older than this is stale: vLLM records stats only while
 # the engine has work (see VLLMModel.scheduler_metrics).
 SCHEDULER_SAMPLE_MAX_AGE = 30.0
+# Use the additive V1 logger API, so existing vLLM loggers stay enabled.
+MIN_VLLM_SCHEDULER_LOGGER_VERSION = version.parse("0.10.2")
 
 _MULTI_TOOL_PARSER_GROUPS = MULTIMODAL_CHAT_TEMPLATE_TOOL_PARSER_GROUPS | {"kimi-k3"}
 
@@ -1694,7 +1696,7 @@ class VLLMModel(WeightCachedModel, LLM):
                 )
                 try:
                     self._engine = AsyncLLMEngine.from_engine_args(
-                        engine_args, **self._scheduler_stat_logger_options()
+                        engine_args, **self._scheduler_stat_logger_options(engine_args)
                     )
                 except Exception:
                     logger.exception("Creating vllm native mp engine failed")
@@ -1789,7 +1791,8 @@ class VLLMModel(WeightCachedModel, LLM):
                                 engine_args, worker_addresses, self._n_worker
                             )
                             self._engine = AsyncLLMEngine.from_engine_args(
-                                engine_args, **self._scheduler_stat_logger_options()
+                                engine_args,
+                                **self._scheduler_stat_logger_options(engine_args),
                             )
                         else:
                             from vllm.v1.executor.abstract import Executor
@@ -1819,7 +1822,8 @@ class VLLMModel(WeightCachedModel, LLM):
                             # patch vllm Executor.get_class
                             Executor.get_class = lambda vllm_config: executor_cls
                             self._engine = AsyncLLMEngine.from_engine_args(
-                                engine_args, **self._scheduler_stat_logger_options()
+                                engine_args,
+                                **self._scheduler_stat_logger_options(engine_args),
                             )
                 except Exception:
                     logger.exception("Creating vllm engine failed")
@@ -1846,7 +1850,7 @@ class VLLMModel(WeightCachedModel, LLM):
                 os.environ["VLLM_WORKER_MULTIPROC_METHOD"] = "spawn"
                 try:
                     self._engine = AsyncLLMEngine.from_engine_args(
-                        engine_args, **self._scheduler_stat_logger_options()
+                        engine_args, **self._scheduler_stat_logger_options(engine_args)
                     )
                 except Exception:
                     logger.exception("Creating vllm engine failed")
@@ -2004,18 +2008,20 @@ class VLLMModel(WeightCachedModel, LLM):
                 )
             )
 
-    def _scheduler_stat_logger_options(self) -> Dict[str, Any]:
-        """Register a scheduler stat logger per engine core (vLLM v1 only).
-
-        The samples feed ``scheduler_metrics`` (queue gauges exported by the
-        worker). vLLM v0 takes a differently shaped ``stat_loggers`` and is
-        left alone. Requires ``disable_log_stats`` False, vLLM's default.
-        """
+    def _scheduler_stat_logger_options(
+        self, engine_args: "vllm.AsyncEngineArgs"
+    ) -> Dict[str, Any]:
+        """Register a per-core logger on vLLM V1 with additive logger support."""
         # Each engine construction is a new generation: the replacement engine
         # starts without samples, and the actor clears the previous series.
         self._scheduler_stats: Dict[int, Any] = {}
         self._scheduler_generation = self.__dict__.get("_scheduler_generation", 0) + 1
-        if not self._is_vllm_v1():
+        if (
+            VLLM_VERSION is None
+            or VLLM_VERSION < MIN_VLLM_SCHEDULER_LOGGER_VERSION
+            or not self._is_vllm_v1()
+            or engine_args.disable_log_stats
+        ):
             return {}
         return {"stat_loggers": [self._scheduler_stat_logger]}
 

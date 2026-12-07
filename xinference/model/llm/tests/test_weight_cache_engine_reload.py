@@ -51,6 +51,7 @@ async def test_real_model_class_reloads_on_same_instance(
     class EngineArgs:
         def __init__(self, **config):
             self.config = config
+            self.disable_log_stats = config.get("disable_log_stats", False)
 
         def create_engine_config(self):
             return self

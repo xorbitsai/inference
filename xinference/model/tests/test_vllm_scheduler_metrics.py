@@ -20,8 +20,10 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from packaging.version import Version
 
 from ...core import model as model_module
+from ...core.metrics import _VLLM_SCHEDULER_GAUGES
 from ...core.model import ModelActor
 from ..llm.vllm import core as vllm_core
 from ..llm.vllm.core import VLLMModel
@@ -80,10 +82,31 @@ def _vllm_model(v1: bool) -> VLLMModel:
     return model
 
 
-def test_stat_logger_is_registered_only_on_vllm_v1():
-    assert _vllm_model(False)._scheduler_stat_logger_options() == {}
-    model = _vllm_model(True)
-    options = model._scheduler_stat_logger_options()
+@pytest.mark.parametrize(
+    "release,use_v1,disable_log_stats,enabled",
+    [
+        ("0.8.4", True, False, False),
+        ("0.8.5", True, False, False),
+        ("0.9.2", True, False, False),
+        ("0.10.1", True, False, False),
+        ("0.10.2", False, False, False),
+        ("0.10.2", True, False, True),
+        ("0.34.0", True, True, False),
+        ("0.34.0", True, False, True),
+    ],
+)
+def test_register_only_with_additive_vllm_v1_loggers(
+    monkeypatch, release, use_v1, disable_log_stats, enabled
+):
+    monkeypatch.setattr(vllm_core, "VLLM_VERSION", Version(release))
+    model = _vllm_model(use_v1)
+    engine_args = SimpleNamespace(disable_log_stats=disable_log_stats)
+    options = model._scheduler_stat_logger_options(engine_args)
+    if not enabled:
+        assert options == {}
+        assert model.scheduler_metrics() == []
+        return
+
     (factory,) = options["stat_loggers"]
     first, second = factory(None, 0), factory(None, 1)
     assert isinstance(first, VLLMSchedulerLoad) and first is not second
@@ -95,12 +118,14 @@ def test_stat_logger_is_registered_only_on_vllm_v1():
     ]
 
 
-def test_new_engine_starts_fresh_generation():
+def test_new_engine_starts_fresh_generation(monkeypatch):
+    monkeypatch.setattr(vllm_core, "VLLM_VERSION", Version("0.10.2"))
     model = _vllm_model(True)
-    (factory,) = model._scheduler_stat_logger_options()["stat_loggers"]
+    engine_args = SimpleNamespace(disable_log_stats=False)
+    (factory,) = model._scheduler_stat_logger_options(engine_args)["stat_loggers"]
     factory(None, 0).record(_stats(num_waiting_reqs=6, num_running_reqs=0), None)
     (before,) = model.scheduler_metrics()
-    (factory,) = model._scheduler_stat_logger_options()["stat_loggers"]
+    (factory,) = model._scheduler_stat_logger_options(engine_args)["stat_loggers"]
     assert model.scheduler_metrics() == []
     factory(None, 0)
     (after,) = model.scheduler_metrics()
@@ -109,8 +134,10 @@ def test_new_engine_starts_fresh_generation():
 
 
 def test_scheduler_metrics_marks_stale_samples(monkeypatch):
+    monkeypatch.setattr(vllm_core, "VLLM_VERSION", Version("0.10.2"))
     model = _vllm_model(True)
-    (factory,) = model._scheduler_stat_logger_options()["stat_loggers"]
+    engine_args = SimpleNamespace(disable_log_stats=False)
+    (factory,) = model._scheduler_stat_logger_options(engine_args)["stat_loggers"]
     busy, idle = factory(None, 0), factory(None, 1)
     busy.record(
         _stats(num_waiting_reqs=4, num_running_reqs=9, kv_cache_usage=0.8), None
@@ -135,8 +162,12 @@ class _Recorder:
     def __init__(self):
         self.calls = []
 
-    async def __call__(self, name, op, kwargs):
-        self.calls.append((name, op, kwargs["labels"]["engine_index"], kwargs["value"]))
+    async def record_vllm_scheduler_gauges(self, uid, address, pid, labels, values):
+        for field, collector in _VLLM_SCHEDULER_GAUGES.items():
+            value = values.get(field)
+            if value is not None:
+                name = collector.name.removeprefix("xinference:")
+                self.calls.append((name, "set", labels["engine_index"], value))
 
 
 def _actor(samples, serve_count=0):
@@ -146,9 +177,10 @@ def _actor(samples, serve_count=0):
         _model_state="ready",
         _serve_count=serve_count,
         _metrics_labels={"model_uid": "m", "replica_index": "0"},
+        _replica_model_uid="m-rep0",
     )
     recorder = _Recorder()
-    actor.record_metrics = recorder  # type: ignore[method-assign]
+    actor._worker_ref = recorder
     return actor, recorder
 
 
@@ -213,25 +245,24 @@ async def test_actor_zeroes_stale_sample_only_when_idle(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_stop_during_first_export_zeroes_partial_series(monkeypatch):
+async def test_stop_during_first_export_zeroes_published_series(monkeypatch):
     actor, recorder = _actor([_sample(0, True, waiting=6)], serve_count=1)
     first_write = asyncio.Event()
     release = asyncio.Event()
-    record = recorder.__call__
 
-    async def blocking(name, op, kwargs):
-        await record(name, op, kwargs)
+    async def blocking(*args):
+        await recorder.record_vllm_scheduler_gauges(*args)
         if not first_write.is_set():
             first_write.set()
             await release.wait()
 
-    actor.record_metrics = blocking  # type: ignore[method-assign]
+    actor._worker_ref = SimpleNamespace(record_vllm_scheduler_gauges=blocking)
     monkeypatch.setattr(model_module, "SCHEDULER_METRICS_INTERVAL", 0)
     actor._scheduler_metrics_task = asyncio.create_task(
         actor._report_scheduler_metrics()
     )
     await asyncio.wait_for(first_write.wait(), 5)
-    # waiting=6 is published; stop before the rest of the first export.
+    # The first gauge batch lands before the exporter receives a response.
     await actor._stop_scheduler_metrics()
     assert ("vllm_num_requests_waiting", "0", 6) in [
         (n, i, v) for n, _, i, v in recorder.calls
