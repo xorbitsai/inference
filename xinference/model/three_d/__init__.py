@@ -15,12 +15,12 @@ from pathlib import Path
 from typing import Dict, List, Union
 
 from ..._model_catalog import read_model_records
+from ...constants import MAX_MESH_INFERENCE_STEPS as MAX_MESH_INFERENCE_STEPS
 from ..utils import flatten_model_src, install_models_with_merge
 from .core import BUILTIN_THREE_D_MODELS, REGISTRY_LOCK, ThreeDModelFamilyV1
 from .engine import THREE_D_ENGINES, generate_engine_config_by_model_name
 
 MAX_MESH_IMAGE_BYTES = 16 * 1024 * 1024
-MAX_MESH_INFERENCE_STEPS = 50
 _BUNDLED_MODELS = Path(__file__).resolve().parent / "models"
 
 

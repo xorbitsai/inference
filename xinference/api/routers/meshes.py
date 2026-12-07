@@ -6,14 +6,13 @@ from typing import TYPE_CHECKING
 
 from fastapi import Response, Security
 
+from ...constants import MAX_MEDIA_SEED, MAX_MESH_INFERENCE_STEPS
+
 if TYPE_CHECKING:
     from ..restful_api import RESTfulAPI
 
 
 def register_routes(api: RESTfulAPI) -> None:
-    from ...model.three_d import MAX_MESH_INFERENCE_STEPS
-    from ...model.utils import MAX_MEDIA_SEED
-
     api._router.add_api_route(
         "/v1/meshes/generations",
         api.create_mesh,

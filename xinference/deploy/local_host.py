@@ -17,6 +17,7 @@ from typing import Dict, Optional
 
 import xoscar as xo
 
+from ..constants import SUPERVISOR_ACTOR_UID
 from .api_host import (
     API_HOST_ENV,
     STARTUP_TIMEOUT,
@@ -30,12 +31,6 @@ from .supervisor_host import START_SUPERVISOR, SupervisorHost, SupervisorProcess
 from .worker_host import HOST_PID, HOST_SOCKET, ProcessOwner, _enable_subreaper
 
 logger = logging.getLogger(__name__)
-
-
-def _supervisor_uid() -> str:
-    from ..core.supervisor import SupervisorActor
-
-    return SupervisorActor.default_uid()
 
 
 def _runtime_environment() -> Dict[str, str]:
@@ -145,9 +140,6 @@ class LocalHost(APIHost):
             _wait_process(self.cluster, diagnostics)
         )
         deadline = time.monotonic() + STARTUP_TIMEOUT
-        # Registration requests are served by this event loop during startup.
-        supervisor_uid = await asyncio.to_thread(_supervisor_uid)
-
         while self.cluster.pid not in self.owner.workers:
             if (exit_code := self.cluster.poll()) is not None:
                 raise RuntimeError(
@@ -177,7 +169,7 @@ class LocalHost(APIHost):
         (self.directory / "start_supervisor.py").write_text(START_SUPERVISOR)
         host.gateway = await xo.actor_ref(
             address=self.configuration["supervisor_address"],
-            uid=supervisor_uid,
+            uid=SUPERVISOR_ACTOR_UID,
         )
         source = await xo.actor_ref(
             address=self.configuration["supervisor_address"], uid=LOCAL_SUPERVISOR_UID

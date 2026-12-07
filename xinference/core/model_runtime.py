@@ -7,7 +7,6 @@ from typing import Any, Dict
 
 import xoscar as xo
 
-from ..model.llm.context_length import normalize_runtime_positive_int
 from .exceptions import ModelNotReadyError
 from .worker_registry import call_worker_route
 
@@ -48,6 +47,8 @@ async def check_assistant_chat_admission(model: Any, model_uid: str) -> None:
 async def get_model_runtime_info(
     supervisor: Any, model_uid: str, *, require_assistant_admission: bool = False
 ) -> Dict[str, Any]:
+    from ..model.llm.context_length import normalize_runtime_positive_int
+
     replica_uids = supervisor._iter_active_replica_model_uids(model_uid)
 
     async def probe(replica_uid: str) -> tuple[int | None, bool | None]:

@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional, Protocol
 
-from ..constants import XINFERENCE_STARTUP_TIMEOUT
+from ..constants import SUPERVISOR_ACTOR_UID, XINFERENCE_STARTUP_TIMEOUT
 from ..core.system_settings_store import SystemSettingsStore
 from ..core.worker_relaunch import validate_relaunch_options
 from .process_host import (
@@ -256,11 +256,9 @@ class APIHost:
                 raise ValueError("Unknown system settings operation")
             import xoscar as xo
 
-            from ..core.supervisor import SupervisorActor
-
             supervisor = await xo.actor_ref(
                 address=self.configuration["supervisor_address"],
-                uid=SupervisorActor.default_uid(),
+                uid=SUPERVISOR_ACTOR_UID,
             )
             await supervisor.update_system_settings(self.settings_store.get().to_dict())
             return result
