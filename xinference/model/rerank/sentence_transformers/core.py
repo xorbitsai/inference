@@ -26,6 +26,7 @@ import numpy as np
 import torch
 from xoscar import extensible
 
+from ....device_utils import get_available_device
 from ....types import Document, DocumentObj, Meta, Rerank, RerankTokens
 from ....utils import dependency_import_guard, make_hashable
 from ...batch import BatchMixin, BatchRequestError
@@ -35,6 +36,15 @@ from ...utils import (
     is_flash_attn_available,
 )
 from ..core import RerankModel, RerankModelFamilyV2, RerankSpecV1
+from ..instinct import (
+    INSTINCT_BATCH_SIZE,
+    INSTINCT_MODELS,
+    check_instinct_dependency,
+    instinct_label_ids,
+    instinct_prompts,
+    require_instinct_version,
+    validate_instinct_request,
+)
 from ..nemotron import (
     NEMOTRON_BF16_RERANK_MODELS,
     NEMOTRON_NVFP4_RERANK_MODELS,
@@ -118,6 +128,9 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
     def load(self):
         # TODO: Split FlagReranker and sentence_transformers into different model_engines like FlagRerankModel
         logger.info("Loading rerank model: %s", self._model_path)
+        if self.model_family.model_name in INSTINCT_MODELS:
+            self._load_instinct()
+            return
         enable_flash_attn = self._kwargs.pop(
             "enable_flash_attn", is_flash_attn_available()
         )
@@ -408,6 +421,30 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
             except Exception as e:
                 logger.warning(f"Failed to wrap predict method: {e}")
 
+    def _load_instinct(self) -> None:
+        with dependency_import_guard("transformers"):
+            from transformers import AutoModelForCausalLM, AutoTokenizer, __version__
+
+        require_instinct_version("transformers", __version__)
+        model_kwargs = dict(self._kwargs)
+        model_kwargs.pop("batch_size", None)
+        model_kwargs.pop("batch_interval", None)
+        if model_kwargs.pop("enable_flash_attn", False):
+            model_kwargs.setdefault("attn_implementation", "flash_attention_2")
+        model_kwargs.setdefault("dtype", "float16" if self._use_fp16 else "bfloat16")
+        tokenizer = self._tokenizer = AutoTokenizer.from_pretrained(
+            self._model_path, padding_side="left"
+        )
+        if tokenizer.pad_token_id is None:
+            tokenizer.pad_token = tokenizer.eos_token
+        self._instinct_yes_ids, self._instinct_no_ids = instinct_label_ids(tokenizer)
+        model = AutoModelForCausalLM.from_pretrained(self._model_path, **model_kwargs)
+        if model_kwargs.get("device_map") is None:
+            device = self._device
+            model.to(get_available_device() if device in (None, "auto") else device)
+        self._model = model.eval()
+        self._instinct_forward_kwargs = _get_causal_lm_rerank_forward_kwargs(model)
+
     def _reset_token_tracking(self):
         """Reset token tracking counters."""
         if not hasattr(self, "_token_tracking_data"):
@@ -497,6 +534,10 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
         if self.model_family.model_name in NEMOTRON_BF16_RERANK_MODELS:
             validate_nemotron_rerank_options(max_chunks_per_doc)
             return self._rerank_nemotron(documents, query, return_len, **kwargs)
+        if self.model_family.model_name in INSTINCT_MODELS:
+            instruction = kwargs.get("instruction")
+            validate_instinct_request(query, documents, instruction, max_chunks_per_doc)
+            return self._rerank_instinct(documents, query, instruction, return_len)
         assert self._model is not None
         if max_chunks_per_doc is not None:
             raise ValueError("rerank hasn't support `max_chunks_per_doc` parameter.")
@@ -752,7 +793,12 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
                 documents_size,
                 _elapsed,
             )
-        sim_scores_argsort = list(reversed(np.argsort(similarity_scores)))
+        if self.model_family.model_name in INSTINCT_MODELS:
+            sim_scores_argsort = sorted(
+                range(documents_size), key=similarity_scores.__getitem__, reverse=True
+            )
+        else:
+            sim_scores_argsort = list(reversed(np.argsort(similarity_scores)))
         if top_n is not None:
             sim_scores_argsort = sim_scores_argsort[:top_n]
         if return_documents:
@@ -799,6 +845,7 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
     @rerank.batch  # type: ignore
     def rerank(self, args_list, kwargs_list):
         is_nemotron = self.model_family.model_name in NEMOTRON_BF16_RERANK_MODELS
+        is_instinct = self.model_family.model_name in INSTINCT_MODELS
         results_with_index = []
         grouped = defaultdict(
             lambda: {
@@ -823,6 +870,17 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
                         documents, query, extra_kwargs.get("instruction")
                     )
                 except Exception as error:
+                    results_with_index.append((i, BatchRequestError(error)))
+                    continue
+            elif is_instinct:
+                try:
+                    validate_instinct_request(
+                        [query],
+                        documents,
+                        extra_kwargs.get("instruction"),
+                        extra_kwargs.get("max_chunks_per_doc"),
+                    )
+                except ValueError as error:
                     results_with_index.append((i, BatchRequestError(error)))
                     continue
 
@@ -858,7 +916,12 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
                     tmp_documents = [doc.original for doc in tmp_documents]
                 tmp_queries = group["query"][offset : offset + n]
                 data = score_list[offset : offset + n]
-                sim_scores_argsort = list(reversed(np.argsort(data)))
+                if is_instinct:
+                    sim_scores_argsort = sorted(
+                        range(n), key=data.__getitem__, reverse=True
+                    )
+                else:
+                    sim_scores_argsort = list(reversed(np.argsort(data)))
                 if top_n is not None:
                     sim_scores_argsort = sim_scores_argsort[:top_n]
                 if return_documents:
@@ -969,6 +1032,47 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
         }
         extra_kwargs = {**extra_args, **bound.arguments.get("kwargs", {})}
         return documents, query, extra_kwargs
+
+    @torch.inference_mode()
+    def _rerank_instinct(
+        self,
+        documents: List[str],
+        queries: List[str],
+        instruction: Optional[str],
+        return_len: Optional[bool],
+    ) -> List[float]:
+        self._reset_token_tracking()
+        prompts = instinct_prompts(self._tokenizer, queries, documents, instruction)
+        order = sorted(range(len(prompts)), key=lambda i: len(prompts[i]))
+        scores = [0.0] * len(prompts)
+        counts = [0] * len(prompts)
+        for start in range(0, len(order), INSTINCT_BATCH_SIZE):
+            chunk = order[start : start + INSTINCT_BATCH_SIZE]
+            inputs = self._tokenizer(
+                [prompts[i] for i in chunk],
+                padding=True,
+                add_special_tokens=False,
+                return_tensors="pt",
+            )
+            if return_len:
+                for i, count in zip(
+                    chunk, inputs["attention_mask"].sum(dim=1).tolist()
+                ):
+                    counts[i] = count
+            inputs = inputs.to(self._model.device)
+            logits = self._model(**inputs, **self._instinct_forward_kwargs).logits
+            # The full-vocabulary softmax normalizer cancels in the ratio.
+            last_logits = logits[:, -1, :].float()
+            yes = last_logits[:, self._instinct_yes_ids].logsumexp(-1)
+            no = last_logits[:, self._instinct_no_ids].logsumexp(-1)
+            # MPS cannot represent float64. Convert the score deltas on CPU.
+            probabilities = torch.sigmoid((yes - no).cpu().double()).tolist()
+            for i, score in zip(chunk, probabilities):
+                scores[i] = score
+        if return_len:
+            self._token_tracking_data.input_tokens = counts
+            self._token_tracking_data.n_tokens = sum(counts)
+        return scores
 
     def _prepare_nemotron_batch_documents(
         self, documents: List[Any], query: Any, instruction: Optional[str]
@@ -1093,6 +1197,11 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
         quantization: str,
     ) -> Union[bool, Tuple[bool, str]]:
         from ....constants import XINFERENCE_ENABLE_VIRTUAL_ENV
+
+        if model_family.model_name in INSTINCT_MODELS:
+            if model_spec.model_format != "pytorch":
+                return False, "ZooWork Instinct reranker supports pytorch format only"
+            return check_instinct_dependency("transformers")
 
         if model_family.model_name in NEMOTRON_NVFP4_RERANK_MODELS:
             return False, "Nemotron NVFP4 rerank models require vLLM"
