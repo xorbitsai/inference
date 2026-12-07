@@ -141,6 +141,11 @@ class CacheManager:
             fd.write(self._model_family.json())
 
     def unregister_custom_model(self, model_type: str, *, remove_cache: bool = True):
+        """Remove the persisted custom model definition.
+
+        The remove_cache keyword is accepted for compatibility. Only the worker
+        removes cache links after verifying ownership.
+        """
         persist_path = os.path.join(
             self._v2_custom_dir_prefix,
             model_type,
@@ -148,18 +153,3 @@ class CacheManager:
         )
         if os.path.exists(persist_path):
             os.remove(persist_path)
-
-        if not remove_cache:
-            return
-        cache_dir = self.get_cache_dir()
-        if os.path.exists(cache_dir):
-            logger.warning(
-                f"Remove the cache of user-defined model {self._model_family.model_name}. "
-                f"Cache directory: {cache_dir}"
-            )
-            if os.path.islink(cache_dir):
-                os.remove(cache_dir)
-            else:
-                logger.warning(
-                    f"Cache directory is not a soft link, please remove it manually."
-                )

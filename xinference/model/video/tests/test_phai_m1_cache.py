@@ -21,12 +21,15 @@ from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Iterator
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from .... import constants
 from ....core import worker as worker_module
+from ....core.cache_metadata import uncertain_cache_workers
+from ....core.tests.test_cache_removal import remove_test_cache
 from ....core.worker import WorkerActor
 from ...cache_manager import CacheManager
 from .. import BUILTIN_VIDEO_MODELS
@@ -286,10 +289,19 @@ def test_phai_m1_factory_rejects_device_map_before_downloading(
 
 
 @pytest.fixture
-def cache_worker(monkeypatch):
+def worker_address(tmp_path: Path) -> Iterator[str]:
+    address = str(tmp_path)
+    try:
+        yield address
+    finally:
+        uncertain_cache_workers.discard(address)
+
+
+@pytest.fixture
+def cache_worker(monkeypatch, worker_address):
     monkeypatch.setattr(worker_module, "XINFERENCE_LOG_CONSOLE", True)
     worker = SimpleNamespace(
-        address="127.0.0.1:0",
+        address=worker_address,
         _check_model_is_valid=Mock(),
         _download_artifact_cleanup_lock=asyncio.Lock(),
         _cache_uid_to_download_info={},
@@ -333,7 +345,7 @@ async def test_worker_phai_m1_pre_download_supports_offline_launch(
     )
     assert result["version_info"]["cache_status"] is True
     cache_worker.update_cache_status.assert_awaited_once_with(
-        model_name, result["version_info"]
+        model_name, result["version_info"], model_type="video"
     )
     converter.assert_not_called()
     assert hub_cache.checkpoint_calls == [(hub, _remote_checkpoint(hub, "distilled"))]
@@ -454,7 +466,7 @@ async def test_worker_phai_m1_cancels_base_download_then_reclaims_checkpoint(
 @pytest.mark.parametrize("removed", VARIANTS)
 @pytest.mark.parametrize("shared_reference", [False, True])
 async def test_worker_phai_m1_reclaims_cache_after_last_reference(
-    catalog, hub_cache, tmp_path, hub, first, removed, shared_reference
+    catalog, hub_cache, tmp_path, worker_address, hub, first, removed, shared_reference
 ):
     second = "distilled" if first == "dev" else "dev"
     managers = {
@@ -500,16 +512,15 @@ async def test_worker_phai_m1_reclaims_cache_after_last_reference(
         ),
         confirm_and_remove_model=AsyncMock(),
     )
-    worker = SimpleNamespace(address="127.0.0.1:0", _cache_tracker_ref=tracker)
-    worker.list_deletable_models = partial(WorkerActor.list_deletable_models, worker)
+    worker = SimpleNamespace(address=worker_address, _cache_tracker_ref=tracker)
     model_version = f"Phai-M1-{removed}"
     cache_dir = cache_dirs[model_version]
 
-    assert set(await worker.list_deletable_models(model_version)) == {
+    assert set(WorkerActor._discover_cache_removal_paths(model_version, cache_dir)) == {
         cache_dir,
         str(source),
     }
-    assert await WorkerActor.confirm_and_remove_model(worker, model_version)
+    assert await remove_test_cache(worker, model_version)
     tracker.confirm_and_remove_model.assert_awaited_once_with(
         model_version, worker.address
     )
@@ -531,12 +542,16 @@ async def test_worker_phai_m1_reclaims_cache_after_last_reference(
 
     survivor_version = f"Phai-M1-{survivor}"
     reclaimable = set(base_sources.values()) - preserved
-    assert set(await worker.list_deletable_models(survivor_version)) == {
+    assert set(
+        WorkerActor._discover_cache_removal_paths(
+            survivor_version, cache_dirs[survivor_version]
+        )
+    ) == {
         cache_dirs[survivor_version],
         str(sibling_source),
         *(str(path) for path in reclaimable),
     }
-    assert await WorkerActor.confirm_and_remove_model(worker, survivor_version)
+    assert await remove_test_cache(worker, survivor_version)
     assert not sibling_source.exists()
     assert not other_checkpoint.exists()
     assert not other_base.exists()

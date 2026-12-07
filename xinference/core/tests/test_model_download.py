@@ -38,10 +38,11 @@ class _ProgressorStub:
 
 class _ModelFamilyStub:
     multimodal_projector = None
+    model_specs = [SimpleNamespace(multimodal_projectors=["fp16.gguf", "fp32.gguf"])]
 
-    @staticmethod
-    def to_version_info():
+    def to_version_info(self):
         return {
+            "multimodal_projector": self.multimodal_projector,
             "model_version": "demo-v1",
             "model_file_location": "/tmp/demo-v1",
         }
@@ -100,14 +101,25 @@ def test_download_reporter_never_reports_terminal_progress_while_active():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("model_type", ["LLM", "decision"])
-async def test_shared_download_helper_owns_cache_dispatch(monkeypatch, model_type):
+@pytest.mark.parametrize(
+    "model_type,projector",
+    [
+        ("LLM", None),
+        ("LLM", "fp16.gguf"),
+        ("LLM", "local.gguf"),
+        ("decision", "projector"),
+    ],
+)
+async def test_shared_download_helper_owns_cache_dispatch(
+    monkeypatch, model_type, projector
+):
     from xinference.core.worker import DownloadInfo, WorkerActor
 
     worker = _ActorStub()
     worker._upload_download_progress = MagicMock()
     worker.update_cache_status = AsyncMock()
     model_stub = _ModelStub()
+    model_stub.model_family = _ModelFamilyStub()
     if model_type == "decision":
         from xinference.model.decision.core import match_decision_spec
 
@@ -133,16 +145,22 @@ async def test_shared_download_helper_owns_cache_dispatch(monkeypatch, model_typ
         peft_model_config=None,
         download_hub="huggingface",
         model_path=None,
-        model_kwargs={"multimodal_projector": "projector"},
+        model_kwargs={"multimodal_projector": projector},
         completion_stage="completed",
     )
 
+    expected = model.model_family.to_version_info()
     if model_type == "LLM":
-        assert model.model_family.multimodal_projector == "projector"
+        assert model.model_family.multimodal_projector == projector
+        if projector != "fp16.gguf":
+            expected = [
+                {**expected, "multimodal_projector": name}
+                for name in ("fp16.gguf", "fp32.gguf")
+            ]
     assert downloader.done
     create_model_instance.assert_called_once()
     worker.update_cache_status.assert_awaited_once_with(
-        "demo", model.model_family.to_version_info()
+        "demo", expected, model_type=model_type
     )
     assert os.environ["HF_HUB_DOWNLOAD_WORKERS"] == "17"
 
