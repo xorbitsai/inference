@@ -32,15 +32,28 @@ class VLLMSchedulerLoad:
         self.running = 0
         self.waiting_since = 0.0
         self.updated_at = 0.0
+        # Raw scheduler fields for the queue gauges (VLLMModel.scheduler_metrics).
+        self.skipped_waiting = 0
+        self.kv_cache_usage: Optional[float] = None
 
-    def record(self, scheduler_stats, iteration_stats, **kwargs):
+    def record(self, scheduler_stats, iteration_stats, *args, **kwargs):
+        # vLLM 0.10.x passes engine_idx positionally; newer releases add
+        # mm_cache_stats and pass the rest as keywords.
         waiting = getattr(scheduler_stats, "num_waiting_reqs", None)
         if not isinstance(waiting, int):
             return
-        self.update(
-            waiting + getattr(scheduler_stats, "num_skipped_waiting_reqs", 0),
-            scheduler_stats.num_running_reqs,
+        skipped = getattr(scheduler_stats, "num_skipped_waiting_reqs", 0)
+        self.skipped_waiting = skipped if isinstance(skipped, int) else 0
+        usage = getattr(scheduler_stats, "kv_cache_usage", None)
+        if usage is None:
+            # Older vLLM v1 releases name it gpu_cache_usage.
+            usage = getattr(scheduler_stats, "gpu_cache_usage", None)
+        self.kv_cache_usage = (
+            float(usage)
+            if isinstance(usage, (int, float)) and not isinstance(usage, bool)
+            else None
         )
+        self.update(waiting + self.skipped_waiting, scheduler_stats.num_running_reqs)
 
     def update(self, waiting: int, running: int):
         self.updated_at = time.monotonic()

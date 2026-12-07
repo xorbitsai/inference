@@ -31,6 +31,7 @@ async def test_real_model_class_reloads_on_same_instance(
     family = match_llm("qwen3", "pytorch", "0_6", "none", "huggingface")
     engines = []
     constructors = []
+    seen_stat_loggers = []
 
     def construct(**config):
         constructors.append(config)
@@ -43,9 +44,14 @@ async def test_real_model_class_reloads_on_same_instance(
         engines.append(engine)
         return engine
 
+    def from_engine_args(args, stat_loggers=None):
+        seen_stat_loggers.append(stat_loggers)
+        return construct(**args.config)
+
     class EngineArgs:
         def __init__(self, **config):
             self.config = config
+            self.disable_log_stats = config.get("disable_log_stats", False)
 
         def create_engine_config(self):
             return self
@@ -69,9 +75,7 @@ async def test_real_model_class_reloads_on_same_instance(
             sys.modules,
             "vllm.engine.async_llm_engine",
             SimpleNamespace(
-                AsyncLLMEngine=SimpleNamespace(
-                    from_engine_args=lambda args: construct(**args.config)
-                )
+                AsyncLLMEngine=SimpleNamespace(from_engine_args=from_engine_args)
             ),
         )
         monkeypatch.setitem(
@@ -139,6 +143,14 @@ async def test_real_model_class_reloads_on_same_instance(
         await asyncio.to_thread(model.load)
         await asyncio.to_thread(model.wait_for_load)
         await asyncio.sleep(0)
+        if backend == "vllm":
+            # vLLM v1: one scheduler stat logger per engine core.
+            (factory,) = seen_stat_loggers[0]
+            factory(None, 0).record(
+                SimpleNamespace(num_waiting_reqs=6, num_running_reqs=1), None
+            )
+            first_metrics = model.scheduler_metrics()
+            assert [s["waiting"] for s in first_metrics] == [6]
         old_thread = model._loading_thread
         health = getattr(model, "_check_health_task", None)
         model._loading_error = (RuntimeError, RuntimeError("stale error"), None)
@@ -155,6 +167,15 @@ async def test_real_model_class_reloads_on_same_instance(
         assert model.get_reload_config()["model_config"][field] == 32
         assert model.reasoning_parser.reasoning_content is True
         if backend == "vllm":
+            # The replacement engine registers its own logger and starts with
+            # no sample, under a new generation the actor uses to clear gauges.
+            assert len(seen_stat_loggers) == 2
+            assert model.scheduler_metrics() == []
+            (factory,) = seen_stat_loggers[1]
+            factory(None, 0)
+            (sample,) = model.scheduler_metrics()
+            assert sample["fresh"] is False and sample["waiting"] == 0
+            assert sample["generation"] != first_metrics[0]["generation"]
             assert model._loading_thread is not old_thread
             assert health.cancelled()
             assert model._check_health_task is not health

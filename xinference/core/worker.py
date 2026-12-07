@@ -145,10 +145,12 @@ from .lifecycle import (
     spawn_management_task,
 )
 from .metrics import (
+    clear_vllm_scheduler_gauges,
     launch_metrics_export_server,
     record_metrics,
     set_build_info,
     set_config_info,
+    set_vllm_scheduler_gauges,
 )
 from .resource import gather_node_info
 from .status_guard import StatusGuardActor
@@ -7924,6 +7926,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             self._model_uid_to_model_spec.pop(model_uid, None)
             self.release_devices(model_uid)
             self._model_uid_to_addr.pop(model_uid, None)
+            base_uid, replica_index = parse_replica_model_uid(model_uid)
+            clear_vllm_scheduler_gauges(base_uid, replica_index, self.address)
             self._model_uid_to_recover_count.pop(model_uid, None)
             self._model_uid_to_launch_args.pop(model_uid, None)
             self._model_uid_to_pid.pop(model_uid, None)
@@ -9406,6 +9410,23 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
     @staticmethod
     def record_metrics(name, op, kwargs):
         record_metrics(name, op, kwargs)
+
+    def record_vllm_scheduler_gauges(
+        self,
+        replica_model_uid: str,
+        model_address: str,
+        model_pid: int,
+        labels: Dict[str, str],
+        values: Dict[str, Any],
+    ) -> None:
+        # Pool removal can race with delivery of a report already sent by
+        # that process. Only the current replica registration may publish.
+        if self._model_uid_to_addr.get(replica_model_uid) != model_address:
+            return
+        registered_pid = self._model_uid_to_pid.get(replica_model_uid)
+        if registered_pid is not None and registered_pid != model_pid:
+            return
+        set_vllm_scheduler_gauges(labels, values)
 
     async def start_transfer_for_vllm(
         self, rep_model_uid: str, rank_addresses: List[str]

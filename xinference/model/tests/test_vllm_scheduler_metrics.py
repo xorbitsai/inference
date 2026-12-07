@@ -1,0 +1,344 @@
+# Copyright 2022-2026 Xinference Holdings Pte. Ltd
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# CI: linux
+
+"""vLLM scheduler queue gauges: stat logger, VLLMModel samples, actor export."""
+
+import asyncio
+import time
+from types import SimpleNamespace
+
+import pytest
+from packaging.version import Version
+
+from ...core import model as model_module
+from ...core.metrics import _VLLM_SCHEDULER_GAUGES
+from ...core.model import ModelActor
+from ..llm.vllm import core as vllm_core
+from ..llm.vllm.core import VLLMModel
+from ..vllm_load import VLLMSchedulerLoad
+
+
+def _stats(**fields):
+    return SimpleNamespace(**fields)
+
+
+def test_scheduler_load_records_skipped_waiting_and_kv_cache():
+    load = VLLMSchedulerLoad()
+    load.record(
+        _stats(
+            num_waiting_reqs=3,
+            num_skipped_waiting_reqs=2,
+            num_running_reqs=7,
+            kv_cache_usage=0.42,
+        ),
+        None,
+    )
+    assert (load.waiting, load.skipped_waiting, load.running) == (5, 2, 7)
+    assert load.kv_cache_usage == pytest.approx(0.42)
+
+
+def test_scheduler_load_accepts_older_field_names():
+    load = VLLMSchedulerLoad()
+    load.record(
+        _stats(num_waiting_reqs=1, num_running_reqs=2, gpu_cache_usage=0.5), None
+    )
+    assert (load.waiting, load.skipped_waiting, load.running) == (1, 0, 2)
+    assert load.kv_cache_usage == pytest.approx(0.5)
+    # No usage field at all: unknown, not zero.
+    load.record(_stats(num_waiting_reqs=0, num_running_reqs=0), None)
+    assert load.kv_cache_usage is None
+
+
+def test_scheduler_load_accepts_legacy_and_keyword_callbacks():
+    # vLLM 0.10.x: record(scheduler_stats, iteration_stats, engine_idx).
+    load = VLLMSchedulerLoad()
+    load.record(_stats(num_waiting_reqs=2, num_running_reqs=1), None, 0)
+    assert (load.waiting, load.running) == (2, 1)
+    # Newer vLLM: mm_cache_stats and engine_idx as keywords.
+    load.record(
+        _stats(num_waiting_reqs=0, num_running_reqs=3),
+        None,
+        mm_cache_stats=None,
+        engine_idx=1,
+    )
+    assert (load.waiting, load.running) == (0, 3)
+
+
+def _vllm_model(v1: bool) -> VLLMModel:
+    model = object.__new__(VLLMModel)
+    model._is_vllm_v1 = lambda: v1  # type: ignore[method-assign]
+    return model
+
+
+@pytest.mark.parametrize(
+    "release,use_v1,disable_log_stats,enabled",
+    [
+        ("0.8.4", True, False, False),
+        ("0.8.5", True, False, False),
+        ("0.9.2", True, False, False),
+        ("0.10.1", True, False, False),
+        ("0.10.2", False, False, False),
+        ("0.10.2", True, False, True),
+        ("0.34.0", True, True, False),
+        ("0.34.0", True, False, True),
+    ],
+)
+def test_register_only_with_additive_vllm_v1_loggers(
+    monkeypatch, release, use_v1, disable_log_stats, enabled
+):
+    monkeypatch.setattr(vllm_core, "VLLM_VERSION", Version(release))
+    model = _vllm_model(use_v1)
+    engine_args = SimpleNamespace(disable_log_stats=disable_log_stats)
+    options = model._scheduler_stat_logger_options(engine_args)
+    if not enabled:
+        assert options == {}
+        assert model.scheduler_metrics() == []
+        return
+
+    (factory,) = options["stat_loggers"]
+    first, second = factory(None, 0), factory(None, 1)
+    assert isinstance(first, VLLMSchedulerLoad) and first is not second
+    samples = model.scheduler_metrics()
+    # Registered engine cores without a sample yet are listed as not fresh.
+    assert [(s["engine_index"], s["fresh"]) for s in samples] == [
+        (0, False),
+        (1, False),
+    ]
+
+
+def test_new_engine_starts_fresh_generation(monkeypatch):
+    monkeypatch.setattr(vllm_core, "VLLM_VERSION", Version("0.10.2"))
+    model = _vllm_model(True)
+    engine_args = SimpleNamespace(disable_log_stats=False)
+    (factory,) = model._scheduler_stat_logger_options(engine_args)["stat_loggers"]
+    factory(None, 0).record(_stats(num_waiting_reqs=6, num_running_reqs=0), None)
+    (before,) = model.scheduler_metrics()
+    (factory,) = model._scheduler_stat_logger_options(engine_args)["stat_loggers"]
+    assert model.scheduler_metrics() == []
+    factory(None, 0)
+    (after,) = model.scheduler_metrics()
+    assert after["generation"] != before["generation"]
+    assert (after["fresh"], after["waiting"]) == (False, 0)
+
+
+def test_scheduler_metrics_marks_stale_samples(monkeypatch):
+    monkeypatch.setattr(vllm_core, "VLLM_VERSION", Version("0.10.2"))
+    model = _vllm_model(True)
+    engine_args = SimpleNamespace(disable_log_stats=False)
+    (factory,) = model._scheduler_stat_logger_options(engine_args)["stat_loggers"]
+    busy, idle = factory(None, 0), factory(None, 1)
+    busy.record(
+        _stats(num_waiting_reqs=4, num_running_reqs=9, kv_cache_usage=0.8), None
+    )
+    idle.record(_stats(num_waiting_reqs=0, num_running_reqs=0), None)
+    idle.updated_at = time.monotonic() - vllm_core.SCHEDULER_SAMPLE_MAX_AGE - 1
+    samples = model.scheduler_metrics()
+    assert [s["engine_index"] for s in samples] == [0, 1]
+    assert samples[0] == {
+        "engine_index": 0,
+        "generation": 1,
+        "fresh": True,
+        "waiting": 4,
+        "skipped_waiting": 0,
+        "running": 9,
+        "kv_cache_usage": pytest.approx(0.8),
+    }
+    assert samples[1]["fresh"] is False
+
+
+class _Recorder:
+    def __init__(self):
+        self.calls = []
+
+    async def record_vllm_scheduler_gauges(self, uid, address, pid, labels, values):
+        for field, collector in _VLLM_SCHEDULER_GAUGES.items():
+            value = values.get(field)
+            if value is not None:
+                name = collector.name.removeprefix("xinference:")
+                self.calls.append((name, "set", labels["engine_index"], value))
+
+
+def _actor(samples, serve_count=0):
+    actor = ModelActor.__new__(ModelActor)
+    actor.__dict__.update(
+        _model=SimpleNamespace(scheduler_metrics=lambda: samples),
+        _model_state="ready",
+        _serve_count=serve_count,
+        _metrics_labels={"model_uid": "m", "replica_index": "0"},
+        _replica_model_uid="m-rep0",
+    )
+    recorder = _Recorder()
+    actor._worker_ref = recorder
+    return actor, recorder
+
+
+async def _run_once(actor, monkeypatch):
+    monkeypatch.setattr(model_module, "SCHEDULER_METRICS_INTERVAL", 0)
+    actor._scheduler_metrics_task = asyncio.create_task(
+        actor._report_scheduler_metrics()
+    )
+    for _ in range(5):
+        await asyncio.sleep(0)
+    await actor._stop_scheduler_metrics()
+
+
+def _sample(index, fresh, waiting=0, running=0, generation=1):
+    return {
+        "engine_index": index,
+        "generation": generation,
+        "fresh": fresh,
+        "waiting": waiting,
+        "skipped_waiting": 0,
+        "running": running,
+        "kv_cache_usage": 0.5,
+    }
+
+
+@pytest.mark.asyncio
+async def test_actor_exports_fresh_samples_and_zeroes_on_stop(monkeypatch):
+    actor, recorder = _actor([_sample(0, True, waiting=6, running=11)], serve_count=3)
+    await _run_once(actor, monkeypatch)
+    exported = {(n, v) for n, _, i, v in recorder.calls if i == "0"}
+    assert ("vllm_num_requests_waiting", 6) in exported
+    assert ("vllm_num_requests_running", 11) in exported
+    assert ("vllm_kv_cache_usage_ratio", 0.5) in exported
+    # The last write per gauge is the zero from stopping the replica.
+    last = {}
+    for name, _, _, value in recorder.calls:
+        last[name] = value
+    assert set(last.values()) == {0}
+
+
+@pytest.mark.asyncio
+async def test_actor_zeroes_stale_sample_only_when_idle(monkeypatch):
+    actor, recorder = _actor([_sample(0, False, waiting=6, running=11)], serve_count=2)
+    monkeypatch.setattr(model_module, "SCHEDULER_METRICS_INTERVAL", 0)
+    task = asyncio.create_task(actor._report_scheduler_metrics())
+    for _ in range(5):
+        await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    # Busy with a stale sample (engine may be stuck in a step): keep last value.
+    assert recorder.calls == []
+
+    actor, recorder = _actor([_sample(0, False, waiting=6, running=11)], serve_count=0)
+    task = asyncio.create_task(actor._report_scheduler_metrics())
+    for _ in range(5):
+        await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert recorder.calls and {v for *_, v in recorder.calls} == {0}
+
+
+@pytest.mark.asyncio
+async def test_stop_during_first_export_zeroes_published_series(monkeypatch):
+    actor, recorder = _actor([_sample(0, True, waiting=6)], serve_count=1)
+    first_write = asyncio.Event()
+    release = asyncio.Event()
+
+    async def blocking(*args):
+        await recorder.record_vllm_scheduler_gauges(*args)
+        if not first_write.is_set():
+            first_write.set()
+            await release.wait()
+
+    actor._worker_ref = SimpleNamespace(record_vllm_scheduler_gauges=blocking)
+    monkeypatch.setattr(model_module, "SCHEDULER_METRICS_INTERVAL", 0)
+    actor._scheduler_metrics_task = asyncio.create_task(
+        actor._report_scheduler_metrics()
+    )
+    await asyncio.wait_for(first_write.wait(), 5)
+    # The first gauge batch lands before the exporter receives a response.
+    await actor._stop_scheduler_metrics()
+    assert ("vllm_num_requests_waiting", "0", 6) in [
+        (n, i, v) for n, _, i, v in recorder.calls
+    ]
+    last = {}
+    for name, _, _, value in recorder.calls:
+        last[name] = value
+    assert last["vllm_num_requests_waiting"] == 0
+
+
+@pytest.mark.asyncio
+async def test_idle_replacement_engine_clears_previous_series(monkeypatch):
+    samples = [_sample(0, True, waiting=6, running=2, generation=1)]
+    # Busy actor: a stale sample would normally keep its last value.
+    actor, recorder = _actor(samples, serve_count=1)
+    actor._model = SimpleNamespace(scheduler_metrics=lambda: list(samples))
+    monkeypatch.setattr(model_module, "SCHEDULER_METRICS_INTERVAL", 0)
+    task = asyncio.create_task(actor._report_scheduler_metrics())
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert ("vllm_num_requests_waiting", 6) in [(n, v) for n, _, _, v in recorder.calls]
+
+    # Same-instance reload: the replacement engine has no sample yet.
+    samples[:] = [_sample(0, False, generation=2)]
+    recorder.calls.clear()
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert recorder.calls and {v for *_, v in recorder.calls} == {0}
+
+    # Replacement engine with no registered logger at all: still cleared.
+    actor._model = SimpleNamespace(scheduler_metrics=lambda: [])
+    actor.__dict__["_scheduler_metrics_series"][0] = 1
+    recorder.calls.clear()
+    for _ in range(5):
+        await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert recorder.calls and {v for *_, v in recorder.calls} == {0}
+    assert actor.__dict__["_scheduler_metrics_series"] == {}
+
+
+@pytest.mark.asyncio
+async def test_discard_scheduler_snapshot_if_serving_generation_changes():
+    actor, recorder = _actor([_sample(0, True, waiting=7)])
+    fetch_started = asyncio.Event()
+    finish_fetch = asyncio.Event()
+
+    async def read_old():
+        fetch_started.set()
+        await finish_fetch.wait()
+        return 1, [_sample(0, True, waiting=6)]
+
+    async def read_new():
+        return 1, [_sample(0, True, waiting=5)]
+
+    actor._serving_generation = SimpleNamespace(get_scheduler_metrics=read_old)
+    export = asyncio.create_task(actor._export_scheduler_metrics())
+    await asyncio.wait_for(fetch_started.wait(), 3)
+    actor._serving_generation = SimpleNamespace(get_scheduler_metrics=read_new)
+    finish_fetch.set()
+    await asyncio.wait_for(export, 3)
+    assert not recorder.calls
+
+    await actor._export_scheduler_metrics()
+    assert ("vllm_num_requests_waiting", "set", "0", 5) in recorder.calls
+
+
+@pytest.mark.asyncio
+async def test_replacement_without_scheduler_rpc_clears_previous_series():
+    actor, recorder = _actor([_sample(0, True, waiting=7)])
+    await actor._export_scheduler_metrics()
+    assert ("vllm_num_requests_waiting", "set", "0", 7) in recorder.calls
+
+    actor._serving_generation = SimpleNamespace()
+    recorder.calls.clear()
+    await actor._export_scheduler_metrics()
+    assert ("vllm_num_requests_waiting", "set", "0", 0) in recorder.calls
+    assert not actor.__dict__["_scheduler_metrics_series"]
