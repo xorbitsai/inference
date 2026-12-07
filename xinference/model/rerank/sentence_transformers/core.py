@@ -1065,7 +1065,9 @@ class SentenceTransformerRerankModel(RerankModel, BatchMixin):
             last_logits = logits[:, -1, :].float()
             yes = last_logits[:, self._instinct_yes_ids].logsumexp(-1)
             no = last_logits[:, self._instinct_no_ids].logsumexp(-1)
-            for i, score in zip(chunk, torch.sigmoid((yes - no).double()).tolist()):
+            # MPS cannot represent float64. Convert the score deltas on CPU.
+            probabilities = torch.sigmoid((yes - no).cpu().double()).tolist()
+            for i, score in zip(chunk, probabilities):
                 scores[i] = score
         if return_len:
             self._token_tracking_data.input_tokens = counts

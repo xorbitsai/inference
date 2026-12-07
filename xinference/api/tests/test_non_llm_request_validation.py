@@ -469,6 +469,51 @@ async def test_nemotron_vllm_rerank_rejects_renderer_length_error(
     api_client.api._report_error_event.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_instinct_vllm_rerank_rejects_only_the_over_limit_request(
+    api_client, monkeypatch
+):
+    from ...model.rerank.instinct import instinct_prompts
+    from ...model.rerank.tests.test_instinct import _Tokenizer, make_stub_vllm_instinct
+
+    query = "q"
+    document = "Yes, a relevant document"
+    tokenizer = _Tokenizer()
+    (prompt,) = instinct_prompts(tokenizer, [query], [document], None)
+    max_model_len = len(tokenizer.encode(prompt, add_special_tokens=False)) + 1
+    model = make_stub_vllm_instinct(monkeypatch, max_model_len)
+    model.batch_interval = 0.2
+    batch = Mock(wraps=model._func.batch)
+    monkeypatch.setattr(
+        model, "_func", SimpleNamespace(delay=model._func.delay, batch=batch)
+    )
+    actor = ModelActor("test:123", "test:345", model, "test-rep0")  # type: ignore
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
+    api_client.model.rerank.side_effect = actor.rerank
+
+    async with api_client.client as client:
+        body = {"model": "test", "query": query, "return_documents": True}
+        at_limit, above_limit = await asyncio.gather(
+            client.post("/v1/rerank", json={**body, "documents": [document]}),
+            client.post("/v1/rerank", json={**body, "documents": [document + "!"]}),
+        )
+
+    batch.assert_called_once()
+    assert len(batch.call_args.args) == 2
+    assert at_limit.status_code == 200, at_limit.text
+    (row,) = at_limit.json()["results"]
+    assert row["index"] == 0 and row["document"]["text"] == document
+    assert row["relevance_score"] == pytest.approx(8 / 12)
+    assert above_limit.status_code == 400, above_limit.text
+    assert f"max_model_len={max_model_len}" in above_limit.json()["detail"]
+    model._model.generate.assert_called_once()
+    requests, _ = model._model.generate.call_args.args
+    (request,) = requests
+    assert len(request["prompt_token_ids"]) + 1 == max_model_len
+    api_client.api._report_error_event.assert_not_awaited()
+
+
 def _qwen3_vl_vllm_rerank(api_client, model_name):
     """Route /v1/rerank through a real ModelActor and VLLMRerankModel batch."""
     from ...model.rerank import _install

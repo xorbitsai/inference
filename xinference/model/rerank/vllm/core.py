@@ -61,6 +61,12 @@ class _PreparedNemotronPrompt:
     prompt: dict[str, Any]
 
 
+@dataclass(frozen=True)
+class _PreparedInstinctPrompt:
+    original: str
+    token_ids: list[int]
+
+
 class VLLMRerankModel(RerankModel, BatchMixin):
     replica_autoscaling = "native"
     _pooling_load: Optional[VLLMPoolingLoad] = None
@@ -100,17 +106,12 @@ class VLLMRerankModel(RerankModel, BatchMixin):
 
         is_instinct = model_name in INSTINCT_MODELS
         if is_instinct:
-            from vllm import SamplingParams
-
             require_instinct_version("vllm", vllm_version)
             self._kwargs["runner"] = "generate"
             self._kwargs["logprobs_mode"] = "raw_logprobs"
             self._kwargs.setdefault("dtype", "bfloat16")
             self._kwargs.setdefault("max_model_len", self.model_family.max_tokens)
             self._kwargs.setdefault("language_model_only", True)
-            self._instinct_params = SamplingParams(
-                max_tokens=1, temperature=0, prompt_logprobs=0
-            )
         if is_nemotron:
             self._kwargs["runner"] = "pooling"
             self._kwargs.setdefault("dtype", "bfloat16")
@@ -186,8 +187,16 @@ class VLLMRerankModel(RerankModel, BatchMixin):
             self._model = LLM(model=self._model_path, task="score", **self._kwargs)
         self._tokenizer = self._model.get_tokenizer()
         if is_instinct:
+            from vllm import SamplingParams
+
             self._instinct_yes_ids, self._instinct_no_ids = instinct_label_ids(
                 self._tokenizer
+            )
+            self._instinct_params = SamplingParams(
+                max_tokens=1,
+                temperature=0,
+                detokenize=False,
+                logprob_token_ids=self._instinct_yes_ids + self._instinct_no_ids,
             )
         if load is not None:
             load.configure_sync(self._model)
@@ -229,17 +238,17 @@ class VLLMRerankModel(RerankModel, BatchMixin):
         is_nemotron = self.model_family.model_name in NEMOTRON_RERANK_MODELS
         if is_nemotron:
             validate_nemotron_rerank_options(max_chunks_per_doc)
-        sequence_count = len(documents)
-        if is_instinct:
-            validate_instinct_request(
-                query_list, documents, instruction, max_chunks_per_doc
+        if is_instinct and (
+            not documents or not isinstance(documents[0], _PreparedInstinctPrompt)
+        ):
+            documents = self._prepare_instinct_documents(
+                documents, query_list, instruction, max_chunks_per_doc
             )
-            sequence_count *= len(self._instinct_yes_ids) + len(self._instinct_no_ids)
         load = getattr(self, "_pooling_load", None)
         is_multimodal = self.model_family.model_name.startswith("Qwen3-VL-Reranker")
         with (
             load.sync_request(
-                sequence_count, sequence_limit=1 if is_multimodal else None
+                len(documents), sequence_limit=1 if is_multimodal else None
             )
             if load is not None
             else nullcontext(False)
@@ -249,9 +258,7 @@ class VLLMRerankModel(RerankModel, BatchMixin):
                     documents, query_list, progress=progress
                 )
             elif is_instinct:
-                outputs = self._rerank_instinct(
-                    documents, query_list, instruction, progress=progress
-                )
+                outputs = self._rerank_instinct(documents, progress=progress)
             else:
                 outputs = self._score_pairs(
                     query_list, documents, is_multimodal, progress
@@ -356,33 +363,46 @@ class VLLMRerankModel(RerankModel, BatchMixin):
             raise RuntimeError("Nemotron reranker must return one score per document")
         return [ScoringRequestOutput.from_base(output) for output in outputs]
 
-    def _rerank_instinct(
+    def _prepare_instinct_documents(
         self,
         documents: list[str],
-        queries: list[str],
+        query: Union[str, list[str]],
         instruction: Optional[str],
+        max_chunks_per_doc: Optional[int],
+    ) -> list[_PreparedInstinctPrompt]:
+        queries = query if isinstance(query, list) else [query]
+        validate_instinct_request(queries, documents, instruction, max_chunks_per_doc)
+        if not isinstance(query, list):
+            queries = queries * len(documents)
+        prompts = instinct_prompts(self._tokenizer, queries, documents, instruction)
+        max_model_len = self._model.model_config.max_model_len
+        output_tokens = self._instinct_params.max_tokens
+        prepared = []
+        for document, prompt in zip(documents, prompts):
+            ids = self._tokenizer.encode(prompt, add_special_tokens=False)
+            if len(ids) + output_tokens > max_model_len:
+                raise InvalidModelRequestError(
+                    f"ZooWork Instinct reranker prompt has {len(ids)} input tokens "
+                    f"and needs {output_tokens} output token, exceeding vLLM "
+                    f"max_model_len={max_model_len}"
+                )
+            prepared.append(_PreparedInstinctPrompt(document, ids))
+        return prepared
+
+    def _rerank_instinct(
+        self,
+        documents: list[_PreparedInstinctPrompt],
         *,
         progress: Any,
     ) -> list[Any]:
         from vllm.outputs import ScoringOutput, ScoringRequestOutput
 
-        prompts = instinct_prompts(self._tokenizer, queries, documents, instruction)
         labels = self._instinct_yes_ids + self._instinct_no_ids
-        order = sorted(range(len(prompts)), key=lambda i: len(prompts[i]))
-        outputs: list[Any] = [None] * len(prompts)
+        order = sorted(range(len(documents)), key=lambda i: len(documents[i].token_ids))
+        outputs: list[Any] = [None] * len(documents)
         for start in range(0, len(order), INSTINCT_BATCH_SIZE):
             chunk = order[start : start + INSTINCT_BATCH_SIZE]
-            token_prompts = [
-                self._tokenizer.encode(prompts[i], add_special_tokens=False)
-                for i in chunk
-            ]
-            # Read the final prompt logprob for every appended label. Top-k
-            # next-token logprobs can omit some label variants.
-            requests = [
-                {"prompt_token_ids": ids + [label]}
-                for ids in token_prompts
-                for label in labels
-            ]
+            requests = [{"prompt_token_ids": documents[i].token_ids} for i in chunk]
             results = self._model.generate(
                 requests, self._instinct_params, use_tqdm=False
             )
@@ -390,27 +410,23 @@ class VLLMRerankModel(RerankModel, BatchMixin):
                 raise RuntimeError("vLLM returned an incomplete Instinct rerank batch")
             if progress:
                 progress.update(len(requests))
-            for j, i in enumerate(chunk):
-                rows = results[j * len(labels) : (j + 1) * len(labels)]
-                logprobs = []
-                for label, result in zip(labels, rows):
-                    prompt_logprobs = result.prompt_logprobs
-                    row = prompt_logprobs[-1] if prompt_logprobs else None
-                    if row is None or label not in row:
-                        raise RuntimeError("vLLM omitted the appended label logprob")
-                    logprob = row[label].logprob
-                    if not math.isfinite(logprob):
-                        raise RuntimeError("vLLM returned a non-finite label logprob")
-                    logprobs.append(logprob)
+            for i, result in zip(chunk, results):
+                sample_logprobs = result.outputs[0].logprobs if result.outputs else None
+                row = sample_logprobs[0] if sample_logprobs else None
+                if row is None or any(label not in row for label in labels):
+                    raise RuntimeError("vLLM omitted a ZooWork Instinct label logprob")
+                logprobs = [row[label].logprob for label in labels]
+                if not all(map(math.isfinite, logprobs)):
+                    raise RuntimeError("vLLM returned a non-finite label logprob")
                 maximum = max(logprobs)
                 masses = [math.exp(logprob - maximum) for logprob in logprobs]
                 score = sum(masses[: len(self._instinct_yes_ids)]) / sum(masses)
                 outputs[i] = ScoringRequestOutput(
-                    request_id=rows[0].request_id,
+                    request_id=result.request_id,
                     outputs=ScoringOutput(score),
-                    prompt_token_ids=token_prompts[j],
-                    num_cached_tokens=0,
-                    finished=True,
+                    prompt_token_ids=documents[i].token_ids,
+                    num_cached_tokens=result.num_cached_tokens or 0,
+                    finished=result.finished,
                 )
         return outputs
 
@@ -833,9 +849,9 @@ class VLLMRerankModel(RerankModel, BatchMixin):
                     continue
             elif is_instinct:
                 try:
-                    validate_instinct_request(
-                        [query],
+                    documents = self._prepare_instinct_documents(
                         documents,
+                        query,
                         extra_kwargs.get("instruction"),
                         extra_kwargs.get("max_chunks_per_doc"),
                     )
@@ -870,7 +886,7 @@ class VLLMRerankModel(RerankModel, BatchMixin):
             # 3. Split and attach original index
             for (offset, n), idx in zip(offsets, indices):
                 tmp_documents = group["documents"][offset : offset + n]
-                if is_nemotron:
+                if is_nemotron or is_instinct:
                     tmp_documents = [doc.original for doc in tmp_documents]
                 data = score_list[offset : offset + n]
                 scores = map(lambda scoreoutput: scoreoutput.outputs.score, data)

@@ -12,13 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# CI: linux
-
 import math
 import sys
 from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
+import torch
 
 from ...utils import get_engine_params_by_name_with_virtual_env
 from ..instinct import instinct_label_ids, instinct_prompts
@@ -90,54 +90,118 @@ def test_instinct_truncates_each_field_before_rendering_chat():
     ]
 
 
-async def test_instinct_vllm_aggregates_appended_labels_and_keeps_original_documents(
-    monkeypatch,
-):
+def make_stub_vllm_instinct(monkeypatch, max_model_len=8192):
+    tokenizer = _Tokenizer()
+    vllm = ModuleType("vllm")
+    vllm.__version__ = "0.34.0"
+    vllm.SamplingParams = SimpleNamespace
+    monkeypatch.setitem(sys.modules, "vllm", vllm)
     outputs = ModuleType("vllm.outputs")
     outputs.ScoringOutput = lambda score: SimpleNamespace(score=score)
     outputs.ScoringRequestOutput = SimpleNamespace
     monkeypatch.setitem(sys.modules, "vllm.outputs", outputs)
-    family = match_rerank("zoowork-instinct-reranker-2b")
-    model = VLLMRerankModel("test", "/unused", family, "none")
-    model._tokenizer = _Tokenizer()
-    model._instinct_yes_ids, model._instinct_no_ids = instinct_label_ids(
-        model._tokenizer
-    )
-    model._instinct_params = object()
-    long_document = "Y" * 3000
 
     def generate(requests, params, *, use_tqdm):
-        assert params is model._instinct_params
         assert not use_tqdm
-        assert len(requests) == 16
-        assert [entry["prompt_token_ids"][-1] for entry in requests] == list(
-            range(8)
-        ) * 2
-        result = []
+        assert params.logprob_token_ids == list(range(8))
+        assert not hasattr(params, "prompt_logprobs")
+        results = []
         for entry in requests:
-            *prompt, label = entry["prompt_token_ids"]
-            document_is_positive = "<Document>: Y" in model._tokenizer.decode(prompt)
+            prompt = tokenizer.decode(entry["prompt_token_ids"])
+            if len(entry["prompt_token_ids"]) + params.max_tokens > max_model_len:
+                raise ValueError("Generation exceeds the effective vLLM context")
+            assert prompt.endswith("\nassistant")
+            positive = "<Document>: Y" in prompt
             # Uppercase variants outweigh the other label group collectively.
-            weight = 3 if label in (2, 3) and document_is_positive else 1
-            if not document_is_positive and label >= 4:
-                weight = 2
-            result.append(
+            weights = [1, 1, 3, 3, 1, 1, 1, 1] if positive else [1] * 4 + [2] * 4
+            logprobs = {
+                label: SimpleNamespace(logprob=math.log(weight / 30))
+                for label, weight in enumerate(weights)
+            }
+            # vLLM can also return a sampled token outside the label IDs.
+            logprobs[99] = SimpleNamespace(logprob=math.log(0.5))
+            results.append(
                 SimpleNamespace(
                     request_id="scoring",
-                    prompt_logprobs=[
-                        {label: SimpleNamespace(logprob=math.log(weight / 30))}
-                    ],
+                    outputs=[SimpleNamespace(logprobs=[logprobs])],
+                    num_cached_tokens=0,
+                    finished=True,
                 )
             )
-        return result
+        return results
 
-    model._model = SimpleNamespace(generate=generate)
-    result = await model.rerank(
-        ["no", long_document], "query", return_documents=True, return_len=True
+    engine = SimpleNamespace(
+        model_config=SimpleNamespace(max_model_len=max_model_len),
+        get_tokenizer=lambda: tokenizer,
+        generate=Mock(side_effect=generate),
     )
-    assert [item["index"] for item in result["results"]] == [1, 0]
+    vllm.LLM = Mock(return_value=engine)
+    family = match_rerank("zoowork-instinct-reranker-2b")
+    model = VLLMRerankModel("test", "/unused", family, "none", batch_size=4)
+    model.load()
+    assert vllm.LLM.call_args.kwargs["logprobs_mode"] == "raw_logprobs"
+    return model
+
+
+async def test_instinct_vllm_scores_one_request_per_document_in_original_order(
+    monkeypatch,
+):
+    model = make_stub_vllm_instinct(monkeypatch)
+    long_document = "Y" * 3000
+    result = await model.rerank(
+        [long_document, "no"], "query", return_documents=True, return_len=True
+    )
+    requests, _ = model._model.generate.call_args.args
+    model._model.generate.assert_called_once()
+    # The engine receives the shorter prompt first, despite input order.
+    assert len(requests) == 2
+    assert [len(item["prompt_token_ids"]) for item in requests] == sorted(
+        len(item["prompt_token_ids"]) for item in requests
+    )
+    assert [item["index"] for item in result["results"]] == [0, 1]
     assert [item["relevance_score"] for item in result["results"]] == pytest.approx(
         [8 / 12, 4 / 12]
     )
     assert result["results"][0]["document"]["text"] == long_document
     assert 2048 < result["meta"]["tokens"]["input_tokens"] < len(long_document)
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "mps",
+            marks=pytest.mark.skipif(
+                not torch.backends.mps.is_available(), reason="MPS is unavailable"
+            ),
+        ),
+    ],
+)
+async def test_instinct_transformers_aggregates_label_variants_on_device(device):
+    from transformers import BatchEncoding
+
+    family = match_rerank("zoowork-instinct-reranker-2b")
+    model = SentenceTransformerRerankModel("test", "/unused", family, "none")
+    tokenizer = _Tokenizer()
+
+    def tokenize(prompts, **kwargs):
+        assert len(prompts[0]) < len(prompts[1])
+        assert "short" in prompts[0]
+        return BatchEncoding({"attention_mask": torch.ones((2, 1), dtype=torch.long)})
+
+    model._tokenizer = Mock(wraps=tokenizer, side_effect=tokenize)
+    model._instinct_yes_ids, model._instinct_no_ids = instinct_label_ids(tokenizer)
+    model._instinct_forward_kwargs = {}
+    weights = [[[1, 1, 1, 1, 2, 2, 2, 2]], [[1, 1, 3, 3, 1, 1, 1, 1]]]
+    logits = torch.tensor(weights, dtype=torch.float32, device=device).log()
+    model._model = Mock(device=device, return_value=SimpleNamespace(logits=logits))
+    documents = ["a longer relevant document", "short"]
+    response = await model.rerank(documents, "query", None, None, True, True)
+    assert [row["index"] for row in response["results"]] == [0, 1]
+    assert [row["document"]["text"] for row in response["results"]] == documents
+    assert [row["relevance_score"] for row in response["results"]] == pytest.approx(
+        [8 / 12, 4 / 12]
+    )
+    assert model._model.call_args.kwargs["attention_mask"].device.type == device
+    assert response["meta"]["tokens"]["input_tokens"] == 2
