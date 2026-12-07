@@ -124,20 +124,21 @@ MAX_PDF_PARSE_PAGE_PIXELS = 200_000_000
 #
 # The retry gets its own, looser ceiling below rather than being priced into
 # this one, because for any document that renders at all it is unreachable
-# with deepdoc-lib 0.2.2. deepdoc's guard is ``len(self.boxes) == 0``, but
-# ``__ocr`` appends to ``boxes`` on *every* page -- ``self.boxes.append([])``
-# when a page yields nothing, ``append(bxs)`` otherwise -- so after the OCR
-# pass ``len(self.boxes)`` equals the page count. It is zero only when there
-# were no pages to render in the first place, i.e. the load failed, in which
-# case there is nothing to re-render. Charging this budget for a 9x pass the
+# with deepdoc-lib 0.2.2 through 0.2.5. deepdoc's guard is
+# ``len(self.boxes) == 0``, but ``__ocr`` appends to ``boxes`` on *every*
+# page -- ``self.boxes.append([])`` when a page yields nothing,
+# ``append(bxs)`` otherwise -- so after the OCR pass ``len(self.boxes)``
+# equals the page count. It is zero only when there were no pages to render
+# in the first place, i.e. the load failed, in which case there is nothing to
+# re-render. Charging this budget for a 9x pass the
 # parser cannot take would reject a 74-page A4 PDF rendering ~334 M pixels.
 #
 # At 1 G px and ~4 bytes per rendered pixel this is ~4 GB of page images at
 # the requested zoom: ~221 A4 pages at the default zoomin 3, 55 at zoomin 6,
 # with the 200-page ceiling capping it from the other side.
 MAX_PDF_PARSE_TOTAL_PIXELS = 1_000_000_000
-# The unreachability argued above is a statement about one release, and the
-# dependency is ``deepdoc-lib~=0.2.2``, which accepts any later 0.2.x. If
+# The unreachability argued above is a statement about those releases, and the
+# dependency is ``deepdoc-lib~=0.2.5``, which accepts any later 0.2.x. If
 # upstream corrects the guard to the likely intended ``not any(self.boxes)``,
 # the retry becomes reachable, so what it would then allocate is bounded here
 # rather than left to that argument holding.

@@ -828,7 +828,7 @@ path's. When a render finds no text *anywhere in the document*, DeepDoc
 re-renders the whole thing at three times the zoom, repeatedly, until the scale
 reaches 9 — so a request at ``zoomin=3`` may end up rendering at 9.
 
-With ``deepdoc-lib`` 0.2.2 that re-render is in practice unreachable for any
+With ``deepdoc-lib`` 0.2.2 through 0.2.5 that re-render is in practice unreachable for any
 document that renders at all — DeepDoc appends to its box list on every page,
 including an empty list for a page that yields nothing, so the
 ``len(boxes) == 0`` condition it guards on only holds when there were no pages

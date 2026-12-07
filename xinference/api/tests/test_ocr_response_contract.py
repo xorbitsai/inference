@@ -293,3 +293,48 @@ def test_async_client_structured_results(endpoint):
             await handle.close()
 
     assert asyncio.run(run()) == {"task": "layout", "layouts": [{"type": "text"}]}
+
+
+def _pdf_bytes() -> bytes:
+    from PIL import Image
+
+    bio = io.BytesIO()
+    Image.new("RGB", (200, 280), "white").save(bio, format="PDF")
+    return bio.getvalue()
+
+
+def _make_deepdoc_model_with_failing_parser():
+    model = _make_deepdoc_model()
+
+    class _Parser:
+        def parse_into_bboxes(self, fnm, zoomin=3):
+            # what deepdoc-lib 0.2.2 raised for a document whose only
+            # content sat inside tables
+            raise ValueError("attempt to get argmin of an empty sequence")
+
+    model._pdf_parser = _Parser()
+    return model
+
+
+@pytest.mark.parametrize(
+    "endpoint", [_make_deepdoc_model_with_failing_parser], indirect=True
+)
+def test_parse_failure_inside_deepdoc_is_a_server_error(endpoint):
+    import requests
+
+    def post(kwargs):
+        files = [
+            ("model", (None, MODEL_UID)),
+            ("kwargs", (None, json.dumps(kwargs))),
+            ("image", ("doc.pdf", _pdf_bytes(), "application/pdf")),
+        ]
+        return requests.post(f"{endpoint}/v1/images/ocr", files=files)
+
+    response = post({"task": "parse"})
+    assert response.status_code == 500, response.text
+    assert "DeepDoc failed to parse" in response.json()["detail"]
+
+    # A bad argument is still the caller's mistake.
+    response = post({"task": "parse", "image_scope": "bogus"})
+    assert response.status_code == 400, response.text
+    assert "image_scope" in response.json()["detail"]
