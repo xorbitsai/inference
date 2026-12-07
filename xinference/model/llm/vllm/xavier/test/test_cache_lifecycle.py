@@ -61,6 +61,8 @@ def hybrid(monkeypatch, connector_module):
     connector._session_admissions = set()
     connector._session_phases = {}
     connector._attempted = set()
+    connector._prefetch_lookups = {}
+    connector._pending_prefetch_lookups = {}
     connector._requests_need_load = {}
     connector._mappings = {}
     connector._rank = 1
@@ -68,7 +70,7 @@ def hybrid(monkeypatch, connector_module):
     connector._identity = "model"
     connector._recurrent_groups = {1}
     connector._layer_group_ids = {"attention": 0, "recurrent": 1}
-    connector._call = asyncio.run
+    connector._loop = None
     pool = _pool()
     pool.hash_block_size = 16
     pool.touch = Mock()
@@ -95,7 +97,8 @@ def hybrid(monkeypatch, connector_module):
         register_shared_prefix_v1=AsyncMock(), revoke_shared_prefix_v1=AsyncMock()
     )
     connector._get_transfer_ref = AsyncMock(return_value=transfer)
-    return module, connector, tracker, tracker_ref, transfer
+    yield module, connector, tracker, tracker_ref, transfer
+    connector.shutdown()
 
 
 def _request(session="agent", request_id="request", tokens=33):
@@ -115,6 +118,141 @@ def _request(session="agent", request_id="request", tokens=33):
         ),
         status="stopped",
     )
+
+
+def _finish_lookup(connector, request, local_tokens):
+    result = connector.get_num_new_matched_tokens(request, local_tokens)
+    if result[0] is None:
+        connector._call(connector._pending_prefetch_lookups[request.request_id].task)
+        result = connector.get_num_new_matched_tokens(request, local_tokens)
+    return result
+
+
+@pytest.mark.parametrize(
+    "overrides,expected",
+    [
+        ({}, True),
+        ({"num_tokens": 16}, False),
+        ({"num_computed_tokens": 16}, False),
+        ({"resumable": True}, False),
+        ({"skip_reading_prefix_cache": True}, False),
+        ({"skip_reading_external_kv": True}, False),
+        ({"skip_reading_external_kv": False}, True),
+    ],
+)
+def test_prefetch_admission_is_local_and_respects_cache_read_policy(
+    hybrid, overrides, expected
+):
+    _, connector, _, rpc, _ = hybrid
+    request = _request()
+    vars(request).update({"num_computed_tokens": 0, **overrides})
+    assert connector.may_load_async(request) is expected
+    assert (request.request_id in connector._prefetch_lookups) is expected
+    rpc.query_gpu_prefix.assert_not_awaited()
+
+
+@pytest.mark.parametrize("had_initial_hit", [False, True])
+def test_prefetch_reuses_pending_probes_and_refreshes_after_expiry(
+    hybrid, monkeypatch, had_initial_hit
+):
+    module, connector, tracker, rpc, _ = hybrid
+    clock = Mock(return_value=10)
+    monkeypatch.setattr(module, "monotonic", clock)
+    request = _request()
+    request.num_computed_tokens = 0
+    groups = [[0, 1], [0, 2]]
+    key = ("model", b"last")
+    if had_initial_hit:
+        tracker.publish_gpu_prefix(2, key, "first", 32, groups)
+
+    assert connector.may_load_async(request)
+    initial = (32, True) if had_initial_hit else (0, False)
+    assert _finish_lookup(connector, request, 0) == initial
+    assert connector.get_num_new_matched_tokens(request, 0) == initial
+    rpc.query_gpu_prefix.assert_awaited_once()
+
+    tracker.publish_gpu_prefix(2, key, "updated", 32, groups)
+    clock.return_value += module._PREFETCH_LOOKUP_INTERVAL * 2
+    assert _finish_lookup(connector, request, 0) == (32, True)
+    assert connector._requests_need_load[request.request_id].lease == "updated"
+    assert rpc.query_gpu_prefix.await_count == 2
+    connector._publish = Mock()
+    connector.request_finished_all_groups(request, [])
+    assert request.request_id not in connector._prefetch_lookups
+    assert request.request_id not in connector._requests_need_load
+
+
+def test_prefetch_refreshes_when_local_match_changes_and_clears_on_allocation(
+    hybrid, monkeypatch
+):
+    module, connector, tracker, rpc, _ = hybrid
+    monkeypatch.setattr(module, "monotonic", lambda: 10)
+    request = _request()
+    request.num_computed_tokens = 0
+    tracker.publish_gpu_prefix(2, ("model", b"last"), "lease", 32, [[1, 2], [0, 3]])
+    assert connector.may_load_async(request)
+    assert _finish_lookup(connector, request, 0) == (32, True)
+    # A local match can disappear while the replacement lookup is pending.
+    original_lookup = rpc.query_gpu_prefix.side_effect
+
+    async def wait_for_tracker(*args, **kwargs):
+        await asyncio.Event().wait()
+
+    rpc.query_gpu_prefix.side_effect = wait_for_tracker
+    assert connector.get_num_new_matched_tokens(request, 16) == (None, False)
+    rpc.query_gpu_prefix.side_effect = original_lookup
+    assert _finish_lookup(connector, request, 0) == (32, True)
+    assert _finish_lookup(connector, request, 16) == (16, True)
+
+    blocks = SimpleNamespace(
+        blocks=(
+            [SimpleNamespace(block_id=i, is_null=False) for i in (4, 5)],
+            [
+                SimpleNamespace(block_id=0, is_null=True),
+                SimpleNamespace(block_id=6, is_null=False),
+            ],
+        )
+    )
+    connector.update_state_after_alloc(request, blocks, 16)
+    assert request.request_id not in connector._prefetch_lookups
+    assert not connector.may_load_async(request)
+    mapped = connector._mappings[request.request_id]
+    assert mapped.local_transfers_by_group == {0: {2: {2: 5}}, 1: {2: {3: 6}}}
+
+
+def test_pending_gpu_prefix_lookup_can_be_replaced_or_aborted(hybrid):
+    _, connector, tracker, rpc, _ = hybrid
+    release = asyncio.Event()
+
+    async def delayed_lookup(*args, **kwargs):
+        await release.wait()
+        return tracker.query_gpu_prefix(*args, **kwargs)
+
+    rpc.query_gpu_prefix.side_effect = delayed_lookup
+    request = _request()
+    request.num_computed_tokens = 0
+    assert connector.may_load_async(request)
+    assert connector.get_num_new_matched_tokens(request, 0) == (None, False)
+    before_local_hit = connector._pending_prefetch_lookups[request.request_id].task
+    for _ in range(3):
+        assert connector.get_num_new_matched_tokens(request, 0) == (None, False)
+    rpc.query_gpu_prefix.assert_awaited_once()
+    assert not connector._requests_need_load
+
+    assert connector.get_num_new_matched_tokens(request, 16) == (None, False)
+    after_local_hit = connector._pending_prefetch_lookups[request.request_id].task
+    with pytest.raises(asyncio.CancelledError):
+        connector._call(before_local_hit)
+    assert not after_local_hit.done()
+
+    request.status = "aborted"
+    connector.request_finished_all_groups(request, [])
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        connector._call(after_local_hit)
+    assert not connector._pending_prefetch_lookups
+    assert not connector._requests_need_load
+    assert not connector._session_admissions
 
 
 def test_publish_tags_ordered_blocks_and_replaces_same_sessions_old_offer(hybrid):

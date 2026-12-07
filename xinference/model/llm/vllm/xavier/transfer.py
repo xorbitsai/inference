@@ -200,6 +200,7 @@ class TransferActor(
         self._kv_schema_shards_v1: Dict[int, Tuple[int, dict, str]] = {}
         self._kv_schema_num_shards_v1 = 1
         self._shard_releases_v1: Dict[str, Set[int]] = {}
+        self._shard_reservations_v1: Dict[str, asyncio.Task[bool]] = {}
         self._read_locks_v1: Dict[int, asyncio.Lock] = {}
         self._schema_mismatch_warnings: Set[Tuple[str, str]] = set()
         self._layer_send_tasks_v1: Set[asyncio.Task[Any]] = set()
@@ -243,6 +244,9 @@ class TransferActor(
 
     async def __pre_destroy__(self):
         try:
+            reservations = getattr(self, "_shard_reservations_v1", None)
+            if reservations:
+                await asyncio.gather(*reservations.values(), return_exceptions=True)
             if getattr(self, "_local_read_tasks_v1", None):
                 await asyncio.gather(*self._local_read_tasks_v1, return_exceptions=True)
             for read_buffer in _local_read_owners(self):
@@ -726,6 +730,15 @@ class TransferActor(
                     return_exceptions=True,
                 )
 
+    async def reserve_remote_shards_v1(self, lease, transfers) -> bool:
+        # Every destination rank needs this reservation, but LMCache should
+        # fetch the source pages only once for the whole replica.
+        task = self._shard_reservations_v1.get(lease)
+        if task is None:
+            task = asyncio.create_task(self.reserve_remote_blocks_v1(lease, transfers))
+            self._shard_reservations_v1[lease] = task
+        return await asyncio.shield(task)
+
     async def release_remote_blocks_v1(
         self, lease, transfers, shard: Optional[int] = None, num_shards: int = 1
     ):
@@ -737,6 +750,9 @@ class TransferActor(
             if len(released) < num_shards:
                 return
         pending.pop(lease, None)
+        task = self.__dict__.get("_shard_reservations_v1", {}).pop(lease, None)
+        if task is not None:
+            await asyncio.gather(task, return_exceptions=True)
 
         async def release(rank):
             ref = await xo.actor_ref(

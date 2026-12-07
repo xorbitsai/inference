@@ -83,6 +83,8 @@ model requirements and GPU history settings.
 
    With TP>1, do not set ``XINFERENCE_VLLM_EXECUTOR_BACKEND=native_mp``; Xavier starts vLLM's multiprocessing executor itself.
 
+With vLLM >= ``0.34.0``, Xavier defaults ``max_num_inflight_kv_loads`` to ``1`` for TP>1 deployments with at least two replicas (``world_size > 2``) and either a positive ``xavier_gpu_cache_bytes`` or the Xavier LMCache backend. Eligible requests can start loading even when execution slots are free. A request uses the restored prefix after all TP ranks finish loading. At the default limit, requests can wait behind the head of vLLM's async load queue while a transfer is in progress, including requests that would miss the cache. Set ``max_num_inflight_kv_loads=0`` at launch to disable asynchronous TP prefetch.
+
 The vLLM GPU transfer path requires NVIDIA GPUs.
 
 .. versionchanged:: v4.0.0
@@ -101,6 +103,8 @@ For hybrid attention models such as Qwen3.5, ordinary vLLM replicas can share at
 ``xavier_cache_bytes`` sets the shared CPU cache capacity and the CPU staging capacity of each replica. Size the budget for the prefix you want to reuse, including recurrent state. A cache miss or failed import triggers local prefill.
 
 Set ``xavier_gpu_cache_bytes=0`` to share aligned prefixes directly from resident GPU cache blocks. Add ``xavier_cache_bytes`` to enable CPU fallback. Direct GPU sharing requires NVIDIA GPUs, ``xoscar[nixl]>=0.11.1`` and ``async_scheduling=False``.
+
+With vLLM >= ``0.34.0``, multiple replicas using direct GPU sharing can automatically prefetch one waiting request's remote prefix while all execution slots are occupied. This can reduce time to first token for workloads with frequent cross-replica prefix hits. Transfers share GPU bandwidth with ongoing decoding and may slow it down. Deployments with CPU fallback schedule loads when an execution slot is available by default.
 
 With vLLM's single-process or multiprocessing executor on one node, Xavier automatically chooses finer prefix matching when the hybrid cache layout supports it. An explicit ``prefix_match_unit`` takes precedence. Other executors use vLLM's normal defaults. Whole-block checkpoints are still available when finer checkpoints cannot be reused.
 

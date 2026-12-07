@@ -605,3 +605,11 @@ msgstr "混合模型 vLLM 卸載的共用儲存主機（model-service/supervisor
 #: ../../source/user_guide/vllm_enhancement.rst:97
 msgid "With vLLM's single-process or multiprocessing executor on one node, Xavier automatically chooses finer prefix matching when the hybrid cache layout supports it. An explicit ``prefix_match_unit`` takes precedence. Other executors use vLLM's normal defaults. Whole-block checkpoints are still available when finer checkpoints cannot be reused."
 msgstr "在單一節點上使用 vLLM 的單程序或多程序執行器時，如果混合快取配置支援，Xavier 會自動選擇更細的前綴比對單位。明確指定的 ``prefix_match_unit`` 優先。其他執行器採用 vLLM 的一般預設值。無法重複使用更細粒度的檢查點時，仍可使用完整區塊邊界的檢查點。"
+
+#: ../../source/user_guide/vllm_enhancement.rst:105
+msgid "With vLLM >= ``0.34.0``, multiple replicas using direct GPU sharing can automatically prefetch one waiting request's remote prefix while all execution slots are occupied. This can reduce time to first token for workloads with frequent cross-replica prefix hits. Transfers share GPU bandwidth with ongoing decoding and may slow it down. Deployments with CPU fallback schedule loads when an execution slot is available by default."
+msgstr "使用 vLLM >= ``0.34.0`` 時，如果多個副本直接共享 GPU 快取，則所有執行槽位占用時可自動為一個排隊中的請求預先載入遠端前綴。對於經常跨副本命中前綴的工作負載，這可以縮短首個 token 的延遲。傳輸與正在解碼的請求共用 GPU 頻寬，可能拖慢解碼。啟用 CPU 後援的部署預設會在執行槽位空閒時開始載入。"
+
+#: ../../source/user_guide/vllm_enhancement.rst:86
+msgid "With vLLM >= ``0.34.0``, Xavier defaults ``max_num_inflight_kv_loads`` to ``1`` for TP>1 deployments with at least two replicas (``world_size > 2``) and either a positive ``xavier_gpu_cache_bytes`` or the Xavier LMCache backend. Eligible requests can start loading even when execution slots are free. A request uses the restored prefix after all TP ranks finish loading. At the default limit, requests can wait behind the head of vLLM's async load queue while a transfer is in progress, including requests that would miss the cache. Set ``max_num_inflight_kv_loads=0`` at launch to disable asynchronous TP prefetch."
+msgstr "使用 vLLM >= ``0.34.0`` 時，如果 TP>1 且至少部署兩個副本（``world_size > 2``），同時設定了正值的 ``xavier_gpu_cache_bytes`` 或使用 Xavier 的 LMCache 後端，Xavier 會將 ``max_num_inflight_kv_loads`` 的預設值設為 ``1``。符合條件的請求在有空閒執行槽位時也能開始載入。所有 TP rank 載入完成後，請求才會使用復原的前綴。使用預設上限時，傳輸期間排在 vLLM 非同步載入佇列首筆請求之後的請求可能需要等待，包括快取未命中的請求。啟動模型時設定 ``max_num_inflight_kv_loads=0`` 可停用 TP 非同步預先載入。"
