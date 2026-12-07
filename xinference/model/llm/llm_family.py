@@ -41,6 +41,7 @@ from ..utils import (
 from . import LLM
 from .context_length import ContextLengthExtension
 from .model_metadata import ModelMetadata
+from .qwen4 import QWEN4_MOE_ARCHITECTURE
 from .reasoning_controls import ReasoningEffortConfig
 from .tool_parsers import TOOL_PARSERS
 
@@ -853,6 +854,10 @@ def check_engine_by_spec_parameters_with_virtual_env(
             model_engine.lower() == "trt-llm"
             or model_name in HY_MT3_MODEL_NAMES
             or family.has_architecture(MINICPM5_MOE_ARCHITECTURE)
+            or (
+                model_engine.lower() == "vllm"
+                and family.has_architecture(QWEN4_MOE_ARCHITECTURE)
+            )
         ):
             # On-demand installation satisfies runtime dependencies but cannot
             # extend the engine's checkpoint support.

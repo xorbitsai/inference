@@ -256,6 +256,7 @@ HY_MT3_MIN_VLLM_VERSION = version.parse("0.21.0")
 MIN_VLLM_REQUEST_PRIORITY_VERSION = version.parse("0.6.3")
 MINICPM5_MOE_MIN_VLLM_VERSION = version.parse("0.35.0rc1.dev304")
 MINICPMV47_MIN_VLLM_VERSION = version.parse("0.32.0")
+QWEN4_MIN_VIRTUALENV_VLLM_VERSION = version.parse("0.35.0rc1.dev267")
 
 
 def _is_gpt_oss_model(model_family: Optional["LLMFamilyV2"]) -> bool:
@@ -300,9 +301,9 @@ def _qwen4_runtime_error() -> Optional[str]:
 
         if QWEN4_MOE_ARCHITECTURE in ModelRegistry.get_supported_archs():
             return None
-    except ImportError:
+    except (ImportError, OSError):
         pass
-    return "Qwen4 requires a Qwen4-enabled vLLM build (vllm/vllm-openai:qwen4)."
+    return "Qwen4 requires a Qwen4-enabled vLLM build."
 
 
 def _get_virtualenv_vllm_version(
@@ -3906,11 +3907,6 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
     @classmethod
     def validate_launch(cls, llm_family: "LLMFamilyV2") -> None:
         if llm_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
-            if _virtual_env_allows_missing_vllm():
-                raise ValueError(
-                    "Qwen4 requires a Qwen4-enabled vLLM build in the worker "
-                    "environment. Launch with virtualenv disabled."
-                )
             error = _qwen4_runtime_error()
             if error:
                 raise ValueError(error)
@@ -3955,9 +3951,27 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                     return False, "gptq quantization must be 4 bit for vLLM <0.3.3"
         supported_architectures = list(VLLM_SUPPORTED_MULTI_MODEL_LIST)
         if llm_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
-            error = _qwen4_runtime_error()
-            if error:
-                return False, error
+            if _virtual_env_allows_missing_vllm():
+                if not cls._has_cuda_device():
+                    return False, "Qwen4's vLLM virtualenv requires an NVIDIA CUDA GPU."
+                if sys.version_info < (3, 11):
+                    return (
+                        False,
+                        "Qwen4's vLLM virtualenv requires Python 3.11 or newer.",
+                    )
+                declared_version = _get_virtualenv_vllm_version(llm_family)
+                if (
+                    declared_version is None
+                    or declared_version < QWEN4_MIN_VIRTUALENV_VLLM_VERSION
+                ):
+                    return (
+                        False,
+                        f"Qwen4's vLLM virtualenv requires vLLM >= {QWEN4_MIN_VIRTUALENV_VLLM_VERSION}.",
+                    )
+            else:
+                error = _qwen4_runtime_error()
+                if error:
+                    return False, error
             _append_unique(supported_architectures, QWEN4_MOE_ARCHITECTURE)
         effective_version = _get_effective_vllm_version_for_family(llm_family)
         if llm_family.has_architecture("Qwen4ExpForConditionalGeneration"):

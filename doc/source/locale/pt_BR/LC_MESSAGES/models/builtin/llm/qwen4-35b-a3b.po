@@ -62,26 +62,12 @@ msgid "Set ``XINFERENCE_TRUST_REMOTE_CODE=1`` on the worker to load the Qwen4 to
 msgstr "Defina ``XINFERENCE_TRUST_REMOTE_CODE=1`` no worker para carregar o tokenizador do Qwen4 incluído no checkpoint."
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:20
-msgid ""
-"For vLLM, run the Xinference worker in a Qwen4-enabled vLLM environment, such as "
-"``vllm/vllm-openai:qwen4``. Install ``qwen-omni-utils`` and ``tiktoken`` in that "
-"environment and add ``--disable-virtual-env`` when launching the model."
-msgstr ""
-"Para vLLM, execute o worker do Xinference em um ambiente vLLM compatível com Qwen4, "
-"como ``vllm/vllm-openai:qwen4``. Instale ``qwen-omni-utils`` e ``tiktoken`` nesse "
-"ambiente e inclua ``--disable-virtual-env`` ao iniciar o modelo."
+msgid "Keep the model virtual environment enabled (``--enable-virtual-env`` on the CLI). For vLLM, Xinference installs a pinned Qwen4-enabled nightly wheel from the vLLM wheel repository. This installation requires network access, Python 3.11 or newer, and Linux with an NVIDIA GPU and a driver compatible with CUDA 13.2."
+msgstr "Mantenha o ambiente virtual do modelo ativado (``--enable-virtual-env`` na CLI). Para vLLM, o Xinference instala uma versão nightly específica com suporte a Qwen4 a partir do repositório de wheels do vLLM. A instalação requer acesso à rede, Python 3.11 ou posterior e Linux com uma GPU NVIDIA e um driver compatível com CUDA 13.2."
 
-#: models/builtin/llm/qwen4-35b-a3b.rst:24
-msgid ""
-"For SGLang, Xinference's model virtual environment uses the upstream Qwen4 source "
-"build and requires Python 3.11 or newer. If the worker already runs in "
-"``lmsysorg/sglang:qwen4``, install ``qwen-vl-utils`` and ``tiktoken`` there and add "
-"``--disable-virtual-env``."
-msgstr ""
-"Para SGLang, o ambiente virtual do modelo usa a compilação do Qwen4 a partir do "
-"código-fonte do SGLang e requer Python 3.11 ou superior. Se o worker já estiver em "
-"``lmsysorg/sglang:qwen4``, instale ``qwen-vl-utils`` e ``tiktoken`` nesse ambiente e "
-"inclua ``--disable-virtual-env``."
+#: models/builtin/llm/qwen4-35b-a3b.rst:25
+msgid "For SGLang, Xinference's model virtual environment uses the upstream Qwen4 source build and requires Python 3.11 or newer."
+msgstr "Para SGLang, o ambiente virtual do modelo do Xinference usa uma compilação do Qwen4 a partir do código-fonte do SGLang e requer Python 3.11 ou posterior."
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:29
 msgid ""
@@ -164,9 +150,9 @@ msgstr ""
 "**Model Hubs**:  `Hugging Face <https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8>`__, "
 "`ModelScope <https://modelscope.cn/models/Qwen/Qwen4-35B-A3B-FP8>`__"
 
-#: models/builtin/llm/qwen4-35b-a3b.rst:34
-msgid "On Apple Silicon, MLX uses ``mlx-vlm>=0.8.3`` for text and image inputs with the ``oQ4e`` checkpoint. Set ``XINFERENCE_MODEL_SRC=modelscope`` on the worker to download the checkpoint. If you disable the model virtual environment, install ``mlx-lm``, ``mlx-vlm>=0.8.3``, ``tiktoken`` and ``xgrammar`` in the worker environment."
-msgstr "No Apple Silicon, o MLX usa ``mlx-vlm>=0.8.3`` para processar entradas de texto e imagem com o checkpoint ``oQ4e``. Defina ``XINFERENCE_MODEL_SRC=modelscope`` no worker para baixar o checkpoint. Se desativar o ambiente virtual do modelo, instale ``mlx-lm``, ``mlx-vlm>=0.8.3``, ``tiktoken`` e ``xgrammar`` no ambiente do worker."
+#: models/builtin/llm/qwen4-35b-a3b.rst:33
+msgid "On Apple Silicon, Xinference installs ``mlx-vlm>=0.8.3`` in the model virtual environment for text and image inputs with the ``oQ4e`` checkpoint. Set ``XINFERENCE_MODEL_SRC=modelscope`` on the worker to download the checkpoint."
+msgstr "No Apple Silicon, o Xinference instala ``mlx-vlm>=0.8.3`` no ambiente virtual do modelo para processar texto e imagens com o checkpoint ``oQ4e``. Defina ``XINFERENCE_MODEL_SRC=modelscope`` no worker para baixar o checkpoint."
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:76
 msgid "Model Spec 3 (mlx, 35 Billion)"

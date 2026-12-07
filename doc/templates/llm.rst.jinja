@@ -17,25 +17,22 @@ Runtime requirements
 Set ``XINFERENCE_TRUST_REMOTE_CODE=1`` on the worker to load the Qwen4 tokenizer
 shipped with the checkpoint.
 
-For vLLM, run the Xinference worker in a Qwen4-enabled vLLM environment, such
-as ``vllm/vllm-openai:qwen4``. Install ``qwen-omni-utils`` and ``tiktoken`` in
-that environment and add ``--disable-virtual-env`` when launching the model.
+Keep the model virtual environment enabled (``--enable-virtual-env`` on the CLI).
+For vLLM, Xinference installs a pinned Qwen4-enabled nightly wheel from the
+vLLM wheel repository. This installation requires network access, Python 3.11
+or newer, and Linux with an NVIDIA GPU and a driver compatible with CUDA 13.2.
 
 For SGLang, Xinference's model virtual environment uses the upstream Qwen4
-source build and requires Python 3.11 or newer. If the worker already runs
-in ``lmsysorg/sglang:qwen4``, install ``qwen-vl-utils`` and ``tiktoken`` there
-and add ``--disable-virtual-env``.
+source build and requires Python 3.11 or newer.
 
 Through Xinference, vLLM accepts text, images and video, and SGLang accepts
 text and images. Both accept ``reasoning_effort`` values ``off``, ``low``,
 ``high`` and ``xhigh``. The model defaults to ``high`` with thinking enabled.
 Use ``--enable-thinking`` when launching from the CLI.
 
-On Apple Silicon, MLX uses ``mlx-vlm>=0.8.3`` for text and image inputs with the
-``oQ4e`` checkpoint. Set ``XINFERENCE_MODEL_SRC=modelscope`` on the worker to
-download the checkpoint. If you disable the model virtual environment, install
-``mlx-lm``, ``mlx-vlm>=0.8.3``, ``tiktoken`` and ``xgrammar`` in the worker
-environment.
+On Apple Silicon, Xinference installs ``mlx-vlm>=0.8.3`` in the model virtual
+environment for text and image inputs with the ``oQ4e`` checkpoint. Set
+``XINFERENCE_MODEL_SRC=modelscope`` on the worker to download the checkpoint.
 
 {% endif %}
 Specifications
