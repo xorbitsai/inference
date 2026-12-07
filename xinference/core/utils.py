@@ -444,6 +444,9 @@ def is_valid_model_uid(model_uid: str) -> bool:
     model_uid = model_uid.strip()
     if not model_uid or len(model_uid) > 100:
         return False
+    # UIDs are used as URL path segments.
+    if model_uid in (".", ".."):
+        return False
     # Forbid user-supplied uids that look like a replica suffix so they
     # cannot collide with build_replica_model_uid output.
     if _REPLICA_MODEL_UID_RE.match(model_uid):

@@ -2361,12 +2361,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             update_assistant_preferences,
         )
 
-        if not isinstance(model_uid, str) or not is_valid_model_uid(model_uid):
-            raise ValueError(
-                "The model UID is invalid. Please specify the model UID by "
-                "0 < length <= 100, not ending with the reserved replica "
-                "suffix '-rep<number>'."
-            )
+        # Look up the stored UID verbatim so legacy entries can be removed.
+        if not isinstance(model_uid, str) or not model_uid.strip():
+            raise ValueError("The model UID must be a non-empty string.")
 
         async with self._autostart_store_lock:
             if assistant_owner is None:
@@ -4040,7 +4037,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         if not is_valid_model_uid(cache_uid):
             raise ValueError(
                 "The cache UID is invalid. Please specify a non-empty UID with "
-                "at most 100 characters and no reserved replica suffix."
+                "at most 100 characters and no reserved replica suffix. "
+                "The cache UID cannot be '.' or '..'."
             )
 
         is_local_deployment = self.is_local_deployment()
@@ -4424,7 +4422,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             raise ValueError(
                 "The model UID is invalid. Please specify the model UID by "
                 "0 < length <= 100, not ending with the reserved replica "
-                "suffix '-rep<number>'."
+                "suffix '-rep<number>', and not equal to '.' or '..'."
             )
         service_address = None
 
@@ -5728,7 +5726,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             raise ValueError(
                 "The model UID is invalid. Please specify the model UID by "
                 "0 < length <= 100, not ending with the reserved replica "
-                "suffix '-rep<number>'."
+                "suffix '-rep<number>', and not equal to '.' or '..'."
             )
 
         if request_limits is not None and request_limits < 0:

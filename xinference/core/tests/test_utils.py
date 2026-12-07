@@ -241,6 +241,16 @@ def test_is_valid_model_uid_rejects_replica_shaped_names():
     assert not is_valid_model_uid("")
 
 
+@pytest.mark.parametrize("uid", [".", "..", " .. "])
+def test_is_valid_model_uid_rejects_path_segments(uid):
+    assert not is_valid_model_uid(uid)
+
+
+@pytest.mark.parametrize("uid", ["qwen3.5", "qwen..test", "qwen3.5#1", "team/qwen3.5"])
+def test_is_valid_model_uid_allows_special_characters(uid):
+    assert is_valid_model_uid(uid)
+
+
 def test_parse_legacy_replica_model_uid():
     """Migration helper for pre--rep{n} recovery files."""
     assert parse_legacy_replica_model_uid("myllm-0") == ("myllm", 0)

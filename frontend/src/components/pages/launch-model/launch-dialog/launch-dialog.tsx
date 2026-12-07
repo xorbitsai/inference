@@ -1,5 +1,7 @@
 'use client';
 
+import { modelInstanceUrl } from '@/lib/model-instance-url';
+
 import { useCallback, useEffect, useId, useMemo, useState, useRef } from 'react';
 import { Ban, Download, Rocket, Sparkles } from 'lucide-react';
 import { toast } from 'sonner';
@@ -175,7 +177,7 @@ export default function LaunchDialog({
   );
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const cacheUidRef = useRef<string | undefined>(undefined);
-  const launchCancellationRef = useRef({ canceled: false });
+  const launchCancellationRef = useRef({ canceled: false, modelUid: '' });
   const visibleLaunchIdRef = useRef(0);
   const isCanceledDownloadRef = useRef(false);
   const modelEngineRequestIdRef = useRef(0);
@@ -1915,10 +1917,12 @@ export default function LaunchDialog({
 
   const fetchProgress = useCallback(async () => {
     const launchId = visibleLaunchIdRef.current;
-    const modelUid = form.getFieldValue('model_uid') || model?.model_name;
+    const { modelUid } = launchCancellationRef.current;
     const [progressResult, replicaResult] = await Promise.allSettled([
-      request.get<number | string | LaunchProgressResponse>(`/v1/models/${modelUid}/progress`),
-      request.get<unknown>(`/v1/models/${modelUid}/replicas`),
+      request.get<number | string | LaunchProgressResponse>(
+        modelInstanceUrl(modelUid, '/progress')
+      ),
+      request.get<unknown>(modelInstanceUrl(modelUid, '/replicas')),
     ]);
     if (pollingRef.current === null || launchId !== visibleLaunchIdRef.current) return;
 
@@ -1929,7 +1933,7 @@ export default function LaunchDialog({
     if (replicaResult.status === 'fulfilled') {
       setReplicaStatuses(normalizeReplicaStatuses(replicaResult.value));
     }
-  }, [form, model]);
+  }, []);
 
   const fetchDownloadProgress = useCallback(async () => {
     const cacheUid = cacheUidRef.current;
@@ -1966,13 +1970,12 @@ export default function LaunchDialog({
   }, [fetchDownloadProgress]);
 
   const handleCancelLaunch = async () => {
-    const modelUid = form.getFieldValue('model_uid') || model?.model_name;
     const launchId = visibleLaunchIdRef.current;
     const cancellation = launchCancellationRef.current;
     setCanceling(true);
 
     try {
-      await request.post(`/v1/models/${encodeURIComponent(modelUid)}/cancel`);
+      await request.post(modelInstanceUrl(cancellation.modelUid, '/cancel'));
       cancellation.canceled = true;
       if (launchId !== visibleLaunchIdRef.current) return;
       visibleLaunchIdRef.current += 1;
@@ -2033,7 +2036,10 @@ export default function LaunchDialog({
     const launchContext = getLaunchHistoryContext(clusterAuth?.auth);
     const launchRequestValues = getLaunchRequestValues(values);
     if (!launchRequestValues) return;
-    const cancellation = { canceled: false };
+    const cancellation = {
+      canceled: false,
+      modelUid: toOptionValue(launchRequestValues.model_uid || launchRequestValues.model_name),
+    };
     launchCancellationRef.current = cancellation;
     const launchId = ++visibleLaunchIdRef.current;
     const isVisibleLaunch = () => launchId === visibleLaunchIdRef.current;
