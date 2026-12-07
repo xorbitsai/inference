@@ -163,13 +163,19 @@ class XavierCacheActor(xo.StatelessActor):
         """
         if self._namespace is not None:
             raise ValueError("Xavier cache already serves a single-pool layout")
-        if self._backend_name != "native":
-            raise ValueError(
-                "Multi-pool Xavier caches currently require the native CPU backend"
+        if self._pools is not None:
+            return self._pools.configure(identity, schema)
+        if self._backend_name == "lmcache":
+            from .pool_storage import LMCachePoolPageStore
+
+            pools: PoolPageStore = LMCachePoolPageStore(
+                self._backend_options, self._deployment
             )
-        if self._pools is None:
-            self._pools = PoolPageStore(self.capacity_bytes)
-        return self._pools.configure(identity, schema)
+        else:
+            pools = PoolPageStore(self.capacity_bytes)
+        namespace = pools.configure(identity, schema)
+        self._pools = pools
+        return namespace
 
     def _require_pools(self) -> PoolPageStore:
         if self._pools is None:
@@ -477,3 +483,6 @@ class XavierCacheActor(xo.StatelessActor):
             await asyncio.gather(self._session_warmup, return_exceptions=True)
         if self._store is not None:
             await self._store.close()
+        close_pools = getattr(self._pools, "close", None)
+        if close_pools is not None:
+            await close_pools()

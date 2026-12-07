@@ -451,10 +451,10 @@ def test_storage_adapter_finishes_written_pages_when_a_copy_fails(monkeypatch):
     storage, calls = page_storage(remote_capacity=8)
     write_page = storage._write_page
 
-    def fail_on_second(obj, parts):
+    def fail_on_second(obj, parts, page_bytes):
         if calls.finished or obj is calls.objects[("object", 2)]:
             raise RuntimeError("copy failed")
-        write_page(obj, parts)
+        write_page(obj, parts, page_bytes)
 
     monkeypatch.setattr(storage, "_write_page", fail_on_second)
     pages = [(key, [torch.full((8,), key, dtype=torch.uint8)]) for key in (1, 2, 3)]

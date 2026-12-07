@@ -96,6 +96,7 @@ class _LMCacheStorage:
         self._key_type = ObjectKey
         self._group_type = GroupedObjectKeys
         self._spec_type = PrefetchTaskSpec
+        self._layout_type = MemoryLayoutDesc
         self._namespace = namespace
         self._layout = MemoryLayoutDesc([torch.Size([page_bytes])], [torch.uint8])
         self._page_bytes = page_bytes
@@ -271,7 +272,17 @@ class _LMCacheStorage:
     def store(self, key: int, page: torch.Tensor) -> bool:
         return bool(self.store_pages([(key, [page])]))
 
-    def store_pages(self, pages: List[Tuple[int, List[HostBytes]]]) -> List[int]:
+    def _page_layout(self, page_bytes: int):
+        if page_bytes == self._page_bytes:
+            return self._layout
+        return self._layout_type([torch.Size([page_bytes])], [torch.uint8])
+
+    def store_pages(
+        self,
+        pages: List[Tuple[int, List[HostBytes]]],
+        *,
+        page_bytes: Optional[int] = None,
+    ) -> List[int]:
         """Write pages, each given as host parts that fill it back to back.
 
         Returns the keys LMCache admitted. All pages are reserved and finished
@@ -279,10 +290,11 @@ class _LMCacheStorage:
         GIL: a reservation, torch copy and finish per page held long-prefix
         stores to about 100 MB/s in the busy actor process.
         """
+        size = self._page_bytes if page_bytes is None else page_bytes
         for _, parts in pages:
             # Validate before reserving: a page must never be admitted with
             # bytes that were not written.
-            if sum(host_bytes_address(part)[1] for part in parts) != self._page_bytes:
+            if sum(host_bytes_address(part)[1] for part in parts) != size:
                 raise ValueError("Xavier LMCache page differs from its KV schema")
         admitted = []
         for key, parts in pages:
@@ -292,7 +304,7 @@ class _LMCacheStorage:
         if not admitted:
             return []
         reserved = self.manager.reserve_write(
-            [object_key for _, object_key, _, _ in admitted], self._layout
+            [object_key for _, object_key, _, _ in admitted], self._page_layout(size)
         )
         stored: List[int] = []
         written = {}
@@ -301,7 +313,7 @@ class _LMCacheStorage:
                 obj = reserved.get(object_key)
                 if obj is None:
                     continue
-                self._write_page(obj, parts)
+                self._write_page(obj, parts, size)
                 written[object_key] = obj
                 stored.append(key)
         finally:
@@ -332,12 +344,12 @@ class _LMCacheStorage:
                             self._remote_keys.pop(key, None)
         return stored
 
-    def _write_page(self, obj, parts: List[HostBytes]) -> None:
+    def _write_page(self, obj, parts: List[HostBytes], page_bytes: int) -> None:
         try:
             address, size = obj.data_ptr, obj.get_size()
         except (AttributeError, NotImplementedError):
             address = None
-        if address is not None and size == self._page_bytes:
+        if address is not None and size == page_bytes:
             write_host_bytes(address, size, parts)
             return
         # Objects without a host address are filled through their tensor.
@@ -347,11 +359,13 @@ class _LMCacheStorage:
         obj.tensor.view(torch.uint8).reshape(-1).copy_(page)
 
     def load(
-        self, keys: List[int]
+        self, keys: List[int], *, page_bytes: Optional[int] = None
     ) -> Tuple[Dict[int, torch.Tensor], Set[int], int, int]:
         object_keys = [self._key(key) for key in keys]
+        size = self._page_bytes if page_bytes is None else page_bytes
         spec = self._spec_type(
-            [self._group_type(object_keys, 0, self._layout)], fetching_policy="full"
+            [self._group_type(object_keys, 0, self._page_layout(size))],
+            fetching_policy="full",
         )
         handle = self.manager.submit_prefetch_task(spec)
         result = None
@@ -373,7 +387,7 @@ class _LMCacheStorage:
                 with self.manager.read_prefetched_results(hits) as objects:
                     if objects is not None:
                         with profile_stage("lmcache_copy_out", pages=len(hits)):
-                            copies = self._copy_out(objects)
+                            copies = self._copy_out(objects, size)
                         pages = {keys[i]: page for i, page in zip(indices, copies)}
                 if objects is not None:
                     self.manager.finish_read_prefetched(hits)
@@ -392,7 +406,9 @@ class _LMCacheStorage:
                         self._remote_keys.move_to_end(key)
         return pages, absent, result.l1_hit_count, result.l2_hit_count
 
-    def _copy_out(self, objects) -> List[torch.Tensor]:
+    def _copy_out(
+        self, objects, page_bytes: Optional[int] = None
+    ) -> List[torch.Tensor]:
         """Owned copies of LMCache pages, in order.
 
         Chunks of pages are gathered from the locked objects' addresses in
@@ -401,7 +417,7 @@ class _LMCacheStorage:
         made long restores take tens of seconds in the busy actor process
         (see ``gather_host_rows``).
         """
-        size = self._page_bytes
+        size = self._page_bytes if page_bytes is None else page_bytes
         try:
             addresses = [obj.data_ptr for obj in objects]
             exact = all(obj.get_size() == size for obj in objects)
