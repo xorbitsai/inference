@@ -1,3 +1,4 @@
+# CI: linux
 # Copyright 2022-2026 Xinference Holdings Pte. Ltd
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -372,3 +373,84 @@ class TestParserStateIsReleased:
         model.ocr(b"%PDF first", task="parse")
         assert parser.page_images == []
         assert parser.page_chars == []
+
+
+class TestParserFaultsAreServerErrors:
+    """The REST layer answers a ``ValueError`` from the model with 400, which
+    is right for bad ``zoomin``/``image_scope`` but wrong for a defect inside
+    deepdoc. deepdoc-lib 0.2.2 raised numpy's ``attempt to get argmin of an
+    empty sequence`` for a document whose only content sat inside tables, and
+    callers were told their request was malformed."""
+
+    class _RaisesValueError(FakePdfParser):
+        def parse_into_bboxes(self, fnm, zoomin=3):
+            super().parse_into_bboxes(fnm, zoomin)
+            raise ValueError("attempt to get argmin of an empty sequence")
+
+    def test_value_error_from_the_parser_becomes_a_runtime_error(self):
+        parser = self._RaisesValueError([text_element()])
+        model = make_model(parser)
+        with pytest.raises(RuntimeError, match="DeepDoc failed to parse") as info:
+            model.ocr(b"%PDF", task="parse")
+        assert "argmin of an empty sequence" in str(info.value)
+        assert isinstance(info.value.__cause__, ValueError)
+        # The cached parser is still cleaned up on this path.
+        assert parser.page_images == []
+        assert parser.boxes == []
+
+    def test_bad_arguments_stay_value_errors(self):
+        # Validation runs before the parser, so input mistakes keep the 400.
+        parser = self._RaisesValueError([])
+        model = make_model(parser)
+        with pytest.raises(ValueError, match="zoomin"):
+            model.ocr(b"%PDF", task="parse", zoomin="huge")
+        assert parser.calls == []
+
+
+class TestWholeDocumentWindow:
+    """deepdoc-lib splits documents longer than ``PDF_PARSER_PAGE_BATCH_SIZE``
+    into page windows. The pixel budget is sized for the whole document, so
+    the model keeps one window that spans the page ceiling unless an operator
+    sets the variable."""
+
+    @staticmethod
+    def _build_parser(monkeypatch):
+        import sys
+        import types
+
+        built = []
+
+        class PdfParser:
+            def __init__(self, model_cfg):
+                built.append(model_cfg)
+
+        fake = types.ModuleType("deepdoc")
+        fake.PdfModelConfig = lambda **kw: kw
+        fake.PdfParser = PdfParser
+        monkeypatch.setitem(sys.modules, "deepdoc", fake)
+
+        model = make_model(None)
+        model._model_path = "/tmp/unused"
+        model._layout_recognizer = FakeLayoutRecognizer()
+        model._table_recognizer = FakeTableRecognizer()
+        monkeypatch.setattr(model, "_xgb_model_dir", lambda: "/tmp/unused/xgb")
+        model._get_pdf_parser()
+        assert len(built) == 1
+
+    def test_batch_size_defaults_to_the_page_ceiling(self, monkeypatch):
+        import os
+
+        from .....api.pdf_ocr import MAX_PDF_OCR_PAGES
+
+        # setenv first so monkeypatch removes what the model sets on teardown.
+        monkeypatch.setenv("PDF_PARSER_PAGE_BATCH_SIZE", "placeholder")
+        monkeypatch.delenv("PDF_PARSER_PAGE_BATCH_SIZE")
+        self._build_parser(monkeypatch)
+        assert os.environ["PDF_PARSER_PAGE_BATCH_SIZE"] == str(MAX_PDF_OCR_PAGES)
+
+    def test_an_operator_setting_is_kept(self, monkeypatch):
+        import os
+
+        monkeypatch.setenv("PDF_PARSER_PAGE_BATCH_SIZE", "500")
+        self._build_parser(monkeypatch)
+        assert os.environ["PDF_PARSER_PAGE_BATCH_SIZE"] == "500"

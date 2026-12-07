@@ -323,7 +323,7 @@ class TestValidatePdfForParse:
         # deepdoc's `__ocr` appends to `boxes` on every page, including
         # `append([])` for a page that yields nothing, so `len(boxes) == 0`
         # cannot hold for a document that rendered any pages -- the 9x retry
-        # is unreachable in deepdoc-lib 0.2.2. So the requested scale, not the
+        # is unreachable in deepdoc-lib 0.2.2-0.2.6. So the requested scale, not the
         # retry scale, is what an ordinary document is charged for: 100 A4
         # pages are 0.45 G px at zoomin 3 and are admitted, where budgeting
         # every page at 9x would have rejected them. The retry ceiling is a
