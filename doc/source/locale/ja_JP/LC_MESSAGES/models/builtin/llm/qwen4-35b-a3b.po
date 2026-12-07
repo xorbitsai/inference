@@ -65,6 +65,10 @@ msgstr "モデルの仮想環境は有効にしてください（CLI では ``--
 msgid "For SGLang, Xinference's model virtual environment uses the upstream Qwen4 source build and requires Python 3.11 or newer."
 msgstr "SGLang の場合、Xinference のモデル用仮想環境は SGLang のソースからビルドした Qwen4 対応版を使用します。Python 3.11 以降が必要です。"
 
+#: models/builtin/llm/qwen4-35b-a3b.rst:28
+msgid "For llama.cpp, Xinference installs ``xllamacpp>=2026.12.13007`` and downloads the split GGUF from ``ggml-org/Qwen4-35B-A3B-GGUF`` on ModelScope. Select ``mmproj-Qwen4-35B-A3B-Q8_0.gguf`` as the multimodal projector for image inputs."
+msgstr "llama.cpp を選ぶと、Xinference は ``xllamacpp>=2026.12.13007`` をインストールし、ModelScope の ``ggml-org/Qwen4-35B-A3B-GGUF`` から分割された GGUF をダウンロードします。画像入力には ``mmproj-Qwen4-35B-A3B-Q8_0.gguf`` をマルチモーダルプロジェクターとして選択してください。"
+
 #: models/builtin/llm/qwen4-35b-a3b.rst:29
 msgid ""
 "Through Xinference, vLLM accepts text, images and video, and SGLang accepts text and "
@@ -170,3 +174,27 @@ msgstr "**モデル ID:** mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
 #: models/builtin/llm/qwen4-35b-a3b.rst:84
 msgid "**Model Hubs**:  `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__"
 msgstr "**モデルハブ**:  `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:95
+msgid "Model Spec 4 (ggufv2, 35 Billion)"
+msgstr "モデル仕様 4 (ggufv2、350 億)"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:97
+msgid "**Model Format:** ggufv2"
+msgstr "**モデル形式:** ggufv2"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:99
+msgid "**Quantizations:** Q2_K, Q4_K_M, Q8_0"
+msgstr "**量子化方式:** Q2_K, Q4_K_M, Q8_0"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:100
+msgid "**Engines**: llama.cpp"
+msgstr "**推論エンジン**: llama.cpp"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:101
+msgid "**Model ID:** ggml-org/Qwen4-35B-A3B-GGUF"
+msgstr "**モデル ID:** ggml-org/Qwen4-35B-A3B-GGUF"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:102
+msgid "**Model Hubs**:  `ModelScope <https://modelscope.cn/models/ggml-org/Qwen4-35B-A3B-GGUF>`__"
+msgstr "**モデルハブ**:  `ModelScope <https://modelscope.cn/models/ggml-org/Qwen4-35B-A3B-GGUF>`__"

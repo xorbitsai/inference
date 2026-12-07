@@ -64,6 +64,10 @@ msgstr "請啟用模型虛擬環境（CLI 使用 ``--enable-virtual-env``）。�
 msgid "For SGLang, Xinference's model virtual environment uses the upstream Qwen4 source build and requires Python 3.11 or newer."
 msgstr "使用 SGLang 時，Xinference 的模型虛擬環境從上游原始碼安裝支援 Qwen4 的建置版本，需要 Python 3.11 或更新版本。"
 
+#: models/builtin/llm/qwen4-35b-a3b.rst:28
+msgid "For llama.cpp, Xinference installs ``xllamacpp>=2026.12.13007`` and downloads the split GGUF from ``ggml-org/Qwen4-35B-A3B-GGUF`` on ModelScope. Select ``mmproj-Qwen4-35B-A3B-Q8_0.gguf`` as the multimodal projector for image inputs."
+msgstr "使用 llama.cpp 時，Xinference 會安裝 ``xllamacpp>=2026.12.13007``，並從 ModelScope 上的 ``ggml-org/Qwen4-35B-A3B-GGUF`` 下載 GGUF 分片。處理圖片輸入時，請選取 ``mmproj-Qwen4-35B-A3B-Q8_0.gguf`` 作為多模態投影器。"
+
 #: models/builtin/llm/qwen4-35b-a3b.rst:29
 msgid ""
 "Through Xinference, vLLM accepts text, images and video, and SGLang accepts text and "
@@ -169,3 +173,27 @@ msgstr "**模型 ID:** mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
 #: models/builtin/llm/qwen4-35b-a3b.rst:84
 msgid "**Model Hubs**:  `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__"
 msgstr "**模型儲存庫**:  `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:95
+msgid "Model Spec 4 (ggufv2, 35 Billion)"
+msgstr "模型規格 4（ggufv2，350 億）"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:97
+msgid "**Model Format:** ggufv2"
+msgstr "**模型格式:** ggufv2"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:99
+msgid "**Quantizations:** Q2_K, Q4_K_M, Q8_0"
+msgstr "**量化方式:** Q2_K, Q4_K_M, Q8_0"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:100
+msgid "**Engines**: llama.cpp"
+msgstr "**推論引擎**: llama.cpp"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:101
+msgid "**Model ID:** ggml-org/Qwen4-35B-A3B-GGUF"
+msgstr "**模型 ID:** ggml-org/Qwen4-35B-A3B-GGUF"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:102
+msgid "**Model Hubs**:  `ModelScope <https://modelscope.cn/models/ggml-org/Qwen4-35B-A3B-GGUF>`__"
+msgstr "**模型儲存庫**:  `ModelScope <https://modelscope.cn/models/ggml-org/Qwen4-35B-A3B-GGUF>`__"

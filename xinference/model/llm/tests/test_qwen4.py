@@ -8,10 +8,12 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from ...utils import (
+    generate_model_file_names_with_quantization_parts,
     get_engine_params_by_name_with_virtual_env,
     virtualenv_discovery_var,
 )
 from ..core import chat_context_var
+from ..llama_cpp import core as llama_cpp
 from ..llm_family import (
     LLM_ENGINES,
     check_engine_by_spec_parameters_with_virtual_env,
@@ -61,6 +63,60 @@ def test_mlx_registration_matches_vision_engine(monkeypatch):
     monkeypatch.setattr(mlx.sys, "platform", "darwin")
     monkeypatch.setattr(mlx.platform, "processor", lambda: "arm")
     assert mlx.MLXVisionModel.match_json(family, spec, "oQ4e") is True
+
+
+@pytest.mark.parametrize("quantization", ["Q2_K", "Q4_K_M", "Q8_0"])
+def test_qwen4_gguf_modelscope_files(quantization):
+    projector = "mmproj-Qwen4-35B-A3B-Q8_0.gguf"
+    family = match_llm(MODEL, "ggufv2", 35, quantization, "modelscope")
+    [spec] = family.model_specs
+    assert spec.model_hub == "modelscope"
+    assert spec.model_id == "ggml-org/Qwen4-35B-A3B-GGUF"
+    assert spec.multimodal_projectors == [projector]
+    filenames, _, split = generate_model_file_names_with_quantization_parts(
+        spec, projector
+    )
+    assert split
+    assert filenames == [
+        f"Qwen4-35B-A3B-{quantization}-{part:05d}-of-00003.gguf" for part in range(1, 4)
+    ] + [projector]
+
+
+def test_llama_cpp_virtualenv_selects_gguf_and_checks_runtime(monkeypatch):
+    monkeypatch.setitem(
+        sys.modules, "xllamacpp", SimpleNamespace(__version__="2026.12.12950")
+    )
+    monkeypatch.setitem(LLM_ENGINES, MODEL, {})
+    engine = llama_cpp.XllamaCppModel
+    family = match_llm(MODEL, "ggufv2", 35, "Q4_K_M", "modelscope")
+    [spec] = family.model_specs
+
+    available = get_engine_params_by_name_with_virtual_env("LLM", MODEL, True)
+    available_gguf = available["llama.cpp"]
+    assert {spec["model_format"] for spec in available_gguf} == {"ggufv2"}
+    assert {quant for spec in available_gguf for quant in spec["quantizations"]} == {
+        "Q2_K",
+        "Q4_K_M",
+        "Q8_0",
+    }
+    assert (
+        check_engine_by_spec_parameters_with_virtual_env(
+            "llama.cpp", MODEL, "ggufv2", 35, "Q4_K_M", llm_family=family
+        )
+        is engine
+    )
+    with pytest.raises(ValueError, match=r"cannot be run on engine llama\.cpp"):
+        check_engine_by_spec_parameters_with_virtual_env(
+            "llama.cpp", MODEL, "fp8", 35, "FP8"
+        )
+
+    context = Context()
+    context.run(virtualenv_discovery_var.set, False)
+    match = context.run(engine.match_json, family, spec, "Q4_K_M")
+    assert match[0] is False
+    assert "xllamacpp >= 2026.12.13007" in match[1]
+    monkeypatch.setattr(sys.modules["xllamacpp"], "__version__", "2026.12.13007")
+    assert context.run(engine.match_json, family, spec, "Q4_K_M") is True
 
 
 def test_mlx_qwen4_chat_passes_native_ids_and_images(monkeypatch):

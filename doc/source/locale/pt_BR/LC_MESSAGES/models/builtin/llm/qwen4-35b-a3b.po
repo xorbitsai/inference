@@ -69,6 +69,10 @@ msgstr "Mantenha o ambiente virtual do modelo ativado (``--enable-virtual-env`` 
 msgid "For SGLang, Xinference's model virtual environment uses the upstream Qwen4 source build and requires Python 3.11 or newer."
 msgstr "Para SGLang, o ambiente virtual do modelo do Xinference usa uma compilação do Qwen4 a partir do código-fonte do SGLang e requer Python 3.11 ou posterior."
 
+#: models/builtin/llm/qwen4-35b-a3b.rst:28
+msgid "For llama.cpp, Xinference installs ``xllamacpp>=2026.12.13007`` and downloads the split GGUF from ``ggml-org/Qwen4-35B-A3B-GGUF`` on ModelScope. Select ``mmproj-Qwen4-35B-A3B-Q8_0.gguf`` as the multimodal projector for image inputs."
+msgstr "Para llama.cpp, o Xinference instala ``xllamacpp>=2026.12.13007`` e baixa o GGUF dividido de ``ggml-org/Qwen4-35B-A3B-GGUF`` no ModelScope. Selecione ``mmproj-Qwen4-35B-A3B-Q8_0.gguf`` como projetor multimodal para entradas de imagem."
+
 #: models/builtin/llm/qwen4-35b-a3b.rst:29
 msgid ""
 "Through Xinference, vLLM accepts text, images and video, and SGLang accepts text and "
@@ -177,3 +181,27 @@ msgstr "**ID do modelo:** mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
 #: models/builtin/llm/qwen4-35b-a3b.rst:84
 msgid "**Model Hubs**:  `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__"
 msgstr "**Repositórios do modelo**:  `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:95
+msgid "Model Spec 4 (ggufv2, 35 Billion)"
+msgstr "Especificação do modelo 4 (ggufv2, 35 bilhões)"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:97
+msgid "**Model Format:** ggufv2"
+msgstr "**Formato do modelo:** ggufv2"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:99
+msgid "**Quantizations:** Q2_K, Q4_K_M, Q8_0"
+msgstr "**Quantizações:** Q2_K, Q4_K_M, Q8_0"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:100
+msgid "**Engines**: llama.cpp"
+msgstr "**Mecanismos de inferência**: llama.cpp"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:101
+msgid "**Model ID:** ggml-org/Qwen4-35B-A3B-GGUF"
+msgstr "**ID do modelo:** ggml-org/Qwen4-35B-A3B-GGUF"
+
+#: models/builtin/llm/qwen4-35b-a3b.rst:102
+msgid "**Model Hubs**:  `ModelScope <https://modelscope.cn/models/ggml-org/Qwen4-35B-A3B-GGUF>`__"
+msgstr "**Repositórios do modelo**:  `ModelScope <https://modelscope.cn/models/ggml-org/Qwen4-35B-A3B-GGUF>`__"
