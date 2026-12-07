@@ -275,25 +275,39 @@ async def test_idle_replacement_engine_clears_previous_series(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_released_actor_stops_writing_and_new_owner_clears_taken_series(
-    monkeypatch,
-):
-    old, old_calls = _actor([_sample(0, True, waiting=6)], serve_count=1)
-    monkeypatch.setattr(model_module, "SCHEDULER_METRICS_INTERVAL", 0)
-    await old._export_scheduler_metrics()
-    assert await old.release_scheduler_metrics() == [0]
-    old_calls.calls.clear()
-    await old._export_scheduler_metrics()
-    await old._stop_scheduler_metrics()
-    assert old_calls.calls == []
+async def test_discard_scheduler_snapshot_if_serving_generation_changes():
+    actor, recorder = _actor([_sample(0, True, waiting=7)])
+    fetch_started = asyncio.Event()
+    finish_fetch = asyncio.Event()
 
-    # The new owner has one engine core and no sample yet, and is busy: the
-    # taken-over index 1 and the stale index 0 both clear.
-    new, new_calls = _actor([_sample(0, False)], serve_count=1)
-    new.__dict__["_scheduler_metrics_owner"] = False
-    await new._export_scheduler_metrics()
-    assert new_calls.calls == []
-    await new.acquire_scheduler_metrics([0, 1])
-    await new._export_scheduler_metrics()
-    zeroed = {(i, v) for n, _, i, v in new_calls.calls}
-    assert zeroed == {("0", 0), ("1", 0), ("0", 0.0), ("1", 0.0)}
+    async def read_old():
+        fetch_started.set()
+        await finish_fetch.wait()
+        return 1, [_sample(0, True, waiting=6)]
+
+    async def read_new():
+        return 1, [_sample(0, True, waiting=5)]
+
+    actor._serving_generation = SimpleNamespace(get_scheduler_metrics=read_old)
+    export = asyncio.create_task(actor._export_scheduler_metrics())
+    await asyncio.wait_for(fetch_started.wait(), 3)
+    actor._serving_generation = SimpleNamespace(get_scheduler_metrics=read_new)
+    finish_fetch.set()
+    await asyncio.wait_for(export, 3)
+    assert not recorder.calls
+
+    await actor._export_scheduler_metrics()
+    assert ("vllm_num_requests_waiting", "set", "0", 5) in recorder.calls
+
+
+@pytest.mark.asyncio
+async def test_replacement_without_scheduler_rpc_clears_previous_series():
+    actor, recorder = _actor([_sample(0, True, waiting=7)])
+    await actor._export_scheduler_metrics()
+    assert ("vllm_num_requests_waiting", "set", "0", 7) in recorder.calls
+
+    actor._serving_generation = SimpleNamespace()
+    recorder.calls.clear()
+    await actor._export_scheduler_metrics()
+    assert ("vllm_num_requests_waiting", "set", "0", 0) in recorder.calls
+    assert not actor.__dict__["_scheduler_metrics_series"]
