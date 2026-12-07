@@ -253,3 +253,107 @@ async def test_image_catalog_preserves_quantization_cache_status(
         for hub in ("huggingface", "modelscope")
         for quant in quantizations
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model_type", ["LLM", "embedding", "rerank", "image", "audio", "flexible"]
+)
+@pytest.mark.parametrize("detailed", [False, True])
+@pytest.mark.parametrize("is_builtin", [None, False, True])
+async def test_worker_registration_filter(
+    monkeypatch, model_type, detailed, is_builtin
+):
+    import importlib
+    from unittest.mock import Mock
+
+    module = importlib.import_module(f"xinference.model.{model_type.lower()}")
+    custom_module = (
+        module
+        if model_type == "LLM"
+        else importlib.import_module(f"{module.__name__}.custom")
+    )
+    names = {
+        "LLM": ("BUILTIN_LLM_FAMILIES", "get_user_defined_llm_families"),
+        "embedding": ("BUILTIN_EMBEDDING_MODELS", "get_user_defined_embeddings"),
+        "rerank": ("BUILTIN_RERANK_MODELS", "get_user_defined_reranks"),
+        "image": ("BUILTIN_IMAGE_MODELS", "get_user_defined_images"),
+        "audio": ("BUILTIN_AUDIO_MODELS", "get_user_defined_audios"),
+        "flexible": (None, "get_flexible_models"),
+    }
+    builtin_attr, custom_attr = names[model_type]
+
+    def registration(name):
+        return SimpleNamespace(
+            model_name=name,
+            model_hub="huggingface",
+            model_id=name,
+            model_format="pytorch",
+            engine="transformers",
+            quantization="none",
+            cache_name=name,
+            dict=Mock(return_value={"model_name": name, "model_description": name}),
+        )
+
+    builtin, custom = registration("builtin"), registration("custom")
+    if builtin_attr:
+        monkeypatch.setattr(
+            module,
+            builtin_attr,
+            [builtin] if model_type == "LLM" else {"builtin": [builtin]},
+        )
+    monkeypatch.setattr(custom_module, custom_attr, lambda: [custom])
+    if is_builtin is False:
+        builtin.dict.side_effect = AssertionError("Excluded builtin detail calculated")
+    if is_builtin is True:
+        custom.dict.side_effect = AssertionError("Excluded custom detail calculated")
+    specs = [{"model_format": "pytorch", "cache_status": False}]
+    worker = WorkerActor.__new__(WorkerActor)
+    worker._get_spec_dicts_with_cache_status = Mock(
+        return_value=(specs, ["huggingface"])
+    )
+    if model_type == "image":
+        monkeypatch.setattr(
+            "xinference.model.image.core.get_image_registration_specs", lambda _: specs
+        )
+    if model_type == "audio":
+        monkeypatch.setattr("xinference.model.cache_manager.CacheManager", Mock())
+    rows = await worker.list_model_registrations(
+        model_type, detailed, is_builtin=is_builtin
+    )
+    expected = []
+    if builtin_attr and is_builtin is not False:
+        expected.append("builtin")
+    if is_builtin is not True:
+        expected.append("custom")
+    assert [row["model_name"] for row in rows] == expected
+    assert all(is_builtin is None or row["is_builtin"] is is_builtin for row in rows)
+    if detailed:
+        assert all(row["model_description"] == row["model_name"] for row in rows)
+    else:
+        builtin.dict.assert_not_called()
+        custom.dict.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_builtin", [None, False, True])
+async def test_registration_filter_forwarding(is_builtin):
+    import json
+
+    from ...api.restful_api import RESTfulAPI
+
+    worker = SimpleNamespace(list_model_registrations=AsyncMock(return_value=[]))
+    supervisor = SimpleNamespace(_worker_address_to_worker={"worker": worker})
+    supervisor.list_model_registrations = (
+        lambda *args, **kwargs: SupervisorActor.list_model_registrations(
+            supervisor, *args, **kwargs
+        )
+    )
+    api = SimpleNamespace(_get_supervisor_ref=AsyncMock(return_value=supervisor))
+    response = await RESTfulAPI.list_model_registrations(
+        api, "LLM", detailed=True, is_builtin=is_builtin
+    )
+    assert json.loads(response.body) == []
+    worker.list_model_registrations.assert_awaited_once_with(
+        "LLM", True, is_builtin=is_builtin
+    )

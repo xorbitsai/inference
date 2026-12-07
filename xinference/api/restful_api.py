@@ -7188,11 +7188,14 @@ class RESTfulAPI(CancelMixin):
         return JSONResponse(content=response_data)
 
     async def list_model_registrations(
-        self, model_type: str, detailed: bool = Query(False)
+        self,
+        model_type: str,
+        detailed: bool = Query(False),
+        is_builtin: Optional[bool] = None,
     ) -> JSONResponse:
         try:
             data = await (await self._get_supervisor_ref()).list_model_registrations(
-                model_type, detailed=detailed
+                model_type, detailed=detailed, is_builtin=is_builtin
             )
             # Remove duplicate model names.
             model_names = set()

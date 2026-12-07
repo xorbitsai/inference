@@ -212,7 +212,7 @@ for (const { type, name, id, unsupported } of [
   },
   { type: ModelType.Image, name: 'DeepDoc', id: 'deepdoc', unsupported: 'PaddleOCR-VL' },
   { type: ModelType.Video, name: 'MiniMax-H3', id: 'minimax-h3', unsupported: 'Wan2.2-A14B' },
-]) {
+] as const) {
   it(`offers Cloud API for the built-in ${name} and hides it for custom registrations`, async () => {
     catalog = [name, unsupported].map((model_name) => ({ model_name, is_builtin: true }));
     await act(async () =>
@@ -366,7 +366,7 @@ it('keeps the public 3d category visible with an empty catalog', async () => {
   );
   assert.equal(tab?.getAttribute('aria-selected'), 'true');
   assert.equal(categorySelect().textContent, '3D 模型');
-  assert.ok(gets.includes('/v1/model_registrations/3d?detailed=true'));
+  assert.ok(gets.includes('/v1/model_registrations/3d?detailed=true&is_builtin=true'));
   assert.match(host.textContent || '', /未找到模型/);
 });
 
@@ -527,7 +527,10 @@ for (const single of [false, true]) {
     assert.match(host.textContent || '', /After update/);
     assert.deepEqual(
       gets.filter((url) => url.startsWith('/v1/model_registrations/')),
-      ['/v1/model_registrations/LLM?detailed=true', '/v1/model_registrations/LLM?detailed=true']
+      [
+        '/v1/model_registrations/LLM?detailed=true&is_builtin=true',
+        '/v1/model_registrations/LLM?detailed=true&is_builtin=true',
+      ]
     );
     assert.deepEqual(navigated, []);
   });
@@ -693,7 +696,7 @@ for (const cachedEngine of ['diffusers', 'vLLM']) {
     await act(async () =>
       root.render(<LaunchModel routeType={ModelType.Image} initialCustomType={ModelType.LLM} />)
     );
-    assert.ok(gets.includes('/v1/model_registrations/image?detailed=true'));
+    assert.ok(gets.includes('/v1/model_registrations/image?detailed=true&is_builtin=true'));
     const status = [...host.querySelectorAll('span')].find(
       (span) => span.textContent === 'launchModel.status'
     )!;
@@ -827,3 +830,39 @@ it('uses the shared request client to send the session header and only catalog f
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+for (const type of [
+  ModelType.LLM,
+  ModelType.Embedding,
+  ModelType.Rerank,
+  ModelType.Image,
+  ModelType.Audio,
+  ModelType.Flexible,
+] as const) {
+  for (const custom of [false, true]) {
+    if (!custom && type === ModelType.Flexible) continue;
+    it(`loads 100 ${custom ? 'custom' : 'built-in'} ${type} models with one detailed list request`, async () => {
+      catalog = Array.from({ length: 100 }, (_, index) => ({
+        model_name: `model-${index}`,
+        model_description: `Description ${index}`,
+        model_ability: ['generate'],
+        model_lang: ['en'],
+        is_builtin: !custom,
+      }));
+      await act(async () =>
+        root.render(
+          <LaunchModel
+            routeType={custom || type === ModelType.Flexible ? ModelType.Custom : type}
+            initialCustomType={type}
+          />
+        )
+      );
+      assert.deepEqual(
+        gets.filter((url) => url.startsWith('/v1/model_registrations/')),
+        [`/v1/model_registrations/${type}?detailed=true&is_builtin=${!custom}`]
+      );
+      assert.ok(host.textContent?.includes('model-99'));
+      assert.ok(host.textContent?.includes('Description 99'));
+    });
+  }
+}

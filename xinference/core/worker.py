@@ -3948,7 +3948,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
     @log_async(logger=logger)
     async def list_model_registrations(
-        self, model_type: str, detailed: bool = False
+        self, model_type: str, detailed: bool = False, is_builtin: Optional[bool] = None
     ) -> List[Dict[str, Any]]:
         def sort_helper(item):
             assert isinstance(item["model_name"], str)
@@ -3962,6 +3962,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
             # Add built-in LLM families
             for family in BUILTIN_LLM_FAMILIES:
+                if is_builtin is False:
+                    continue
                 if detailed:
                     specs, download_hubs = self._get_spec_dicts_with_cache_status(
                         family, LLMCacheManager
@@ -3979,6 +3981,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
             # Add user-defined LLM families
             for family in get_user_defined_llm_families():
+                if is_builtin is True:
+                    continue
                 if detailed:
                     specs, download_hubs = self._get_spec_dicts_with_cache_status(
                         family, LLMCacheManager
@@ -4003,6 +4007,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
             # Add built-in embedding models
             for model_name, family_list in BUILTIN_EMBEDDING_MODELS.items():
+                if is_builtin is False:
+                    continue
                 for family in family_list:
                     if detailed:
                         specs, download_hubs = self._get_spec_dicts_with_cache_status(
@@ -4021,6 +4027,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
             # Add user-defined embedding models
             for model_spec in get_user_defined_embeddings():
+                if is_builtin is True:
+                    continue
                 if detailed:
                     specs, download_hubs = self._get_spec_dicts_with_cache_status(
                         model_spec, EmbeddingCacheManager
@@ -4047,6 +4055,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
             # Add built-in image models (BUILTIN_IMAGE_MODELS contains model_name -> families list)
             for model_name, families in BUILTIN_IMAGE_MODELS.items():
+                if is_builtin is False:
+                    continue
                 download_hubs = []
                 for family in families:
                     if family.model_hub not in download_hubs:
@@ -4066,6 +4076,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
             # Add user-defined image models
             for model_spec in get_user_defined_images():
+                if is_builtin is True:
+                    continue
                 if detailed:
                     ret.append(
                         {
@@ -4089,6 +4101,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
             # Add built-in audio models (BUILTIN_AUDIO_MODELS contains model_name -> families list)
             for model_name, families in BUILTIN_AUDIO_MODELS.items():
+                if is_builtin is False:
+                    continue
                 if not families:
                     continue
                 download_hubs = []
@@ -4133,6 +4147,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
             # Add user-defined audio models
             for model_spec in get_user_defined_audios():
+                if is_builtin is True:
+                    continue
                 if detailed:
                     audio_cache_manager = CacheManager(model_spec)
                     model_specs = [
@@ -4171,6 +4187,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     for model_name, families in BUILTIN_VIDEO_MODELS.items()
                 ]
             for model_name, families in video_models:
+                if is_builtin is False:
+                    continue
                 if not families:
                     continue
                 download_hubs = []
@@ -4223,6 +4241,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             from ..model.world import BUILTIN_WORLD_MODELS
 
             for model_name, families in BUILTIN_WORLD_MODELS.items():
+                if is_builtin is False:
+                    continue
                 if not families:
                     continue
                 if detailed:
@@ -4280,6 +4300,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     for model_name, families in BUILTIN_THREE_D_MODELS.items()
                 ]
             for model_name, families in three_d_models:
+                if is_builtin is False:
+                    continue
                 if not families:
                     continue
                 if detailed:
@@ -4317,6 +4339,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
             # Add built-in rerank models (BUILTIN_RERANK_MODELS contains model_name -> family_list list)
             for model_name, family_list in BUILTIN_RERANK_MODELS.items():
+                if is_builtin is False:
+                    continue
                 for family in family_list:
                     if detailed:
                         specs, download_hubs = self._get_spec_dicts_with_cache_status(
@@ -4335,6 +4359,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
             # Add user-defined rerank models
             for model_spec in get_user_defined_reranks():
+                if is_builtin is True:
+                    continue
                 if detailed:
                     specs, download_hubs = self._get_spec_dicts_with_cache_status(
                         model_spec, RerankCacheManager
@@ -4360,6 +4386,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             ret = []
 
             for model_spec in get_flexible_models():
+                if is_builtin is True:
+                    continue
                 if detailed:
                     ret.append(
                         {

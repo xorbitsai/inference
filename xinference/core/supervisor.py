@@ -3131,7 +3131,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
     @log_async(logger=logger)
     async def list_model_registrations(
-        self, model_type: str, detailed: bool = False
+        self, model_type: str, detailed: bool = False, is_builtin: Optional[bool] = None
     ) -> List[Dict[str, Any]]:
         def sort_helper(item):
             assert isinstance(item["model_name"], str)
@@ -3144,7 +3144,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         workers = list(self._worker_address_to_worker.values())
         results: List[List[Dict[str, Any]]] = await asyncio.gather(
             *[
-                worker.list_model_registrations(model_type, detailed)
+                worker.list_model_registrations(
+                    model_type, detailed, is_builtin=is_builtin
+                )
                 for worker in workers
             ]
         )
