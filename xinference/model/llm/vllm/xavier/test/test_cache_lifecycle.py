@@ -61,6 +61,7 @@ def hybrid(monkeypatch, connector_module):
     connector._session_admissions = set()
     connector._session_phases = {}
     connector._attempted = set()
+    connector._prefetch_lookups = {}
     connector._requests_need_load = {}
     connector._mappings = {}
     connector._rank = 1
@@ -115,6 +116,89 @@ def _request(session="agent", request_id="request", tokens=33):
         ),
         status="stopped",
     )
+
+
+@pytest.mark.parametrize(
+    "overrides,expected",
+    [
+        ({}, True),
+        ({"num_tokens": 16}, False),
+        ({"num_computed_tokens": 16}, False),
+        ({"resumable": True}, False),
+        ({"skip_reading_prefix_cache": True}, False),
+        ({"skip_reading_external_kv": True}, False),
+        ({"skip_reading_external_kv": False}, True),
+    ],
+)
+def test_prefetch_admission_is_local_and_respects_cache_read_policy(
+    hybrid, overrides, expected
+):
+    _, connector, _, rpc, _ = hybrid
+    request = _request()
+    vars(request).update({"num_computed_tokens": 0, **overrides})
+    assert connector.may_load_async(request) is expected
+    assert (request.request_id in connector._prefetch_lookups) is expected
+    rpc.query_gpu_prefix.assert_not_awaited()
+
+
+@pytest.mark.parametrize("had_initial_hit", [False, True])
+def test_prefetch_reuses_pending_probes_and_refreshes_after_expiry(
+    hybrid, monkeypatch, had_initial_hit
+):
+    module, connector, tracker, rpc, _ = hybrid
+    clock = Mock(return_value=10)
+    monkeypatch.setattr(module, "monotonic", clock)
+    request = _request()
+    request.num_computed_tokens = 0
+    groups = [[0, 1], [0, 2]]
+    key = ("model", b"last")
+    if had_initial_hit:
+        tracker.publish_gpu_prefix(2, key, "first", 32, groups)
+
+    assert connector.may_load_async(request)
+    initial = (32, True) if had_initial_hit else (0, False)
+    assert connector.get_num_new_matched_tokens(request, 0) == initial
+    assert connector.get_num_new_matched_tokens(request, 0) == initial
+    rpc.query_gpu_prefix.assert_awaited_once()
+
+    tracker.publish_gpu_prefix(2, key, "updated", 32, groups)
+    clock.return_value += module._PREFETCH_LOOKUP_INTERVAL * 2
+    assert connector.get_num_new_matched_tokens(request, 0) == (32, True)
+    assert connector._requests_need_load[request.request_id].lease == "updated"
+    assert rpc.query_gpu_prefix.await_count == 2
+    connector._publish = Mock()
+    connector.request_finished_all_groups(request, [])
+    assert request.request_id not in connector._prefetch_lookups
+    assert request.request_id not in connector._requests_need_load
+
+
+def test_prefetch_refreshes_when_local_match_changes_and_clears_on_allocation(
+    hybrid, monkeypatch
+):
+    module, connector, tracker, rpc, _ = hybrid
+    monkeypatch.setattr(module, "monotonic", lambda: 10)
+    request = _request()
+    request.num_computed_tokens = 0
+    tracker.publish_gpu_prefix(2, ("model", b"last"), "lease", 32, [[1, 2], [0, 3]])
+    assert connector.may_load_async(request)
+    assert connector.get_num_new_matched_tokens(request, 0) == (32, True)
+    assert connector.get_num_new_matched_tokens(request, 16) == (16, True)
+    assert rpc.query_gpu_prefix.await_count == 2
+
+    blocks = SimpleNamespace(
+        blocks=(
+            [SimpleNamespace(block_id=i, is_null=False) for i in (4, 5)],
+            [
+                SimpleNamespace(block_id=0, is_null=True),
+                SimpleNamespace(block_id=6, is_null=False),
+            ],
+        )
+    )
+    connector.update_state_after_alloc(request, blocks, 16)
+    assert request.request_id not in connector._prefetch_lookups
+    assert not connector.may_load_async(request)
+    mapped = connector._mappings[request.request_id]
+    assert mapped.local_transfers_by_group == {0: {2: {2: 5}}, 1: {2: {3: 6}}}
 
 
 def test_publish_tags_ordered_blocks_and_replaces_same_sessions_old_offer(hybrid):

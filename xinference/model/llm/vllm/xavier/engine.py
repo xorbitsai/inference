@@ -21,6 +21,7 @@ from vllm import __version__ as VLLM_VERSION
 from vllm.engine.async_llm_engine import AsyncLLMEngine
 from vllm.usage.usage_lib import UsageContext
 
+from ..utils import get_vllm_config_hash
 from .transport import (
     XAVIER_CONNECTOR,
     XAVIER_CONNECTOR_MODULE,
@@ -132,7 +133,7 @@ class XavierEngine:
                                 "module_path": "xinference.model.llm.vllm.xavier.offload_tier",
                                 "address": cache_config["address"],
                                 "uid": cache_config["uid"],
-                                "model_hash": model_config.compute_hash(),
+                                "model_hash": get_vllm_config_hash(model_config),
                                 "state_dtypes": [
                                     getattr(engine_args, name, "auto")
                                     for name in (

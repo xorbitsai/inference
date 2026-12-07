@@ -625,3 +625,7 @@ msgstr "하이브리드 vLLM 오프로딩에서는 공유 스토리지 호스트
 #: ../../source/user_guide/vllm_enhancement.rst:97
 msgid "With vLLM's single-process or multiprocessing executor on one node, Xavier automatically chooses finer prefix matching when the hybrid cache layout supports it. An explicit ``prefix_match_unit`` takes precedence. Other executors use vLLM's normal defaults. Whole-block checkpoints are still available when finer checkpoints cannot be reused."
 msgstr "단일 노드에서 vLLM의 단일 프로세스 또는 다중 프로세스 실행기를 사용하면, 하이브리드 캐시 레이아웃이 지원하는 경우 Xavier가 더 세밀한 접두사 일치 단위를 자동으로 선택합니다. 명시적으로 설정한 일치 단위(``prefix_match_unit``)가 우선합니다. 다른 실행기는 vLLM의 일반 기본값을 사용합니다. 세밀한 체크포인트를 재사용할 수 없는 경우에도 블록 경계의 체크포인트는 사용할 수 있습니다."
+
+#: ../../source/user_guide/vllm_enhancement.rst:105
+msgid "With vLLM >= ``0.34.0``, set ``max_num_inflight_kv_loads=1`` at model launch to let a waiting request load a remote GPU prefix while the replica's execution slots are full. This can reduce time to first token for workloads with frequent cross-replica prefix hits. Transfers can also slow requests that are already decoding."
+msgstr "vLLM >= ``0.34.0`` 에서는 모델을 실행할 때 ``max_num_inflight_kv_loads=1`` 을 설정하면, 복제본의 실행 슬롯이 모두 사용 중이어도 대기 중인 요청이 다른 복제본의 GPU에서 프리픽스를 불러올 수 있습니다. 복제본 간 프리픽스 적중이 잦은 워크로드에서 첫 토큰까지 걸리는 시간을 줄일 수 있습니다. 전송으로 인해 이미 디코딩 중인 요청이 느려질 수도 있습니다."

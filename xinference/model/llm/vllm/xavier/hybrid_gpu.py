@@ -7,6 +7,8 @@ import logging
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
+from time import monotonic
+from typing import TYPE_CHECKING
 
 from vllm import __version__ as VLLM_VERSION
 from vllm.distributed.kv_transfer.kv_connector.v1.base import (
@@ -22,12 +24,25 @@ from vllm.v1.request import RequestStatus
 from ...xavier.block_tracker import routing_prefix_hashes
 from ...xavier.cache_lifecycle import CACHE_SESSION_ARG
 from ...xavier.contract import fingerprint_metadata
+from ..utils import get_vllm_config_hash
 from .cache_lifecycle import order_free_session_blocks
 from .v1_connector import XavierConnector, XavierConnectorMetadata, XavierLoadRequest
+
+if TYPE_CHECKING:
+    from vllm.v1.request import Request
 
 logger = logging.getLogger(__name__)
 _MAX_OFFERS = 16
 _LOOKUP_TIMEOUT = 0.5
+_PREFETCH_LOOKUP_INTERVAL = 0.1
+
+
+def _can_read_prefix(request: "Request") -> bool:
+    return not getattr(
+        request,
+        "skip_reading_external_kv",
+        getattr(request, "skip_reading_prefix_cache", False),
+    )
 
 
 @dataclass
@@ -36,6 +51,13 @@ class _PublishedPrefix:
     block_ids: list[int]
     session_id: str | None = None
     partial: bool = False
+
+
+@dataclass
+class _PrefetchLookup:
+    local_tokens: int
+    external_tokens: int
+    retry_at: float
 
 
 class XavierHybridTieredConnector(MultiConnector):
@@ -69,6 +91,7 @@ class XavierHybridGPUConnector(XavierConnector):
         self._offers: OrderedDict[str, _PublishedPrefix] = OrderedDict()
         self._offers_by_block: dict[int, set[str]] = {}
         self._attempted: set[str] = set()
+        self._prefetch_lookups: dict[str, _PrefetchLookup | None] = {}
         self._mappings: dict[str, XavierLoadRequest] = {}
         self._session_admissions: set[str] = set()
         self._session_phases: dict[str, str] = {}
@@ -91,19 +114,43 @@ class XavierHybridGPUConnector(XavierConnector):
             self._identity = fingerprint_metadata(
                 {
                     "vllm": VLLM_VERSION,
-                    "model": vllm_config.model_config.compute_hash(),
-                    "cache": vllm_config.cache_config.compute_hash(),
+                    "model": get_vllm_config_hash(vllm_config.model_config),
+                    "cache": get_vllm_config_hash(vllm_config.cache_config),
                     "layout": vllm_config.cache_config.kv_cache_layout,
                     "conv_layout": get_conv_state_layout(),
                     "groups": [(g.layer_names, repr(g.kv_cache_spec)) for g in groups],
                 }
             )
 
+    def may_load_async(self, request: "Request") -> bool:
+        # vLLM calls this when an in-flight KV load limit is configured.
+        if (
+            request.num_computed_tokens
+            or request.request_id in self._attempted
+            or getattr(request, "resumable", False)
+            or not _can_read_prefix(request)
+            or request.num_tokens <= self._kv_cache_manager.block_pool.hash_block_size
+        ):
+            return False
+        self._prefetch_lookups.setdefault(request.request_id, None)
+        return True
+
     def _prefix_key(self, request, tokens):
         hash_size = self._kv_cache_manager.block_pool.hash_block_size
         return self._identity, request.block_hashes[tokens // hash_size - 1]
 
     def get_num_new_matched_tokens(self, request, num_computed_tokens):
+        request_id = request.request_id
+        can_lookup = request_id not in self._attempted and _can_read_prefix(request)
+        previous = self._prefetch_lookups.get(request_id)
+        if (
+            can_lookup
+            and previous is not None
+            and previous.local_tokens == num_computed_tokens
+            and monotonic() < previous.retry_at
+        ):
+            return previous.external_tokens, previous.external_tokens > 0
+
         first_admission = request.request_id not in self._session_admissions
         self._session_admissions.add(request.request_id)
         sessions = (
@@ -120,10 +167,7 @@ class XavierHybridGPUConnector(XavierConnector):
         self._requests_need_load.pop(request.request_id, None)
         keys = []
         lookup_options = {}
-        if (
-            request.request_id not in self._attempted
-            and not request.skip_reading_prefix_cache
-        ):
+        if can_lookup:
             hash_size = self._kv_cache_manager.block_pool.hash_block_size
             end = request.num_tokens - 1
             if hash_size < self._block_size:
@@ -158,28 +202,39 @@ class XavierHybridGPUConnector(XavierConnector):
             offer = self._call(asyncio.wait_for(lookup(), _LOOKUP_TIMEOUT))
         except Exception:
             logger.debug("Xavier GPU prefix lookup unavailable", exc_info=True)
-            return 0, False
-        if sessions:
-            offer, phases = offer
-            self._order_session_prefixes(phases)
-        if offer is None:
-            return 0, False
-        rank, ticket, tokens, groups = offer
-        if not num_computed_tokens < tokens < request.num_tokens:
-            return 0, False
-        self._requests_need_load[request.request_id] = XavierLoadRequest(
-            request.request_id,
-            {rank: {}},
-            lease=ticket,
-            remote_blocks_by_group=groups,
-            local_hit_tokens=num_computed_tokens,
-        )
-        return tokens - num_computed_tokens, True
+            offer = None
+        else:
+            if sessions:
+                offer, phases = offer
+                self._order_session_prefixes(phases)
+
+        external_tokens = 0
+        if offer is not None:
+            rank, ticket, tokens, groups = offer
+            if num_computed_tokens < tokens < request.num_tokens:
+                self._requests_need_load[request_id] = XavierLoadRequest(
+                    request_id,
+                    {rank: {}},
+                    lease=ticket,
+                    remote_blocks_by_group=groups,
+                    local_hit_tokens=num_computed_tokens,
+                )
+                external_tokens = tokens - num_computed_tokens
+        if request_id in self._prefetch_lookups:
+            # A full running batch or load budget can revisit its queue head
+            # each decode step. Reuse its short-lived lookup, including misses.
+            self._prefetch_lookups[request_id] = _PrefetchLookup(
+                num_computed_tokens,
+                external_tokens,
+                monotonic() + _PREFETCH_LOOKUP_INTERVAL,
+            )
+        return external_tokens, external_tokens > 0
 
     def get_external_cache_hit_sources(self, request, num_external_tokens):
         return {CacheHitSource.P2P: num_external_tokens}
 
     def update_state_after_alloc(self, request, blocks, num_external_tokens):
+        self._prefetch_lookups.pop(request.request_id, None)
         load = self._requests_need_load.pop(request.request_id, None)
         if load is None or num_external_tokens <= 0:
             return
@@ -212,17 +267,14 @@ class XavierHybridGPUConnector(XavierConnector):
         return metadata
 
     def request_finished_all_groups(self, request, block_ids):
+        self._prefetch_lookups.pop(request.request_id, None)
         self._session_admissions.discard(request.request_id)
         self._requests_need_load.pop(request.request_id, None)
         self._attempted.discard(request.request_id)
-        if (
-            request.status
-            in (
-                RequestStatus.FINISHED_STOPPED,
-                RequestStatus.FINISHED_LENGTH_CAPPED,
-            )
-            and not request.skip_reading_prefix_cache
-        ):
+        if request.status in (
+            RequestStatus.FINISHED_STOPPED,
+            RequestStatus.FINISHED_LENGTH_CAPPED,
+        ) and _can_read_prefix(request):
             self._publish(request, block_ids)
         return False, None
 

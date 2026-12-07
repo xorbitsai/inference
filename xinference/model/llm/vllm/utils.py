@@ -44,6 +44,16 @@ VLLM_ENGINE_DEAD_ERRORS = tuple(_vllm_engine_dead_errors) or (RuntimeError,)
 _F = TypeVar("_F", bound=Callable[..., Awaitable[Any]])
 
 
+def get_vllm_config_hash(config: Any) -> str:
+    compute_hash = getattr(config, "compute_hash", None)
+    if compute_hash is not None:
+        return compute_hash()
+
+    from vllm.config.utils import hash_config
+
+    return hash_config(config)
+
+
 def _stop_after_engine_death(model: Any) -> None:
     logger.exception("vLLM EngineCore is dead; terminating the model process")
     try:

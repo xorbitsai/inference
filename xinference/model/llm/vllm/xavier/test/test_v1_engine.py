@@ -446,6 +446,27 @@ def test_hybrid_prefix_prefers_gpu(engine, hybrid_prefix_config, cpu_fallback):
     factory.assert_called_once()
 
 
+def test_hybrid_cpu_fallback_accepts_vllm_config_without_compute_hash(
+    engine, hybrid_prefix_config, monkeypatch
+):
+    module, _ = engine
+    module.VLLM_VERSION = "0.34.0"
+    model = SimpleNamespace(is_hybrid=True, is_multimodal_model=False)
+    hash_config = Mock(return_value="model")
+    monkeypatch.setitem(
+        sys.modules, "vllm.config.utils", SimpleNamespace(hash_config=hash_config)
+    )
+    args = SimpleNamespace(create_model_config=lambda: model)
+    config = {**hybrid_prefix_config, "gpu_cache_bytes": 0, "world_size": 2}
+    module.XavierEngine.from_engine_args(args, xavier_config=config)
+    child = args.kv_transfer_config.kv_connector_extra_config["connectors"][1]
+    assert (
+        child["kv_connector_extra_config"]["secondary_tiers"][0]["model_hash"]
+        == "model"
+    )
+    hash_config.assert_called_once_with(model)
+
+
 @pytest.mark.parametrize(
     ("backend", "explicit_unit", "nnodes", "expected"),
     [
