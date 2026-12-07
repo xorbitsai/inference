@@ -26,7 +26,14 @@ from ...xavier.cache_lifecycle import CACHE_SESSION_ARG
 from ...xavier.contract import fingerprint_metadata
 from ..utils import get_vllm_config_hash
 from .cache_lifecycle import order_free_session_blocks
-from .v1_connector import XavierConnector, XavierConnectorMetadata, XavierLoadRequest
+from .v1_connector import (
+    _PREFETCH_LOOKUP_INTERVAL,
+    XavierConnector,
+    XavierConnectorMetadata,
+    XavierLoadRequest,
+    _can_read_prefix,
+    _PrefetchLookup,
+)
 
 if TYPE_CHECKING:
     from vllm.v1.request import Request
@@ -34,15 +41,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 _MAX_OFFERS = 16
 _LOOKUP_TIMEOUT = 0.5
-_PREFETCH_LOOKUP_INTERVAL = 0.1
-
-
-def _can_read_prefix(request: "Request") -> bool:
-    return not getattr(
-        request,
-        "skip_reading_external_kv",
-        getattr(request, "skip_reading_prefix_cache", False),
-    )
 
 
 @dataclass
@@ -51,13 +49,6 @@ class _PublishedPrefix:
     block_ids: list[int]
     session_id: str | None = None
     partial: bool = False
-
-
-@dataclass
-class _PrefetchLookup:
-    local_tokens: int
-    external_tokens: int
-    retry_at: float
 
 
 class XavierHybridTieredConnector(MultiConnector):

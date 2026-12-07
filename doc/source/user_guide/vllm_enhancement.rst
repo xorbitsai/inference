@@ -83,6 +83,8 @@ model requirements and GPU history settings.
 
    With TP>1, do not set ``XINFERENCE_VLLM_EXECUTOR_BACKEND=native_mp``; Xavier starts vLLM's multiprocessing executor itself.
 
+With vLLM >= ``0.34.0``, tensor-parallel replicas with a positive ``xavier_gpu_cache_bytes`` automatically prefetch one waiting request's remote KV while all execution slots are occupied. The request uses the restored prefix after every TP rank has finished loading its shard.
+
 The vLLM GPU transfer path requires NVIDIA GPUs.
 
 .. versionchanged:: v4.0.0

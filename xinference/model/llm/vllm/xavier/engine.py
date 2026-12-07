@@ -244,6 +244,14 @@ class XavierEngine:
                 engine_args, model_config, xavier_config, gpu_prefix
             )
             return
+        if (
+            tensor_parallel
+            and xavier_config.get("world_size", 0) > 2
+            and (xavier_config.get("gpu_cache_bytes") or 0) > 0
+            and hasattr(engine_args, "max_num_inflight_kv_loads")
+            and engine_args.max_num_inflight_kv_loads is None
+        ):
+            engine_args.max_num_inflight_kv_loads = 1
         if xavier_config.get("enforce_eager", recurrent) and not getattr(
             engine_args, "enforce_eager", False
         ):

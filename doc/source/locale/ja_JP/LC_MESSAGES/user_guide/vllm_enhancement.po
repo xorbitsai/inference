@@ -21,3 +21,7 @@ msgstr ""
 #: ../../source/user_guide/vllm_enhancement.rst:105
 msgid "With vLLM >= ``0.34.0``, multiple replicas using direct GPU sharing can automatically prefetch one waiting request's remote prefix while all execution slots are occupied. This can reduce time to first token for workloads with frequent cross-replica prefix hits. Transfers share GPU bandwidth with ongoing decoding and may slow it down. Deployments with CPU fallback schedule loads when an execution slot is available by default."
 msgstr "vLLM >= ``0.34.0`` では、GPU 間で直接キャッシュを共有する複数のレプリカが、すべての実行スロットが使用中でも、待機中の 1 件のリクエストのリモートプレフィックスを自動で先読みできます。レプリカ間でのプレフィックスヒットが多いワークロードでは、最初のトークンが返るまでの時間を短縮できる場合があります。転送はデコードと GPU の帯域幅を共有するため、デコードが遅くなることもあります。CPU フォールバックを有効にした構成では、既定で実行スロットが空いてから読み込みを開始します。"
+
+#: ../../source/user_guide/vllm_enhancement.rst:86
+msgid "With vLLM >= ``0.34.0``, tensor-parallel replicas with a positive ``xavier_gpu_cache_bytes`` automatically prefetch one waiting request's remote KV while all execution slots are occupied. The request uses the restored prefix after every TP rank has finished loading its shard."
+msgstr "vLLM >= ``0.34.0`` では、``xavier_gpu_cache_bytes`` に正の値を設定したテンソル並列レプリカが、すべての実行スロットが使用中でも、待機中の 1 件のリクエストのリモート KV キャッシュを自動で先読みします。すべての TP ランクが担当するシャードを読み込んだ後に、そのリクエストが復元済みのプレフィックスを使用します。"

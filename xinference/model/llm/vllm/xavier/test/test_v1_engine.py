@@ -270,17 +270,38 @@ def test_tensor_parallel_requires_shared_cpu_snapshots(
     factory.assert_not_called()
 
 
-def test_tensor_parallel_accepts_per_rank_gpu_budget(engine):
+@pytest.mark.parametrize(
+    ("scheduler_args", "world_size", "gpu_budget", "expected"),
+    [
+        ({}, 3, 1024, None),
+        ({"max_num_inflight_kv_loads": None}, 3, 1024, 1),
+        ({"max_num_inflight_kv_loads": 4}, 3, 1024, 4),
+        ({"max_num_inflight_kv_loads": None}, 2, 1024, None),
+        ({"max_num_inflight_kv_loads": None}, 3, None, None),
+    ],
+)
+def test_tensor_parallel_accepts_per_rank_gpu_budget(
+    engine, scheduler_args, world_size, gpu_budget, expected
+):
     module, factory = engine
-    module.VLLM_VERSION = "0.32.0"
+    module.VLLM_VERSION = "0.34.0" if scheduler_args else "0.32.0"
     args = SimpleNamespace(
         tensor_parallel_size=2,
         create_model_config=lambda: SimpleNamespace(is_hybrid=False),
+        **scheduler_args,
     )
     module.XavierEngine.from_engine_args(
-        args, xavier_config={"role": "hybrid", "rank": 1, "gpu_cache_bytes": 1024}
+        args,
+        xavier_config={
+            "role": "hybrid",
+            "rank": 1,
+            "world_size": world_size,
+            "gpu_cache_bytes": gpu_budget,
+        },
     )
     factory.assert_called_once()
+    assert getattr(args, "max_num_inflight_kv_loads", None) == expected
+    assert hasattr(args, "max_num_inflight_kv_loads") == bool(scheduler_args)
 
 
 def test_gpu_path_rejects_legacy_before_engine_start(engine):

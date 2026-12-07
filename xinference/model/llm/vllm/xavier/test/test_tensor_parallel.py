@@ -82,6 +82,124 @@ def test_tensor_parallel_gpu_budget_is_per_rank(connector_module, shared_config)
         instance.shutdown()
 
 
+@pytest.fixture
+def prefetch_config(shared_config):
+    shared_config.parallel_config.tensor_parallel_size = 2
+    shared_config.scheduler_config = SimpleNamespace(max_num_inflight_kv_loads=1)
+    shared_config.kv_transfer_config.get_from_extra_config = lambda *a: {
+        "rank": 2,
+        "role": "hybrid",
+        "gpu_cache_bytes": 1024,
+    }
+    return shared_config
+
+
+def test_prefetched_shards_emit_metadata_without_a_scheduled_forward(
+    connector_module, prefetch_config
+):
+    scheduler = connector_module.XavierConnector(
+        prefetch_config, None, _groups((["layer"], _spec()))
+    )
+    scheduler._query_remote_blocks = AsyncMock(return_value={1: {(1, 3, 0)}})
+    scheduler._reserve_load_request = AsyncMock(return_value=True)
+    release = scheduler._release_load_request = AsyncMock()
+    request = SimpleNamespace(
+        request_id="request",
+        prompt_token_ids=list(range(17)),
+        num_prompt_tokens=17,
+        num_computed_tokens=0,
+        skip_reading_external_kv=True,
+    )
+    try:
+        assert not scheduler.may_load_async(request)
+        assert scheduler.get_num_new_matched_tokens(request, 0) == (0, False)
+        request.skip_reading_external_kv = False
+        assert scheduler.may_load_async(request)
+        assert scheduler.get_num_new_matched_tokens(request, 0) == (16, True)
+        assert scheduler.get_num_new_matched_tokens(request, 0) == (16, True)
+        scheduler._query_remote_blocks.assert_awaited_once()
+        scheduler._reserve_load_request.assert_awaited_once()
+
+        blocks = SimpleNamespace(get_block_ids=lambda: ([7],))
+        scheduler.update_state_after_alloc(request, blocks, 16)
+        assert not scheduler.may_load_async(request)
+        meta = connector_module.XavierConnectorMetadata()
+        scheduler._build_load_meta(
+            SimpleNamespace(
+                scheduled_new_reqs=[], scheduled_cached_reqs=SimpleNamespace(req_ids=[])
+            ),
+            meta,
+        )
+        assert len(meta.load_requests) == 1
+        load = meta.load_requests[0]
+        assert load.prefetch_shards
+        assert load.local_transfers_by_group == {0: {1: {3: 7}}}
+        assert not scheduler._leased_requests
+        assert scheduler.get_num_new_matched_tokens(request, 0) == (0, False)
+        release.assert_not_awaited()
+    finally:
+        scheduler.shutdown()
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_shard_prefetch_reports_completion_after_its_lease_is_released(
+    connector_module, prefetch_config, monkeypatch, failed
+):
+    worker = _worker(
+        connector_module,
+        prefetch_config,
+        _groups((["layer"], _spec())),
+        1,
+        {"layer": torch.zeros(8, 2, 4)},
+    )
+    worker._is_producer = False
+    load = connector_module.XavierLoadRequest(
+        "request", {1: {3: 0}}, "lease", prefetch_shards=True
+    )
+    metadata = connector_module.XavierConnectorMetadata(load_requests=[load])
+    worker._get_connector_metadata = lambda: metadata
+    allow_load = asyncio.Event()
+    allow_release = asyncio.Event()
+
+    async def restore(request, stream):
+        await allow_load.wait()
+        if failed:
+            raise OSError("source disconnected")
+
+    async def release(request):
+        await allow_release.wait()
+
+    worker._load_shard_rows = restore
+    worker._release_load_request = AsyncMock(side_effect=release)
+
+    def get_transfer_results(instance, ids):
+        sent, received = instance.get_finished(ids)
+        return SimpleNamespace(finished_recving=received, failed_recving=set())
+
+    monkeypatch.setattr(
+        connector_module.KVConnectorBase_V1,
+        "get_transfer_results",
+        get_transfer_results,
+        raising=False,
+    )
+    try:
+        worker.start_load_kv(SimpleNamespace())
+        assert not worker.get_transfer_results(set()).finished_recving
+        allow_load.set()
+        pending = worker.get_transfer_results({"request"})
+        assert not pending.finished_recving and not pending.failed_recving
+        allow_release.set()
+        result = worker.get_transfer_results({"request"})
+        assert result.finished_recving == {"request"}
+        assert result.failed_recving == ({"request"} if failed else set())
+        assert not worker.get_transfer_results(set()).finished_recving
+        worker._release_load_request.assert_awaited_once_with(load)
+    finally:
+        allow_load.set()
+        allow_release.set()
+        worker.shutdown()
+
+
 def test_multimodal_requires_shared_snapshots(connector_module, shared_config):
     shared_config.model_config.is_multimodal_model = True
     instance = connector_module.XavierConnector(shared_config, None, _groups())
@@ -587,7 +705,7 @@ def test_rank_loads_peer_rows_into_its_caches(connector_module, shared_config):
         stored = {44: 4, 66: 6}  # Content key -> block on the producer.
         reads = []
 
-        async def read(transfer, rank, batch, device):
+        async def read(transfer, rank, batch, device, stream=None):
             reads.append((rank, [(part.layer, part.keys) for part in batch]))
             keys = [key for part in batch for key in part.keys]
             sources = {name: [stored[k] for k in keys] for name in rows.caches}
@@ -635,7 +753,7 @@ def test_rank_reads_from_cpu_only_rows_the_gpu_did_not_load(
         stored = {44: 4, 66: 6}
         reads, gpu_calls = [], []
 
-        async def read(transfer, rank, batch, device):
+        async def read(transfer, rank, batch, device, stream=None):
             keys = [key for part in batch for key in part.keys]
             reads.append(keys)
             sources = {name: [stored[k] for k in keys] for name in rows.caches}
