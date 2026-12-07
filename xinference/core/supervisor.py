@@ -119,6 +119,7 @@ from .utils import (
     is_cpu_only_model,
     is_valid_model_uid,
     iter_replica_model_uid,
+    list_model_registrations_compat,
     log_async,
     log_sync,
     normalize_n_worker,
@@ -3164,8 +3165,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         workers = list(self._worker_address_to_worker.values())
         results: List[List[Dict[str, Any]]] = await asyncio.gather(
             *[
-                worker.list_model_registrations(
-                    model_type, detailed, is_builtin=is_builtin
+                list_model_registrations_compat(
+                    worker, model_type, detailed=detailed, is_builtin=is_builtin
                 )
                 for worker in workers
             ]

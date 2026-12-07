@@ -356,6 +356,114 @@ async def test_registration_filter_forwarding(is_builtin):
         api, "LLM", detailed=True, is_builtin=is_builtin
     )
     assert json.loads(response.body) == []
+    kwargs = {"is_builtin": is_builtin} if is_builtin is not None else {}
     worker.list_model_registrations.assert_awaited_once_with(
-        "LLM", True, is_builtin=is_builtin
+        "LLM", detailed=True, **kwargs
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["api", "supervisor"])
+@pytest.mark.parametrize("detailed", [False, True])
+@pytest.mark.parametrize("is_builtin", [None, False, True])
+async def test_registration_filter_legacy_peer(boundary, detailed, is_builtin):
+    import json
+
+    from ...api.restful_api import RESTfulAPI
+
+    calls = []
+    rows = [{"model_name": "same-name", "is_builtin": flag} for flag in [True, False]]
+
+    class LegacyPeer:
+        async def list_model_registrations(self, model_type, detailed=False):
+            calls.append((model_type, detailed))
+            return rows
+
+    peer = LegacyPeer()
+    if boundary == "api":
+        api = SimpleNamespace(_get_supervisor_ref=AsyncMock(return_value=peer))
+        response = await RESTfulAPI.list_model_registrations(
+            api, "LLM", detailed=detailed, is_builtin=is_builtin
+        )
+        result = json.loads(response.body)
+        # REST deduplicates only after filtering, including same-name entries.
+        expected = [rows[1] if is_builtin is False else rows[0]]
+    else:
+        supervisor = SimpleNamespace(_worker_address_to_worker={"old": peer})
+        result = await SupervisorActor.list_model_registrations(
+            supervisor, "LLM", detailed=detailed, is_builtin=is_builtin
+        )
+        expected = [
+            row for row in rows if is_builtin is None or row["is_builtin"] is is_builtin
+        ]
+    assert result == expected
+    assert calls == [("LLM", detailed)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["api", "supervisor"])
+@pytest.mark.parametrize(
+    "error", [TypeError("catalog details failed"), ValueError("bad model")]
+)
+async def test_registration_filter_does_not_retry_catalog_errors(boundary, error):
+    from fastapi import HTTPException
+
+    from ...api.restful_api import RESTfulAPI
+
+    peer = SimpleNamespace(list_model_registrations=AsyncMock(side_effect=error))
+    if boundary == "api":
+        api = SimpleNamespace(_get_supervisor_ref=AsyncMock(return_value=peer))
+        with pytest.raises(HTTPException) as exc:
+            await RESTfulAPI.list_model_registrations(
+                api, "LLM", detailed=True, is_builtin=False
+            )
+        assert exc.value.status_code == (400 if isinstance(error, ValueError) else 500)
+    else:
+        supervisor = SimpleNamespace(_worker_address_to_worker={"new": peer})
+        with pytest.raises(type(error), match=str(error)):
+            await SupervisorActor.list_model_registrations(
+                supervisor, "LLM", detailed=True, is_builtin=False
+            )
+    assert peer.list_model_registrations.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("detailed", [False, True])
+@pytest.mark.parametrize("is_builtin", [None, False, True])
+async def test_decision_registration_filter(monkeypatch, detailed, is_builtin):
+    from unittest.mock import Mock
+
+    from ...model.decision import core, custom
+
+    families = []
+    for flag, name in [(True, "builtin"), (False, "custom")]:
+        row = {
+            "model_name": name,
+            "is_builtin": flag,
+            "model_specs": [{"cache_status": False}],
+        }
+        families.append(
+            SimpleNamespace(
+                model_name=name, is_builtin=flag, registration=Mock(return_value=row)
+            )
+        )
+    builtin, user = families
+    monkeypatch.setattr(core, "BUILTIN_DECISION_MODELS", {"builtin": [builtin]})
+    monkeypatch.setattr(custom.registry, "get_custom_models", lambda: [user])
+    worker = WorkerActor.__new__(WorkerActor)
+    rows = await worker.list_model_registrations(
+        "decision", detailed=detailed, is_builtin=is_builtin
+    )
+    expected = [
+        family
+        for family in families
+        if is_builtin is None or family.is_builtin is is_builtin
+    ]
+    assert [row["model_name"] for row in rows] == [
+        family.model_name for family in expected
+    ]
+    for family in families:
+        if detailed and family in expected:
+            family.registration.assert_called_once_with()
+        else:
+            family.registration.assert_not_called()

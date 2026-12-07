@@ -120,7 +120,7 @@ from ..core.supervisor import (
     ModelAlreadyAbsent,
     SupervisorActor,
 )
-from ..core.utils import CancelMixin
+from ..core.utils import CancelMixin, list_model_registrations_compat
 from ..request_priority import CHAT_PRIORITY_HINT, is_interactive_priority_hint
 from ..router.constants import TOKEN_ROUTER_BACKEND_AUTHORIZATION_HEADER
 from ..router.credentials import token_router_data_plane_token
@@ -7194,8 +7194,11 @@ class RESTfulAPI(CancelMixin):
         is_builtin: Optional[bool] = None,
     ) -> JSONResponse:
         try:
-            data = await (await self._get_supervisor_ref()).list_model_registrations(
-                model_type, detailed=detailed, is_builtin=is_builtin
+            data = await list_model_registrations_compat(
+                await self._get_supervisor_ref(),
+                model_type,
+                detailed=detailed,
+                is_builtin=is_builtin,
             )
             # Remove duplicate model names.
             model_names = set()

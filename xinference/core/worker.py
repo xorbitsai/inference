@@ -4354,6 +4354,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     }
                 )
                 for family in sorted(families, key=lambda family: family.model_name)
+                if is_builtin is None or family.is_builtin is is_builtin
             ]
         elif model_type == "3d":
             from ..model.three_d.core import BUILTIN_THREE_D_MODELS, REGISTRY_LOCK
