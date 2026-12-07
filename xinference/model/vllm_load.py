@@ -36,7 +36,9 @@ class VLLMSchedulerLoad:
         self.skipped_waiting = 0
         self.kv_cache_usage: Optional[float] = None
 
-    def record(self, scheduler_stats, iteration_stats, **kwargs):
+    def record(self, scheduler_stats, iteration_stats, *args, **kwargs):
+        # vLLM 0.10.x passes engine_idx positionally; newer releases add
+        # mm_cache_stats and pass the rest as keywords.
         waiting = getattr(scheduler_stats, "num_waiting_reqs", None)
         if not isinstance(waiting, int):
             return

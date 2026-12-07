@@ -66,6 +66,12 @@ logger = logging.getLogger(__name__)
 
 # Seconds between vLLM scheduler queue gauge updates (ModelActor).
 SCHEDULER_METRICS_INTERVAL = 5.0
+_ZERO_SCHEDULER_GAUGES: Dict[str, Any] = {
+    "waiting": 0,
+    "skipped_waiting": 0,
+    "running": 0,
+    "kv_cache_usage": 0.0,
+}
 
 from ..device_utils import empty_cache
 from .exceptions import (
@@ -3055,29 +3061,38 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         and otherwise left at its last value (the engine may be stuck in a
         step, which is what these gauges are for).
         """
-        reported: Set[int] = set()
+        # engine_index -> engine generation of the series this actor published.
+        # Recorded before each write so that stopping mid-export still clears it.
+        reported: Dict[int, Any] = self.__dict__.setdefault(
+            "_scheduler_metrics_reported", {}
+        )
         while True:
             await asyncio.sleep(SCHEDULER_METRICS_INTERVAL)
             read = getattr(self._model, "scheduler_metrics", None)
             if self._model_state != "ready" or not callable(read):
                 continue
             try:
-                for sample in read():
+                samples = read()
+                current = {sample["engine_index"] for sample in samples}
+                # Engine cores that no longer exist (for example after a reload
+                # with fewer cores) must not keep their last queue value.
+                for index in [i for i in reported if i not in current]:
+                    await self._set_scheduler_gauges(index, _ZERO_SCHEDULER_GAUGES)
+                    reported.pop(index, None)
+                for sample in samples:
                     index = sample["engine_index"]
+                    generation = sample.get("generation")
+                    replaced = index in reported and reported[index] != generation
                     if sample["fresh"]:
                         values = sample
-                    elif self._serve_count == 0:
-                        values = {
-                            "waiting": 0,
-                            "skipped_waiting": 0,
-                            "running": 0,
-                            "kv_cache_usage": 0.0,
-                        }
+                    elif self._serve_count == 0 or replaced:
+                        # Idle, or the published value came from a replaced
+                        # engine that no longer owns those requests.
+                        values = _ZERO_SCHEDULER_GAUGES
                     else:
                         continue
+                    reported[index] = generation
                     await self._set_scheduler_gauges(index, values)
-                    reported.add(index)
-                self.__dict__["_scheduler_metrics_reported"] = reported
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -3109,17 +3124,11 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         except (asyncio.CancelledError, Exception):
             pass
         # Zero the series so a stopped replica does not keep reporting a queue.
-        for index in self.__dict__.get("_scheduler_metrics_reported", ()):
+        reported = self.__dict__.get("_scheduler_metrics_reported", {})
+        for index in list(reported):
+            reported.pop(index, None)
             try:
-                await self._set_scheduler_gauges(
-                    index,
-                    {
-                        "waiting": 0,
-                        "skipped_waiting": 0,
-                        "running": 0,
-                        "kv_cache_usage": 0.0,
-                    },
-                )
+                await self._set_scheduler_gauges(index, _ZERO_SCHEDULER_GAUGES)
             except Exception:
                 logger.debug("Failed to zero scheduler metrics", exc_info=True)
 

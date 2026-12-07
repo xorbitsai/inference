@@ -2011,9 +2011,12 @@ class VLLMModel(WeightCachedModel, LLM):
         worker). vLLM v0 takes a differently shaped ``stat_loggers`` and is
         left alone. Requires ``disable_log_stats`` False, vLLM's default.
         """
+        # Each engine construction is a new generation: the replacement engine
+        # starts without samples, and the actor clears the previous series.
+        self._scheduler_stats: Dict[int, Any] = {}
+        self._scheduler_generation = self.__dict__.get("_scheduler_generation", 0) + 1
         if not self._is_vllm_v1():
             return {}
-        self.__dict__.setdefault("_scheduler_stats", {})
         return {"stat_loggers": [self._scheduler_stat_logger]}
 
     def _scheduler_stat_logger(self, vllm_config, engine_index: int = 0):
@@ -2031,20 +2034,24 @@ class VLLMModel(WeightCachedModel, LLM):
         output grammar); ``skipped_waiting`` is that subset when vLLM reports
         it. vLLM records stats only while the engine has work, so ``fresh`` is
         False once a sample is older than ``SCHEDULER_SAMPLE_MAX_AGE``: the
-        engine is idle, or stuck inside a step.
+        engine is idle, or stuck inside a step. An engine core without a
+        sample yet is listed as not fresh. ``generation`` changes when the
+        engine is replaced (for example on a same-instance reload).
         """
         now = time.monotonic()
+        generation = self.__dict__.get("_scheduler_generation", 0)
         return [
             {
                 "engine_index": index,
-                "fresh": now - load.updated_at <= SCHEDULER_SAMPLE_MAX_AGE,
+                "generation": generation,
+                "fresh": bool(load.updated_at)
+                and now - load.updated_at <= SCHEDULER_SAMPLE_MAX_AGE,
                 "waiting": load.waiting,
                 "skipped_waiting": load.skipped_waiting,
                 "running": load.running,
                 "kv_cache_usage": load.kv_cache_usage,
             }
             for index, load in sorted(self.__dict__.get("_scheduler_stats", {}).items())
-            if load.updated_at
         ]
 
     def stop(self):
