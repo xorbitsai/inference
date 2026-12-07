@@ -63,11 +63,6 @@ export function findModelRegistration(registrationGroups, targetModelName) {
   return null;
 }
 
-export function shouldShowLaunchRegistration(modelType, isCustomRoute, isBuiltin) {
-  if (modelType === 'decision' && !isCustomRoute) return typeof isBuiltin === 'boolean';
-  return isBuiltin === !isCustomRoute;
-}
-
 export function getLaunchModelHref(modelType, modelName, isBuiltin) {
   const normalizedType = String(modelType ?? '')
     .trim()

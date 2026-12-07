@@ -1071,3 +1071,29 @@ def check_marker(
             f"Failed to evaluate {package_name} version marker {op_version} against {package_version}: {e}"
         )
         return False
+
+
+async def list_model_registrations_compat(
+    peer: Any,
+    model_type: str,
+    detailed: bool = False,
+    is_builtin: Optional[bool] = None,
+) -> List[Dict[str, Any]]:
+    """List registrations while supporting peers from before selector support."""
+    if is_builtin is None:
+        return await peer.list_model_registrations(model_type, detailed=detailed)
+    try:
+        return await peer.list_model_registrations(
+            model_type, detailed=detailed, is_builtin=is_builtin
+        )
+    except TypeError as exc:
+        # Retry only a legacy RPC signature rejection, not catalog errors.
+        message = str(exc)
+        if not (
+            "list_model_registrations" in message
+            and "unexpected keyword argument 'is_builtin'" in message
+        ):
+            raise
+    # Older peers materialize all details; filter before merging or deduplication.
+    rows = await peer.list_model_registrations(model_type, detailed=detailed)
+    return [row for row in rows if row.get("is_builtin") is is_builtin]
