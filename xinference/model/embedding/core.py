@@ -789,14 +789,12 @@ def create_embedding_model_instance(
     model_family = match_embedding(model_name, model_format, quantization, download_hub)
 
     if model_engine is None:
-        # unlike LLM and for compatibility,
-        # we use sentence_transformers as the default engine for all models,
-        # except GGUF specs which can only run on llama.cpp.
-        model_engine = (
-            "llama.cpp"
-            if model_family.model_specs[0].model_format == "ggufv2"
-            else "sentence_transformers"
-        )
+        if model_family.model_specs[0].model_format == "ggufv2":
+            model_engine = "llama.cpp"
+        elif model_name == "Ovis-Omni-Embedding-3B":
+            model_engine = "transformers"
+        else:
+            model_engine = "sentence_transformers"
 
     from .embed_family import (
         check_engine_by_model_name_and_engine,

@@ -1394,6 +1394,74 @@ async def _post_concurrently(api_client, engine, inputs, **options):
     return await _post_embedding_requests(api_client, engine, requests)
 
 
+@pytest.fixture
+def ovis_vl_sentence_transformers(monkeypatch):
+    import numpy as np
+    from jinja2.exceptions import TemplateError
+
+    from ...model.embedding.embed_family import match_embedding
+    from ...model.embedding.sentence_transformers.core import (
+        SentenceTransformerEmbeddingModel,
+    )
+
+    st = ModuleType("sentence_transformers")
+    st.SentenceTransformer = object
+    monkeypatch.setitem(sys.modules, "sentence_transformers", st)
+    family = match_embedding("Ovis-VL-Embedding-2B", "pytorch", "none")
+    engine = SentenceTransformerEmbeddingModel(
+        "test-rep0", "unused", family, batch_interval=0.02
+    )
+
+    def encode(conversations, **kwargs):
+        for messages in conversations:
+            for message in messages:
+                if message["role"] not in ("system", "user"):
+                    raise TemplateError(f"Unsupported role: {message['role']}")
+        return np.tile([1.0, 0.0], (len(conversations), 1))
+
+    engine._model = SimpleNamespace(encode=Mock(side_effect=encode))
+    return engine
+
+
+@pytest.mark.asyncio
+async def test_ovis_vl_invalid_role_only_fails_its_own_request(
+    api_client, ovis_vl_sentence_transformers
+):
+    engine = ovis_vl_sentence_transformers
+    bad, good = await _post_concurrently(
+        api_client, engine, [{"role": "assistant", "content": "bad"}, "valid text"]
+    )
+
+    assert (bad.status_code, good.status_code) == (400, 200), (bad.text, good.text)
+    assert "Unsupported role: assistant" in bad.json()["detail"]
+    assert good.json()["data"][0]["embedding"] == [1.0, 0.0]
+    attempts = engine._model.encode.call_args_list
+    assert [
+        [messages[0]["role"] for messages in call.args[0]] for call in attempts
+    ] == [["assistant", "user"], ["assistant"], ["user"]]
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_ovis_vl_usage_remains_unknown_after_batch_split(
+    api_client, ovis_vl_sentence_transformers
+):
+    engine = ovis_vl_sentence_transformers
+    short, longer = await _post_concurrently(
+        api_client,
+        engine,
+        ["short", ["a much longer sentence with more tokens", "another text"]],
+    )
+
+    engine._model.encode.assert_called_once()
+    assert len(engine._model.encode.call_args.args[0]) == 3
+    for response, size in ((short, 1), (longer, 2)):
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result["usage"] == {"prompt_tokens": -1, "total_tokens": -1}
+        assert [item["index"] for item in result["data"]] == list(range(size))
+
+
 def _openembed_test_image(size):
     image = io.BytesIO()
     Image.new("RGB", size, "red").save(image, format="PNG")

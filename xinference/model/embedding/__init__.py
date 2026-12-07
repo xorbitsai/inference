@@ -214,6 +214,7 @@ def _install(*, restore_custom: bool = True):
         VLLMNemotronEmbeddingModel,
     )
     from .sentence_transformers.core import SentenceTransformerEmbeddingModel
+    from .transformers.ovis_omni import OvisOmniEmbeddingModel
     from .vllm.core import VLLMEmbeddingModel
 
     extend_classes_once(
@@ -242,6 +243,7 @@ def _install(*, restore_custom: bool = True):
     SUPPORTED_ENGINES["transformers"] = [
         TransformersEmbeddingGemma2Model,
         TransformersNemotronEmbeddingModel,
+        OvisOmniEmbeddingModel,
     ]
 
     # Distribution-specific engines are appended after the built-ins.
