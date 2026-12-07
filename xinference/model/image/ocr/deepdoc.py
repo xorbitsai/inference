@@ -197,53 +197,6 @@ def _element_to_json(element: Dict[str, Any], image_scope: str) -> Dict[str, Any
     return result
 
 
-def _keep_window_heights_cumulative(parser: Any) -> None:
-    """Make windowed parsing return document-wide ``top``/``bottom``.
-
-    In deepdoc-lib 0.2.5's windowed mode every window renders with its own
-    ``page_cum_height`` starting at 0, and ``_to_global_boxes`` offsets
-    ``page_number`` and ``positions`` by the window's first page but not
-    ``top``/``bottom``. Elements after the first window would then sit at
-    window-relative heights. ``_to_global_boxes`` runs once per window,
-    right after that window is loaded, so the wrapper adds the heights of the
-    windows before it and then accumulates the current one. Releases whose
-    ``_to_global_boxes`` takes ``height_offset`` (xorbitsai/deepdoc-lib#25)
-    do this themselves and are left alone, as are parsers without windowing.
-    """
-    import inspect
-
-    to_global = getattr(parser, "_to_global_boxes", None)
-    parse = getattr(parser, "parse_into_bboxes", None)
-    if to_global is None or parse is None:
-        return
-    try:
-        if "height_offset" in inspect.signature(to_global).parameters:
-            return
-    except (TypeError, ValueError):
-        return
-
-    state = {"offset": 0.0}
-
-    def to_global_boxes(boxes, *args, **kwargs):
-        offset = state["offset"]
-        if offset:
-            for box in boxes:
-                for key in ("top", "bottom"):
-                    if isinstance(box.get(key), (int, float)):
-                        box[key] += offset
-        heights = getattr(parser, "page_cum_height", None)
-        if heights is not None and len(heights):
-            state["offset"] = offset + float(heights[-1])
-        return to_global(boxes, *args, **kwargs)
-
-    def parse_into_bboxes(*args, **kwargs):
-        state["offset"] = 0.0
-        return parse(*args, **kwargs)
-
-    parser._to_global_boxes = to_global_boxes
-    parser.parse_into_bboxes = parse_into_bboxes
-
-
 class DeepDocModel(OCRModel):
     """RAGFlow's DeepDoc ONNX models for document parsing.
 
@@ -367,14 +320,13 @@ class DeepDocModel(OCRModel):
 
         from deepdoc import PdfModelConfig, PdfParser
 
-        # deepdoc-lib 0.2.5 parses documents longer than
-        # PDF_PARSER_PAGE_BATCH_SIZE (default 50) in page windows. The
-        # whole-document pixel budget in ``xinference.api.pdf_ocr`` is sized
-        # for every page being rendered at once, so by default one window
-        # spans the page ceiling; the variable is read on each call. An
-        # operator may still set a smaller window to cap memory, and
-        # ``_keep_window_heights_cumulative`` keeps the coordinates
-        # document-wide in that case.
+        # deepdoc-lib parses documents longer than PDF_PARSER_PAGE_BATCH_SIZE
+        # (default 50) in page windows. The whole-document pixel budget in
+        # ``xinference.api.pdf_ocr`` is sized for every page being rendered at
+        # once, so by default one window spans the page ceiling; the variable
+        # is read on each call. An operator may still set a smaller window to
+        # cap memory: since 0.2.6 (xorbitsai/deepdoc-lib#25) ``top``/``bottom``
+        # stay document-wide across windows.
         from ....api.pdf_ocr import MAX_PDF_OCR_PAGES
 
         os.environ.setdefault("PDF_PARSER_PAGE_BATCH_SIZE", str(MAX_PDF_OCR_PAGES))
@@ -393,7 +345,6 @@ class DeepDocModel(OCRModel):
         parser.ocr = self._ocr
         parser.layouter = self._get_layout_recognizer()
         parser.tbl_det = self._get_table_recognizer()
-        _keep_window_heights_cumulative(parser)
         self._pdf_parser = parser
         return self._pdf_parser
         return parser

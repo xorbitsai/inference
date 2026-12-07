@@ -733,8 +733,8 @@ def test_transformers_optional_dependencies_are_scoped_and_mirrored(
 
     pin_entries = json.loads((out / "pins.json").read_text())
     pin_specs = {item["spec"] for item in pin_entries}
-    assert "deepdoc-lib[gpu]~=0.2.5" in pin_specs
-    assert "deepdoc-lib~=0.2.5" in pin_specs
+    assert "deepdoc-lib[gpu]~=0.2.6" in pin_specs
+    assert "deepdoc-lib~=0.2.6" in pin_specs
     assert all("has_cuda" not in spec for spec in pin_specs)
     assert 'decord==0.6.0 ; platform_machine == "x86_64"' in pin_specs
     assert 'decord2==3.4.0 ; platform_machine == "aarch64"' in pin_specs

@@ -45,7 +45,6 @@ from ..deepdoc import (  # noqa: E402
     MAX_PARSE_ZOOMIN,
     DeepDocModel,
     _element_to_json,
-    _keep_window_heights_cumulative,
     _parse_image_scope,
     parse_zoomin,
 )
@@ -409,10 +408,10 @@ class TestParserFaultsAreServerErrors:
 
 
 class TestWholeDocumentWindow:
-    """deepdoc-lib 0.2.5 splits documents longer than
-    ``PDF_PARSER_PAGE_BATCH_SIZE`` into page windows whose ``top``/``bottom``
-    are not offset by the earlier windows' height, so the model keeps one
-    window that spans the page ceiling."""
+    """deepdoc-lib splits documents longer than ``PDF_PARSER_PAGE_BATCH_SIZE``
+    into page windows. The pixel budget is sized for the whole document, so
+    the model keeps one window that spans the page ceiling unless an operator
+    sets the variable."""
 
     @staticmethod
     def _build_parser(monkeypatch):
@@ -455,109 +454,3 @@ class TestWholeDocumentWindow:
         monkeypatch.setenv("PDF_PARSER_PAGE_BATCH_SIZE", "500")
         self._build_parser(monkeypatch)
         assert os.environ["PDF_PARSER_PAGE_BATCH_SIZE"] == "500"
-
-
-class FakeWindowedParser:
-    """Mirrors deepdoc-lib 0.2.5's windowed ``parse_into_bboxes``: each window
-    restarts ``page_cum_height`` at 0, and ``_to_global_boxes`` offsets page
-    numbers and positions but not ``top``/``bottom``."""
-
-    PAGE_HEIGHT = 100.0
-
-    def __init__(self, pages):
-        self.pages = pages
-        self.page_from = 0
-        self.page_cum_height = [0]
-        self.boxes = []
-        self.page_images = []
-        self.page_chars = []
-        self.pdf = None
-
-    def _load(self, page_from, page_to):
-        self.page_from = page_from
-        self.page_cum_height = np.cumsum(
-            [0.0] + [self.PAGE_HEIGHT] * (page_to - page_from)
-        )
-
-    def _window(self):
-        return [
-            {
-                "page_number": i + 1,
-                "layout_type": "text",
-                "text": f"page {self.page_from + i + 1}",
-                "top": self.page_cum_height[i] + 10.0,
-                "bottom": self.page_cum_height[i] + 20.0,
-                "positions": [[i + 1, 0, 1, 10, 20]],
-            }
-            for i in range(len(self.page_cum_height) - 1)
-        ]
-
-    def _to_global_boxes(self, boxes):
-        if self.page_from <= 0:
-            return boxes
-        for box in boxes:
-            box["page_number"] += self.page_from
-            box["positions"] = [
-                [p[0] + self.page_from, *p[1:]] for p in box["positions"]
-            ]
-        return boxes
-
-    def parse_into_bboxes(self, fnm, zoomin=3):
-        import os
-
-        batch = int(os.getenv("PDF_PARSER_PAGE_BATCH_SIZE", "50"))
-        if self.pages <= batch:
-            self._load(0, self.pages)
-            return self._window()
-        boxes = []
-        for start in range(0, self.pages, batch):
-            self._load(start, min(start + batch, self.pages))
-            boxes.extend(self._to_global_boxes(self._window()))
-        return boxes
-
-
-class TestWindowedCoordinatesStayDocumentWide:
-    """An operator may set a window smaller than the document; ``top`` and
-    ``bottom`` must still include the height of every preceding window."""
-
-    def _page(self, elements, page):
-        return next(e for e in elements if e["metadata"]["page_number"] == page)
-
-    def test_crossing_an_explicit_window_boundary(self, monkeypatch):
-        monkeypatch.setenv("PDF_PARSER_PAGE_BATCH_SIZE", "50")
-        parser = FakeWindowedParser(pages=51)
-        _keep_window_heights_cumulative(parser)
-        model = make_model(parser)
-
-        elements = model.ocr(b"%PDF", task="parse")["elements"]
-        page_51 = self._page(elements, 51)["metadata"]
-        # 50 pages of height 100 precede page 51.
-        assert page_51["top"] == 5010.0
-        assert page_51["bottom"] == 5020.0
-        assert page_51["positions"] == [[51, 0, 1, 10, 20]]
-
-        # The offset restarts with every document on the cached parser.
-        again = model.ocr(b"%PDF", task="parse")["elements"]
-        assert again == elements
-
-    def test_windowed_and_single_window_agree(self, monkeypatch):
-        monkeypatch.setenv("PDF_PARSER_PAGE_BATCH_SIZE", "7")
-        windowed = FakeWindowedParser(pages=23)
-        _keep_window_heights_cumulative(windowed)
-        monkeypatch.setenv("PDF_PARSER_PAGE_BATCH_SIZE", "7")
-        windowed_elements = make_model(windowed).ocr(b"%PDF", task="parse")
-
-        monkeypatch.setenv("PDF_PARSER_PAGE_BATCH_SIZE", "200")
-        single = FakeWindowedParser(pages=23)
-        _keep_window_heights_cumulative(single)
-        assert make_model(single).ocr(b"%PDF", task="parse") == windowed_elements
-
-    def test_releases_that_offset_heights_are_left_alone(self):
-        class FixedParser(FakeWindowedParser):
-            def _to_global_boxes(self, boxes, height_offset=0.0):
-                return boxes
-
-        parser = FixedParser(pages=3)
-        before = (parser._to_global_boxes, parser.parse_into_bboxes)
-        _keep_window_heights_cumulative(parser)
-        assert (parser._to_global_boxes, parser.parse_into_bboxes) == before

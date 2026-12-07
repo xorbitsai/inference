@@ -65,8 +65,8 @@ def test_deepdoc_uses_standard_device_scheduling():
 @pytest.mark.parametrize(
     ("has_cuda", "expected", "unexpected"),
     [
-        (True, "deepdoc-lib[gpu]~=0.2.5", "deepdoc-lib~=0.2.5"),
-        (False, "deepdoc-lib~=0.2.5", "deepdoc-lib[gpu]~=0.2.5"),
+        (True, "deepdoc-lib[gpu]~=0.2.6", "deepdoc-lib~=0.2.6"),
+        (False, "deepdoc-lib~=0.2.6", "deepdoc-lib[gpu]~=0.2.6"),
     ],
 )
 def test_deepdoc_virtualenv_selects_runtime_package(
@@ -109,8 +109,8 @@ def test_deepdoc_gpu_repairs_onnxruntime_namespace(monkeypatch):
         manager,
         VirtualEnvSettings(
             packages=[
-                "deepdoc-lib[gpu]~=0.2.5 ; has_cuda",
-                "deepdoc-lib~=0.2.5 ; not has_cuda",
+                "deepdoc-lib[gpu]~=0.2.6 ; has_cuda",
+                "deepdoc-lib~=0.2.6 ; not has_cuda",
                 "transformers<5",
             ],
             inherit_pip_config=False,
