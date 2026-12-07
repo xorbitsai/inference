@@ -2364,7 +2364,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             raise ValueError(
                 "The model UID is invalid. Please specify the model UID by "
                 "0 < length <= 100, not ending with the reserved replica "
-                "suffix '-rep<number>'."
+                "suffix '-rep<number>', not equal to '.' or '..', and without '/'."
             )
 
         async with self._autostart_store_lock:
@@ -4037,7 +4037,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         if not is_valid_model_uid(cache_uid):
             raise ValueError(
                 "The cache UID is invalid. Please specify a non-empty UID with "
-                "at most 100 characters and no reserved replica suffix."
+                "at most 100 characters, no reserved replica suffix, and no '/'. "
+                "The cache UID cannot be '.' or '..'."
             )
 
         is_local_deployment = self.is_local_deployment()
@@ -4421,7 +4422,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             raise ValueError(
                 "The model UID is invalid. Please specify the model UID by "
                 "0 < length <= 100, not ending with the reserved replica "
-                "suffix '-rep<number>'."
+                "suffix '-rep<number>', not equal to '.' or '..', and without '/'."
             )
         service_address = None
 
@@ -5725,7 +5726,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             raise ValueError(
                 "The model UID is invalid. Please specify the model UID by "
                 "0 < length <= 100, not ending with the reserved replica "
-                "suffix '-rep<number>'."
+                "suffix '-rep<number>', not equal to '.' or '..', and without '/'."
             )
 
         if request_limits is not None and request_limits < 0:

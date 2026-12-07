@@ -263,6 +263,31 @@ afterEach(async () => {
   Date.now = originalDateNow;
 });
 
+it('uses the encoded submitted UID for launch polling and cancellation', async () => {
+  const paths: string[] = [];
+  const get = request.get;
+  const post = request.post;
+  request.get = ((url, ...args) => {
+    if (url.startsWith('/v1/models/')) paths.push(url);
+    return get(url, ...args);
+  }) as typeof request.get;
+  request.post = ((url, ...args) => {
+    if (url.endsWith('/cancel')) paths.push(url);
+    return post(url, ...args);
+  }) as typeof request.post;
+
+  await act(async () => form.setFieldsValue({ model_uid: 'qwen3.5#1' }));
+  await deploy();
+  await tick();
+  await stop();
+
+  assert.deepEqual(paths, [
+    '/v1/models/qwen3.5%231/progress',
+    '/v1/models/qwen3.5%231/replicas',
+    '/v1/models/qwen3.5%231/cancel',
+  ]);
+});
+
 it('shows replica progress without an overall launch bar', async () => {
   await act(async () => {
     Array.from(document.querySelectorAll('label'))

@@ -148,7 +148,10 @@ it('shows the loaded value as the primary context and shares it with chat', asyn
       loaded: true,
     });
   }
-  mockModule('next/navigation', { useRouter: () => ({ back() {} }) });
+  mockModule('next/navigation', {
+    useRouter: () => ({ back() {} }),
+    usePathname: () => '/running-model/qwen3.5%231',
+  });
   mockModule('@/components/ui/page-container', {
     default: ({ children }: { children: React.ReactNode }) => <main>{children}</main>,
   });
@@ -167,14 +170,17 @@ it('shows the loaded value as the primary context and shares it with chat', asyn
       return null;
     },
   });
-  const RunningModelDetail = require('../index').default as typeof import('../index').default;
+  const { default: RunningModelDetailPage } =
+    require('@/app/running-model/[modelUid]/page-client') as typeof import('@/app/running-model/[modelUid]/page-client');
   let loadedLength = 33604;
   let calls = 0;
   request.get = async <T,>(url: string) => {
     if (url.endsWith('/runtime')) {
+      assert.equal(url, '/v1/models/qwen3.5%231/runtime');
       calls += 1;
       return { runtime_context_length: loadedLength, replicas: [] } as T;
     }
+    assert.equal(url, '/v1/models/qwen3.5%231');
     return {
       model_type: 'LLM',
       model_name: 'qwen3',
@@ -183,7 +189,7 @@ it('shows the loaded value as the primary context and shares it with chat', asyn
       model_engine: 'MLX',
     } as T;
   };
-  await act(async () => root.render(<RunningModelDetail modelUid="qwen3" />));
+  await act(async () => root.render(<RunningModelDetailPage />));
   assert.equal(calls, 1);
   assert.match(host.textContent!, /runtimeContextLength33604/);
   assert.match(host.textContent!, /registeredContextLength: 40960/);

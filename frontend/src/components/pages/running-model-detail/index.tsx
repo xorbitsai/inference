@@ -189,7 +189,7 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
 
     setLoading(true);
     request
-      .get<RunningModelDetailType>(`/v1/models/${modelUid}`)
+      .get<RunningModelDetailType>(`/v1/models/${encodeURIComponent(modelUid)}`)
       .then((res) => {
         const newModelDetail = transformRunningModelDetail(res) as RunningModelDetailType;
         setSelectAbility(getDefaultModelAbility(newModelDetail.model_ability));

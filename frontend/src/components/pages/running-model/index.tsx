@@ -747,7 +747,10 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
                 variant="outline"
                 size="icon"
                 aria-label={t('runningModels.detail.modelDetails')}
-                onClick={() => activeModel?.id && router.push(`/running-model/${activeModel.id}`)}
+                onClick={() =>
+                  activeModel?.id &&
+                  router.push(`/running-model/${encodeURIComponent(activeModel.id)}`)
+                }
                 className="h-8 text-muted-foreground"
               >
                 <MessageCircleMore />
