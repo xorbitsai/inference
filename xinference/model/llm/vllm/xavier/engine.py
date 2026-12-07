@@ -254,6 +254,8 @@ class XavierEngine:
             and hasattr(engine_args, "max_num_inflight_kv_loads")
             and engine_args.max_num_inflight_kv_loads is None
         ):
+            # Bound the overlap to one load by default. vLLM can hold later
+            # async-eligible requests behind a capacity-blocked queue head.
             engine_args.max_num_inflight_kv_loads = 1
         if xavier_config.get("enforce_eager", recurrent) and not getattr(
             engine_args, "enforce_eager", False

@@ -28,6 +28,7 @@ from ..utils import get_vllm_config_hash
 from .cache_lifecycle import order_free_session_blocks
 from .v1_connector import (
     _PREFETCH_LOOKUP_INTERVAL,
+    _PREFETCH_LOOKUP_TIMEOUT,
     XavierConnector,
     XavierConnectorMetadata,
     XavierLoadRequest,
@@ -150,15 +151,18 @@ class XavierHybridGPUConnector(XavierConnector):
             return self._find_gpu_prefix(request, num_computed_tokens, can_lookup)
 
         if can_lookup and request_id in self._prefetch_lookups:
-            completed = self._poll_prefetch_lookup(
+            ready, result = self._poll_prefetch_lookup(
                 request_id, num_computed_tokens, lookup
             )
-            if completed is None:
+            if not ready:
                 return None, False
-            result = completed.result()
         else:
             self._cancel_prefetch_lookup(request_id)
-            result = self._call(self._run_prefetch_lookup(request_id, lookup))
+            result = self._call(
+                self._run_prefetch_lookup(
+                    request_id, lookup, timeout=_PREFETCH_LOOKUP_TIMEOUT
+                )
+            )
         offer, phases = result or (None, None)
         self._session_admissions.add(request_id)
         if phases is not None:

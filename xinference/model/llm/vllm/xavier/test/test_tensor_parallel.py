@@ -133,7 +133,7 @@ def test_shard_prefetch_metadata_follows_scheduler_allocation(
         scheduler._query_remote_blocks.assert_awaited_once()
         assert not scheduler._requests_need_load
         release_lookup.set()
-        _, lookup = scheduler._pending_prefetch_lookups[request.request_id]
+        lookup = scheduler._pending_prefetch_lookups[request.request_id].task
         scheduler._call(lookup)
         assert scheduler.get_num_new_matched_tokens(request, 0) == (16, True)
         assert scheduler.get_num_new_matched_tokens(request, 0) == (16, True)
@@ -168,7 +168,132 @@ def test_shard_prefetch_metadata_follows_scheduler_allocation(
         assert load.local_transfers_by_group == {0: {1: {3: 7}}}
         assert not scheduler._leased_requests
         assert scheduler.get_num_new_matched_tokens(request, 0) == (0, False)
+        # vLLM increments this counter when it requeues a preempted request.
+        request.num_preemptions = 1
+        assert scheduler.may_load_async(request)
+        assert scheduler.get_num_new_matched_tokens(request, 0) == (16, True)
+        assert scheduler._query_remote_blocks.await_count == 2
         release.assert_not_awaited()
+    finally:
+        scheduler.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("tp_size", "limit", "options"),
+    [
+        (1, 1, {"gpu_cache_bytes": 1024}),
+        (2, None, {"cache_backend": {"name": "lmcache"}}),
+        (2, 0, {"cache_backend": {"name": "lmcache"}}),
+        (2, 1, {}),
+    ],
+)
+def test_shard_prefetch_requires_supported_scheduler_and_backend(
+    connector_module, shared_config, tp_size, limit, options
+):
+    shared_config.parallel_config.tensor_parallel_size = tp_size
+    if limit is not None:
+        shared_config.scheduler_config = SimpleNamespace(
+            max_num_inflight_kv_loads=limit
+        )
+    shared_config.kv_transfer_config.get_from_extra_config = lambda *a: {
+        "role": "hybrid",
+        **options,
+    }
+    scheduler = connector_module.XavierConnector(
+        shared_config, None, _groups((["layer"], _spec()))
+    )
+    try:
+        assert not scheduler._prefetch_shards
+        assert not scheduler.may_load_async(SimpleNamespace(kv_transfer_params=None))
+    finally:
+        scheduler.shutdown()
+
+
+def test_tracker_lookup_cap_counts_only_pending_tasks(
+    connector, connector_module, monkeypatch
+):
+    monkeypatch.setattr(connector_module, "_MAX_PENDING_PREFETCH_LOOKUPS", 1)
+    hold = asyncio.Event()
+
+    async def delayed_lookup():
+        await hold.wait()
+        return "hit"
+
+    async def immediate_miss():
+        return None
+
+    assert connector._poll_prefetch_lookup("delayed", 0, delayed_lookup) == (
+        False,
+        None,
+    )
+    assert connector._poll_prefetch_lookup("cold", 0, immediate_miss) == (False, None)
+    hold.set()
+    connector._call(asyncio.sleep(0))
+    assert connector._poll_prefetch_lookup("cold", 0, immediate_miss) == (True, None)
+    assert connector._poll_prefetch_lookup("delayed", 0, immediate_miss) == (
+        True,
+        "hit",
+    )
+
+
+def test_tracker_lookup_times_out_after_poll_budget(
+    connector, connector_module, monkeypatch
+):
+    monkeypatch.setattr(connector_module, "_MAX_PREFETCH_LOOKUP_POLLS", 3)
+    hold = asyncio.Event()
+
+    assert connector._poll_prefetch_lookup("r", 0, hold.wait) == (False, None)
+    task = connector._pending_prefetch_lookups["r"].task
+    clock = connector._loop.time
+    monkeypatch.setattr(connector._loop, "time", lambda: clock() + 10)
+    assert connector._poll_prefetch_lookup("r", 0, hold.wait) == (False, None)
+    assert connector._poll_prefetch_lookup("r", 0, hold.wait) == (True, None)
+    assert not connector._pending_prefetch_lookups
+    with pytest.raises(asyncio.CancelledError):
+        connector._call(task)
+
+
+def test_shard_lookup_is_replaced_refreshed_and_cancelled(
+    connector_module, prefetch_config, monkeypatch
+):
+    scheduler = connector_module.XavierConnector(
+        prefetch_config, None, _groups((["layer"], _spec()))
+    )
+    clock = Mock(return_value=10)
+    monkeypatch.setattr(connector_module, "time", SimpleNamespace(monotonic=clock))
+    hold = asyncio.Event()
+
+    async def query(request_id, hashes):
+        if hashes[0][1] == 0:
+            await hold.wait()
+        return {1: {(key, 100 + position, position) for key, position in hashes}}
+
+    scheduler._query_remote_blocks = AsyncMock(side_effect=query)
+    request = SimpleNamespace(
+        request_id="r",
+        prompt_token_ids=list(range(33)),
+        num_prompt_tokens=33,
+        num_computed_tokens=0,
+    )
+    try:
+        assert scheduler.get_num_new_matched_tokens(request, 0) == (None, False)
+        task = scheduler._pending_prefetch_lookups["r"].task
+        assert scheduler.get_num_new_matched_tokens(request, 16) == (16, True)
+        assert task.cancelled()
+        assert scheduler.get_num_new_matched_tokens(request, 16) == (16, True)
+        assert scheduler._query_remote_blocks.await_count == 2
+        clock.return_value += 1
+        assert scheduler.get_num_new_matched_tokens(request, 16) == (16, True)
+        assert scheduler._query_remote_blocks.await_count == 3
+
+        assert scheduler.get_num_new_matched_tokens(request, 0) == (None, False)
+        task = scheduler._pending_prefetch_lookups["r"].task
+        scheduler.request_finished(request, [])
+        with pytest.raises(asyncio.CancelledError):
+            scheduler._call(task)
+        assert not scheduler._requests_need_load
+        assert not scheduler._pending_prefetch_lookups
+        assert not scheduler._shard_prefetch_lookups
     finally:
         scheduler.shutdown()
 
@@ -237,6 +362,27 @@ def test_shard_prefetch_reports_completion_after_its_lease_is_released(
         allow_load.set()
         allow_release.set()
         worker.shutdown()
+
+
+def test_shutdown_keeps_local_read_open_until_prefetch_drains(
+    connector, connector_module
+):
+    local_read = connector._local_read = Mock()
+    unblock = asyncio.Event()
+    loaded = Mock()
+
+    async def prefetch(request):
+        await unblock.wait()
+        local_read.close.assert_not_called()
+        loaded(request)
+
+    connector._prefetch_shard = prefetch
+    request = connector_module.XavierLoadRequest("r", {}, prefetch_shards=True)
+    connector._call(connector._submit_shard_prefetches([request]))
+    connector._loop.call_soon(unblock.set)
+    connector.shutdown()
+    loaded.assert_called_once_with(request)
+    local_read.close.assert_called_once()
 
 
 def test_multimodal_requires_shared_snapshots(connector_module, shared_config):

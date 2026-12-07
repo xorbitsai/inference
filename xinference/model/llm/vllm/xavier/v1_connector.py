@@ -97,6 +97,8 @@ _PREFETCH_LOOKUP_INTERVAL = 0.1
 _PREFETCH_LOOKUP_TIMEOUT = 0.5
 # vLLM's load budget applies after discovery. Limit concurrent tracker probes.
 _MAX_PENDING_PREFETCH_LOOKUPS = 4
+# The scheduler pumps the actor loop. Long model steps do not use this budget.
+_MAX_PREFETCH_LOOKUP_POLLS = 512
 # Suffix that qualifies a layer name with the TP rank owning that shard.
 _TP_SHARD_SEPARATOR = "@tp"
 
@@ -168,6 +170,13 @@ class _PrefetchLookup:
     local_tokens: int
     external_tokens: int
     retry_at: float
+
+
+@dataclass
+class _PendingPrefetchLookup:
+    local_tokens: int
+    task: asyncio.Task[Any]
+    polls: int = 0
 
 
 def _can_read_prefix(request: "Request") -> bool:
@@ -404,9 +413,9 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         self._requests_need_load: Dict[str, XavierLoadRequest] = {}
         self._leased_requests: Dict[str, XavierLoadRequest] = {}
         self._gpu_load_jobs: Dict[asyncio.Task, List[str]] = {}
-        self._pending_prefetch_lookups: dict[str, tuple[int, asyncio.Task[Any]]] = {}
+        self._pending_prefetch_lookups: dict[str, _PendingPrefetchLookup] = {}
         self._shard_prefetch_lookups: dict[str, _PrefetchLookup] = {}
-        self._shard_prefetch_attempted: set[str] = set()
+        self._shard_prefetch_attempted: dict[str, int] = {}
         self._failed_shard_loads: set[str] = set()
         self._shard_prefetch_stream: Optional[torch.cuda.Stream] = None
         self._direct_sends: set[str] = set()
@@ -451,21 +460,28 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         for request_id in list(getattr(self, "_pending_prefetch_lookups", ())):
             self._cancel_prefetch_lookup(request_id)
         XavierConnector._close_shard_stage(self)
-        local_read = getattr(self, "_local_read", None)
-        if local_read is not None:
-            local_read.close()
-            self._local_read = None
         directory = getattr(self, "_local_directory", None)
         if directory is not None:
             directory.close()
             self._local_directory = None
-        if self._loop is None:
-            arena = getattr(self, "_gpu_export_arena", None)
-            if arena is not None:
-                arena.close()
-                self._gpu_export_arena = None
-            return
         try:
+            if self._loop is None:
+                arena = getattr(self, "_gpu_export_arena", None)
+                if arena is not None:
+                    arena.close()
+                    self._gpu_export_arena = None
+                return
+            if getattr(self, "_gpu_load_jobs", None):
+                results = self._call(
+                    asyncio.gather(*self._gpu_load_jobs, return_exceptions=True)
+                )
+                for result in results:
+                    if isinstance(result, BaseException):
+                        logger.warning(
+                            "Xavier GPU load failed during shutdown",
+                            exc_info=(type(result), result, result.__traceback__),
+                        )
+                self._gpu_load_jobs.clear()
             if getattr(self, "_ipc_export_jobs", None):
                 try:
                     self._poll_ipc_exports(wait=True)
@@ -485,17 +501,6 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 finally:
                     arena.close()
                     self._gpu_export_arena = None
-            if getattr(self, "_gpu_load_jobs", None):
-                results = self._call(
-                    asyncio.gather(*self._gpu_load_jobs, return_exceptions=True)
-                )
-                for result in results:
-                    if isinstance(result, BaseException):
-                        logger.warning(
-                            "Xavier GPU load failed during shutdown",
-                            exc_info=(type(result), result, result.__traceback__),
-                        )
-                self._gpu_load_jobs.clear()
             if getattr(self, "_gpu_cache_mapped", False):
                 try:
                     self._call(self._transfer_ref.close_gpu_caches_v1())
@@ -506,9 +511,16 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                     )
         finally:
             try:
-                release_actor_loop(self._loop)
+                local_read = getattr(self, "_local_read", None)
+                if local_read is not None:
+                    local_read.close()
+                    self._local_read = None
             finally:
-                self._loop = None
+                if self._loop is not None:
+                    try:
+                        release_actor_loop(self._loop)
+                    finally:
+                        self._loop = None
 
     def start_load_kv(self, forward_context: "ForwardContext", **kwargs: Any) -> None:
         # Packing may overlap logits/sampling on the model stream. Before the
@@ -916,10 +928,15 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         return (
             self._is_consumer
             and request.num_computed_tokens == 0
-            and request.request_id not in self._shard_prefetch_attempted
+            and not self._has_shard_prefetch_attempt(request)
             and not getattr(request, "resumable", False)
             and _can_read_prefix(request)
             and request.num_prompt_tokens > self._block_size
+        )
+
+    def _has_shard_prefetch_attempt(self, request: "Request") -> bool:
+        return self._shard_prefetch_attempted.get(request.request_id) == getattr(
+            request, "num_preemptions", 0
         )
 
     def get_num_new_matched_tokens(
@@ -1060,9 +1077,8 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             return tokens - num_computed_tokens, True
         prefetch_shards = False
         if getattr(self, "_prefetch_shards", False):
-            if (
-                not _can_read_prefix(request)
-                or request.request_id in self._shard_prefetch_attempted
+            if not _can_read_prefix(request) or self._has_shard_prefetch_attempt(
+                request
             ):
                 self._cancel_prefetch_lookup(request.request_id)
                 self._shard_prefetch_lookups.pop(request.request_id, None)
@@ -1108,12 +1124,11 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             return self._find_snapshot_prefix(request, num_computed_tokens, mm_keys)
 
         if prefetch_shards:
-            completed = self._poll_prefetch_lookup(
+            ready, match = self._poll_prefetch_lookup(
                 request.request_id, num_computed_tokens, lookup
             )
-            if completed is None:
+            if not ready:
                 return None, False
-            match = completed.result()
         else:
             self._cancel_prefetch_lookup(request.request_id)
             match = self._call(lookup())
@@ -1299,7 +1314,9 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             prefetch_shards=load_request.prefetch_shards,
         )
         if load_request.prefetch_shards:
-            self._shard_prefetch_attempted.add(request.request_id)
+            self._shard_prefetch_attempted[request.request_id] = getattr(
+                request, "num_preemptions", 0
+            )
         if self._direct_handoff and not load_request.lease.startswith("history:"):
             request.kv_transfer_params["do_remote_prefill"] = False
         logger.debug(
@@ -1441,7 +1458,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         self._chunked_prefill.pop(request.request_id, None)
         if getattr(self, "_prefetch_shards", False):
             self._cancel_prefetch_lookup(request.request_id)
-            self._shard_prefetch_attempted.discard(request.request_id)
+            self._shard_prefetch_attempted.pop(request.request_id, None)
             self._shard_prefetch_lookups.pop(request.request_id, None)
         pending = self._requests_need_load.get(request.request_id)
         if (
@@ -1551,10 +1568,16 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         return ()
 
     async def _run_prefetch_lookup(
-        self, request_id: str, lookup: Callable[[], Awaitable[Any]]
+        self,
+        request_id: str,
+        lookup: Callable[[], Awaitable[Any]],
+        *,
+        timeout: float | None = None,
     ) -> Any:
         try:
-            return await asyncio.wait_for(lookup(), _PREFETCH_LOOKUP_TIMEOUT)
+            if timeout is None:
+                return await lookup()
+            return await asyncio.wait_for(lookup(), timeout)
         except Exception:
             logger.debug(
                 "Xavier prefix lookup unavailable for %s", request_id, exc_info=True
@@ -1563,36 +1586,47 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
 
     def _poll_prefetch_lookup(
         self, request_id: str, local_tokens: int, lookup: Callable[[], Awaitable[Any]]
-    ) -> asyncio.Task[Any] | None:
+    ) -> tuple[bool, Any]:
         # Advance the actor loop without waiting for the tracker on the engine
         # scheduling path. vLLM can schedule other requests until this is ready.
         pending = self._pending_prefetch_lookups.get(request_id)
-        if pending is not None:
-            tokens, task = pending
-            if tokens == local_tokens:
-                if not task.done():
-                    self._call(asyncio.sleep(0))
-                if task.done():
-                    del self._pending_prefetch_lookups[request_id]
-                    return task
-                return None
+        if pending is not None and pending.local_tokens != local_tokens:
             self._cancel_prefetch_lookup(request_id)
-        if len(self._pending_prefetch_lookups) < _MAX_PENDING_PREFETCH_LOOKUPS:
+            pending = None
+        if pending is None:
+            if (
+                sum(
+                    not entry.task.done()
+                    for entry in self._pending_prefetch_lookups.values()
+                )
+                >= _MAX_PENDING_PREFETCH_LOOKUPS
+            ):
+                return False, None
 
             async def start() -> asyncio.Task[Any]:
                 return asyncio.create_task(
                     self._run_prefetch_lookup(request_id, lookup)
                 )
 
-            self._pending_prefetch_lookups[request_id] = local_tokens, self._call(
-                start()
-            )
-        return None
+            pending = _PendingPrefetchLookup(local_tokens, self._call(start()))
+            self._pending_prefetch_lookups[request_id] = pending
+        elif not pending.task.done():
+            self._call(asyncio.sleep(0))
+
+        if pending.task.done():
+            del self._pending_prefetch_lookups[request_id]
+            return True, pending.task.result()
+        pending.polls += 1
+        if pending.polls >= _MAX_PREFETCH_LOOKUP_POLLS:
+            self._cancel_prefetch_lookup(request_id)
+            logger.debug("Xavier prefix lookup timed out for %s", request_id)
+            return True, None
+        return False, None
 
     def _cancel_prefetch_lookup(self, request_id: str) -> None:
         pending = getattr(self, "_pending_prefetch_lookups", {}).pop(request_id, None)
         if pending is not None:
-            pending[1].cancel()
+            pending.task.cancel()
 
     def _call(self, coro):
         # vLLM creates the KV connector inside EngineCore after CUDA/JIT

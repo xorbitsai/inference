@@ -121,10 +121,11 @@ def _request(session="agent", request_id="request", tokens=33):
 
 
 def _finish_lookup(connector, request, local_tokens):
-    assert connector.get_num_new_matched_tokens(request, local_tokens) == (None, False)
-    _, task = connector._pending_prefetch_lookups[request.request_id]
-    connector._call(task)
-    return connector.get_num_new_matched_tokens(request, local_tokens)
+    result = connector.get_num_new_matched_tokens(request, local_tokens)
+    if result[0] is None:
+        connector._call(connector._pending_prefetch_lookups[request.request_id].task)
+        result = connector.get_num_new_matched_tokens(request, local_tokens)
+    return result
 
 
 @pytest.mark.parametrize(
@@ -184,7 +185,7 @@ def test_prefetch_reuses_pending_probes_and_refreshes_after_expiry(
 def test_prefetch_refreshes_when_local_match_changes_and_clears_on_allocation(
     hybrid, monkeypatch
 ):
-    module, connector, tracker, _, _ = hybrid
+    module, connector, tracker, rpc, _ = hybrid
     monkeypatch.setattr(module, "monotonic", lambda: 10)
     request = _request()
     request.num_computed_tokens = 0
@@ -192,7 +193,14 @@ def test_prefetch_refreshes_when_local_match_changes_and_clears_on_allocation(
     assert connector.may_load_async(request)
     assert _finish_lookup(connector, request, 0) == (32, True)
     # A local match can disappear while the replacement lookup is pending.
+    original_lookup = rpc.query_gpu_prefix.side_effect
+
+    async def wait_for_tracker(*args, **kwargs):
+        await asyncio.Event().wait()
+
+    rpc.query_gpu_prefix.side_effect = wait_for_tracker
     assert connector.get_num_new_matched_tokens(request, 16) == (None, False)
+    rpc.query_gpu_prefix.side_effect = original_lookup
     assert _finish_lookup(connector, request, 0) == (32, True)
     assert _finish_lookup(connector, request, 16) == (16, True)
 
@@ -225,14 +233,14 @@ def test_pending_gpu_prefix_lookup_can_be_replaced_or_aborted(hybrid):
     request.num_computed_tokens = 0
     assert connector.may_load_async(request)
     assert connector.get_num_new_matched_tokens(request, 0) == (None, False)
-    _, before_local_hit = connector._pending_prefetch_lookups[request.request_id]
+    before_local_hit = connector._pending_prefetch_lookups[request.request_id].task
     for _ in range(3):
         assert connector.get_num_new_matched_tokens(request, 0) == (None, False)
     rpc.query_gpu_prefix.assert_awaited_once()
     assert not connector._requests_need_load
 
     assert connector.get_num_new_matched_tokens(request, 16) == (None, False)
-    _, after_local_hit = connector._pending_prefetch_lookups[request.request_id]
+    after_local_hit = connector._pending_prefetch_lookups[request.request_id].task
     with pytest.raises(asyncio.CancelledError):
         connector._call(before_local_hit)
     assert not after_local_hit.done()
