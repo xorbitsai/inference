@@ -1842,7 +1842,7 @@ class AsyncClient:
     async def get_model_runtime_info(self, model_uid: str) -> Dict[str, Any]:
         """Return runtime_context_length (tokens, or None) and per-replica limits."""
         await self._ensure_initialized()
-        url = self.base_url + _model_instance_path(model_uid, "/runtime")
+        url = f"{self.base_url}/v1/models/{quote(model_uid, safe='')}/runtime"
         response = await self.session.get(url, headers=self._headers)
         if response.status != 200:
             raise RuntimeError(
@@ -1999,7 +1999,7 @@ class AsyncClient:
             Report failure to get the wanted model with given model_uid. Provide details of failure through error message.
         """
         await self._ensure_initialized()
-        url = self.base_url + _model_instance_path(model_uid, "/progress")
+        url = f"{self.base_url}/v1/models/{quote(model_uid, safe='')}/progress"
 
         response = await self.session.get(url, headers=self._headers)
         if response.status != 200:

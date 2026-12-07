@@ -21,7 +21,16 @@ def register_routes(api: "RESTfulAPI") -> None:
         router.add_api_route(path, endpoint, **kwargs)
         # Keep the legacy paths and offer an unambiguous lookup by query UID.
         suffix = path.split("}", 1)[1]
-        router.add_api_route(f"/v1/model-instances{suffix}", endpoint, **kwargs)
+        router.add_api_route(
+            f"/v1/model-instances{suffix}",
+            endpoint,
+            description=(
+                "Pass the full instance UID in the model_uid query parameter. "
+                "For example, use model_uid=team%2Fqwen3.5 for team/qwen3.5. "
+                "This route requires a server that supports /v1/model-instances."
+            ),
+            **kwargs,
+        )
 
     # --- must be registered before /v1/models/{model_uid} to avoid conflicts ---
     router.add_api_route(
@@ -166,11 +175,22 @@ def register_routes(api: "RESTfulAPI") -> None:
         upsert_autostart_model_handler,
         methods=["POST"],
     )
+    autostart_write = [Security(auth, scopes=["models:write"])] if is_auth else None
     router.add_api_route(
         "/v1/autostart/models/{model_uid:path}",
         api.remove_autostart_model,
         methods=["DELETE"],
-        dependencies=([Security(auth, scopes=["models:write"])] if is_auth else None),
+        dependencies=autostart_write,
+    )
+    router.add_api_route(
+        "/v1/autostart/models",
+        api.remove_autostart_model,
+        methods=["DELETE"],
+        dependencies=autostart_write,
+        description=(
+            "Remove an Autostart entry by its exact stored UID. Use the query "
+            "parameter to remove legacy entries with a UID of '.' or '..'."
+        ),
     )
 
     # --- CRUD on running models ---

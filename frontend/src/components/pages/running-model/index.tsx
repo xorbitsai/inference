@@ -1,6 +1,6 @@
 'use client';
 
-import { modelInstanceUrl } from '@/lib/model-instance-url';
+import { modelInstanceUrl, runningModelDetailHref } from '@/lib/model-instance-url';
 import { isAxiosError } from 'axios';
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -749,12 +749,7 @@ const RunningModel = ({ modelUid }: { modelUid?: string }) => {
                 size="icon"
                 aria-label={t('runningModels.detail.modelDetails')}
                 onClick={() =>
-                  activeModel?.id &&
-                  router.push(
-                    activeModel.id.includes('/')
-                      ? `/running-model/__shell__?model_uid=${encodeURIComponent(activeModel.id)}`
-                      : `/running-model/${encodeURIComponent(activeModel.id)}`
-                  )
+                  activeModel?.id && router.push(runningModelDetailHref(activeModel.id))
                 }
                 className="h-8 text-muted-foreground"
               >
