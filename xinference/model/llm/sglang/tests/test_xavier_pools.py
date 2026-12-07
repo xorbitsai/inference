@@ -7,6 +7,7 @@ import enum
 import importlib.util
 import json
 import sys
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -346,13 +347,91 @@ def test_pool_store_budget_keeps_chain_heads():
 
 
 @pytest.mark.asyncio
-async def test_lmcache_backend_rejects_multi_pool_layouts(monkeypatch):
+async def test_lmcache_pool_store_preserves_sizes_shards_and_misses(monkeypatch):
     from ...xavier.tests.utils import mock_lmcache_backend
 
-    config, _ = mock_lmcache_backend(monkeypatch)
+    config, storages = mock_lmcache_backend(monkeypatch)
     actor = XavierCacheActor(4096, cache_backend=config)
-    with pytest.raises(ValueError, match="native CPU backend"):
-        actor.configure_pools({}, {"a": {"page_bytes": 4}})
+    schema = {
+        "kv": {"page_bytes": 4},
+        "swa": {"page_bytes": 7},
+        "empty": {"page_bytes": 0},
+    }
+    entries = [
+        ("kv", "hash@tp0"),
+        ("kv", "hash@tp1"),
+        ("swa", "hash@tp0"),
+        ("empty", "hash"),
+    ]
+    pages = [b"tp-0", b"tp-1", b"swa-tp0", b""]
+    namespace = actor.configure_pools({"model": 1}, schema)
+    assert actor.configure_pools({"model": 1}, schema) == namespace
+    with pytest.raises(ValueError, match="identity differs"):
+        actor.configure_pools({"model": 2}, schema)
+    assert len(storages) == 1
+    storage = storages[0]
+    try:
+        assert actor.put_pool_pages(namespace, entries[:1], pages[:1], "a") == [True]
+        assert (
+            actor.put_pool_pages(namespace, entries[1:], pages[1:], "b") == [True] * 3
+        )
+        assert actor.contains_pool_pages(namespace, entries) == [True] * 4
+        assert await actor.get_pool_pages(namespace, entries) == {
+            "pages": pages,
+            "writers": {"a": 1, "b": 3},
+        }
+        stats = actor.get_stats()
+        assert stats["backend_stats"]["l2_hits"] == 3
+
+        del storage.pages[next(iter(storage.pages))]
+        assert await actor.get_pool_pages(namespace, entries) == {
+            "pages": [None, *pages[1:]],
+            "writers": {"b": 3},
+        }
+        assert actor.contains_pool_pages(namespace, entries) == [
+            False,
+            True,
+            True,
+            True,
+        ]
+    finally:
+        await actor.__pre_destroy__()
+    assert storage.stopped and storage.closed
+
+
+@pytest.mark.asyncio
+async def test_lmcache_pool_timeout_leaves_one_read_to_drain(monkeypatch):
+    from ...xavier.tests.utils import mock_lmcache_backend
+
+    config, storages = mock_lmcache_backend(monkeypatch)
+    config["config"]["read_timeout"] = 0.05
+    actor = XavierCacheActor(4096, cache_backend=config)
+    namespace = actor.configure_pools({}, {"kv": {"page_bytes": 4}})
+    entries = [("kv", "hash")]
+    assert actor.put_pool_pages(namespace, entries, [b"data"]) == [True]
+    release = threading.Event()
+    original = storages[0].load
+    reads = []
+
+    def blocked_load(keys, *, page_bytes):
+        reads.append(keys)
+        release.wait(timeout=5)
+        return original(keys, page_bytes=page_bytes)
+
+    monkeypatch.setattr(storages[0], "load", blocked_load)
+    try:
+        for _ in range(2):
+            assert await actor.get_pool_pages(namespace, entries) == {
+                "pages": [None],
+                "writers": {},
+            }
+        assert len(reads) == 1
+        assert actor.contains_pool_pages(namespace, entries) == [True]
+        assert actor.get_stats()["backend_stats"]["timeouts"] == 1
+    finally:
+        release.set()
+        await actor.__pre_destroy__()
+    assert storages[0].closed
 
 
 @pytest.fixture

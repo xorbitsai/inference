@@ -8,7 +8,7 @@ import logging
 import time
 import uuid
 from collections import OrderedDict
-from typing import Optional
+from typing import TYPE_CHECKING, Optional, Union
 
 import torch
 import xoscar as xo
@@ -18,6 +18,9 @@ from ...contract import KVCacheContract, fingerprint_metadata
 from ..bytes.pools import PoolPageStore
 from ..config import normalize_cache_backend
 from .backend import SnapshotBackend, create_snapshot_backend, read_page_snapshots
+
+if TYPE_CHECKING:
+    from .pool_storage import LMCachePoolPageStore
 
 
 class XavierCacheActor(xo.StatelessActor):
@@ -62,7 +65,7 @@ class XavierCacheActor(xo.StatelessActor):
         self._closed_owners: set = set()
         self._sessions = SessionPrefixPolicy()
         self._session_warmup = None
-        self._pools: Optional[PoolPageStore] = None
+        self._pools: Optional[Union[PoolPageStore, "LMCachePoolPageStore"]] = None
 
     def get_cache_sessions(self, session_ids):
         return self._sessions.registry.get(session_ids)
@@ -163,15 +166,21 @@ class XavierCacheActor(xo.StatelessActor):
         """
         if self._namespace is not None:
             raise ValueError("Xavier cache already serves a single-pool layout")
-        if self._backend_name != "native":
-            raise ValueError(
-                "Multi-pool Xavier caches currently require the native CPU backend"
-            )
-        if self._pools is None:
-            self._pools = PoolPageStore(self.capacity_bytes)
-        return self._pools.configure(identity, schema)
+        if self._pools is not None:
+            return self._pools.configure(identity, schema)
+        if self._backend_name == "lmcache":
+            from .pool_storage import LMCachePoolPageStore
 
-    def _require_pools(self) -> PoolPageStore:
+            pools: Union[PoolPageStore, LMCachePoolPageStore] = LMCachePoolPageStore(
+                self._backend_options, self._deployment
+            )
+        else:
+            pools = PoolPageStore(self.capacity_bytes)
+        namespace = pools.configure(identity, schema)
+        self._pools = pools
+        return namespace
+
+    def _require_pools(self) -> Union[PoolPageStore, "LMCachePoolPageStore"]:
         if self._pools is None:
             raise ValueError("Unregistered Xavier pool namespace")
         return self._pools
@@ -477,3 +486,6 @@ class XavierCacheActor(xo.StatelessActor):
             await asyncio.gather(self._session_warmup, return_exceptions=True)
         if self._store is not None:
             await self._store.close()
+        close_pools = getattr(self._pools, "close", None)
+        if close_pools is not None:
+            await close_pools()
