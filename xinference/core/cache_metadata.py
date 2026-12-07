@@ -11,7 +11,26 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-from typing import Any, Dict, List, Literal, Optional, cast
+import asyncio
+import os
+from logging import getLogger
+from typing import Any, Callable, Dict, List, Literal, Optional, Set, Tuple, cast
+from weakref import WeakValueDictionary
+
+from .cache_tracker import cache_model_type
+
+logger = getLogger(__name__)
+_cache_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+uncertain_cache_workers: Set[str] = set()
+
+
+def cache_operation_lock(address: str) -> asyncio.Lock:
+    """Share the cache guard with a supervisor using this worker's registry."""
+    lock = _cache_locks.get(address)
+    if lock is None:
+        lock = _cache_locks[address] = asyncio.Lock()
+    return lock
+
 
 from ..constants import XINFERENCE_ENABLE_VIRTUAL_ENV
 
@@ -23,6 +42,191 @@ def tag_model_type(
         for version in versions:
             version["model_type"] = model_type
     return version_info
+
+
+async def publish_registered_cache(
+    tracker: Any,
+    address: str,
+    model_type: str,
+    model_spec: Any,
+    generate_versions: Callable[[Any], Dict[str, List[Dict]]],
+) -> None:
+    try:
+        if tracker is None:
+            uncertain_cache_workers.add(address)
+        else:
+            await tracker.record_model_version(
+                tag_model_type(generate_versions(model_spec), model_type), address
+            )
+    except asyncio.CancelledError:
+        uncertain_cache_workers.add(address)
+        raise
+    except Exception:
+        uncertain_cache_workers.add(address)
+        logger.warning(
+            "Failed to record cache ownership for %s",
+            model_spec.model_name,
+            exc_info=True,
+        )
+
+
+async def call_typed_cache_tracker(method, model_name: str, model_type: Optional[str]):
+    if model_type is not None:
+        try:
+            return await method(model_name, model_type=model_type)
+        except TypeError as exc:
+            if "unexpected keyword argument 'model_type'" not in str(exc):
+                raise
+    return await method(model_name)
+
+
+def get_custom_registration(model_type: str, model_name: str) -> Any:
+    from ..model.custom import RegistryManager
+
+    kind = model_type.lower()
+    if kind in ("video", "world"):
+        return None  # These families have no custom registry.
+    return RegistryManager.get_registry(kind).find_model(model_name)
+
+
+def _registered_cache_paths(
+    spec: Any, kind: str, generate: Callable[[Any], Dict[str, List[Dict]]]
+) -> Set[str]:
+    if kind in ("embedding", "rerank"):
+        # Inventory lists a subset of variants for these families. A
+        # registration can still use another spec's cache entry.
+        return {
+            spec.copy(update={"model_specs": [variant]}).to_version_info()[
+                "model_file_location"
+            ]
+            for variant in spec.model_specs
+        }
+    return {
+        path
+        for rows in generate(spec).values()
+        for row in rows
+        if (path := row.get("model_file_location"))
+    }
+
+
+def get_other_custom_cache_paths(
+    registrations: Dict[str, Tuple], model_name: str, model_type: str
+) -> Set[str]:
+    from ..model.custom import RegistryManager
+    from ..model.utils import parse_uri
+
+    paths: Set[str] = set()
+    for kind, (_, _, _, generate) in registrations.items():
+        if kind in ("video", "world"):
+            continue
+        for spec in RegistryManager.get_registry(kind.lower()).get_custom_models():
+            if (spec.model_name, kind.lower()) == (model_name, model_type.lower()):
+                continue
+            paths.update(_registered_cache_paths(spec, kind, generate))
+            variants = [spec, *(getattr(spec, "model_specs", None) or ())]
+            if kind == "image" and spec.controlnet:
+                from ..model.image.cache_manager import ImageCacheManager
+
+                variants.extend(spec.controlnet)
+                paths.update(
+                    ImageCacheManager(cn).get_cache_dir() for cn in spec.controlnet
+                )
+            # A live URI can name the shared cache entry before the consumer
+            # has created or published a cache entry of its own.
+            for variant in variants:
+                uri = getattr(variant, "model_uri", None)
+                if uri:
+                    scheme, path = parse_uri(uri)
+                    if scheme == "file" and os.path.isabs(path):
+                        paths.add(path)
+    return paths
+
+
+async def unregister_registered_cache(
+    tracker: Any,
+    address: str,
+    registrations: Dict[str, Tuple],
+    model_type: str,
+    model_name: str,
+    *,
+    expected_spec: Any = None,
+    inventory_pending: bool = False,
+) -> None:
+    """Retire a registration while the caller holds its publication guard."""
+    from .worker import WorkerActor
+
+    _, _, unregister, generate = registrations[model_type]
+    spec = get_custom_registration(model_type, model_name)
+    if expected_spec is not None and spec is not expected_spec:
+        return
+
+    links: Set[str] = set()
+    if (
+        spec is not None
+        and model_type != "flexible"  # This family reports the user's source directly.
+        and not inventory_pending
+        and address not in uncertain_cache_workers
+    ):
+        try:
+            links = {
+                WorkerActor._cache_removal_entry(path)
+                for path in _registered_cache_paths(spec, model_type, generate)
+                if os.path.islink(path) or WorkerActor._is_cache_junction(path)
+            }
+        except Exception:
+            logger.debug(
+                "Cannot identify the cache entry for %s", model_name, exc_info=True
+            )
+
+    try:
+        unregister(model_name, False)
+        if tracker is None:
+            uncertain_cache_workers.add(address)
+            return
+        try:
+            await tracker.unregister_worker_model_version(
+                address, model_name, model_type
+            )
+        except AttributeError as exc:
+            if "has no attribute 'unregister_worker_model_version'" not in str(exc):
+                raise
+            await call_typed_cache_tracker(
+                tracker.unregister_model_version, model_name, model_type
+            )
+            return
+    except Exception:
+        uncertain_cache_workers.add(address)
+        raise
+
+    if not links:
+        return
+    try:
+        other_paths = {
+            row["model_file_location"]
+            for row in await tracker.list_cached_models(address)
+        }
+        if not all(other_paths):
+            return
+        other_paths.update(
+            get_other_custom_cache_paths(registrations, model_name, model_type)
+        )
+        other_paths.update(
+            row["model_file_location"]
+            for name, rows in get_model_version_infos().items()
+            for row in rows
+            if (name, cache_model_type(row)) != (model_name, model_type.lower())
+            and row.get("model_file_location")
+        )
+        for link in links:
+            if not WorkerActor._cache_paths_overlap([link], list(other_paths)):
+                if WorkerActor._is_cache_junction(link):
+                    os.rmdir(link)
+                elif os.path.islink(link):
+                    os.unlink(link)
+    except Exception:
+        logger.warning(
+            "Could not retire the cache link for %s", model_name, exc_info=True
+        )
 
 
 def get_model_version_infos() -> Dict[str, List[Dict]]:
@@ -50,7 +254,8 @@ def get_model_version_infos() -> Dict[str, List[Dict]]:
         ("3d", get_three_d_model_descriptions),
         ("flexible", get_flexible_model_descriptions),
     ):
-        result.update(tag_model_type(get_versions(), model_type))
+        for name, versions in tag_model_type(get_versions(), model_type).items():
+            result.setdefault(name, []).extend(versions)
     return result
 
 

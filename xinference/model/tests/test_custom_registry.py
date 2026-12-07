@@ -227,8 +227,8 @@ def test_custom_model_cannot_share_a_cache_directory_with_another_model_type(
         image_registry.unregister("sample.v1", remove_file=False)
 
 
-def test_unregistering_a_custom_image_removes_only_its_own_cache_link(
-    isolated_cache_home, monkeypatch
+def test_unregistering_a_custom_image_preserves_cache_links(
+    isolated_cache_home, monkeypatch, tmp_path
 ):
     from ..image.cache_manager import ImageCacheManager
 
@@ -253,10 +253,15 @@ def test_unregistering_a_custom_image_removes_only_its_own_cache_link(
             except OSError as e:  # e.g. Windows without symlink privilege
                 pytest.skip(f"cannot create symlinks: {e}")
 
+        definitions = tmp_path / "model" / "v2" / "image"
+        selected_definition = definitions / "sample_v1.json"
+        assert selected_definition.is_file()
         registry.unregister("sample_v1")
 
+        assert not selected_definition.exists()
+        assert (definitions / "sample.v1.json").is_file()
         assert os.path.islink(links[0])
-        assert not os.path.lexists(links[1])
+        assert os.path.islink(links[1])
     finally:
         registry.unregister("sample.v1", raise_error=False)
         registry.unregister("sample_v1", raise_error=False)

@@ -22,6 +22,7 @@ import platform
 import warnings
 from abc import abstractmethod
 from collections import defaultdict
+from contextlib import AbstractContextManager, nullcontext
 from contextvars import ContextVar
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Tuple, Union
@@ -672,9 +673,16 @@ def create_llm_model_instance(
         Literal["huggingface", "modelscope", "openmind_hub", "csghub"]
     ] = None,
     model_path: Optional[str] = None,
+    *,
+    _xinference_llm_selection: Optional[AbstractContextManager[None]] = None,
     **kwargs,
 ) -> LLM:
     from .cache_manager import LLMCacheManager
+    from .context_length import (
+        CONTEXT_LENGTH_KEYS,
+        configure_auto_yarn,
+        map_context_length,
+    )
     from .llm_family import (
         HY_MT3_MODEL_NAMES,
         LlamaCppLLMSpecV2,
@@ -683,31 +691,27 @@ def create_llm_model_instance(
         match_llm,
     )
 
-    if model_engine is None:
-        raise ValueError("model_engine is required for LLM model")
-    from .context_length import (
-        CONTEXT_LENGTH_KEYS,
-        configure_auto_yarn,
-        map_context_length,
-    )
-
-    # Validate early, but retain the per-request value while deriving YaRN.
-    # llama.cpp's native n_ctx is the total capacity across all parallel slots.
-    map_context_length(model_engine, kwargs)
-    llm_family = match_llm(
-        model_name,
-        model_format,
-        model_size_in_billions,
-        quantization,
-        download_hub,
-        model_path,
-    )
-
-    if not llm_family:
-        raise ValueError(
-            f"Model not found, name: {model_name}, format: {model_format}, "
-            f"size: {model_size_in_billions}, quantization: {quantization}"
+    # Catalog selection only reads metadata. Keep adapter hooks and cache
+    # manager construction outside this phase, including for local paths.
+    with _xinference_llm_selection or nullcontext():
+        if model_engine is None:
+            raise ValueError("model_engine is required for LLM model")
+        # Validate early, but retain the per-request value while deriving YaRN.
+        # llama.cpp's native n_ctx is the total capacity across all parallel slots.
+        map_context_length(model_engine, kwargs)
+        llm_family = match_llm(
+            model_name,
+            model_format,
+            model_size_in_billions,
+            quantization,
+            download_hub,
+            model_path,
         )
+        if not llm_family:
+            raise ValueError(
+                f"Model not found, name: {model_name}, format: {model_format}, "
+                f"size: {model_size_in_billions}, quantization: {quantization}"
+            )
 
     cache_only = kwargs.pop("_xinference_cache_only", False)
     enable_virtual_env = kwargs.pop("enable_virtual_env", None)

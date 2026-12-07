@@ -52,6 +52,7 @@ def _custom_llm_json() -> bytes:
 
 
 class _DummySupervisor:
+    address = "test-supervisor"
     control_address = SupervisorActor.control_address
     register_model = SupervisorActor.register_model
 
@@ -78,6 +79,7 @@ class _DummySupervisor:
 
 
 class _DummyWorker:
+    address = "test-worker"
     register_model = WorkerActor.register_model
 
     def __init__(self):
