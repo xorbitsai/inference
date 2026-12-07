@@ -18,7 +18,8 @@ import importlib.metadata
 import io
 import json
 from threading import Event
-from unittest.mock import AsyncMock, Mock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 from httpx import Client, HTTPStatusError, MockTransport, Response
@@ -26,6 +27,7 @@ from httpx import Client, HTTPStatusError, MockTransport, Response
 from xinference.api.schemas.decisions import SystemOneRequest
 from xinference.core.exceptions import InvalidModelRequestError, RequestQueueFullError
 from xinference.core.model import ModelActor
+from xinference.core.replica_config import ReplicaConfig
 from xinference.core.replica_load import EngineLoad, ReplicaLoad
 from xinference.core.utils import parse_model_version
 from xinference.model.core import create_model_instance
@@ -144,6 +146,315 @@ def test_decision_launch_validates_options_before_caching(
         assert response.status_code == 400, response.text
         assert response.json() == {"detail": error}
         cache.assert_not_called()
+
+
+@pytest.fixture
+def decision_runtime(monkeypatch, tmp_path):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from xinference.api.restful_api import RESTfulAPI
+    from xinference.api.routers import models
+    from xinference.core import supervisor as supervisor_module
+    from xinference.core import worker as worker_module
+    from xinference.core.cache_metadata import tag_model_type
+    from xinference.core.cache_tracker import CacheTrackerActor
+    from xinference.model.decision import get_decision_model_descriptions
+    from xinference.model.decision.custom import generate_decision_description, registry
+
+    builtin = core.BUILTIN_DECISION_MODELS["clef-flash"][0]
+    specs = {s.model_hub: s for s in builtin.model_specs if s.model_format == "pytorch"}
+    custom = builtin.copy(update={"model_name": "custom--decision", "model_specs": []})
+    for rev in ("first", "second"):
+        spec = specs["huggingface"].copy()
+        spec.model_name = custom.model_name
+        spec.model_id = f"owner/{rev}"
+        spec.model_revision = rev
+        custom.model_specs.append(spec)
+    monkeypatch.setattr(registry, "families", {})
+    registry.register(custom, persist=False)
+    specs.update(zip(("custom-first", "custom-second"), custom.model_specs))
+
+    tracker = CacheTrackerActor()
+    tracker.record_model_version(
+        tag_model_type(get_decision_model_descriptions(), "decision"), "worker:1"
+    )
+    tracker.record_model_version(
+        tag_model_type(generate_decision_description(custom), "decision"), "worker:1"
+    )
+    for db in ("DOWNLOAD_TASK", "LAUNCH_HISTORY", "TOKEN_ROUTER"):
+        monkeypatch.setattr(
+            supervisor_module, f"XINFERENCE_{db}_DB_PATH", str(tmp_path / db)
+        )
+    supervisor = supervisor_module.SupervisorActor(
+        local_deployment=True, shared_worker_address="worker:1"
+    )
+    supervisor.address = "supervisor:1"
+    supervisor._cache_tracker_ref = SimpleNamespace(
+        get_model_versions=AsyncMock(side_effect=tracker.get_model_versions)
+    )
+    supervisor._status_guard_ref = AsyncMock()
+
+    worker = worker_module.WorkerActor.__new__(worker_module.WorkerActor)
+    worker.address = "worker:1"
+    worker.__init__(supervisor.address, None, MagicMock(), [])
+    supervisor._worker_address_to_worker = {worker.address: worker}
+    worker._status_guard_ref = supervisor._status_guard_ref
+    worker.get_supervisor_ref = AsyncMock(return_value=supervisor)
+    worker.get_model_count = AsyncMock(side_effect=worker.get_model_count)
+    worker._get_progressor = AsyncMock(return_value=MagicMock())
+    worker._create_virtual_env_manager = Mock(return_value=None)
+    worker._allocate_subpool_devices = AsyncMock(return_value=({}, []))
+    worker._spawn_subpool = AsyncMock(return_value="worker:2")
+    worker._persist_launch_args = Mock()
+    monkeypatch.setattr(worker_module, "XINFERENCE_ENABLE_VIRTUAL_ENV", True)
+    monkeypatch.setattr(core.CacheManager, "cache", lambda self: str(tmp_path))
+    preflight = Mock(wraps=core.decision_engine_error)
+    monkeypatch.setattr(core, "decision_engine_error", preflight)
+    loaded = []
+
+    async def create_actor(actor_cls, *, model, **kwargs):
+        assert actor_cls is ModelActor
+        return SimpleNamespace(
+            need_create_pools=AsyncMock(return_value=False),
+            load=AsyncMock(side_effect=lambda: loaded.append(model.model_family)),
+            wait_for_load=AsyncMock(return_value=False),
+        )
+
+    monkeypatch.setattr(worker_module.xo, "create_actor", create_actor)
+    api = RESTfulAPI.__new__(RESTfulAPI)
+    api._auth_service = api._advanced_auth_service = None
+    api._supervisor_ref = supervisor
+    app = FastAPI()
+    api._router = app.router
+    models.register_routes(api)
+    with TestClient(app) as client:
+        yield client, specs, loaded, preflight, supervisor
+
+
+def _post_decision_version(client, uid, **options):
+    body = {"model_type": "decision", "model_engine": "Transformers", "n_gpu": None}
+    return client.post(
+        "/v1/models/instance", json={**body, "model_uid": uid, **options}
+    )
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["huggingface", "modelscope", "custom-first", "custom-second", "worker-only"],
+)
+def test_launch_advertised_decision_version(decision_runtime, monkeypatch, source):
+    from xinference.core import supervisor as supervisor_module
+    from xinference.model.decision.custom import registry
+
+    client, specs, loaded, preflight, supervisor = decision_runtime
+    expected = specs["custom-second" if source == "worker-only" else source]
+    monkeypatch.setenv("XINFERENCE_MODEL_SRC", "huggingface")
+    control = specs["huggingface"].cache_name
+    response = _post_decision_version(client, "control", model_version=control)
+    assert response.status_code == 200, response.text
+    assert [spec.cache_name for spec in loaded] == [control]
+    loaded.clear()
+
+    if source == "worker-only":
+        supervisor._shared_worker_address = None
+        other = AsyncMock(address="other:1")
+        other.resolve_decision_model_version.side_effect = ValueError
+        other.get_model_count.return_value = 0
+        other.get_gpu_allocation_status.return_value = {"total": []}
+        supervisor._worker_address_to_worker[other.address] = other
+
+        def parse_local(version, kind):
+            with monkeypatch.context() as local:
+                local.setattr(registry, "families", {})
+                return parse_model_version(version, kind)
+
+        monkeypatch.setattr(supervisor_module, "parse_model_version", parse_local)
+
+    monkeypatch.setenv(
+        "XINFERENCE_MODEL_SRC",
+        "modelscope" if source != "modelscope" else "huggingface",
+    )
+    listing = client.get(f"/v1/models/decision/{expected.model_name}/versions")
+    listing.raise_for_status()
+    version = next(
+        row["model_version"]
+        for row in listing.json()
+        if row["model_version"] == expected.cache_name
+    )
+    response = _post_decision_version(client, "by-version", model_version=version)
+    assert response.status_code == 200, response.text
+    assert preflight.call_args.args[1].cache_name == expected.cache_name
+    (actual,) = loaded
+    fields = {"model_hub", "model_id", "model_revision"}
+    assert actual.dict(include=fields) == expected.dict(include=fields)
+
+
+@pytest.mark.parametrize("case", ["unknown-digest", "empty", "missing"])
+def test_invalid_decision_version_rejected_before_launch(decision_runtime, case):
+    client, specs, loaded, _, _ = decision_runtime
+    unknown = specs["custom-first"].cache_name.rsplit("--", 1)[0] + "--" + "0" * 24
+    body = {
+        "unknown-digest": {"model_version": unknown},
+        "empty": {"model_version": ""},
+    }
+    response = _post_decision_version(client, "invalid", **body.get(case, {}))
+    assert response.status_code == 400, response.text
+    detail = response.json()["detail"]
+    if case == "unknown-digest":
+        assert unknown in detail and "not registered" in detail
+    else:
+        assert "specify a Decision model version" in detail
+    assert not loaded
+
+
+def test_launch_decision_version_registered_only_on_worker(decision_runtime):
+    client, specs, loaded, _, supervisor = decision_runtime
+    other = AsyncMock(address="other:1")
+    other.resolve_decision_model_version.side_effect = ValueError
+    supervisor._worker_address_to_worker[other.address] = other
+    placement = [{"devices": [{"worker_ip": other.address, "n_gpu": 0}]}]
+    response = _post_decision_version(
+        client,
+        "pinned",
+        model_version=specs["custom-second"].cache_name,
+        n_gpu="auto",
+        replica_config=placement,
+    )
+    assert response.status_code == 400, response.text
+    assert "Each selected worker" in response.json()["detail"]
+    assert not loaded
+    other.launch_builtin_model.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "placement", ["pinned", "automatic", "unresolved", "match-left", "cancelled"]
+)
+async def test_launch_decision_version_with_stalled_worker(
+    decision_runtime, monkeypatch, placement
+):
+    from xinference.core import supervisor as supervisor_module
+
+    _, specs, loaded, _, supervisor = decision_runtime
+    worker = supervisor._worker_address_to_worker["worker:1"]
+    supervisor._shared_worker_address = None
+    stalled = AsyncMock(address="stalled:1")
+
+    started = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def stall(*args):
+        if placement == "match-left":
+            del supervisor._worker_address_to_worker[worker.address]
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            finished.set()
+
+    stalled.get_model_registration.side_effect = stall
+    supervisor._worker_address_to_worker[stalled.address] = stalled
+    monkeypatch.setattr(supervisor_module, "_WORKER_METADATA_RPC_TIMEOUT", 0.01)
+
+    pinned = placement == "pinned"
+    config = (
+        [ReplicaConfig.from_dict({"devices": [{"worker_ip": worker.address}]})]
+        if pinned
+        else None
+    )
+    version = specs["huggingface"].cache_name
+    launch = supervisor.launch_model_by_version(
+        "demo",
+        "decision",
+        "Transformers",
+        version,
+        n_gpu="auto" if pinned else None,
+        replica_config=config,
+    )
+    if placement == "cancelled":
+        task = asyncio.create_task(launch)
+        await asyncio.wait_for(started.wait(), timeout=1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.wait_for(finished.wait(), timeout=1)
+        assert not loaded
+    elif placement in {"unresolved", "match-left"}:
+        if placement == "unresolved":
+            worker.get_model_registration = AsyncMock(return_value=None)
+        else:
+            supervisor._local_worker_address = stalled.address
+        with pytest.raises(RuntimeError, match=r"Could not resolve .*stalled:1"):
+            await asyncio.wait_for(launch, timeout=1)
+        assert not loaded
+    else:
+        assert await asyncio.wait_for(launch, timeout=1) == "demo"
+        assert [spec.cache_name for spec in loaded] == [version]
+    if pinned:
+        stalled.get_model_registration.assert_not_awaited()
+    else:
+        stalled.get_model_registration.assert_awaited_once_with(
+            "decision", specs["huggingface"].model_name
+        )
+    stalled.launch_builtin_model.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_missing_version_on_only_pinned_worker(decision_runtime):
+    _, _, _, _, supervisor = decision_runtime
+    supervisor._local_deployment = False
+    supervisor._shared_worker_address = None
+    pin = ReplicaConfig.from_dict({"devices": [{"worker_ip": "worker:1"}]})
+    with pytest.raises(ValueError, match="is not registered"):
+        await supervisor.launch_model_by_version(
+            "demo", "decision", "Transformers", "absent", replica_config=[pin]
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("placement", ["automatic", "pinned"])
+async def test_scale_up_uses_registered_decision_version(decision_runtime, placement):
+    _, specs, loaded, _, supervisor = decision_runtime
+    worker = supervisor._worker_address_to_worker["worker:1"]
+    worker.get_launch_args = AsyncMock(side_effect=worker.get_launch_args)
+    supervisor._status_guard_ref.get_replica_statuses.return_value = []
+    other = AsyncMock(address="other:1")
+    revision_a = specs["custom-first"].cache_name
+    revision_b = specs["custom-second"].cache_name
+
+    async def resolve(version):
+        if version == revision_a:
+            return parse_model_version(version, "decision")
+        raise ValueError(f"Decision model version {version!r} is not registered.")
+
+    async def launch_other(**kwargs):
+        await resolve(kwargs["_xinference_decision_version"])
+
+    other.resolve_decision_model_version.side_effect = resolve
+    other.launch_builtin_model.side_effect = launch_other
+    other.get_model_count.return_value = 0
+    other.get_gpu_allocation_status.return_value = {"total": []}
+    supervisor._worker_address_to_worker[other.address] = other
+
+    model_uid = await supervisor.launch_model_by_version(
+        "demo", "decision", "Transformers", revision_b, n_gpu=None
+    )
+    assert [spec.cache_name for spec in loaded] == [revision_b]
+
+    if placement == "pinned":
+        config = ReplicaConfig.from_dict(
+            {"devices": [{"worker_ip": other.address, "n_gpu": 0}]}
+        )
+        with pytest.raises(ValueError, match="Each selected worker"):
+            await supervisor.add_model_replica(model_uid, config)
+        assert [spec.cache_name for spec in loaded] == [revision_b]
+    else:
+        result = await supervisor.add_model_replica(model_uid)
+        assert result["worker_address"] == worker.address
+        assert [spec.cache_name for spec in loaded] == [revision_b, revision_b]
+        other.get_model_count.assert_not_awaited()
+    other.launch_builtin_model.assert_not_awaited()
 
 
 def test_engine_discovery_and_launch_selection(monkeypatch):

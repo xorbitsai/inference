@@ -3588,6 +3588,76 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             self._cache_tracker_ref.get_model_version_count, model_name, model_type
         )
 
+    async def _resolve_decision_version_workers(
+        self, model_version: str, *, pinned: Optional[Set[str]] = None
+    ) -> Tuple[Tuple, List[str]]:
+        """Return the parsed version and the worker addresses that can launch it."""
+        from ..model.decision.core import BUILTIN_DECISION_MODELS
+
+        try:
+            local = parse_model_version(model_version, "decision")
+        except ValueError:
+            if not isinstance(model_version, str) or not model_version:
+                raise
+            local = ()
+
+        async def resolve(worker: xo.ActorRefType["WorkerActor"]) -> Tuple:
+            if self._shares_model_registry(worker.address):
+                return local
+            if local and local[0] in BUILTIN_DECISION_MODELS:
+                # Built-in sources only need hub forwarding on older workers.
+                family = await worker.get_model_registration("decision", local[0])
+                if family and any(
+                    spec.cache_name == model_version for spec in family.model_specs
+                ):
+                    return local
+                return ()
+            return await worker.resolve_decision_model_version(model_version)
+
+        workers = {
+            address: worker
+            for address, worker in self._worker_address_to_worker.items()
+            if not pinned or address in pinned
+        }
+        lookups = asyncio.gather(
+            *(
+                xo.wait_for(resolve(worker), _WORKER_METADATA_RPC_TIMEOUT)
+                for worker in workers.values()
+            ),
+            return_exceptions=True,
+        )
+        # Let each xo.wait_for cancel its own RPC if the caller goes away.
+        results = await asyncio.shield(lookups)
+        matches: Dict[str, Tuple] = {}
+        unresolved: Dict[str, BaseException] = {}
+        for (address, worker), result in zip(workers.items(), results):
+            if self._worker_address_to_worker.get(address) is not worker:
+                unresolved[address] = RuntimeError("Worker registration changed.")
+            elif isinstance(result, tuple) and result:
+                matches[address] = result
+            elif isinstance(result, BaseException) and not isinstance(
+                result, ValueError
+            ):
+                unresolved[address] = result
+        if unresolved and (pinned or not matches):
+            raise RuntimeError(
+                f"Could not resolve Decision model version on {', '.join(unresolved)}."
+            ) from next(iter(unresolved.values()))
+        parsed = next(iter(matches.values()), ())
+        if any(result != parsed for result in matches.values()):
+            raise ValueError(f"Decision model version {model_version!r} is ambiguous.")
+        if not matches and (
+            not pinned or pinned.issuperset(self._worker_address_to_worker)
+        ):
+            raise ValueError(
+                f"Decision model version {model_version!r} is not registered."
+            )
+        if pinned and pinned.difference(matches):
+            raise ValueError(
+                f"Each selected worker must have Decision model version {model_version!r}."
+            )
+        return parsed, list(matches)
+
     @log_async(logger=logger)
     async def launch_model_by_version(
         self,
@@ -3634,6 +3704,23 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         f"Invalid MiniMax-H3-Image model version: {model_version}"
                     )
                 kwargs["download_hub"] = hub
+        elif (
+            model_type == "decision"
+            and self._worker_address_to_worker
+            and not self._has_inprocess_worker()
+        ):
+            pinned = (
+                {device.worker_ip for cfg in replica_config for device in cfg.devices}
+                if replica_config and not self.is_local_deployment()
+                else None
+            )
+            parse_results, worker_addresses = (
+                await self._resolve_decision_version_workers(
+                    model_version, pinned=pinned
+                )
+            )
+            if replica_config is None:
+                kwargs["worker_ip"] = ",".join(worker_addresses)
         else:
             parse_results = parse_model_version(model_version, model_type)
 
@@ -3675,8 +3762,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         if model_type == "3d":
             kwargs["download_hub"] = parse_results[1]
         if model_type == "decision":
-            model_format = parse_results[1]
-            quantization = parse_results[2]
+            model_format, quantization = parse_results[1:3]
+            kwargs["download_hub"] = (
+                parse_results[3] if len(parse_results) == 4 else "huggingface"
+            )
+            kwargs["_xinference_decision_version"] = model_version
         if autoscaling is not None:
             kwargs["autoscaling"] = autoscaling
         return await self.launch_builtin_model(
@@ -4383,15 +4473,18 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 **kwargs,
             )
 
-        is_local_deployment = self.is_local_deployment()
+        # A version lookup supplies the exact workers eligible for dispatch.
+        ignore_worker_ip = self.is_local_deployment() and not (
+            model_type == "decision" and kwargs.get("_xinference_decision_version")
+        )
         target_worker_refs = (
             []
-            if worker_ip is None or is_local_deployment
+            if worker_ip is None or ignore_worker_ip
             else self._get_worker_refs_by_ip(worker_ip)
         )
-        if worker_ip is not None and not is_local_deployment and not target_worker_refs:
+        if worker_ip is not None and not ignore_worker_ip and not target_worker_refs:
             raise ValueError(f"Worker ip address {worker_ip} is not in the cluster.")
-        if worker_ip is not None and is_local_deployment:
+        if worker_ip is not None and ignore_worker_ip:
             logger.warning(
                 f"You specified the worker ip: {worker_ip} in local mode, "
                 f"xinference will ignore this option."
@@ -6937,12 +7030,25 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         return len(total - occupied) >= n_gpu
 
     async def _select_worker_for_scale_up(
-        self, n_gpu: Optional[Union[int, str]]
+        self,
+        n_gpu: Optional[Union[int, str]],
+        *,
+        decision_version: Optional[str] = None,
     ) -> Tuple[xo.ActorRefType["WorkerActor"], Optional[List[int]]]:
         """Select a scale-up target using launch-time load/GPU snapshots."""
         from ..extensions import get_extensions
 
-        workers = list(self._worker_address_to_worker.values())
+        if decision_version:
+            _, worker_addresses = await self._resolve_decision_version_workers(
+                decision_version
+            )
+            workers = [
+                self._worker_address_to_worker[address]
+                for address in worker_addresses
+                if address in self._worker_address_to_worker
+            ]
+        else:
+            workers = list(self._worker_address_to_worker.values())
         if not workers:
             raise RuntimeError("No available worker found")
 
@@ -7163,6 +7269,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
         # ---- 6. Resolve target worker / GPU --------------------------------------
         model_name = launch_args.get("model_name", "")
+        decision_version = (
+            launch_args.get("_xinference_decision_version")
+            if len(self._worker_address_to_worker) > 1
+            and (launch_args.get("model_type") or "").lower() == "decision"
+            else None
+        )
         cpu_only = is_cpu_only_model(launch_args.get("model_type"), model_name)
         if cpu_only:
             validate_cpu_only_placement(
@@ -7186,6 +7298,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             )
             target_worker_ref, target_gpu_idx, target_n_gpu = _resolved_targets[0]
             replica_uid_label = _replica_uid_map.get(0)
+            if decision_version:
+                await self._resolve_decision_version_workers(
+                    decision_version, pinned={target_worker_ref.address}
+                )
         else:
             replica_uid_label = default_replica_uid
             target_n_gpu = (
@@ -7204,7 +7320,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 # discarding those stale worker-local indexes.
                 target_n_gpu = len(cached_gpu_idx)
             target_worker_ref, target_gpu_idx = await self._select_worker_for_scale_up(
-                target_n_gpu
+                target_n_gpu, decision_version=decision_version
             )
 
         # The placement/API layer uses 0 to express an explicit CPU choice,
