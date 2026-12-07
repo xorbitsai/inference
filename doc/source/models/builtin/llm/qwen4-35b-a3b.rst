@@ -28,6 +28,7 @@ source build and requires Python 3.11 or newer.
 For llama.cpp, Xinference installs ``xllamacpp>=2026.12.13007`` and downloads
 the split GGUF from ``ggml-org/Qwen4-35B-A3B-GGUF`` on ModelScope. Select
 ``mmproj-Qwen4-35B-A3B-Q8_0.gguf`` as the multimodal projector for image inputs.
+Set the download hub to ``modelscope`` when launching the model.
 
 Through Xinference, vLLM accepts text, images and video, and SGLang accepts
 text and images. Both accept ``reasoning_effort`` values ``off``, ``low``,
@@ -104,4 +105,4 @@ Model Spec 4 (ggufv2, 35 Billion)
 Execute the following command to launch the model, remember to replace ``${quantization}`` with your
 chosen quantization method from the options listed above::
 
-   xinference launch --model-engine ${engine} --model-name qwen4-35b-a3b --size-in-billions 35 --model-format ggufv2 --quantization ${quantization}
+   xinference launch --model-engine ${engine} --model-name qwen4-35b-a3b --size-in-billions 35 --model-format ggufv2 --quantization ${quantization} --download_hub modelscope

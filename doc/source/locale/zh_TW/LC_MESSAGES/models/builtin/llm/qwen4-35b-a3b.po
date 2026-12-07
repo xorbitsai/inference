@@ -65,8 +65,8 @@ msgid "For SGLang, Xinference's model virtual environment uses the upstream Qwen
 msgstr "使用 SGLang 時，Xinference 的模型虛擬環境從上游原始碼安裝支援 Qwen4 的建置版本，需要 Python 3.11 或更新版本。"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:28
-msgid "For llama.cpp, Xinference installs ``xllamacpp>=2026.12.13007`` and downloads the split GGUF from ``ggml-org/Qwen4-35B-A3B-GGUF`` on ModelScope. Select ``mmproj-Qwen4-35B-A3B-Q8_0.gguf`` as the multimodal projector for image inputs."
-msgstr "使用 llama.cpp 時，Xinference 會安裝 ``xllamacpp>=2026.12.13007``，並從 ModelScope 上的 ``ggml-org/Qwen4-35B-A3B-GGUF`` 下載 GGUF 分片。處理圖片輸入時，請選取 ``mmproj-Qwen4-35B-A3B-Q8_0.gguf`` 作為多模態投影器。"
+msgid "For llama.cpp, Xinference installs ``xllamacpp>=2026.12.13007`` and downloads the split GGUF from ``ggml-org/Qwen4-35B-A3B-GGUF`` on ModelScope. Select ``mmproj-Qwen4-35B-A3B-Q8_0.gguf`` as the multimodal projector for image inputs. Set the download hub to ``modelscope`` when launching the model."
+msgstr "使用 llama.cpp 時，Xinference 會安裝 ``xllamacpp>=2026.12.13007``，並從 ModelScope 上的 ``ggml-org/Qwen4-35B-A3B-GGUF`` 下載 GGUF 分片。處理圖片輸入時，請選取 ``mmproj-Qwen4-35B-A3B-Q8_0.gguf`` 作為多模態投影器。啟動模型時，請將下載來源設為 ``modelscope``。"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:29
 msgid ""

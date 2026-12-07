@@ -66,8 +66,8 @@ msgid "For SGLang, Xinference's model virtual environment uses the upstream Qwen
 msgstr "SGLang の場合、Xinference のモデル用仮想環境は SGLang のソースからビルドした Qwen4 対応版を使用します。Python 3.11 以降が必要です。"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:28
-msgid "For llama.cpp, Xinference installs ``xllamacpp>=2026.12.13007`` and downloads the split GGUF from ``ggml-org/Qwen4-35B-A3B-GGUF`` on ModelScope. Select ``mmproj-Qwen4-35B-A3B-Q8_0.gguf`` as the multimodal projector for image inputs."
-msgstr "llama.cpp を選ぶと、Xinference は ``xllamacpp>=2026.12.13007`` をインストールし、ModelScope の ``ggml-org/Qwen4-35B-A3B-GGUF`` から分割された GGUF をダウンロードします。画像入力には ``mmproj-Qwen4-35B-A3B-Q8_0.gguf`` をマルチモーダルプロジェクターとして選択してください。"
+msgid "For llama.cpp, Xinference installs ``xllamacpp>=2026.12.13007`` and downloads the split GGUF from ``ggml-org/Qwen4-35B-A3B-GGUF`` on ModelScope. Select ``mmproj-Qwen4-35B-A3B-Q8_0.gguf`` as the multimodal projector for image inputs. Set the download hub to ``modelscope`` when launching the model."
+msgstr "llama.cpp を選ぶと、Xinference は ``xllamacpp>=2026.12.13007`` をインストールし、ModelScope の ``ggml-org/Qwen4-35B-A3B-GGUF`` から分割された GGUF をダウンロードします。画像入力には ``mmproj-Qwen4-35B-A3B-Q8_0.gguf`` をマルチモーダルプロジェクターとして選択してください。モデルを起動するときは、ダウンロード元に ``modelscope`` を指定してください。"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:29
 msgid ""
