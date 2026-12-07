@@ -302,6 +302,52 @@ class QwenToolParser(ToolParser):
                 if next_start != -1 and next_start < tag_end:
                     next_start = text.find(start_token, tag_end)
 
+    @staticmethod
+    def _release_end(
+        text: str, start: int, end: Optional[int], final: bool = False
+    ) -> int:
+        """
+        Return where the plain text starting at ``start`` may be streamed up to.
+
+        A run between two tags is released whole, unless it is only the
+        whitespace that separates tool calls. A run at the end of the text
+        holds its trailing whitespace back until later text shows whether it
+        is part of the content, so a whitespace-only chunk is not lost.
+        """
+        if end is not None:
+            return end if text[start:end].strip() else start
+        if final:
+            return len(text) if text[start:].strip() else start
+        return start + len(text[start:].rstrip())
+
+    def _released_plain_text(self, text: str, final: bool = False) -> Dict[int, int]:
+        """
+        Map the start of each plain text run to the end of its streamed part.
+
+        Before the first tool call tag, every chunk is streamed as it arrives.
+        """
+        if self.tool_call_start_token not in text:
+            return {0: len(text)}
+        released: Dict[int, int] = {}
+        inside_tool_call = False
+        cursor = 0
+        for tag_start, tag_end, is_start_tag in self._iter_tool_call_tags(text):
+            if not inside_tool_call:
+                released[cursor] = self._release_end(text, cursor, tag_start)
+            inside_tool_call = is_start_tag
+            cursor = tag_end
+        if not inside_tool_call:
+            released[cursor] = self._release_end(text, cursor, None, final)
+        return released
+
+    def flush_streaming_content(self, text: str) -> Optional[str]:
+        """Release the trailing whitespace of content that follows a tool call."""
+        held = self._released_plain_text(text)
+        for start, end in self._released_plain_text(text, final=True).items():
+            if end > held[start]:
+                return text[held[start] : end]
+        return None
+
     def extract_tool_calls(
         self, model_output: str
     ) -> List[Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]]]:
@@ -519,18 +565,26 @@ class QwenToolParser(ToolParser):
                             e,
                         )
 
-                new_text_start = len(current_text) - len(delta_text)
+                # Plain text is released by position: whitespace held back for
+                # an earlier chunk goes out with the text that follows it.
+                released = self._released_plain_text(previous_text[-1])
+
+                def release(start: int, end: int) -> None:
+                    content_start = max(start, released.get(start, start))
+                    if content_start < end:
+                        tool_events.append(
+                            (current_text[content_start:end], None, None)
+                        )
+
                 inside_tool_call = False
                 cursor = 0
                 for tag_start, tag_end, is_start_tag in self._iter_tool_call_tags(
                     current_text
                 ):
                     if not inside_tool_call:
-                        content_start = max(cursor, new_text_start)
-                        if content_start < tag_start:
-                            content = current_text[content_start:tag_start]
-                            if content.strip():
-                                tool_events.append((content, None, None))
+                        release(
+                            cursor, self._release_end(current_text, cursor, tag_start)
+                        )
 
                     if is_start_tag:
                         inside_tool_call = True
@@ -542,11 +596,7 @@ class QwenToolParser(ToolParser):
                     cursor = tag_end
 
                 if not inside_tool_call:
-                    content_start = max(cursor, new_text_start)
-                    if content_start < len(current_text):
-                        content = current_text[content_start:]
-                        if content.strip():
-                            tool_events.append((content, None, None))
+                    release(cursor, self._release_end(current_text, cursor, None))
 
                 partial_call = self._last_function_call(
                     current_text, current_blocks, current_partial_start

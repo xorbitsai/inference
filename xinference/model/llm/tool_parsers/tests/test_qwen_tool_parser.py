@@ -1114,3 +1114,53 @@ def test_baichuan_m2_reasoning_then_tool_call_output():
     (tool_call,) = choice["message"]["tool_calls"]
     assert tool_call["function"]["name"] == "get_weather"
     assert json.loads(tool_call["function"]["arguments"]) == {"city": "Beijing"}
+
+
+@pytest.mark.parametrize(
+    "tools", [None, [{"type": "function", "function": {"name": "get_weather"}}]]
+)
+def test_streaming_keeps_whitespace_chunks_of_content_after_tool_call(tools):
+    from ...utils import ChatModelMixin
+
+    model = ChatModelMixin()
+    model.tool_parser = QwenToolParser()
+    call = (
+        '<tool_call>\n{"name": "get_weather", "arguments": {"city": "Paris"}}'
+        "\n</tool_call>"
+    )
+    # A whitespace-only delta can be a token of its own: "\n\n", " ".
+    deltas = ["Let me check.", "\n", call, "\n\n", "It", " is", " ", "sunny", "."]
+    deltas += ["\n", call, "\n", " ", "Bye", "\n"]
+
+    previous_texts, state = [""], {}
+    content, calls = [], []
+    for i, delta in enumerate(deltas + [""]):
+        finish_reason = "stop" if i == len(deltas) else None
+        chunk = {
+            "id": "id",
+            "model": "qwen",
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {"content": delta},
+                    "finish_reason": finish_reason,
+                }
+            ],
+        }
+        result = model._post_process_completion_chunk(
+            None,
+            "qwen",
+            chunk,
+            previous_texts=previous_texts,
+            tool_call_state=state,
+            tools=tools,
+        )
+        if result:
+            content.append(result["choices"][0]["delta"]["content"])
+            calls.extend(result["choices"][0]["delta"]["tool_calls"])
+
+    text = "".join(deltas)
+    expected = [c for c, name, _ in model.tool_parser.extract_tool_calls(text) if c]
+    assert "".join(content) == "".join(expected)
+    assert "".join(content) == "Let me check.\n\n\nIt is sunny.\n\n Bye\n"
+    assert [c["index"] for c in calls if "name" in c["function"]] == [0, 1]
