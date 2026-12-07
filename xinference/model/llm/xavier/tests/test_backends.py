@@ -368,7 +368,8 @@ def test_publication_stores_pages_in_bounded_batches(monkeypatch):
 def page_storage(page_bytes=8, remote_capacity=None):
     storage = LMCacheStorage.__new__(LMCacheStorage)
     storage._page_bytes = page_bytes
-    storage._layout = None
+    storage._layout_type = lambda shapes, dtypes: (shapes, dtypes)
+    storage._layout = storage._layout_type([torch.Size([page_bytes])], [torch.uint8])
     storage._key = lambda key: ("object", key)
     storage._l1_owners_of = lambda reserved: dict.fromkeys(reserved, 0)
     storage._remote_lock = threading.Lock()
@@ -376,17 +377,19 @@ def page_storage(page_bytes=8, remote_capacity=None):
     storage._remote_keys = None if remote_capacity is None else OrderedDict()
     storage._remote_capacity = remote_capacity
     calls = SimpleNamespace(
-        reserved=[], finished=[], refuse=set(), objects={}, locked=set()
+        reserved=[], layouts=[], finished=[], refuse=set(), objects={}, locked=set()
     )
 
     def reserve_write(keys, layout):
         calls.reserved.append(list(keys))
+        calls.layouts.append(layout)
+        (shape,), (dtype,) = layout
         objects = {}
         for key in keys:
             # LMCache refuses keys whose earlier reservation is still locked.
             if key[1] in calls.refuse or key in calls.locked:
                 continue
-            memory = torch.zeros(page_bytes, dtype=torch.uint8)
+            memory = torch.zeros(shape, dtype=dtype)
             # Odd keys expose only a tensor, as some LMCache objects do.
             objects[key] = (
                 SimpleNamespace(tensor=memory)
@@ -394,7 +397,7 @@ def page_storage(page_bytes=8, remote_capacity=None):
                 else SimpleNamespace(
                     tensor=memory,
                     data_ptr=memory.data_ptr(),
-                    get_size=lambda: page_bytes,
+                    get_size=memory.numel,
                 )
             )
         calls.objects.update(objects)
@@ -445,6 +448,51 @@ def test_storage_adapter_stores_pages_with_one_reservation():
         storage.store_pages([(5, [torch.zeros((2, 8), dtype=torch.uint8)[:, :4]])])
     assert len(calls.reserved) == 1
     assert storage.store(6, torch.ones(8, dtype=torch.uint8))
+
+
+def test_storage_adapter_round_trips_different_page_layouts():
+    storage, calls = page_storage(page_bytes=7)
+    storage._closed = threading.Event()
+    storage._alignment = 1
+    storage._copy_executor = None
+    storage._group_type = lambda *args: args
+    storage._spec_type = lambda groups, **kwargs: groups
+    bitmap = SimpleNamespace(get_indices_list=lambda: [0])
+    result = SimpleNamespace(
+        hit_cells=[bitmap], found_cells=[bitmap], l1_hit_count=1, l2_hit_count=0
+    )
+
+    @contextmanager
+    def read(keys):
+        # Expose host addresses so the adapter has to use the requested size
+        # to copy out each page.
+        yield [
+            SimpleNamespace(data_ptr=obj.data_ptr, get_size=obj.get_size)
+            for obj in (calls.objects[key] for key in keys)
+        ]
+
+    def finish_read(keys):
+        for key in keys:
+            calls.objects[key].tensor.zero_()
+
+    prefetch = Mock(return_value="task")
+    storage.manager.submit_prefetch_task = prefetch
+    storage.manager.wait_prefetch_status = lambda *args: True
+    storage.manager.query_prefetch_status = lambda task: result
+    storage.manager.read_prefetched_results = read
+    storage.manager.finish_read_prefetched = finish_read
+
+    for key, payload in ((2, b"tp-0"), (4, b"swa-tp0")):
+        page_bytes = len(payload)
+        layout = ([torch.Size([page_bytes])], [torch.uint8])
+        parts = [np.frombuffer(payload, dtype=np.uint8)]
+        assert storage.store_pages([(key, parts)], page_bytes=page_bytes) == [key]
+        assert calls.layouts[-1] == layout
+        pages, absent, _, _ = storage.load([key], page_bytes=page_bytes)
+        prefetch.assert_called_with([(calls.reserved[-1], 0, layout)])
+        assert not absent
+        assert pages[key].shape == (page_bytes,)
+        assert pages[key].numpy().tobytes() == payload
 
 
 def test_storage_adapter_finishes_written_pages_when_a_copy_fails(monkeypatch):
