@@ -99,8 +99,9 @@ def prefetch_config(shared_config, request):
     return shared_config
 
 
-def test_prefetched_shards_emit_metadata_without_a_scheduled_forward(
-    connector_module, prefetch_config
+@pytest.mark.parametrize("num_external_tokens", [16, 0], ids=["accepted", "discarded"])
+def test_shard_prefetch_metadata_follows_scheduler_allocation(
+    connector_module, prefetch_config, num_external_tokens
 ):
     scheduler = connector_module.XavierConnector(
         prefetch_config, None, _groups((["layer"], _spec()))
@@ -140,15 +141,27 @@ def test_prefetched_shards_emit_metadata_without_a_scheduled_forward(
         scheduler._reserve_load_request.assert_not_awaited()
 
         blocks = SimpleNamespace(get_block_ids=lambda: ([7],))
-        scheduler.update_state_after_alloc(request, blocks, 16)
-        assert not scheduler.may_load_async(request)
+        # vLLM can discard the hit before allocation and run a regular prefill.
+        scheduler.update_state_after_alloc(request, blocks, num_external_tokens)
+        scheduled_new_reqs = (
+            [] if num_external_tokens else [SimpleNamespace(req_id=request.request_id)]
+        )
         meta = connector_module.XavierConnectorMetadata()
         scheduler._build_load_meta(
             SimpleNamespace(
-                scheduled_new_reqs=[], scheduled_cached_reqs=SimpleNamespace(req_ids=[])
+                scheduled_new_reqs=scheduled_new_reqs,
+                scheduled_cached_reqs=SimpleNamespace(req_ids=[]),
             ),
             meta,
         )
+        if not num_external_tokens:
+            assert not meta.load_requests
+            assert request.request_id not in scheduler._requests_need_load
+            assert request.request_id not in scheduler._shard_prefetch_attempted
+            release.assert_not_awaited()
+            return
+
+        assert not scheduler.may_load_async(request)
         assert len(meta.load_requests) == 1
         load = meta.load_requests[0]
         assert load.prefetch_shards

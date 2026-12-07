@@ -1214,6 +1214,16 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         if getattr(self, "_prefetch_shards", False):
             self._cancel_prefetch_lookup(request.request_id)
             self._shard_prefetch_lookups.pop(request.request_id, None)
+            if num_external_tokens <= 0:
+                load = self._requests_need_load.get(request.request_id)
+                if (
+                    load is not None
+                    and load.prefetch_shards
+                    and not load.local_transfers_by_group
+                ):
+                    # vLLM discarded the hit and scheduled a regular forward.
+                    # Only allocated loads may report async completion.
+                    del self._requests_need_load[request.request_id]
         salt = getattr(request, "cache_salt", None)
         if salt is not None:
             if not hasattr(self, "_request_cache_salts"):
