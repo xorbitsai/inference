@@ -151,6 +151,7 @@
       "packages": [
         "vllm==0.35.0rc1.dev304 ; #engine# == \"vllm\"",
         "qwen-omni-utils ; #engine# == \"vllm\"",
+        "audioread ; #engine# == \"vllm\"",
         "tiktoken ; #engine# == \"vllm\"",
         "xllamacpp>=2026.12.13007 ; #engine# == \"llama.cpp\"",
         "#mlx_dependencies# ; #engine# == \"MLX\"",
