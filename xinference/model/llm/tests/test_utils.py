@@ -4854,3 +4854,46 @@ async def test_qwen_xml_argument_stream_closes_its_source_on_cancel():
     assert (await anext(stream))["choices"][0]["delta"]["tool_calls"]
     await stream.aclose()
     assert closed.is_set()
+
+
+_DEEPSEEK_HISTORY_PROMPT = (
+    "<｜begin▁of▁sentence｜>You are helpful.<｜User｜>Hi<｜Assistant｜></think>"
+    "Hello! How can I help?<｜end▁of▁sentence｜><｜User｜>What is 2+2?"
+    "<｜Assistant｜></think>"
+)
+
+
+@pytest.mark.parametrize(
+    "model_name, expected",
+    [
+        ("Deepseek-V3.1", _DEEPSEEK_HISTORY_PROMPT),
+        ("DeepSeek-V3.2-Exp", _DEEPSEEK_HISTORY_PROMPT),
+        (
+            "deepseek-v2.5",
+            "<｜begin▁of▁sentence｜>You are helpful.<｜User｜>Hi<｜Assistant｜>"
+            "Hello! How can I help?<｜end▁of▁sentence｜><｜User｜>What is 2+2?"
+            "<｜Assistant｜>",
+        ),
+    ],
+)
+def test_deepseek_templates_render_without_layout_whitespace(model_name, expected):
+    # The expected prompts are what each model's Hugging Face chat template
+    # renders: the indentation used to lay out the catalog template must not
+    # reach the prompt.
+    from .. import BUILTIN_LLM_FAMILIES
+
+    family = next(f for f in BUILTIN_LLM_FAMILIES if f.model_name == model_name)
+    mixin = ChatModelMixin()
+    mixin.model_family = family
+    messages = [
+        {"role": "system", "content": "You are helpful."},
+        {"role": "user", "content": "Hi"},
+        {"role": "assistant", "content": "Hello! How can I help?"},
+        {"role": "user", "content": "What is 2+2?"},
+    ]
+
+    prompt = mixin.get_full_context(
+        messages, family.chat_template, bos_token="<｜begin▁of▁sentence｜>"
+    )
+
+    assert prompt == expected
