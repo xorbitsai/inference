@@ -96,6 +96,15 @@ class XavierEngine:
                     "Xavier GPU hybrid prefixes require async_scheduling=False"
                 )
             engine_args.async_scheduling = False
+            # World size includes the coordinator at rank zero. On GPU-only
+            # deployments with a peer, bound prefetch to a single pending load.
+            if (
+                xavier_config.get("world_size", 0) > 2
+                and cache_config is None
+                and hasattr(engine_args, "max_num_inflight_kv_loads")
+                and engine_args.max_num_inflight_kv_loads is None
+            ):
+                engine_args.max_num_inflight_kv_loads = 1
             if (
                 getattr(engine_args, "prefix_match_unit", None) is None
                 and getattr(engine_args, "nnodes", 1) == 1

@@ -446,6 +446,44 @@ def test_hybrid_prefix_prefers_gpu(engine, hybrid_prefix_config, cpu_fallback):
     factory.assert_called_once()
 
 
+@pytest.mark.parametrize(
+    ("world_size", "gpu_prefix", "cpu_fallback", "scheduler_args", "expected"),
+    [
+        (3, True, False, {"max_num_inflight_kv_loads": None}, 1),
+        (3, True, False, {"max_num_inflight_kv_loads": 4}, 4),
+        (2, True, False, {"max_num_inflight_kv_loads": None}, None),
+        (3, True, True, {"max_num_inflight_kv_loads": None}, None),
+        (3, False, True, {"max_num_inflight_kv_loads": None}, None),
+        (3, True, False, {}, None),
+    ],
+)
+def test_hybrid_gpu_prefetch_defaults_for_multi_replica_gpu_sharing(
+    engine,
+    hybrid_prefix_config,
+    world_size,
+    gpu_prefix,
+    cpu_fallback,
+    scheduler_args,
+    expected,
+):
+    module, _ = engine
+    module.VLLM_VERSION = "0.34.0" if scheduler_args else "0.32.0"
+    args = SimpleNamespace(
+        create_model_config=lambda: SimpleNamespace(
+            is_hybrid=True, is_multimodal_model=False, compute_hash=lambda: "model"
+        ),
+        **scheduler_args,
+    )
+    config = {"role": "hybrid", "world_size": world_size}
+    if gpu_prefix:
+        config["gpu_cache_bytes"] = 0
+    if cpu_fallback:
+        config.update(hybrid_prefix_config)
+    module.XavierEngine.from_engine_args(args, xavier_config=config)
+    assert getattr(args, "max_num_inflight_kv_loads", None) == expected
+    assert hasattr(args, "max_num_inflight_kv_loads") == bool(scheduler_args)
+
+
 def test_hybrid_cpu_fallback_accepts_vllm_config_without_compute_hash(
     engine, hybrid_prefix_config, monkeypatch
 ):
