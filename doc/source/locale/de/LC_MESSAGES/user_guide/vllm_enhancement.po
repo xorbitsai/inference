@@ -626,6 +626,10 @@ msgstr "Messen Sie die TTFT wiederholter Präfixe im Vergleich zum lokalen Prefi
 msgid "Requests must use options supported by every engine in the deployment. TRT-LLM rejects tools, ``response_format``, log probabilities, ``echo`` and ``n>1``. MLX Xavier rejects structured ``response_format``, forced tool choice and thinking budgets. Otherwise, success can depend on which replica receives the request."
 msgstr "Anfragen müssen Optionen verwenden, die alle Engines der Bereitstellung unterstützen. TRT-LLM lehnt Tools, ``response_format``, Log-Wahrscheinlichkeiten, ``echo`` und ``n>1`` ab. MLX Xavier lehnt strukturierte ``response_format``-Ausgaben, erzwungene Tool-Auswahl und Denkbudgets ab. Andernfalls kann der Erfolg davon abhängen, welches Replikat die Anfrage erhält."
 
+#: ../user_guide/vllm_enhancement.rst:270
+msgid "Ordinary tensor-parallel TRT-LLM replicas require ``tensorrt-llm>=1.4.0rc3,<1.5``. With LMCache, size ``cpu_bytes`` to hold the prefix shards of all ranks until they finish loading."
+msgstr "Reguläre TRT-LLM-Replikate mit Tensorparallelität benötigen ``tensorrt-llm>=1.4.0rc3,<1.5``. Wählen Sie bei LMCache ``cpu_bytes`` so, dass die Präfix-Shards aller Ränge bis zum Abschluss des Ladevorgangs Platz finden."
+
 #: source/user_guide/vllm_enhancement.rst
 msgid "LMCache history for P/D"
 msgstr "LMCache-Verlauf für P/D"

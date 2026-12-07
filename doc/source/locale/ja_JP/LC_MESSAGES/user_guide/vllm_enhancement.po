@@ -29,3 +29,7 @@ msgstr "vLLM >= ``0.34.0`` では、TP>1 で 2 つ以上のレプリカ（``worl
 #: ../../source/user_guide/vllm_enhancement.rst:128
 msgid "For SGLang host pools, set ``xavier_cache_backend=\"lmcache\"`` to use LMCache with tensor parallelism. All pools and TP ranks share the deployment's LMCache memory and L2 budgets. Xavier preserves each pool's page size and SGLang prefetches the pages through HiCache."
 msgstr "SGLang のホストプールでテンソル並列と LMCache を併用するには、``xavier_cache_backend=\"lmcache\"`` を設定します。すべてのプールと TP ランクが、デプロイメントの LMCache メモリと L2 の容量を共有します。Xavier は各プールのページサイズを維持し、SGLang は HiCache 経由でページを先読みします。"
+
+#: ../user_guide/vllm_enhancement.rst:270
+msgid "Ordinary tensor-parallel TRT-LLM replicas require ``tensorrt-llm>=1.4.0rc3,<1.5``. With LMCache, size ``cpu_bytes`` to hold the prefix shards of all ranks until they finish loading."
+msgstr "テンソル並列を使う通常の TRT-LLM レプリカには ``tensorrt-llm>=1.4.0rc3,<1.5`` が必要です。LMCache を使う場合は、すべてのランクのプレフィックスシャードを読み込み完了まで保持できるように ``cpu_bytes`` を設定してください。"

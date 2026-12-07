@@ -340,6 +340,14 @@ class XavierClient:
                             ticket,
                             self.owner,
                         )
+                    elif self.config.get("read_timeout") is not None:
+                        pinned = self.rpc(
+                            "reserve_backend_prefix",
+                            self.namespace,
+                            sharded[: pages * tp],
+                            ticket,
+                            self.owner,
+                        )
                     else:
                         pinned = self.rpc(
                             "reserve_handoff",
@@ -362,7 +370,10 @@ class XavierClient:
                         [slots[i * tp : (i + 1) * tp] for i in range(pages)],
                     )
                 self._pins.discard(ticket)  # The store refused: nothing held.
-                pages = self.stored_prefix(sharded[: pages * tp]) // tp
+                remaining = self.stored_prefix(sharded[: pages * tp]) // tp
+                if remaining >= pages:
+                    break
+                pages = remaining
         except Exception:
             # Nothing has been admitted yet: remote loss can safely be a miss.
             logger.warning(
@@ -388,8 +399,9 @@ class XavierClient:
         """Read pages that the scheduler pinned for this step."""
         pages = []
         expected = self.contract.layer_nbytes * self.contract.num_layers
+        method = "get_pinned" if self.config.get("read_timeout") is not None else "get"
         for offset in range(0, len(keys), _KEY_BATCH):
-            batch = self.rpc("get", self.namespace, keys[offset : offset + _KEY_BATCH])
+            batch = self.rpc(method, self.namespace, keys[offset : offset + _KEY_BATCH])
             for page in batch:
                 if (
                     page is None

@@ -556,6 +556,10 @@ msgstr "수신 엔진의 로컬 prefill과 비교하여 반복 접두사의 TTFT
 msgid "Requests must use options supported by every engine in the deployment. TRT-LLM rejects tools, ``response_format``, log probabilities, ``echo`` and ``n>1``. MLX Xavier rejects structured ``response_format``, forced tool choice and thinking budgets. Otherwise, success can depend on which replica receives the request."
 msgstr "요청은 배포의 모든 엔진이 지원하는 옵션을 사용해야 합니다. TRT-LLM은 도구, ``response_format``, 로그 확률, ``echo``, ``n>1`` 을 거부합니다. MLX Xavier는 구조화된 ``response_format``, 강제 도구 선택 및 사고 예산을 거부합니다. 그렇지 않으면 요청을 받는 복제본에 따라 성공 여부가 달라질 수 있습니다."
 
+#: ../user_guide/vllm_enhancement.rst:270
+msgid "Ordinary tensor-parallel TRT-LLM replicas require ``tensorrt-llm>=1.4.0rc3,<1.5``. With LMCache, size ``cpu_bytes`` to hold the prefix shards of all ranks until they finish loading."
+msgstr "텐서 병렬 처리를 사용하는 일반 TRT-LLM 복제본에는 ``tensorrt-llm>=1.4.0rc3,<1.5``가 필요합니다. LMCache를 사용할 때는 모든 랭크의 프리픽스 샤드를 로드가 끝날 때까지 보관할 수 있도록 ``cpu_bytes``를 설정하세요."
+
 #: source/user_guide/vllm_enhancement.rst
 msgid "LMCache history for P/D"
 msgstr "P/D용 LMCache 이력 캐시"

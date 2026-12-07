@@ -149,6 +149,19 @@ class _LMCacheStorage:
             self._remote_capacity = (
                 config["cpu_bytes"] + config["storage_bytes"]
             ) // allocation
+        prefetch_policy = "default"
+        if not config.get("_retain_prefetched_pages", True):
+            # Tensor-parallel imports keep their own pinned copies. Reclaim
+            # L2 read buffers as each batch finishes so later shards have room.
+            try:
+                from lmcache.v1.distributed.storage_controllers.prefetch_policy import (
+                    get_registered_prefetch_policies,
+                )
+            except ImportError:
+                pass
+            else:
+                if "skip_l1" in get_registered_prefetch_policies():
+                    prefetch_policy = "skip_l1"
         self.manager = StorageManager(
             StorageManagerConfig(
                 l1_manager_config=L1ManagerConfig(
@@ -160,10 +173,7 @@ class _LMCacheStorage:
                 ),
                 eviction_config=EvictionConfig("LRU"),
                 l2_adapter_config=L2AdaptersConfig([adapter]),
-                # Disk read buffers must be released after their owned copy is
-                # returned. Retaining each batch can fill L1 halfway through a
-                # long-prefix restore, before LMCache's eviction loop runs.
-                prefetch_policy="default",
+                prefetch_policy=prefetch_policy,
             )
         )
         if self._remote_keys is not None:

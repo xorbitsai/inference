@@ -140,7 +140,6 @@ def test_ordinary_xavier_shards_the_contract_per_rank(monkeypatch, checkpoint):
         ({"tensor_parallel_size": 2}, {}, "1.2.1", "TP>1"),
         ({"tensor_parallel_size": 2}, {"role": "prefill", "rank": 0}, NEW, "TP>1"),
         ({"tensor_parallel_size": 3}, {}, NEW, "divisible"),
-        ({"tensor_parallel_size": 2}, {"read_timeout": 5}, NEW, "native"),
         ({"pipeline_parallel_size": 2}, {}, NEW, "PP=CP=1"),
         ({"kv_cache_config": {"host_cache_size": 1}}, {}, NEW, "offload"),
     ],
@@ -173,9 +172,11 @@ def _flushed(worker):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("version", ["1.2.1", NEW])
+@pytest.mark.parametrize(
+    "version,backend", [("1.2.1", "native"), (NEW, "native"), (NEW, "lmcache")]
+)
 async def test_tensor_parallel_replicas_exchange_rank_shards(
-    monkeypatch, tmp_path, connector, version
+    monkeypatch, tmp_path, connector, version, backend
 ):
     # TRT 1.4 maps the cache actor's shared-memory pages; older versions and
     # remote actors exchange the same pages through actor RPC.
@@ -187,6 +188,11 @@ async def test_tensor_parallel_replicas_exchange_rank_shards(
         "a" * 64, "b" * 64, "c" * 64, "d" * 64, 2, 1, 4, 4, "bfloat16"
     )
     page_bytes = contract.num_layers * contract.layer_nbytes
+    options = {}
+    if backend == "lmcache":
+        from ...xavier.tests.utils import mock_lmcache_backend
+
+        options["cache_backend"], _ = mock_lmcache_backend(monkeypatch, cpu_bytes=32768)
     pool = await xo.create_actor_pool("127.0.0.1", n_process=0)
     async with pool:
         actor = await xo.create_actor(
@@ -194,6 +200,7 @@ async def test_tensor_parallel_replicas_exchange_rank_shards(
             8 * page_bytes,
             address=pool.external_address,
             uid="trt-tp-cache",
+            **options,
         )
         monkeypatch.delenv(CONFIG_ENV, raising=False)
         monkeypatch.setenv(
@@ -205,6 +212,7 @@ async def test_tensor_parallel_replicas_exchange_rank_shards(
                     "contract": contract.to_dict(),
                     "tensor_parallel_size": 2,
                     "engine_version": version,
+                    **({"read_timeout": 5} if backend == "lmcache" else {}),
                 }
             ),
         )
@@ -278,7 +286,7 @@ async def test_tensor_parallel_replicas_exchange_rank_shards(
         b.update_state_after_alloc(request, [2, 0, 1])
         metadata = b.build_connector_meta(_meta(3, [2, 0, 1], 0, 3))
         assert [slot for slot, _, _ in metadata.shard_loads] == [2, 0]
-        shared = version == NEW
+        shared = version == NEW and backend == "native"
         assert all((slots is not None) == shared for *_, slots in metadata.shard_loads)
         assert (await actor.get_stats())["backend_stats"].get("shared_memory") == (
             shared or None
@@ -303,6 +311,8 @@ async def test_tensor_parallel_replicas_exchange_rank_shards(
         assert stats["stored_pages"] == stored
         assert stats["imported_pages"] == 2  # Counted once, not per rank.
         assert stats["active_handoffs"] == 1
+        if backend == "lmcache":
+            assert stats["backend_stats"]["l2_hits"] == 4
         # The next scheduler step follows every rank's copy and drops the pin.
         b.build_connector_meta(SimpleNamespace(new_requests=[]))
         assert (await actor.get_stats())["active_handoffs"] == 0
@@ -315,6 +325,53 @@ async def test_tensor_parallel_replicas_exchange_rank_shards(
         b.request_finished(request, [])
         assert (await actor.get_stats())["active_handoffs"] == 0
         await asyncio.to_thread(connector.close_clients)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_lmcache_read_does_not_pin_shards(monkeypatch):
+    from ...xavier.tests.utils import mock_lmcache_backend
+
+    backend, _ = mock_lmcache_backend(monkeypatch)
+    actor = XavierCacheActor(8192, cache_backend=backend)
+    contract = KVCacheContract(
+        "a" * 64, "b" * 64, "c" * 64, "d" * 64, 1, 1, 4, 4, "bfloat16"
+    )
+    namespace = actor.configure(contract.to_dict(), {"layout": "layer_first"})
+    page = torch.zeros(contract.layer_nbytes, dtype=torch.uint8)
+    keys = ["rank-0", "rank-1"]
+    assert actor.put(namespace, keys, [page, page]) == [True, True]
+    staged = asyncio.Event()
+    finish = asyncio.Event()
+    prefetch = actor._store.prefetch
+    batches = []
+
+    async def wait_after_prefetch(keys):
+        batches.append(keys)
+        ready = await prefetch(keys)
+        if len(batches) == 2:
+            staged.set()
+            await finish.wait()
+        return ready
+
+    monkeypatch.setattr(actor._store, "prefetch", wait_after_prefetch)
+    task = asyncio.create_task(
+        actor.reserve_backend_prefix(namespace, keys, "ticket", "owner")
+    )
+    try:
+        await asyncio.wait_for(staged.wait(), 5)
+        assert [len(batch) for batch in batches] == [1, 1]
+        assert len(actor._store.leases) == 1
+        actor.release_handoff("ticket")
+        finish.set()
+        assert await task is None
+        assert actor.get_stats()["active_handoffs"] == 0
+        assert not actor._store.leases
+        with pytest.raises(ValueError, match="no longer pinned"):
+            actor.get_pinned(namespace, keys)
+    finally:
+        finish.set()
+        await asyncio.gather(task, return_exceptions=True)
+        await actor.__pre_destroy__()
 
 
 def test_publication_is_bounded_and_survives_store_failures(connector):

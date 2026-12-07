@@ -539,6 +539,10 @@ msgstr "針對重複前綴，將 TTFT 與接收引擎的本機 prefill 比較。
 msgid "Requests must use options supported by every engine in the deployment. TRT-LLM rejects tools, ``response_format``, log probabilities, ``echo`` and ``n>1``. MLX Xavier rejects structured ``response_format``, forced tool choice and thinking budgets. Otherwise, success can depend on which replica receives the request."
 msgstr "請求必須使用部署中所有引擎皆支援的選項。TRT-LLM 不支援工具、``response_format``、對數機率、``echo`` 和 ``n>1``。MLX Xavier 不支援結構化 ``response_format``、強制工具選擇和思考預算。否則，請求能否成功可能取決於被路由到的副本。"
 
+#: ../user_guide/vllm_enhancement.rst:270
+msgid "Ordinary tensor-parallel TRT-LLM replicas require ``tensorrt-llm>=1.4.0rc3,<1.5``. With LMCache, size ``cpu_bytes`` to hold the prefix shards of all ranks until they finish loading."
+msgstr "啟用張量平行的普通 TRT-LLM 副本需要 ``tensorrt-llm>=1.4.0rc3,<1.5``。使用 LMCache 時，請為 ``cpu_bytes`` 預留足夠空間，直到所有 rank 載入各自的前綴分片。"
+
 #: source/user_guide/vllm_enhancement.rst
 msgid "LMCache history for P/D"
 msgstr "P/D 的 LMCache 歷史快取"

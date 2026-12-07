@@ -11,6 +11,7 @@ import torch
 
 from ..backends import lmcache
 from ..backends.config import normalize_cache_backend
+from ..backends.torch.backend import create_snapshot_backend
 
 
 def mooncake_options(**overrides):
@@ -168,6 +169,40 @@ def storage_runtime(monkeypatch):
 def make_storage(namespace="first"):
     _, config = normalize_cache_backend("lmcache", mooncake_options())
     return lmcache._LMCacheStorage(config, namespace, 16)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "retain,has_buffer_policy,expected",
+    [(True, True, "default"), (False, True, "skip_l1"), (False, False, "default")],
+)
+async def test_lmcache_staging_can_release_l2_buffers(
+    storage_runtime, monkeypatch, retain, has_buffer_policy, expected
+):
+    _, managers = storage_runtime
+    monkeypatch.setitem(
+        sys.modules,
+        "lmcache.v1.distributed.storage_controllers.prefetch_policy",
+        (
+            SimpleNamespace(
+                get_registered_prefetch_policies=lambda: ["default", "skip_l1"]
+            )
+            if has_buffer_policy
+            else None
+        ),
+    )
+    backend = create_snapshot_backend(
+        1,
+        "lmcache",
+        mooncake_options(),
+        namespace="staging",
+        schema={"page": ((8,), torch.float16)},
+        retain_prefetched_pages=retain,
+    )
+    try:
+        assert managers[0].options.prefetch_policy == expected
+    finally:
+        await backend.close()
 
 
 @pytest.mark.parametrize("owner_api", [False, True])
