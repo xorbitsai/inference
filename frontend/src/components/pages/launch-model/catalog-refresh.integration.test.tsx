@@ -866,3 +866,21 @@ for (const type of [
     });
   }
 }
+
+it('loads built-in and custom decision models with one unfiltered detailed list request', async () => {
+  catalog = [
+    { model_name: 'builtin-decision', model_description: 'Built-in decision', is_builtin: true },
+    { model_name: 'custom-decision', model_description: 'Custom decision', is_builtin: false },
+  ];
+  await act(async () =>
+    root.render(<LaunchModel routeType={ModelType.Decision} initialCustomType={ModelType.LLM} />)
+  );
+  assert.deepEqual(
+    gets.filter((url) => url.startsWith('/v1/model_registrations/')),
+    ['/v1/model_registrations/decision?detailed=true']
+  );
+  for (const model of catalog) {
+    assert.ok(host.textContent?.includes(String(model.model_name)));
+    assert.ok(host.textContent?.includes(String(model.model_description)));
+  }
+});

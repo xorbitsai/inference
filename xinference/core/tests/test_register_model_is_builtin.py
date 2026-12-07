@@ -467,3 +467,40 @@ async def test_decision_registration_filter(monkeypatch, detailed, is_builtin):
             family.registration.assert_called_once_with()
         else:
             family.registration.assert_not_called()
+
+
+@pytest.mark.parametrize("selector", [None, "true", "false", "invalid"])
+def test_registration_filter_query_parameter(selector):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from ...api.restful_api import RESTfulAPI
+
+    rows = [
+        {"model_name": "builtin", "is_builtin": True},
+        {"model_name": "custom", "is_builtin": False},
+    ]
+    flag = None if selector is None else selector == "true"
+    expected = [row for row in rows if flag is None or row["is_builtin"] is flag]
+    supervisor = SimpleNamespace(
+        list_model_registrations=AsyncMock(return_value=expected)
+    )
+    api = object.__new__(RESTfulAPI)
+    api._get_supervisor_ref = AsyncMock(return_value=supervisor)
+    app = FastAPI()
+    app.get("/v1/model_registrations/{model_type}")(api.list_model_registrations)
+    url = "/v1/model_registrations/LLM?detailed=true"
+    if selector is not None:
+        url += f"&is_builtin={selector}"
+    with TestClient(app) as client:
+        response = client.get(url)
+    if selector == "invalid":
+        assert response.status_code == 422
+        supervisor.list_model_registrations.assert_not_awaited()
+        return
+    assert response.status_code == 200
+    assert response.json() == expected
+    kwargs = {} if selector is None else {"is_builtin": flag}
+    supervisor.list_model_registrations.assert_awaited_once_with(
+        "LLM", detailed=True, **kwargs
+    )
