@@ -209,21 +209,18 @@ def write_reads(sources, reads, out):
     """
     if out.dtype != torch.uint8 or out.numel() != sum(read.nbytes for read in reads):
         raise ValueError("Invalid Xavier cross-layer payload size or dtype")
-    if all(block.is_contiguous() for blocks in sources for block in blocks):
-        # Reads are laid out back to back, so consecutive reads with equal
-        # block sizes are one gather.
-        offset = 0
-        addresses: List[int] = []
-        size = 0
-        for read, blocks in zip(reads, sources):
-            block_bytes = math.prod(read.block_shape) * read.dtype.itemsize
-            if addresses and block_bytes != size:
-                end = offset + len(addresses) * size
-                gather_host_rows(addresses, size, out[offset:end])
-                offset, addresses = end, []
-            size = block_bytes
-            addresses.extend(block.data_ptr() for block in blocks)
-        gather_host_rows(addresses, size, out[offset:])
+    if (
+        out.device.type == "cpu"
+        and out.is_contiguous()
+        and all(block.is_contiguous() for blocks in sources for block in blocks)
+    ):
+        # TP rows are often strided slices of LMCache pages. Copy each row
+        # straight into the leased buffer to avoid a full NumPy gather temporary.
+        write_host_bytes(
+            out.data_ptr(),
+            out.nbytes,
+            [block for blocks in sources for block in blocks],
+        )
         return
     offset = 0
     for read, blocks in zip(reads, sources):

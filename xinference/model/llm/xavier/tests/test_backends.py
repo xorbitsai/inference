@@ -825,10 +825,14 @@ def test_write_reads_gathers_blocks_in_read_order():
         LayerRead("a", [1, 2], [0, 1], (2, 4), torch.int16),
         LayerRead("b", [3, 4], [0, 1], (4, 4), torch.int16),
     ]
-    out = torch.empty(sum(read.nbytes for read in reads), dtype=torch.uint8)
+    backing = torch.full(
+        (sum(read.nbytes for read in reads) + 4,), 255, dtype=torch.uint8
+    )
+    out = backing[2:-2]
     write_reads([first, second], reads, out)
     expected = torch.cat([block.reshape(-1) for block in first + second])
     assert torch.equal(out.view(torch.int16), expected)
+    assert backing[:2].tolist() == backing[-2:].tolist() == [255, 255]
 
     # Non-contiguous blocks keep the torch copy.
     strided = [pages[i, ::3] for i in (0, 1)]
