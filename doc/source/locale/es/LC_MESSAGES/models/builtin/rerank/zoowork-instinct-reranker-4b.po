@@ -1,0 +1,45 @@
+# Copyright (C) 2026, XINFERENCE HOLDINGS PTE. LTD.
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-07 11:27+0800\n"
+"PO-Revision-Date: 2026-12-07 11:28+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language: es\n"
+"Language-Team: es\n"
+"Plural-Forms: nplurals=3; plural=(n == 1 ? 0 : n != 0 && n % 1000000 == 0"
+" ? 1 : 2);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.19.0\n"
+
+#: ../../source/models/builtin/rerank/zoowork-instinct-reranker-4b.rst:5
+msgid "zoowork-instinct-reranker-4b"
+msgstr "zoowork-instinct-reranker-4b"
+
+#: ../../source/models/builtin/rerank/zoowork-instinct-reranker-4b.rst:7
+msgid "**Model Name:** zoowork-instinct-reranker-4b"
+msgstr "**Nombre del modelo:** zoowork-instinct-reranker-4b"
+
+#: ../../source/models/builtin/rerank/zoowork-instinct-reranker-4b.rst:8
+msgid "**Languages:** en, multilingual"
+msgstr "**Idiomas:** en, multilingüe"
+
+#: ../../source/models/builtin/rerank/zoowork-instinct-reranker-4b.rst:9
+msgid "**Abilities:** rerank"
+msgstr "**Capacidades:** rerank"
+
+#: ../../source/models/builtin/rerank/zoowork-instinct-reranker-4b.rst:12
+msgid "Specifications"
+msgstr "Especificaciones"
+
+#: ../../source/models/builtin/rerank/zoowork-instinct-reranker-4b.rst:14
+msgid "**Model ID:** srpone/zoowork-instinct-reranker-4b"
+msgstr "**ID del modelo:** srpone/zoowork-instinct-reranker-4b"
+
+#: ../../source/models/builtin/rerank/zoowork-instinct-reranker-4b.rst:16
+msgid "Execute the following command to launch the model::"
+msgstr "Ejecute el siguiente comando para iniciar el modelo::"
