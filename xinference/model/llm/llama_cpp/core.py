@@ -36,20 +36,24 @@ from ..._llamacpp import configure_gpu_layers
 from ...utils import check_dependency_available, virtual_env_allows_missing_engine
 from ..core import LLM, chat_context_var, get_model_speculative_tokens_default
 from ..llm_family import LLMFamilyV2, LLMSpecV1
+from ..qwen4 import QWEN4_MOE_ARCHITECTURE
 from ..utils import ChatModelMixin, normalize_response_format
 
 logger = logging.getLogger(__name__)
 
 MINICPMV47_MIN_XLLAMACPP_VERSION = "2026.10.11870"
 HY_MT3_MOE_MIN_XLLAMACPP_VERSION = "2026.10.11870"
+QWEN4_MIN_XLLAMACPP_VERSION = "2026.12.13007"
 
 
 def _runtime_version_error(
     model_family: LLMFamilyV2, *, allow_virtual_env: bool = False
 ) -> Optional[str]:
-    if "MiniCPMV4_7ForConditionalGeneration" in (
-        getattr(model_family, "architectures", None) or []
-    ):
+    architectures = getattr(model_family, "architectures", None) or []
+    if QWEN4_MOE_ARCHITECTURE in architectures:
+        model_name = "Qwen4"
+        minimum_version = QWEN4_MIN_XLLAMACPP_VERSION
+    elif "MiniCPMV4_7ForConditionalGeneration" in architectures:
         model_name = "MiniCPM-V-4.7"
         minimum_version = MINICPMV47_MIN_XLLAMACPP_VERSION
     elif getattr(model_family, "model_name", None) == "Hy-MT3-30B-A3B":

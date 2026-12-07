@@ -106,12 +106,54 @@
             ]
           }
         }
+      },
+      {
+        "model_size_in_billions": 35,
+        "activated_size_in_billions": 3,
+        "model_format": "ggufv2",
+        "model_src": {
+          "modelscope": {
+            "model_id": "ggml-org/Qwen4-35B-A3B-GGUF",
+            "model_file_name_template": "Qwen4-35B-A3B-{quantization}.gguf",
+            "model_file_name_split_template": "Qwen4-35B-A3B-{quantization}-{part}.gguf",
+            "quantizations": [
+              "Q2_K",
+              "Q4_K_M",
+              "Q8_0"
+            ],
+            "quantization_parts": {
+              "Q2_K": [
+                "00001-of-00003",
+                "00002-of-00003",
+                "00003-of-00003"
+              ],
+              "Q4_K_M": [
+                "00001-of-00003",
+                "00002-of-00003",
+                "00003-of-00003"
+              ],
+              "Q8_0": [
+                "00001-of-00003",
+                "00002-of-00003",
+                "00003-of-00003"
+              ]
+            },
+            "multimodal_projectors": [
+              "mmproj-Qwen4-35B-A3B-Q8_0.gguf"
+            ]
+          }
+        }
       }
     ],
     "context_length": 1048576,
     "version": 2,
     "virtualenv": {
       "packages": [
+        "vllm==0.35.0rc1.dev304 ; #engine# == \"vllm\"",
+        "qwen-omni-utils ; #engine# == \"vllm\"",
+        "audioread ; #engine# == \"vllm\"",
+        "tiktoken ; #engine# == \"vllm\"",
+        "xllamacpp>=2026.12.13007 ; #engine# == \"llama.cpp\"",
         "#mlx_dependencies# ; #engine# == \"MLX\"",
         "mlx-vlm>=0.8.3 ; #engine# == \"MLX\"",
         "tiktoken ; #engine# == \"MLX\"",
@@ -119,7 +161,15 @@
         "sglang @ git+https://github.com/sgl-project/sglang.git@b69214f35e86050e9e7663fefb0836c2b630b323#subdirectory=python ; #engine# == \"sglang\"",
         "qwen-vl-utils!=0.0.9 ; #engine# == \"sglang\"",
         "tiktoken ; #engine# == \"sglang\""
-      ]
+      ],
+      "online_only_engines": {
+        "vllm": {
+          "reason": "The pinned vLLM nightly needs the CUDA 13.2 wheel page, which is outside the bundled CUDA 13.0 mirror.",
+          "find_links": [
+            "https://wheels.vllm.ai/f065fb601f2c29f7e8257b85334f11a819f4cbb4/cu132/vllm/"
+          ]
+        }
+      }
     },
     "architectures": [
       "Qwen4MoeForConditionalGeneration"

@@ -17,25 +17,27 @@ Runtime requirements
 Set ``XINFERENCE_TRUST_REMOTE_CODE=1`` on the worker to load the Qwen4 tokenizer
 shipped with the checkpoint.
 
-For vLLM, run the Xinference worker in a Qwen4-enabled vLLM environment, such
-as ``vllm/vllm-openai:qwen4``. Install ``qwen-omni-utils`` and ``tiktoken`` in
-that environment and add ``--disable-virtual-env`` when launching the model.
+Keep the model virtual environment enabled (``--enable-virtual-env`` on the CLI).
+For vLLM, Xinference installs a pinned Qwen4-enabled nightly wheel from the
+vLLM wheel repository. This installation requires network access, Python 3.11
+or newer, and Linux with an NVIDIA GPU and a driver compatible with CUDA 13.2.
 
 For SGLang, Xinference's model virtual environment uses the upstream Qwen4
-source build and requires Python 3.11 or newer. If the worker already runs
-in ``lmsysorg/sglang:qwen4``, install ``qwen-vl-utils`` and ``tiktoken`` there
-and add ``--disable-virtual-env``.
+source build and requires Python 3.11 or newer.
+
+For llama.cpp, Xinference installs ``xllamacpp>=2026.12.13007`` and downloads
+the split GGUF from ``ggml-org/Qwen4-35B-A3B-GGUF`` on ModelScope. Select
+``mmproj-Qwen4-35B-A3B-Q8_0.gguf`` as the multimodal projector for image inputs.
+Set the download hub to ``modelscope`` when launching the model.
 
 Through Xinference, vLLM accepts text, images and video, and SGLang accepts
 text and images. Both accept ``reasoning_effort`` values ``off``, ``low``,
 ``high`` and ``xhigh``. The model defaults to ``high`` with thinking enabled.
 Use ``--enable-thinking`` when launching from the CLI.
 
-On Apple Silicon, MLX uses ``mlx-vlm>=0.8.3`` for text and image inputs with the
-``oQ4e`` checkpoint. Set ``XINFERENCE_MODEL_SRC=modelscope`` on the worker to
-download the checkpoint. If you disable the model virtual environment, install
-``mlx-lm``, ``mlx-vlm>=0.8.3``, ``tiktoken`` and ``xgrammar`` in the worker
-environment.
+On Apple Silicon, Xinference installs ``mlx-vlm>=0.8.3`` in the model virtual
+environment for text and image inputs with the ``oQ4e`` checkpoint. Set
+``XINFERENCE_MODEL_SRC=modelscope`` on the worker to download the checkpoint.
 
 
 Specifications
@@ -88,3 +90,19 @@ Execute the following command to launch the model, remember to replace ``${quant
 chosen quantization method from the options listed above::
 
    xinference launch --model-engine ${engine} --model-name qwen4-35b-a3b --size-in-billions 35 --model-format mlx --quantization ${quantization}
+
+
+Model Spec 4 (ggufv2, 35 Billion)
+++++++++++++++++++++++++++++++++++++++++
+
+- **Model Format:** ggufv2
+- **Model Size (in billions):** 35
+- **Quantizations:** Q2_K, Q4_K_M, Q8_0
+- **Engines**: llama.cpp
+- **Model ID:** ggml-org/Qwen4-35B-A3B-GGUF
+- **Model Hubs**:  `ModelScope <https://modelscope.cn/models/ggml-org/Qwen4-35B-A3B-GGUF>`__
+
+Execute the following command to launch the model, remember to replace ``${quantization}`` with your
+chosen quantization method from the options listed above::
+
+   xinference launch --model-engine ${engine} --model-name qwen4-35b-a3b --size-in-billions 35 --model-format ggufv2 --quantization ${quantization} --download_hub modelscope

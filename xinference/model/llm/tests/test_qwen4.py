@@ -7,8 +7,18 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from ...utils import (
+    generate_model_file_names_with_quantization_parts,
+    get_engine_params_by_name_with_virtual_env,
+    virtualenv_discovery_var,
+)
 from ..core import chat_context_var
-from ..llm_family import match_llm
+from ..llama_cpp import core as llama_cpp
+from ..llm_family import (
+    LLM_ENGINES,
+    check_engine_by_spec_parameters_with_virtual_env,
+    match_llm,
+)
 from ..mlx import core as mlx
 from ..qwen4 import QWEN4_MOE_ARCHITECTURE
 from ..reasoning_controls import normalize_reasoning_controls
@@ -55,6 +65,60 @@ def test_mlx_registration_matches_vision_engine(monkeypatch):
     assert mlx.MLXVisionModel.match_json(family, spec, "oQ4e") is True
 
 
+@pytest.mark.parametrize("quantization", ["Q2_K", "Q4_K_M", "Q8_0"])
+def test_qwen4_gguf_modelscope_files(quantization):
+    projector = "mmproj-Qwen4-35B-A3B-Q8_0.gguf"
+    family = match_llm(MODEL, "ggufv2", 35, quantization, "modelscope")
+    [spec] = family.model_specs
+    assert spec.model_hub == "modelscope"
+    assert spec.model_id == "ggml-org/Qwen4-35B-A3B-GGUF"
+    assert spec.multimodal_projectors == [projector]
+    filenames, _, split = generate_model_file_names_with_quantization_parts(
+        spec, projector
+    )
+    assert split
+    assert filenames == [
+        f"Qwen4-35B-A3B-{quantization}-{part:05d}-of-00003.gguf" for part in range(1, 4)
+    ] + [projector]
+
+
+def test_llama_cpp_virtualenv_selects_gguf_and_checks_runtime(monkeypatch):
+    monkeypatch.setitem(
+        sys.modules, "xllamacpp", SimpleNamespace(__version__="2026.12.12950")
+    )
+    monkeypatch.setitem(LLM_ENGINES, MODEL, {})
+    engine = llama_cpp.XllamaCppModel
+    family = match_llm(MODEL, "ggufv2", 35, "Q4_K_M", "modelscope")
+    [spec] = family.model_specs
+
+    available = get_engine_params_by_name_with_virtual_env("LLM", MODEL, True)
+    available_gguf = available["llama.cpp"]
+    assert {spec["model_format"] for spec in available_gguf} == {"ggufv2"}
+    assert {quant for spec in available_gguf for quant in spec["quantizations"]} == {
+        "Q2_K",
+        "Q4_K_M",
+        "Q8_0",
+    }
+    assert (
+        check_engine_by_spec_parameters_with_virtual_env(
+            "llama.cpp", MODEL, "ggufv2", 35, "Q4_K_M", llm_family=family
+        )
+        is engine
+    )
+    with pytest.raises(ValueError, match=r"cannot be run on engine llama\.cpp"):
+        check_engine_by_spec_parameters_with_virtual_env(
+            "llama.cpp", MODEL, "fp8", 35, "FP8"
+        )
+
+    context = Context()
+    context.run(virtualenv_discovery_var.set, False)
+    match = context.run(engine.match_json, family, spec, "Q4_K_M")
+    assert match[0] is False
+    assert "xllamacpp >= 2026.12.13007" in match[1]
+    monkeypatch.setattr(sys.modules["xllamacpp"], "__version__", "2026.12.13007")
+    assert context.run(engine.match_json, family, spec, "Q4_K_M") is True
+
+
 def test_mlx_qwen4_chat_passes_native_ids_and_images(monkeypatch):
     model = object.__new__(mlx.MLXVisionModel)
     model.model_family = match_llm(MODEL, "mlx", 35, "oQ4e", "modelscope")
@@ -99,24 +163,80 @@ def test_mlx_qwen4_chat_passes_native_ids_and_images(monkeypatch):
     decode.assert_called_once_with("https://example.com/a.png")
 
 
-def test_vllm_runtime_gate_checks_architecture_not_version(monkeypatch):
-    monkeypatch.setattr(vllm, "_virtual_env_allows_missing_vllm", lambda: False)
+def test_vllm_virtualenv_discovery_without_worker_vllm(monkeypatch):
+    if sys.version_info < (3, 11):
+        pytest.skip("The vLLM nightly requires Python 3.11 or newer")
+
+    engine = vllm.VLLMMultiModel
+    monkeypatch.setattr(engine, "_is_linux", staticmethod(lambda: True))
+    monkeypatch.setattr(engine, "_has_cuda_device", staticmethod(lambda: True))
+    monkeypatch.setattr(vllm, "VLLM_INSTALLED", False)
+    monkeypatch.setitem(sys.modules, "vllm", None)
+    monkeypatch.setitem(LLM_ENGINES, MODEL, {})
+
+    available = get_engine_params_by_name_with_virtual_env("LLM", MODEL, True)
+    assert {
+        (spec["model_format"], tuple(spec["quantizations"]))
+        for spec in available["vLLM"]
+    } == {("pytorch", ("none",)), ("fp8", ("FP8",))}
+    assert isinstance(
+        get_engine_params_by_name_with_virtual_env("LLM", MODEL, False)["vLLM"],
+        str,
+    )
+    assert (
+        check_engine_by_spec_parameters_with_virtual_env(
+            "vLLM", MODEL, "fp8", 35, "FP8"
+        )
+        is engine
+    )
+    with pytest.raises(ValueError, match="cannot be run on engine vLLM"):
+        check_engine_by_spec_parameters_with_virtual_env(
+            "vLLM",
+            MODEL,
+            "mlx",
+            35,
+            "oQ4e",
+            llm_family=match_llm(MODEL, "mlx", 35, "oQ4e", "modelscope"),
+        )
+
+    monkeypatch.setattr(engine, "_is_linux", staticmethod(lambda: False))
+    available = get_engine_params_by_name_with_virtual_env("LLM", MODEL, True)
+    assert isinstance(available["vLLM"], str)
+
+
+def test_vllm_checks_installed_qwen4_architecture_at_load_in_virtualenv(monkeypatch):
     fake_registry = SimpleNamespace(
         get_supported_archs=lambda: ["Qwen4ExpForConditionalGeneration"]
     )
     monkeypatch.setitem(
         sys.modules, "vllm", SimpleNamespace(ModelRegistry=fake_registry)
     )
-    assert "Qwen4-enabled" in vllm._qwen4_runtime_error()
-    fake_registry.get_supported_archs = lambda: [QWEN4_MOE_ARCHITECTURE]
-    assert vllm._qwen4_runtime_error() is None
-    monkeypatch.setattr(vllm, "_virtual_env_allows_missing_vllm", lambda: True)
-    # Engine discovery can see the installed worker runtime even when the
-    # server's default launch mode is a model virtual environment.
-    assert vllm._qwen4_runtime_error() is None
+    monkeypatch.setattr(vllm, "XINFERENCE_TRUST_REMOTE_CODE", True)
     family = match_llm(MODEL, "pytorch", 35, "none")
-    with pytest.raises(ValueError, match="virtualenv disabled"):
-        vllm.VLLMMultiModel.validate_launch(family)
+    base_load = Mock()
+    monkeypatch.setattr(vllm.VLLMModel, "load", base_load)
+    model = object.__new__(vllm.VLLMMultiModel)
+    model.model_family = family
+
+    context = Context()
+    context.run(virtualenv_discovery_var.set, True)
+    validate = vllm.VLLMMultiModel.validate_launch
+    context.run(validate, family)
+    with pytest.raises(ValueError, match="Qwen4-enabled"):
+        context.run(model.load)
+    base_load.assert_not_called()
+
+    context.run(virtualenv_discovery_var.set, False)
+    with pytest.raises(ValueError, match="Qwen4-enabled"):
+        context.run(validate, family)
+
+    fake_registry.get_supported_archs = lambda: [QWEN4_MOE_ARCHITECTURE]
+    context.run(virtualenv_discovery_var.set, True)
+    context.run(model.load)
+    base_load.assert_called_once_with()
+    monkeypatch.setattr(vllm, "XINFERENCE_TRUST_REMOTE_CODE", False)
+    with pytest.raises(ValueError, match="XINFERENCE_TRUST_REMOTE_CODE=1"):
+        context.run(validate, family)
 
 
 def test_qwen4_launch_build_uses_current_vllm_api(monkeypatch):
