@@ -1,0 +1,780 @@
+# CI: linux
+#
+# CPU-only tests for diffusers image continuous batching.  These tests do not
+# import diffusers: the coalescer/scheduler are exercised with fake modules so
+# they can run in the standard non-GPU CI job.
+
+import asyncio
+import threading
+import time
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+import torch
+
+from ..batching.backend import (
+    _CACHE_MISS,
+    _UNCACHEABLE,
+    DiffusersBatchBackend,
+    _cacheable_output,
+    _EmbeddingCache,
+    _hashable_key,
+)
+from ..batching.config import ImageBatchingConfig
+from ..batching.features import detect_pipeline_capability, request_ineligibility_reason
+from ..batching.fusion import (
+    BatchCoordinator,
+    FusionError,
+    fuse_tree,
+    rows_of,
+    spec_of,
+    split_tree,
+)
+from ..batching.scheduler import (
+    BatchingUnavailableError,
+    DiffusionBatchScheduler,
+    ImageBatchBackend,
+)
+from ..stable_diffusion.core import DiffusionModel
+
+
+def _config(**overrides) -> ImageBatchingConfig:
+    return ImageBatchingConfig(
+        enabled=overrides.get("enabled", True),
+        max_num_seqs=int(overrides.get("max_num_seqs", 4)),
+        max_num_images=int(overrides.get("max_num_images", 8)),
+        max_num_pixels=int(overrides.get("max_num_pixels", 8 * 1024 * 1024)),
+        delay_ms=float(overrides.get("delay_ms", 1.0)),
+        fusion_window_ms=float(overrides.get("fusion_window_ms", 2.0)),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Config
+# ---------------------------------------------------------------------------
+def test_config_defaults_and_parsing():
+    kwargs = {
+        "enable_image_batching": "1",
+        "batching_max_size": "3",
+        "batching_max_images": 4,
+        "batching_max_pixels": 2048 * 2048,
+        "batching_delay_ms": "2.5",
+    }
+    config = ImageBatchingConfig.from_launch_kwargs(kwargs)
+    assert config.enabled is True
+    assert config.max_num_seqs == 3
+    assert config.max_num_images == 4
+    assert config.delay_ms == 2.5
+    # All batching keys are consumed so they never reach from_pretrained.
+    assert kwargs == {}
+    assert ImageBatchingConfig.from_launch_kwargs({}).enabled is False
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"enable_image_batching": "maybe"},
+        {"enable_image_batching": 1, "batching_max_size": 0},
+        {"enable_image_batching": 1, "batching_max_images": "x"},
+        {"enable_image_batching": 1, "batching_delay_ms": -1},
+    ],
+)
+def test_config_rejects_invalid_values(kwargs):
+    with pytest.raises(ValueError):
+        ImageBatchingConfig.from_launch_kwargs(kwargs)
+
+
+# ---------------------------------------------------------------------------
+# Fusion helpers
+# ---------------------------------------------------------------------------
+class _FakeDenoiser(torch.nn.Module):
+    def forward(self, sample, timestep, encoder_hidden_states=None, return_dict=False):
+        if timestep.dim() == 0:
+            timestep = timestep.expand(sample.shape[0])
+        out = sample * 2.0 + timestep.view(-1, 1, 1, 1)
+        if encoder_hidden_states is not None:
+            out = out + encoder_hidden_states.mean(dim=(1, 2)).view(-1, 1, 1, 1)
+        return (out,)
+
+
+def test_fuse_expands_per_row_scalar_timestep():
+    samples = [torch.zeros(2, 1), torch.zeros(2, 1)]
+    args = fuse_tree(
+        [(samples[0], torch.tensor(1.0)), (samples[1], torch.tensor(2.0))],
+        rows=[2, 2],
+    )
+    assert args[0].shape == (4, 1)
+    assert torch.equal(args[1], torch.tensor([1.0, 1.0, 2.0, 2.0]))
+
+
+def test_fuse_keeps_shared_non_batch_tensor():
+    ids = torch.arange(6).reshape(2, 3)
+    fused = fuse_tree([ids, ids], rows=[4, 4])
+    assert fused is ids
+
+
+def test_fuse_and_split_roundtrip():
+    payload = [
+        {"latent": torch.randn(2, 4), "meta": [torch.randn(2), None]},
+        (torch.tensor(3.0), None),
+    ]
+    fused = fuse_tree([payload, payload], rows=[2, 2])
+    parts = split_tree(fused, [2, 2])
+    assert len(parts) == 2
+    assert torch.equal(parts[0][0]["latent"], payload[0]["latent"])
+    assert torch.equal(parts[1][0]["meta"][0], payload[0]["meta"][0])
+
+
+def test_fuse_rejects_incompatible_arguments():
+    with pytest.raises(FusionError):
+        fuse_tree([torch.zeros(2, 3), torch.zeros(2, 4)], rows=[2, 2])
+    with pytest.raises(FusionError):
+        fuse_tree([torch.tensor([1.0, 2.0]), torch.tensor([3.0, 4.0])], rows=[1, 1])
+
+
+def test_spec_and_rows_helpers():
+    tensor = torch.randn(5, 2)
+    assert rows_of(tensor) == 5
+    assert spec_of(tensor)[1] == (5, 2)
+    assert spec_of(torch.randn(5, 3)) != spec_of(tensor)
+
+
+def test_coordinator_fuses_concurrent_forward_calls():
+    denoiser = _FakeDenoiser()
+    coordinator = BatchCoordinator(
+        denoiser.forward, window_ms=10.0, max_batch=8, max_rows=16
+    )
+    results = {}
+    threads = []
+
+    def worker(index):
+        sample = torch.ones(2, 4, 8, 8) * index
+        timestep = torch.tensor(float(index))
+        results[index] = coordinator.submit(
+            (sample, timestep),
+            {"encoder_hidden_states": torch.ones(2, 5, 3) * index},
+        )
+
+    for index in range(4):
+        thread = threading.Thread(target=worker, args=(index,))
+        threads.append(thread)
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    for index in range(4):
+        expected = denoiser(
+            torch.ones(2, 4, 8, 8) * index,
+            torch.tensor(float(index)),
+            encoder_hidden_states=torch.ones(2, 5, 3) * index,
+        )[0]
+        assert torch.equal(results[index][0], expected)
+    assert coordinator.stats["fused_calls"] >= 1
+    coordinator.close()
+
+
+# ---------------------------------------------------------------------------
+# Capability / eligibility
+# ---------------------------------------------------------------------------
+def _fake_model(pipeline, config=None, **attributes):
+    model = SimpleNamespace(
+        _batching_config=config or _config(),
+        _model=pipeline,
+        _lightning_scheduler=None,
+        _lora_model=None,
+        _deepcache_helper=None,
+        _has_bnb_quantization=False,
+        _gguf_model_path=None,
+        _kwargs={},
+        _controlnet_models={},
+    )
+    for key, value in attributes.items():
+        setattr(model, key, value)
+    return model
+
+
+def test_detect_capability_supported_pipeline():
+    pipeline_class = type("StableDiffusionPipeline", (), {})
+    pipeline = pipeline_class()
+    pipeline.unet = _FakeDenoiser()
+    assert detect_pipeline_capability(_fake_model(pipeline)) is None
+
+
+def test_detect_capability_rejects_custom_pipeline():
+    pipeline = type("SomeCustomPipeline", (), {})()
+    pipeline.unet = _FakeDenoiser()
+    reason = detect_pipeline_capability(_fake_model(pipeline))
+    assert reason is not None and "not supported by image batching" in reason
+
+
+@pytest.mark.parametrize(
+    "attribute,value",
+    [
+        ("_lightning_scheduler", object()),
+        ("_lora_model", [object()]),
+        ("_has_bnb_quantization", True),
+        ("_gguf_model_path", "/tmp/model.gguf"),
+    ],
+)
+def test_detect_capability_rejects_unsupported_state(attribute, value):
+    pipeline = type("StableDiffusionPipeline", (), {})()
+    pipeline.unet = _FakeDenoiser()
+    model = _fake_model(pipeline, **{attribute: value})
+    assert detect_pipeline_capability(model) is not None
+
+
+def test_request_ineligibility_reasons():
+    model = _fake_model(type("StableDiffusionPipeline", (), {})())
+    assert request_ineligibility_reason(model, {}, 1) is None
+    assert "batching_max_images" in request_ineligibility_reason(model, {}, 99)
+    assert "LoRA" in request_ineligibility_reason(model, {"loras": [object()]}, 1)
+    assert "output_type" in request_ineligibility_reason(
+        model, {"output_type": "latent"}, 1
+    )
+    assert "callbacks" in request_ineligibility_reason(
+        model, {"callback_on_step_end": object()}, 1
+    )
+    disabled = _fake_model(
+        type("StableDiffusionPipeline", (), {})(),
+        config=_config(enabled=False),
+    )
+    assert request_ineligibility_reason(disabled, {}, 1) is not None
+
+
+# ---------------------------------------------------------------------------
+# Scheduler
+# ---------------------------------------------------------------------------
+class _FakeBackend(ImageBatchBackend):
+    max_rows = 16
+
+    def __init__(self, delay=0.02, fail_ids=(), pool_size=None):
+        self.delay = delay
+        self.fail_ids = set(fail_ids)
+        self.active = 0
+        self.max_active = 0
+        self.start_order = []
+        self._lock = threading.Lock()
+        self.prepared = False
+        self.closed = False
+        if pool_size is not None:
+            self.pool_size = pool_size
+
+    def prepare(self):
+        self.prepared = True
+
+    def close(self):
+        self.closed = True
+
+    def run(self, request):
+        with self._lock:
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+            self.start_order.append(request.request_id)
+        try:
+            time.sleep(self.delay)
+            if request.request_id in self.fail_ids:
+                raise RuntimeError(f"boom: {request.request_id}")
+            return [f"image-{request.request_id}"]
+        finally:
+            with self._lock:
+                self.active -= 1
+
+    def format(self, request, images):
+        return {"data": images}
+
+
+def _make_scheduler(backend, config=None):
+    return DiffusionBatchScheduler(config or _config(), backend)
+
+
+def test_scheduler_runs_requests_concurrently():
+    backend = _FakeBackend()
+    scheduler = _make_scheduler(backend)
+
+    async def main():
+        scheduler.start()
+        try:
+            results = await asyncio.gather(
+                *[
+                    scheduler.submit(
+                        prompt="p",
+                        n=1,
+                        size="512*512",
+                        response_format="b64_json",
+                        generate_kwargs={"request_id": f"r{i}"},
+                    )
+                    for i in range(4)
+                ]
+            )
+        finally:
+            scheduler.shutdown()
+        return results
+
+    results = asyncio.run(main())
+    assert backend.prepared and backend.closed
+    assert len(results) == 4
+    assert results[0] == {"data": ["image-r0"]}
+    assert backend.max_active >= 2
+    assert scheduler.stats["completed"] == 4
+
+
+def test_scheduler_admission_respects_image_budget():
+    backend = _FakeBackend(delay=0.02)
+    scheduler = _make_scheduler(
+        backend, _config(max_num_seqs=4, max_num_images=2, max_num_pixels=10**9)
+    )
+
+    async def main():
+        scheduler.start()
+        try:
+            await asyncio.gather(
+                *[
+                    scheduler.submit(
+                        prompt="p",
+                        n=2,
+                        size="512*512",
+                        response_format="b64_json",
+                        generate_kwargs={"request_id": f"b{i}"},
+                    )
+                    for i in range(2)
+                ]
+            )
+        finally:
+            scheduler.shutdown()
+
+    asyncio.run(main())
+    assert backend.max_active == 1
+    assert scheduler.stats["completed"] == 2
+
+
+def test_scheduler_cancel_waiting_request():
+    backend = _FakeBackend(delay=0.5)
+    scheduler = _make_scheduler(backend, _config(max_num_seqs=1))
+
+    async def main():
+        scheduler.start()
+        first = asyncio.create_task(
+            scheduler.submit(
+                prompt="p",
+                n=1,
+                size="512*512",
+                response_format="b64_json",
+                generate_kwargs={"request_id": "first"},
+            )
+        )
+        await asyncio.sleep(0.05)
+        second = asyncio.create_task(
+            scheduler.submit(
+                prompt="p",
+                n=1,
+                size="512*512",
+                response_format="b64_json",
+                generate_kwargs={"request_id": "second"},
+            )
+        )
+        await asyncio.sleep(0.05)
+        assert scheduler.cancel("second") == "DONE"
+        with pytest.raises(asyncio.CancelledError):
+            await second
+        await first
+        scheduler.shutdown()
+
+    asyncio.run(main())
+    assert scheduler.stats["cancelled"] >= 1
+
+
+def test_scheduler_isolates_request_errors():
+    backend = _FakeBackend(delay=0.01, fail_ids={"bad"})
+    scheduler = _make_scheduler(backend)
+
+    async def main():
+        scheduler.start()
+        try:
+            results = await asyncio.gather(
+                *[
+                    scheduler.submit(
+                        prompt="p",
+                        n=1,
+                        size="512*512",
+                        response_format="b64_json",
+                        generate_kwargs={"request_id": request_id},
+                    )
+                    for request_id in ("ok", "bad")
+                ],
+                return_exceptions=True,
+            )
+        finally:
+            scheduler.shutdown()
+        return results
+
+    results = asyncio.run(main())
+    assert results[0] == {"data": ["image-ok"]}
+    assert isinstance(results[1], RuntimeError)
+    assert scheduler.stats["errors"] == 1
+
+
+def test_scheduler_submit_requires_started_scheduler():
+    scheduler = _make_scheduler(_FakeBackend())
+    with pytest.raises(BatchingUnavailableError):
+        asyncio.run(
+            scheduler.submit(
+                prompt="p",
+                n=1,
+                size="512*512",
+                response_format="b64_json",
+                generate_kwargs={},
+            )
+        )
+
+
+# ---------------------------------------------------------------------------
+# DiffusionModel integration
+# ---------------------------------------------------------------------------
+def _diffusion_model(**kwargs):
+    spec = SimpleNamespace(
+        model_ability=["text2image"],
+        default_generate_config={},
+        default_model_config={},
+        model_name="test-model",
+    )
+    return DiffusionModel("test", model_spec=spec, **kwargs)
+
+
+def test_text_to_image_uses_serial_path_without_scheduler():
+    model = _diffusion_model()
+    model._call_model = Mock(return_value={"data": ["serial"]})
+    result = asyncio.run(model.text_to_image("a cat", n=1, size="512*512"))
+    assert result == {"data": ["serial"]}
+    model._call_model.assert_called_once()
+
+
+def test_text_to_image_routes_to_batching_scheduler():
+    model = _diffusion_model(enable_image_batching=True)
+    scheduler = Mock()
+    scheduler.started = True
+    submitted = {}
+
+    async def submit(**kwargs):
+        submitted.update(kwargs)
+        return {"data": ["batched"]}
+
+    scheduler.submit = submit
+    model._batching_scheduler = scheduler
+    model._call_model = Mock(side_effect=AssertionError("serial path used"))
+    result = asyncio.run(model.text_to_image("a cat", n=1, size="512*512"))
+    assert result == {"data": ["batched"]}
+    assert submitted["prompt"] == "a cat"
+    assert submitted["generate_kwargs"]["width"] == 512
+    assert submitted["generate_kwargs"]["height"] == 512
+
+
+def test_abort_request_routes_to_batching_scheduler():
+    model = _diffusion_model(enable_image_batching=True)
+    scheduler = Mock()
+    scheduler.cancel = Mock(return_value="DONE")
+    model._batching_scheduler = scheduler
+    assert asyncio.run(model.abort_request("req-1")) == "DONE"
+    scheduler.cancel.assert_called_once_with("req-1")
+
+
+def test_stop_shuts_down_batching_scheduler():
+    model = _diffusion_model(enable_image_batching=True)
+    scheduler = Mock()
+    model._batching_scheduler = scheduler
+    model.stop()
+    scheduler.shutdown.assert_called_once()
+    assert model._batching_scheduler is None
+
+
+def test_diffusion_model_stays_picklable_with_batching_enabled():
+    # The model instance is pickled from the supervisor to the worker before
+    # load(); none of the batching state may introduce unpicklable locks.
+    import pickle
+
+    model = _diffusion_model(enable_image_batching=True)
+    restored = pickle.loads(pickle.dumps(model))
+    assert restored.allow_batch is True
+    assert restored._batching_config.enabled is True
+    assert restored._batching_scheduler is None
+    # The execution gate is created lazily after unpickling.
+    assert restored._execution_gate is not None
+
+
+# ---------------------------------------------------------------------------
+# Review regressions: pipeline allowlist, budget/fairness fixes
+# ---------------------------------------------------------------------------
+def test_supported_pipeline_families_are_batched():
+    pipeline = type("FluxPipeline", (), {})()
+    pipeline.unet = _FakeDenoiser()
+    assert detect_pipeline_capability(_fake_model(pipeline)) is None
+
+
+def test_unknown_pipeline_falls_back_to_serial():
+    pipeline = type("SomeCustomPipeline", (), {})()
+    pipeline.unet = _FakeDenoiser()
+    reason = detect_pipeline_capability(_fake_model(pipeline))
+    assert reason is not None and "not supported by image batching" in reason
+
+
+def test_hunyuan_dit_pipeline_is_supported():
+    pipeline = type("HunyuanDiTPipeline", (), {})()
+    pipeline.unet = _FakeDenoiser()
+    assert detect_pipeline_capability(_fake_model(pipeline)) is None
+
+
+def test_request_eligibility_allows_explicit_lightning_false():
+    model = _fake_model(type("StableDiffusionPipeline", (), {})())
+    assert request_ineligibility_reason(model, {"use_lightning": False}, 1) is None
+    assert request_ineligibility_reason(model, {"use_lightning": True}, 1) is not None
+
+
+def test_scheduler_skips_requests_blocked_by_the_queue_head():
+    backend = _FakeBackend(delay=0.05)
+    config = _config(
+        max_num_seqs=2, max_num_images=3, max_num_pixels=10**9, delay_ms=0.1
+    )
+    scheduler = _make_scheduler(backend, config)
+
+    async def main():
+        scheduler.start()
+        try:
+            await asyncio.gather(
+                *[
+                    scheduler.submit(
+                        prompt="p",
+                        n=n,
+                        size="512*512",
+                        response_format="b64_json",
+                        generate_kwargs={"request_id": request_id},
+                    )
+                    for request_id, n in (("head", 2), ("blocked", 2), ("small", 1))
+                ]
+            )
+        finally:
+            scheduler.shutdown()
+
+    asyncio.run(main())
+    assert scheduler.stats["completed"] == 3
+    # "blocked" cannot fit next to "head"; "small" must not wait behind it.
+    assert set(backend.start_order[:2]) == {"head", "small"}
+    assert backend.start_order[-1] == "blocked"
+
+
+def test_scheduler_row_budget_counts_classifier_free_guidance_rows():
+    backend = _FakeBackend(delay=0.05)
+    config = _config(max_num_seqs=16, max_num_images=8, max_num_pixels=10**9)
+    scheduler = _make_scheduler(backend, config)
+
+    async def main():
+        scheduler.start()
+        try:
+            await asyncio.gather(
+                *[
+                    scheduler.submit(
+                        prompt="p",
+                        n=1,
+                        size="512*512",
+                        response_format="b64_json",
+                        generate_kwargs={
+                            "request_id": f"cfg-{index}",
+                            "guidance_scale": 7.5,
+                        },
+                    )
+                    for index in range(9)
+                ]
+            )
+        finally:
+            scheduler.shutdown()
+
+    asyncio.run(main())
+    # Each guided request contributes two rows; max_fused_rows is 2 * 8.
+    assert backend.max_active == 8
+    assert scheduler.stats["completed"] == 9
+
+
+def test_scheduler_respects_backend_pool_size():
+    backend = _FakeBackend(delay=0.05, pool_size=1)
+    scheduler = _make_scheduler(backend, _config(max_num_seqs=4))
+
+    async def main():
+        scheduler.start()
+        try:
+            await asyncio.gather(
+                *[
+                    scheduler.submit(
+                        prompt="p",
+                        n=1,
+                        size="512*512",
+                        response_format="b64_json",
+                        generate_kwargs={"request_id": f"pool-{index}"},
+                    )
+                    for index in range(3)
+                ]
+            )
+        finally:
+            scheduler.shutdown()
+
+    asyncio.run(main())
+    assert backend.max_active == 1
+    assert scheduler.stats["completed"] == 3
+
+
+# ---------------------------------------------------------------------------
+# Prompt embedding cache / performance switches
+# ---------------------------------------------------------------------------
+def test_embedding_cache_key_is_order_insensitive_and_rejects_tensors():
+    first = _hashable_key(("prompt", {"b": 2, "a": 1}))
+    second = _hashable_key(("prompt", {"a": 1, "b": 2}))
+    assert first == second and first is not _UNCACHEABLE
+    assert _hashable_key(torch.zeros(2)) is _UNCACHEABLE
+    assert _hashable_key(threading.Lock()) is _UNCACHEABLE
+    assert _cacheable_output((torch.zeros(2), None))
+    assert not _cacheable_output(object())
+
+
+def test_embedding_cache_lru_and_stats():
+    cache = _EmbeddingCache(2)
+    assert cache.get("a") is _CACHE_MISS
+    cache.put("a", torch.zeros(2))
+    cache.put("b", torch.ones(2))
+    assert torch.equal(cache.get("a"), torch.zeros(2))
+    cache.put("c", torch.ones(3))
+    stats = cache.stats()
+    assert stats["hits"] == 1
+    assert stats["misses"] == 1
+    assert stats["entries"] == 2
+    assert stats["evictions"] == 1
+
+
+def test_batching_config_performance_switches():
+    defaults = ImageBatchingConfig.from_launch_kwargs({"enable_image_batching": 1})
+    assert defaults.embedding_cache_size == 16
+    assert defaults.coalesce_text_encoder is True
+    assert defaults.text_fusion_window_ms == 2.0
+    assert defaults.vae_decode_overlap is True
+
+    disabled = ImageBatchingConfig.from_launch_kwargs(
+        {
+            "enable_image_batching": 1,
+            "batching_embedding_cache_size": 0,
+            "batching_coalesce_text_encoder": "0",
+            "batching_text_fusion_window_ms": 0.5,
+            "batching_vae_decode_overlap": "false",
+        }
+    )
+    assert disabled.embedding_cache_size == 0
+    assert disabled.coalesce_text_encoder is False
+    assert disabled.text_fusion_window_ms == 0.5
+    assert disabled.vae_decode_overlap is False
+
+
+def test_split_tree_preserves_model_output_like_dataclass():
+    import dataclasses
+
+    @dataclasses.dataclass
+    class _FakeModelOutput(dict):
+        tensor: torch.Tensor = None
+        other: object = None
+
+    output = _FakeModelOutput(tensor=torch.zeros(2, 3), other=None)
+    parts = split_tree(output, [2])
+    assert isinstance(parts[0], _FakeModelOutput)
+    assert parts[0].tensor.shape == (2, 3)
+    assert parts[0].other is None
+
+
+# ---------------------------------------------------------------------------
+# Optimization helpers (prompt cache / text coalescing / VAE decode)
+# ---------------------------------------------------------------------------
+def test_cached_encode_prompt_hits_and_bypasses_tensor_arguments():
+    calls = []
+
+    def encode_prompt(prompt, num_images_per_prompt, negative_prompt=None):
+        calls.append(prompt)
+        return (torch.zeros(2, 3), None)
+
+    backend = DiffusersBatchBackend.__new__(DiffusersBatchBackend)
+    backend._embedding_cache = _EmbeddingCache(4)
+    wrapped = backend._make_cached_encode_prompt(encode_prompt)
+
+    first = wrapped("prompt-a", 1)
+    second = wrapped("prompt-a", 1)
+    assert len(calls) == 1
+    assert second is first
+
+    wrapped("prompt-b", 1)
+    assert len(calls) == 2
+
+    # A tensor argument makes the result un-cacheable (and must not be hashed).
+    wrapped("prompt-a", torch.zeros(1))
+    assert len(calls) == 3
+
+
+def test_install_vae_decode_falls_back_without_cuda_stream():
+    class _FakeVae:
+        def __init__(self):
+            self.calls = 0
+
+        def decode(self, latents, return_dict=False):
+            self.calls += 1
+            return latents * 2
+
+    backend = DiffusersBatchBackend.__new__(DiffusersBatchBackend)
+    backend._vae_lock = threading.Lock()
+    backend._decode_stream = None
+    backend._vae_overlap_enabled = True
+    backend._vae_modules = []
+
+    vae = _FakeVae()
+    backend._install_vae_decode(vae)
+    result = vae.decode(torch.ones(1))
+    assert torch.equal(result, torch.full((1,), 2.0))
+    assert vae.calls == 1
+
+
+def test_text_encoder_coalescer_install_and_teardown():
+    class _TextEncoder(torch.nn.Module):
+        def forward(self, values):
+            return values + 1
+
+    module = _TextEncoder()
+    backend = DiffusersBatchBackend.__new__(DiffusersBatchBackend)
+    backend._config = _config(coalesce_text_encoder=True)
+    backend._pipeline = SimpleNamespace(text_encoder=module)
+    backend._text_forwards = []
+    backend._text_coordinators = []
+    backend._text_attrs = []
+    backend._active_requests = 0
+    backend._install_text_encoder_coalescers()
+    try:
+        assert backend._text_attrs == ["text_encoder"]
+        assert module(torch.zeros(1)).item() == 1.0  # inactive: passthrough
+        forward = backend._text_forwards[0]
+        forward.tls.active = True
+        assert module(torch.zeros(2)).shape == (2,)  # active: coalesced path
+    finally:
+        for forward in backend._text_forwards:
+            forward.uninstall()
+        for coordinator in backend._text_coordinators:
+            coordinator.close()
+    # The module is restored to its original class method after teardown.
+    assert module(torch.zeros(1)).item() == 1.0
+
+
+def test_fuse_split_roundtrip_for_model_output_like_dataclass():
+    import dataclasses
+
+    @dataclasses.dataclass
+    class _FakeModelOutput(dict):
+        tensor: torch.Tensor = None
+        other: object = None
+
+    first = _FakeModelOutput(tensor=torch.full((1, 3), 1.0), other=None)
+    second = _FakeModelOutput(tensor=torch.full((1, 3), 2.0), other=None)
+    fused = fuse_tree([first, second], [1, 1])
+    assert isinstance(fused, _FakeModelOutput)
+    assert fused.tensor.shape == (2, 3)
+    parts = split_tree(fused, [1, 1])
+    assert torch.equal(parts[0].tensor, first.tensor)
+    assert torch.equal(parts[1].tensor, second.tensor)
