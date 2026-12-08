@@ -611,8 +611,8 @@ msgid "With vLLM's single-process or multiprocessing executor on one node, Xavie
 msgstr "在单节点上使用 vLLM 的单进程或多进程执行器时，如果混合缓存布局支持，Xavier 会自动选择更细的前缀匹配粒度。显式指定的 ``prefix_match_unit`` 优先。其他执行器采用 vLLM 的常规默认值。更细粒度的检查点无法复用时，仍可使用整块边界的检查点。"
 
 #: ../../source/user_guide/vllm_enhancement.rst:105
-msgid "With vLLM >= ``0.34.0``, multiple replicas using direct GPU sharing can automatically prefetch one waiting request's remote prefix while all execution slots are occupied. This can reduce time to first token for workloads with frequent cross-replica prefix hits. Transfers share GPU bandwidth with ongoing decoding and may slow it down. Deployments with CPU fallback schedule loads when an execution slot is available by default."
-msgstr "使用 vLLM >= ``0.34.0`` 时，如果多个副本直接共享 GPU 缓存，则所有执行槽位占用时可自动为一条排队请求预取远端前缀。对于跨副本前缀命中频繁的负载，这可以缩短首 token 延迟。传输与正在解码的请求共享 GPU 带宽，可能拖慢解码。启用 CPU 回退的部署默认在执行槽位空闲时开始加载。"
+msgid "With vLLM >= ``0.34.0``, multiple replicas using direct GPU sharing can automatically prefetch remote prefixes for waiting requests while all execution slots are occupied. vLLM admits these loads based on free KV blocks and existing reservations. This can reduce time to first token for workloads with frequent cross-replica prefix hits. Transfers share GPU bandwidth with ongoing decoding and may slow it down. Deployments with CPU fallback schedule loads when an execution slot is available by default."
+msgstr "使用 vLLM >= ``0.34.0`` 时，如果多个副本直接共享 GPU 缓存，则所有执行槽位占用时可自动为排队请求预取远端前缀。vLLM 根据空闲 KV 块和已有的块预留决定是否开始预取。对于跨副本前缀命中频繁的负载，这可以缩短首 token 延迟。传输与正在解码的请求共享 GPU 带宽，可能拖慢解码。启用 CPU 回退的部署默认在执行槽位空闲时开始加载。"
 
 #: ../../source/user_guide/vllm_enhancement.rst:86
 msgid "With vLLM >= ``0.34.0``, Xavier enables asynchronous prefetch for TP>1 deployments with at least two replicas (``world_size > 2``) and either a positive ``xavier_gpu_cache_bytes`` or the Xavier LMCache backend. vLLM admits each load using the GPU KV blocks needed for the matched prefix, the free blocks, and reservations for active work. A request uses the restored prefix after all TP ranks finish loading. Set ``max_num_inflight_kv_loads=0`` at launch to disable asynchronous TP prefetch."
