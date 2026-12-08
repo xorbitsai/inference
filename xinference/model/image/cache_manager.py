@@ -1,3 +1,5 @@
+import hashlib
+import json
 import os
 from typing import Any, Dict, Optional
 
@@ -22,7 +24,24 @@ class ImageCacheManager(CacheManager):
 
     @staticmethod
     def get_cache_dir_for_family(model_family) -> str:
+        from .core import ImageModelFamilyV2
+
         cache_dir = CacheManager.get_cache_dir_for_family(model_family)
+        if (
+            type(model_family) is ImageModelFamilyV2
+            and model_family.model_family == "controlnet"
+            and model_family.model_name == "canny"
+        ):
+            # The old v2/canny may contain either checkpoint. Use checkpoint
+            # identity and a separator that is invalid in custom model names.
+            checkpoint = json.dumps(
+                (
+                    model_family.model_hub,
+                    model_family.model_id,
+                    model_family.model_revision,
+                )
+            )
+            cache_dir = f"{cache_dir}+{hashlib.sha256(checkpoint.encode()).hexdigest()}"
         model_format = getattr(model_family, "model_format", None)
         quantization = getattr(model_family, "quantization", None)
         suffix_parts = []
