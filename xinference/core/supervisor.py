@@ -4714,12 +4714,33 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             and not heterogeneous_cache
         )
         cache_bytes = kwargs.pop("xavier_cache_bytes", None)
+        xavier_tp = kwargs.get("tensor_parallel_size")
+        if xavier_tp is None:
+            gpu_indices, gpu_count = (
+                resolved_targets[0][1:] if resolved_targets else (gpu_idx, n_gpu)
+            )
+            xavier_tp = (
+                len(gpu_indices)
+                if isinstance(gpu_indices, list) and gpu_indices
+                else gpu_count if isinstance(gpu_count, int) else 1
+            )
+        vllm_sharded_lmcache = (
+            shared_cache_backend is not None
+            and enable_xavier
+            and not pd_enabled
+            and kwargs.get("xavier_gpu_cache_bytes") is None
+            and (
+                int(xavier_tp) > 1
+                or int(kwargs.get("pipeline_parallel_size") or n_worker or 1) > 1
+            )
+        )
         # The byte tier transports complete engine-owned hybrid checkpoints.
-        # LMCache uses this same path instead of creating a second GPU cache.
+        # Parallel vLLM replicas use rank-sharded snapshots instead.
         if (
             shared_cache_backend
             and enable_xavier
             and not pd_enabled
+            and not vllm_sharded_lmcache
             and (replica == 1 or kwargs.get("xavier_gpu_cache_bytes") == 0)
         ):
             cache_bytes = cache_backend_config["cpu_bytes"]
@@ -4834,7 +4855,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         store_address = None
         store_port = None
         world_size = None
-        if enable_xavier and replica <= 1 and gpu_cache_bytes != 0:
+        if (
+            enable_xavier
+            and replica <= 1
+            and gpu_cache_bytes != 0
+            and not vllm_sharded_lmcache
+        ):
             logger.warning("Disabling single-replica Xavier without GPU prefix mode.")
             enable_xavier = False
         use_xavier_collective = enable_xavier and (

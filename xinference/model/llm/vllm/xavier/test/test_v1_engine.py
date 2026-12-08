@@ -245,6 +245,66 @@ def test_tensor_parallel_replicas_share_cpu_snapshots(engine):
     assert args.kv_transfer_config.kv_role == "kv_both"
 
 
+@pytest.mark.parametrize("world_size", [2, 3])
+def test_lmcache_snapshot_replica_supports_pipeline_parallelism(
+    engine, monkeypatch, world_size
+):
+    module, factory = engine
+    monkeypatch.setattr(module, "VLLM_VERSION", "0.34.0")
+    args = SimpleNamespace(
+        tensor_parallel_size=1,
+        pipeline_parallel_size=2,
+        max_num_inflight_kv_loads=None,
+        create_model_config=lambda: SimpleNamespace(is_hybrid=False),
+    )
+    module.XavierEngine.from_engine_args(
+        args,
+        xavier_config={
+            "role": "hybrid",
+            "rank": 1,
+            "world_size": world_size,
+            "cache_backend": {"name": "lmcache"},
+        },
+    )
+    factory.assert_called_once()
+    assert args.kv_transfer_config.kv_connector == "XavierConnector"
+    assert args.kv_transfer_config.kv_role == "kv_both"
+    assert args.max_num_inflight_kv_loads == 1
+
+
+@pytest.mark.parametrize(
+    ("vllm_version", "config", "parallel_options"),
+    [
+        ("0.32.0", {}, {}),
+        ("0.34.0", {"cache_backend": {"name": "native"}}, {}),
+        ("0.34.0", {"role": "prefill"}, {}),
+        ("0.34.0", {"gpu_cache_bytes": 0}, {}),
+        ("0.34.0", {"cpu_prefix_cache": {"capacity_bytes": 1}}, {}),
+        ("0.34.0", {"shared_prefix": True}, {}),
+        ("0.34.0", {"heterogeneous": True}, {}),
+        ("0.34.0", {}, {"data_parallel_size": 2}),
+        ("0.34.0", {}, {"prefill_context_parallel_size": 2}),
+        ("0.34.0", {}, {"decode_context_parallel_size": 2}),
+    ],
+)
+def test_xavier_pipeline_parallelism_rejects_unsupported_paths(
+    engine, monkeypatch, vllm_version, config, parallel_options
+):
+    module, factory = engine
+    monkeypatch.setattr(module, "VLLM_VERSION", vllm_version)
+    args = SimpleNamespace(pipeline_parallel_size=2, **parallel_options)
+    with pytest.raises(ValueError, match="PP=1"):
+        module.XavierEngine.from_engine_args(
+            args,
+            xavier_config={
+                "role": "hybrid",
+                "cache_backend": {"name": "lmcache"},
+                **config,
+            },
+        )
+    factory.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "xavier_config,recurrent",
     [
@@ -293,12 +353,25 @@ def test_tensor_parallel_requires_shared_cpu_snapshots(
             {"rank_address": "nixl://localhost:1"},
             None,
         ),
-        ({"max_num_inflight_kv_loads": None}, 3, {}, None),
+        ({"max_num_inflight_kv_loads": None}, 3, {}, sys.maxsize),
+        ({"max_num_inflight_kv_loads": 0}, 3, {}, None),
         (
             {"max_num_inflight_kv_loads": None},
             3,
             {"cache_backend": {"name": "lmcache"}},
             1,
+        ),
+        (
+            {"max_num_inflight_kv_loads": None},
+            2,
+            {"cache_backend": {"name": "lmcache"}},
+            1,
+        ),
+        (
+            {"max_num_inflight_kv_loads": 0},
+            3,
+            {"cache_backend": {"name": "lmcache"}},
+            None,
         ),
     ],
 )
@@ -492,7 +565,8 @@ def test_hybrid_prefix_prefers_gpu(engine, hybrid_prefix_config, cpu_fallback):
 @pytest.mark.parametrize(
     ("world_size", "gpu_prefix", "cpu_fallback", "scheduler_args", "expected"),
     [
-        (3, True, False, {"max_num_inflight_kv_loads": None}, 1),
+        (3, True, False, {"max_num_inflight_kv_loads": None}, sys.maxsize),
+        (3, True, False, {"max_num_inflight_kv_loads": 0}, None),
         (3, True, False, {"max_num_inflight_kv_loads": 4}, 4),
         (2, True, False, {"max_num_inflight_kv_loads": None}, None),
         (3, True, True, {"max_num_inflight_kv_loads": None}, None),

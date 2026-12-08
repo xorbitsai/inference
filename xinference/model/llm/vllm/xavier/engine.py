@@ -36,6 +36,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# vLLM uses a positive limit to enable its async KV queue. Leave admission to
+# its block allocator, which accounts for the matched prefix and reservations.
+_ASYNC_KV_QUEUE_ENABLED = sys.maxsize
+
 
 class XavierEngine:
     _xavier_config: Optional[Dict] = None
@@ -97,15 +101,14 @@ class XavierEngine:
                     "Xavier GPU hybrid prefixes require async_scheduling=False"
                 )
             engine_args.async_scheduling = False
-            # World size includes the coordinator at rank zero. On GPU-only
-            # deployments with a peer, bound prefetch to a single pending load.
+            # The world size includes the coordinator at rank zero.
             if (
                 xavier_config.get("world_size", 0) > 2
                 and cache_config is None
                 and hasattr(engine_args, "max_num_inflight_kv_loads")
                 and engine_args.max_num_inflight_kv_loads is None
             ):
-                engine_args.max_num_inflight_kv_loads = 1
+                engine_args.max_num_inflight_kv_loads = _ASYNC_KV_QUEUE_ENABLED
             if (
                 getattr(engine_args, "prefix_match_unit", None) is None
                 and getattr(engine_args, "nnodes", 1) == 1
@@ -176,9 +179,6 @@ class XavierEngine:
     ) -> None:
         from vllm.config import KVTransferConfig
 
-        # Xavier's snapshot schema tracks TP shards within one pipeline stage.
-        if getattr(engine_args, "pipeline_parallel_size", 1) != 1:
-            raise ValueError("Xavier V1 currently requires PP=1")
         if getattr(engine_args, "enable_lora", False):
             raise ValueError("Xavier V1 currently supports models without LoRA")
 
@@ -188,7 +188,30 @@ class XavierEngine:
         set_xavier_transport_backend(xavier_config, XAVIER_TRANSPORT_XAVIER)
 
         role = xavier_config.get("role")
+        pipeline_parallel = getattr(engine_args, "pipeline_parallel_size", 1) > 1
         tensor_parallel = getattr(engine_args, "tensor_parallel_size", 1) != 1
+        use_lmcache = xavier_config.get("cache_backend", {}).get("name") == "lmcache"
+        if pipeline_parallel and (
+            version.parse(VLLM_VERSION) < version.parse("0.34.0")
+            or not use_lmcache
+            or role in {"prefill", "decode"}
+            or xavier_config.get("gpu_cache_bytes") is not None
+            or xavier_config.get("cpu_prefix_cache")
+            or xavier_config.get("shared_prefix")
+            or xavier_config.get("heterogeneous")
+            or any(
+                getattr(engine_args, name, 1) != 1
+                for name in (
+                    "data_parallel_size",
+                    "prefill_context_parallel_size",
+                    "decode_context_parallel_size",
+                )
+            )
+        ):
+            raise ValueError(
+                "Xavier V1 requires PP=1 outside ordinary LMCache replicas "
+                "with vLLM >= 0.34.0 and DP=PCP=DCP=1"
+            )
         if tensor_parallel and (xavier_config.get("gpu_cache_bytes") or 0) > 0:
             raise ValueError(
                 "Remove xavier_gpu_cache_bytes for Xavier TP>1 replicas. "
@@ -225,8 +248,8 @@ class XavierEngine:
 
         model_config = engine_args.create_model_config()
         recurrent = model_config.is_hybrid
-        if tensor_parallel and recurrent:
-            raise ValueError("Xavier V1 requires TP=1 for recurrent-hybrid models")
+        if recurrent and (tensor_parallel or pipeline_parallel):
+            raise ValueError("Xavier V1 requires TP=PP=1 for recurrent-hybrid models")
         if (
             xavier_config.get("world_size") == 2
             and role not in {"prefill", "decode"}
@@ -248,20 +271,21 @@ class XavierEngine:
                 engine_args, model_config, xavier_config, gpu_prefix
             )
             return
+        world_size = xavier_config.get("world_size", 0)
         if (
-            tensor_parallel
-            and xavier_config.get("world_size", 0) > 2
+            (tensor_parallel or pipeline_parallel)
             and (
-                xavier_config.get("rank_address", "").startswith("nixl://")
-                or xavier_config.get("cache_backend", {}).get("name") == "lmcache"
+                (use_lmcache and world_size >= 2)
+                or (tensor_parallel and world_size > 2)
             )
             and hasattr(engine_args, "max_num_inflight_kv_loads")
             and engine_args.max_num_inflight_kv_loads is None
         ):
-            lmcache = xavier_config.get("cache_backend", {}).get("name") == "lmcache"
-            # vLLM admits live loads according to free KV blocks. LMCache also
-            # serializes storage reads, so bound the storage-backed queue.
-            engine_args.max_num_inflight_kv_loads = 1 if lmcache else sys.maxsize
+            # LMCache stages one read per store. Avoid reserving vLLM blocks
+            # for a burst of requests queued behind the same storage reader.
+            engine_args.max_num_inflight_kv_loads = (
+                1 if use_lmcache else _ASYNC_KV_QUEUE_ENABLED
+            )
         if xavier_config.get("enforce_eager", recurrent) and not getattr(
             engine_args, "enforce_eager", False
         ):
@@ -380,6 +404,10 @@ class XavierEngine:
             raise RuntimeError("Xavier V1 requires vLLM >= 0.21.0")
         cls._xavier_config = xavier_config
         cls._patch_v1_engine_args(engine_args, xavier_config)
+        # Apply the explicit opt-out after Xavier's defaults. The scheduler
+        # accepts None for ordinary admission and requires positive limits.
+        if getattr(engine_args, "max_num_inflight_kv_loads", None) == 0:
+            engine_args.max_num_inflight_kv_loads = None
         # EngineCore calls back into the actor runtime. Forking the loaded model
         # process can inherit actor clients whose event-loop threads are gone.
         os.environ.setdefault("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
