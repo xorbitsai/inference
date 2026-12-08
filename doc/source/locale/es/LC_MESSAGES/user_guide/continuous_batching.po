@@ -313,12 +313,6 @@ msgid ""
 "instructions."
 msgstr ""
 
-#: ../../source/user_guide/continuous_batching.rst:84
-msgid ""
-"The ``diffusers`` engine also supports Xinference-managed continuous "
-"batching for text-to-image models. It is opt-in per model launch:"
-msgstr ""
-
 #: ../../source/user_guide/continuous_batching.rst:108
 msgid ""
 "Requests keep their own sampling parameters: prompt, negative prompt, "
@@ -335,10 +329,6 @@ msgstr ""
 
 #: ../../source/user_guide/continuous_batching.rst:110
 msgid "The following launch options are available for the ``diffusers`` engine:"
-msgstr ""
-
-#: ../../source/user_guide/continuous_batching.rst:112
-msgid "``enable_image_batching``: enable the feature (default ``false``)."
 msgstr ""
 
 #: ../../source/user_guide/continuous_batching.rst:113
@@ -416,17 +406,31 @@ msgid ""
 " keeps one extra CUDA stream alive and can raise peak VRAM slightly."
 msgstr ""
 
-#: ../../source/user_guide/continuous_batching.rst:124
+#: ../../source/user_guide/continuous_batching.rst:84
 msgid ""
-"Batching is opt-in and covers the standard single-denoiser text-to-image "
-"pipelines of the ``diffusers`` engine, for example Stable Diffusion "
-"1.x/2.x, SDXL, Stable Diffusion 3.x, FLUX, Qwen-Image, PixArt, Kolors, "
-"HunyuanDiT, CogView4, Sana, Lumina2 and Chroma. Pipelines outside this "
-"set, such as custom or native wrappers and refiner or other multi-stage "
-"pipelines, transparently fall back to the serial path. Requests that use "
-"per-request LoRA adapters, ControlNet, Lightning adapters, custom step "
-"callbacks or a non-``pil`` output type keep using the existing serial "
-"path. Launch configurations that use CPU offloading, bitsandbytes or GGUF"
-" quantization, DeepCache or replica autoscaling fall back to the serial "
-"path or are rejected."
+"The ``diffusers`` engine also supports Xinference-managed continuous "
+"batching for text-to-image models. It is enabled by default for supported"
+" pipelines; pass ``--enable_image_batching 0`` to disable it. The example"
+" below shows the optional tuning parameters:"
+msgstr ""
+
+#: ../../source/user_guide/continuous_batching.rst:110
+msgid ""
+"``enable_image_batching``: enable or disable the feature (default "
+"``true``; pass ``0`` to disable)."
+msgstr ""
+
+#: ../../source/user_guide/continuous_batching.rst:122
+msgid ""
+"Batching is enabled by default and covers the standard single-denoiser "
+"text-to-image pipelines of the ``diffusers`` engine, for example Stable "
+"Diffusion 1.x/2.x, SDXL, Stable Diffusion 3.x, FLUX, Qwen-Image, PixArt, "
+"Kolors, HunyuanDiT, CogView4, Sana, Lumina2 and Chroma. Pipelines outside"
+" this set, such as custom or native wrappers and refiner or other multi-"
+"stage pipelines, transparently fall back to the serial path. Requests "
+"that use per-request LoRA adapters, ControlNet, Lightning adapters, "
+"custom step callbacks or a non-``pil`` output type keep using the "
+"existing serial path. Launch configurations that use CPU offloading, "
+"bitsandbytes or GGUF quantization or DeepCache fall back to the serial "
+"path, and replica autoscaling automatically disables batching."
 msgstr ""

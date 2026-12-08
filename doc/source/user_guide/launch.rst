@@ -565,8 +565,9 @@ Example (LLM, transformers):
   xinference launch -e <endpoint> --model-engine transformers -n qwen1.5-chat -s 4 -f pytorch -q none
 
 For image models, the ``vLLM`` and ``SGLang`` engines batch requests in their native
-schedulers, while the ``diffusers`` engine provides opt-in Xinference-managed
-continuous batching through the ``enable_image_batching`` launch option. For video
+schedulers, while the ``diffusers`` engine provides Xinference-managed
+continuous batching, enabled by default and disabled with
+``enable_image_batching=0``. For video
 models, batching depends on the selected native engine and model. See
 :ref:`image` and :ref:`video`.
 

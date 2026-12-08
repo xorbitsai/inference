@@ -856,9 +856,8 @@ msgstr "在升級後的 Supervisor 上，如果所選 Worker 的快取回報或�
 #: ../../source/user_guide/launch.rst:567
 msgid ""
 "For image models, the ``vLLM`` and ``SGLang`` engines batch requests in "
-"their native schedulers, while the ``diffusers`` engine provides opt-in "
-"Xinference-managed continuous batching through the "
-"``enable_image_batching`` launch option. For video models, batching "
-"depends on the selected native engine and model. See :ref:`image` and "
-":ref:`video`."
+"their native schedulers, while the ``diffusers`` engine provides "
+"Xinference-managed continuous batching, enabled by default and disabled "
+"with ``enable_image_batching=0``. For video models, batching depends on "
+"the selected native engine and model. See :ref:`image` and :ref:`video`."
 msgstr ""

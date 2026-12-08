@@ -124,14 +124,13 @@ Image Model
 -----------
 For image-model batching, select the ``vLLM`` or ``SGLang`` engine with ``--model-engine``. SGLang supports dynamic request batching via ``batching_max_size`` and ``batching_delay_ms``; new requests wait while a batch is running. vLLM-Omni supports request batching via ``max_num_seqs`` and, on supported models, experimental step-level continuous batching with ``step_execution=true`` and ``max_num_seqs>1``. See :ref:`image` for supported models, required versions, and launch instructions.
 
-The ``diffusers`` engine also supports Xinference-managed continuous batching for text-to-image models. It is opt-in per model launch:
+The ``diffusers`` engine also supports Xinference-managed continuous batching for text-to-image models. It is enabled by default for supported pipelines; pass ``--enable_image_batching 0`` to disable it. The example below shows the optional tuning parameters:
 
 .. code-block:: bash
 
     xinference launch --model-name sd-turbo --model-type image \
-      --enable_image_batching 1 --batching_max_size 4 \
-      --batching_max_images 8 --batching_max_pixels 4194304 \
-      --batching_delay_ms 5
+      --batching_max_size 4 --batching_max_images 8 \
+      --batching_max_pixels 4194304 --batching_delay_ms 5
 
 .. code-block:: python
 
@@ -141,7 +140,6 @@ The ``diffusers`` engine also supports Xinference-managed continuous batching fo
     model_uid = client.launch_model(
         model_name="sd-turbo",
         model_type="image",
-        enable_image_batching=True,
         batching_max_size=4,
         batching_max_images=8,
         batching_max_pixels=4194304,
@@ -152,7 +150,7 @@ Requests keep their own sampling parameters: prompt, negative prompt, seed, ``nu
 
 The following launch options are available for the ``diffusers`` engine:
 
-* ``enable_image_batching``: enable the feature (default ``false``).
+* ``enable_image_batching``: enable or disable the feature (default ``true``; pass ``0`` to disable).
 * ``batching_max_size``: maximum number of concurrent requests per model replica.
 * ``batching_max_images``: maximum number of images (the sum of ``n``) in one denoise batch.
 * ``batching_max_pixels``: soft GPU memory budget in pixels, i.e. the sum of ``n * width * height``.
@@ -164,7 +162,7 @@ The following launch options are available for the ``diffusers`` engine:
 * ``batching_vae_decode_overlap``: run VAE decoding on a side CUDA stream so it can overlap with other requests' denoising (default ``true``). This keeps one extra CUDA stream alive and can raise peak VRAM slightly.
 
 .. note::
-   Batching is opt-in and covers the standard single-denoiser text-to-image pipelines of the ``diffusers`` engine, for example Stable Diffusion 1.x/2.x, SDXL, Stable Diffusion 3.x, FLUX, Qwen-Image, PixArt, Kolors, HunyuanDiT, CogView4, Sana, Lumina2 and Chroma. Pipelines outside this set, such as custom or native wrappers and refiner or other multi-stage pipelines, transparently fall back to the serial path. Requests that use per-request LoRA adapters, ControlNet, Lightning adapters, custom step callbacks or a non-``pil`` output type keep using the existing serial path. Launch configurations that use CPU offloading, bitsandbytes or GGUF quantization, DeepCache or replica autoscaling fall back to the serial path or are rejected.
+   Batching is enabled by default and covers the standard single-denoiser text-to-image pipelines of the ``diffusers`` engine, for example Stable Diffusion 1.x/2.x, SDXL, Stable Diffusion 3.x, FLUX, Qwen-Image, PixArt, Kolors, HunyuanDiT, CogView4, Sana, Lumina2 and Chroma. Pipelines outside this set, such as custom or native wrappers and refiner or other multi-stage pipelines, transparently fall back to the serial path. Requests that use per-request LoRA adapters, ControlNet, Lightning adapters, custom step callbacks or a non-``pil`` output type keep using the existing serial path. Launch configurations that use CPU offloading, bitsandbytes or GGUF quantization or DeepCache fall back to the serial path, and replica autoscaling automatically disables batching.
 
    Single-request behavior is preserved: a request executed with batching enabled produces the same image as before. Outputs of requests that were advanced together are not bit-exact compared with running the same requests separately, because batched floating-point matrix multiplications use different reduction orders. The model-level API still guarantees deterministic per-request results for a fixed execution mode.
 

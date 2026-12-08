@@ -138,8 +138,8 @@ support, and increases GPU memory usage. Send independent API requests
 concurrently. The ``n`` parameter controls the number of outputs within one request.
 
 Text-to-image models on the ``diffusers`` engine also support Xinference-managed
-continuous batching. Enable it at launch with ``--enable_image_batching 1`` and
-optionally tune ``batching_max_size``, ``batching_max_images``,
+continuous batching. It is enabled by default; pass ``--enable_image_batching 0``
+to disable it, and optionally tune ``batching_max_size``, ``batching_max_images``,
 ``batching_max_pixels`` and ``batching_delay_ms``. The REST and
 OpenAI-compatible image APIs stay the same, and requests that cannot be batched
 safely keep using the serial path. See :ref:`user_guide_continuous_batching` for

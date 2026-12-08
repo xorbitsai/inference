@@ -1003,9 +1003,8 @@ msgstr "Con un supervisore aggiornato, l’anteprima della cache e l’eliminazi
 #: ../../source/user_guide/launch.rst:567
 msgid ""
 "For image models, the ``vLLM`` and ``SGLang`` engines batch requests in "
-"their native schedulers, while the ``diffusers`` engine provides opt-in "
-"Xinference-managed continuous batching through the "
-"``enable_image_batching`` launch option. For video models, batching "
-"depends on the selected native engine and model. See :ref:`image` and "
-":ref:`video`."
+"their native schedulers, while the ``diffusers`` engine provides "
+"Xinference-managed continuous batching, enabled by default and disabled "
+"with ``enable_image_batching=0``. For video models, batching depends on "
+"the selected native engine and model. See :ref:`image` and :ref:`video`."
 msgstr ""
