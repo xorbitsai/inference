@@ -402,7 +402,9 @@ def rasterize_pdf(
     with _pdfium_lock:
         try:
             pdf = pdfium.PdfDocument(data)
-        except Exception as e:
+        except pdfium.PdfiumError as e:
+            # only PDFium's own load error is about the upload; anything
+            # else (e.g. MemoryError) stays a server error
             raise ValueError(f"Could not read the uploaded PDF: {e}") from e
         try:
             page_numbers = normalize_pages(pages, len(pdf))
