@@ -1171,13 +1171,24 @@ def test_streaming_prose_after_tool_call_checks_only_new_and_held_text(monkeypat
 
     examined = []
     window = QwenToolParser._plain_text_window
+    whitespace_start = QwenToolParser._trailing_whitespace_start
 
     def counting_window(text, start, end):
         examined.append(end - start)
         return window(text, start, end)
 
+    def counting_whitespace_start(text):
+        index = whitespace_start(text)
+        examined.append(len(text) - index)
+        return index
+
     monkeypatch.setattr(
         QwenToolParser, "_plain_text_window", staticmethod(counting_window)
+    )
+    monkeypatch.setattr(
+        QwenToolParser,
+        "_trailing_whitespace_start",
+        staticmethod(counting_whitespace_start),
     )
     call = (
         '<tool_call>\n{"name": "get_weather", "arguments": {"city": "Paris"}}'
@@ -1185,12 +1196,12 @@ def test_streaming_prose_after_tool_call_checks_only_new_and_held_text(monkeypat
     )
     tools = [{"type": "function", "function": {"name": "get_weather"}}]
 
-    def stream(prose):
+    def chunks(text):
+        return [text[i : i + 8] for i in range(0, len(text), 8)]
+
+    def stream(deltas):
         model = ChatModelMixin()
         model.tool_parser = QwenToolParser()
-        deltas = ["Checking.", call, "\n", call, "\n\n"]
-        deltas += [prose[i : i + 8] for i in range(0, len(prose), 8)]
-        deltas += [" ", "\n"]
         previous_texts, state, content = [""], {}, []
         examined.clear()
         for i, delta in enumerate(deltas + [""]):
@@ -1220,10 +1231,27 @@ def test_streaming_prose_after_tool_call_checks_only_new_and_held_text(monkeypat
 
     for size in (4096, 32768):
         prose = ("The weather is fine.  \n\n" * size)[:size]
-        content, checked = stream(prose)
+        deltas = ["Checking.", call, "\n", call, "\n\n"] + chunks(prose) + [" ", "\n"]
+        content, checked = stream(deltas)
         # The newline between the two calls is a separator, not content; the
         # whitespace that ends the stream is flushed with the finish chunk.
         assert content == "Checking.\n\n" + prose + " \n"
         # Each character is checked while new and again while held back as
         # trailing whitespace; the streamed prose is never scanned again.
         assert checked <= 3 * len(prose) + 64
+
+    for size in (8192, 16384):
+        run = "\n" * size
+        # A long run of whitespace-only deltas is held back without being
+        # scanned again on each delta. It is released before prose ...
+        content, checked = stream([call] + chunks(run) + ["Resume."])
+        assert content == run + "Resume."
+        assert checked <= 3 * size + 64
+        # ... dropped when it only separates two calls ...
+        content, checked = stream([call] + chunks(run) + [call])
+        assert content == ""
+        assert checked <= 3 * size + 64
+        # ... and flushed when it ends the content at stream completion.
+        content, checked = stream([call, "Resume."] + chunks(run))
+        assert content == "Resume." + run
+        assert checked <= 3 * size + 64

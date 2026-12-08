@@ -576,12 +576,18 @@ class QwenToolParser(ToolParser):
                 # dropped. After a tool call tag, the whitespace at the end of
                 # the previous text is held back until later text shows whether
                 # it is content, so it is released together with that text.
+                # New text that is only whitespace cannot classify the held
+                # run, and releases nothing, so the run is scanned once, when
+                # text that classifies it arrives, rather than on every chunk.
                 previous = previous_text[-1]
+                classifies = bool(current_text[len(previous) :].strip())
                 pending_start = len(previous)
-                if previous_blocks and previous_partial_start == -1:
+                if classifies and previous_blocks and previous_partial_start == -1:
                     pending_start = self._trailing_whitespace_start(previous)
 
                 def release(run_start: int, end: int, trailing: bool) -> None:
+                    if not classifies:
+                        return
                     start = max(run_start, pending_start)
                     if start >= end:
                         return
