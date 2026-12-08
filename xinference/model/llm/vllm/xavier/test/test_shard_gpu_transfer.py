@@ -257,6 +257,8 @@ async def test_revoke_waits_for_the_gather_but_not_for_the_network(monkeypatch):
     assert not send.done()
     allow_copy.set()
     assert await send == [[1], [1]]
+    for shard, slab in enumerate(dest.recv_refs[0]):
+        assert torch.equal(slab[:ROW_BYTES], _row(1, shard))
     assert await source.send([[1], [1]], dest.recv_refs[0], 0) == [[], []]
     assert source.stats()["live_rows"] == 0
 
