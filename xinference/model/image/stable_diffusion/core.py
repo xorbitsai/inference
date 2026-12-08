@@ -214,6 +214,9 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
         self._batching_config = ImageBatchingConfig.from_launch_kwargs(self._kwargs)
         self._batching_scheduler: Optional[Any] = None
         self._batching_disabled_reason: Optional[str] = None
+        # Counts serial (fallback) callers waiting for / holding the engine
+        # gate so the batching scheduler can pause admission and let them run.
+        self._serial_waiters = 0
         # ModelActor skips its per-replica serializing lock when allow_batch is
         # True.  The engine-level execution gate then keeps the shared pipeline
         # safe between batched steps and serial fallback calls.  The gate is
@@ -320,16 +323,27 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
             self._controlnet_models[name] = model
             return model
 
+    @contextlib.contextmanager
     def _engine_execution_guard(self):
         """Serialize engine calls only while a batching runtime is active.
 
         When batching is unavailable (disabled, unsupported pipeline or a
         failed start) the actor-level lock already serializes requests, so the
-        engine gate is unnecessary.
+        engine gate is unnecessary.  While a serial fallback waits for the
+        gate, it advertises itself through ``_serial_waiters`` so the batching
+        scheduler stops admitting new work, drains the active batch and hands
+        the gate over instead of starving the fallback.
         """
-        if self._batching_scheduler is not None:
-            return self._execution_gate
-        return contextlib.nullcontext()
+        scheduler = self._batching_scheduler
+        if scheduler is None:
+            yield
+            return
+        self._serial_waiters += 1
+        try:
+            with self._execution_gate:
+                yield
+        finally:
+            self._serial_waiters -= 1
 
     def _get_model(
         self,
@@ -1288,7 +1302,10 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
         try:
             backend = DiffusersBatchBackend(self, self._batching_config)
             scheduler = DiffusionBatchScheduler(
-                self._batching_config, backend, execution_gate=self._execution_gate
+                self._batching_config,
+                backend,
+                execution_gate=self._execution_gate,
+                serial_waiting_provider=lambda: self._serial_waiters,
             )
             scheduler.start()
         except Exception:  # noqa: BLE001 - batching must never break loading

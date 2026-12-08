@@ -32,6 +32,7 @@ from ..batching.fusion import (
     split_tree,
 )
 from ..batching.scheduler import (
+    BatchingRequest,
     BatchingUnavailableError,
     DiffusionBatchScheduler,
     ImageBatchBackend,
@@ -289,8 +290,8 @@ class _FakeBackend(ImageBatchBackend):
         return {"data": images}
 
 
-def _make_scheduler(backend, config=None):
-    return DiffusionBatchScheduler(config or _config(), backend)
+def _make_scheduler(backend, config=None, **kwargs):
+    return DiffusionBatchScheduler(config or _config(), backend, **kwargs)
 
 
 def test_scheduler_runs_requests_concurrently():
@@ -457,6 +458,157 @@ def test_scheduler_failed_start_can_be_shutdown():
         scheduler.start()
     scheduler.shutdown()
     assert backend.closed is True
+
+
+def test_scheduler_hands_gate_to_waiting_serial_fallback():
+    backend = _FakeBackend(delay=0.4)
+    gate = threading.RLock()
+    serial_waiting = Mock(return_value=0)
+    scheduler = _make_scheduler(
+        backend,
+        _config(max_num_seqs=2, max_num_images=8, delay_ms=0.1),
+        execution_gate=gate,
+        serial_waiting_provider=serial_waiting,
+    )
+    acquired = threading.Event()
+    started_at_acquire = []
+
+    async def main():
+        scheduler.start()
+        try:
+            tasks = [
+                asyncio.create_task(
+                    scheduler.submit(
+                        prompt="p",
+                        n=1,
+                        size="512*512",
+                        response_format="b64_json",
+                        generate_kwargs={"request_id": f"batch-{index}"},
+                    )
+                )
+                for index in range(6)
+            ]
+            # Let the scheduler admit the first wave, then simulate a serial
+            # fallback caller waiting for the execution gate.
+            await asyncio.sleep(0.05)
+            serial_waiting.return_value = 1
+
+            def fallback():
+                with gate:
+                    started_at_acquire.append(len(backend.start_order))
+                    acquired.set()
+
+            thread = threading.Thread(target=fallback)
+            thread.start()
+            assert await asyncio.to_thread(acquired.wait, 5)
+            serial_waiting.return_value = 0
+            thread.join(timeout=5)
+            await asyncio.gather(*tasks)
+        finally:
+            scheduler.shutdown()
+
+    asyncio.run(main())
+    # The fallback must run while only the first wave was dispatched: the
+    # scheduler pauses admission instead of letting batches starve it.
+    assert started_at_acquire and started_at_acquire[0] <= 2
+    assert scheduler.stats["completed"] == 6
+
+
+def test_cancel_waiting_request_allows_same_id_retry():
+    backend = _FakeBackend(delay=0.1)
+    scheduler = _make_scheduler(backend, _config(max_num_seqs=1))
+
+    async def main():
+        scheduler.start()
+        try:
+            first = asyncio.create_task(
+                scheduler.submit(
+                    prompt="p",
+                    n=1,
+                    size="512*512",
+                    response_format="b64_json",
+                    generate_kwargs={"request_id": "first"},
+                )
+            )
+            await asyncio.sleep(0.02)
+            second = asyncio.create_task(
+                scheduler.submit(
+                    prompt="p",
+                    n=1,
+                    size="512*512",
+                    response_format="b64_json",
+                    generate_kwargs={"request_id": "retry"},
+                )
+            )
+            await asyncio.sleep(0.02)
+            assert scheduler.cancel("retry") == "DONE"
+            third = asyncio.create_task(
+                scheduler.submit(
+                    prompt="p",
+                    n=1,
+                    size="512*512",
+                    response_format="b64_json",
+                    generate_kwargs={"request_id": "retry"},
+                )
+            )
+            results = await asyncio.gather(first, second, third, return_exceptions=True)
+            return results
+        finally:
+            scheduler.shutdown()
+
+    results = asyncio.run(main())
+    assert len(results) == 3
+
+
+def test_finalize_completed_output_wins_over_late_abort():
+    scheduler = _make_scheduler(_FakeBackend())
+    finished_result = {}
+
+    async def main():
+        loop = asyncio.get_running_loop()
+        request = BatchingRequest(
+            request_id="completed",
+            prompt="p",
+            n=1,
+            size="512*512",
+            response_format="b64_json",
+            generate_kwargs={},
+            progressor=None,
+            future=loop.create_future(),
+            loop=loop,
+            submitted_at=time.monotonic(),
+        )
+        request.cancel_event.set()
+        scheduler._ids[request.request_id] = request
+        scheduler._finished.append((request, ["image"], None, False))
+        to_resolve = scheduler._finalize_locked()
+        finished_result.update(
+            completed=scheduler.stats["completed"],
+            cancelled=scheduler.stats["cancelled"],
+            resolve=to_resolve,
+        )
+
+    asyncio.run(main())
+    assert finished_result["completed"] == 1
+    assert finished_result["cancelled"] == 0
+    _, images, error, cancelled = finished_result["resolve"][0]
+    assert images == ["image"] and error is None and cancelled is False
+
+
+def test_ensure_serialization_lock_restores_actor_lock():
+    from xinference.core.model import ModelActor
+
+    actor = ModelActor.__new__(ModelActor)
+    actor._lock = None
+    actor._model = SimpleNamespace(allow_batch=False)
+    ModelActor._ensure_serialization_lock(actor)
+    assert actor._lock is not None
+
+    batching_actor = ModelActor.__new__(ModelActor)
+    batching_actor._lock = None
+    batching_actor._model = SimpleNamespace(allow_batch=True)
+    ModelActor._ensure_serialization_lock(batching_actor)
+    assert batching_actor._lock is None
 
 
 # ---------------------------------------------------------------------------

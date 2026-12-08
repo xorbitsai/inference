@@ -30,7 +30,7 @@ import queue
 import threading
 import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from ..utils import parse_image_size
 from .config import ImageBatchingConfig
@@ -113,14 +113,17 @@ class DiffusionBatchScheduler:
         config: ImageBatchingConfig,
         backend: ImageBatchBackend,
         execution_gate: Optional[Any] = None,
+        serial_waiting_provider: Optional[Callable[[], int]] = None,
     ):
         self._config = config
         self._backend = backend
         self._execution_gate = execution_gate
+        self._serial_waiting_provider = serial_waiting_provider
         self._started = False
         self._closed = False
         self._cv = threading.Condition()
         self._waiting: List[BatchingRequest] = []
+        self._waiting_ids: set[str] = set()
         self._active: Dict[str, BatchingRequest] = {}
         self._ids: Dict[str, BatchingRequest] = {}
         self._tasks: "queue.Queue[Optional[BatchingRequest]]" = queue.Queue()
@@ -195,6 +198,7 @@ class DiffusionBatchScheduler:
         with self._cv:
             pending = list(self._waiting) + list(self._active.values())
             self._waiting = []
+            self._waiting_ids = set()
             self._active = {}
             self._ids = {}
             self._finished = []
@@ -270,6 +274,7 @@ class DiffusionBatchScheduler:
                 raise ValueError(f"Duplicate image request id: {request_id}")
             self._ids[request_id] = request
             self._waiting.append(request)
+            self._waiting_ids.add(request_id)
             self._cv.notify_all()
         self.stats["submitted"] += 1
         try:
@@ -286,12 +291,29 @@ class DiffusionBatchScheduler:
             if request is None:
                 return AbortRequestMessage.NOT_FOUND.name
             request.cancel_event.set()
-            if request in self._waiting:
-                self._waiting.remove(request)
+            if request_id in self._waiting_ids:
+                self._remove_waiting_locked(request)
                 self._ids.pop(request_id, None)
                 self._finished.append((request, None, None, True))
             self._cv.notify_all()
         return AbortRequestMessage.DONE.name
+
+    def _remove_waiting_locked(self, request: BatchingRequest) -> None:
+        self._waiting = [item for item in self._waiting if item is not request]
+        self._waiting_ids.discard(request.request_id)
+
+    def _pop_waiting_locked(self, index: int) -> BatchingRequest:
+        request = self._waiting.pop(index)
+        self._waiting_ids.discard(request.request_id)
+        return request
+
+    def _serial_waiting(self) -> bool:
+        if self._serial_waiting_provider is None:
+            return False
+        try:
+            return int(self._serial_waiting_provider()) > 0
+        except Exception:  # noqa: BLE001 - scheduling hint must not break batching
+            return False
 
     # ------------------------------------------------------------------
     # Control thread
@@ -338,12 +360,18 @@ class DiffusionBatchScheduler:
                 self.stats["total_latency_ms"] += (
                     request.finished_at - request.submitted_at
                 ) * 1000.0
-            if cancelled or request.cancel_event.is_set():
+            if cancelled:
                 self.stats["cancelled"] += 1
                 to_resolve.append((request, None, None, True))
             elif error is not None:
                 self.stats["errors"] += 1
                 to_resolve.append((request, None, error, False))
+            elif request.cancel_event.is_set() and images is None:
+                # The worker observed the cancellation before producing
+                # output. Completed output wins over an abort that raced with
+                # finalisation, so a finished request is never discarded.
+                self.stats["cancelled"] += 1
+                to_resolve.append((request, None, None, True))
             else:
                 self.stats["completed"] += 1
                 to_resolve.append((request, images, None, False))
@@ -368,6 +396,7 @@ class DiffusionBatchScheduler:
         with self._cv:
             pending = list(self._waiting) + list(self._active.values())
             self._waiting = []
+            self._waiting_ids = set()
             self._active = {}
             self._ids = {}
             self._finished = []
@@ -386,6 +415,7 @@ class DiffusionBatchScheduler:
                 if self._closed and not self._waiting and not self._active:
                     break
                 if self._waiting:
+                    serial_waiting = self._serial_waiting()
                     now = time.monotonic()
                     if self._active:
                         # Continuous admission: fill the batch as soon as a
@@ -394,7 +424,8 @@ class DiffusionBatchScheduler:
                     elif self._admission_deadline is None:
                         self._admission_deadline = now + self._config.delay_ms / 1000.0
                     if (
-                        self._admission_deadline is not None
+                        not serial_waiting
+                        and self._admission_deadline is not None
                         and now < self._admission_deadline
                         and len(self._waiting) < self._max_seqs_current
                     ):
@@ -410,26 +441,30 @@ class DiffusionBatchScheduler:
                             else:
                                 remaining.append(req)
                         self._waiting = remaining
-                    while self._waiting and len(self._active) < self._max_seqs_current:
-                        picked_index = next(
-                            (
-                                index
-                                for index, request in enumerate(self._waiting)
-                                if self._fits_budget(request)
-                            ),
-                            None,
-                        )
-                        if picked_index is None:
-                            if not self._active:
-                                # Nothing fits an empty batch (a single request
-                                # larger than the budget must still make
-                                # progress); admit the oldest request.
-                                picked_index = 0
-                            else:
-                                break
-                        request = self._waiting.pop(picked_index)
-                        self._dispatch_locked(request)
-                        dispatch.append(request)
+                        self._waiting_ids = {req.request_id for req in remaining}
+                    if not serial_waiting:
+                        while (
+                            self._waiting and len(self._active) < self._max_seqs_current
+                        ):
+                            picked_index = next(
+                                (
+                                    index
+                                    for index, request in enumerate(self._waiting)
+                                    if self._fits_budget(request)
+                                ),
+                                None,
+                            )
+                            if picked_index is None:
+                                if not self._active:
+                                    # Nothing fits an empty batch (a single
+                                    # request larger than the budget must still
+                                    # make progress); admit the oldest request.
+                                    picked_index = 0
+                                else:
+                                    break
+                            request = self._pop_waiting_locked(picked_index)
+                            self._dispatch_locked(request)
+                            dispatch.append(request)
                     if dispatch:
                         self._update_backend_activity()
                 if dispatch and not self._gate_held:
