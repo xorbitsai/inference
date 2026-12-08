@@ -1876,3 +1876,252 @@ async def test_stream_shutdown_settles_async_generate(monkeypatch, tmp_path):
     started = time.time()
     await asyncio.wait_for(late_stream.aclose(), timeout=5)
     assert time.time() - started < 5.0
+
+
+# ---------------------------------------------------------------------------
+# Fourth review round (stream lifecycle ownership)
+# ---------------------------------------------------------------------------
+
+
+def test_sync_stream_close_before_first_read_releases_generator(monkeypatch, tmp_path):
+    """Closing a sync chat stream before its first read must release the inner
+    generator and its buffered output instead of keeping it registered."""
+    import time
+
+    torch.manual_seed(90)
+    model = _make_multimodal_model(monkeypatch, tmp_path)
+    scheduler = model._batch_scheduler
+    runner = model._get_chunked_runner()
+    assert scheduler is not None
+    _slow_multimodal_model(model, monkeypatch, delay=0.005)
+    messages = [{"role": "user", "content": "close before read"}]
+    try:
+        for iteration in range(3):
+            request_id = f"close-sync-{iteration}"
+            stream = model.chat(
+                messages,
+                {
+                    "stream": True,
+                    "max_tokens": 20,
+                    "stream_interval": 2,
+                    "request_id": request_id,
+                },
+            )
+            agen = stream._agen
+            stream.close()
+            assert agen.ag_frame is None, "inner generator was not closed"
+            assert not runner._stream_generators, "generator stayed registered"
+            deadline = time.time() + 5
+            while time.time() < deadline and request_id in scheduler._id_to_req:
+                time.sleep(0.01)
+        assert scheduler._id_to_req == {}
+    finally:
+        model.stop()
+
+
+@pytest.mark.asyncio
+async def test_async_stream_close_before_first_read_releases_generator(
+    monkeypatch, tmp_path
+):
+    """``aclose()`` before the first read must release the async generator and
+    stay non-blocking for the actor loop."""
+    import time
+
+    torch.manual_seed(91)
+    model = _make_multimodal_model(monkeypatch, tmp_path)
+    scheduler = model._batch_scheduler
+    runner = model._get_chunked_runner()
+    assert scheduler is not None
+    _slow_multimodal_model(model, monkeypatch, delay=0.005)
+    try:
+        for iteration in range(3):
+            request_id = f"close-async-{iteration}"
+            stream = await model.generate(
+                "close before read",
+                {
+                    "stream": True,
+                    "max_tokens": 20,
+                    "stream_interval": 2,
+                    "request_id": request_id,
+                },
+            )
+            agen = stream._agen
+            await stream.aclose()
+            deadline = time.time() + 5
+            while time.time() < deadline and (
+                runner._stream_generators or agen.ag_frame is not None
+            ):
+                await asyncio.sleep(0.01)
+            assert agen.ag_frame is None, "inner generator was not closed"
+            assert not runner._stream_generators, "generator stayed registered"
+            while time.time() < deadline and request_id in scheduler._id_to_req:
+                await asyncio.sleep(0.01)
+        assert scheduler._id_to_req == {}
+    finally:
+        model.stop()
+
+
+def test_sync_stream_cleanup_races_shutdown_without_losing_ownership(
+    monkeypatch, tmp_path
+):
+    """A sync iterator close paused before releasing ownership must not lose the
+    generator when shutdown takes its snapshot in between."""
+    import threading
+    import time
+
+    torch.manual_seed(92)
+    model = _make_multimodal_model(monkeypatch, tmp_path)
+    runner = model._get_chunked_runner()
+    _slow_multimodal_model(model, monkeypatch, delay=0.01)
+    stream = model.chat(
+        [{"role": "user", "content": "race cleanup"}],
+        {
+            "stream": True,
+            "max_tokens": 30,
+            "stream_interval": 1,
+            "request_id": "race-sync",
+        },
+    )
+    next(stream)  # consume one chunk so the iterator is live
+    agen = stream._agen
+    entered = threading.Event()
+    release = threading.Event()
+    original_release = runner._release_generator
+
+    def paused_release(generator, *, wait=True):
+        if generator is agen:
+            entered.set()
+            release.wait(5.0)
+        return original_release(generator, wait=wait)
+
+    monkeypatch.setattr(runner, "_release_generator", paused_release)
+    closer = threading.Thread(target=stream.close, daemon=True)
+    closer.start()
+    assert entered.wait(5.0)
+    stopper = threading.Thread(target=model.stop, daemon=True)
+    stopper.start()
+    time.sleep(0.2)  # let shutdown take its snapshot while cleanup is paused
+    release.set()
+    closer.join(timeout=10)
+    stopper.join(timeout=10)
+    assert not closer.is_alive(), "iterator cleanup stayed blocked"
+    assert not stopper.is_alive(), "shutdown stayed blocked"
+    assert agen.ag_frame is None, "inner generator kept a live frame after loop stop"
+    assert not runner._stream_generators, "generator stayed registered"
+
+
+@pytest.mark.asyncio
+async def test_async_stream_cleanup_races_shutdown_without_losing_ownership(
+    monkeypatch, tmp_path
+):
+    """Async variant of the cleanup/shutdown ownership race."""
+    import threading
+    import time
+
+    torch.manual_seed(93)
+    model = _make_multimodal_model(monkeypatch, tmp_path)
+    runner = model._get_chunked_runner()
+    _slow_multimodal_model(model, monkeypatch, delay=0.01)
+    stream = await model.generate(
+        "race cleanup",
+        {
+            "stream": True,
+            "max_tokens": 30,
+            "stream_interval": 1,
+            "request_id": "race-async",
+        },
+    )
+    await anext(stream)
+    agen = stream._agen
+    entered = threading.Event()
+    release = threading.Event()
+    original_release = runner._release_generator
+
+    def paused_release(generator, *, wait=True):
+        if generator is agen:
+            entered.set()
+            release.wait(5.0)
+        return original_release(generator, wait=wait)
+
+    monkeypatch.setattr(runner, "_release_generator", paused_release)
+    close_task = asyncio.create_task(stream.aclose())
+    loop = asyncio.get_running_loop()
+    stop_future = loop.run_in_executor(None, model.stop)
+    deadline = time.time() + 5
+    while time.time() < deadline and not entered.is_set():
+        await asyncio.sleep(0.005)
+    assert entered.is_set()
+    await asyncio.sleep(0.2)  # shutdown snapshots while cleanup is paused
+    release.set()
+    await asyncio.wait_for(close_task, timeout=10)
+    await asyncio.wait_for(stop_future, timeout=10)
+    assert agen.ag_frame is None, "inner generator kept a live frame after loop stop"
+    assert not runner._stream_generators, "generator stayed registered"
+
+
+@pytest.mark.asyncio
+async def test_late_stream_registration_keeps_actor_loop_responsive(
+    monkeypatch, tmp_path
+):
+    """A late stream registration racing shutdown must fail promptly and have its
+    generator finalized on the runner loop without blocking the actor loop."""
+    import threading
+    import time
+
+    torch.manual_seed(94)
+    model = _make_multimodal_model(monkeypatch, tmp_path)
+    runner = model._get_chunked_runner()
+    loop = asyncio.get_running_loop()
+    closed_event = threading.Event()
+
+    async def make_generator():
+        async def _generator():
+            try:
+                yield 1
+            finally:
+                closed_event.set()
+
+        return _generator()
+
+    agen = asyncio.run_coroutine_threadsafe(make_generator(), runner._loop).result(
+        timeout=10
+    )
+    # start the generator so its cleanup actually runs (checks the owning loop)
+    asyncio.run_coroutine_threadsafe(agen.__anext__(), runner._loop).result(timeout=10)
+
+    drain_entered = threading.Event()
+    allow_drain = threading.Event()
+    original_drain = runner._drain_shutdown_generators
+
+    def paused_drain():
+        if not drain_entered.is_set():
+            drain_entered.set()
+            allow_drain.wait(5.0)
+        return original_drain()
+
+    monkeypatch.setattr(runner, "_drain_shutdown_generators", paused_drain)
+
+    stop_future = loop.run_in_executor(None, model.stop)
+    deadline = time.time() + 5
+    while time.time() < deadline and not drain_entered.is_set():
+        await asyncio.sleep(0.01)
+    assert drain_entered.is_set(), "shutdown did not reach the drain point"
+    assert runner.closed
+
+    # the actor loop must stay responsive while shutdown waits for the drain
+    beats = 0
+    beat_deadline = time.time() + 0.2
+    while time.time() < beat_deadline:
+        await asyncio.sleep(0.01)
+        beats += 1
+    assert beats >= 5, "actor loop was blocked during late registration"
+
+    started = time.monotonic()
+    with pytest.raises(RuntimeError):
+        runner._register_generator(agen)
+    assert time.monotonic() - started < 0.5, "late registration blocked the actor loop"
+
+    allow_drain.set()
+    await asyncio.wait_for(stop_future, timeout=10)
+    assert closed_event.wait(5.0), "late generator was not closed on the runner loop"
+    assert not runner._stream_generators, "generator stayed registered"

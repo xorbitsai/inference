@@ -24,6 +24,7 @@ without changing the synchronous behaviour of the images/video path.
 import asyncio
 import logging
 import threading
+import time
 import uuid
 from concurrent.futures import CancelledError as FutureCancelledError
 from concurrent.futures import Future
@@ -34,6 +35,103 @@ logger = logging.getLogger(__name__)
 
 _START_TIMEOUT = 60.0
 _STOP_TIMEOUT = 30.0
+
+
+class _SyncStreamIterator:
+    """Public sync stream handle that owns an inner async generator.
+
+    The wrapper (instead of a bare generator) makes an explicit ``close()``
+    before the first read release the generator and its buffered output; a
+    never-started generator's own ``finally`` would never run.
+    """
+
+    def __init__(self, runner: "ChunkedBatchRunner", agen) -> None:
+        self._runner = runner
+        self._agen = agen
+        self._finished = False
+
+    def __iter__(self) -> "Iterator[Any]":
+        return self
+
+    def __next__(self) -> Any:
+        if self._finished:
+            raise StopIteration
+        runner = self._runner
+        try:
+            item = runner._submit(self._agen.__anext__()).result()
+        except StopAsyncIteration:
+            self._finish()
+            raise StopIteration
+        except FutureTimeoutError:  # pragma: no cover - defensive
+            raise
+        except (RuntimeError, FutureCancelledError):
+            if runner.closed:
+                # Shutdown settled this read / rejected a late read.
+                self._finish(wait=False)
+                raise StopIteration
+            self._finish()
+            raise
+        except Exception:
+            self._finish()
+            raise
+        return item
+
+    def close(self) -> None:
+        self._finish()
+
+    def _finish(self, wait: bool = True) -> None:
+        if self._finished:
+            return
+        self._finished = True
+        self._runner._release_generator(self._agen, wait=wait)
+
+
+class _AsyncStreamIterator:
+    """Public async stream handle with non-blocking ``aclose()``.
+
+    ``aclose()`` only hands cleanup to the runner loop (tracked); it never blocks
+    the model actor's event loop while the runner is stopping.
+    """
+
+    def __init__(self, runner: "ChunkedBatchRunner", agen) -> None:
+        self._runner = runner
+        self._agen = agen
+        self._finished = False
+
+    def __aiter__(self) -> "AsyncIterator[Any]":
+        return self
+
+    async def __anext__(self) -> Any:
+        if self._finished:
+            raise StopAsyncIteration
+        runner = self._runner
+        try:
+            return await asyncio.wrap_future(runner._submit(self._agen.__anext__()))
+        except StopAsyncIteration:
+            self._finish()
+            raise
+        except asyncio.CancelledError:
+            self._finish(wait=False)
+            raise
+        except RuntimeError:
+            if runner.closed:
+                # Shutdown settled this read / rejected a late read.
+                self._finish(wait=False)
+                raise StopAsyncIteration
+            self._finish()
+            raise
+        except Exception:
+            self._finish()
+            raise
+
+    async def aclose(self) -> None:
+        self._finish(wait=False)
+
+    def _finish(self, wait: bool = False) -> None:
+        if self._finished:
+            return
+        self._finished = True
+        self._runner._release_generator(self._agen, wait=wait)
 
 
 class ChunkedBatchRunner:
@@ -52,8 +150,16 @@ class ChunkedBatchRunner:
         # Serialises submission admission with the shutdown snapshot.
         self._lifecycle_lock = threading.Lock()
         self._pending_futures: set[Future] = set()
-        # Open async generators whose reads/cleanup must be settled on shutdown.
-        self._open_generators: set = set()
+        # Stream generators stay owned until their ``aclose`` completed; a state
+        # of "closing" is included in the shutdown snapshot so a concurrent
+        # cleanup cannot lose ownership.
+        self._stream_generators: dict[Any, str] = {}
+        # Late registrations (shutdown already started) handed to close().
+        self._shutdown_generators: list[Any] = []
+        # Stream setup gate: close() waits for setups crossing the shutdown
+        # boundary so every generator is either registered or handed to shutdown.
+        self._stream_setup_cond = threading.Condition()
+        self._stream_setups = 0
         self._started = False
         self._closed = False
         self._thread.start()
@@ -112,22 +218,63 @@ class ChunkedBatchRunner:
         with self._lifecycle_lock:
             self._pending_futures.discard(future)
 
+    # ------------------------------------------------------------------
+    # stream lifecycle
+    # ------------------------------------------------------------------
+    def _begin_stream_setup(self) -> None:
+        """Admit a stream setup; shutdown waits for admitted setups to finish."""
+        with self._stream_setup_cond:
+            if self._closed:
+                raise RuntimeError("chunked batch runner is closed")
+            self._stream_setups += 1
+
+    def _finish_stream_setup(self) -> None:
+        with self._stream_setup_cond:
+            self._stream_setups -= 1
+            self._stream_setup_cond.notify_all()
+
     def _register_generator(self, generator) -> None:
-        """Track an open stream generator (closed on runner shutdown)."""
+        """Track an open stream generator (closed on runner shutdown).
+
+        Must not block while the runner is stopping: a late registration is
+        handed to shutdown and fails promptly instead of waiting for the loop.
+        """
         with self._lifecycle_lock:
             if self._closed:
-                try:
-                    asyncio.run_coroutine_threadsafe(
-                        generator.aclose(), self._loop
-                    ).result(timeout=_STOP_TIMEOUT)
-                except Exception:  # pragma: no cover - defensive
-                    pass
+                self._shutdown_generators.append(generator)
                 raise RuntimeError("chunked batch runner is closed")
-            self._open_generators.add(generator)
+            self._stream_generators[generator] = "open"
 
-    def _unregister_generator(self, generator) -> None:
+    def _forget_generator(self, generator) -> None:
         with self._lifecycle_lock:
-            self._open_generators.discard(generator)
+            if self._stream_generators.get(generator) == "closing":
+                del self._stream_generators[generator]
+
+    def _release_generator(self, generator, *, wait: bool) -> None:
+        """Release a stream generator; ownership is kept until ``aclose`` ends."""
+        with self._lifecycle_lock:
+            state = self._stream_generators.get(generator)
+            if state is None:
+                return  # shutdown already owns it
+            self._stream_generators[generator] = "closing"
+            if self._closed:
+                self._shutdown_generators.append(generator)
+                return
+        try:
+            future = self._submit(generator.aclose())
+        except Exception:
+            # Submitted after the loop stopped closing: hand it to shutdown.
+            with self._lifecycle_lock:
+                self._shutdown_generators.append(generator)
+            return
+        if wait:
+            try:
+                future.result(timeout=_STOP_TIMEOUT)
+            except Exception:  # pragma: no cover - defensive
+                pass
+            self._forget_generator(generator)
+        else:
+            future.add_done_callback(lambda _future: self._forget_generator(generator))
 
     async def _aclose_generators(self, generators) -> None:
         for generator in generators:
@@ -168,43 +315,25 @@ class ChunkedBatchRunner:
                 f"chunked-runner-{uuid.uuid4().hex}"
             )
             config["request_id"] = request_id
-        coro = PytorchChatModel.chat(self._model, messages, cast(Any, config))
-        future = self._submit(coro)
-        if not stream:
-            return future.result()
+            self._begin_stream_setup()
         try:
-            agen = future.result(timeout=_START_TIMEOUT)
-        except FutureTimeoutError:
-            # The caller gives up before the request is admitted: cancel the
-            # abandoned request so it never reaches a model forward.
-            future.cancel()
-            self._abort_runner_request(request_id)
-            raise
-        self._register_generator(agen)
-        return self._sync_iterator(agen)
-
-    def _sync_iterator(self, agen) -> Iterator:
-        try:
-            while True:
-                try:
-                    item = self._submit(agen.__anext__()).result()
-                except StopAsyncIteration:
-                    return
-                except FutureTimeoutError:  # pragma: no cover - defensive
-                    raise
-                except (RuntimeError, FutureCancelledError):
-                    if self._closed:
-                        # Shutdown settled this read / rejected a late read.
-                        return
-                    raise
-                yield item
+            coro = PytorchChatModel.chat(self._model, messages, cast(Any, config))
+            future = self._submit(coro)
+            if not stream:
+                return future.result()
+            try:
+                agen = future.result(timeout=_START_TIMEOUT)
+            except FutureTimeoutError:
+                # The caller gives up before the request is admitted: cancel the
+                # abandoned request so it never reaches a model forward.
+                future.cancel()
+                self._abort_runner_request(request_id)
+                raise
+            self._register_generator(agen)
         finally:
-            self._unregister_generator(agen)
-            if not self._closed:
-                try:
-                    self._submit(agen.aclose()).result(timeout=_STOP_TIMEOUT)
-                except Exception:  # pragma: no cover - defensive
-                    pass
+            if stream:
+                self._finish_stream_setup()
+        return _SyncStreamIterator(self, agen)
 
     # ------------------------------------------------------------------
     # asynchronous adapters (multimodal ``generate``)
@@ -221,42 +350,23 @@ class ChunkedBatchRunner:
                 f"chunked-runner-{uuid.uuid4().hex}"
             )
             config["request_id"] = request_id
-        coro = PytorchModel.generate(self._model, prompt, config)
-        future = asyncio.wrap_future(self._submit(coro))
-        if not stream:
-            return await future
+            self._begin_stream_setup()
         try:
-            result = await asyncio.wait_for(future, timeout=_START_TIMEOUT)
-        except asyncio.TimeoutError:
-            loop = asyncio.get_running_loop()
-            await loop.run_in_executor(None, self._abort_runner_request, request_id)
-            raise
-        self._register_generator(result)
-        return self._async_iterator(result)
-
-    async def _async_iterator(self, agen) -> AsyncIterator:
-        try:
-            while True:
-                try:
-                    item = await asyncio.wrap_future(self._submit(agen.__anext__()))
-                except StopAsyncIteration:
-                    return
-                except asyncio.CancelledError:
-                    if self._closed:
-                        return
-                    raise
-                except RuntimeError:
-                    if self._closed:
-                        return
-                    raise
-                yield item
+            coro = PytorchModel.generate(self._model, prompt, config)
+            future = asyncio.wrap_future(self._submit(coro))
+            if not stream:
+                return await future
+            try:
+                result = await asyncio.wait_for(future, timeout=_START_TIMEOUT)
+            except asyncio.TimeoutError:
+                loop = asyncio.get_running_loop()
+                await loop.run_in_executor(None, self._abort_runner_request, request_id)
+                raise
+            self._register_generator(result)
         finally:
-            self._unregister_generator(agen)
-            if not self._closed:
-                try:
-                    await asyncio.wrap_future(self._submit(agen.aclose()))
-                except Exception:  # pragma: no cover - defensive
-                    pass
+            if stream:
+                self._finish_stream_setup()
+        return _AsyncStreamIterator(self, result)
 
     # ------------------------------------------------------------------
     # control-plane adapters (abort / stop from another event loop)
@@ -284,27 +394,50 @@ class ChunkedBatchRunner:
     # ------------------------------------------------------------------
     # lifecycle
     # ------------------------------------------------------------------
+    def _drain_shutdown_generators(self) -> None:
+        """Close generators whose late registration lost the shutdown race."""
+        deadline = time.monotonic() + _STOP_TIMEOUT
+        while time.monotonic() < deadline:
+            with self._lifecycle_lock:
+                late = list(self._shutdown_generators)
+                self._shutdown_generators.clear()
+            if not late:
+                return
+            try:
+                asyncio.run_coroutine_threadsafe(
+                    self._aclose_generators(late), self._loop
+                ).result(timeout=_STOP_TIMEOUT)
+            except Exception:  # pragma: no cover - defensive
+                return
+
     def close(self) -> None:
-        # Closing admission and taking the shutdown snapshot under the same
-        # lock makes the race with ``_submit`` unambiguous: a submission either
-        # registers before the snapshot (and is cleaned up below) or observes
-        # ``_closed`` and fails with a terminal error.
-        with self._lifecycle_lock:
+        # 1) Stop admitting new stream setups and wait for setups that already
+        #    crossed the boundary: each one registers its generator (closed
+        #    below) or hands it to ``_shutdown_generators`` and fails promptly.
+        with self._stream_setup_cond:
             if self._closed:
                 return
             self._closed = True
+        with self._lifecycle_lock:
             pending = list(self._pending_futures)
-            generators = list(self._open_generators)
-            self._open_generators.clear()
-        with self._start_lock:
-            started = self._started
-            self._started = False
-        # Wake up callers blocked in ``.result()`` first, then let their
-        # coroutines unwind on the runner loop before the scheduler drains the
-        # remaining request state.
+        # Cancel outstanding submissions before waiting for stream setups: a
+        # setup blocked on prompt preparation must not delay shutdown.
         for future in pending:
             if not future.done():
                 future.cancel()
+        with self._stream_setup_cond:
+            while self._stream_setups > 0:
+                if not self._stream_setup_cond.wait(timeout=_STOP_TIMEOUT):
+                    break
+        with self._lifecycle_lock:
+            generators = list(self._stream_generators)
+            self._stream_generators.clear()
+            late = list(self._shutdown_generators)
+            self._shutdown_generators.clear()
+        with self._start_lock:
+            started = self._started
+            self._started = False
+        # 2) Let the cancelled coroutines unwind on the runner loop.
         if pending:
             try:
                 asyncio.run_coroutine_threadsafe(
@@ -312,14 +445,17 @@ class ChunkedBatchRunner:
                 ).result(timeout=_STOP_TIMEOUT)
             except Exception:  # pragma: no cover - defensive
                 pass
+        # 3) Finalize all stream generators on the owning loop while it runs.
+        generators.extend(late)
         if generators:
-            # Finalize open streams on the owning loop while it still runs.
             try:
                 asyncio.run_coroutine_threadsafe(
                     self._aclose_generators(generators), self._loop
                 ).result(timeout=_STOP_TIMEOUT)
             except Exception as e:  # pragma: no cover - defensive
                 logger.warning("Failed to close chunked stream generators: %s", e)
+        self._drain_shutdown_generators()
+        # 4) Stop the scheduler and the loop.
         scheduler = getattr(self._model, "_batch_scheduler", None)
         if started and scheduler is not None:
             try:
@@ -328,6 +464,7 @@ class ChunkedBatchRunner:
                 )
             except Exception as e:  # pragma: no cover - defensive
                 logger.warning("Failed to stop chunked scheduler: %s", e)
+        self._drain_shutdown_generators()
         try:
             self._loop.call_soon_threadsafe(self._loop.stop)
         except Exception:  # pragma: no cover - defensive
