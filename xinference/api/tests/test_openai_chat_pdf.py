@@ -44,7 +44,12 @@ async def chat_api(monkeypatch):
     )
     api._get_supervisor_ref = AsyncMock(
         return_value=SimpleNamespace(
-            describe_model=AsyncMock(return_value={"model_family": "test-family"})
+            describe_model=AsyncMock(
+                return_value={
+                    "model_family": "test-family",
+                    "model_ability": ["chat", "vision"],
+                }
+            )
         )
     )
     monkeypatch.setattr(restful_api, "require_model", AsyncMock(return_value=model))
@@ -106,6 +111,53 @@ async def test_chat_expands_pdf_pages_in_place(chat_api, stream, prefix):
         with Image.open(io.BytesIO(base64.b64decode(data))) as page:
             sizes.append(page.size)
     assert sizes == [(120, 150), (150, 120)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("abilities", [["chat"], ["audio", "chat"], None])
+async def test_chat_rejects_pdf_for_a_model_without_vision(chat_api, stream, abilities):
+    client, model, api = chat_api
+    api._report_error_event = AsyncMock()
+    desc = {"model_family": "test-family"}
+    if abilities is not None:
+        desc["model_ability"] = abilities
+    api._get_supervisor_ref.return_value.describe_model.return_value = desc
+    response = await client.post(
+        CHAT_PATH,
+        json={
+            "model": "local",
+            "stream": stream,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        _file(_pdf_data((80, 100))),
+                        {"type": "text", "text": "Summarize this report."},
+                    ],
+                }
+            ],
+        },
+    )
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"] == "PDF input requires a model with vision support"
+    model.chat.assert_not_awaited()
+    api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_chat_without_pdf_is_unchanged_for_a_model_without_vision(chat_api):
+    client, model, api = chat_api
+    api._get_supervisor_ref.return_value.describe_model.return_value = {
+        "model_family": "test-family",
+        "model_ability": ["chat"],
+    }
+    response = await client.post(
+        CHAT_PATH,
+        json={"model": "local", "messages": [{"role": "user", "content": "Hi"}]},
+    )
+    assert response.status_code == 200, response.text
+    model.chat.assert_awaited_once()
 
 
 @pytest.mark.asyncio

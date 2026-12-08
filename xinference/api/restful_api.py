@@ -6473,7 +6473,8 @@ class RESTfulAPI(CancelMixin):
             raise InferenceRequestRejected(
                 400, str(exc), reason="invalid_pdf_input"
             ) from exc
-        if expanded_messages is not messages:
+        has_pdf = expanded_messages is not messages
+        if has_pdf:
             messages = raw_body["messages"] = expanded_messages
         self._apply_cache_salt(request, raw_body, kwargs, raw_kwargs)
         routing_options = {}
@@ -6741,6 +6742,15 @@ class RESTfulAPI(CancelMixin):
                 raise InferenceRequestRejected(
                     400, str(ve), reason="system_role_order"
                 ) from ve
+
+        # PDF pages reach the model as images, and a model without vision
+        # turns list content into plain text, which drops them silently.
+        if has_pdf and "vision" not in (desc.get("model_ability") or []):
+            raise InferenceRequestRejected(
+                400,
+                "PDF input requires a model with vision support",
+                reason="invalid_pdf_input",
+            )
 
         media_counts = {
             item_type: self._count_multimodal_items(messages or [], item_type)
