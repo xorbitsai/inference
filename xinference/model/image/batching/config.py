@@ -76,7 +76,7 @@ def _parse_float(name: str, value: Any, minimum: float) -> float:
 class ImageBatchingConfig:
     """Validated batching configuration for the diffusers image engine."""
 
-    enabled: bool = False
+    enabled: bool = True
     max_num_seqs: int = 8
     max_num_images: int = 8
     max_num_pixels: int = 4 * 1024 * 1024
@@ -89,7 +89,7 @@ class ImageBatchingConfig:
 
     @classmethod
     def from_launch_kwargs(cls, kwargs: Dict[str, Any]) -> "ImageBatchingConfig":
-        enabled = _parse_bool(_ENABLE_KEY, kwargs.pop(_ENABLE_KEY, False))
+        enabled = _parse_bool(_ENABLE_KEY, kwargs.pop(_ENABLE_KEY, True))
         config = cls(
             enabled=enabled,
             max_num_seqs=_parse_int(_MAX_SEQS_KEY, kwargs.pop(_MAX_SEQS_KEY, 8), 1),

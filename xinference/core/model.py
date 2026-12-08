@@ -647,6 +647,9 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 validate = getattr(model, "validate_serialized_replica_admission", None)
                 if validate is not None:
                     validate()
+                    # An engine may disable batching while validating replica
+                    # admission; make sure requests are still serialized.
+                    self._ensure_serialization_lock()
                 elif self._lock is None:
                     raise ValueError(self._replica_autoscaling_error)
             elif mode != "batch" or not isinstance(model, BatchMixin):
@@ -1042,6 +1045,18 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             raise ValueError("TRT-LLM P/D release requires a TRT-LLM replica")
         await self._model.release_pd_request(request_id)
 
+    def _ensure_serialization_lock(self) -> None:
+        """Create the request lock if the engine decided it cannot batch.
+
+        Some engines (for example image diffusion models) only discover whether
+        batching is possible while loading the model or during replica
+        admission validation.  The actor lock is created optimistically from
+        ``allow_batch`` in ``__init__``, so re-check once the engine state is
+        final.
+        """
+        if self._lock is None and not getattr(self._model, "allow_batch", False):
+            self._lock = asyncio.locks.Lock()
+
     async def load(self):
         self._model_state = "loading"
         try:
@@ -1072,6 +1087,8 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                     )
                     continue
                 raise
+        # Batching capability is only known after the engine has loaded.
+        self._ensure_serialization_lock()
         logger.info(f"{self} loaded")
 
     def _load_with_redirect(self):

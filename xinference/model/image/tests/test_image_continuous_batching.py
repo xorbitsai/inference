@@ -68,7 +68,12 @@ def test_config_defaults_and_parsing():
     assert config.delay_ms == 2.5
     # All batching keys are consumed so they never reach from_pretrained.
     assert kwargs == {}
-    assert ImageBatchingConfig.from_launch_kwargs({}).enabled is False
+    # Batching is on by default and can be explicitly disabled.
+    assert ImageBatchingConfig.from_launch_kwargs({}).enabled is True
+    assert (
+        ImageBatchingConfig.from_launch_kwargs({"enable_image_batching": 0}).enabled
+        is False
+    )
 
 
 @pytest.mark.parametrize(
@@ -499,6 +504,32 @@ def test_diffusion_model_stays_picklable_with_batching_enabled():
     assert restored._batching_scheduler is None
     # The execution gate is created lazily after unpickling.
     assert restored._execution_gate is not None
+
+
+def test_image_batching_is_enabled_by_default():
+    model = _diffusion_model()
+    assert model._batching_config.enabled is True
+    assert model.allow_batch is True
+
+    disabled = _diffusion_model(enable_image_batching=0)
+    assert disabled._batching_config.enabled is False
+    assert disabled.allow_batch is False
+
+
+def test_failed_capability_detection_restores_serial_lock_flag():
+    model = _diffusion_model()
+    assert model.allow_batch is True
+    # No pipeline is loaded in this test, so capability detection fails.
+    model._init_image_batching()
+    assert model.allow_batch is False
+    assert model._batching_disabled_reason
+
+
+def test_replica_autoscaling_disables_batching_instead_of_rejecting():
+    model = _diffusion_model()
+    model.validate_serialized_replica_admission()
+    assert model._batching_config.enabled is False
+    assert model.allow_batch is False
 
 
 # ---------------------------------------------------------------------------

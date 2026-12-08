@@ -15,6 +15,7 @@
 import asyncio
 import contextlib
 import copy
+import dataclasses
 import gc
 import importlib
 import inspect
@@ -320,8 +321,13 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
             return model
 
     def _engine_execution_guard(self):
-        """Serialize engine calls only when batching can bypass the actor lock."""
-        if self._batching_config.enabled:
+        """Serialize engine calls only while a batching runtime is active.
+
+        When batching is unavailable (disabled, unsupported pipeline or a
+        failed start) the actor-level lock already serializes requests, so the
+        engine gate is unnecessary.
+        """
+        if self._batching_scheduler is not None:
             return self._execution_gate
         return contextlib.nullcontext()
 
@@ -1267,6 +1273,7 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
         reason = detect_pipeline_capability(self)
         if reason is not None:
             self._batching_disabled_reason = reason
+            self.allow_batch = False
             logger.warning(
                 "Image continuous batching disabled for model %s: %s",
                 self._model_uid,
@@ -1288,6 +1295,7 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
                 self._model_uid,
             )
             self._batching_disabled_reason = "failed to start batching runtime"
+            self.allow_batch = False
             try:
                 backend.close()
             except Exception:  # noqa: BLE001
@@ -1318,11 +1326,17 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
 
     def validate_serialized_replica_admission(self) -> None:
         if self._batching_config.enabled:
-            raise ValueError(
-                "Image continuous batching (enable_image_batching) cannot be "
-                "combined with replica autoscaling: autoscaled replicas admit "
-                "one request at a time, so requests can never be batched. "
-                "Launch without replica autoscaling or disable image batching."
+            # Replica autoscaling admits one request per replica at a time, so
+            # batching can never fill a batch.  Keep the launch working and
+            # transparently fall back to the serial path instead of rejecting.
+            self._batching_config = dataclasses.replace(
+                self._batching_config, enabled=False
+            )
+            self.allow_batch = False
+            logger.warning(
+                "Image continuous batching disabled for model %s: replica "
+                "autoscaling serializes request admission",
+                self._model_uid,
             )
 
     def stop(self) -> None:
