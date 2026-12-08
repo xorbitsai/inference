@@ -474,19 +474,29 @@ class DiffusersBatchBackend(ImageBatchBackend):
             except (IndexError, TypeError, ValueError):
                 step = 0
             request.steps_done = max(request.steps_done, step + 1)
-            timesteps = getattr(pipeline.scheduler, "timesteps", None)
+            # Mirror the serial path's progress contract: report local
+            # progress up to 1.0 so StageProgressors that wrap this call
+            # (e.g. the external progressor split-stages in tests and the
+            # REST progress API) advance exactly like the serial path.  Do
+            # not cap below 1.0 here; the outer Progressor context handles
+            # the final transition.
+            num_steps = getattr(pipeline, "num_timesteps", None)
             try:
-                total = len(timesteps) if timesteps is not None else 0
-            except TypeError:
-                total = 0
-            if total <= 0:
-                total = int(request.generate_kwargs.get("num_inference_steps") or 1)
+                num_steps = int(num_steps) if num_steps is not None else 0
+            except (TypeError, ValueError):
+                num_steps = 0
+            if num_steps <= 0:
+                timesteps = getattr(pipeline.scheduler, "timesteps", None)
+                try:
+                    num_steps = len(timesteps) if timesteps is not None else 0
+                except TypeError:
+                    num_steps = 0
+            if num_steps <= 0:
+                num_steps = int(request.generate_kwargs.get("num_inference_steps") or 1)
+            local_progress = min((step + 1) / max(num_steps, 1), 1.0)
             if progressor is not None:
                 try:
-                    progressor.set_progress(
-                        min((step + 1) / max(total, 1), 0.99),
-                        info="image batching",
-                    )
+                    progressor.set_progress(local_progress, info="image batching")
                 except Exception:  # noqa: BLE001 - progress must never fail a request
                     pass
             if request.cancel_event.is_set():

@@ -960,6 +960,35 @@ def test_install_vae_decode_falls_back_without_cuda_stream():
     assert vae.calls == 1
 
 
+def test_step_callback_reports_full_local_progress():
+    events = []
+
+    class _Progressor:
+        def set_progress(self, progress, info=None):
+            events.append(progress)
+
+    pipeline = SimpleNamespace(
+        num_timesteps=20,
+        scheduler=SimpleNamespace(timesteps=list(range(20))),
+    )
+    request = SimpleNamespace(
+        progressor=_Progressor(),
+        steps_done=0,
+        generate_kwargs={"num_inference_steps": 20},
+        cancel_event=threading.Event(),
+    )
+    backend = DiffusersBatchBackend.__new__(DiffusersBatchBackend)
+    callback = backend._make_step_callback(pipeline, request)
+
+    callback(pipeline, 0, 0.0, {})
+    callback(pipeline, 19, 0.0, {})
+    assert events[0] == 0.05
+    # The serial path reports up to 1.0; the outer Progressor context owns
+    # the final transition, so the batching callback must not cap at 0.99.
+    assert events[-1] == 1.0
+    assert request.steps_done == 20
+
+
 def test_text_encoder_coalescer_install_and_teardown():
     class _TextEncoder(torch.nn.Module):
         def forward(self, values):
