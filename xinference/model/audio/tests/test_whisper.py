@@ -12,6 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# CI: linux
+
+import asyncio
 import os.path
 import tempfile
 import uuid
@@ -64,10 +67,67 @@ def test_whisper_generation_kwargs(
             assert result["words" if timestamps == "word" else "segments"]
 
 
+@pytest.mark.parametrize("batched", [False, True], ids=["sync", "batched"])
 @pytest.mark.parametrize(
-    "checkpoint_limit, eos_after", [(None, None), (24, None), (None, 0), (None, 5)]
+    "multilingual, language, expected",
+    [
+        (False, None, {}),
+        (False, "", {}),
+        (False, "en", {}),
+        (False, "English", {}),
+        (False, "<|EN|>", {}),
+        (False, "zh", None),
+        (True, "zh", {"task": "transcribe", "language": "zh"}),
+    ],
 )
-def test_whisper_uses_checkpoint_generation_budget(checkpoint_limit, eos_after):
+def test_whisper_transcription_language(batched, multilingual, language, expected):
+    from ....core.exceptions import InvalidModelRequestError
+    from ..whisper import WhisperModel
+
+    spec = SimpleNamespace(model_name="custom-whisper", multilingual=not multilingual)
+    model = WhisperModel("test", "/unused", spec)
+    generate = Mock(return_value={"text": "hello"})
+
+    def pipeline(audio, generate_kwargs):
+        return generate(audio, **generate_kwargs)
+
+    # ASR task-specific params can override the underlying model's generation config.
+    backend = SimpleNamespace(
+        generation_config=SimpleNamespace(is_multilingual=not multilingual)
+    )
+    model._model = Mock(
+        wraps=pipeline,
+        model=backend,
+        generation_config=SimpleNamespace(is_multilingual=multilingual),
+    )
+
+    def transcribe():
+        if batched:
+            return asyncio.run(model.async_transcriptions(b"audio", language=language))
+        return model.transcriptions(b"audio", language=language)
+
+    if expected is None:
+        with pytest.raises(InvalidModelRequestError, match="only supports English"):
+            transcribe()
+        generate.assert_not_called()
+    else:
+        assert transcribe() == {"text": "hello"}
+        generate.assert_called_once_with(b"audio", **expected)
+
+
+@pytest.mark.parametrize(
+    "checkpoint_limit, eos_after, english_only",
+    [
+        (None, None, False),
+        (24, None, False),
+        (None, 0, False),
+        (None, 5, False),
+        pytest.param(24, None, True, id="english-only"),
+    ],
+)
+def test_whisper_uses_checkpoint_generation_budget(
+    checkpoint_limit, eos_after, english_only
+):
     import torch
     import transformers
 
@@ -95,6 +155,8 @@ def test_whisper_uses_checkpoint_generation_budget(checkpoint_limit, eos_after):
     backend.generation_config.task_to_id = {"transcribe": 2}
     backend.generation_config.max_new_tokens = checkpoint_limit
     backend.generation_config.max_length = config.max_target_positions
+    if english_only:
+        backend.generation_config.is_multilingual = False
 
     class Continuation(transformers.LogitsProcessor):
         def __call__(self, input_ids, scores):
@@ -112,7 +174,7 @@ def test_whisper_uses_checkpoint_generation_budget(checkpoint_limit, eos_after):
         return {"text": "a" * (tokens == 4).sum().item()}
 
     model = WhisperModel("test", "/unused", SimpleNamespace())
-    model._model = pipeline
+    model._model = Mock(wraps=pipeline, model=backend)
     result = model.transcriptions(b"audio")
     assert len(result["text"]) == (
         eos_after if eos_after is not None else checkpoint_limit or 158
@@ -163,6 +225,7 @@ def test_restful_api_for_whisper(setup):
     model2 = client.get_model(model_uid2)
     with pytest.raises(RuntimeError, match="translations"):
         model2.translations(zh_cn_audio)
+    assert model2.transcriptions(audio)["text"].strip()
 
     # Test openai API
     import openai

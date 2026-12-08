@@ -181,6 +181,47 @@ def _uploads(names):
 
 
 @pytest.mark.asyncio
+async def test_unreadable_pdf_on_ocr_returns_400(api_client):
+    pytest.importorskip("pypdfium2")
+    # a truncated or corrupt upload keeps the PDF magic bytes, so it takes
+    # the per-page path and reaches PDFium before any model call
+    async with api_client.client:
+        response = await api_client.client.post(
+            "/v1/images/ocr",
+            data={"model": "test"},
+            files={"image": ("scan.pdf", b"%PDF-1.4 truncated", "application/pdf")},
+        )
+    _assert_client_error(response, api_client)
+    assert response.json()["detail"].startswith("Could not read the uploaded PDF")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error_type", [MemoryError, RuntimeError])
+async def test_unexpected_pdf_open_failure_on_ocr_remains_500(
+    api_client, monkeypatch, error_type
+):
+    pytest.importorskip("pypdfium2")
+    from .test_ocr_pdf import make_pdf
+
+    def fail(*args, **kwargs):
+        raise error_type("internal failure")
+
+    monkeypatch.setattr("pypdfium2.PdfDocument", fail)
+    async with api_client.client:
+        response = await api_client.client.post(
+            "/v1/images/ocr",
+            data={"model": "test"},
+            files={"image": ("scan.pdf", make_pdf(), "application/pdf")},
+        )
+    assert response.status_code == 500, response.text
+    assert response.json() == {"detail": "internal failure"}
+    api_client.api._report_error_event.assert_awaited_once_with(
+        "test", "internal failure"
+    )
+    api_client.model.ocr.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_lightonocr3_multipart_prompt_validation(api_client):
     import torch
     from transformers import BatchFeature
