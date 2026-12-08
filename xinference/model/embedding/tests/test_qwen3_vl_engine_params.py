@@ -14,6 +14,7 @@
 
 # CI: linux
 
+import base64
 import os
 import site
 import sys
@@ -277,7 +278,7 @@ def test_qwen3_vl_st_native_encode_preserves_request_order():
         st_core.SentenceTransformerEmbeddingModel
     )
     model.model_family = SimpleNamespace(model_name="Qwen3-VL-Embedding-2B")
-    model._kwargs = {}
+    model._kwargs = {"num_frames": 8, "max_frames": 2}
     model._model_uid = "qwen"
     model._model_name = model.model_family.model_name
     model._fix_langchain_openai_inputs = lambda value: value
@@ -303,7 +304,7 @@ def test_qwen3_vl_st_native_encode_preserves_request_order():
                 "fps": 2,
                 "max_frames": 3,
             },
-            {"video": [image, image], "text": "EEEEE"},
+            {"video": [image] * 10, "text": "EEEEE"},
         ],
         dimensions=1,
         normalize_embedding=False,
@@ -330,6 +331,113 @@ def test_qwen3_vl_st_native_encode_preserves_request_order():
         "video": {"fps": None, "num_frames": 2}
     }
     assert frames.kwargs["processing_kwargs"] == {"video": {"do_sample_frames": False}}
+    assert frames.args[0][0][0]["content"][0]["video"] == [image, image]
+
+
+def test_qwen3_vl_st_preserves_launch_media_limits(tmp_path):
+    if error := st_core._qwen3_vl_version_error():
+        pytest.skip(error)
+
+    from PIL import Image
+    from sentence_transformers import SentenceTransformer
+    from sentence_transformers.base.modules.transformer import Transformer
+    from sentence_transformers.sentence_transformer.modules.pooling import Pooling
+    from tokenizers import Tokenizer, models
+    from transformers import (
+        PreTrainedTokenizerFast,
+        Qwen2VLImageProcessor,
+        Qwen3VLConfig,
+        Qwen3VLModel,
+        Qwen3VLProcessor,
+        Qwen3VLVideoProcessor,
+    )
+
+    checkpoint = tmp_path / "qwen"
+    media_tokens = [
+        "<|image_pad|>",
+        "<|video_pad|>",
+        "<|vision_start|>",
+        "<|vision_end|>",
+    ]
+    vocab = {token: i for i, token in enumerate(["[PAD]", "[UNK]", *media_tokens])}
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=Tokenizer(models.WordLevel(vocab, unk_token="[UNK]")),
+        unk_token="[UNK]",
+        pad_token="[PAD]",
+        extra_special_tokens=media_tokens,
+    )
+    template = (
+        "{% for message in messages %}{% for item in message.content %}"
+        "{% if item.type == 'image' %}<|vision_start|><|image_pad|><|vision_end|>"
+        "{% elif item.type == 'video' %}<|vision_start|><|video_pad|><|vision_end|>"
+        "{% else %}{{ item.text }}{% endif %}{% endfor %}{% endfor %}"
+    )
+    Qwen3VLProcessor(
+        Qwen2VLImageProcessor(
+            patch_size=16, size={"shortest_edge": 4096, "longest_edge": 1310720}
+        ),
+        tokenizer,
+        Qwen3VLVideoProcessor(),
+        chat_template=template,
+    ).save_pretrained(checkpoint)
+    config = Qwen3VLConfig(
+        text_config=dict(
+            vocab_size=len(vocab),
+            hidden_size=32,
+            intermediate_size=32,
+            num_hidden_layers=1,
+            num_attention_heads=2,
+            num_key_value_heads=2,
+            head_dim=16,
+        ),
+        vision_config=dict(
+            depth=1,
+            hidden_size=32,
+            intermediate_size=32,
+            num_heads=2,
+            out_hidden_size=32,
+            deepstack_visual_indexes=[],
+        ),
+        image_token_id=vocab["<|image_pad|>"],
+        video_token_id=vocab["<|video_pad|>"],
+        vision_start_token_id=vocab["<|vision_start|>"],
+        vision_end_token_id=vocab["<|vision_end|>"],
+    )
+    Qwen3VLModel(config).save_pretrained(checkpoint)
+    encoder = Transformer(str(checkpoint), transformer_task="feature-extraction")
+    SentenceTransformer(
+        modules=[encoder, Pooling(32, pooling_mode="lasttoken")], device="cpu"
+    ).save_pretrained(checkpoint)
+
+    model = st_core.SentenceTransformerEmbeddingModel(
+        "qwen",
+        str(checkpoint),
+        match_embedding("Qwen3-VL-Embedding-2B", "pytorch", "none"),
+        device="cpu",
+        max_pixels=4096,
+        num_frames=8,
+        max_frames=2,
+    )
+    model.load()
+    image = tmp_path / "image.png"
+    Image.new("RGB", (192, 192)).save(image)
+    image_uri = "data:image/png;base64," + base64.b64encode(image.read_bytes()).decode()
+
+    grids = {}
+
+    def capture_grids(_, args):
+        for key in ("image_grid_thw", "video_grid_thw"):
+            if key in args[0]:
+                grids[key] = args[0][key][0].tolist()
+
+    handle = model._model[0].register_forward_pre_hook(capture_grids)
+    try:
+        model._create_embedding([{"image": image_uri}, {"video": [image_uri] * 10}])
+    finally:
+        handle.remove()
+
+    # The image uses 16x16 patches and the video groups two frames per patch.
+    assert (grids["image_grid_thw"], grids["video_grid_thw"][0]) == ([1, 4, 4], 1)
 
 
 def test_qwen3_vl_st_rejects_snapshot_without_modules(tmp_path, monkeypatch):

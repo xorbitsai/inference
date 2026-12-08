@@ -622,7 +622,13 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
             self._model.max_seq_length = self._kwargs.get(
                 "max_length", self.model_family.max_tokens
             )
-            video_processor = self._model[0].processor.video_processor
+            processor = self._model[0].processor
+            if (max_pixels := self._kwargs.get("max_pixels")) is not None:
+                # Qwen's image processor expresses these limits as pixel areas.
+                size = processor.image_processor.size
+                size["shortest_edge"] = min(size["shortest_edge"], max_pixels)
+                size["longest_edge"] = max_pixels
+            video_processor = processor.video_processor
             video_processor.fps = self._kwargs.get("fps", 1)
             video_processor.max_frames = self._kwargs.get("max_frames", 64)
             # Move normalization to encode() so callers can opt out or truncate first.
@@ -1371,10 +1377,10 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
                                     video_paths.append(video)
                                 elif isinstance(video, list):
                                     has_frame_list = True
-                                    limit = (
-                                        self._kwargs.get("num_frames")
-                                        or self._kwargs.get("max_frames")
-                                        or 64
+                                    frame_cap = self._kwargs.get("max_frames") or 64
+                                    limit = min(
+                                        self._kwargs.get("num_frames") or frame_cap,
+                                        frame_cap,
                                     )
                                     if len(video) > limit:
                                         indices = np.linspace(
