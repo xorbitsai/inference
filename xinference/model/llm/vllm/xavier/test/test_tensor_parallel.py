@@ -495,16 +495,19 @@ def test_pipeline_stages_register_distinct_snapshot_shards(
             instance.shutdown()
 
 
+@pytest.mark.parametrize("reserve_ok", [True, False])
 @pytest.mark.asyncio
-async def test_single_lmcache_replica_reads_snapshot_without_peer_rpc(monkeypatch):
+async def test_single_lmcache_replica_reads_snapshot_without_peer_rpc(
+    monkeypatch, reserve_ok
+):
     transfer = TransferActor.__new__(TransferActor)
     transfer._rank = 1
     transfer._kv_schema_v1 = (16, {"row": ((2,), torch.uint8)}, "auto")
-    transfer.prefetch_and_reserve_blocks_v1 = AsyncMock(return_value=True)
+    transfer.prefetch_and_reserve_blocks_v1 = AsyncMock(return_value=reserve_ok)
     transfer.release_blocks_v1 = Mock()
     tensor = torch.tensor([[1, 2]], dtype=torch.uint8)
     transfer._snapshot_store = SimpleNamespace(
-        has_layer=Mock(return_value=True), read=Mock(return_value=tensor)
+        has_layer=Mock(return_value=True), blocks={42: {"row": tensor[0]}}
     )
     actor_ref = AsyncMock(side_effect=AssertionError("local reads do not need RPC"))
     monkeypatch.setattr(
@@ -512,10 +515,14 @@ async def test_single_lmcache_replica_reads_snapshot_without_peer_rpc(monkeypatc
     )
 
     transfers = {1: {42: 7}}
-    assert await transfer.reserve_remote_blocks_v1("lease", transfers)
+    assert await transfer.reserve_remote_blocks_v1("lease", transfers) is reserve_ok
     transfer.prefetch_and_reserve_blocks_v1.assert_awaited_once_with(
         "lease", [42], transfer._kv_schema_v1
     )
+    if not reserve_ok:
+        transfer.release_blocks_v1.assert_called_once_with("lease")
+        actor_ref.assert_not_called()
+        return
     read = LayerRead("row", [42], [0], (2,), torch.uint8, torch.uint8)
     assert torch.equal(
         await transfer.read_request_blocks_v1(1, [read]), tensor.reshape(-1)
@@ -523,6 +530,29 @@ async def test_single_lmcache_replica_reads_snapshot_without_peer_rpc(monkeypatc
     await transfer.release_remote_blocks_v1("lease", transfers)
     transfer.release_blocks_v1.assert_called_once_with("lease")
     actor_ref.assert_not_called()
+
+
+@pytest.mark.parametrize("world_size", [2, 3])
+@pytest.mark.asyncio
+async def test_lmcache_snapshot_lookup_excludes_only_peer_replica(
+    world_size, connector_module, shared_config
+):
+    shared_config.parallel_config.tensor_parallel_size = 2
+    shared_config.kv_transfer_config.get_from_extra_config = lambda *args: {
+        "rank": 1,
+        "role": "hybrid",
+        "world_size": world_size,
+        "cache_backend": {"name": "lmcache"},
+    }
+    connector = connector_module.XavierConnector(shared_config, None, _groups())
+    tracker = SimpleNamespace(query_blocks=AsyncMock(return_value={}))
+    connector._get_tracker_ref = AsyncMock(return_value=tracker)
+    connector._directory_disabled = True
+    queries = [(17, 0)]
+    assert await connector._query_remote_blocks("r", queries) == {}
+    tracker.query_blocks.assert_awaited_once_with(
+        0, queries, exclude_rank=None if world_size == 2 else 1
+    )
 
 
 def test_single_worker_layer_names_are_unchanged(connector):
@@ -878,9 +908,17 @@ async def test_concurrent_shard_reads_do_not_interleave(monkeypatch):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="requires /dev/shm")
+@pytest.mark.parametrize("from_rank", [1, 7], ids=["self", "remote-gloo"])
 @pytest.mark.asyncio
-async def test_each_shard_reads_through_its_own_shared_buffer():
-    actor = SimpleNamespace()
+async def test_each_shard_reads_through_its_own_shared_buffer(from_rank):
+    actor = SimpleNamespace(
+        _rank=1,
+        _read_request_blocks_shared_v1=AsyncMock(
+            side_effect=AssertionError(
+                "self reads do not need a peer shared-buffer RPC"
+            )
+        ),
+    )
     try:
         metadata = [TransferActor.get_local_read_metadata_v1(actor, i) for i in (0, 1)]
         assert metadata[0]["token"] != metadata[1]["token"]
@@ -898,7 +936,7 @@ async def test_each_shard_reads_through_its_own_shared_buffer():
         # Both shards hold a lease at once; neither falls back to tensor RPC.
         leases = [
             await TransferActor.read_request_blocks_local_v1(
-                actor, 7, reads, item["token"]
+                actor, from_rank, reads, item["token"]
             )
             for item in metadata
         ]
@@ -913,6 +951,7 @@ async def test_each_shard_reads_through_its_own_shared_buffer():
             TransferActor.release_local_read_v1(actor, lease)
         owners = list(actor._local_read_shard_buffers_v1.values())
         assert all(owner._lease is None for owner in owners)
+        actor._read_request_blocks_shared_v1.assert_not_awaited()
     finally:
         for owner in getattr(actor, "_local_read_shard_buffers_v1", {}).values():
             owner.close()

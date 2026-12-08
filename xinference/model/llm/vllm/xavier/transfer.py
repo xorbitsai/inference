@@ -986,13 +986,7 @@ class TransferActor(
         False tells the peer that the buffer is not reachable from here, for
         example on another host, and that it has to receive over Gloo.
         """
-        from ...xavier.backends.torch.gpu_transfer import finish_before_cancel
         from ...xavier.backends.torch.local_read import LocalReadBuffer
-        from ...xavier.backends.torch.request_transfer import (
-            collect_reads,
-            pack_reads,
-            write_reads,
-        )
 
         writers = self.__dict__.setdefault("_shared_pack_writers_v1", {})
         token = metadata["token"]
@@ -1005,15 +999,7 @@ class TransferActor(
                 writers.pop(token, None)
                 return False
             writers[token] = writer
-        # Validate and hold the blocks on the actor loop, where the store is
-        # mutated; the copy into the peer's buffer leaves the loop, so TP ranks
-        # are served in parallel.
         nbytes = sum(read.nbytes for read in reads)
-        with profile_stage("shared_pack_collect", to_rank=to_rank, nbytes=nbytes):
-            sources = collect_reads(self._snapshot_store, reads)
-            payload = (
-                None if sources is not None else pack_reads(self._snapshot_store, reads)
-            )
         logger.debug(
             "Xavier V1 send snapshots: rank=%s, to_rank=%s, layers=%s, blocks=%s, "
             "bytes=%s",
@@ -1023,7 +1009,27 @@ class TransferActor(
             sum(len(read.keys) for read in reads),
             nbytes,
         )
-        target = writer.view(lease, nbytes)
+        await TransferActor._write_request_blocks_v1(
+            self, reads, writer.view(lease, nbytes), to_rank
+        )
+        return True
+
+    async def _write_request_blocks_v1(self, reads, target, to_rank):
+        from ...xavier.backends.torch.gpu_transfer import finish_before_cancel
+        from ...xavier.backends.torch.request_transfer import (
+            collect_reads,
+            pack_reads,
+            write_reads,
+        )
+
+        # Resolve and hold the source on the actor loop. Distinct destination
+        # buffers can then be filled in parallel without delaying actor RPCs.
+        nbytes = target.numel()
+        with profile_stage("shared_pack_collect", to_rank=to_rank, nbytes=nbytes):
+            sources = collect_reads(self._snapshot_store, reads)
+            payload = (
+                None if sources is not None else pack_reads(self._snapshot_store, reads)
+            )
 
         def write():
             if payload is None:
@@ -1035,7 +1041,6 @@ class TransferActor(
         # the peer reuse its buffer, before the copy has finished.
         with profile_stage("shared_pack_write", to_rank=to_rank, nbytes=nbytes):
             await finish_before_cancel(asyncio.create_task(asyncio.to_thread(write)))
-        return True
 
     def get_local_read_metadata_v1(self, shard: Optional[int] = None):
         if sys.platform != "linux":
@@ -1159,10 +1164,13 @@ class TransferActor(
 
     async def read_request_blocks_v1(self, from_rank, reads, *, _buffer=None):
         if from_rank == self._rank:
-            from ...xavier.backends.torch.request_transfer import pack_reads
-
-            payload = pack_reads(self._snapshot_store, reads)
-            return payload if _buffer is None else _buffer.copy_(payload)
+            payload = _buffer
+            if payload is None:
+                payload = torch.empty(
+                    sum(read.nbytes for read in reads), dtype=torch.uint8
+                )
+            await self._write_request_blocks_v1(reads, payload, self._rank)
+            return payload
 
         from xoscar.collective import xoscar_pygloo as xp
 

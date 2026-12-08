@@ -2069,9 +2069,12 @@ async def test_single_replica_lmcache_keeps_native_engine_adapter(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("pipeline_parallel_size", [1, 2])
+@pytest.mark.parametrize(
+    ("tensor_parallel_size", "pipeline_parallel_size", "gpu_budget"),
+    [(2, 1, None), (2, 2, None), (1, 2, None), (None, 1, None), (2, 1, 0)],
+)
 async def test_single_vllm_lmcache_replica_uses_sharded_snapshots(
-    launch_runtime, pipeline_parallel_size
+    launch_runtime, tensor_parallel_size, pipeline_parallel_size, gpu_budget
 ):
     supervisor, workers, actors, destroy = launch_runtime
     supervisor._resolve_replica_config.return_value = (
@@ -2082,9 +2085,12 @@ async def test_single_vllm_lmcache_replica_uses_sharded_snapshots(
     kwargs.update(
         replica=1,
         enable_xavier=True,
-        tensor_parallel_size=2,
         pipeline_parallel_size=pipeline_parallel_size,
     )
+    if tensor_parallel_size is not None:
+        kwargs["tensor_parallel_size"] = tensor_parallel_size
+    if gpu_budget is not None:
+        kwargs["xavier_gpu_cache_bytes"] = gpu_budget
     kwargs["replica_config"] = kwargs["replica_config"][:1]
     kwargs["replica_config"][0].role = None
     await supervisor.launch_builtin_model(
@@ -2099,9 +2105,9 @@ async def test_single_vllm_lmcache_replica_uses_sharded_snapshots(
     launch = workers[0].launch_builtin_model.call_args.kwargs
     config = launch["xavier_config"]
     assert config["world_size"] == 2
-    assert config["gpu_cache_bytes"] is None
+    assert config["gpu_cache_bytes"] == gpu_budget
     assert config["cache_backend"]["name"] == "lmcache"
-    assert "cpu_prefix_cache" not in config
-    assert "XavierHistoryCacheActor" not in actors
+    assert ("cpu_prefix_cache" in config) == (gpu_budget is not None)
+    assert ("XavierHistoryCacheActor" in actors) == (gpu_budget is not None)
     workers[0].launch_rank0_model.assert_awaited_once()
     await supervisor.terminate_model("pd")

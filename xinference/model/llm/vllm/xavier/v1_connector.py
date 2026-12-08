@@ -642,8 +642,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         if self._snapshot_shards > 1:
             self._snapshot_shard = self._current_snapshot_shard()
         # Every TP rank in every pipeline stage owns one shard of each block.
-        # Shard-qualified layer
-        # names keep the ranks apart in the replica's snapshot store, and a
+        # Shard-qualified layer names keep ranks apart in the replica's store. A
         # block is published only once all of its shards have been staged.
         # Caches rebuilt by vLLM after a prefix hit (ring buffers, replayed
         # sliding windows) are not content-addressed and stay local.
@@ -766,7 +765,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             for layer_name in self._registered_kv_caches
         }
         logger.debug(
-            "Xavier V1 registered KV caches: rank=%s, tp_rank=%s/%s, layers=%s, "
+            "Xavier V1 registered KV caches: rank=%s, shard=%s/%s, layers=%s, "
             "groups=%s, store_groups=%s, block_size=%s",
             self._rank,
             self._snapshot_shard,
@@ -1904,11 +1903,11 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 "load_shard_rows",
                 request_id=request.request_id,
                 rank=self._rank,
-                tp_rank=self._snapshot_shard,
+                shard=self._snapshot_shard,
             ):
                 self._call(self._load_shard_rows(request))
             logger.debug(
-                "Loaded Xavier V1 snapshots: request=%s, rank=%s, tp_rank=%s, "
+                "Loaded Xavier V1 snapshots: request=%s, rank=%s, shard=%s, "
                 "from_ranks=%s",
                 request.request_id,
                 self._rank,
@@ -2009,7 +2008,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
 
         self._call(load())
         logger.debug(
-            "Loaded Xavier V1 snapshots: request=%s, rank=%s, tp_rank=%s, from_ranks=%s",
+            "Loaded Xavier V1 snapshots: request=%s, rank=%s, shard=%s, from_ranks=%s",
             request.request_id,
             self._rank,
             getattr(self, "_snapshot_shard", None),
@@ -2205,7 +2204,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 "gpu_shard_load",
                 request_id=request.request_id,
                 rank=self._rank,
-                tp_rank=self._snapshot_shard,
+                shard=self._snapshot_shard,
                 blocks=len(keys),
             ):
                 loaded = await transfer.load_gpu_shard_v1(

@@ -245,12 +245,16 @@ def test_tensor_parallel_replicas_share_cpu_snapshots(engine):
     assert args.kv_transfer_config.kv_role == "kv_both"
 
 
-def test_lmcache_snapshot_replica_supports_pipeline_parallelism(engine, monkeypatch):
+@pytest.mark.parametrize("world_size", [2, 3])
+def test_lmcache_snapshot_replica_supports_pipeline_parallelism(
+    engine, monkeypatch, world_size
+):
     module, factory = engine
     monkeypatch.setattr(module, "VLLM_VERSION", "0.34.0")
     args = SimpleNamespace(
-        tensor_parallel_size=2,
+        tensor_parallel_size=1,
         pipeline_parallel_size=2,
+        max_num_inflight_kv_loads=None,
         create_model_config=lambda: SimpleNamespace(is_hybrid=False),
     )
     module.XavierEngine.from_engine_args(
@@ -258,13 +262,47 @@ def test_lmcache_snapshot_replica_supports_pipeline_parallelism(engine, monkeypa
         xavier_config={
             "role": "hybrid",
             "rank": 1,
-            "world_size": 2,
+            "world_size": world_size,
             "cache_backend": {"name": "lmcache"},
         },
     )
     factory.assert_called_once()
     assert args.kv_transfer_config.kv_connector == "XavierConnector"
     assert args.kv_transfer_config.kv_role == "kv_both"
+    assert args.max_num_inflight_kv_loads == 1
+
+
+@pytest.mark.parametrize(
+    ("vllm_version", "config", "parallel_options"),
+    [
+        ("0.32.0", {}, {}),
+        ("0.34.0", {"cache_backend": {"name": "native"}}, {}),
+        ("0.34.0", {"role": "prefill"}, {}),
+        ("0.34.0", {"gpu_cache_bytes": 0}, {}),
+        ("0.34.0", {"cpu_prefix_cache": {"capacity_bytes": 1}}, {}),
+        ("0.34.0", {"shared_prefix": True}, {}),
+        ("0.34.0", {"heterogeneous": True}, {}),
+        ("0.34.0", {}, {"data_parallel_size": 2}),
+        ("0.34.0", {}, {"prefill_context_parallel_size": 2}),
+        ("0.34.0", {}, {"decode_context_parallel_size": 2}),
+    ],
+)
+def test_xavier_pipeline_parallelism_rejects_unsupported_paths(
+    engine, monkeypatch, vllm_version, config, parallel_options
+):
+    module, factory = engine
+    monkeypatch.setattr(module, "VLLM_VERSION", vllm_version)
+    args = SimpleNamespace(pipeline_parallel_size=2, **parallel_options)
+    with pytest.raises(ValueError, match="PP=1"):
+        module.XavierEngine.from_engine_args(
+            args,
+            xavier_config={
+                "role": "hybrid",
+                "cache_backend": {"name": "lmcache"},
+                **config,
+            },
+        )
+    factory.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -309,7 +347,13 @@ def test_tensor_parallel_requires_shared_cpu_snapshots(
             {"max_num_inflight_kv_loads": None},
             3,
             {"cache_backend": {"name": "lmcache"}},
-            sys.maxsize,
+            1,
+        ),
+        (
+            {"max_num_inflight_kv_loads": None},
+            2,
+            {"cache_backend": {"name": "lmcache"}},
+            1,
         ),
         (
             {"max_num_inflight_kv_loads": 0},

@@ -268,14 +268,21 @@ class XavierEngine:
                 engine_args, model_config, xavier_config, gpu_prefix
             )
             return
+        world_size = xavier_config.get("world_size", 0)
         if (
             (tensor_parallel or pipeline_parallel)
-            and xavier_config.get("world_size", 0) > 2
-            and ((xavier_config.get("gpu_cache_bytes") or 0) > 0 or use_lmcache)
+            and (
+                (use_lmcache and world_size >= 2)
+                or (world_size > 2 and (xavier_config.get("gpu_cache_bytes") or 0) > 0)
+            )
             and hasattr(engine_args, "max_num_inflight_kv_loads")
             and engine_args.max_num_inflight_kv_loads is None
         ):
-            engine_args.max_num_inflight_kv_loads = _ASYNC_KV_QUEUE_ENABLED
+            # LMCache stages one read per store. Avoid reserving vLLM blocks
+            # for a burst of requests queued behind the same storage reader.
+            engine_args.max_num_inflight_kv_loads = (
+                1 if use_lmcache else _ASYNC_KV_QUEUE_ENABLED
+            )
         if xavier_config.get("enforce_eager", recurrent) and not getattr(
             engine_args, "enforce_eager", False
         ):
