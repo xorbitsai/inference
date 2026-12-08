@@ -273,7 +273,7 @@ class XavierEngine:
             (tensor_parallel or pipeline_parallel)
             and (
                 (use_lmcache and world_size >= 2)
-                or (world_size > 2 and (xavier_config.get("gpu_cache_bytes") or 0) > 0)
+                or (tensor_parallel and world_size > 2)
             )
             and hasattr(engine_args, "max_num_inflight_kv_loads")
             and engine_args.max_num_inflight_kv_loads is None

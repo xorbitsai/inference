@@ -5,6 +5,7 @@ import asyncio
 import sys
 import threading
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -82,15 +83,15 @@ def test_tensor_parallel_gpu_budget_is_per_rank(connector_module, shared_config)
         instance.shutdown()
 
 
-@pytest.fixture(params=["native", "lmcache"])
+@pytest.fixture(params=["native", "native-gpu", "lmcache"])
 def prefetch_config(shared_config, request):
     shared_config.parallel_config.tensor_parallel_size = 2
     shared_config.scheduler_config = SimpleNamespace(max_num_inflight_kv_loads=1)
-    options = (
-        {"gpu_cache_bytes": 1024}
-        if request.param == "native"
-        else {"cache_backend": {"name": "lmcache"}}
-    )
+    options = {
+        "native": {},
+        "native-gpu": {"gpu_cache_bytes": 1024},
+        "lmcache": {"cache_backend": {"name": "lmcache"}},
+    }[request.param]
     shared_config.kv_transfer_config.get_from_extra_config = lambda *a: {
         "rank": 2,
         "role": "hybrid",
@@ -126,6 +127,11 @@ def test_shard_prefetch_metadata_follows_scheduler_allocation(
         assert not scheduler.may_load_async(request)
         assert scheduler.get_num_new_matched_tokens(request, 0) == (0, False)
         request.skip_reading_external_kv = False
+        if not scheduler._shard_gpu_budget:
+            request.resumable = True
+            assert scheduler.get_num_new_matched_tokens(request, 0) == (0, False)
+            scheduler._query_remote_blocks.assert_not_awaited()
+            request.resumable = False
         assert scheduler.may_load_async(request)
         # The scheduler can keep stepping while discovery waits for the tracker.
         for _ in range(3):
@@ -184,10 +190,10 @@ def test_shard_prefetch_metadata_follows_scheduler_allocation(
         (1, 1, {"gpu_cache_bytes": 1024}),
         (2, None, {"cache_backend": {"name": "lmcache"}}),
         (2, 0, {"cache_backend": {"name": "lmcache"}}),
-        (2, 1, {}),
+        (2, 0, {}),
     ],
 )
-def test_shard_prefetch_requires_supported_scheduler_and_backend(
+def test_shard_prefetch_requires_supported_scheduler_and_tensor_parallelism(
     connector_module, shared_config, tp_size, limit, options
 ):
     shared_config.parallel_config.tensor_parallel_size = tp_size
@@ -320,7 +326,7 @@ def test_shard_prefetch_reports_completion_after_its_lease_is_released(
     allow_load = asyncio.Event()
     allow_release = asyncio.Event()
 
-    async def restore(request, stream):
+    async def restore(request, stream, *, watchdog):
         await allow_load.wait()
         if failed:
             raise OSError("source disconnected")
@@ -349,6 +355,7 @@ def test_shard_prefetch_reports_completion_after_its_lease_is_released(
         pending = worker.get_transfer_results({"request"})
         assert not pending.finished_recving and not pending.failed_recving
         allow_release.set()
+        worker._call(asyncio.gather(*worker._gpu_load_jobs))
         result = worker.get_transfer_results({"request"})
         assert result.finished_recving == {"request"}
         assert result.failed_recving == (
@@ -361,6 +368,183 @@ def test_shard_prefetch_reports_completion_after_its_lease_is_released(
     finally:
         allow_load.set()
         allow_release.set()
+        worker.shutdown()
+
+
+@pytest.mark.parametrize("backend", ["native", "lmcache"])
+@pytest.mark.parametrize("stalled", ["reserve", "read", "release"])
+def test_host_shard_timeout_reports_failure_without_reusing_live_resources(
+    connector_module, shared_config, monkeypatch, caplog, backend, stalled
+):
+    shared_config.parallel_config.tensor_parallel_size = 2
+    shared_config.scheduler_config = SimpleNamespace(max_num_inflight_kv_loads=2)
+    shared_config.kv_transfer_config.get_from_extra_config = lambda *args: {
+        "role": "hybrid",
+        "cache_backend": {
+            "name": backend,
+            "config": {"read_timeout": 0.02 if stalled == "reserve" else 30.0},
+        },
+    }
+    monkeypatch.setattr(connector_module, "_HOST_SHARD_STALL_TIMEOUT", 0.02)
+    cache = torch.zeros(8, 2, 4)
+    worker = _worker(
+        connector_module,
+        shared_config,
+        _groups((["layer"], _spec())),
+        1,
+        {"layer": cache},
+    )
+    worker._is_producer = False
+    load = connector_module.XavierLoadRequest(
+        "slow", {1: {3: 0}}, "lease", {0: {1: {3: 0}}}, prefetch_shards=True
+    )
+    worker._get_connector_metadata = lambda: connector_module.XavierConnectorMetadata(
+        load_requests=[load]
+    )
+    unblock = asyncio.Event()
+
+    async def reserve(request):
+        if stalled == "reserve":
+            await unblock.wait()
+        return True
+
+    async def read(*args):
+        if stalled == "read":
+            await unblock.wait()
+        return torch.zeros(worker._shard_rows.row_bytes, dtype=torch.uint8)
+
+    async def release(request):
+        if stalled == "release" and request == load:
+            await unblock.wait()
+
+    worker._reserve_load_request = AsyncMock(side_effect=reserve)
+    worker._get_transfer_ref = AsyncMock(return_value=None)
+    worker._attach_local_read = AsyncMock(return_value=None)
+    worker._read_shard_rows = AsyncMock(side_effect=read)
+    worker._release_load_request = AsyncMock(side_effect=release)
+
+    def get_transfer_results(instance, ids):
+        _, received = instance.get_finished(ids)
+        return SimpleNamespace(finished_recving=received, failed_recving=set())
+
+    monkeypatch.setattr(
+        connector_module.KVConnectorBase_V1,
+        "get_transfer_results",
+        get_transfer_results,
+        raising=False,
+    )
+    try:
+        worker.start_load_kv(SimpleNamespace())
+        worker._call(asyncio.wait(tuple(worker._gpu_load_jobs), timeout=1))
+        result = worker.get_transfer_results(set())
+        assert result.finished_recving == result.failed_recving == {"slow"}
+        assert worker._late_shard_loads
+        assert "request=slow" in caplog.text
+        reason = (
+            "reservation deadline" if stalled == "reserve" else "no transfer progress"
+        )
+        assert reason in caplog.text
+        assert worker._release_load_request.await_count == int(stalled == "release")
+
+        if stalled in {"read", "release"}:
+            later = replace(load, request_id="later", lease="later-lease")
+            worker._get_connector_metadata = (
+                lambda: connector_module.XavierConnectorMetadata(load_requests=[later])
+            )
+            worker.start_load_kv(SimpleNamespace())
+            for _ in range(60):
+                next_result = worker.get_transfer_results(set())
+                if next_result.finished_recving:
+                    break
+            assert next_result.finished_recving == {"later"}
+            assert next_result.failed_recving == (
+                {"later"} if stalled == "read" else set()
+            )
+            assert len(worker._late_shard_loads) == 1
+            if stalled == "read":
+                assert "request=slow is still draining" in caplog.text
+                worker._reserve_load_request.assert_awaited_once_with(load)
+
+        # vLLM may reuse the destination immediately after failure. A late
+        # read must drain and release its source without writing into it.
+        cache[0].fill_(17)
+        unblock.set()
+        for _ in range(60):
+            worker.get_transfer_results(set())
+            if not worker._late_shard_loads and not worker._pending_shard_releases:
+                break
+        assert not worker._late_shard_loads
+        assert not worker._pending_shard_releases
+        assert not worker._late_shard_reads
+        assert worker._read_shard_rows.await_count == int(stalled != "reserve") + int(
+            stalled == "release"
+        )
+        assert worker._release_load_request.await_args_list.count(((load,), {})) == 1
+        assert cache[0].eq(17).all()
+        assert not worker.get_transfer_results(set()).failed_recving
+    finally:
+        unblock.set()
+        worker.shutdown()
+
+
+@pytest.mark.parametrize(
+    "total_timeout", [False, True], ids=["progress", "total-timeout"]
+)
+def test_host_shard_progress_extends_only_the_stall_deadline(
+    connector_module, shared_config, monkeypatch, caplog, total_timeout
+):
+    shared_config.parallel_config.tensor_parallel_size = 2
+    monkeypatch.setattr(
+        connector_module, "_HOST_SHARD_STALL_TIMEOUT", 1.0 if total_timeout else 0.12
+    )
+    monkeypatch.setattr(
+        connector_module, "_HOST_SHARD_TRANSFER_TIMEOUT", 0.15 if total_timeout else 0.6
+    )
+    from .. import request_transfer
+
+    def one_row_batches(reads, max_bytes=None):
+        (read,) = reads
+        for key, destination in zip(read.keys, read.destinations):
+            yield [replace(read, keys=[key], destinations=[destination])]
+
+    monkeypatch.setattr(request_transfer, "batch_reads", one_row_batches)
+    cache = torch.zeros(8, 2, 4)
+    worker = _worker(
+        connector_module,
+        shared_config,
+        _groups((["layer"], _spec())),
+        1,
+        {"layer": cache},
+    )
+    mapping = {key: key for key in range(6)}
+    load = connector_module.XavierLoadRequest(
+        "progressing", {1: mapping}, "lease", {0: {1: mapping}}, prefetch_shards=True
+    )
+
+    async def read(*args):
+        await asyncio.sleep(0.035)
+        return torch.ones(2, 4, dtype=cache.dtype).view(torch.uint8).reshape(-1)
+
+    worker._reserve_load_request = AsyncMock(return_value=True)
+    worker._get_transfer_ref = AsyncMock(return_value=None)
+    worker._attach_local_read = AsyncMock(return_value=None)
+    worker._read_shard_rows = AsyncMock(side_effect=read)
+    worker._release_load_request = AsyncMock()
+    try:
+        worker._call(worker._prefetch_shard(load))
+        if total_timeout:
+            assert worker._failed_shard_loads == {load.request_id}
+            assert "transfer deadline" in caplog.text
+            assert worker._read_shard_rows.await_count > 1
+            assert worker._late_shard_loads
+            worker._call(asyncio.wait(tuple(worker._late_shard_loads), timeout=1))
+            assert not worker._late_shard_loads
+        else:
+            assert not worker._failed_shard_loads
+            assert worker._read_shard_rows.await_count == len(mapping)
+            assert cache[: len(mapping)].eq(1).all()
+        worker._release_load_request.assert_awaited_once_with(load)
+    finally:
         worker.shutdown()
 
 

@@ -615,8 +615,12 @@ msgid "With vLLM >= ``0.34.0``, multiple replicas using direct GPU sharing can a
 msgstr "使用 vLLM >= ``0.34.0`` 时，如果多个副本直接共享 GPU 缓存，则所有执行槽位占用时可自动为排队请求预取远端前缀。vLLM 根据空闲 KV 块和已有的块预留决定是否开始预取。对于跨副本前缀命中频繁的负载，这可以缩短首 token 延迟。传输与正在解码的请求共享 GPU 带宽，可能拖慢解码。启用 CPU 回退的部署默认在执行槽位空闲时开始加载。"
 
 #: ../../source/user_guide/vllm_enhancement.rst:86
-msgid "With vLLM >= ``0.34.0``, Xavier prefetches asynchronously for ordinary LMCache replicas with TP>1 or PP>1, and for TP>1 multi-replica deployments using GPU snapshots. vLLM admits loads using available KV blocks. LMCache defaults to one in-flight load. A request at the head of the queue can delay later requests if it cannot allocate blocks. A request uses the restored prefix after every tensor rank in every pipeline stage finishes loading. Set ``max_num_inflight_kv_loads=0`` at launch to disable asynchronous prefetch."
-msgstr "在 vLLM >= ``0.34.0`` 上，Xavier 为使用 LMCache 的普通 TP>1 或 PP>1 副本，以及使用 GPU 快照的 TP>1 多副本部署启用异步预取。vLLM 按可用 KV 块接纳加载。LMCache 默认同时加载一个请求。队首请求无法分配 KV 块时，后续请求可能等待。所有流水线阶段的张量并行 rank 都完成加载后，请求才能复用前缀。 启动时设置 ``max_num_inflight_kv_loads=0`` 可禁用 TP 异步预取。"
+msgid "With vLLM >= ``0.34.0``, Xavier prefetches asynchronously for ordinary LMCache replicas with TP>1 or PP>1, and for TP>1 multi-replica deployments using native CPU or GPU snapshots. vLLM admits loads using available KV blocks. LMCache defaults to one in-flight load. A request at the head of the queue can delay later requests if it cannot allocate blocks. A request uses the restored prefix after every tensor rank in every pipeline stage finishes loading. Set ``max_num_inflight_kv_loads=0`` at launch to disable asynchronous prefetch."
+msgstr "在 vLLM >= ``0.34.0`` 上，Xavier 为使用 LMCache 的普通 TP>1 或 PP>1 副本，以及使用原生 CPU 或 GPU 快照的 TP>1 多副本部署启用异步预取。vLLM 按可用 KV 块接纳加载。LMCache 默认同时加载一个请求。队首请求无法分配 KV 块时，后续请求可能等待。所有流水线阶段的张量并行 rank 都完成加载后，请求才能复用前缀。 启动时设置 ``max_num_inflight_kv_loads=0`` 可禁用 TP 异步预取。"
+
+#: user_guide/vllm_enhancement.rst:88
+msgid "Without a positive GPU snapshot budget, native CPU reservations have a five-second deadline. LMCache reserves up to its ``read_timeout`` per source plus five seconds for RPCs. Once the worker starts transferring, five seconds without a completed batch or thirty seconds total triggers local prefill."
+msgstr "未配置正数 GPU 快照预算时，原生 CPU 快照预留限时五秒，LMCache 预留按每个来源的 ``read_timeout`` 加五秒 RPC 余量计时。工作进程开始传输后，连续五秒没有完成批次或累计达到三十秒时回退到本地 prefill。"
 
 #: user_guide/vllm_enhancement.rst:270
 msgid "A single non-recurrent vLLM replica with tensor parallelism and ``xavier_gpu_cache_bytes`` unset can restore its own LMCache snapshots. With vLLM >= ``0.34.0``, these replicas also support pipeline parallelism with DP=PCP=DCP=1. A prefix becomes reusable when every TP rank in every pipeline stage has stored its shard."

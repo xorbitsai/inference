@@ -342,7 +342,8 @@ def test_tensor_parallel_requires_shared_cpu_snapshots(
         ),
         ({"max_num_inflight_kv_loads": 4}, 3, {"gpu_cache_bytes": 1024}, 4),
         ({"max_num_inflight_kv_loads": None}, 2, {"gpu_cache_bytes": 1024}, None),
-        ({"max_num_inflight_kv_loads": None}, 3, {}, None),
+        ({"max_num_inflight_kv_loads": None}, 3, {}, sys.maxsize),
+        ({"max_num_inflight_kv_loads": 0}, 3, {}, None),
         (
             {"max_num_inflight_kv_loads": None},
             3,
