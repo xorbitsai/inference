@@ -19,6 +19,10 @@ class ImageCacheManager(CacheManager):
             cache_config[pattern_key] = self._checkpoint_files
             model_family = model_family.copy(update={"cache_config": cache_config})
         super().__init__(model_family)
+
+    @staticmethod
+    def get_cache_dir_for_family(model_family) -> str:
+        cache_dir = CacheManager.get_cache_dir_for_family(model_family)
         model_format = getattr(model_family, "model_format", None)
         quantization = getattr(model_family, "quantization", None)
         suffix_parts = []
@@ -28,7 +32,8 @@ class ImageCacheManager(CacheManager):
             suffix_parts.append(quantization)
         if suffix_parts:
             suffix = "-".join(suffix_parts)
-            self._cache_dir = f"{self._cache_dir}-{suffix}"
+            return f"{cache_dir}-{suffix}"
+        return cache_dir
 
     def get_cache_status(self):
         if self._checkpoint_files:
@@ -45,6 +50,18 @@ class ImageCacheManager(CacheManager):
                 for filename in self._ocr_gguf_filenames()
             )
         return super().get_cache_status()
+
+    def cache(self) -> str:
+        from .minimax_h3 import parse_native_cache_version
+
+        cache_name = getattr(self._model_family, "cache_name", None)
+        # Both native engines link the same hub snapshot, including on older
+        # Hugging Face Hub releases whose default path uses a local directory.
+        return self._cache(
+            use_shared_hf_snapshot=bool(
+                cache_name and parse_native_cache_version(cache_name)
+            )
+        )
 
     def _link_snapshot(self, download_dir: str, cache_dir: str) -> None:
         from ..utils import create_symlink, symlink_local_file

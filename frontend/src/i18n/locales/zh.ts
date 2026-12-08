@@ -1,4 +1,16 @@
 const zh = {
+  cloudModelApi: {
+    menu: 'Model API 云服务',
+    action: '云端使用',
+    linkLabel: '在 Xinference Cloud 使用 {{model}}（新标签页打开）',
+    dialogTitle: '使用 Xinference Cloud',
+    description: '无需自行部署，通过 Model API 即可调用此模型。',
+    noRecommendation: '未找到匹配的部署配置，可通过云端 API 使用此模型。',
+  },
+  openSource: {
+    support: '支持开源项目',
+    starProject: '在 GitHub 为 {{project}} 点 Star（新标签页打开）',
+  },
   benchmarks: {
     charts: {
       title: '性能曲线',
@@ -76,7 +88,6 @@ const zh = {
     systemSettings: '系统设置',
     auditCenter: '审计中心',
     xagent: 'Xagent 平台',
-    contactUs: '联系我们',
     documentation: '文档',
     website: '官网',
   },
@@ -540,6 +551,18 @@ const zh = {
     emptyFile: '上传文件不能为空。',
   },
   launchModel: {
+    tabs: {
+      llm: '大语言',
+      embedding: '嵌入',
+      rerank: '重排序',
+      decision: '决策',
+      image: '图像',
+      audio: '音频',
+      video: '视频',
+      world: '世界',
+      threeD: '3D',
+      custom: '自定义',
+    },
     runtimePrecision: '运行精度',
     runtimePrecisionDefault: '引擎默认（{{precision}}）',
     runtimePrecisionCustom: '使用高级配置',
@@ -2045,6 +2068,10 @@ const zh = {
   assistant: {
     setupNoModel: '请先启动支持工具调用的语言模型，再刷新此页。',
     setupLaunchModel: '启动模型',
+    setupChooseOtherModel: '选择其他模型',
+    setupLoadDefaultModel: '加载默认模型',
+    setupLoadDefaultFailed: '无法加载默认助手模型。',
+    setupModelRefreshFailed: '模型已启动。请刷新模型列表后继续。',
     setupXagentUrl: 'Xagent API 地址',
     setupWidgetUrl: '浏览器访问 Widget 的地址（选填）',
     setupXinferenceUrl: 'Xagent 能访问的 Xinference 地址',
@@ -2057,6 +2084,7 @@ const zh = {
     settingsTitle: 'AI 助手',
     settingsEnable: '启用助手',
     settingsModel: '助手模型',
+    settingsReloadModel: '重新加载模型',
     settingsRefresh: '刷新状态',
     settingsLoadFailed: '无法读取助手设置。',
     settingsSaveFailed: '无法保存助手设置。',

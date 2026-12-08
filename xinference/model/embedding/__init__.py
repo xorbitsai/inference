@@ -67,6 +67,9 @@ def register_custom_model():
                         json.load(fd)
                     )
                     register_embedding(user_defined_llm_family, persist=False)
+                    EMBEDDING_MODEL_DESCRIPTIONS.update(
+                        generate_embedding_description(user_defined_llm_family)
+                    )
             except Exception as e:
                 warnings.warn(f"{user_defined_embedding_dir}/{f} has error, {e}")
 
@@ -176,7 +179,7 @@ def load_downloaded_models_to_dict(target_dict):
 
 
 # will be called in xinference/model/__init__.py
-def _install():
+def _install(*, restore_custom: bool = True):
     # Install models with intelligent merging based on timestamps
     from ..utils import install_models_with_merge
 
@@ -211,6 +214,7 @@ def _install():
         VLLMNemotronEmbeddingModel,
     )
     from .sentence_transformers.core import SentenceTransformerEmbeddingModel
+    from .transformers.ovis_omni import OvisOmniEmbeddingModel
     from .vllm.core import VLLMEmbeddingModel
 
     extend_classes_once(
@@ -239,6 +243,7 @@ def _install():
     SUPPORTED_ENGINES["transformers"] = [
         TransformersEmbeddingGemma2Model,
         TransformersNemotronEmbeddingModel,
+        OvisOmniEmbeddingModel,
     ]
 
     # Distribution-specific engines are appended after the built-ins.
@@ -252,7 +257,8 @@ def _install():
         for model_spec in model_spec_list:
             generate_engine_config_by_model_name(model_spec, new_embedding_engines)
 
-    register_custom_model()
+    if restore_custom:
+        register_custom_model()
 
     # register model description
     user_defined_embeddings = get_user_defined_embeddings()

@@ -112,7 +112,7 @@ for faster inference:
 * GLM-Image (SGLang only)
 * Krea-2-Raw (SGLang only)
 * Krea-2-Turbo (SGLang only)
-* MiniMax-H3-Image (vLLM only)
+* MiniMax-H3-Image
 * Qwen-Image
 * Qwen-Image-2.1
 * Qwen-Image-2.1-Turbo
@@ -121,8 +121,9 @@ for faster inference:
 * Z-Image-Turbo
 * sd3.5-medium (vLLM only)
 
-The SGLang and vLLM engines support text-to-image only. Use ``diffusers`` for
-image-to-image generation.
+These engines support text-to-image generation. The ``SGLang`` engine also
+supports image editing for MiniMax-H3-Image. Use ``diffusers`` for editing with
+the other models where supported.
 
 On the vLLM engine, models whose vllm-omni pipeline supports request-level
 batching (e.g. sd3.5-medium, Qwen-Image, FLUX.1-dev) can additionally batch
@@ -136,15 +137,23 @@ continuous batching. Batching is opt-in, requires compatible requests and model
 support, and increases GPU memory usage. Send independent API requests
 concurrently. The ``n`` parameter controls the number of outputs within one request.
 
-MiniMax-H3-Image supports text-to-image generation with the ``vLLM`` engine using
-the paired ``vllm-omni==0.34.*`` and ``vllm==0.34.*`` releases. Its virtual environment
-uses the engine's PyTorch dependencies and a separate native-checkpoint cache.
-Generation uses six distilled steps and guidance scale 1. Multiple outputs are
-submitted as separate engine requests. Reference-image editing remains available
-through the ``diffusers`` engine.
+:ref:`MiniMax-H3-Image <models_builtin_minimax-h3-image>` supports text-to-image
+generation and editing with up to 16 ordered reference images on ``SGLang``.
+This engine requires ``sglang[diffusion]>=1.0.0,<2``. PyPI provides SGLang 1.0.0
+Linux wheels for CPython 3.11 through 3.13. On ARM64, installing the diffusion
+extra builds ``xatlas`` from source and needs a C++ compiler. The ``vLLM``
+engine supports text-to-image generation with ``vllm-omni==0.34.*`` and
+``vllm==0.34.*``.
+
+Both engines use the native checkpoint from Hugging Face (``main``) or
+ModelScope (``master``). Generation uses six distilled steps with guidance
+scale 1. The SGLang sampler does not accept negative prompts. Each output
+in a multi-image response is generated in a separate engine request.
 
 .. code-block:: bash
 
+   xinference launch --model-name MiniMax-H3-Image --model-type image --model-engine SGLang --download_hub huggingface
+   xinference launch --model-name MiniMax-H3-Image --model-type image --model-engine SGLang --download_hub modelscope
    xinference launch --model-name MiniMax-H3-Image --model-type image --model-engine vLLM
 
 By default, Xinference installs the engine dependencies in a per-model virtual
@@ -617,6 +626,49 @@ decoding, quantized weights, non-default KV cache dtypes, or KV transfer
 (including disaggregated prefill/decode). Prefix caching is disabled by vLLM.
 
 
+Unlimited-OCR-2 with SGLang
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Select the ``sglang`` engine to run
+:ref:`Unlimited-OCR-2 <models_builtin_unlimited-ocr-2>`
+with the native DASH attention backend in SGLang 1.0.0. The published wheels
+target Linux x86_64 and aarch64 with glibc 2.34 or newer and CPython 3.11
+through 3.13. The NVIDIA installation requires a CUDA 13-compatible driver
+and CUDA Toolkit 13.0 or newer. Enable per-model virtual environments to
+install the SGLang engine and its CUDA dependencies alongside the other OCR
+engines.
+
+The SGLang environment uses PyTorch 2.14.1, Torchvision 0.29.1,
+Transformers 5.19.0, Tokenizers 0.23.2, SGLang Kernel 0.4.11, and
+FlashInfer Python 0.7.4. The NumPy and pandas bounds keep the environment
+compatible with packages inherited from the worker.
+
+For example, download from ModelScope and launch with SGLang::
+
+   xinference launch --model-name Unlimited-OCR-2 --model-type image --model-engine sglang --download_hub modelscope
+
+Use the OCR API shown above. The response contains OCR text with its native
+``<PAGE>`` and ``<BLOCK>`` markers. Save the returned text on the client.
+For PDF uploads, install ``pypdfium2`` in the API service environment.
+Xinference rasterizes and recognizes PDF pages individually and returns their
+text in page order.
+
+The adapter uses ``model_size="gundam"`` for a single image and
+``model_size="base"`` for a list of page images by default. Set ``model_size``
+to ``tiny``, ``small``, ``base``, ``large``, or ``gundam`` to select the
+image geometry. ``crop_mode=True`` or ``crop_mode=False`` selects
+``gundam`` or ``base``, respectively.
+
+``max_new_tokens`` and ``max_tokens`` set the total output budget, which
+defaults to 8192 tokens per input page. The launch option
+``uocr_max_page_tokens`` defaults to 20000 and can be reduced for a request
+using ``max_page_tokens``. Document inference uses the whole document by
+default. Launch with ``uocr_doc_split=True`` to enable SGLang's page-window
+processing for longer page lists. Page-window processing requires a single
+data-parallel rank. SGLang rejects speculative decoding, pipeline parallelism,
+and disaggregated prefill/decode for this model.
+
+
 OvisOCR2 Usage
 ~~~~~~~~~~~~~~
 
@@ -776,7 +828,7 @@ path's. When a render finds no text *anywhere in the document*, DeepDoc
 re-renders the whole thing at three times the zoom, repeatedly, until the scale
 reaches 9 — so a request at ``zoomin=3`` may end up rendering at 9.
 
-With ``deepdoc-lib`` 0.2.2 that re-render is in practice unreachable for any
+With ``deepdoc-lib`` 0.2.2 through 0.2.6 that re-render is in practice unreachable for any
 document that renders at all — DeepDoc appends to its box list on every page,
 including an empty list for a page that yields nothing, so the
 ``len(boxes) == 0`` condition it guards on only holds when there were no pages

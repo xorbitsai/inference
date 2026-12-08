@@ -733,8 +733,8 @@ def test_transformers_optional_dependencies_are_scoped_and_mirrored(
 
     pin_entries = json.loads((out / "pins.json").read_text())
     pin_specs = {item["spec"] for item in pin_entries}
-    assert "deepdoc-lib[gpu]~=0.2.2" in pin_specs
-    assert "deepdoc-lib~=0.2.2" in pin_specs
+    assert "deepdoc-lib[gpu]~=0.2.6" in pin_specs
+    assert "deepdoc-lib~=0.2.6" in pin_specs
     assert all("has_cuda" not in spec for spec in pin_specs)
     assert 'decord==0.6.0 ; platform_machine == "x86_64"' in pin_specs
     assert 'decord2==3.4.0 ; platform_machine == "aarch64"' in pin_specs
@@ -884,7 +884,75 @@ def test_generate_package_lists_main_orchestration(monkeypatch, tmp_path):
         "git": 2,
         "find_links_only": 0,
         "deferred_model_pins": 1,
+        "online_only_model_engines": 0,
     }
+
+
+@pytest.mark.parametrize("platform", ["amd64", "arm64"])
+def test_default_cuda_manifest_marks_minicpm5_online_only_engines(
+    monkeypatch, tmp_path, platform
+):
+    generator = _load_script("generate_package_lists")
+    out = tmp_path / "manifest"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "generate_package_lists.py",
+            "--platform",
+            platform,
+            "--src-root",
+            str(REPO_ROOT),
+            "--out",
+            str(out),
+        ],
+    )
+    original_machine = generator._platform.machine
+    try:
+        generator.main()
+    finally:
+        generator._platform.machine = original_machine
+
+    model_name = "MiniCPM5-15B-A2.5B"
+    source_path = f"llm/models/{model_name}.json"
+    source = f"{source_path}:{model_name}"
+    settings = json.loads(
+        (REPO_ROOT / "xinference" / "model" / source_path).read_text()
+    )[0]["virtualenv"]
+    manifest = json.loads((out / "manifest.json").read_text())
+    assert manifest["platform"] == platform
+    assert manifest["cuda_version"] == "13.0"
+    assert {"vllm", "sglang"} <= set(manifest["engines"])
+    online_only = {
+        item["engine"]: item
+        for item in manifest["online_only_model_engines"]
+        if item["model_name"] == model_name
+    }
+    assert online_only == {
+        engine: {
+            "model_name": model_name,
+            "engine": engine,
+            "source": f"{source} ({engine})",
+            "reason": settings["online_only_engines"][engine]["reason"],
+        }
+        for engine in ("vllm", "sglang")
+    }
+
+    pins = json.loads((out / "pins.json").read_text())
+    assert {
+        (pin["spec"], label)
+        for pin in pins
+        for label in pin["sources"]
+        if label.startswith(source)
+    } == {("transformers>=5.25.0", f"{source} (Transformers)")}
+    assert "vllm==0.35.0rc1.dev304" not in {pin["spec"] for pin in pins}
+    archive = next(
+        requirement.split(" ;", 1)[0]
+        for requirement in settings["packages"]
+        if requirement.startswith("sglang @ ")
+    )
+    assert archive in (out / "git.txt").read_text().splitlines()
+    assert ".zip#subdirectory=python" in archive
 
 
 @pytest.mark.parametrize("platform", ["amd64", "arm64"])
@@ -1078,6 +1146,48 @@ def test_download_packages_main_orchestration_skips_git(
     assert report["unconstrained_fallbacks"] == expected_fallbacks
     assert report["raw_sdist_fallbacks"] == ([pin_spec] if raw_fallback else [])
     assert report["sdist_left"] == []
+
+
+def test_selfcheck_mirror_preserves_hashed_links_with_polling(monkeypatch, tmp_path):
+    cache = pytest.importorskip("pypiserver.cache")
+    config_module = pytest.importorskip("pypiserver.config")
+    pypiserver = pytest.importorskip("pypiserver.__main__")
+    polling = pytest.importorskip("watchdog.observers.polling")
+    selfcheck = _load_script("selfcheck")
+    wheel = tmp_path / "example-1.0-py3-none-any.whl"
+    wheel.write_bytes(b"wheel contents")
+    digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+
+    def check_server() -> None:
+        config = config_module.Config.from_args()
+        observer = config.backend.backend.cache_manager.observer
+        try:
+            assert config.port == 8080
+            assert config.disable_fallback
+            assert isinstance(observer, polling.PollingObserver)
+            (package,) = config.backend.find_project_packages("example")
+            assert package.fname_and_hash == f"{wheel.name}#sha256={digest}"
+        finally:
+            observer.stop()
+            observer.join()
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "-c",
+            "run",
+            "--backend",
+            "cached-dir",
+            "-p",
+            "8080",
+            "--disable-fallback",
+            str(tmp_path),
+        ],
+    )
+    monkeypatch.setattr(cache, "Observer", cache.Observer)
+    monkeypatch.setattr(pypiserver, "main", check_server)
+    selfcheck.serve_mirror()
 
 
 @pytest.mark.parametrize("platform", ["amd64", "arm64"])

@@ -1,19 +1,23 @@
 'use client';
 
+import { modelInstanceUrl } from '@/lib/model-instance-url';
 import { type FormEvent, useEffect, useState } from 'react';
 import { isAxiosError } from 'axios';
-import { Loader2, RefreshCw, Sparkles } from 'lucide-react';
+import { ChevronRight, Cpu, Loader2, RefreshCw, Sparkles } from 'lucide-react';
 import Link from 'next/link';
 
+import { normalizeProgress } from '@/components/pages/launch-model/utils';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
+import { Button, buttonVariants } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Progress } from '@/components/ui/progress';
 import { Switch } from '@/components/ui/switch';
 import { ASSISTANT_SETTINGS_CHANGED_EVENT } from '@/constants';
 import { useI18n } from '@/contexts/i18n-context';
 import request from '@/lib/request';
+import type { LaunchProgressResponse } from '@/types/services';
 
 const settingsPath = '/v1/assistant/settings';
 
@@ -26,6 +30,12 @@ interface Settings {
   reuse_model_uid: string | null;
   reusable_models: { model_uid: string; model_name: string }[];
   default_model?: { model_name?: string; size?: string | number };
+  setup_model_launch?: {
+    model_uid: string;
+    model_name: string;
+    model_size_in_billions: string | number;
+    quantization: string;
+  };
   model: {
     model_name?: string;
     model_uid?: string;
@@ -35,16 +45,166 @@ interface Settings {
   xagent_status: 'not_configured' | 'setup_failed' | 'unreachable' | 'starting' | 'ready';
 }
 
+function DefaultAssistantModelCard({
+  launch,
+  onModelLaunched,
+  onModelSelected,
+  reload = false,
+  disabled = false,
+}: {
+  launch: NonNullable<Settings['setup_model_launch']>;
+  onModelLaunched: (updated: Settings) => void;
+  onModelSelected?: (modelUid: string) => void;
+  reload?: boolean;
+  disabled?: boolean;
+}) {
+  const { t } = useI18n();
+  const [error, setError] = useState('');
+  const [loadingModel, setLoadingModel] = useState(false);
+  const [launchedModelUid, setLaunchedModelUid] = useState<string>();
+  const [progress, setProgress] = useState<LaunchProgressResponse>();
+  const launchingUid = loadingModel && !launchedModelUid ? launch?.model_uid : undefined;
+
+  useEffect(() => {
+    if (!launchingUid) return;
+    const path = modelInstanceUrl(launchingUid, '/progress');
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      try {
+        const current = await request.get<LaunchProgressResponse>(path, {
+          signal: controller.signal,
+          suppressGlobalError: true,
+        });
+        if (!controller.signal.aborted) setProgress(current);
+      } catch {
+        // The launch request reports terminal errors.
+      }
+      if (!controller.signal.aborted) timer = setTimeout(poll, 1500);
+    }
+    void poll();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [launchingUid]);
+
+  async function loadDefaultModel() {
+    if (disabled || loadingModel) return;
+    setError('');
+    setProgress(undefined);
+    setLoadingModel(true);
+    let modelUid = launchedModelUid;
+    try {
+      if (!modelUid) {
+        const launched = await request.post<{ model_uid: string }>('/v1/models', launch, {
+          noTimeout: true,
+          suppressGlobalError: true,
+        });
+        modelUid = launched.model_uid;
+        // A failed settings refresh must not cause a second launch.
+        setLaunchedModelUid(modelUid);
+        onModelSelected?.(modelUid);
+      }
+      const updated = await request.get<Settings>(settingsPath, { suppressGlobalError: true });
+      onModelLaunched(updated);
+      if (updated.reusable_models.some((model) => model.model_uid === modelUid)) {
+        setLaunchedModelUid(undefined);
+      }
+    } catch (cause) {
+      if (!modelUid) {
+        const detail = isAxiosError(cause) ? cause.response?.data?.detail : undefined;
+        setError(typeof detail === 'string' ? detail : t('assistant.setupLoadDefaultFailed'));
+      }
+    } finally {
+      setLoadingModel(false);
+    }
+  }
+
+  const modelError =
+    launchedModelUid && !loadingModel ? t('assistant.setupModelRefreshFailed') : error;
+  const actionLabel = launchedModelUid
+    ? 'assistant.settingsRefresh'
+    : reload
+      ? 'assistant.settingsReloadModel'
+      : 'assistant.setupLoadDefaultModel';
+
+  return (
+    <div className="rounded-lg border bg-muted/25">
+      <div className="flex flex-wrap items-center justify-between gap-4 p-4">
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="grid size-10 shrink-0 place-items-center rounded-lg border bg-background text-muted-foreground">
+            <Cpu className="size-5" aria-hidden="true" />
+          </span>
+          <div className="min-w-0">
+            <p className="break-words font-semibold text-foreground">{launch.model_name}</p>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              {String(launch.model_size_in_billions).replace('_', '.')}B · {launch.quantization}
+            </p>
+          </div>
+        </div>
+        <div className="flex max-w-full flex-wrap items-center gap-2">
+          <Button type="button" onClick={loadDefaultModel} disabled={loadingModel || disabled}>
+            {loadingModel && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
+            {t(actionLabel)}
+          </Button>
+          {!reload && !loadingModel && (
+            <Link
+              href="/launch-model"
+              className={buttonVariants({
+                variant: 'ghost',
+                className: 'text-muted-foreground',
+              })}
+            >
+              {t('assistant.setupChooseOtherModel')}
+              <ChevronRight className="size-4" aria-hidden="true" />
+            </Link>
+          )}
+        </div>
+      </div>
+      {launchingUid && (
+        <div className="space-y-2 border-t px-4 py-3" role="status">
+          <p className="text-xs text-muted-foreground">
+            {t(
+              progress?.stage === 'downloading'
+                ? 'launchModel.stageDownloading'
+                : progress?.stage === 'installing_dependencies'
+                  ? 'launchModel.stageInstallingDependencies'
+                  : progress?.stage === 'loading'
+                    ? 'launchModel.stageLoading'
+                    : 'launchModel.stagePreparing'
+            )}
+          </p>
+          <Progress
+            className="h-1.5"
+            aria-label={t('launchModel.overallProgress')}
+            value={Math.min(normalizeProgress(progress?.progress), 99)}
+          />
+        </div>
+      )}
+      {modelError && (
+        <p role="alert" className="border-t px-4 py-3 text-destructive">
+          {modelError}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function AssistantSetupForm({
   settings,
   onSaved,
+  onModelLaunched,
 }: {
   settings: Settings;
   onSaved: (saved: Settings) => void;
+  onModelLaunched: (updated: Settings) => void;
 }) {
   const { t } = useI18n();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [selectedModel, setSelectedModel] = useState('');
+  const launch = settings.setup_model_launch;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -81,11 +241,21 @@ function AssistantSetupForm({
 
   if (settings.reusable_models.length === 0) {
     return (
-      <div className="space-y-2 text-sm">
-        <p className="text-muted-foreground">{t('assistant.setupNoModel')}</p>
-        <Link href="/launch-model" className="text-primary underline underline-offset-4">
-          {t('assistant.setupLaunchModel')}
-        </Link>
+      <div className="max-w-3xl space-y-3 text-sm">
+        {launch ? (
+          <DefaultAssistantModelCard
+            launch={launch}
+            onModelLaunched={onModelLaunched}
+            onModelSelected={setSelectedModel}
+          />
+        ) : (
+          <div className="space-y-2">
+            <p className="text-muted-foreground">{t('assistant.setupNoModel')}</p>
+            <Link href="/launch-model" className="text-primary underline underline-offset-4">
+              {t('assistant.setupLaunchModel')}
+            </Link>
+          </div>
+        )}
       </div>
     );
   }
@@ -131,7 +301,12 @@ function AssistantSetupForm({
             id="assistant-setup-model"
             name="model_uid"
             className="block h-10 w-full max-w-xs rounded-md border bg-background px-3 text-sm"
-            defaultValue=""
+            value={
+              settings.reusable_models.some((model) => model.model_uid === selectedModel)
+                ? selectedModel
+                : ''
+            }
+            onChange={(event) => setSelectedModel(event.target.value)}
             required
           >
             <option value="" disabled>
@@ -275,6 +450,7 @@ export function AssistantSettingsPanel({ canEdit }: { canEdit: boolean }) {
         {settings?.can_setup && canEdit ? (
           <AssistantSetupForm
             settings={settings}
+            onModelLaunched={setSettings}
             onSaved={(saved) => {
               setSettings(saved);
               window.dispatchEvent(new Event(ASSISTANT_SETTINGS_CHANGED_EVENT));
@@ -367,6 +543,19 @@ export function AssistantSettingsPanel({ canEdit }: { canEdit: boolean }) {
                 </dd>
               </div>
             </dl>
+            {canEdit && settings.setup_model_launch && (
+              <div className="max-w-3xl">
+                <DefaultAssistantModelCard
+                  launch={settings.setup_model_launch}
+                  reload
+                  disabled={saving}
+                  onModelLaunched={(updated) => {
+                    setSettings(updated);
+                    window.dispatchEvent(new Event(ASSISTANT_SETTINGS_CHANGED_EVENT));
+                  }}
+                />
+              </div>
+            )}
             {saveError && (
               <p role="alert" className="text-sm text-destructive">
                 {saveError}

@@ -130,6 +130,9 @@ jobs:
       - name: Test catalog refresh controls
         if: ${{ needs.changes.outputs.docs_only != 'true' }}
         run: cd frontend && npm run test:catalog-refresh
+      - name: Test launch recommendations and hosted API alternatives
+        if: ${{ needs.changes.outputs.docs_only != 'true' }}
+        run: cd frontend && npm run test:recommendation
       - name: Test persistent model favorites
         if: ${{ needs.changes.outputs.docs_only != 'true' }}
         run: cd frontend && npm run test:model-favorites
@@ -167,7 +170,24 @@ jobs:
       - name: Serve static export from backend
         if: ${{ needs.changes.outputs.docs_only != 'true' }}
         run: |
-          pip install fastapi httpx pytest xoscar
+          # Use the backend's supported FastAPI range for the static export smoke test.
+          fastapi_requirement="$(python - <<'PY'
+          from packaging.requirements import Requirement
+
+          try:
+              import tomllib
+          except ModuleNotFoundError:
+              import tomli as tomllib
+
+          with open("pyproject.toml", "rb") as project:
+              dependencies = tomllib.load(project)["project"]["dependencies"]
+          fastapi_requirement = next(
+              spec for spec in dependencies if Requirement(spec).name.lower() == "fastapi"
+          )
+          print(fastapi_requirement)
+          PY
+          )"
+          pip install "$fastapi_requirement" httpx pytest xoscar
           pytest --noconftest -vv \
             xinference/api/tests/test_frontend_static.py \
             xinference/api/tests/test_frontend_static_real_export.py
@@ -696,6 +716,8 @@ jobs:
             xinference/model/llm/llama_cpp/tests/test_gguf.py
             xinference/model/llm/tests/test_cache_download_lock.py
             xinference/model/llm/tests/test_media.py
+            xinference/model/rerank/tests/test_instinct.py
+            xinference/model/tests/test_custom_registry.py
             xinference/model/tests/test_llmman.py
             xinference/model/tests/test_oci_utils.py
             xinference/model/tests/test_utils.py

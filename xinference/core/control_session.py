@@ -66,6 +66,7 @@ READ_ONLY_WORKER_RPCS = frozenset(
         "read_runtime_logs",
         "list_model_registrations",
         "get_model_registration",
+        "resolve_decision_model_version",
         "query_engines_by_model_name",
         "get_model_recommendation_info",
         "list_cached_models",

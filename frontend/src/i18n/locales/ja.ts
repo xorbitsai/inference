@@ -1,4 +1,17 @@
 const ja = {
+  cloudModelApi: {
+    menu: 'Model API',
+    action: 'クラウドで利用',
+    linkLabel: 'Xinference Cloud で {{model}} を利用（新しいタブで開きます）',
+    dialogTitle: 'Xinference Cloud を利用',
+    description: 'デプロイせずに Model API でこのモデルを利用できます。',
+    noRecommendation:
+      '適合するデプロイ設定が見つかりません。クラウド API でこのモデルを利用できます。',
+  },
+  openSource: {
+    support: 'オープンソースを応援',
+    starProject: 'GitHub で {{project}} に Star を付ける（新しいタブで開きます）',
+  },
   benchmarks: {
     charts: {
       title: '性能曲線',
@@ -77,7 +90,6 @@ const ja = {
     systemSettings: 'システム設定',
     auditCenter: '監査センター',
     xagent: 'Xagent プラットフォーム',
-    contactUs: 'お問い合わせ',
     documentation: 'ドキュメント',
     website: '公式サイト',
   },
@@ -552,6 +564,18 @@ const ja = {
     emptyFile: '空のファイルはアップロードできません。',
   },
   launchModel: {
+    tabs: {
+      llm: '大規模言語',
+      embedding: '埋め込み',
+      rerank: '再ランク',
+      decision: '意思決定',
+      image: '画像',
+      audio: '音声',
+      video: '動画',
+      world: 'ワールド',
+      threeD: '3D',
+      custom: 'カスタム',
+    },
     runtimePrecision: '実行精度',
     runtimePrecisionDefault: 'エンジンの既定値（{{precision}}）',
     runtimePrecisionCustom: '詳細設定を使用',
@@ -1956,6 +1980,7 @@ const ja = {
     settingsTitle: 'AI アシスタント',
     settingsEnable: 'アシスタントを有効にする',
     settingsModel: 'アシスタントモデル',
+    settingsReloadModel: 'モデルを再読み込み',
     settingsRefresh: '状態を更新',
     settingsLoadFailed: 'アシスタントの設定を読み込めませんでした。',
     settingsSaveFailed: 'アシスタントの設定を保存できませんでした。',

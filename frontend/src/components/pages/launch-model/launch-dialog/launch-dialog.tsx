@@ -1,5 +1,7 @@
 'use client';
 
+import { modelInstanceUrl } from '@/lib/model-instance-url';
+
 import { useCallback, useEffect, useId, useMemo, useState, useRef } from 'react';
 import { Ban, Download, Rocket, Sparkles } from 'lucide-react';
 import { toast } from 'sonner';
@@ -15,6 +17,8 @@ import { useMenuAuth } from '@/hooks/use-menu-auth';
 import { cn } from '@/lib/utils';
 import { Progress } from '@/components/ui/progress';
 import { Button } from '@/components/ui/button';
+import CloudModelApiLink from '@/components/ui/cloud-model-api-link';
+import { getCloudModelApi } from '@/lib/cloud-model-api';
 import { Switch } from '@/components/ui/switch';
 import {
   Dialog,
@@ -85,6 +89,7 @@ interface LaunchDialogProps {
   modelType: RequestModelType;
   gpuAvailable: number;
   allowDownloadOnly?: boolean;
+  allowCloudApi?: boolean;
   onOpenChange: (open: boolean) => void;
   onCacheCompleted?: () => void | Promise<void>;
 }
@@ -136,6 +141,7 @@ export default function LaunchDialog({
   modelType,
   gpuAvailable,
   allowDownloadOnly = true,
+  allowCloudApi = true,
   onOpenChange,
   onCacheCompleted,
 }: LaunchDialogProps) {
@@ -171,7 +177,7 @@ export default function LaunchDialog({
   );
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const cacheUidRef = useRef<string | undefined>(undefined);
-  const launchCancellationRef = useRef({ canceled: false });
+  const launchCancellationRef = useRef({ canceled: false, modelUid: '' });
   const visibleLaunchIdRef = useRef(0);
   const isCanceledDownloadRef = useRef(false);
   const modelEngineRequestIdRef = useRef(0);
@@ -192,6 +198,7 @@ export default function LaunchDialog({
   const launchFormValues = useFormValues(form);
   const modelEngineValue = toOptionValue(useWatch('model_engine', form));
   const modelFormatValue = toOptionValue(useWatch('model_format', form));
+  const downloadHubValue = toOptionValue(useWatch('download_hub', form));
   const modelSizeInBillionsValue = useWatch('model_size_in_billions', form) as
     | ModelEngineItem['model_size_in_billions']
     | undefined;
@@ -236,6 +243,9 @@ export default function LaunchDialog({
   const recommendationWarnings = recommendation.result
     ? recommendationWarningKeys(recommendation.result)
     : [];
+  const cloudModelApi = allowCloudApi && getCloudModelApi(modelType, model?.model_name);
+  const cloudAlternative =
+    !recommendation.pending && recommendation.result?.status === 'no_recommendation';
 
   const fetchWorkers = useCallback(async () => {
     if (clusterAuth?.auth && !isAdmin) {
@@ -337,9 +347,9 @@ export default function LaunchDialog({
   const isCachedFormat = useCallback(
     (engine: string, format: string) =>
       modelType === ModelType.Image
-        ? isCachedImageFormat(model?.modelSpecs || [], engine, format)
+        ? isCachedImageFormat(model?.modelSpecs || [], engine, format, downloadHubValue)
         : cacheIndex.formats.has(format),
-    [cacheIndex.formats, model?.modelSpecs, modelType]
+    [cacheIndex.formats, downloadHubValue, model?.modelSpecs, modelType]
   );
 
   const modelEngineOptions = useMemo(() => {
@@ -574,7 +584,6 @@ export default function LaunchDialog({
       value: item,
     }));
   }, [decisionHubs, model?.download_hubs, model?.modelSpecs, modelEngineValue]);
-  const downloadHubValue = toOptionValue(useWatch('download_hub', form));
   useEffect(() => {
     if (
       decisionHubs.length &&
@@ -1908,10 +1917,12 @@ export default function LaunchDialog({
 
   const fetchProgress = useCallback(async () => {
     const launchId = visibleLaunchIdRef.current;
-    const modelUid = form.getFieldValue('model_uid') || model?.model_name;
+    const { modelUid } = launchCancellationRef.current;
     const [progressResult, replicaResult] = await Promise.allSettled([
-      request.get<number | string | LaunchProgressResponse>(`/v1/models/${modelUid}/progress`),
-      request.get<unknown>(`/v1/models/${modelUid}/replicas`),
+      request.get<number | string | LaunchProgressResponse>(
+        modelInstanceUrl(modelUid, '/progress')
+      ),
+      request.get<unknown>(modelInstanceUrl(modelUid, '/replicas')),
     ]);
     if (pollingRef.current === null || launchId !== visibleLaunchIdRef.current) return;
 
@@ -1922,7 +1933,7 @@ export default function LaunchDialog({
     if (replicaResult.status === 'fulfilled') {
       setReplicaStatuses(normalizeReplicaStatuses(replicaResult.value));
     }
-  }, [form, model]);
+  }, []);
 
   const fetchDownloadProgress = useCallback(async () => {
     const cacheUid = cacheUidRef.current;
@@ -1959,13 +1970,12 @@ export default function LaunchDialog({
   }, [fetchDownloadProgress]);
 
   const handleCancelLaunch = async () => {
-    const modelUid = form.getFieldValue('model_uid') || model?.model_name;
     const launchId = visibleLaunchIdRef.current;
     const cancellation = launchCancellationRef.current;
     setCanceling(true);
 
     try {
-      await request.post(`/v1/models/${encodeURIComponent(modelUid)}/cancel`);
+      await request.post(modelInstanceUrl(cancellation.modelUid, '/cancel'));
       cancellation.canceled = true;
       if (launchId !== visibleLaunchIdRef.current) return;
       visibleLaunchIdRef.current += 1;
@@ -2026,7 +2036,10 @@ export default function LaunchDialog({
     const launchContext = getLaunchHistoryContext(clusterAuth?.auth);
     const launchRequestValues = getLaunchRequestValues(values);
     if (!launchRequestValues) return;
-    const cancellation = { canceled: false };
+    const cancellation = {
+      canceled: false,
+      modelUid: toOptionValue(launchRequestValues.model_uid || launchRequestValues.model_name),
+    };
     launchCancellationRef.current = cancellation;
     const launchId = ++visibleLaunchIdRef.current;
     const isVisibleLaunch = () => launchId === visibleLaunchIdRef.current;
@@ -2347,6 +2360,30 @@ export default function LaunchDialog({
               </div>
             </div>
           </DialogHeader>
+          {cloudModelApi && !loading && (
+            <div
+              className={cn(
+                'flex flex-col gap-3 rounded-lg border border-border p-3 sm:flex-row sm:items-center sm:justify-between',
+                cloudAlternative && 'border-primary/30 bg-primary/5'
+              )}
+            >
+              <div className="space-y-1">
+                <p className="text-sm font-medium">{t('cloudModelApi.dialogTitle')}</p>
+                <p className="text-xs leading-5 text-muted-foreground">
+                  {t(
+                    cloudAlternative
+                      ? 'cloudModelApi.noRecommendation'
+                      : 'cloudModelApi.description'
+                  )}
+                </p>
+              </div>
+              <CloudModelApiLink
+                modelType={modelType}
+                modelName={model?.model_name}
+                className="shrink-0 self-start sm:self-auto"
+              />
+            </div>
+          )}
           {supportsRecommendation &&
             (cannotRecommend || recommendation.failed || recommendation.result) && (
               <div className="space-y-2">

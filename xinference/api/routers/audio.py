@@ -42,12 +42,18 @@ def register_routes(api: "RESTfulAPI") -> None:
         )
         return JSONResponse(content=await model.get_audio_capabilities())
 
-    router.add_api_route(
+    for path in (
         "/v1/models/{model_uid}/audio/capabilities",
-        capabilities,
-        methods=["GET"],
-        dependencies=([Security(auth, scopes=["models:read"])] if is_auth else None),
-    )
+        "/v1/model-instances/audio/capabilities",
+    ):
+        router.add_api_route(
+            path,
+            capabilities,
+            methods=["GET"],
+            dependencies=(
+                [Security(auth, scopes=["models:read"])] if is_auth else None
+            ),
+        )
 
     router.add_api_route(
         "/v1/audio/embeddings",

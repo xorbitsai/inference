@@ -18,7 +18,7 @@ import json
 import logging
 import os
 import tempfile
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set
 
 from ..cache_manager import CacheManager
 
@@ -63,16 +63,48 @@ def _describe_source(source: Dict[str, Any]) -> str:
 
 class LLMCacheManager(CacheManager):
     @staticmethod
-    def get_cache_dir_for_spec(model_name, spec):
+    def get_cache_dir_for_spec(
+        model_name: str,
+        spec: Any,
+        *,
+        use_draft_model: bool = False,
+        draft_quantization: Optional[str] = None,
+    ) -> str:
         """Compute a cache path without initializing or creating directories."""
         from ...constants import XINFERENCE_CACHE_DIR
 
-        return os.path.join(
+        cache_dir = os.path.join(
             XINFERENCE_CACHE_DIR,
             "v2",
             f"{model_name.replace('.', '_')}-{spec.model_format}-"
             f"{getattr(spec, 'model_size_in_billions', None)}b-{spec.quantization}",
         )
+        if not use_draft_model:
+            return cache_dir
+        suffix = f"-draft-{draft_quantization}" if draft_quantization else "-draft"
+        return f"{cache_dir}{suffix}"
+
+    @staticmethod
+    def _drafter_model_id(spec: Any) -> Optional[str]:
+        model_id = getattr(spec, "draft_model_id", None)
+        if not model_id and getattr(spec, "draft_model_file_name_template", None):
+            # A GGUF drafter may ship in the target's repository.
+            return spec.model_id
+        return model_id
+
+    @classmethod
+    def get_cache_dirs_for_spec(cls, model_name: str, spec: Any) -> Set[str]:
+        """Return the target cache and all declared drafter caches."""
+        paths = {cls.get_cache_dir_for_spec(model_name, spec)}
+        if cls._drafter_model_id(spec):
+            quantizations = getattr(spec, "draft_quantizations", None) or [None]
+            paths.update(
+                cls.get_cache_dir_for_spec(
+                    model_name, spec, use_draft_model=True, draft_quantization=quant
+                )
+                for quant in quantizations
+            )
+        return paths
 
     def __init__(
         self,
@@ -98,18 +130,12 @@ class LLMCacheManager(CacheManager):
         # Set when caching a gguf drafter: a single file rather than a snapshot.
         self._draft_file_name: Optional[str] = None
         self._use_draft_model = use_draft_model
-        self._cache_dir = self.get_cache_dir_for_spec(
-            self._model_name, llm_family.model_specs[0]
-        )
+        spec = llm_family.model_specs[0]
         if use_draft_model:
             # Cache the paired drafter checkpoint instead of the target model,
             # reusing the download logic below with a dedicated cache dir.
-            spec = llm_family.model_specs[0]
-            draft_model_id = getattr(spec, "draft_model_id", None)
+            draft_model_id = self._drafter_model_id(spec)
             draft_template = getattr(spec, "draft_model_file_name_template", None)
-            if not draft_model_id and draft_template:
-                # a gguf drafter usually ships inside the target's own repo
-                draft_model_id = spec.model_id
             if not draft_model_id:
                 raise ValueError(
                     f"Model {self._model_name} ({self._model_format}, "
@@ -122,7 +148,7 @@ class LLMCacheManager(CacheManager):
                 draft_quantization = (
                     draft_quantizations[0] if draft_quantizations else None
                 )
-            elif draft_quantizations and draft_quantization not in draft_quantizations:
+            elif draft_quantization not in draft_quantizations:
                 raise ValueError(
                     f"Drafter quantization {draft_quantization!r} is not available "
                     f"for {self._model_name} ({self._model_format}, "
@@ -168,11 +194,12 @@ class LLMCacheManager(CacheManager):
             # local URI or its multimodal projector.
             self._model_uri = None
             self._multimodal_projector = None
-            # Keep the quantization in the path so drafters converted differently
-            # do not collide, and so ``list_deletable_models`` can find them all
-            # by the ``-draft`` prefix.
-            suffix = f"-draft-{draft_quantization}" if draft_quantization else "-draft"
-            self._cache_dir = f"{self._cache_dir}{suffix}"
+        self._cache_dir = self.get_cache_dir_for_spec(
+            self._model_name,
+            spec,
+            use_draft_model=use_draft_model,
+            draft_quantization=draft_quantization,
+        )
 
     @staticmethod
     def _format_draft_field(
@@ -210,6 +237,14 @@ class LLMCacheManager(CacheManager):
 
         spec = self._llm_family.model_specs[0]
         if not os.path.exists(resolve_gguf_model_path(cache_dir, spec)):
+            return False
+        projector = self._multimodal_projector
+        # The same cache can serve text-only and multimodal launches.
+        if (
+            projector
+            and not os.path.isabs(projector)
+            and not os.path.isfile(os.path.join(cache_dir, projector))
+        ):
             return False
         # An interrupted split download leaves the first shard behind, which
         # must not make the directory look complete.

@@ -603,9 +603,21 @@ msgstr "Qwen-Image-2.1"
 msgid "Qwen-Image-2.1-Turbo"
 msgstr "Qwen-Image-2.1-Turbo"
 
-#: ../../source/models/model_abilities/image.rst
-msgid "The SGLang and vLLM engines support text-to-image only. Use ``diffusers`` for image-to-image generation."
-msgstr "Os mecanismos SGLang e vLLM oferecem apenas geração de imagens a partir de texto. Para gerar imagens a partir de outras imagens, use ``diffusers``."
+#: ../../source/models/model_abilities/image.rst:115
+msgid "MiniMax-H3-Image"
+msgstr "MiniMax-H3-Image"
+
+#: ../../source/models/model_abilities/image.rst:124
+msgid "These engines support text-to-image generation. The ``SGLang`` engine also supports image editing for MiniMax-H3-Image. Use ``diffusers`` for editing with the other models where supported."
+msgstr "Esses mecanismos oferecem suporte à geração de imagens a partir de texto. O mecanismo ``SGLang`` também permite editar imagens com MiniMax-H3-Image. Use ``diffusers`` para editar imagens com os demais modelos compatíveis."
+
+#: ../../source/models/model_abilities/image.rst:140
+msgid ":ref:`MiniMax-H3-Image <models_builtin_minimax-h3-image>` supports text-to-image generation and editing with up to 16 ordered reference images on ``SGLang``. This engine requires ``sglang[diffusion]>=1.0.0,<2``. PyPI provides SGLang 1.0.0 Linux wheels for CPython 3.11 through 3.13. On ARM64, installing the diffusion extra builds ``xatlas`` from source and needs a C++ compiler. The ``vLLM`` engine supports text-to-image generation with ``vllm-omni==0.34.*`` and ``vllm==0.34.*``."
+msgstr ":ref:`MiniMax-H3-Image <models_builtin_minimax-h3-image>` oferece geração de imagens a partir de texto e edição com até 16 imagens de referência ordenadas no ``SGLang``. Esse mecanismo requer ``sglang[diffusion]>=1.0.0,<2``. O PyPI disponibiliza wheels do SGLang 1.0.0 para Linux com CPython 3.11 a 3.13. No ARM64, a instalação do extra de difusão compila ``xatlas`` a partir do código-fonte e requer um compilador C++. O mecanismo ``vLLM`` oferece geração de imagens a partir de texto com ``vllm-omni==0.34.*`` e ``vllm==0.34.*``."
+
+#: ../../source/models/model_abilities/image.rst:148
+msgid "Both engines use the native checkpoint from Hugging Face (``main``) or ModelScope (``master``). Generation uses six distilled steps with guidance scale 1. The SGLang sampler does not accept negative prompts. Each output in a multi-image response is generated in a separate engine request."
+msgstr "Ambos os mecanismos usam o checkpoint nativo do Hugging Face (``main``) ou do ModelScope (``master``). A geração usa seis passos destilados e uma escala de orientação de 1. O amostrador do SGLang não aceita prompts negativos. Cada imagem em uma resposta com várias imagens é gerada em uma solicitação separada ao mecanismo."
 
 #: ../../source/models/model_abilities/image.rst:425
 msgid "Qwen-Image-Edit-2511"
@@ -668,3 +680,31 @@ msgstr "Se os ambientes virtuais dos modelos estiverem desativados, instale ``tr
 #: ../../source/models/model_abilities/image.rst:556
 msgid "Xinference downloads and caches the checkpoint from the selected hub. Both models accept images and scanned PDFs at ``/v1/images/ocr``. Xinference sends each PDF page to the model as a separate image and joins the results in page order. Install ``pypdfium2`` in the API server environment for PDF uploads."
 msgstr "O Xinference baixa o checkpoint do repositório selecionado e o armazena em cache. Os dois modelos aceitam imagens e PDFs digitalizados em ``/v1/images/ocr``. O Xinference envia cada página do PDF ao modelo como uma imagem separada e combina os resultados na ordem das páginas. Para enviar PDFs, instale ``pypdfium2`` no ambiente do servidor da API."
+
+#: ../../source/models/model_abilities/image.rst:621
+msgid "Unlimited-OCR-2 with SGLang"
+msgstr "Unlimited-OCR-2 com SGLang"
+
+#: ../../source/models/model_abilities/image.rst:623
+msgid "Select the ``sglang`` engine to run :ref:`Unlimited-OCR-2 <models_builtin_unlimited-ocr-2>` with the native DASH attention backend in SGLang 1.0.0. The published wheels target Linux x86_64 and aarch64 with glibc 2.34 or newer and CPython 3.11 through 3.13. The NVIDIA installation requires a CUDA 13-compatible driver and CUDA Toolkit 13.0 or newer. Enable per-model virtual environments to install the SGLang engine and its CUDA dependencies alongside the other OCR engines."
+msgstr "Selecione o mecanismo ``sglang`` para executar :ref:`Unlimited-OCR-2 <models_builtin_unlimited-ocr-2>` com o backend nativo de atenção DASH do SGLang 1.0.0. Os pacotes wheel publicados são destinados ao Linux em x86_64 e aarch64 com glibc 2.34 ou posterior e CPython 3.11 a 3.13. A instalação para NVIDIA requer um driver compatível com CUDA 13 e CUDA Toolkit 13.0 ou posterior. Habilite os ambientes virtuais por modelo para instalar o mecanismo SGLang e suas dependências CUDA junto aos demais mecanismos de OCR."
+
+#: ../../source/models/model_abilities/image.rst:632
+msgid "The SGLang environment uses PyTorch 2.14.1, Torchvision 0.29.1, Transformers 5.19.0, Tokenizers 0.23.2, SGLang Kernel 0.4.11, and FlashInfer Python 0.7.4. The NumPy and pandas bounds keep the environment compatible with packages inherited from the worker."
+msgstr "O ambiente do SGLang usa PyTorch 2.14.1, Torchvision 0.29.1, Transformers 5.19.0, Tokenizers 0.23.2, SGLang Kernel 0.4.11 e FlashInfer Python 0.7.4. Os limites de versão do NumPy e do pandas mantêm o ambiente compatível com os pacotes herdados do processo de trabalho."
+
+#: ../../source/models/model_abilities/image.rst:637
+msgid "For example, download from ModelScope and launch with SGLang::"
+msgstr "Por exemplo, baixe o modelo do ModelScope e inicie-o com o SGLang::"
+
+#: ../../source/models/model_abilities/image.rst:641
+msgid "Use the OCR API shown above. The response contains OCR text with its native ``<PAGE>`` and ``<BLOCK>`` markers. Save the returned text on the client. For PDF uploads, install ``pypdfium2`` in the API service environment. Xinference rasterizes and recognizes PDF pages individually and returns their text in page order."
+msgstr "Use a API de OCR mostrada acima. A resposta contém o texto reconhecido com os marcadores nativos ``<PAGE>`` e ``<BLOCK>``. Salve o texto retornado no cliente. Para enviar PDFs, instale ``pypdfium2`` no ambiente do serviço da API. O Xinference rasteriza e reconhece as páginas do PDF individualmente e devolve o texto na ordem das páginas."
+
+#: ../../source/models/model_abilities/image.rst:647
+msgid "The adapter uses ``model_size=\"gundam\"`` for a single image and ``model_size=\"base\"`` for a list of page images by default. Set ``model_size`` to ``tiny``, ``small``, ``base``, ``large``, or ``gundam`` to select the image geometry. ``crop_mode=True`` or ``crop_mode=False`` selects ``gundam`` or ``base``, respectively."
+msgstr "Por padrão, o adaptador usa ``model_size=\"gundam\"`` para uma única imagem e ``model_size=\"base\"`` para uma lista de imagens de páginas. Defina ``model_size`` como ``tiny``, ``small``, ``base``, ``large`` ou ``gundam`` para selecionar a geometria da imagem. ``crop_mode=True`` seleciona ``gundam`` e ``crop_mode=False`` seleciona ``base``."
+
+#: ../../source/models/model_abilities/image.rst:653
+msgid "``max_new_tokens`` and ``max_tokens`` set the total output budget, which defaults to 8192 tokens per input page. The launch option ``uocr_max_page_tokens`` defaults to 20000 and can be reduced for a request using ``max_page_tokens``. Document inference uses the whole document by default. Launch with ``uocr_doc_split=True`` to enable SGLang's page-window processing for longer page lists. Page-window processing requires a single data-parallel rank. SGLang rejects speculative decoding, pipeline parallelism, and disaggregated prefill/decode for this model."
+msgstr "``max_new_tokens`` e ``max_tokens`` definem o limite total de saída, que por padrão é de 8192 tokens por página de entrada. A opção de inicialização ``uocr_max_page_tokens`` tem valor padrão de 20000. Para reduzir esse limite em uma solicitação, use ``max_page_tokens``. Por padrão, a inferência processa o documento inteiro. Inicie o modelo com ``uocr_doc_split=True`` para habilitar o processamento por janelas de páginas do SGLang com listas de páginas mais longas. Esse processamento requer um único rank para paralelismo de dados. O SGLang rejeita a decodificação especulativa, o paralelismo de pipeline e a separação de prefill e decodificação para este modelo."

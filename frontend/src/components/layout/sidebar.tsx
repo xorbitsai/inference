@@ -11,6 +11,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Cpu,
+  Cloud,
   FileSearch,
   FileTextIcon,
   SquareArrowOutUpRight,
@@ -41,12 +42,14 @@ import { getBrandingFromEnv } from '@/lib/branding';
 import {
   XINFERENCE_DOCS_URL,
   XINFERENCE_BASE_URL,
+  XINFERENCE_MODEL_API_URL,
   XINFERENCE_CN_URL,
   XINFERENCE_GITHUB,
   XAGENT_BASE_URL,
   NO_AUTH,
 } from '@/constants';
 import ThemeToggle from '@/components/layout/theme-toggle';
+import OpenSourceSupport from '@/components/layout/open-source-support';
 import LanguageSwitcher from '@/components/layout/language-switcher';
 import LoginOut from '@/components/layout/login-out';
 import { SoftwareUpdateDialog } from '@/components/layout/software-update';
@@ -375,9 +378,16 @@ export function Sidebar() {
           },
           {
             path: `${XINFERENCE_GITHUB}/inference`,
-            name: t('menu.contactUs'),
+            name: 'GitHub',
             target: '_blank',
             Icon: FaGithub as IconComponent,
+            Extra: SquareArrowOutUpRight,
+          },
+          {
+            path: XINFERENCE_MODEL_API_URL,
+            name: t('cloudModelApi.menu'),
+            target: '_blank',
+            Icon: Cloud,
             Extra: SquareArrowOutUpRight,
           },
           {
@@ -495,6 +505,8 @@ export function Sidebar() {
           ))}
         </nav>
       </TooltipProvider>
+
+      <OpenSourceSupport collapsed={collapsed} />
 
       {!collapsed ? (
         <div className="border-t border-border px-4 py-3">

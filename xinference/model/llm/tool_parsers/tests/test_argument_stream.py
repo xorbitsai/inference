@@ -103,7 +103,7 @@ CALLS = {
 }
 
 
-def feed(model, text, history, state, finish=None):
+def feed(model, text, history, state, finish=None, *, tools=TOOLS):
     chunk = {
         "id": "fixture",
         "model": "fixture",
@@ -115,7 +115,7 @@ def feed(model, text, history, state, finish=None):
         chunk,
         previous_texts=history,
         tool_call_state=state,
-        tools=TOOLS,
+        tools=tools,
     )
 
 
@@ -202,6 +202,305 @@ def test_deepseek_streams_long_second_argument():
     assert json.loads(
         "".join(call["function"]["arguments"] for batch in events for call in batch)
     ) == {"path": "main.py", "code": CODE, "line": 7}
+
+
+_V41_OPEN = "<｜DSML｜ calls>"
+_V41_CLOSE = "</｜DSML｜ calls>"
+_V41_ORPHAN_CLOSERS = "</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n" + _V41_CLOSE
+_V41_START, _V41_END, _V41_VALUE = CALLS["deepseek-v4.1"]
+_V41_WRAPPED = _V41_START + _V41_VALUE + _V41_END
+_V41_ORPHAN = _V41_WRAPPED.removeprefix(_V41_OPEN)
+_V41_EXPECTED = {"code": CODE, "line": 7}
+_V41_CODE_SAMPLE = (
+    "DSML example: `" + _V41_CLOSE + "`\n```xml\n" + _V41_ORPHAN + "\n```"
+)
+_V41_PARTIAL_CODE_SAMPLE = (
+    "```xml\n" + _V41_CLOSE + "\n" + _V41_ORPHAN.removesuffix(_V41_END)
+)
+_V41_FENCED_EXAMPLE = '```python\nfence = "```"\n' + _V41_ORPHAN + "\n   ```` \t\n"
+_V41_EXAMPLE_INVOKE = (
+    '<｜DSML｜ invoke name="write">'
+    '<｜DSML｜ parameter name="code" string="true">example</｜DSML｜ parameter>'
+    "</｜DSML｜ invoke>"
+)
+_V41_INDENTED_EXAMPLE = "Here is an example:\n\n    " + _V41_EXAMPLE_INVOKE
+_V41_TAB_INDENTED_EXAMPLE = "Here is an example:\n\n \t" + _V41_EXAMPLE_INVOKE
+_V41_INDENTED_BACKTICK = 'Here is an example:\n\n    fence = "`"\n    '
+_V41_LITERAL_INVOKE = '<｜DSML｜ invoke name="write"></｜DSML｜ invoke>'
+_V41_LITERAL_CLOSER = "before </｜DSML｜ calls> after"
+_V41_LINE_INVOKE = (
+    '<｜DSML｜ invoke name="write">\n'
+    '<｜DSML｜ parameter name="code" string="true">x</｜DSML｜ parameter>\n'
+    "</｜DSML｜ invoke>"
+)
+_V41_STRAY_BACKTICK = "Use ` to quote.\n \t\n"
+_V41_MULTILINE_CODE_SPAN = "Use `this example:\n" + _V41_EXAMPLE_INVOKE + "`."
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_content", "expected_calls"),
+    [
+        ("No changes.\n" + _V41_ORPHAN_CLOSERS + "\n\n", "No changes.\n", []),
+        (_V41_ORPHAN_CLOSERS.replace("\n", ""), "", []),
+        ("Before." + _V41_CLOSE + "\n\nAfter.", "Before.\n\nAfter.", []),
+        pytest.param(
+            _V41_LINE_INVOKE + "\n" + _V41_CLOSE,
+            "",
+            [{"code": "x"}],
+            id="newline-formatted-orphan",
+        ),
+        pytest.param(
+            _V41_LINE_INVOKE + "\n" + _V41_LINE_INVOKE + "\n" + _V41_CLOSE,
+            "",
+            [{"code": "x"}, {"code": "x"}],
+            id="successive-newline-formatted-orphans",
+        ),
+        pytest.param(
+            _V41_LINE_INVOKE + "\n\nNext paragraph.",
+            "\n\nNext paragraph.",
+            [{"code": "x"}],
+            id="prose-whitespace-after-orphan",
+        ),
+        pytest.param(
+            _V41_LINE_INVOKE
+            + "\n\n"
+            + _V41_LINE_INVOKE.replace('name="write"', 'name="unknown"'),
+            "\n\n" + _V41_LINE_INVOKE.replace('name="write"', 'name="unknown"'),
+            [{"code": "x"}],
+            id="preserves-whitespace-before-rejected-invoke",
+        ),
+        pytest.param(
+            _V41_LINE_INVOKE.replace('name="code"', 'name="code>fragment"'),
+            "",
+            [{"code>fragment": "x"}],
+            id="quoted-angle-bracket-in-header",
+        ),
+        pytest.param(
+            _V41_STRAY_BACKTICK + _V41_ORPHAN_CLOSERS + _V41_ORPHAN,
+            _V41_STRAY_BACKTICK,
+            [_V41_EXPECTED],
+            id="unmatched-backtick-ends-at-paragraph",
+        ),
+        (_V41_MULTILINE_CODE_SPAN, _V41_MULTILINE_CODE_SPAN, []),
+        ("Checking.\n" + _V41_ORPHAN + " Done.", "Checking.\n Done.", [_V41_EXPECTED]),
+        (_V41_ORPHAN.removesuffix(_V41_CLOSE), "", [_V41_EXPECTED]),
+        (
+            _V41_ORPHAN.replace(CODE, "a single `"),
+            "",
+            [{"code": "a single `", "line": 7}],
+        ),
+        (
+            _V41_WRAPPED + "Next.\n" + _V41_ORPHAN + _V41_WRAPPED,
+            "Next.\n",
+            [_V41_EXPECTED] * 3,
+        ),
+        (
+            _V41_ORPHAN.replace('name="write"', 'name="unknown"'),
+            _V41_ORPHAN.replace('name="write"', 'name="unknown"').removesuffix(
+                _V41_CLOSE
+            ),
+            [],
+        ),
+        (
+            _V41_ORPHAN.replace(">7</", ">bad JSON</"),
+            _V41_ORPHAN.replace(">7</", ">bad JSON</").removesuffix(_V41_CLOSE),
+            [],
+        ),
+        (_V41_CODE_SAMPLE, _V41_CODE_SAMPLE, []),
+        (_V41_PARTIAL_CODE_SAMPLE, _V41_PARTIAL_CODE_SAMPLE, []),
+        pytest.param(
+            _V41_INDENTED_EXAMPLE,
+            _V41_INDENTED_EXAMPLE,
+            [],
+            id="four-space-indented-example",
+        ),
+        pytest.param(
+            _V41_TAB_INDENTED_EXAMPLE,
+            _V41_TAB_INDENTED_EXAMPLE,
+            [],
+            id="tab-indented-example",
+        ),
+        pytest.param(
+            _V41_INDENTED_BACKTICK + _V41_EXAMPLE_INVOKE + "\n\n" + _V41_ORPHAN,
+            _V41_INDENTED_BACKTICK + _V41_EXAMPLE_INVOKE + "\n\n",
+            [_V41_EXPECTED],
+            id="real-invoke-after-indented-code",
+        ),
+        pytest.param(
+            _V41_FENCED_EXAMPLE,
+            _V41_FENCED_EXAMPLE,
+            [],
+            id="inline-backticks-in-fence",
+        ),
+        pytest.param(
+            _V41_FENCED_EXAMPLE + _V41_ORPHAN,
+            _V41_FENCED_EXAMPLE,
+            [_V41_EXPECTED],
+            id="real-invoke-after-fence",
+        ),
+        pytest.param(
+            "```xml\n" + _V41_WRAPPED + "\n" + _V41_ORPHAN + "\n```",
+            "```xml\n\n" + _V41_ORPHAN + "\n```",
+            [_V41_EXPECTED],
+            id="canonical-block-inside-fence-keeps-orphan-literal",
+        ),
+        pytest.param(
+            _V41_ORPHAN.replace(CODE, _V41_LITERAL_INVOKE) + _V41_ORPHAN,
+            "",
+            [{"code": _V41_LITERAL_INVOKE, "line": 7}, _V41_EXPECTED],
+            id="literal-invoke-inside-parameter",
+        ),
+        pytest.param(
+            _V41_ORPHAN.replace(CODE, _V41_LITERAL_CLOSER),
+            "",
+            [{"code": _V41_LITERAL_CLOSER, "line": 7}],
+            id="literal-wrapper-closer-inside-parameter",
+        ),
+        pytest.param(
+            _V41_START.removeprefix(_V41_OPEN) + _V41_LITERAL_INVOKE,
+            _V41_START.removeprefix(_V41_OPEN) + _V41_LITERAL_INVOKE,
+            [],
+            id="literal-invoke-inside-unclosed-parameter",
+        ),
+        (_V41_ORPHAN.removesuffix(_V41_END), _V41_ORPHAN.removesuffix(_V41_END), []),
+        (
+            _V41_ORPHAN.removesuffix(_V41_END) + _V41_WRAPPED,
+            _V41_ORPHAN.removesuffix(_V41_END),
+            [_V41_EXPECTED],
+        ),
+    ],
+)
+def test_deepseek_v41_recovers_orphan_dsml(text, expected_content, expected_calls):
+    _assert_deepseek_v41_response(text, expected_content, expected_calls)
+
+
+def _assert_deepseek_v41_response(
+    text, expected_content, expected_calls, *, tools=TOOLS
+):
+    model = ChatModelMixin()
+    model.tool_parser = TOOL_PARSERS["deepseek-v4.1"]()
+    model.reasoning_parser = None
+    completion = {
+        "choices": [{"text": text, "finish_reason": "stop"}],
+    }
+    choice = model._post_process_completion(None, "fixture", completion, tools=tools)[
+        "choices"
+    ][0]
+    finish_reason = "tool_calls" if expected_calls else "stop"
+    assert choice["finish_reason"] == finish_reason
+    assert choice["message"]["content"] == expected_content
+    assert [
+        json.loads(call["function"]["arguments"])
+        for call in choice["message"]["tool_calls"]
+    ] == expected_calls
+
+    for size in (1, 13, len(text)):
+        history, state, calls, contents = [""], {}, {}, []
+        for offset in range(0, len(text) + size, size):
+            part = text[offset : offset + size]
+            chunk = feed(
+                model, part, history, state, None if part else "stop", tools=tools
+            )
+            if chunk:
+                contents.append(chunk["choices"][0]["delta"]["content"])
+            for call in deltas(chunk):
+                calls.setdefault(call["index"], []).append(
+                    call["function"]["arguments"]
+                )
+        assert chunk["choices"][0]["finish_reason"] == finish_reason
+        assert "".join(contents) == expected_content
+        assert [json.loads("".join(args)) for args in calls.values()] == expected_calls
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    ("duplicate", "between", "trailing", "nan", "infinity", "unknown-type"),
+)
+def test_deepseek_v41_rejects_invalid_orphan_arguments(scenario):
+    parameter = '<｜DSML｜ parameter name="code" string="true">x</｜DSML｜ parameter>'
+    body = {
+        "duplicate": parameter * 2,
+        "between": parameter
+        + "stray"
+        + parameter.replace('name="code"', 'name="line"'),
+        "trailing": parameter + "stray",
+        "nan": parameter.replace('"true">x', '"false">NaN'),
+        "infinity": parameter.replace('"true">x', '"false">Infinity'),
+        "unknown-type": parameter.replace('string="true"', 'string="maybe"'),
+    }[scenario]
+    text = '<｜DSML｜ invoke name="write">' + body + "</｜DSML｜ invoke>"
+    _assert_deepseek_v41_response(text, text, [])
+
+
+def test_deepseek_v41_keeps_orphan_when_parameter_decoding_exhausts_recursion(
+    monkeypatch,
+):
+    def exceeds_recursion_limit(self, body, *, strict=False):
+        assert strict
+        raise RecursionError
+
+    monkeypatch.setattr(
+        TOOL_PARSERS["deepseek-v4.1"], "_parse_parameters", exceeds_recursion_limit
+    )
+    _assert_deepseek_v41_response(_V41_LINE_INVOKE, _V41_LINE_INVOKE, [])
+
+
+def test_deepseek_v41_keeps_orphan_dsml_when_tools_are_unset():
+    text = _V41_LINE_INVOKE + "\n" + _V41_ORPHAN_CLOSERS
+    _assert_deepseek_v41_response(text, text, [], tools=None)
+
+
+def test_deepseek_v41_unterminated_parameter_header_resumes_near_delta(monkeypatch):
+    model = ChatModelMixin()
+    parser = model.tool_parser = TOOL_PARSERS["deepseek-v4.1"]()
+    scan = parser._scan_parameter_header
+    scan_lengths = []
+
+    def measure(text, state, position, end):
+        scan_lengths.append(end - position)
+        return scan(text, state, position, end)
+
+    monkeypatch.setattr(parser, "_scan_parameter_header", measure)
+    history, state = [""], {}
+    prefix = '<｜DSML｜ invoke name="write"><｜DSML｜ parameter name="'
+    assert feed(model, prefix, history, state) is None
+    value = "0123456789abcdef"
+    for _ in range(1024):
+        assert feed(model, value, history, state) is None
+    final = feed(model, "", history, state, "stop")
+    assert not deltas(final)
+    assert final["choices"][0]["finish_reason"] == "stop"
+    assert final["choices"][0]["delta"]["content"] == prefix + value * 1024
+    assert len(scan_lengths) >= 1024
+    assert max(scan_lengths) <= len(value)
+
+
+def test_deepseek_v41_long_orphan_parameter_resumes_near_delta(monkeypatch):
+    model = ChatModelMixin()
+    parser = model.tool_parser = TOOL_PARSERS["deepseek-v4.1"]()
+    search = parser._find_invoke_boundary
+    scan_lengths = []
+
+    def measure(text, state, end):
+        if state.in_parameter:
+            scan_lengths.append(end - state.invoke_scan)
+        return search(text, state, end)
+
+    monkeypatch.setattr(parser, "_find_invoke_boundary", measure)
+    history, state = [""], {}
+    prefix = _V41_START.removeprefix(_V41_OPEN)
+    assert not deltas(feed(model, prefix, history, state))
+    value = "0123456789abcdef"
+    for _ in range(1024):
+        assert not deltas(feed(model, value, history, state))
+    (call,) = deltas(feed(model, _V41_END, history, state))
+    assert json.loads(call["function"]["arguments"]) == {
+        "code": value * 1024,
+        "line": 7,
+    }
+    assert len(scan_lengths) == 1025
+    overlap = len("</｜DSML｜ parameter>") - 1
+    assert max(scan_lengths) <= max(len(value), len(_V41_END)) + overlap
 
 
 @pytest.mark.parametrize(
@@ -521,11 +820,18 @@ def test_closed_rejected_frame_does_not_absorb_following_calls(parser_name):
         end = "\n" + chr(96) * 3
         rejected = feed(model, end, history, state)
         assert rejected["choices"][0]["delta"]["content"] == prefix + end
+        assert not deltas(rejected)
     else:
-        rejected = feed(
-            model, "<｜tool▁call▁end｜><｜tool▁calls▁end｜>", history, state
-        )
-    assert not deltas(rejected)
+        # The string is still open, so the call end tokens may belong to its
+        # value and cannot close the call yet. They are kept as part of that
+        # value (nothing leaks as content) and the call is rejected once the
+        # next call starts.
+        ambiguous = "<｜tool▁call▁end｜><｜tool▁calls▁end｜>"
+        held = feed(model, ambiguous, history, state)
+        assert not held["choices"][0]["delta"]["content"]
+        (held_call,) = deltas(held)
+        assert held_call["index"] == 0
+        assert held_call["function"]["arguments"] == ambiguous
 
     (later,) = deltas(feed(model, opening + value, history, state))
     assert later["index"] == 1
@@ -697,3 +1003,116 @@ def test_rejected_fence_does_not_match_identical_valid_sibling():
         feed(model, "", history, state, "stop")["choices"][0]["finish_reason"]
         == "length"
     )
+
+
+@pytest.mark.parametrize("size", (1, 17, 1000))
+def test_v31_call_end_token_inside_a_string_argument_keeps_one_call(size):
+    model = ChatModelMixin()
+    model.tool_parser = TOOL_PARSERS["deepseek-v3.1"]()
+    history, state = [""], {}
+    code = 'print("<｜tool▁call▁end｜><｜tool▁calls▁end｜>")'
+    arguments = json.dumps({"code": code, "line": 7}, ensure_ascii=False)
+    text = (
+        "<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>write<｜tool▁sep｜>"
+        + arguments
+        + "<｜tool▁call▁end｜><｜tool▁calls▁end｜>"
+    )
+    calls = []
+    for offset in range(0, len(text), size):
+        calls += deltas(feed(model, text[offset : offset + size], history, state))
+    assert {call["index"] for call in calls} == {0}
+    streamed = "".join(call["function"].get("arguments", "") for call in calls)
+    assert json.loads(streamed) == {"code": code, "line": 7}
+    last = feed(model, "", history, state, "stop")
+    assert last["choices"][0]["finish_reason"] == "tool_calls"
+
+
+# A literal call boundary inside a valid JSON string: the closing and opening
+# markers of the call, written in a code argument
+LITERAL_BOUNDARIES = {
+    "deepseek-v3.1": (
+        "escaped fixture <｜tool▁call▁end｜><｜tool▁calls▁end｜>"
+        "<｜tool▁call▁begin｜>example<｜tool▁sep｜> literal tail",
+        '<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>write<｜tool▁sep｜>{"code": ',
+        "}<｜tool▁call▁end｜><｜tool▁calls▁end｜>",
+    ),
+    **{
+        f"{name}{'' if dsml else '-plain'}": (
+            "escaped fixture "
+            f"</{tag}parameter></{tag}invoke></{tag}{wrapper}>"
+            f'<{tag}invoke name="example"> literal tail',
+            f'<{tag}{wrapper}><{tag}invoke name="write">'
+            f'<{tag}parameter name="code" string="false">',
+            f"</{tag}parameter></{tag}invoke></{tag}{wrapper}>",
+        )
+        for name, wrapper in (
+            ("deepseek-v3.2", "function_calls"),
+            ("deepseek-v4", "tool_calls"),
+        )
+        for dsml in (True, False)
+        for tag in ["｜DSML｜" if dsml else ""]
+    },
+}
+
+
+@pytest.mark.parametrize("parser_name", LITERAL_BOUNDARIES)
+@pytest.mark.parametrize("size", (1, 17, 1000))
+def test_literal_call_boundary_inside_a_json_string_keeps_one_call(parser_name, size):
+    model = ChatModelMixin()
+    model.tool_parser = TOOL_PARSERS[parser_name.removesuffix("-plain")]()
+    history, state = [""], {}
+    value, opening, closing = LITERAL_BOUNDARIES[parser_name]
+    text = "A " + opening + json.dumps(value, ensure_ascii=False) + closing + " B"
+    calls, content = [], ""
+    for offset in range(0, len(text), size):
+        chunk = feed(model, text[offset : offset + size], history, state)
+        calls += deltas(chunk)
+        if chunk:
+            content += chunk["choices"][0]["delta"].get("content") or ""
+    last = feed(model, "", history, state, "stop")
+    calls += deltas(last)
+    content += last["choices"][0]["delta"].get("content") or ""
+    assert content == "A  B"
+    assert {call["index"] for call in calls} == {0}
+    streamed = "".join(call["function"].get("arguments", "") for call in calls)
+    assert json.loads(streamed) == {"code": value}
+    assert last["choices"][0]["finish_reason"] == "tool_calls"
+
+
+ODD_QUOTE_VALUES = ('27" monitor', '{"city": "unfinished}')
+
+
+@pytest.mark.parametrize("parser_name", ["deepseek-v3.2", "deepseek-v4"])
+@pytest.mark.parametrize("size", (1, 3, 8, 17, 1000))
+@pytest.mark.parametrize("value", ODD_QUOTE_VALUES)
+@pytest.mark.parametrize("string_first", (False, True))
+def test_dsml_call_with_an_odd_quote_in_a_json_value_is_kept(
+    parser_name, size, value, string_first
+):
+    model = ChatModelMixin()
+    model.tool_parser = TOOL_PARSERS[parser_name]()
+    history, state = [""], {}
+    wrapper = "function_calls" if parser_name == "deepseek-v3.2" else "tool_calls"
+    broken = (
+        f'<｜DSML｜parameter name="code" string="false">{value}</｜DSML｜parameter>'
+    )
+    note = '<｜DSML｜parameter name="path" string="true">hello</｜DSML｜parameter>'
+    text = (
+        f'<｜DSML｜{wrapper}><｜DSML｜invoke name="write">'
+        + (note + broken if string_first else broken + note)
+        + f"</｜DSML｜invoke></｜DSML｜{wrapper}>"
+    )
+    calls, content = [], ""
+    for offset in range(0, len(text), size):
+        chunk = feed(model, text[offset : offset + size], history, state)
+        calls += deltas(chunk)
+        if chunk:
+            content += chunk["choices"][0]["delta"].get("content") or ""
+    last = feed(model, "", history, state, "stop")
+    calls += deltas(last)
+    content += last["choices"][0]["delta"].get("content") or ""
+    assert not content
+    assert {call["index"] for call in calls} == {0}
+    streamed = "".join(call["function"].get("arguments", "") for call in calls)
+    assert json.loads(streamed) == {"code": value, "path": "hello"}
+    assert last["choices"][0]["finish_reason"] == "tool_calls"

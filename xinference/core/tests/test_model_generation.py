@@ -6,6 +6,7 @@
 import asyncio
 import subprocess
 import sys
+from contextlib import AsyncExitStack
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -13,7 +14,7 @@ import pytest
 import xoscar as xo
 
 from ...api.restful_api import _release_model_stream
-from ..model import ModelActor, request_limit
+from ..model import ModelActor, ModelGenerationActor, request_limit
 from ..model_generation import ModelGenerationMixin, replace_model_generation
 
 
@@ -89,6 +90,199 @@ class ServingGeneration(ModelGenerationMixin, xo.StatelessActor):
                 yield f"{self.name}:{index}"
 
         return chunks()
+
+
+GAUGES = {}
+
+
+class GaugeGeneration(ServingGeneration):
+    """Run the real scheduler exporter with synthetic engine samples."""
+
+    def __init__(self, name, waiting, private):
+        super().__init__(name)
+        self.sample = {
+            "engine_index": 0,
+            "generation": 1,
+            "fresh": True,
+            "waiting": waiting,
+            "skipped_waiting": 0,
+            "running": 1,
+            "kv_cache_usage": 0.1,
+        }
+        self._model.scheduler_metrics = lambda: [dict(self.sample)]
+        self._model_state = "ready"
+        self._metrics_labels = {"model": "model-rep0"}
+        self._publishes_scheduler_metrics = (
+            ModelGenerationActor._publishes_scheduler_metrics
+            if private
+            else ModelActor._publishes_scheduler_metrics
+        )
+        self.write_gate = None
+
+    # Exercise the local exporter and cleanup even after this actor forwards
+    # inference requests.
+    _LOCAL_TEST_METHODS = {
+        "hold_writes",
+        "wait_for_held_write",
+        "release_writes",
+        "set_sample",
+        "export_once",
+        "stop_metrics",
+    }
+
+    async def __on_receive__(self, message):
+        if message[0] in self._LOCAL_TEST_METHODS:
+            return await xo.StatelessActor.__on_receive__(self, message)
+        return await super().__on_receive__(message)
+
+    __post_create__ = ModelActor.__post_create__
+
+    async def __pre_destroy__(self):
+        await self._stop_scheduler_metrics()
+
+    async def _handle_pending_requests(self):
+        pass
+
+    async def _get_worker_ref(self):
+        worker = await super()._get_worker_ref()
+        worker.record_vllm_scheduler_gauges = self.record_vllm_scheduler_gauges
+        return worker
+
+    async def record_vllm_scheduler_gauges(self, uid, address, pid, labels, values):
+        GAUGES[WAITING_GAUGE, labels["engine_index"]] = values["waiting"]
+        if self.write_gate is not None:
+            self.write_entered.set()
+            await self.write_gate.wait()
+
+    def hold_writes(self):
+        self.write_entered = asyncio.Event()
+        self.write_gate = asyncio.Event()
+
+    async def wait_for_held_write(self):
+        await self.write_entered.wait()
+
+    def release_writes(self):
+        self.write_gate.set()
+        self.write_gate = None
+
+    def set_sample(self, **values):
+        self.sample.update(values)
+
+    async def export_once(self):
+        await self._export_scheduler_metrics()
+
+    async def stop_metrics(self):
+        await self._stop_scheduler_metrics()
+
+    _report_scheduler_metrics = ModelActor._report_scheduler_metrics
+    get_scheduler_metrics = ModelActor.get_scheduler_metrics
+    _export_scheduler_metrics = ModelActor._export_scheduler_metrics
+    _set_scheduler_gauges = ModelActor._set_scheduler_gauges
+    _stop_scheduler_metrics = ModelActor._stop_scheduler_metrics
+
+
+async def _create_gauge_generation(stack, name, waiting, *, private=False):
+    pool = await stack.enter_async_context(
+        await xo.create_actor_pool("127.0.0.1", n_process=0)
+    )
+    return await xo.create_actor(
+        GaugeGeneration, name, waiting, private, uid=name, address=pool.external_address
+    )
+
+
+async def _wait_for_retirement(anchor):
+    await asyncio.wait_for(
+        anchor.wait_for_generation_retirement(anchor.address, anchor.uid), 3
+    )
+
+
+WAITING_GAUGE = "vllm_num_requests_waiting"
+
+
+@pytest.mark.asyncio
+async def test_public_actor_exports_the_serving_generations_gauges():
+    GAUGES.clear()
+    async with AsyncExitStack() as stack:
+        anchor = await _create_gauge_generation(stack, "anchor", 7)
+        target = await _create_gauge_generation(stack, "target", 5, private=True)
+        await anchor.export_once()
+        assert GAUGES[WAITING_GAUGE, "0"] == 7
+        await target.export_once()
+        assert GAUGES[WAITING_GAUGE, "0"] == 7
+
+        await anchor.commit_model_generation(target, "upgrade", True, "cache")
+        await _wait_for_retirement(anchor)
+        await anchor.set_sample(fresh=False, waiting=0, running=0)
+        await anchor.export_once()
+        assert GAUGES[WAITING_GAUGE, "0"] == 5
+
+        # A private actor has no series to clear when it stops.
+        await target.stop_metrics()
+        assert GAUGES[WAITING_GAUGE, "0"] == 5
+        await anchor.stop_metrics()
+        assert GAUGES[WAITING_GAUGE, "0"] == 0
+
+
+@pytest.mark.asyncio
+async def test_stalled_metrics_write_does_not_block_cutover_or_retirement():
+    GAUGES.clear()
+    async with AsyncExitStack() as stack:
+        anchor = await _create_gauge_generation(stack, "anchor", 7)
+        old = await _create_gauge_generation(stack, "old", 6, private=True)
+        new = await _create_gauge_generation(stack, "new", 5, private=True)
+        for operation, target in (("first", old), ("second", new)):
+            await anchor.hold_writes()
+            export = asyncio.create_task(anchor.export_once())
+            try:
+                await asyncio.wait_for(anchor.wait_for_held_write(), 3)
+                await asyncio.wait_for(
+                    anchor.commit_model_generation(target, operation, True, "cache"), 3
+                )
+                await _wait_for_retirement(anchor)
+                assert not export.done()
+            finally:
+                await anchor.release_writes()
+                await asyncio.wait_for(export, 3)
+            await anchor.export_once()
+
+        await old.export_once()
+        await old.stop_metrics()
+        assert GAUGES[WAITING_GAUGE, "0"] == 5
+        await anchor.stop_metrics()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replacement_index", [0, 1])
+async def test_rollback_clears_gauges_left_by_a_dead_generation(replacement_index):
+    GAUGES.clear()
+    async with AsyncExitStack() as stack:
+        anchor = await _create_gauge_generation(stack, "anchor", 7)
+        target = await _create_gauge_generation(stack, "target", 5, private=True)
+        stream = await anchor.chat(stream=True)
+        assert await stream.__anext__() == "anchor:0"
+        try:
+            await anchor.export_once()
+            await anchor.commit_model_generation(target, "upgrade", True, "cache")
+            await target.set_sample(engine_index=replacement_index)
+            await anchor.export_once()
+            index = str(replacement_index)
+            assert GAUGES[WAITING_GAUGE, index] == 5
+
+            await xo.destroy_actor(target)
+            assert (
+                await anchor.handle_generation_pool_exit(target.address) == "restored"
+            )
+            await _wait_for_retirement(anchor)
+            # A busy restored engine with a stale sample must not keep the
+            # dead replacement's value, even for a shared engine index.
+            await anchor.set_sample(fresh=False)
+            await anchor.export_once()
+            assert GAUGES[WAITING_GAUGE, index] == 0
+        finally:
+            await _release_model_stream(anchor, stream)
+            await stream.destroy()
+            stream._gc_destroy = False
+            await anchor.stop_metrics()
 
 
 @pytest.mark.asyncio

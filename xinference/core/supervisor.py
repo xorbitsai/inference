@@ -85,7 +85,14 @@ from ..model.utils import (
 )
 from ..types import PeftModelConfig
 from .autostart import ASSISTANT_AUTOSTART_HOLD_ENV, assistant_autostart_owner
-from .cache_metadata import get_model_version_infos, tag_model_type
+from .cache_metadata import (
+    cache_operation_lock,
+    call_typed_cache_tracker,
+    get_model_version_infos,
+    publish_registered_cache,
+    unregister_registered_cache,
+)
+from .cache_tracker import CacheDeletionTarget
 from .download_task_store import (
     ACTIVE_DOWNLOAD_STATUSES,
     RESUMABLE_DOWNLOAD_STATUSES,
@@ -93,12 +100,14 @@ from .download_task_store import (
 )
 from .exceptions import ModelNotReadyError
 from .launch_strategy import IdleFirstLaunchStrategy
+from .lifecycle import finish_before_cancelling
 from .metrics import record_metrics
 from .model_reload import ModelReloadMixin
 from .realtime.protocol import RealtimeError
 from .replica_config import (
     ReplicaConfig,
     normalize_replica_configs,
+    resolve_pd_block_size,
     validate_pd_replica_configs,
 )
 from .resource import GPUStatus, ResourceStatus
@@ -110,6 +119,7 @@ from .utils import (
     is_cpu_only_model,
     is_valid_model_uid,
     iter_replica_model_uid,
+    list_model_registrations_compat,
     log_async,
     log_sync,
     normalize_n_worker,
@@ -526,6 +536,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         self._manual_replica_drains: Dict[str, ManualReplicaDrain] = {}
         self._autostart_task: Optional[asyncio.Task] = None
         self._autostart_requested = False
+        # Entries that finished without a retry in the current autostart pass.
+        self._autostart_completed_uids: Set[str] = set()
+        self._autostart_retry_delays: List[float] = []
         self._autostart_lock = asyncio.Lock()
         self._autostart_store_lock = asyncio.Lock()
         self._autostart_wakeup_event = asyncio.Event()
@@ -1624,11 +1637,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     async def prepare_supervisor_activation(self):
         if self._supervisor_activation_prepared:
             return
-        # record model version
-        model_version_infos = get_model_version_infos()
-        await self._cache_tracker_ref.record_model_version(
-            model_version_infos, self.control_address
-        )
+        address = getattr(self, "_shared_worker_address", None) or self.control_address
+        async with cache_operation_lock(address):
+            await self._cache_tracker_ref.record_model_version(
+                get_model_version_infos(), address
+            )
         if getattr(self, "_supervisor_restored", False):
             self._upgrade_state.refresh_liveness()
 
@@ -1715,7 +1728,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             while True:
                 if next_delay:
                     await self._wait_for_autostart_wakeup(next_delay)
-                next_delay = await self._run_autostart_once()
+                try:
+                    next_delay = await self._run_autostart_once()
+                finally:
+                    self._autostart_completed_uids = set()
+                    self._autostart_retry_delays = []
                 if self._autostart_requested:
                     self._autostart_requested = False
                     next_delay = 0.0
@@ -1736,13 +1753,16 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             if not entries:
                 return None
             semaphore = asyncio.Semaphore(1)
-            retry_delays: List[float] = []
+            retry_delays = self._autostart_retry_delays
+            completed = self._autostart_completed_uids
 
             async def _run_entry(entry: Dict[str, Any]):
                 async with semaphore:
                     retry_delay = await self._autostart_one_model(entry)
                     if retry_delay is not None:
                         retry_delays.append(retry_delay)
+                    else:
+                        completed.add(entry["launch"]["model_uid"])
 
             await asyncio.gather(
                 *[
@@ -1759,7 +1779,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             return min(retry_delays) if retry_delays else None
 
     async def _load_autostart_entries(
-        self, username: Optional[str] = None, *, for_launch: bool = False
+        self,
+        username: Optional[str] = None,
+        *,
+        for_launch: bool = False,
+        include_suspended: bool = False,
     ) -> List[Dict[str, Any]]:
         from .assistant_settings import (
             assistant_default_reservations,
@@ -1796,7 +1820,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     and launch["model_uid"] == replacement[0]
                     and assistant_autostart_owner(launch, setup_id) == replacement[1]
                 ):
-                    continue
+                    if not include_suspended:
+                        continue
+                    entry["enabled"] = False
                 if for_launch and setup_id is not None:
                     entry["_assistant_setup_id"] = setup_id
                 entries.append(entry)
@@ -2064,7 +2090,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         entry = next(
             (
                 entry
-                for entry in await self._load_autostart_entries()
+                for entry in await self._load_autostart_entries(
+                    for_launch=True, include_suspended=True
+                )
                 if entry["launch"]["model_uid"] == model_uid
             ),
             None,
@@ -2072,18 +2100,50 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         if entry is None:
             return {"status": "unmanaged"}
         launch = entry["launch"]
+        instance_status = await self._get_autostart_model_status(model_uid)
         state = self._autostart_model_states.get(model_uid, {})
-        status = await self._get_autostart_model_status(model_uid)
+        phase = state.get("status")
+        task = self._autostart_task
+        checked = model_uid in self._autostart_completed_uids
+        pending = (
+            task is not None
+            and not task.done()
+            and (
+                self._autostart_requested
+                or bool(self._autostart_retry_delays)
+                or not checked
+            )
+        )
+        operation = self._initial_model_launches.get(model_uid)
+        if phase == "launching" and pending and entry["enabled"]:
+            status = "starting"
+        elif instance_status == LaunchStatus.READY.name:
+            status = "ready"
+        elif instance_status is not None or (
+            model_uid in self._model_uid_to_replica_info
+            and not (operation and operation.cleanup_pending)
+        ):
+            # An ERROR route can belong to worker recovery or to failed launch cleanup.
+            status = "starting"
+        elif not entry["enabled"]:
+            status = "unavailable"
+        elif phase == "error" and (
+            not pending or state["attempts"] >= entry["max_retries"]
+        ):
+            status = "error"
+        elif pending or phase == "waiting_worker":
+            status = "starting"
+        else:
+            status = "unavailable"
+        detail = state.get("last_error") or state.get("message")
+        if status == "unavailable" or (status == "starting" and phase == "active"):
+            detail = None
         return {
             "model_name": launch["model_name"],
             "size": launch.get("model_size_in_billions"),
             "context_window": launch.get("n_ctx"),
-            "status": (
-                "ready"
-                if status == LaunchStatus.READY.name
-                else "error" if state.get("status") == "error" else "starting"
-            ),
-            "detail": state.get("last_error") or state.get("message"),
+            "status": status,
+            "detail": detail,
         }
 
     async def list_assistant_reusable_models(
@@ -2107,6 +2167,19 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             for uid, status in zip(candidates, statuses)
             if status == LaunchStatus.READY.name
         }
+
+    async def can_launch_model_uid(self, model_uid: str) -> bool:
+        """Check if a fresh launch can claim the UID without recovering old routes."""
+        infos = await self._status_guard_ref.get_instance_info(model_uid=model_uid)
+        lock = self._model_replica_locks.get(model_uid)
+        drain = self._manual_replica_drains.get(model_uid)
+        return (
+            model_uid not in self._model_uid_to_replica_info
+            and model_uid not in self._initial_model_launches
+            and (lock is None or not lock.locked())
+            and (drain is None or not drain.reserves_uid)
+            and all(info.status == LaunchStatus.ERROR.name for info in infos)
+        )
 
     async def reconcile_assistant_default(
         self, model_uid: str, reuse_uid: Optional[str], setup_id: Optional[str]
@@ -2288,12 +2361,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             update_assistant_preferences,
         )
 
-        if not isinstance(model_uid, str) or not is_valid_model_uid(model_uid):
-            raise ValueError(
-                "The model UID is invalid. Please specify the model UID by "
-                "0 < length <= 100, not ending with the reserved replica "
-                "suffix '-rep<number>'."
-            )
+        # Look up the stored UID verbatim so legacy entries can be removed.
+        if not isinstance(model_uid, str) or not model_uid.strip():
+            raise ValueError("The model UID must be a non-empty string.")
 
         async with self._autostart_store_lock:
             if assistant_owner is None:
@@ -2877,7 +2947,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         from ..model.llm.cache_manager import LLMCacheManager
 
         instance_cnt = await self.get_instance_count(llm_family.model_name)
-        version_cnt = await self.get_model_version_count(llm_family.model_name)
+        version_cnt = await self.get_model_version_count(llm_family.model_name, "LLM")
 
         if self._has_inprocess_worker():
             # TODO: does not work when the supervisor and worker are running on separate nodes.
@@ -2901,7 +2971,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         from ..model.embedding.cache_manager import EmbeddingCacheManager
 
         instance_cnt = await self.get_instance_count(model_family.model_name)
-        version_cnt = await self.get_model_version_count(model_family.model_name)
+        version_cnt = await self.get_model_version_count(
+            model_family.model_name, "embedding"
+        )
 
         if self._has_inprocess_worker():
             _family = model_family.copy()
@@ -2928,7 +3000,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         from ..model.rerank.cache_manager import RerankCacheManager
 
         instance_cnt = await self.get_instance_count(model_family.model_name)
-        version_cnt = await self.get_model_version_count(model_family.model_name)
+        version_cnt = await self.get_model_version_count(
+            model_family.model_name, "rerank"
+        )
 
         if self._has_inprocess_worker():
             _family = model_family.copy()
@@ -2955,7 +3029,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         from ..model.image.core import get_image_registration_specs
 
         instance_cnt = await self.get_instance_count(model_family.model_name)
-        version_cnt = await self.get_model_version_count(model_family.model_name)
+        version_cnt = await self.get_model_version_count(
+            model_family.model_name, "image"
+        )
 
         if self._has_inprocess_worker():
             # TODO: does not work when the supervisor and worker are running on separate nodes.
@@ -2980,7 +3056,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         from ..model.cache_manager import CacheManager
 
         instance_cnt = await self.get_instance_count(model_family.model_name)
-        version_cnt = await self.get_model_version_count(model_family.model_name)
+        version_cnt = await self.get_model_version_count(
+            model_family.model_name, "audio"
+        )
 
         if self._has_inprocess_worker():
             # TODO: does not work when the supervisor and worker are running on separate nodes.
@@ -3015,7 +3093,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         from ..model.video.cache_manager import VideoCacheManager
 
         instance_cnt = await self.get_instance_count(model_family.model_name)
-        version_cnt = await self.get_model_version_count(model_family.model_name)
+        version_cnt = await self.get_model_version_count(
+            model_family.model_name, "video"
+        )
 
         if self._has_inprocess_worker():
             # TODO: does not work when the supervisor and worker are running on separate nodes.
@@ -3048,7 +3128,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         self, model_spec: "FlexibleModelSpec", is_builtin: bool
     ) -> Dict[str, Any]:
         instance_cnt = await self.get_instance_count(model_spec.model_name)
-        version_cnt = await self.get_model_version_count(model_spec.model_name)
+        version_cnt = await self.get_model_version_count(
+            model_spec.model_name, "flexible"
+        )
 
         if self._has_inprocess_worker():
             res = {
@@ -3067,7 +3149,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
     @log_async(logger=logger)
     async def list_model_registrations(
-        self, model_type: str, detailed: bool = False
+        self, model_type: str, detailed: bool = False, is_builtin: Optional[bool] = None
     ) -> List[Dict[str, Any]]:
         def sort_helper(item):
             assert isinstance(item["model_name"], str)
@@ -3080,7 +3162,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         workers = list(self._worker_address_to_worker.values())
         results: List[List[Dict[str, Any]]] = await asyncio.gather(
             *[
-                worker.list_model_registrations(model_type, detailed)
+                list_model_registrations_compat(
+                    worker, model_type, detailed=detailed, is_builtin=is_builtin
+                )
                 for worker in workers
             ]
         )
@@ -3254,7 +3338,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             (
                 model_spec_cls,
                 register_fn,
-                unregister_fn,
+                _,
                 generate_fn,
             ) = self._custom_register_type_to_cls[model_type]
 
@@ -3302,42 +3386,46 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 await target_ip_worker_ref.register_model(model_type, model, persist)
                 return
 
-            try:
-                register_fn(model_spec, persist)
-            except ValueError as e:
-                raise e
-            except Exception as e:
-                unregister_fn(model_spec.model_name, raise_error=False)
-                raise e
-
-            # cache sync is an auxiliary feature; failure must not roll back
-            # the already-successful register_fn. Guard against _cache_tracker_ref
-            # being None (defensive).
-            try:
-                if self._cache_tracker_ref is not None:
-                    await self._cache_tracker_ref.record_model_version(
-                        tag_model_type(generate_fn(model_spec), model_type),
-                        self.control_address,
+            address = (
+                getattr(self, "_shared_worker_address", None) or self.control_address
+            )
+            async with cache_operation_lock(address):
+                try:
+                    register_fn(model_spec, persist)
+                    await publish_registered_cache(
+                        self._cache_tracker_ref,
+                        address,
+                        model_type,
+                        model_spec,
+                        generate_fn,
                     )
-            except Exception:
-                logger.warning(
-                    "Failed to record model version for %s after registration; "
-                    "cache management may be degraded",
-                    model_spec.model_name,
-                    exc_info=True,
-                )
+                except (Exception, asyncio.CancelledError):
+                    await finish_before_cancelling(
+                        unregister_registered_cache(
+                            self._cache_tracker_ref,
+                            address,
+                            self._custom_register_type_to_cls,
+                            model_type,
+                            model_spec.model_name,
+                            expected_spec=model_spec,
+                        )
+                    )
+                    raise
 
-            # _sync_register_model propagates to all workers. If it fails, the
-            # model will not be registered on the workers, so we must roll back
-            # the supervisor-local registration and propagate the error to keep
-            # the cluster state consistent.
             try:
                 await self._sync_register_model(
                     model_type, model, persist, model_spec.model_name
                 )
-            except Exception as e:
-                unregister_fn(model_spec.model_name, raise_error=False)
-                raise e
+            except (Exception, asyncio.CancelledError):
+                await finish_before_cancelling(
+                    SupervisorActor._unregister_local_model(
+                        self,
+                        model_type,
+                        model_spec.model_name,
+                        expected_spec=model_spec,
+                    )
+                )
+                raise
         else:
             raise ValueError(f"Unsupported model type: {model_type}")
 
@@ -3354,10 +3442,42 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     async def _sync_register_model(
         self, model_type: str, model: str, persist: bool, model_name: str
     ):
+        registration_id = uuid.uuid4().hex
+        attempted: List[Tuple[xo.ActorRefType["WorkerActor"], Optional[str]]] = []
+
+        async def register(worker):
+            attempted.append((worker, registration_id))
+            try:
+                await worker.register_model(
+                    model_type, model, persist, registration_id=registration_id
+                )
+            except TypeError as exc:
+                if "unexpected keyword argument 'registration_id'" not in str(exc):
+                    raise
+                attempted.pop()
+                await worker.register_model(model_type, model, persist)
+                attempted.append((worker, None))
+
+        async def rollback():
+            for worker, attempt in attempted:
+                try:
+                    if attempt is None:
+                        await worker.unregister_model(model_type, model_name)
+                    else:
+                        await worker.unregister_model(
+                            model_type, model_name, registration_id=attempt
+                        )
+                except Exception:
+                    logger.warning(
+                        "Could not roll back registration for %s",
+                        model_name,
+                        exc_info=True,
+                    )
+
         logger.info(f"begin sync model: {model_name} to worker")
         try:
             # Sync model to all workers.
-            for name, worker in self._worker_address_to_worker.items():
+            for name, worker in list(self._worker_address_to_worker.items()):
                 logger.info(f"sync model: {model_name} to {name}")
                 if self._shares_model_registry(name):
                     # Ignore: when worker and supervisor at the same node.
@@ -3365,28 +3485,37 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         f"ignore sync model: {model_name} to {name} for same node"
                     )
                 else:
-                    await worker.register_model(model_type, model, persist)
+                    await finish_before_cancelling(register(worker))
                     logger.info(f"success sync model: {model_name} to {name}")
-        except Exception as e:
-            # If sync fails, unregister the model in all workers.
-            for name, worker in self._worker_address_to_worker.items():
-                logger.warning(f"ready to unregister model for {name}")
-                await worker.unregister_model(model_type, model_name)
-                logger.warning(f"finish unregister model: {model} for {name}")
-            raise e
+        except (Exception, asyncio.CancelledError):
+            await finish_before_cancelling(rollback())
+            raise
+
+    async def _unregister_local_model(
+        self, model_type: str, model_name: str, *, expected_spec: Any = None
+    ) -> None:
+        address = getattr(self, "_shared_worker_address", None) or self.control_address
+        async with cache_operation_lock(address):
+            await unregister_registered_cache(
+                self._cache_tracker_ref,
+                address,
+                self._custom_register_type_to_cls,
+                model_type,
+                model_name,
+                expected_spec=expected_spec,
+            )
 
     @log_async(logger=logger)
     @shared_registry_operation
     async def unregister_model(self, model_type: str, model_name: str):
         if model_type in self._custom_register_type_to_cls:
-            _, _, unregister_fn, _ = self._custom_register_type_to_cls[model_type]
-            unregister_fn(model_name, False)
-
             for address, worker in self._worker_address_to_worker.items():
                 if not self._shares_model_registry(address):
                     await worker.unregister_model(model_type, model_name)
 
-            await self._cache_tracker_ref.unregister_model_version(model_name)
+            await finish_before_cancelling(
+                SupervisorActor._unregister_local_model(self, model_type, model_name)
+            )
         else:
             raise ValueError(f"Unsupported model type: {model_type}")
 
@@ -3448,10 +3577,86 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         return f"{model_name}-{gen_random_string(8)}"
 
     async def get_model_versions(self, model_type: str, model_name: str) -> List[Dict]:
-        return await self._cache_tracker_ref.get_model_versions(model_name)
+        return await call_typed_cache_tracker(
+            self._cache_tracker_ref.get_model_versions, model_name, model_type
+        )
 
-    async def get_model_version_count(self, model_name: str) -> int:
-        return await self._cache_tracker_ref.get_model_version_count(model_name)
+    async def get_model_version_count(
+        self, model_name: str, model_type: Optional[str] = None
+    ) -> int:
+        return await call_typed_cache_tracker(
+            self._cache_tracker_ref.get_model_version_count, model_name, model_type
+        )
+
+    async def _resolve_decision_version_workers(
+        self, model_version: str, *, pinned: Optional[Set[str]] = None
+    ) -> Tuple[Tuple, List[str]]:
+        """Return the parsed version and the worker addresses that can launch it."""
+        from ..model.decision.core import BUILTIN_DECISION_MODELS
+
+        try:
+            local = parse_model_version(model_version, "decision")
+        except ValueError:
+            if not isinstance(model_version, str) or not model_version:
+                raise
+            local = ()
+
+        async def resolve(worker: xo.ActorRefType["WorkerActor"]) -> Tuple:
+            if self._shares_model_registry(worker.address):
+                return local
+            if local and local[0] in BUILTIN_DECISION_MODELS:
+                # Built-in sources only need hub forwarding on older workers.
+                family = await worker.get_model_registration("decision", local[0])
+                if family and any(
+                    spec.cache_name == model_version for spec in family.model_specs
+                ):
+                    return local
+                return ()
+            return await worker.resolve_decision_model_version(model_version)
+
+        workers = {
+            address: worker
+            for address, worker in self._worker_address_to_worker.items()
+            if not pinned or address in pinned
+        }
+        lookups = asyncio.gather(
+            *(
+                xo.wait_for(resolve(worker), _WORKER_METADATA_RPC_TIMEOUT)
+                for worker in workers.values()
+            ),
+            return_exceptions=True,
+        )
+        # Let each xo.wait_for cancel its own RPC if the caller goes away.
+        results = await asyncio.shield(lookups)
+        matches: Dict[str, Tuple] = {}
+        unresolved: Dict[str, BaseException] = {}
+        for (address, worker), result in zip(workers.items(), results):
+            if self._worker_address_to_worker.get(address) is not worker:
+                unresolved[address] = RuntimeError("Worker registration changed.")
+            elif isinstance(result, tuple) and result:
+                matches[address] = result
+            elif isinstance(result, BaseException) and not isinstance(
+                result, ValueError
+            ):
+                unresolved[address] = result
+        if unresolved and (pinned or not matches):
+            raise RuntimeError(
+                f"Could not resolve Decision model version on {', '.join(unresolved)}."
+            ) from next(iter(unresolved.values()))
+        parsed = next(iter(matches.values()), ())
+        if any(result != parsed for result in matches.values()):
+            raise ValueError(f"Decision model version {model_version!r} is ambiguous.")
+        if not matches and (
+            not pinned or pinned.issuperset(self._worker_address_to_worker)
+        ):
+            raise ValueError(
+                f"Decision model version {model_version!r} is not registered."
+            )
+        if pinned and pinned.difference(matches):
+            raise ValueError(
+                f"Each selected worker must have Decision model version {model_version!r}."
+            )
+        return parsed, list(matches)
 
     @log_async(logger=logger)
     async def launch_model_by_version(
@@ -3468,22 +3673,60 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     ):
         from ..model.image.minimax_h3 import (
             MINIMAX_H3_IMAGE_NAME,
-            MINIMAX_H3_IMAGE_VLLM_CACHE,
+            get_native_cache_name,
+            parse_native_cache_version,
         )
 
         parse_results: Tuple
-        if model_type == "image" and model_version == MINIMAX_H3_IMAGE_VLLM_CACHE:
-            if model_engine is not None and model_engine.lower() != "vllm":
-                raise ValueError(f"{model_version} requires the vLLM engine")
-            model_engine = "vLLM"
+        kwargs: Dict[str, Any] = {}
+        native_image_version = (
+            parse_native_cache_version(model_version) if model_type == "image" else None
+        )
+        if native_image_version is not None:
+            native_image_engine, hub = native_image_version
+            if (
+                model_engine is not None
+                and model_engine.lower() != native_image_engine.lower()
+            ):
+                raise ValueError(
+                    f"{model_version} requires the {native_image_engine} engine"
+                )
+            model_engine = native_image_engine
             parse_results = (MINIMAX_H3_IMAGE_NAME,)
+            if hub:
+                from ..model.image.core import match_diffusion
+
+                family = match_diffusion(MINIMAX_H3_IMAGE_NAME, hub)
+                if model_version != get_native_cache_name(
+                    family, model_version.partition("--")[0]
+                ):
+                    raise ValueError(
+                        f"Invalid MiniMax-H3-Image model version: {model_version}"
+                    )
+                kwargs["download_hub"] = hub
+        elif (
+            model_type == "decision"
+            and self._worker_address_to_worker
+            and not self._has_inprocess_worker()
+        ):
+            pinned = (
+                {device.worker_ip for cfg in replica_config for device in cfg.devices}
+                if replica_config and not self.is_local_deployment()
+                else None
+            )
+            parse_results, worker_addresses = (
+                await self._resolve_decision_version_workers(
+                    model_version, pinned=pinned
+                )
+            )
+            if replica_config is None:
+                kwargs["worker_ip"] = ",".join(worker_addresses)
         else:
             parse_results = parse_model_version(model_version, model_type)
 
         model_name = parse_results[0]
         quantization = parse_results[3] if model_type == "LLM" else None
         model_format = parse_results[2] if model_type == "LLM" else None
-        kwargs: Dict[str, Any] = {}
         if model_type == "image" and len(parse_results) >= 3:
             from ..model.image.core import resolve_image_model_engine
 
@@ -3519,8 +3762,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         if model_type == "3d":
             kwargs["download_hub"] = parse_results[1]
         if model_type == "decision":
-            model_format = parse_results[1]
-            quantization = parse_results[2]
+            model_format, quantization = parse_results[1:3]
+            kwargs["download_hub"] = (
+                parse_results[3] if len(parse_results) == 4 else "huggingface"
+            )
+            kwargs["_xinference_decision_version"] = model_version
         if autoscaling is not None:
             kwargs["autoscaling"] = autoscaling
         return await self.launch_builtin_model(
@@ -3881,7 +4127,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         if not is_valid_model_uid(cache_uid):
             raise ValueError(
                 "The cache UID is invalid. Please specify a non-empty UID with "
-                "at most 100 characters and no reserved replica suffix."
+                "at most 100 characters and no reserved replica suffix. "
+                "The cache UID cannot be '.' or '..'."
             )
 
         is_local_deployment = self.is_local_deployment()
@@ -4054,6 +4301,20 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             raise ValueError(
                 "Internal autoscaling settings are reserved for replica recovery"
             )
+        kwargs.pop("_xinference_minimax_legacy_cache", None)
+        if model_type == "image" and model_version and download_hub in (None, "auto"):
+            from ..model.image.minimax_h3 import (
+                MINIMAX_H3_IMAGE_NAME,
+                MINIMAX_H3_IMAGE_NATIVE_CACHE_ENGINES,
+            )
+
+            if (
+                model_name == MINIMAX_H3_IMAGE_NAME
+                and model_version in MINIMAX_H3_IMAGE_NATIVE_CACHE_ENGINES
+            ):
+                # An unscoped version request may reuse a verified old snapshot
+                # from a different hub than the worker's default.
+                kwargs["_xinference_minimax_legacy_cache"] = True
         n_worker = normalize_n_worker(n_worker)
         cpu_only = is_cpu_only_model(model_type, model_name)
         if cpu_only:
@@ -4212,15 +4473,18 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 **kwargs,
             )
 
-        is_local_deployment = self.is_local_deployment()
+        # A version lookup supplies the exact workers eligible for dispatch.
+        ignore_worker_ip = self.is_local_deployment() and not (
+            model_type == "decision" and kwargs.get("_xinference_decision_version")
+        )
         target_worker_refs = (
             []
-            if worker_ip is None or is_local_deployment
+            if worker_ip is None or ignore_worker_ip
             else self._get_worker_refs_by_ip(worker_ip)
         )
-        if worker_ip is not None and not is_local_deployment and not target_worker_refs:
+        if worker_ip is not None and not ignore_worker_ip and not target_worker_refs:
             raise ValueError(f"Worker ip address {worker_ip} is not in the cluster.")
-        if worker_ip is not None and is_local_deployment:
+        if worker_ip is not None and ignore_worker_ip:
             logger.warning(
                 f"You specified the worker ip: {worker_ip} in local mode, "
                 f"xinference will ignore this option."
@@ -4251,7 +4515,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             raise ValueError(
                 "The model UID is invalid. Please specify the model UID by "
                 "0 < length <= 100, not ending with the reserved replica "
-                "suffix '-rep<number>'."
+                "suffix '-rep<number>', and not equal to '.' or '..'."
             )
         service_address = None
 
@@ -4297,6 +4561,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             (cfg.model_engine or model_engine or "").lower()
             for cfg in replica_config or []
         ]
+        vllm_pd = pd_enabled and set(replica_engines) == {"vllm"}
+        if vllm_pd:
+            assert replica_config is not None
+            resolve_pd_block_size(replica_config, kwargs)
         heterogeneous_pd = pd_enabled and len(set(replica_engines)) > 1
         heterogeneous_cache = not pd_enabled and len(set(replica_engines)) > 1
         if heterogeneous_cache and (n_worker != 1 or transport_backend != "xavier"):
@@ -4697,6 +4965,13 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 cfg = replica_config[rank - 1]
                 replica_engine = cfg.model_engine or model_engine
                 replica_kwargs.update(cfg.engine_config)
+                if vllm_pd:
+                    # Role overrides may contain null, so apply the shared
+                    # size after merging them.
+                    if "block_size" in kwargs:
+                        replica_kwargs["block_size"] = kwargs["block_size"]
+                    else:
+                        replica_kwargs.pop("block_size", None)
                 replica_path = replica_kwargs.pop("model_path", model_path)
                 replica_format = replica_kwargs.pop("model_format", model_format)
             if heterogeneous_cache:
@@ -5544,7 +5819,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             raise ValueError(
                 "The model UID is invalid. Please specify the model UID by "
                 "0 < length <= 100, not ending with the reserved replica "
-                "suffix '-rep<number>'."
+                "suffix '-rep<number>', and not equal to '.' or '..'."
             )
 
         if request_limits is not None and request_limits < 0:
@@ -6631,6 +6906,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 await self._reject_stale_launch_delete(model_uid)
             if assistant_setup_id is not None:
                 replica_info = self._model_uid_to_replica_info.get(model_uid)
+                if replica_info is None:
+                    return False
                 replicas = list(self._iter_active_replica_model_uids(model_uid))
                 if not replicas or self._initial_model_launches.get(model_uid):
                     return False
@@ -6753,12 +7030,25 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         return len(total - occupied) >= n_gpu
 
     async def _select_worker_for_scale_up(
-        self, n_gpu: Optional[Union[int, str]]
+        self,
+        n_gpu: Optional[Union[int, str]],
+        *,
+        decision_version: Optional[str] = None,
     ) -> Tuple[xo.ActorRefType["WorkerActor"], Optional[List[int]]]:
         """Select a scale-up target using launch-time load/GPU snapshots."""
         from ..extensions import get_extensions
 
-        workers = list(self._worker_address_to_worker.values())
+        if decision_version:
+            _, worker_addresses = await self._resolve_decision_version_workers(
+                decision_version
+            )
+            workers = [
+                self._worker_address_to_worker[address]
+                for address in worker_addresses
+                if address in self._worker_address_to_worker
+            ]
+        else:
+            workers = list(self._worker_address_to_worker.values())
         if not workers:
             raise RuntimeError("No available worker found")
 
@@ -6979,6 +7269,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
         # ---- 6. Resolve target worker / GPU --------------------------------------
         model_name = launch_args.get("model_name", "")
+        decision_version = (
+            launch_args.get("_xinference_decision_version")
+            if len(self._worker_address_to_worker) > 1
+            and (launch_args.get("model_type") or "").lower() == "decision"
+            else None
+        )
         cpu_only = is_cpu_only_model(launch_args.get("model_type"), model_name)
         if cpu_only:
             validate_cpu_only_placement(
@@ -7002,6 +7298,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             )
             target_worker_ref, target_gpu_idx, target_n_gpu = _resolved_targets[0]
             replica_uid_label = _replica_uid_map.get(0)
+            if decision_version:
+                await self._resolve_decision_version_workers(
+                    decision_version, pinned={target_worker_ref.address}
+                )
         else:
             replica_uid_label = default_replica_uid
             target_n_gpu = (
@@ -7020,7 +7320,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 # discarding those stale worker-local indexes.
                 target_n_gpu = len(cached_gpu_idx)
             target_worker_ref, target_gpu_idx = await self._select_worker_for_scale_up(
-                target_n_gpu
+                target_n_gpu, decision_version=decision_version
             )
 
         # The placement/API layer uses 0 to express an explicit CPU choice,
@@ -9221,7 +9521,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         self,
         model_uid: str,
         request_id: str,
-        block_duration: int = XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
+        block_duration: float = XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
     ) -> Dict:
         from ..model.scheduler.core import AbortRequestMessage
 
@@ -9956,9 +10256,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             # Only update timestamp, not status
             self._worker_status[worker_address].update_time = time.time()
 
-    async def list_deletable_models(
+    async def _preflight_cache_deletion(
         self, model_version: str, worker_ip: Optional[str] = None
-    ) -> List[str]:
+    ) -> List[Tuple[xo.ActorRefType["WorkerActor"], CacheDeletionTarget, List[str]]]:
         target_ip_worker_ref = (
             self._get_worker_ref_by_ip(worker_ip) if worker_ip is not None else None
         )
@@ -9969,41 +10269,56 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         ):
             raise ValueError(f"Worker ip address {worker_ip} is not in the cluster.")
 
-        ret = []
-        if target_ip_worker_ref:
-            ret = await target_ip_worker_ref.list_deletable_models(
-                model_version=model_version,
+        workers = {
+            address: worker
+            for address, worker in self._worker_address_to_worker.items()
+            if target_ip_worker_ref is None or worker is target_ip_worker_ref
+        }
+        try:
+            targets = await self._cache_tracker_ref.get_deletion_targets(
+                model_version, list(workers)
             )
-            return ret
+        except AttributeError as exc:
+            if "has no attribute 'get_deletion_targets'" not in str(exc):
+                raise
+            raise ValueError(
+                "The cache tracker cannot verify cache ownership."
+            ) from exc
+        selected = []
+        for address, target in targets.items():
+            worker = workers[address]
+            try:
+                paths = await worker.list_deletable_models(
+                    model_version, expected_target=target
+                )
+            except TypeError as exc:
+                if "unexpected keyword argument 'expected_target'" not in str(exc):
+                    raise
+                raise ValueError(
+                    f"Worker {address} cannot verify cache ownership."
+                ) from exc
+            selected.append((worker, target, paths))
+        return selected
 
-        for worker in self._worker_address_to_worker.values():
-            path = await worker.list_deletable_models(model_version=model_version)
-            ret.extend(path)
-        return ret
+    async def list_deletable_models(
+        self, model_version: str, worker_ip: Optional[str] = None
+    ) -> List[str]:
+        selected = await SupervisorActor._preflight_cache_deletion(
+            self, model_version, worker_ip
+        )
+        return [path for _, _, paths in selected for path in paths]
 
     async def confirm_and_remove_model(
         self, model_version: str, worker_ip: Optional[str] = None
     ) -> bool:
-        target_ip_worker_ref = (
-            self._get_worker_ref_by_ip(worker_ip) if worker_ip is not None else None
+        selected = await SupervisorActor._preflight_cache_deletion(
+            self, model_version, worker_ip
         )
-        if (
-            worker_ip is not None
-            and not self.is_local_deployment()
-            and target_ip_worker_ref is None
-        ):
-            raise ValueError(f"Worker ip address {worker_ip} is not in the cluster.")
-
-        if target_ip_worker_ref:
-            ret = await target_ip_worker_ref.confirm_and_remove_model(
-                model_version=model_version,
-            )
-            return ret
         ret = True
-        for worker in self._worker_address_to_worker.values():
+        for worker, target, _ in selected:
             # Await every worker: a failure on one must not skip the rest.
             removed = await worker.confirm_and_remove_model(
-                model_version=model_version,
+                model_version=model_version, expected_target=target
             )
             ret = ret and removed
         return ret

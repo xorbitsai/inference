@@ -1,4 +1,16 @@
 const en = {
+  cloudModelApi: {
+    menu: 'Model API',
+    action: 'Use Cloud API',
+    linkLabel: 'Use {{model}} on Xinference Cloud (opens in a new tab)',
+    dialogTitle: 'Use Xinference Cloud',
+    description: 'Use this model via Model API without deploying it.',
+    noRecommendation: 'No matching deployment configuration found. Use this model via Cloud API.',
+  },
+  openSource: {
+    support: 'Support open source',
+    starProject: 'Star {{project}} on GitHub (opens in a new tab)',
+  },
   benchmarks: {
     charts: {
       title: 'Performance curves',
@@ -77,7 +89,6 @@ const en = {
     systemSettings: 'System Settings',
     auditCenter: 'Audit Center',
     xagent: 'Xagent Platform',
-    contactUs: 'Contact Us',
     documentation: 'Documentation',
     website: 'Official Website',
   },
@@ -565,6 +576,18 @@ const en = {
     emptyFile: 'The uploaded file cannot be empty.',
   },
   launchModel: {
+    tabs: {
+      llm: 'Large Language',
+      embedding: 'Embedding',
+      rerank: 'Rerank',
+      decision: 'Decision',
+      image: 'Image',
+      audio: 'Audio',
+      video: 'Video',
+      world: 'World',
+      threeD: '3D',
+      custom: 'Custom',
+    },
     runtimePrecision: 'Runtime precision',
     runtimePrecisionDefault: 'Engine default ({{precision}})',
     runtimePrecisionCustom: 'Advanced configuration',
@@ -2135,6 +2158,10 @@ const en = {
   assistant: {
     setupNoModel: 'Launch a language model with tool calling, then refresh this page.',
     setupLaunchModel: 'Launch model',
+    setupChooseOtherModel: 'Choose another model',
+    setupLoadDefaultModel: 'Load default model',
+    setupLoadDefaultFailed: 'Could not load the default assistant model.',
+    setupModelRefreshFailed: 'The model started. Refresh the model list to continue.',
     setupXagentUrl: 'Xagent API URL',
     setupWidgetUrl: 'Widget URL for the browser (optional)',
     setupXinferenceUrl: 'Xinference URL reachable by Xagent',
@@ -2147,6 +2174,7 @@ const en = {
     settingsTitle: 'AI Assistant',
     settingsEnable: 'Enable assistant',
     settingsModel: 'Assistant model',
+    settingsReloadModel: 'Reload model',
     settingsRefresh: 'Refresh status',
     settingsLoadFailed: 'Could not read assistant settings.',
     settingsSaveFailed: 'Could not save assistant settings.',

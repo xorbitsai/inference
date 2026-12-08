@@ -87,7 +87,7 @@ beforeEach(() => {
   initial = { status: 'idle', stage: 'queued' };
   final = { status: 'ready' };
   request.get = async <T,>(url: string) => {
-    if (url.endsWith('/config'))
+    if (url.split('?')[0].endsWith('/config'))
       return {
         enabled,
         can_upgrade_environment: canUpgradeEnvironment,
@@ -164,7 +164,7 @@ it('submits typed changed fields and follows the asynchronous reload', async () 
   await act(async () => applyButton().click());
   assert.deepEqual(posts, [
     {
-      url: '/v1/models/model%2Fname/reload',
+      url: '/v1/model-instances/reload?model_uid=model%2Fname',
       body: { model_config: { max_num_seqs: 32, enforce_eager: true } },
     },
   ]);
@@ -437,7 +437,7 @@ for (const changeAnotherField of [false, true]) {
       release = resolve;
     });
     request.get = async <T,>(url: string) => {
-      if (url.endsWith('/config')) {
+      if (url.split('?')[0].endsWith('/config')) {
         configReads++;
         await pending;
       }
@@ -513,7 +513,7 @@ it('keeps submission disabled if partial-result metadata cannot be refreshed', a
   await render();
   const get = request.get;
   request.get = async <T,>(url: string) => {
-    if (url.endsWith('/config')) throw new Error('configuration unavailable');
+    if (url.split('?')[0].endsWith('/config')) throw new Error('configuration unavailable');
     return get<T>(url);
   };
   await act(async () => {

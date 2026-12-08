@@ -61,6 +61,7 @@ from ..context_length import ContextLengthExceeded
 from ..core import LLM, chat_context_var
 from ..llm_family import LLMFamilyV2, LLMSpecV1
 from ..media import validate_messages_media
+from ..qwen4 import QWEN4_MOE_ARCHITECTURE, qwen4_chat_context, qwen4_prompt_ids
 from ..tool_controls import (
     convert_forced_completion,
     is_forced_tool_choice,
@@ -76,6 +77,7 @@ from ..utils import (
     CHAT_TEMPLATE_TOOL_PARSER_GROUPS,
     MULTIMODAL_CHAT_TEMPLATE_TOOL_PARSER_GROUPS,
     ChatModelMixin,
+    _decode_image,
     continuous_usage_requested,
     generate_completion_chunk,
     get_context_length_from_config,
@@ -1130,18 +1132,28 @@ class MLXModel(LLM, ChatModelMixin):
         self, config: Optional[Union[MLXGenerateConfig, Dict]], anthropic: bool = False
     ) -> Tuple[bool, MLXGenerateConfig]:
         config = cast(MLXGenerateConfig, dict(config or {}))
+        reasoning_parser = self.reasoning_parser
+        is_qwen4 = QWEN4_MOE_ARCHITECTURE in (
+            getattr(self.model_family, "architectures", None) or []
+        )
         context = (
             self._get_chat_template_kwargs_from_generate_config(
-                config, self.reasoning_parser
+                config, None if is_qwen4 else reasoning_parser
             )
             or {}
         )
+        if is_qwen4:
+            context = qwen4_chat_context(
+                context, bool(reasoning_parser and reasoning_parser.enable_thinking)
+            )
         if anthropic:
             context["_anthropic_request"] = True
         if not normalize_response_format(config.get("response_format")):
             config.pop("response_format", None)
         elif not context.get("_anthropic_request"):
             context["enable_thinking"] = False
+            if is_qwen4:
+                context["reasoning_effort"] = "off"
         config["chat_template_kwargs"] = context
         self._apply_thinking_budget(cast(Dict[str, Any], config))
         if config.get("tool_choice") == "none":
@@ -2821,7 +2833,10 @@ class MLXVisionModel(MLXModel, ChatModelMixin):
 
         self._prompt_cache = PromptCache()
 
-        model, processor = load(self.model_path)
+        load_kwargs = {}
+        if self.model_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
+            load_kwargs["trust_remote_code"] = kwargs["trust_remote_code"]
+        model, processor = load(self.model_path, **load_kwargs)
         from .yarn import apply_auto_yarn, configured_yarn_parameters
 
         parameters = self._auto_yarn_parameters
@@ -3175,16 +3190,19 @@ class MLXVisionModel(MLXModel, ChatModelMixin):
         import mlx.core as mx
         from mlx_vlm import prepare_inputs
 
-        prompt_str = prompt.get("prompt")  # type: ignore
-        images = prompt.get("multi_modal_data", {}).get("image")  # type: ignore
+        prompt = cast(Dict[str, Any], prompt)
+        prompt_str = prompt.get("prompt")
+        native_ids = prompt.get("prompt_token_ids")
+        images = prompt.get("multi_modal_data", {}).get("image")
         if images and not isinstance(images, list):
             images = [images]
         resize_shape = kwargs.pop("resize_shape", None)
-        image_token_index = getattr(self._model.config, "image_token_index", None)
 
         processor = self._processor
         tokenizer = processor if hasattr(processor, "encode") else processor.tokenizer
-        prompt_token_ids = tokenizer.encode(prompt_str)
+        prompt_token_ids = (
+            tokenizer.encode(prompt_str) if native_ids is None else native_ids
+        )
         input_token_len = len(prompt_token_ids)
         prompt_cache_prefix_len = kwargs.pop("prompt_cache_prefix_len", None)
         cache_ttl = kwargs.pop("_anthropic_cache_ttl", None)
@@ -3238,8 +3256,27 @@ class MLXVisionModel(MLXModel, ChatModelMixin):
             input_ids = prompt_tokens[None, :]
             pixel_values = mask = None
             kwargs = prompt_cache_kwargs
+        elif native_ids is not None:
+            # Expand encoder-produced placeholders in token space to match the image grid.
+            image_processor = processor.image_processor
+            image_inputs = image_processor(images=images, return_tensors="np")
+            grid = image_inputs["image_grid_thw"]
+            image_token_id = processor.image_token_id
+            if prompt_token_ids.count(image_token_id) != len(grid):
+                raise ValueError("Qwen4 requires one image placeholder per image")
+            tokens_per_image = iter(grid.prod(axis=1) // image_processor.merge_size**2)
+            expanded_ids: List[int] = []
+            for token_id in prompt_token_ids:
+                count = int(next(tokens_per_image)) if token_id == image_token_id else 1
+                expanded_ids.extend([token_id] * count)
+            input_ids = mx.array([expanded_ids])
+            pixel_values = mx.array(image_inputs["pixel_values"])
+            mask = mx.ones_like(input_ids)
+            kwargs = {"image_grid_thw": mx.array(grid)}
+            input_token_len = len(expanded_ids)
         else:
             prompt_tokens = mx.array(prompt_token_ids)
+            image_token_index = getattr(self._model.config, "image_token_index", None)
             # Check if processor supports audio to avoid feature_extractor errors
             supports_audio = hasattr(processor, "feature_extractor") or (
                 hasattr(processor, "audio_tokenizer")
@@ -3296,6 +3333,31 @@ class MLXVisionModel(MLXModel, ChatModelMixin):
 
         model_family = self.model_family.model_family or self.model_family.model_name
         chat_template_kwargs: Dict[str, Any] = {}
+
+        if QWEN4_MOE_ARCHITECTURE in (
+            getattr(self.model_family, "architectures", None) or []
+        ):
+            chat_template_kwargs = (
+                self._get_chat_template_kwargs_from_generate_config(
+                    generate_config, self.reasoning_parser
+                )
+                or {}
+            )
+            chat_context_var.set(chat_template_kwargs)
+            images = []
+            for message in messages:
+                for part in message.get("content") or []:
+                    if part["type"] == "image":
+                        images.append(_decode_image(part["image"]))
+                    elif part["type"] in ("video", "audio"):
+                        raise ValueError("Qwen4 on MLX supports text and image inputs")
+            inputs = {
+                "prompt_token_ids": qwen4_prompt_ids(
+                    self._tokenizer, messages, tools, chat_template_kwargs
+                ),
+                "multi_modal_data": {"image": images},
+            }
+            return inputs, tools, chat_template_kwargs, generate_config
 
         if "internvl2" not in model_family.lower():
             from qwen_vl_utils import process_vision_info

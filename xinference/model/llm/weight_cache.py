@@ -505,9 +505,9 @@ class WeightCacheDaemon:
         except (OSError, ValueError, IndexError) as exc:
             raise RuntimeError("Weight cache rank is unavailable") from exc
         if self.engine == "vllm":
-            extra = dict(
-                socket_dir=str(self.directory), mode="zero_copy", fallback=False
-            )
+            # Older loaders defaulted to zero-copy. Newer loaders no longer
+            # accept a mode override.
+            extra = dict(socket_dir=str(self.directory), fallback=False)
             return {"load_format": "ipc_cache", "model_loader_extra_config": extra}
         return {"weight_cache_mode": "client"}
 

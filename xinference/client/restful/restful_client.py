@@ -44,6 +44,13 @@ if TYPE_CHECKING:
     )
 
 
+def _model_instance_path(model_uid: str, suffix: str = "") -> str:
+    uid = quote(model_uid, safe="")
+    if "/" in model_uid:
+        return f"/v1/model-instances{suffix}?model_uid={uid}"
+    return f"/v1/models/{uid}{suffix}"
+
+
 def _get_error_string(response: requests.Response) -> str:
     try:
         if response.content:
@@ -1349,8 +1356,15 @@ class Client:
             self._cluster_authed = False
         else:
             if response.status_code != 200:
+                # The server's JSON detail when there is one; otherwise only the
+                # status, because str(HTTPError) includes the URL and any
+                # credentials embedded in it.
+                try:
+                    detail = response.json()["detail"]
+                except Exception:
+                    detail = f"{response.status_code} {response.reason}".strip()
                 raise RuntimeError(
-                    f"Failed to get cluster information, detail: {response.json()['detail']}"
+                    f"Failed to get cluster information, detail: {detail}"
                 )
             response_data = response.json()
             self._cluster_authed = bool(response_data["auth"])
@@ -1601,7 +1615,7 @@ class Client:
         a standalone ``reasoning_content`` update does not. Use
         ``get_model_reload_status`` to wait for ready/error after HTTP 202.
         """
-        url = f"{self.base_url}/v1/models/{quote(model_uid, safe='')}/reload"
+        url = self.base_url + _model_instance_path(model_uid, "/reload")
         payload = {"model_config": model_config, "drain_timeout": drain_timeout}
         if python_executable is not None:
             payload["python_executable"] = python_executable
@@ -1628,7 +1642,7 @@ class Client:
 
     def get_model_reload_status(self, model_uid: str) -> Dict[str, Any]:
         """Return the latest reload operation, including its stage and error."""
-        url = f"{self.base_url}/v1/models/{quote(model_uid, safe='')}/reload"
+        url = self.base_url + _model_instance_path(model_uid, "/reload")
         response = self.session.get(url, headers=self._headers)
         if response.status_code != 200:
             raise RuntimeError(
@@ -1638,7 +1652,7 @@ class Client:
 
     def get_model_reload_config(self, model_uid: str) -> Dict[str, Any]:
         """Return editable parameters, their types and current explicit values."""
-        url = f"{self.base_url}/v1/models/{quote(model_uid, safe='')}/reload/config"
+        url = self.base_url + _model_instance_path(model_uid, "/reload/config")
         response = self.session.get(url, headers=self._headers)
         if response.status_code != 200:
             raise RuntimeError(
@@ -1662,7 +1676,7 @@ class Client:
 
         """
 
-        url = f"{self.base_url}/v1/models/{model_uid}"
+        url = f"{self.base_url}{_model_instance_path(model_uid)}"
 
         response = self.session.delete(url, headers=self._headers)
         if response.status_code != 200:
@@ -1708,7 +1722,7 @@ class Client:
             A single-replica result, or ``{"replica": int, "replicas": list}``
             when more than one replica is requested.
         """
-        url = f"{self.base_url}/v1/models/{model_uid}/replicas"
+        url = self.base_url + _model_instance_path(model_uid, "/replicas")
         payload: Dict[str, Any] = {}
         if replica_config is not None:
             payload["replica_config"] = replica_config
@@ -1728,7 +1742,7 @@ class Client:
     def terminate_model_replica(self, model_uid: str, replica_id: int) -> int:
         """Terminate a specific replica of a running model."""
 
-        url = f"{self.base_url}/v1/models/{model_uid}/replicas/{replica_id}"
+        url = self.base_url + _model_instance_path(model_uid, f"/replicas/{replica_id}")
 
         response = self.session.delete(url, headers=self._headers)
         if response.status_code != 200:
@@ -1758,7 +1772,7 @@ class Client:
         RuntimeError
             Report failure to get the wanted model with given model_uid. Provide details of failure through error message.
         """
-        url = f"{self.base_url}/v1/models/{model_uid}/progress"
+        url = f"{self.base_url}/v1/models/{quote(model_uid, safe='')}/progress"
 
         response = self.session.get(url, headers=self._headers)
         if response.status_code != 200:
@@ -1781,7 +1795,7 @@ class Client:
         RuntimeError
             Report failure to get the wanted model with given model_uid. Provide details of failure through error message.
         """
-        url = f"{self.base_url}/v1/models/{model_uid}/cancel"
+        url = self.base_url + _model_instance_path(model_uid, "/cancel")
 
         response = self.session.post(url, headers=self._headers)
         if response.status_code != 200:
@@ -1833,7 +1847,7 @@ class Client:
 
         """
 
-        url = f"{self.base_url}/v1/models/{model_uid}"
+        url = f"{self.base_url}{_model_instance_path(model_uid)}"
         response = self.session.get(url, headers=self._headers)
         if response.status_code != 200:
             raise RuntimeError(
@@ -1935,7 +1949,7 @@ class Client:
 
         """
 
-        url = f"{self.base_url}/v1/models/{model_uid}"
+        url = f"{self.base_url}{_model_instance_path(model_uid)}"
         response = self.session.get(url, headers=self._headers)
         if response.status_code != 200:
             raise RuntimeError(
@@ -2202,7 +2216,9 @@ class Client:
         response_data = response.json()
         return response_data
 
-    def abort_request(self, model_uid: str, request_id: str, block_duration: int = 30):
+    def abort_request(
+        self, model_uid: str, request_id: str, block_duration: float = 30
+    ):
         """
         Abort a request.
         Abort a submitted request. If the request is finished or not found, this method will be a no-op.
@@ -2214,7 +2230,7 @@ class Client:
             Model uid.
         request_id: str
             Request id.
-        block_duration: int
+        block_duration: float
             The duration to make the request id abort. If set to 0, the abort_request will be immediate, which may
             prevent it from taking effect if it arrives before the request operation.
         Returns
@@ -2222,7 +2238,9 @@ class Client:
         Dict
             Return empty dict.
         """
-        url = f"{self.base_url}/v1/models/{model_uid}/requests/{request_id}/abort"
+        url = self.base_url + _model_instance_path(
+            model_uid, f"/requests/{request_id}/abort"
+        )
         response = self.session.post(
             url, headers=self._headers, json={"block_duration": block_duration}
         )

@@ -160,12 +160,28 @@ def get_decision_family(model_name: str) -> Optional[DecisionFamily]:
     return families[0] if families else registry.find_model(model_name)
 
 
+def get_decision_spec_by_version(model_version: str) -> DecisionSpec:
+    from .custom import registry
+
+    if not isinstance(model_version, str) or not model_version:
+        raise ValueError("Please specify a Decision model version.")
+    families = [entries[0] for entries in BUILTIN_DECISION_MODELS.values()]
+    for family in families + registry.get_custom_models():
+        if model_version.startswith(f"{family.model_name}--"):
+            for spec in family.model_specs:
+                if spec.cache_name == model_version:
+                    return spec
+    raise ValueError(f"Decision model version {model_version!r} is not registered.")
+
+
 def match_decision_spec(
     model_name: str,
     model_engine: Optional[str] = None,
     model_format: Optional[str] = None,
     quantization: Optional[str] = None,
     download_hub: Optional[str] = None,
+    *,
+    model_version: Optional[str] = None,
 ) -> DecisionSpec:
     family = get_decision_family(model_name)
     if family is None:
@@ -178,6 +194,7 @@ def match_decision_spec(
         if (download_hub is None or download_hub == spec.model_hub)
         and (model_format is None or model_format == spec.model_format)
         and (quantization is None or quantization.lower() == spec.quantization.lower())
+        and (model_version is None or model_version == spec.cache_name)
     ]
     for engine, spec in sorted(
         candidates, key=lambda item: tuple(_ENGINE_REQUIREMENTS).index(item[0])
@@ -261,6 +278,26 @@ def _decision_adapter(engine: str, mlx_backend: str) -> type:
     }[engine]
 
 
+def _validate_max_model_len(max_model_len: object) -> None:
+    if (
+        isinstance(max_model_len, bool)
+        or not isinstance(max_model_len, int)
+        or not 1 <= max_model_len <= 16384
+    ):
+        raise ValueError("Decision max_model_len must be an integer from 1 to 16384.")
+
+
+def _validate_mem_fraction_static(
+    engine: Optional[str], mem_fraction_static: object
+) -> None:
+    if engine == "SGLang" and (
+        isinstance(mem_fraction_static, bool)
+        or not isinstance(mem_fraction_static, (int, float))
+        or not 0 < mem_fraction_static < 1
+    ):
+        raise ValueError("SGLang mem_fraction_static must be between 0 and 1.")
+
+
 def create_decision_model_instance(
     model_uid: str,
     model_name: str,
@@ -269,6 +306,8 @@ def create_decision_model_instance(
     quantization: Optional[str],
     model_path: Optional[str],
     download_hub: Optional[str],
+    *,
+    _xinference_decision_version: Optional[str] = None,
     **kwargs,
 ):
     spec = match_decision_spec(
@@ -277,8 +316,15 @@ def create_decision_model_instance(
         model_format,
         quantization,
         download_hub=download_hub if model_path is None else None,
+        model_version=_xinference_decision_version,
     )
     if model_path is None:
+        if "max_model_len" in kwargs:
+            _validate_max_model_len(kwargs["max_model_len"])
+        if "mem_fraction_static" in kwargs:
+            _validate_mem_fraction_static(
+                spec.model_engine, kwargs["mem_fraction_static"]
+            )
         model_path = CacheManager(spec).cache()
     if not Path(model_path).exists():
         raise ValueError("The decision model path does not exist.")

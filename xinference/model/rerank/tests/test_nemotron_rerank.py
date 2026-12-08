@@ -29,10 +29,10 @@ from xinference.core.exceptions import InvalidModelRequestError
 from xinference.core.utils import filter_virtualenv_packages_by_markers
 from xinference.core.virtual_env_manager import expand_engine_dependency_placeholders
 from xinference.model.llm import media
-from xinference.model.rerank import _install
-from xinference.model.rerank.nemotron import NEMOTRON_RERANK_MODEL_NAME as MODEL
+from xinference.model.rerank import _install, nemotron
+from xinference.model.rerank.core import create_rerank_model_instance
 from xinference.model.rerank.nemotron import nemotron_messages
-from xinference.model.rerank.rerank_family import BUILTIN_RERANK_MODELS
+from xinference.model.rerank.rerank_family import BUILTIN_RERANK_MODELS, match_rerank
 from xinference.model.rerank.sentence_transformers.core import (
     SentenceTransformerRerankModel,
 )
@@ -44,30 +44,56 @@ IMAGE = (
     "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAAAAABX3VL4"
     "AAAADklEQVR4nGNsYGBiYAAAApIAhPd8o1gAAAAASUVORK5CYII="
 )
+MODEL = "Nemotron-3.5-Rerank-8B"
+BF16_MODELS = [MODEL, "Nemotron-3.5-Rerank-1B-BF16"]
+NVFP4_MODELS = ["Nemotron-3.5-Rerank-1B-NVFP4", "Nemotron-3.5-Rerank-8B-NVFP4"]
 
 
-def family():
-    return BUILTIN_RERANK_MODELS[MODEL][0]
+def family(model_name=MODEL):
+    return BUILTIN_RERANK_MODELS[model_name][0]
 
 
-def make_model(cls):
-    return cls("test", "/unused", family(), "none", device="cpu")
+def make_model(cls, model_name=MODEL):
+    return cls("test", "/unused", family(model_name), "none", device="cpu")
 
 
-def test_catalog_and_virtualenv_engines():
+@pytest.mark.parametrize("model_name", BF16_MODELS + NVFP4_MODELS)
+def test_catalog_and_virtualenv_engines(model_name):
     _install()
-    spec = family()
+    spec = family(model_name)
     assert spec.model_ability == ["rerank_vision"]
     assert spec.max_tokens == 32768
-    assert {(s.model_hub, s.model_id, s.model_revision) for s in spec.model_specs} == {
-        ("huggingface", "nvidia/Nemotron-3.5-Rerank-8B-BF16", "main"),
-        ("modelscope", "nv-community/Nemotron-3.5-Rerank-8B-BF16", "master"),
-    }
+    checkpoint = f"{model_name}-BF16" if model_name == MODEL else model_name
+    for hub, org, revision in (
+        ("huggingface", "nvidia", "main"),
+        ("modelscope", "nv-community", "master"),
+    ):
+        selected = match_rerank(model_name, download_hub=hub).model_specs[0]
+        assert selected.model_hub == hub
+        assert selected.model_id == f"{org}/{checkpoint}"
+        assert selected.model_revision == revision
     engines = get_engine_params_by_name_with_virtual_env(
-        "rerank", MODEL, enable_virtual_env=True
+        "rerank", model_name, enable_virtual_env=True
     )
-    for engine in ("sentence_transformers", "transformers", "vllm"):
+    expected = {"vllm": VLLMRerankModel}
+    if model_name in BF16_MODELS:
+        expected.update(
+            sentence_transformers=SentenceTransformerRerankModel,
+            transformers=NemotronTransformersRerankModel,
+        )
+    assert {
+        name for name, params in engines.items() if isinstance(params, list)
+    } == set(expected)
+    for engine, cls in expected.items():
         assert isinstance(engines[engine], list)
+        model = create_rerank_model_instance(
+            "test",
+            model_name,
+            engine,
+            model_path="/unused",
+            enable_virtual_env=True,
+        )
+        assert type(model) is cls
         packages = filter_virtualenv_packages_by_markers(
             expand_engine_dependency_placeholders(spec.virtualenv.packages, engine),
             engine,
@@ -75,7 +101,8 @@ def test_catalog_and_virtualenv_engines():
         )
         assert not any("#engine#" in package for package in packages)
         if engine == "vllm":
-            assert "vllm==0.32.0" in packages
+            version = "0.34.0" if model_name in NVFP4_MODELS else "0.32.0"
+            assert f"vllm=={version}" in packages
             assert "transformers==5.19.0" in packages
             assert not any(p.startswith("sentence-transformers") for p in packages)
         else:
@@ -85,7 +112,15 @@ def test_catalog_and_virtualenv_engines():
                 assert "sentence-transformers[image]==6.1.0" in packages
             else:
                 assert not any(p.startswith("sentence-transformers") for p in packages)
-    assert not isinstance(engines.get("llama.cpp"), list)
+
+
+@pytest.mark.parametrize("model_name", NVFP4_MODELS)
+@pytest.mark.parametrize("engine", ["sentence_transformers", "transformers"])
+def test_nvfp4_rejects_non_vllm_launch(model_name, engine):
+    with pytest.raises(ValueError, match="cannot be run on engine"):
+        create_rerank_model_instance(
+            "test", model_name, engine, enable_virtual_env=True
+        )
 
 
 @pytest.mark.parametrize(
@@ -145,8 +180,9 @@ def processor_inputs(length=4):
     )
 
 
-async def test_native_transformers_raw_logits_and_multimodal_tokens():
-    model = make_model(NemotronTransformersRerankModel)
+@pytest.mark.parametrize("model_name", BF16_MODELS)
+async def test_native_transformers_raw_logits_and_multimodal_tokens(model_name):
+    model = make_model(NemotronTransformersRerankModel, model_name)
     model._processor = SimpleNamespace(
         apply_chat_template=Mock(side_effect=[processor_inputs(4), processor_inputs(6)])
     )
@@ -224,11 +260,12 @@ async def test_native_context_limit_failure_isolated_in_shared_batch():
     assert model._model.call_args.kwargs["input_ids"].shape[-1] == 4
 
 
-def test_sentence_transformers_predict_and_tokens(monkeypatch):
+@pytest.mark.parametrize("model_name", BF16_MODELS)
+def test_sentence_transformers_predict_and_tokens(monkeypatch, model_name):
     image_url = "https://1.1.1.1/image.png"
     fetch = Mock(return_value=media.decode_data_uri(IMAGE))
     monkeypatch.setattr(media, "fetch_media", fetch)
-    model = make_model(SentenceTransformerRerankModel)
+    model = make_model(SentenceTransformerRerankModel, model_name)
     model._model = SimpleNamespace(
         predict=Mock(return_value=torch.tensor([-2.0, -1.0], dtype=torch.bfloat16))
     )
@@ -272,9 +309,18 @@ def test_pair_count_validation(cls, monkeypatch):
         )
 
 
-def install_fake_vllm(monkeypatch, **attributes):
+def install_fake_vllm(
+    monkeypatch, version="0.32.0", *, transformers_version="5.19.0", **attributes
+):
+    installed = {"vllm": version, "transformers": transformers_version}
+    actual_version = nemotron.version
+    monkeypatch.setattr(
+        nemotron,
+        "version",
+        lambda name: installed[name] if name in installed else actual_version(name),
+    )
     module = ModuleType("vllm")
-    module.__dict__.update(__version__="0.32.0", **attributes)
+    module.__dict__.update(__version__=version, **attributes)
     monkeypatch.setitem(sys.modules, "vllm", module)
     output_module = ModuleType("vllm.outputs")
     output_module.ScoringRequestOutput = SimpleNamespace(
@@ -294,10 +340,13 @@ class FakeVLLMValidationError(Exception):
 
 
 @pytest.mark.parametrize("load_reporting", [False, True])
-async def test_vllm_classification_template_and_images(monkeypatch, load_reporting):
+@pytest.mark.parametrize("model_name", BF16_MODELS + NVFP4_MODELS)
+async def test_vllm_classification_template_and_images(
+    monkeypatch, load_reporting, model_name
+):
     install_fake_vllm(monkeypatch)
 
-    model = make_model(VLLMRerankModel)
+    model = make_model(VLLMRerankModel, model_name)
     outputs = [
         SimpleNamespace(outputs=SimpleNamespace(score=-2.0), prompt_token_ids=[1, 2]),
         SimpleNamespace(
@@ -642,15 +691,18 @@ async def test_max_chunks_per_doc_failure_isolated_in_shared_rerank_batch(
     score.assert_called_once()
 
 
-def test_vllm_load_uses_mean_pooling_without_activation(monkeypatch):
+@pytest.mark.parametrize("model_name", BF16_MODELS + NVFP4_MODELS)
+def test_vllm_load_uses_mean_pooling_without_activation(monkeypatch, model_name):
     llm = Mock()
-    install_fake_vllm(monkeypatch, LLM=llm)
-    model = make_model(VLLMRerankModel)
+    version = "0.34.0" if model_name in NVFP4_MODELS else "0.32.0"
+    install_fake_vllm(monkeypatch, version=version, LLM=llm)
+    model = make_model(VLLMRerankModel, model_name)
     model._kwargs = {"pooler_config": {"use_activation": True}}
     model.load()
     call = llm.call_args
     assert call.kwargs["runner"] == "pooling"
     assert call.kwargs["max_model_len"] == 32768
+    assert "quantization" not in call.kwargs
     assert call.kwargs["pooler_config"] == {
         "seq_pooling_type": "MEAN",
         "use_activation": False,
@@ -659,37 +711,112 @@ def test_vllm_load_uses_mean_pooling_without_activation(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "engine,module_name,version",
+    "engine,package,installed_version",
     [
         ("vllm", "vllm", "0.31.0"),
         ("transformers", "transformers", "5.19.0"),
-        ("sentence_transformers", "sentence_transformers", "6.0.0"),
+        ("sentence_transformers", "sentence-transformers", "6.0.0"),
     ],
 )
 def test_discovery_rejects_old_versions_without_virtualenv(
-    monkeypatch, engine, module_name, version
+    monkeypatch, engine, package, installed_version
 ):
-    from xinference.model.rerank import nemotron
-
     monkeypatch.setattr(nemotron, "virtual_env_allows_missing_engine", lambda: False)
     monkeypatch.setattr(nemotron, "check_dependency_available", lambda *args: True)
+    monkeypatch.setattr(nemotron, "requires", lambda _: [])
     monkeypatch.setattr(
-        nemotron.importlib,
-        "import_module",
-        lambda name: SimpleNamespace(
-            __version__=version if name == module_name else "99.0.0"
-        ),
+        nemotron,
+        "version",
+        lambda name: installed_version if name == package else "99.0.0",
     )
-    assert nemotron.check_nemotron_dependencies(engine)[0] is False
+    assert nemotron.check_nemotron_dependencies(engine, MODEL)[0] is False
+
+
+@pytest.mark.parametrize("model_name", NVFP4_MODELS)
+def test_nvfp4_requires_newer_vllm(monkeypatch, model_name):
+    llm = Mock()
+    install_fake_vllm(monkeypatch, version="0.33.0", LLM=llm)
+    with pytest.raises(ValueError, match="vllm>=0.34.0"):
+        make_model(VLLMRerankModel, model_name).load()
+    llm.assert_not_called()
+
+
+@pytest.mark.parametrize("model_name", NVFP4_MODELS)
+@pytest.mark.parametrize("transformers_version", ["5.16.1", "5.17.0"])
+def test_nvfp4_transformers_minimum_in_discovery_and_load(
+    monkeypatch, model_name, transformers_version
+):
+    llm = Mock()
+    install_fake_vllm(
+        monkeypatch, "0.34.0", transformers_version=transformers_version, LLM=llm
+    )
+    monkeypatch.setattr(nemotron, "virtual_env_allows_missing_engine", lambda: False)
+    model = make_model(VLLMRerankModel, model_name)
+    result = model.match_json(model.model_family, model._model_spec, "none")
+    monkeypatch.setattr(nemotron, "virtual_env_allows_missing_engine", lambda: True)
+    if transformers_version == "5.16.1":
+        assert result[0] is False
+        assert "transformers>=5.17.0" in result[1]
+        with pytest.raises(ValueError, match="transformers>=5.17.0"):
+            model.load()
+        llm.assert_not_called()
+    else:
+        assert result is True
+        model.load()
+        llm.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "engine,cls",
+    [
+        ("transformers", NemotronTransformersRerankModel),
+        ("sentence_transformers", SentenceTransformerRerankModel),
+    ],
+)
+@pytest.mark.parametrize(
+    "overrides,companion_requirements,message",
+    [
+        ({"torch": "2.7.1"}, {}, "requires torch>=2.8.0"),
+        ({"torchvision": "0.22.1"}, {}, "requires torchvision>=0.23.0"),
+        ({"torchaudio": "2.7.1"}, {}, "requires torchaudio>=2.8.0"),
+        (
+            {"torchvision": "0.24.0"},
+            {"torchvision": ["torch==2.9.0"]},
+            "requires matching Torch and torchvision",
+        ),
+        (
+            {"torchaudio": "2.9.0"},
+            {"torchaudio": ["torch==2.9.0"]},
+            "requires matching Torch and torchaudio",
+        ),
+    ],
+)
+def test_bf16_rejects_an_incompatible_torch_stack(
+    monkeypatch, engine, cls, overrides, companion_requirements, message
+):
+    model = make_model(cls, "Nemotron-3.5-Rerank-1B-BF16")
+    installed = {"torch": "2.8.0", "torchvision": "0.23.0", "torchaudio": "2.8.0"}
+    installed.update(overrides)
+    monkeypatch.setattr(nemotron, "version", lambda name: installed.get(name, "99.0.0"))
+    monkeypatch.setattr(nemotron, "requires", companion_requirements.get)
+    monkeypatch.setattr(nemotron, "virtual_env_allows_missing_engine", lambda: False)
+    result = nemotron.check_nemotron_dependencies(engine, model.model_family.model_name)
+    assert result[0] is False
+    assert message in result[1]
+    monkeypatch.setattr(nemotron, "virtual_env_allows_missing_engine", lambda: True)
+    with pytest.raises(ValueError, match=message):
+        model.load()
 
 
 def test_sentence_transformers_load_keeps_raw_scores(monkeypatch):
-    import transformers
-
     from xinference.model import utils
 
     monkeypatch.setattr(utils, "neutralize_broken_torchcodec", lambda: None)
-    monkeypatch.setattr(transformers, "__version__", "5.20.0")
+    validate = Mock()
+    monkeypatch.setattr(
+        "xinference.model.rerank.sentence_transformers.core.validate_nemotron_dependencies",
+        validate,
+    )
     constructor = Mock()
     module = ModuleType("sentence_transformers")
     module.__version__ = "6.1.0"
@@ -698,6 +825,7 @@ def test_sentence_transformers_load_keeps_raw_scores(monkeypatch):
     model = make_model(SentenceTransformerRerankModel)
     model._kwargs = {"enable_flash_attn": True}
     model.load()
+    validate.assert_called_once_with("sentence_transformers", MODEL)
     arguments = constructor.call_args.kwargs
     assert arguments["trust_remote_code"] is True
     assert isinstance(arguments["activation_fn"], torch.nn.Identity)
@@ -756,17 +884,20 @@ def test_native_transformers_does_not_claim_unrelated_models():
 
 
 def test_native_load_uses_sequence_classification_and_trust_policy(monkeypatch):
-    import transformers
-
-    monkeypatch.setattr(transformers, "__version__", "5.20.0")
+    validate = Mock()
+    monkeypatch.setattr(
+        "xinference.model.rerank.transformers.core.validate_nemotron_dependencies",
+        validate,
+    )
     model = make_model(NemotronTransformersRerankModel)
     processor = Mock()
     loader = Mock()
-    monkeypatch.setattr(transformers.AutoProcessor, "from_pretrained", processor)
-    monkeypatch.setattr(
-        transformers.AutoModelForSequenceClassification, "from_pretrained", loader
-    )
+    module = ModuleType("transformers")
+    module.AutoProcessor = SimpleNamespace(from_pretrained=processor)
+    module.AutoModelForSequenceClassification = SimpleNamespace(from_pretrained=loader)
+    monkeypatch.setitem(sys.modules, "transformers", module)
     model.load()
+    validate.assert_called_once_with("transformers", MODEL)
     processor.assert_called_once_with("/unused")
     assert loader.call_args.kwargs["trust_remote_code"] is True
     assert loader.call_args.kwargs["device_map"] == "cpu"

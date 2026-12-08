@@ -270,17 +270,44 @@ def test_tensor_parallel_requires_shared_cpu_snapshots(
     factory.assert_not_called()
 
 
-def test_tensor_parallel_accepts_per_rank_gpu_budget(engine):
+@pytest.mark.parametrize(
+    ("scheduler_args", "world_size", "cache_options", "expected"),
+    [
+        ({}, 3, {"gpu_cache_bytes": 1024}, None),
+        ({"max_num_inflight_kv_loads": None}, 3, {"gpu_cache_bytes": 1024}, 1),
+        ({"max_num_inflight_kv_loads": 4}, 3, {"gpu_cache_bytes": 1024}, 4),
+        ({"max_num_inflight_kv_loads": None}, 2, {"gpu_cache_bytes": 1024}, None),
+        ({"max_num_inflight_kv_loads": None}, 3, {}, None),
+        (
+            {"max_num_inflight_kv_loads": None},
+            3,
+            {"cache_backend": {"name": "lmcache"}},
+            1,
+        ),
+    ],
+)
+def test_tensor_parallel_accepts_per_rank_gpu_budget(
+    engine, scheduler_args, world_size, cache_options, expected
+):
     module, factory = engine
-    module.VLLM_VERSION = "0.32.0"
+    module.VLLM_VERSION = "0.34.0" if scheduler_args else "0.32.0"
     args = SimpleNamespace(
         tensor_parallel_size=2,
         create_model_config=lambda: SimpleNamespace(is_hybrid=False),
+        **scheduler_args,
     )
     module.XavierEngine.from_engine_args(
-        args, xavier_config={"role": "hybrid", "rank": 1, "gpu_cache_bytes": 1024}
+        args,
+        xavier_config={
+            "role": "hybrid",
+            "rank": 1,
+            "world_size": world_size,
+            **cache_options,
+        },
     )
     factory.assert_called_once()
+    assert getattr(args, "max_num_inflight_kv_loads", None) == expected
+    assert hasattr(args, "max_num_inflight_kv_loads") == bool(scheduler_args)
 
 
 def test_gpu_path_rejects_legacy_before_engine_start(engine):
@@ -444,6 +471,65 @@ def test_hybrid_prefix_prefers_gpu(engine, hybrid_prefix_config, cpu_fallback):
         assert transfer.kv_connector == "XavierHybridGPUConnector"
     assert transfer.kv_load_failure_policy == "recompute"
     factory.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("world_size", "gpu_prefix", "cpu_fallback", "scheduler_args", "expected"),
+    [
+        (3, True, False, {"max_num_inflight_kv_loads": None}, 1),
+        (3, True, False, {"max_num_inflight_kv_loads": 4}, 4),
+        (2, True, False, {"max_num_inflight_kv_loads": None}, None),
+        (3, True, True, {"max_num_inflight_kv_loads": None}, None),
+        (3, False, True, {"max_num_inflight_kv_loads": None}, None),
+        (3, True, False, {}, None),
+    ],
+)
+def test_hybrid_gpu_prefetch_defaults_for_multi_replica_gpu_sharing(
+    engine,
+    hybrid_prefix_config,
+    world_size,
+    gpu_prefix,
+    cpu_fallback,
+    scheduler_args,
+    expected,
+):
+    module, _ = engine
+    module.VLLM_VERSION = "0.34.0" if scheduler_args else "0.32.0"
+    args = SimpleNamespace(
+        create_model_config=lambda: SimpleNamespace(
+            is_hybrid=True, is_multimodal_model=False, compute_hash=lambda: "model"
+        ),
+        **scheduler_args,
+    )
+    config = {"role": "hybrid", "world_size": world_size}
+    if gpu_prefix:
+        config["gpu_cache_bytes"] = 0
+    if cpu_fallback:
+        config.update(hybrid_prefix_config)
+    module.XavierEngine.from_engine_args(args, xavier_config=config)
+    assert getattr(args, "max_num_inflight_kv_loads", None) == expected
+    assert hasattr(args, "max_num_inflight_kv_loads") == bool(scheduler_args)
+
+
+def test_hybrid_cpu_fallback_accepts_vllm_config_without_compute_hash(
+    engine, hybrid_prefix_config, monkeypatch
+):
+    module, _ = engine
+    module.VLLM_VERSION = "0.34.0"
+    model = SimpleNamespace(is_hybrid=True, is_multimodal_model=False)
+    hash_config = Mock(return_value="model")
+    monkeypatch.setitem(
+        sys.modules, "vllm.config.utils", SimpleNamespace(hash_config=hash_config)
+    )
+    args = SimpleNamespace(create_model_config=lambda: model)
+    config = {**hybrid_prefix_config, "gpu_cache_bytes": 0, "world_size": 2}
+    module.XavierEngine.from_engine_args(args, xavier_config=config)
+    child = args.kv_transfer_config.kv_connector_extra_config["connectors"][1]
+    assert (
+        child["kv_connector_extra_config"]["secondary_tiers"][0]["model_hash"]
+        == "model"
+    )
+    hash_config.assert_called_once_with(model)
 
 
 @pytest.mark.parametrize(

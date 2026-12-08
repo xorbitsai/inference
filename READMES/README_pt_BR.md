@@ -4,7 +4,7 @@
 
 Implante e execute modelos em hardware heterogêneo, de uma máquina local a um cluster distribuído. O Xinference inclui mais de 400 modelos integrados para linguagem, visão, embeddings, reranking, imagens, áudio, vídeo, modelos de decisão (experimentais), geração 3D (experimental) e geração de mundos (experimental). Cadastre seus próprios modelos, incluindo modelos de aprendizado de máquina tradicional por meio do tipo Flexible. Gerencie as implantações na interface web e use os modelos via APIs compatíveis com a OpenAI, SDK Python ou CLI.
 
-[Início rápido](#início-rápido) · [Principais recursos](#principais-recursos) · [Comparação de plataformas](#comparação-de-plataformas) · [Hospedagem própria](https://inference.readthedocs.io/en/latest/getting_started/installation.html) · [Documentação](https://inference.readthedocs.io/en/latest/) · [Catálogo de modelos](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [Versões](https://github.com/xorbitsai/inference/releases) · [Xinference Enterprise](https://xinference.co/enterprise.html)
+[Início rápido](#início-rápido) · [Principais recursos](#principais-recursos) · [Comparação de plataformas](#comparação-de-plataformas) · [Hospedagem própria](https://inference.readthedocs.io/en/latest/getting_started/installation.html) · [Documentação](https://inference.readthedocs.io/en/latest/) · [Catálogo de modelos](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [Versões](https://github.com/xorbitsai/inference/releases) · [Enterprise e serviços hospedados](#enterprise-e-serviços-hospedados)
 
 [![Versão no GitHub](https://img.shields.io/github/v/release/xorbitsai/inference?logo=github&label=release&style=flat-square)](https://github.com/xorbitsai/inference/releases)
 [![Versão no PyPI](https://img.shields.io/pypi/v/xinference?logo=pypi&style=flat-square)](https://pypi.org/project/xinference/)
@@ -117,20 +117,36 @@ O Xinference pode atender requisições com réplicas de motores diferentes em p
 
 ## Novidades
 
-[Notas da versão v4.3.0](https://github.com/xorbitsai/inference/releases/tag/v4.3.0)
+[Notas da versão v5.0.0](https://github.com/xorbitsai/inference/releases/tag/v5.0.0)
 
 <details>
-<summary>Modelos integrados nas duas últimas versões (v4.2 e v4.3)</summary>
+<summary>Modelos integrados nas duas últimas versões (v4.3 e v5.0)</summary>
 
+- [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) · [#6323](https://github.com/xorbitsai/inference/pull/6323)
+- [PaddleOCR-VL-1.8](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8) · [#6306](https://github.com/xorbitsai/inference/pull/6306)
+- [Pixal3D](https://huggingface.co/TencentARC/Pixal3D) · [#6288](https://github.com/xorbitsai/inference/pull/6288)
+- [Ming-Image-0.2-Design-Layer](https://huggingface.co/inclusionAI/Ming-Image-0.2-Design-Layer) · [#6284](https://github.com/xorbitsai/inference/pull/6284)
+- [TRELLIS.2-4B](https://huggingface.co/microsoft/TRELLIS.2-4B) · [#6269](https://github.com/xorbitsai/inference/pull/6269)
+- D3 ([D3](https://huggingface.co/vllm-sr/d3), [Edge](https://huggingface.co/vllm-sr/d3-edge), [Flash](https://huggingface.co/vllm-sr/d3-flash), [Lite](https://huggingface.co/vllm-sr/d3-lite), [Mini](https://huggingface.co/vllm-sr/d3-mini), [Nano](https://huggingface.co/vllm-sr/d3-nano)) · [#6262](https://github.com/xorbitsai/inference/pull/6262)
+- [Clef Omni](https://huggingface.co/Cloudflare/clef-omni) · [#6262](https://github.com/xorbitsai/inference/pull/6262)
+- OCRia ([OCRia-1](https://huggingface.co/llamaindex/OCRia-1), [OCRia-nano-1](https://huggingface.co/llamaindex/OCRia-nano-1)) · [#6250](https://github.com/xorbitsai/inference/pull/6250)
+- [Clef Flash](https://huggingface.co/Cloudflare/clef-flash) · [#6246](https://github.com/xorbitsai/inference/pull/6246)
+- [Hunyuan3D-2.1](https://huggingface.co/tencent/Hunyuan3D-2.1) · [#6229](https://github.com/xorbitsai/inference/pull/6229)
+- [MOSS-Transcribe-Diarize](https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize) · [#6221](https://github.com/xorbitsai/inference/pull/6221)
+- FireRedASR2 ([AED](https://huggingface.co/FireRedTeam/FireRedASR2-AED), [LLM](https://huggingface.co/FireRedTeam/FireRedASR2-LLM)) · [#6219](https://github.com/xorbitsai/inference/pull/6219)
+- [Ming-Image-0.2-Design](https://huggingface.co/inclusionAI/Ming-Image-0.2-Design) · [#6218](https://github.com/xorbitsai/inference/pull/6218)
+- LightOnOCR-3 ([0.8B](https://huggingface.co/lightonai/LightOnOCR-3-0.8B), [1B](https://huggingface.co/lightonai/LightOnOCR-3-1B), [4B](https://huggingface.co/lightonai/LightOnOCR-3-4B)) · [#6212](https://github.com/xorbitsai/inference/pull/6212)
+- Hy-MT3 ([1.8B](https://huggingface.co/tencent/Hy-MT3-1.8B), [7B](https://huggingface.co/tencent/Hy-MT3-7B), [30B-A3B](https://huggingface.co/tencent/Hy-MT3-30B-A3B)) · [#6211](https://github.com/xorbitsai/inference/pull/6211)
+- Phai-M1 ([Dev](https://huggingface.co/PhaiModelLab/Phai-M1), [Distilled](https://huggingface.co/PhaiModelLab/Phai-M1)) · [#6210](https://github.com/xorbitsai/inference/pull/6210)
+- SenseNova-U1.6-8B-MoT ([Base](https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT), [Native](https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT-Native), [GGUF](https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT-GGUF)) · [#6209](https://github.com/xorbitsai/inference/pull/6209)
+- LTX-2.5 ([Distilled](https://huggingface.co/Lightricks/LTX-2.5-Diffusers), [Dev](https://huggingface.co/Lightricks/LTX-2.5-Diffusers)) · [#6202](https://github.com/xorbitsai/inference/pull/6202)
+- [Oruk-Fourier-2B](https://huggingface.co/oruk/oruk-fourier-2b) · [#6177](https://github.com/xorbitsai/inference/pull/6177)
+- Nemotron 3.5 Embed ([1B BF16](https://huggingface.co/nvidia/Nemotron-3.5-Embed-1B-BF16), [1B NVFP4](https://huggingface.co/nvidia/Nemotron-3.5-Embed-1B-NVFP4), [8B BF16](https://huggingface.co/nvidia/Nemotron-3.5-Embed-8B-BF16)) · [#6148](https://github.com/xorbitsai/inference/pull/6148)
 - [ZONOS3-Mini](https://huggingface.co/Zyphra/ZONOS3-Mini) · [#6172](https://github.com/xorbitsai/inference/pull/6172)
 - [Nemotron-3.5-Rerank-8B](https://huggingface.co/nvidia/Nemotron-3.5-Rerank-8B-BF16) · [#6143](https://github.com/xorbitsai/inference/pull/6143)
 - Yuanbao-Reranker ([0.6B](https://huggingface.co/Yuanbao-Search/Yuanbao-Reranker-0.6B), [4B](https://huggingface.co/Yuanbao-Search/Yuanbao-Reranker-4B), [8B](https://huggingface.co/Yuanbao-Search/Yuanbao-Reranker-8B)) · [#6137](https://github.com/xorbitsai/inference/pull/6137)
 - [MiniMax-H3-Image](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image) · [#6125](https://github.com/xorbitsai/inference/pull/6125)
 - [dots.tts.edit-v1.1](https://huggingface.co/dots-studio/dots.tts.edit) · [#6117](https://github.com/xorbitsai/inference/pull/6117)
-- [Audio8-TTS-Realistic-0.6b](https://huggingface.co/Edge0/Audio8-TTS-Realistic-0.6b) · [#6003](https://github.com/xorbitsai/inference/pull/6003)
-- [MiniCPM-OCR-1.0](https://huggingface.co/openbmb/MiniCPM-OCR-1.0) · [#5916](https://github.com/xorbitsai/inference/pull/5916)
-- [OvisOCR3](https://huggingface.co/ATH-MaaS/OvisOCR3) · [#5914](https://github.com/xorbitsai/inference/pull/5914)
-- [Unlimited-OCR-2](https://huggingface.co/baidu/Unlimited-OCR-2) · [#5913](https://github.com/xorbitsai/inference/pull/5913)
 
 </details>
 
@@ -153,11 +169,63 @@ Em **Performance Tests**, selecione um modelo de chat em execução e defina os 
 
 **Aplicações e frameworks** · [LangChain](https://reference.langchain.com/python/langchain-community/llms/xinference/Xinference) · [LlamaIndex](https://developers.llamaindex.ai/python/framework/integrations/llm/xinference_local_deployment/) · [FastGPT](https://doc.fastgpt.io/en/self-host/custom-models/xinference) · [RAGFlow](https://github.com/infiniflow/ragflow) · [MaxKB](https://github.com/1Panel-dev/MaxKB) · [Chatbox](https://chatboxai.app/)
 
+## Enterprise e serviços hospedados
+
 ### Xinference Enterprise
 
-Implante o Xinference Enterprise na sua própria nuvem ou no seu data center. O Xinference Cloud oferece implantações dedicadas e gerenciadas, e a Model API disponibiliza endpoints para modelos hospedados. [Visão geral do Enterprise](https://xinference.co/enterprise.html)
+Xinference Enterprise adiciona alta disponibilidade ativo/em espera, gestão centralizada de segurança e acesso e observabilidade integrada à plataforma de inferência de código aberto. Implante em sua própria nuvem ou data center.
 
-**Contato comercial** · [info@xinference.co](mailto:info@xinference.co?subject=%5BGitHub%5DBusiness%20License%20Inquiry)
+Enterprise inclui a edição SaaS como opção de entrega para implantações de maior escala.
+
+| Recurso | Código aberto | **Enterprise** |
+| --- | :---: | :---: |
+| **Plano de controle ativo/em espera e failover automático** | ![Não incluído][compare-undocumented] | ![Incluído][compare-supported] |
+| **Gestão centralizada de papéis e permissões de página/API** | ![Não incluído][compare-undocumented] | ![Incluído][compare-supported] |
+| **SSO empresarial e vinculação de contas** | ![Não incluído][compare-undocumented] | ![Incluído][compare-supported] |
+| **Console de rastreamento de inferência e análise de uso** | ![Não incluído][compare-undocumented] | ![Incluído][compare-supported] |
+| **Escalonamento automático com pools GPU e limites de réplicas** | ![Não incluído][compare-undocumented] | ![Incluído][compare-supported] |
+| **Suporte a vários bancos de dados** | ![Não incluído][compare-undocumented] | ![Incluído][compare-supported] |
+| **APIs Batch / Files compatíveis com OpenAI** | ![Não incluído][compare-undocumented] | ![Incluído][compare-supported] |
+| **Ajuste fino e retomada de checkpoints** | ![Não incluído][compare-undocumented] | ![Incluído][compare-supported] |
+| Vários mecanismos, hardware heterogêneo e inferência distribuída | ![Incluído][compare-supported] | ![Incluído][compare-supported] |
+| Web UI / CLI / APIs compatíveis com OpenAI | ![Incluído][compare-supported] | ![Incluído][compare-supported] |
+| Contas / chaves API / login OIDC | ![Incluído][compare-supported] | ![Incluído][compare-supported] |
+| Métricas / logs / auditoria / exportação OpenTelemetry | ![Incluído][compare-supported] | ![Incluído][compare-supported] |
+| Escalonamento manual de réplicas online | ![Incluído][compare-supported] | ![Incluído][compare-supported] |
+
+![Incluído][compare-supported] Incluído · ![Não incluído][compare-undocumented] Não incluído
+
+<details>
+<summary>Escopo e requisitos de implantação</summary>
+
+A comparação abrange os recursos integrados às edições. Os modelos, mecanismos e hardware disponíveis dependem da implantação.
+
+O escalonamento automático está disponível para combinações compatíveis de modelos e mecanismos de embeddings, reranqueamento, imagem, vídeo e áudio. Configure recursos GPU, limites de réplicas e limiares de escalonamento. A política atual usa posicionamento automático e uma GPU por réplica.
+
+A alta disponibilidade usa candidatos ativo/em espera com eleição de líder e isolamento coordenados pelo banco de dados. Modelos compatíveis em Workers saudáveis podem permanecer carregados durante a transferência. Ative com um banco de dados compartilhado e um balanceador de carga ou IP virtual. Não repete solicitações nem recupera um Worker com falha.
+
+A gestão de segurança e acesso Enterprise combina papéis centralizados, permissões de página/API e vinculação de contas SSO. As credenciais de conexão de monitoramento e rastreamento são armazenadas com criptografia, e o acesso exige verificação de permissões.
+
+A observabilidade integrada adiciona um visualizador de rastreamento de inferência e painéis de latência, erros e uso de tokens informado. Configure as integrações de monitoramento e rastreamento compatíveis para habilitar essas visualizações.
+
+O ajuste fino requer um ambiente de treinamento configurado separadamente nos Workers selecionados. Os métodos e o hardware compatíveis dependem da implantação. As extensões Enterprise exigem licença comercial.
+
+</details>
+
+[Comparação completa de Community e Enterprise](https://inference.readthedocs.io/pt-br/latest/enterprise.html) · [Visão geral do Enterprise](https://xinference.co/enterprise.html)
+
+**Contato comercial** · [Formulário de contato Enterprise](https://docs.google.com/forms/d/e/1FAIpQLSf3f_G6aayz27RMiY8XI2XYXimhlH7H4GpktP6Qq1_7e9VFmQ/viewform) · [info@xinference.co](mailto:info@xinference.co?subject=%5BGitHub%5DBusiness%20License%20Inquiry)
+
+### Serviços de inferência hospedados
+
+Use a Model API do Xinference para LLMs, embeddings, OCR/análise de documentos e geração de vídeo sem operar infraestrutura de inferência. Os serviços a seguir têm operadores e locais de hospedagem distintos.
+
+| Serviço | Operador | Local de hospedagem |
+| --- | --- | --- |
+| [Xinference Model API](https://cloud.xinference.co/en/hosted-models) | Operado pela equipe Xinference. | Austrália |
+| [Tuas AI](https://tuas.ai) | Operado e gerenciado pela Tuas AI, powered by Xinference. | Singapura |
+
+Xinference Cloud também oferece implantações dedicadas gerenciadas. Entre em contato com a equipe Xinference para discutir uma implantação dedicada e seu local de hospedagem.
 
 ## Participe do projeto
 

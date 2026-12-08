@@ -177,6 +177,37 @@ it('filters restricted items before removing empty sections and retains collapse
   assert.equal(host.querySelector('a[href="/custom-job"]')!.getAttribute('aria-label'), '任务入口');
 });
 
+it('keeps Model API and both project Star links available with expanded and collapsed navigation', async () => {
+  await render();
+  const cloud = host.querySelector<HTMLAnchorElement>(
+    'nav a[href="https://cloud.xinference.co/en/hosted-models"]'
+  )!;
+  assert.ok(cloud);
+  assert.equal(cloud.target, '_blank');
+  assert.equal(cloud.textContent, 'cloudModelApi.menu');
+  for (const collapsed of [false, true]) {
+    if (collapsed) {
+      await act(async () => host.querySelector<HTMLButtonElement>('button')!.click());
+    }
+    const support = host.querySelector('section[aria-label="openSource.support"]')!;
+    assert.ok(support && !support.closest('nav'));
+    const links = [...support.querySelectorAll<HTMLAnchorElement>('a')];
+    assert.deepEqual(
+      links.map((link) => link.href),
+      ['https://github.com/xorbitsai/inference', 'https://github.com/xorbitsai/xagent']
+    );
+    assert.deepEqual(
+      links.map((link) => link.textContent),
+      [collapsed ? 'Xinf' : 'Xinference', 'Xagent']
+    );
+    for (const link of links) {
+      assert.equal(link.target, '_blank');
+      assert.equal(link.rel, 'noopener noreferrer');
+      assert.equal(link.getAttribute('aria-label'), 'openSource.starProject');
+    }
+  }
+});
+
 it('puts the assistant in each page header and keeps its Widget mounted on navigation', async () => {
   const get = request.get;
   const post = request.post;

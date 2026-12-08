@@ -137,6 +137,39 @@ def test_cache_downloads_single_image_artifacts_and_records_fallback(
         pixal3d_cache.resolve_pipeline_config(root)
 
 
+def test_pixal_uri_cache_reports_the_directory_it_loads(
+    artifacts, tmp_path, monkeypatch
+):
+    from xinference.core.tests.test_cache_removal import make_cache_link
+    from xinference.model import utils
+
+    def require_source(path):
+        if not (Path(path) / "weights").is_file():
+            raise ValueError("Missing weights")
+
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "weights").write_bytes(b"pixal")
+    family = match_three_d_model("Pixal3D", "modelscope").copy(
+        update={"model_uri": str(source)}
+    )
+    manager = pixal3d_cache.Pixal3DCacheManager(family)
+    cache_dir = manager.get_cache_dir()
+    monkeypatch.setattr(pixal3d_cache, "resolve_pipeline_config", require_source)
+
+    def link(src, dest):
+        make_cache_link(Path(dest), Path(src))
+        return dest
+
+    monkeypatch.setattr(utils, "link_model_uri", link)
+    assert not manager.get_cache_status()
+    entry = manager.cache()
+    assert entry == cache_dir
+    assert Path(entry).samefile(source)
+    assert manager.get_cache_status()
+    assert family.to_version_info()["model_file_location"] == entry
+
+
 def test_modelscope_service_error_does_not_switch_hubs(monkeypatch):
     def download(self, model_id, *, revision, allow_patterns):
         assert self.hub == "modelscope"

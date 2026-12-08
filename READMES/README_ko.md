@@ -4,7 +4,7 @@
 
 로컬 머신부터 분산 클러스터까지 이기종 하드웨어에서 모델을 배포하고 실행할 수 있습니다. Xinference는 언어, 비전, 임베딩, 리랭킹, 이미지, 오디오, 비디오, 의사결정 모델(실험적 기능), 3D 생성(실험적 기능), 월드 생성(실험적 기능)을 위한 400개 이상의 내장 모델을 제공합니다. 자체 모델도 등록할 수 있으며 Flexible 유형으로 전통적인 머신러닝 모델도 실행할 수 있습니다. Web UI에서 배포를 관리하고 OpenAI 호환 API, Python SDK 또는 CLI로 모델을 사용하세요.
 
-[빠른 시작](#빠른-시작) · [주요 기능](#주요-기능) · [플랫폼 비교](#플랫폼-비교) · [자체 호스팅](https://inference.readthedocs.io/en/latest/getting_started/installation.html) · [문서](https://inference.readthedocs.io/en/latest/) · [모델 카탈로그](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [릴리스](https://github.com/xorbitsai/inference/releases) · [Xinference Enterprise](https://xinference.co/enterprise.html)
+[빠른 시작](#빠른-시작) · [주요 기능](#주요-기능) · [플랫폼 비교](#플랫폼-비교) · [자체 호스팅](https://inference.readthedocs.io/en/latest/getting_started/installation.html) · [문서](https://inference.readthedocs.io/en/latest/) · [모델 카탈로그](https://inference.readthedocs.io/en/latest/models/builtin/index.html) · [릴리스](https://github.com/xorbitsai/inference/releases) · [Enterprise 및 호스팅 서비스](#enterprise-및-호스팅-서비스)
 
 [![GitHub 릴리스](https://img.shields.io/github/v/release/xorbitsai/inference?logo=github&label=release&style=flat-square)](https://github.com/xorbitsai/inference/releases)
 [![PyPI 버전](https://img.shields.io/pypi/v/xinference?logo=pypi&style=flat-square)](https://pypi.org/project/xinference/)
@@ -117,20 +117,36 @@ Xinference는 같은 모델 ID에서 서로 다른 엔진의 레플리카를 동
 
 ## 최근 업데이트
 
-[v4.3.0 릴리스 노트](https://github.com/xorbitsai/inference/releases/tag/v4.3.0)
+[v5.0.0 릴리스 노트](https://github.com/xorbitsai/inference/releases/tag/v5.0.0)
 
 <details>
-<summary>최근 두 릴리스(v4.2, v4.3)에 추가된 내장 모델</summary>
+<summary>최근 두 릴리스(v4.3, v5.0)에 추가된 내장 모델</summary>
 
+- [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) · [#6323](https://github.com/xorbitsai/inference/pull/6323)
+- [PaddleOCR-VL-1.8](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8) · [#6306](https://github.com/xorbitsai/inference/pull/6306)
+- [Pixal3D](https://huggingface.co/TencentARC/Pixal3D) · [#6288](https://github.com/xorbitsai/inference/pull/6288)
+- [Ming-Image-0.2-Design-Layer](https://huggingface.co/inclusionAI/Ming-Image-0.2-Design-Layer) · [#6284](https://github.com/xorbitsai/inference/pull/6284)
+- [TRELLIS.2-4B](https://huggingface.co/microsoft/TRELLIS.2-4B) · [#6269](https://github.com/xorbitsai/inference/pull/6269)
+- D3 ([D3](https://huggingface.co/vllm-sr/d3), [Edge](https://huggingface.co/vllm-sr/d3-edge), [Flash](https://huggingface.co/vllm-sr/d3-flash), [Lite](https://huggingface.co/vllm-sr/d3-lite), [Mini](https://huggingface.co/vllm-sr/d3-mini), [Nano](https://huggingface.co/vllm-sr/d3-nano)) · [#6262](https://github.com/xorbitsai/inference/pull/6262)
+- [Clef Omni](https://huggingface.co/Cloudflare/clef-omni) · [#6262](https://github.com/xorbitsai/inference/pull/6262)
+- OCRia ([OCRia-1](https://huggingface.co/llamaindex/OCRia-1), [OCRia-nano-1](https://huggingface.co/llamaindex/OCRia-nano-1)) · [#6250](https://github.com/xorbitsai/inference/pull/6250)
+- [Clef Flash](https://huggingface.co/Cloudflare/clef-flash) · [#6246](https://github.com/xorbitsai/inference/pull/6246)
+- [Hunyuan3D-2.1](https://huggingface.co/tencent/Hunyuan3D-2.1) · [#6229](https://github.com/xorbitsai/inference/pull/6229)
+- [MOSS-Transcribe-Diarize](https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize) · [#6221](https://github.com/xorbitsai/inference/pull/6221)
+- FireRedASR2 ([AED](https://huggingface.co/FireRedTeam/FireRedASR2-AED), [LLM](https://huggingface.co/FireRedTeam/FireRedASR2-LLM)) · [#6219](https://github.com/xorbitsai/inference/pull/6219)
+- [Ming-Image-0.2-Design](https://huggingface.co/inclusionAI/Ming-Image-0.2-Design) · [#6218](https://github.com/xorbitsai/inference/pull/6218)
+- LightOnOCR-3 ([0.8B](https://huggingface.co/lightonai/LightOnOCR-3-0.8B), [1B](https://huggingface.co/lightonai/LightOnOCR-3-1B), [4B](https://huggingface.co/lightonai/LightOnOCR-3-4B)) · [#6212](https://github.com/xorbitsai/inference/pull/6212)
+- Hy-MT3 ([1.8B](https://huggingface.co/tencent/Hy-MT3-1.8B), [7B](https://huggingface.co/tencent/Hy-MT3-7B), [30B-A3B](https://huggingface.co/tencent/Hy-MT3-30B-A3B)) · [#6211](https://github.com/xorbitsai/inference/pull/6211)
+- Phai-M1 ([Dev](https://huggingface.co/PhaiModelLab/Phai-M1), [Distilled](https://huggingface.co/PhaiModelLab/Phai-M1)) · [#6210](https://github.com/xorbitsai/inference/pull/6210)
+- SenseNova-U1.6-8B-MoT ([Base](https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT), [Native](https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT-Native), [GGUF](https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT-GGUF)) · [#6209](https://github.com/xorbitsai/inference/pull/6209)
+- LTX-2.5 ([Distilled](https://huggingface.co/Lightricks/LTX-2.5-Diffusers), [Dev](https://huggingface.co/Lightricks/LTX-2.5-Diffusers)) · [#6202](https://github.com/xorbitsai/inference/pull/6202)
+- [Oruk-Fourier-2B](https://huggingface.co/oruk/oruk-fourier-2b) · [#6177](https://github.com/xorbitsai/inference/pull/6177)
+- Nemotron 3.5 Embed ([1B BF16](https://huggingface.co/nvidia/Nemotron-3.5-Embed-1B-BF16), [1B NVFP4](https://huggingface.co/nvidia/Nemotron-3.5-Embed-1B-NVFP4), [8B BF16](https://huggingface.co/nvidia/Nemotron-3.5-Embed-8B-BF16)) · [#6148](https://github.com/xorbitsai/inference/pull/6148)
 - [ZONOS3-Mini](https://huggingface.co/Zyphra/ZONOS3-Mini) · [#6172](https://github.com/xorbitsai/inference/pull/6172)
 - [Nemotron-3.5-Rerank-8B](https://huggingface.co/nvidia/Nemotron-3.5-Rerank-8B-BF16) · [#6143](https://github.com/xorbitsai/inference/pull/6143)
 - Yuanbao-Reranker ([0.6B](https://huggingface.co/Yuanbao-Search/Yuanbao-Reranker-0.6B), [4B](https://huggingface.co/Yuanbao-Search/Yuanbao-Reranker-4B), [8B](https://huggingface.co/Yuanbao-Search/Yuanbao-Reranker-8B)) · [#6137](https://github.com/xorbitsai/inference/pull/6137)
 - [MiniMax-H3-Image](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image) · [#6125](https://github.com/xorbitsai/inference/pull/6125)
 - [dots.tts.edit-v1.1](https://huggingface.co/dots-studio/dots.tts.edit) · [#6117](https://github.com/xorbitsai/inference/pull/6117)
-- [Audio8-TTS-Realistic-0.6b](https://huggingface.co/Edge0/Audio8-TTS-Realistic-0.6b) · [#6003](https://github.com/xorbitsai/inference/pull/6003)
-- [MiniCPM-OCR-1.0](https://huggingface.co/openbmb/MiniCPM-OCR-1.0) · [#5916](https://github.com/xorbitsai/inference/pull/5916)
-- [OvisOCR3](https://huggingface.co/ATH-MaaS/OvisOCR3) · [#5914](https://github.com/xorbitsai/inference/pull/5914)
-- [Unlimited-OCR-2](https://huggingface.co/baidu/Unlimited-OCR-2) · [#5913](https://github.com/xorbitsai/inference/pull/5913)
 
 </details>
 
@@ -153,11 +169,63 @@ Xinference는 같은 모델 ID에서 서로 다른 엔진의 레플리카를 동
 
 **앱 및 프레임워크** · [LangChain](https://reference.langchain.com/python/langchain-community/llms/xinference/Xinference) · [LlamaIndex](https://developers.llamaindex.ai/python/framework/integrations/llm/xinference_local_deployment/) · [FastGPT](https://doc.fastgpt.io/en/self-host/custom-models/xinference) · [RAGFlow](https://github.com/infiniflow/ragflow) · [MaxKB](https://github.com/1Panel-dev/MaxKB) · [Chatbox](https://chatboxai.app/)
 
+## Enterprise 및 호스팅 서비스
+
 ### Xinference Enterprise
 
-Xinference Enterprise를 자체 클라우드 또는 데이터 센터에 배포할 수 있습니다. Xinference Cloud는 관리형 전용 배포를 제공하고, Model API는 호스팅 모델 엔드포인트를 제공합니다. [Enterprise 개요](https://xinference.co/enterprise.html)
+Xinference Enterprise는 오픈 소스 추론 플랫폼에 액티브/스탠바이 고가용성, 중앙 보안 및 접근 권한 관리, 통합 관측 기능을 추가합니다. 자체 클라우드나 데이터 센터에 배포할 수 있습니다.
 
-**비즈니스 문의** · [info@xinference.co](mailto:info@xinference.co?subject=%5BGitHub%5DBusiness%20License%20Inquiry)
+Enterprise에는 대규모 배포를 위한 제공 방식으로 SaaS 버전도 포함됩니다.
+
+| 기능 | 오픈 소스 | **Enterprise** |
+| --- | :---: | :---: |
+| **제어부 액티브/스탠바이 구성 및 자동 장애 조치** | ![미포함][compare-undocumented] | ![포함][compare-supported] |
+| **역할과 페이지/API 권한 중앙 관리** | ![미포함][compare-undocumented] | ![포함][compare-supported] |
+| **기업용 SSO 및 계정 연결** | ![미포함][compare-undocumented] | ![포함][compare-supported] |
+| **추론 추적 및 사용량 분석 콘솔** | ![미포함][compare-undocumented] | ![포함][compare-supported] |
+| **자동 확장·축소(GPU 풀／레플리카 수 범위)** | ![미포함][compare-undocumented] | ![포함][compare-supported] |
+| **다양한 데이터베이스 백엔드 지원** | ![미포함][compare-undocumented] | ![포함][compare-supported] |
+| **OpenAI 호환 Batch／Files API** | ![미포함][compare-undocumented] | ![포함][compare-supported] |
+| **파인튜닝 작업 및 체크포인트 재개** | ![미포함][compare-undocumented] | ![포함][compare-supported] |
+| 다중 엔진／이기종 하드웨어／분산 추론 | ![포함][compare-supported] | ![포함][compare-supported] |
+| Web UI／CLI／OpenAI 호환 API | ![포함][compare-supported] | ![포함][compare-supported] |
+| 계정／API 키／OIDC 로그인 | ![포함][compare-supported] | ![포함][compare-supported] |
+| 지표／로그／감사／OpenTelemetry 내보내기 | ![포함][compare-supported] | ![포함][compare-supported] |
+| 온라인 수동 레플리카 증감 | ![포함][compare-supported] | ![포함][compare-supported] |
+
+![포함][compare-supported] 포함 · ![미포함][compare-undocumented] 미포함
+
+<details>
+<summary>비교 범위 및 배포 조건</summary>
+
+각 버전에 내장된 기능을 비교합니다. 지원 모델, 엔진 및 하드웨어는 배포 구성에 따라 다릅니다.
+
+자동 확장·축소는 지원되는 임베딩, 리랭킹, 이미지, 비디오 및 오디오 모델·엔진 조합에서 사용할 수 있습니다. GPU 리소스, 레플리카 수의 범위와 확장·축소 임계값을 구성해야 합니다. 현재 정책은 자동 배치를 사용하며 레플리카당 GPU 한 개를 사용합니다.
+
+고가용성은 액티브/스탠바이 후보 노드와 데이터베이스 기반 리더 선출 및 펜싱을 사용합니다. 인계 중에도 정상 Worker의 지원 모델은 로드 상태를 유지할 수 있습니다. 공유 데이터베이스와 로드 밸런서 또는 가상 IP를 구성해 활성화합니다. 요청을 재실행하거나 장애 Worker를 복구하지 않습니다.
+
+Enterprise의 보안 및 접근 권한 관리는 중앙 관리 역할, 페이지/API 권한, SSO 계정 연결을 결합합니다. 모니터링과 추적 연결의 자격 증명은 암호화하여 저장하며 접근 시 권한을 확인합니다.
+
+통합 관측 기능은 추론 추적 조회와 요청 지연, 오류 및 보고된 토큰 사용량 대시보드를 제공합니다. 이 화면을 사용하려면 지원되는 모니터링 및 추적 연동을 구성해야 합니다.
+
+파인튜닝에는 선택한 Worker에 별도로 구성된 학습 환경이 필요합니다. 지원 학습 방법과 하드웨어는 배포에 따라 다릅니다. Enterprise 확장에는 상용 라이선스가 필요합니다.
+
+</details>
+
+[Community와 Enterprise 상세 비교](https://inference.readthedocs.io/ko/latest/enterprise.html) · [Enterprise 개요](https://xinference.co/enterprise.html)
+
+**비즈니스 문의** · [Enterprise 문의 양식](https://docs.google.com/forms/d/e/1FAIpQLSf3f_G6aayz27RMiY8XI2XYXimhlH7H4GpktP6Qq1_7e9VFmQ/viewform) · [info@xinference.co](mailto:info@xinference.co?subject=%5BGitHub%5DBusiness%20License%20Inquiry)
+
+### 호스팅 추론 서비스
+
+Xinference Model API로 추론 인프라를 직접 운영하지 않고 LLM, 임베딩, OCR/문서 분석, 동영상 생성을 사용할 수 있습니다. 다음 서비스는 운영 주체와 호스팅 지역이 다릅니다.
+
+| 서비스 | 운영 주체 | 호스팅 지역 |
+| --- | --- | --- |
+| [Xinference Model API](https://cloud.xinference.co/en/hosted-models) | Xinference 팀이 직접 운영합니다. | 호주 |
+| [Tuas AI](https://tuas.ai) | Tuas AI가 운영·관리하며 Xinference가 기술 기반을 제공합니다(powered by Xinference). | 싱가포르 |
+
+Xinference Cloud는 관리형 전용 배포도 제공합니다. 전용 배포와 호스팅 지역은 Xinference 팀에 문의하세요.
 
 ## 프로젝트 참여
 

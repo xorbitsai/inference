@@ -18,6 +18,7 @@ import asyncio
 import os
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -37,10 +38,11 @@ class _ProgressorStub:
 
 class _ModelFamilyStub:
     multimodal_projector = None
+    model_specs = [SimpleNamespace(multimodal_projectors=["fp16.gguf", "fp32.gguf"])]
 
-    @staticmethod
-    def to_version_info():
+    def to_version_info(self):
         return {
+            "multimodal_projector": self.multimodal_projector,
             "model_version": "demo-v1",
             "model_file_location": "/tmp/demo-v1",
         }
@@ -99,14 +101,25 @@ def test_download_reporter_never_reports_terminal_progress_while_active():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("model_type", ["LLM", "decision"])
-async def test_shared_download_helper_owns_cache_dispatch(monkeypatch, model_type):
+@pytest.mark.parametrize(
+    "model_type,projector",
+    [
+        ("LLM", None),
+        ("LLM", "fp16.gguf"),
+        ("LLM", "local.gguf"),
+        ("decision", "projector"),
+    ],
+)
+async def test_shared_download_helper_owns_cache_dispatch(
+    monkeypatch, model_type, projector
+):
     from xinference.core.worker import DownloadInfo, WorkerActor
 
     worker = _ActorStub()
     worker._upload_download_progress = MagicMock()
     worker.update_cache_status = AsyncMock()
     model_stub = _ModelStub()
+    model_stub.model_family = _ModelFamilyStub()
     if model_type == "decision":
         from xinference.model.decision.core import match_decision_spec
 
@@ -132,16 +145,22 @@ async def test_shared_download_helper_owns_cache_dispatch(monkeypatch, model_typ
         peft_model_config=None,
         download_hub="huggingface",
         model_path=None,
-        model_kwargs={"multimodal_projector": "projector"},
+        model_kwargs={"multimodal_projector": projector},
         completion_stage="completed",
     )
 
+    expected = model.model_family.to_version_info()
     if model_type == "LLM":
-        assert model.model_family.multimodal_projector == "projector"
+        assert model.model_family.multimodal_projector == projector
+        if projector != "fp16.gguf":
+            expected = [
+                {**expected, "multimodal_projector": name}
+                for name in ("fp16.gguf", "fp32.gguf")
+            ]
     assert downloader.done
     create_model_instance.assert_called_once()
     worker.update_cache_status.assert_awaited_once_with(
-        "demo", model.model_family.to_version_info()
+        "demo", expected, model_type=model_type
     )
     assert os.environ["HF_HUB_DOWNLOAD_WORKERS"] == "17"
 
@@ -241,6 +260,123 @@ async def test_download_uses_trusted_startup_context(
         factory.call_args.kwargs["_xinference_model_python_executable"]
         == selected_python
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "paddleocr_version, enable_virtual_env, model_python_executable, model_python_version, rejects",
+    [
+        pytest.param("1.8", False, None, None, True, id="worker-python"),
+        pytest.param(
+            "1.8", True, "/model-venv/bin/python", "3 10", True, id="managed-python"
+        ),
+        pytest.param(
+            "1.8", False, "/selected/bin/python", "3 11", False, id="explicit-python"
+        ),
+        pytest.param("1.6", False, None, None, False, id="legacy-model"),
+    ],
+)
+async def test_paddleocr_vl_launch_download_checks_effective_python(
+    monkeypatch,
+    tmp_path,
+    paddleocr_version,
+    enable_virtual_env,
+    model_python_executable,
+    model_python_version,
+    rejects,
+):
+    from xinference import utils
+    from xinference.core.worker import DownloadInfo, WorkerActor
+    from xinference.model.image.cache_manager import ImageCacheManager
+
+    worker = _ActorStub()
+    worker._upload_download_progress = MagicMock()
+    worker.update_cache_status = AsyncMock()
+    monkeypatch.setattr(utils, "sys", SimpleNamespace(version_info=(3, 10, 0)))
+    probe = MagicMock(return_value=SimpleNamespace(stdout=model_python_version))
+    monkeypatch.setattr(utils.subprocess, "run", probe)
+    cache = MagicMock(return_value=str(tmp_path))
+    monkeypatch.setattr(ImageCacheManager, "cache", cache)
+    model_name = f"PaddleOCR-VL-{paddleocr_version}"
+
+    launch_download = WorkerActor._download_model_files(
+        worker,
+        operation_uid="paddleocr-rep0",
+        request_id="launching-paddleocr-rep0",
+        download_info=DownloadInfo(),
+        progressor=_ProgressorStub(),
+        model_type="image",
+        model_name=model_name,
+        model_engine="transformers",
+        model_format=None,
+        model_size_in_billions=None,
+        quantization=None,
+        peft_model_config=None,
+        download_hub="modelscope",
+        model_path=None,
+        model_kwargs={
+            "enable_virtual_env": enable_virtual_env,
+            "_xinference_model_python_executable": "/untrusted/bin/python",
+        },
+        completion_stage="loading",
+        model_python_executable=model_python_executable,
+    )
+
+    if rejects:
+        with pytest.raises(
+            ValueError,
+            match=r"PaddleOCR-VL-1\.8 requires Python 3\.11 or newer \(found 3\.10\)",
+        ):
+            await launch_download
+        cache.assert_not_called()
+    else:
+        model, _ = await launch_download
+        cache.assert_called_once_with()
+        assert model.model_family.model_name == model_name
+
+    if model_python_executable is None:
+        probe.assert_not_called()
+    else:
+        assert probe.call_args.args[0][0] == model_python_executable
+
+
+@pytest.mark.asyncio
+async def test_paddleocr_vl_18_cache_only_allows_worker_python_310(
+    monkeypatch, tmp_path
+):
+    from xinference import utils
+    from xinference.core.worker import WorkerActor
+    from xinference.model.image.cache_manager import ImageCacheManager
+
+    worker = _ActorStub()
+    worker.address = "worker:1234"
+    worker._cache_uid_to_download_info = {}
+    worker._download_artifact_cleanup_lock = asyncio.Lock()
+    worker._launch_semaphore = asyncio.Semaphore(1)
+    worker._check_model_is_valid = MagicMock()
+    worker._get_progressor = AsyncMock(return_value=_ProgressorStub())
+    worker._upload_download_progress = MagicMock()
+    worker._download_model_files = WorkerActor._download_model_files.__get__(worker)
+    worker.update_cache_status = AsyncMock()
+    monkeypatch.setattr(utils, "sys", SimpleNamespace(version_info=(3, 10, 0)))
+    cache = MagicMock(return_value=str(tmp_path))
+    monkeypatch.setattr(ImageCacheManager, "cache", cache)
+
+    result = await WorkerActor.cache_builtin_model(
+        worker,
+        cache_uid="paddleocr-cache",
+        model_type="image",
+        model_name="PaddleOCR-VL-1.8",
+        model_engine=None,
+        model_format=None,
+        model_size_in_billions=None,
+        quantization=None,
+        download_hub="modelscope",
+        enable_virtual_env=False,
+    )
+
+    cache.assert_called_once_with()
+    assert result["model_name"] == "PaddleOCR-VL-1.8"
 
 
 @pytest.mark.asyncio

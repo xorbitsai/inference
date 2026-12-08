@@ -1,4 +1,17 @@
 const ko = {
+  cloudModelApi: {
+    menu: 'Model API',
+    action: '클라우드에서 사용',
+    linkLabel: 'Xinference Cloud에서 {{model}} 사용 (새 탭에서 열림)',
+    dialogTitle: 'Xinference Cloud 사용',
+    description: '직접 배포하지 않고 Model API로 이 모델을 사용할 수 있습니다.',
+    noRecommendation:
+      '적합한 배포 구성을 찾지 못했습니다. 클라우드 API로 이 모델을 사용할 수 있습니다.',
+  },
+  openSource: {
+    support: '오픈 소스 후원',
+    starProject: 'GitHub에서 {{project}}에 Star 남기기 (새 탭에서 열림)',
+  },
   benchmarks: {
     charts: {
       title: '성능 곡선',
@@ -77,7 +90,6 @@ const ko = {
     systemSettings: '시스템 설정',
     auditCenter: '감사 센터',
     xagent: 'Xagent 플랫폼',
-    contactUs: '문의하기',
     documentation: '문서',
     website: '공식 웹사이트',
   },
@@ -551,6 +563,18 @@ const ko = {
     emptyFile: '빈 파일은 업로드할 수 없습니다.',
   },
   launchModel: {
+    tabs: {
+      llm: '대규모 언어',
+      embedding: '임베딩',
+      rerank: '재순위',
+      decision: '의사 결정',
+      image: '이미지',
+      audio: '오디오',
+      video: '비디오',
+      world: '월드',
+      threeD: '3D',
+      custom: '커스텀',
+    },
     runtimePrecision: '실행 정밀도',
     runtimePrecisionDefault: '엔진 기본값 ({{precision}})',
     runtimePrecisionCustom: '고급 설정 사용',
@@ -1940,6 +1964,7 @@ const ko = {
     settingsTitle: 'AI 어시스턴트',
     settingsEnable: '어시스턴트 활성화',
     settingsModel: '어시스턴트 모델',
+    settingsReloadModel: '모델 다시 로드',
     settingsRefresh: '상태 새로 고침',
     settingsLoadFailed: '어시스턴트 설정을 불러오지 못했습니다.',
     settingsSaveFailed: '어시스턴트 설정을 저장하지 못했습니다.',

@@ -815,3 +815,12 @@ msgid ""
 "Hy-MT3-7B is a dense multilingual translation model from Tencent Hunyuan. It "
 "supports 102 languages and follows translation instructions."
 msgstr "Hy-MT3-7B 是騰訊混元的稠密多語言翻譯模型，支援 102 種語言，能遵循翻譯指示。"
+
+#: models/builtin/llm/index.rst:782
+msgid ""
+"Qwen4-35B-A3B is a multimodal mixture-of-experts model with 35B main-model parameters,"
+" 3B active per token, a 20B n-gram embedding table, and a 2B multi-token prediction "
+"module. It supports tool calling and configurable reasoning."
+msgstr ""
+"Qwen4-35B-A3B 是一款多模態混合專家模型。主模型有 350 億個參數，每個 token 啟用 30 億個參數。另有 200 億個參數的 n-gram 嵌入表和 "
+"20 億個參數的多 token 預測模組，支援工具呼叫及調整推理強度。"

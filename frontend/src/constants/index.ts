@@ -1,5 +1,7 @@
 export const XINFERENCE_DOCS_URL = 'https://inference.readthedocs.io';
 export const XINFERENCE_BASE_URL = 'https://xinference.co';
+// Use Cloud's English fallback until matching localized routes are available.
+export const XINFERENCE_MODEL_API_URL = 'https://cloud.xinference.co/en/hosted-models';
 export const XINFERENCE_CN_URL = 'https://xinference.cn';
 export const XINFERENCE_GITHUB = 'https://github.com/xorbitsai';
 export const XAGENT_BASE_URL = 'https://xagent.co';

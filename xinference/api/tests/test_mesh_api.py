@@ -16,24 +16,29 @@
 
 import asyncio
 import struct
+import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
+import pytest_asyncio
 import xoscar as xo
 from fastapi import APIRouter, FastAPI, Request
 from starlette.responses import StreamingResponse
 from xoscar.utils import get_next_port
 
+from ...core import progress_tracker
 from ...core.exceptions import InvalidModelRequestError
 from ...core.model import ModelActor
+from ...core.progress_tracker import Progressor, ProgressTrackerActor
 from ...core.utils import CancelMixin
 from ...model import three_d
 from .. import restful_api as api_module
 from ..model_request_logging import ModelRequestLoggingRoute
 from ..restful_api import RESTfulAPI
-from ..routers import meshes
+from ..routers import admin, meshes, models
 
 PATH = "/v1/meshes/generations"
 IMAGE = ("input.png", b"image", "application/octet-stream")
@@ -48,12 +53,18 @@ class _API(RESTfulAPI):
         self._report_error_event = AsyncMock()
 
 
-def _app(monkeypatch, model):
+def _app(monkeypatch, model, supervisor=None):
     require = AsyncMock(return_value=model)
     monkeypatch.setattr(api_module, "require_model", require)
     api = _API()
     meshes.register_routes(api)
     app = FastAPI()
+    if supervisor is not None:
+        api._auth_service = None
+        api._supervisor_ref = supervisor
+        app.state.api = api
+        admin.register_routes(api)
+        models.register_routes(api)
     app.include_router(api._router)
     return app, require
 
@@ -260,73 +271,164 @@ async def test_mesh_cancellation_waits_for_close_ack_before_releasing_admission(
 class _MeshAdapter:
     model_family = SimpleNamespace(to_description=lambda: {"model_type": "3d"})
 
-    def image_to_mesh(self, image, *, progressor, **kwargs):
+    def __init__(self):
+        self._aborted = threading.Event()
+
+    def image_to_mesh(self, image: bytes, *, progressor: Progressor, **kwargs):
         progressor.set_progress(0.25)
-        if image != b"image":
+        if image == b"abort":
+            if not self._aborted.wait(timeout=10):
+                raise TimeoutError("Timed out waiting for mesh abort")
+        elif image == b"error":
+            raise RuntimeError("Mesh generation failed")
+        elif image == b"image":
+            progressor.set_progress(1.0)
+        else:
             raise InvalidModelRequestError("Invalid image upload")
-        progressor.set_progress(1.0)
         return (chunk for chunk in (GLB[:8], GLB[8:]))
+
+    async def abort_request(self, request_id: str) -> None:
+        self._aborted.set()
 
 
 class _MeshActor(ModelActor):
-    def __init__(self):
-        super().__init__("", "", _MeshAdapter(), "mesh-rep0", request_limits=1)
+    def __init__(self, supervisor_address: str):
+        super().__init__(
+            supervisor_address,
+            "",
+            _MeshAdapter(),  # type: ignore[arg-type]
+            "mesh-rep0",
+            request_limits=1,
+        )
         self._model_state = "ready"
-        self._reported_progress = 0.0
 
     async def record_metrics(self, name, op, kwargs):
         pass
 
-    def _set_progress(self, progress):
-        self._reported_progress = progress
-
-    async def _get_progressor(self, request_id):
-        return SimpleNamespace(set_progress=self._set_progress)
-
-    def get_request_state(self):
-        return self._serve_count, self._reported_progress
+    def get_serve_count(self) -> int:
+        return self._serve_count
 
 
-@pytest.mark.asyncio
-async def test_mesh_glb_crosses_actor_process_and_releases_slot(monkeypatch):
+@pytest_asyncio.fixture
+async def mesh_actor_client(monkeypatch):
+    # Advance the tracker's retention clock after observing terminal progress.
+    clock = [0.0]
+    monkeypatch.setattr(
+        progress_tracker,
+        "time",
+        SimpleNamespace(time=lambda: clock[0], monotonic=time.monotonic),
+    )
     async with await xo.create_actor_pool(
         f"127.0.0.1:{get_next_port()}", n_process=1
     ) as pool:
+        tracker = await xo.create_actor(
+            ProgressTrackerActor,
+            to_remove_interval=0.1,
+            check_interval=0.01,
+            address=pool.external_address,
+            uid=ProgressTrackerActor.default_uid(),
+        )
         actor = await xo.create_actor(
             _MeshActor,
+            pool.external_address,
             address=pool.external_address,
             allocate_strategy=xo.allocate_strategy.ProcessIndex(1),
             uid="mesh-actor",
         )
-        app, _ = _app(monkeypatch, actor)
+
+        async def abort_request(model_uid, request_id, block_duration, **kwargs):
+            assert model_uid == "model"
+            return {"msg": await actor.abort_request(request_id, block_duration)}
+
+        supervisor = SimpleNamespace(
+            get_progress_snapshot=tracker.get_progress_snapshot,
+            abort_request=abort_request,
+        )
+        app, _ = _app(monkeypatch, actor, supervisor=supervisor)
         async with _client(app) as client:
-            unsupported = await client.post(
-                PATH,
-                data={"model": "model", "textured": "true"},
-                files={"image": IMAGE},
-            )
-            assert unsupported.status_code == 400
-            assert unsupported.json() == {
-                "detail": "The selected model does not support textured mesh generation."
-            }
-            assert await actor.get_request_state() == (0, 0.0)
+            yield client, actor, clock
 
-            invalid = await client.post(
-                PATH,
-                data={"model": "model", "request_id": "mesh-rpc-failed"},
-                files={"image": ("broken.png", b"invalid", "image/png")},
-            )
-            assert invalid.status_code == 400
-            assert await actor.get_request_state() == (0, 0.25)
 
-            response = await client.post(
-                PATH,
-                data={"model": "model", "request_id": "mesh-rpc"},
-                files={"image": IMAGE},
-            )
-        assert response.status_code == 200
-        assert response.content == GLB
-        assert await actor.get_request_state() == (0, 1.0)
+async def _wait_for_mesh_progress(
+    client: httpx.AsyncClient, request_id: str, expected: tuple[int, float | None]
+) -> tuple[int, float | None]:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 3
+    while True:
+        response = await client.get(f"/v1/requests/{request_id}/progress")
+        progress = response.status_code, response.json().get("progress")
+        if progress == expected or loop.time() >= deadline:
+            return progress
+        await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+async def test_mesh_actor_releases_slot_and_expires_progress(mesh_actor_client):
+    client, actor, clock = mesh_actor_client
+
+    def generate(image: bytes, **fields):
+        return client.post(
+            PATH,
+            data={"model": "model", **fields},
+            files={"image": ("mesh.png", image)},
+        )
+
+    unsupported = await generate(b"image", textured="true")
+    assert unsupported.status_code == 400
+    assert unsupported.json() == {
+        "detail": "The selected model does not support textured mesh generation."
+    }
+    unsupported_id = unsupported.headers["x-request-id"]
+    assert (
+        await client.get(f"/v1/requests/{unsupported_id}/progress")
+    ).status_code == 404
+    assert await actor.get_serve_count() == 0
+
+    response = await generate(b"image", request_id="mesh-rpc")
+    assert response.status_code == 200
+    assert response.content == GLB
+    assert await actor.get_serve_count() == 0
+
+    request_ids = ["mesh-rpc"]
+    for image, status, detail in [
+        (b"invalid", 400, "Invalid image upload"),
+        (b"error", 500, "Mesh generation failed"),
+    ]:
+        response = await generate(image)
+        assert response.status_code == status
+        assert detail in response.json()["detail"]
+        assert await actor.get_serve_count() == 0
+        request_ids.append(response.headers["x-request-id"])
+
+    request_id = "mesh-409"
+    generation = asyncio.create_task(generate(b"abort", request_id=request_id))
+    try:
+        running = await _wait_for_mesh_progress(client, request_id, (200, 0.25))
+        assert running == (200, 0.25)
+        assert await actor.get_serve_count() == 1
+        abort = await client.post(
+            f"/v1/models/model/requests/{request_id}/abort", json={"block_duration": 0}
+        )
+        assert abort.status_code == 200
+        assert abort.json() == {"msg": "DONE"}
+        response = await asyncio.wait_for(generation, timeout=5)
+    finally:
+        if not generation.done():
+            generation.cancel()
+            await asyncio.gather(generation, return_exceptions=True)
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == f"The request has been cancelled: {request_id}"
+    assert await actor.get_serve_count() == 0
+    request_ids.append(request_id)
+
+    for now, expected in [(0.0, (200, 1.0)), (1.0, (404, None))]:
+        clock[0] = now
+        observed = {
+            rid: await _wait_for_mesh_progress(client, rid, expected)
+            for rid in request_ids
+        }
+        assert observed == dict.fromkeys(request_ids, expected)
 
 
 @pytest.mark.asyncio

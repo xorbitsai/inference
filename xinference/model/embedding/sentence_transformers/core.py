@@ -33,11 +33,19 @@ from typing import (
 
 import numpy as np
 import torch
+from jinja2.exceptions import TemplateError
+from urllib3.exceptions import HTTPError
 
 from ....core.exceptions import InvalidModelRequestError
 from ....types import Embedding, EmbeddingData, EmbeddingUsage
 from ....utils import dependency_import_guard
 from ...batch import BatchMixin
+from ...llm.media import (
+    decode_data_uri,
+    local_path,
+    materialize_messages_media,
+    media_workspace,
+)
 from ...utils import (
     ModelArtifactSource,
     allow_trust_remote_code,
@@ -46,12 +54,49 @@ from ...utils import (
     virtual_env_allows_missing_engine,
 )
 from ..core import EmbeddingModel, EmbeddingModelFamilyV2, EmbeddingSpecV1
+from ..multimodal import EmbeddingInput, normalize_embedding_inputs
+from ..openembed import (
+    is_openembed_model,
+    load_openembed_image,
+    normalize_openembed_messages,
+    truncate_openembed_input,
+)
+from ..ovis_vl import is_ovis_vl_model, validate_ovis_dimensions
 from ..wemm import ensure_wemm_video_reader, is_wemm_model, normalize_wemm_inputs
 
 logger = logging.getLogger(__name__)
 SENTENCE_TRANSFORMER_MODEL_LIST: List[str] = []
 # Keep short queries together to avoid extra model-forward overhead.
 _SENTENCE_BATCH_MIN_SPLIT_CHARS = 256
+
+
+def _openembed_version_error() -> Optional[str]:
+    from importlib.metadata import PackageNotFoundError, version
+
+    from packaging.version import Version
+
+    for package, minimum in (
+        ("sentence-transformers", "5.7.0"),
+        ("transformers", "5.15.0"),
+    ):
+        requirement = f"OpenEmbed requires {package}>={minimum}"
+        try:
+            installed = version(package)
+        except PackageNotFoundError:
+            return requirement
+        if Version(installed) < Version(minimum):
+            return f"{requirement}, current: {installed}"
+    return None
+
+
+def _openembed_sentence_input(
+    sample: Any, prompt: Optional[str]
+) -> List[Dict[str, Any]]:
+    messages = normalize_openembed_messages(sample, prompt=prompt)
+    for block in messages[0]["content"]:
+        if block["type"] == "image":
+            block["image"] = load_openembed_image(block["image"])
+    return messages
 
 
 def _get_sentence_batch_ranges(
@@ -437,6 +482,10 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
                     )
                 if is_wemm_model(model.model_family.model_name):
                     model._validate_wemm_dimensions(dimensions)
+                elif is_ovis_vl_model(model.model_family.model_name):
+                    validate_ovis_dimensions(
+                        dimensions, model._native_embedding_dimensions
+                    )
             return await enqueue(model, *args, **kwargs)
 
         return create_embedding
@@ -468,6 +517,9 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
                 model_name_or_path=self._model_path, **self._kwargs
             )
             return
+        openembed = is_openembed_model(self.model_family.model_name)
+        if openembed and (error := _openembed_version_error()):
+            raise ImportError(error)
         # sentence-transformers >= 5.4 imports torchcodec at import time and only
         # tolerates ImportError/OSError; a broken (version-mismatched) torchcodec
         # raises RuntimeError and would abort loading of a text-only model. Defuse
@@ -484,6 +536,13 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
         ):
             import sentence_transformers
             from sentence_transformers import SentenceTransformer
+
+            if is_ovis_vl_model(self.model_family.model_name):
+                from transformers import __version__ as transformers_version
+
+                self._check_ovis_vl_versions(
+                    sentence_transformers.__version__, transformers_version
+                )
 
             if sentence_transformers.__version__ < "3.1.0":
                 raise ValueError(
@@ -529,7 +588,16 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
                 self._model_path, ModelArtifactSource("modelscope")
             )
 
-        if (
+        if openembed:
+            self._validate_openembed_dimensions(dimensions)
+            self._model = SentenceTransformer(
+                self._model_path,
+                device=self._device,
+                trust_remote_code=False,
+                model_kwargs={"dtype": torch_dtype or torch.bfloat16},
+                processor_kwargs={"use_fast": False},
+            )
+        elif (
             "gte" in self.model_family.model_name.lower()
             and "qwen2" in self.model_family.model_name.lower()
         ):
@@ -622,6 +690,42 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
 
         if is_wemm_model(self.model_family.model_name) and dimensions is not None:
             self._validate_wemm_dimensions(dimensions)
+        elif is_ovis_vl_model(self.model_family.model_name):
+            validate_ovis_dimensions(dimensions, self._native_embedding_dimensions)
+
+    @staticmethod
+    def _check_ovis_vl_versions(st_version: str, transformers_version: str) -> None:
+        from packaging.version import Version
+
+        if Version(st_version) < Version("5.4.0"):
+            raise ValueError(
+                "Ovis-VL-Embedding requires sentence-transformers>=5.4.0, "
+                f"current: {st_version}"
+            )
+        if Version(transformers_version) < Version("5.12.1"):
+            raise ValueError(
+                "Ovis-VL-Embedding requires transformers>=5.12.1, "
+                f"current: {transformers_version}"
+            )
+
+    def _truncate_value(self, value: Any, n_tokens: int) -> Any:
+        if isinstance(value, (str, dict)) and is_openembed_model(
+            self.model_family.model_name
+        ):
+            return truncate_openembed_input(
+                value,
+                n_tokens,
+                lambda text, limit: self._truncate_text(
+                    text, limit, add_special_tokens=False
+                ),
+            )
+        return super()._truncate_value(value, n_tokens)
+
+    def _validate_openembed_dimensions(self, dimensions: Optional[int]) -> None:
+        if dimensions is not None and dimensions != self.model_family.dimensions:
+            raise InvalidModelRequestError(
+                f"{self.model_family.model_name} requires dimensions={self.model_family.dimensions}."
+            )
 
     def _validate_wemm_dimensions(self, dimensions: int) -> None:
         assert self._model is not None
@@ -923,6 +1027,60 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
                 objs,
                 **encode_kwargs,
             )
+        elif is_openembed_model(self.model_family.model_name):
+            self._validate_openembed_dimensions(kwargs.get("dimensions"))
+            batch_size = kwargs.get("batch_size", 32)
+            if (
+                not isinstance(batch_size, int)
+                or isinstance(batch_size, bool)
+                or batch_size <= 0
+            ):
+                raise InvalidModelRequestError(
+                    "The `batch_size` argument must be a positive integer."
+                )
+            if isinstance(sentences, (str, dict)):
+                sentences = [sentences]
+            openembed_inputs = [
+                _openembed_sentence_input(sample, kwargs.get("prompt"))
+                for sample in sentences
+            ]
+            assert self._model is not None
+            with torch.inference_mode():
+                # The published modules perform last-token pooling. Re-normalize
+                # in FP32 to avoid returning BF16-rounded vector norms.
+                vectors = self._model.encode(
+                    openembed_inputs,
+                    batch_size=batch_size,
+                    convert_to_tensor=True,
+                )
+                all_embeddings = torch.nn.functional.normalize(
+                    vectors.float(), dim=-1
+                ).cpu()
+            # Sentence Transformers encode does not return token counts.
+            all_token_nums = -1 if openembed_inputs else 0
+            token_counts = [-1] * len(openembed_inputs)
+        elif is_ovis_vl_model(self.model_family.model_name):
+            encode_kwargs = dict(kwargs)
+            encode_kwargs.pop("convert_to_numpy", None)
+            encode_kwargs.pop("return_sparse", None)
+            encode_kwargs.pop("normalize_embedding", None)
+            validate_ovis_dimensions(
+                encode_kwargs.pop("dimensions", None),
+                self._native_embedding_dimensions,
+            )
+            encode_kwargs["normalize_embeddings"] = True
+            encode_kwargs.setdefault("batch_size", 1)
+            with torch.inference_mode():
+                outputs, input_count = self._encode_ovis_vl(sentences, **encode_kwargs)
+            # Checkpoint pooling can normalize in BF16. Return unit vectors
+            # at the precision used by the API.
+            outputs = np.asarray(outputs, dtype=np.float32)
+            norms = np.linalg.norm(outputs, axis=-1, keepdims=True)
+            outputs = outputs / np.maximum(norms, 1e-12)
+            all_embeddings = [outputs] if outputs.ndim == 1 else list(outputs)
+            # Sentence Transformers encode does not expose per-input token counts.
+            all_token_nums = -1 if input_count else 0
+            token_counts = [-1] * input_count
         elif is_wemm_model(self.model_family.model_name):
             # WeMM relies on Sentence Transformers 5.7's modality-aware
             # ``encode`` path. The local text-only helper above bypasses its
@@ -1095,6 +1253,52 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
 
         return self._with_token_counts(result, token_counts)
 
+    def _encode_ovis_vl(
+        self, sentences: EmbeddingInput, **kwargs: Any
+    ) -> Tuple[Any, int]:
+        model_name = self.model_family.model_name
+        assert self._model is not None
+
+        try:
+            inputs = normalize_embedding_inputs(sentences, model_name=model_name)
+            with media_workspace() as workspace:
+                for messages in inputs:
+                    materialize_messages_media(messages, workspace)
+                    for message in messages:
+                        content = message["content"]
+                        if not isinstance(content, list):
+                            continue
+                        for item in content:
+                            modality = item["type"]
+                            source = item.get(modality)
+                            if modality not in {"image", "video"} or not isinstance(
+                                source, str
+                            ):
+                                continue
+                            if source.lower().startswith("file://"):
+                                item[modality] = local_path(source)
+                            elif modality == "video" and source.startswith("data:"):
+                                # The Transformers video loader needs a file path.
+                                with tempfile.NamedTemporaryFile(
+                                    dir=workspace, suffix=".mp4", delete=False
+                                ) as video:
+                                    video.write(decode_data_uri(source))
+                                    item["video"] = video.name
+                outputs = self._model.encode(inputs, convert_to_numpy=True, **kwargs)
+        except (
+            AssertionError,
+            HTTPError,
+            OSError,
+            StopIteration,
+            TemplateError,
+            TypeError,
+            ValueError,
+        ) as exc:
+            raise InvalidModelRequestError(
+                f"{model_name} could not process the input: {exc}"
+            ) from exc
+        return outputs, len(inputs)
+
     def _normalize_vl_inputs(
         self, inputs: Union[str, Dict[str, Any], List[str], List[Dict[str, Any]]]
     ) -> List[Dict[str, Any]]:
@@ -1157,6 +1361,29 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
             return False, "Nemotron 3.5 Embed requires its modality-aware adapter"
         if model_family.model_name == "embeddinggemma-2":
             return False, "EmbeddingGemma 2 requires its modality-aware adapter"
+        if is_openembed_model(model_family.model_name):
+            if model_spec.model_format != "pytorch":
+                return False, "OpenEmbed supports pytorch format only"
+            if not virtual_env_allows_missing_engine():
+                error = _openembed_version_error()
+                if error is not None:
+                    return False, error
+            return True
+        if model_family.model_name == "Ovis-Omni-Embedding-3B":
+            return False, "Ovis-Omni-Embedding requires its Thinker adapter"
+        if is_ovis_vl_model(model_family.model_name):
+            if model_spec.model_format != "pytorch":
+                return False, "Ovis-VL-Embedding supports pytorch format only"
+            if not virtual_env_allows_missing_engine():
+                from importlib.metadata import PackageNotFoundError, version
+
+                try:
+                    cls._check_ovis_vl_versions(
+                        version("sentence-transformers"), version("transformers")
+                    )
+                except (PackageNotFoundError, ValueError) as exc:
+                    return False, str(exc)
+            return True
         if is_wemm_model(model_family.model_name):
             if not virtual_env_allows_missing_engine():
                 dep_check = check_dependency_available(

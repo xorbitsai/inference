@@ -47,6 +47,7 @@ if TYPE_CHECKING:
 _SESSION_TTL = 900
 _SESSION_RENEWAL_GRACE = 3600
 _SESSION_LIMIT = 2048
+_SETUP_MODEL_UID = "xinference-assistant-default"
 _CONNECTOR_CONTEXT = b"xinference-assistant-mcp-v1"
 _PROTOCOL_VERSIONS = {"2025-03-26", "2025-06-18", "2025-11-25"}
 
@@ -472,6 +473,29 @@ def register_routes(api: RESTfulAPI) -> None:
                 xagent_status = "ready" if _configured_agent_id(binding) else "starting"
             has_agent = _configured_agent_id(binding) is not None
             can_setup = manual_allowed and not has_agent
+            can_reload_default = False
+            if (
+                manual_allowed
+                and active
+                and has_agent
+                and binding_data.get("ready") is not False
+                and reuse_model_uid == _SETUP_MODEL_UID
+                and reuse_model_uid not in candidates
+            ):
+                supervisor = await api._get_supervisor_ref()
+                can_reload_default = await supervisor.can_launch_model_uid(
+                    _SETUP_MODEL_UID
+                )
+            setup_model_launch = None
+            if (can_setup and not candidates) or can_reload_default:
+                from ...deploy.assistant_stack import AssistantSettings
+
+                # The Web UI starts an ordinary reusable instance. Keep its UID
+                # distinct from the model managed by the assistant launcher.
+                setup_model_launch = {
+                    **AssistantSettings().launch(),
+                    "model_uid": _SETUP_MODEL_UID,
+                }
             return JSONResponse(
                 {
                     "configured": active and not can_setup,
@@ -487,6 +511,11 @@ def register_routes(api: RESTfulAPI) -> None:
                         else {}
                     ),
                     "default_model": default_model,
+                    **(
+                        {"setup_model_launch": setup_model_launch}
+                        if setup_model_launch is not None
+                        else {}
+                    ),
                     "model": model,
                     "reuse_model_uid": reuse_model_uid,
                     "reusable_models": list(candidates.values()),

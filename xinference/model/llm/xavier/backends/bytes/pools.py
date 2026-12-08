@@ -36,12 +36,8 @@ def _require_schema(schema: Mapping[str, Mapping[str, Any]]) -> Dict[str, int]:
     return sizes
 
 
-class PoolPageStore:
-    """LRU pages keyed by (pool, key) under one byte budget.
-
-    Chains are touched head-last so eviction removes tails before heads, which
-    keeps the stored prefixes usable for longest-prefix lookups.
-    """
+class _PoolPageStoreBase:
+    """Shared namespace, page geometry, and counters for host page stores."""
 
     def __init__(self, capacity_bytes: int):
         if type(capacity_bytes) is not int or capacity_bytes <= 0:
@@ -49,9 +45,6 @@ class PoolPageStore:
         self.capacity_bytes = capacity_bytes
         self.namespace: Optional[str] = None
         self._page_bytes: Dict[str, int] = {}
-        self._pages: "OrderedDict[_PoolKey, bytes]" = OrderedDict()
-        # Which replica wrote each page, for transfer accounting and logs.
-        self._writers: Dict[_PoolKey, str] = {}
         self.used_bytes = 0
         self.counts = dict(
             stored_pages=0,
@@ -96,6 +89,29 @@ class PoolPageStore:
                 raise ValueError("Invalid Xavier pool page key")
             result.append((entry[0], entry[1]))
         return result
+
+    def get_stats(self) -> dict:
+        return {
+            **self.counts,
+            "namespace": self.namespace,
+            "used_bytes": self.used_bytes,
+            "capacity_bytes": self.capacity_bytes,
+            "pools": dict(self._page_bytes),
+        }
+
+
+class PoolPageStore(_PoolPageStoreBase):
+    """LRU pages keyed by (pool, key) under one byte budget.
+
+    Chains are touched head-last so eviction removes tails before heads, which
+    keeps the stored prefixes usable for longest-prefix lookups.
+    """
+
+    def __init__(self, capacity_bytes: int):
+        super().__init__(capacity_bytes)
+        self._pages: "OrderedDict[_PoolKey, bytes]" = OrderedDict()
+        # Which replica wrote each page, for transfer accounting and logs.
+        self._writers: Dict[_PoolKey, str] = {}
 
     def _evict_for(self, nbytes: int, keep: set) -> bool:
         while self.used_bytes + nbytes > self.capacity_bytes:
@@ -167,11 +183,4 @@ class PoolPageStore:
         return [key in self._pages for key in keys]
 
     def get_stats(self) -> dict:
-        return {
-            **self.counts,
-            "namespace": self.namespace,
-            "pages": len(self._pages),
-            "used_bytes": self.used_bytes,
-            "capacity_bytes": self.capacity_bytes,
-            "pools": dict(self._page_bytes),
-        }
+        return {**super().get_stats(), "pages": len(self._pages)}

@@ -17,6 +17,7 @@
 # CI: linux
 
 import asyncio
+import base64
 import io
 import json
 import sys
@@ -29,16 +30,28 @@ import xoscar as xo
 from fastapi import FastAPI
 from PIL import Image
 
-from ...core.exceptions import RequestQueueFullError
+from ...core.exceptions import InvalidModelRequestError, RequestQueueFullError
 from ...core.model import ModelActor
 from ...model.audio.ace_step import AceStepModel
+from ...model.audio.core import AudioModelFamilyV2
+from ...model.audio.fireredasr2 import FireRedASR2Model
+from ...model.audio.funasr import FunASRModel
 from ...model.audio.melotts import MeloTTSModel
-from ...model.audio.vllm import VLLMQwen3ASRModel
+from ...model.audio.mlx_audio import MLXAudioSTTModel
+from ...model.audio.moss_transcribe_diarize import MossTranscribeDiarizeModel
+from ...model.audio.moss_transcribe_diarize_vllm import VLLMMossTranscribeDiarizeModel
+from ...model.audio.qwen3_asr import Qwen3ASRModel
+from ...model.audio.vllm import VLLMQwen3ASRAudioModel, VLLMQwen3ASRModel
 from ...model.audio.vllm_omni import VLLMOmniTTSModel
+from ...model.audio.whisper import WhisperModel
 from ...model.batch import BatchMixin
 from ...model.embedding.core import EmbeddingModel
 from ...model.image import load_model_family_from_json
 from ...model.image.engine import Flux3ImageModel, MiniMaxH3DiffusersImageModel
+from ...model.image.sglang.core import SGLangDiffusionModel
+from ...model.image.tests.test_sglang_engine import (
+    fake_sglang_sampling_params as fake_sglang_sampling_params,
+)
 from ...model.video.diffusers import DiffusersVideoModel
 from ...model.video.tests.test_ltx2 import (
     DISTILLED_SIGMAS,
@@ -453,6 +466,51 @@ async def test_nemotron_vllm_rerank_rejects_renderer_length_error(
     assert "maximum context length is 3" in rejected.json()["detail"]
     assert at_limit.status_code == 200, at_limit.text
     model._model.encode.assert_called_once()
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_instinct_vllm_rerank_rejects_only_the_over_limit_request(
+    api_client, monkeypatch
+):
+    from ...model.rerank.instinct import instinct_prompts
+    from ...model.rerank.tests.test_instinct import _Tokenizer, make_stub_vllm_instinct
+
+    query = "q"
+    document = "Yes, a relevant document"
+    tokenizer = _Tokenizer()
+    (prompt,) = instinct_prompts(tokenizer, [query], [document], None)
+    max_model_len = len(tokenizer.encode(prompt, add_special_tokens=False)) + 1
+    model = make_stub_vllm_instinct(monkeypatch, max_model_len)
+    model.batch_interval = 0.2
+    batch = Mock(wraps=model._func.batch)
+    monkeypatch.setattr(
+        model, "_func", SimpleNamespace(delay=model._func.delay, batch=batch)
+    )
+    actor = ModelActor("test:123", "test:345", model, "test-rep0")  # type: ignore
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
+    api_client.model.rerank.side_effect = actor.rerank
+
+    async with api_client.client as client:
+        body = {"model": "test", "query": query, "return_documents": True}
+        at_limit, above_limit = await asyncio.gather(
+            client.post("/v1/rerank", json={**body, "documents": [document]}),
+            client.post("/v1/rerank", json={**body, "documents": [document + "!"]}),
+        )
+
+    batch.assert_called_once()
+    assert len(batch.call_args.args) == 2
+    assert at_limit.status_code == 200, at_limit.text
+    (row,) = at_limit.json()["results"]
+    assert row["index"] == 0 and row["document"]["text"] == document
+    assert row["relevance_score"] == pytest.approx(8 / 12)
+    assert above_limit.status_code == 400, above_limit.text
+    assert f"max_model_len={max_model_len}" in above_limit.json()["detail"]
+    model._model.generate.assert_called_once()
+    requests, _ = model._model.generate.call_args.args
+    (request,) = requests
+    assert len(request["prompt_token_ids"]) + 1 == max_model_len
     api_client.api._report_error_event.assert_not_awaited()
 
 
@@ -971,6 +1029,117 @@ async def test_modular_image_request_validation(
     report_error.assert_not_awaited()
 
 
+@pytest.fixture
+def minimax_sglang_generator(api_client, fake_sglang_sampling_params):
+    model_name = "MiniMax-H3-Image"
+    families = {}
+    load_model_family_from_json(f"models/{model_name}.json", families)
+    model = SGLangDiffusionModel("test", "unused", model_spec=families[model_name][0])
+    generate = Mock(return_value=SimpleNamespace(frames=[Image.new("RGB", (1, 1))]))
+    model._model = SimpleNamespace(generate=generate)
+    actor = ModelActor("test:123", "test:345", model, "test-rep0")  # type: ignore
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
+    actor._get_progress_tracker_ref = AsyncMock()
+    for method in ("text_to_image", "image_to_image", "inpainting"):
+        getattr(api_client.model, method).side_effect = getattr(actor, method)
+    supervisor = api_client.api._get_supervisor_ref.return_value
+    supervisor.describe_model.return_value = {
+        "model_name": model_name,
+        "model_engine": "SGLang",
+    }
+    return generate
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ("generations", "edits"))
+async def test_minimax_sglang_limits_client_sampling_options(
+    api_client, minimax_sglang_generator, operation
+):
+    options = {
+        "seed": 7,
+        "min_generation_area": 512 * 512,
+        "quality": "exact",
+        "generator_device": "cpu",
+        "prompt_path": "unused",
+        "output_path": "unused",
+        "output_file_name": "unused",
+        "return_file_paths_only": True,
+        "save_output": True,
+        "return_frames": False,
+    }
+    if operation == "edits":
+        options["image_path"] = ["unused"]
+    body = {
+        "model": "test",
+        "prompt": "a fox",
+        "size": "512x512",
+        "response_format": "b64_json",
+        "kwargs": json.dumps(options),
+    }
+    async with api_client.client as client:
+        if operation == "generations":
+            response = await client.post("/v1/images/generations", json=body)
+        else:
+            response = await client.post(
+                "/v1/images/edits", data=body, files=_uploads(("images",))
+            )
+    assert response.status_code == 200, response.text
+    minimax_sglang_generator.assert_called_once()
+    params = minimax_sglang_generator.call_args.kwargs["sampling_params_kwargs"]
+    assert params["prompt"] == "a fox"
+    assert params["seed"] == 7
+    assert params["min_generation_area"] == 512 * 512
+    assert params["quality"] == "exact"
+    assert params["generator_device"] == "cpu"
+    assert params["save_output"] is False
+    assert params["return_frames"] is True
+    assert {
+        "prompt_path",
+        "output_path",
+        "output_file_name",
+        "return_file_paths_only",
+    }.isdisjoint(params)
+    if operation == "generations":
+        assert "image_path" not in params
+    else:
+        [reference_path] = params["image_path"]
+        assert reference_path.endswith("0.png")
+
+
+@pytest.mark.asyncio
+async def test_minimax_sglang_rejects_output_format_before_generation(
+    api_client, minimax_sglang_generator
+):
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/images/generations",
+            json={"model": "test", "prompt": "a fox", "response_format": "png"},
+        )
+    assert response.status_code == 400, response.text
+    assert response.json() == {"detail": "response_format must be 'url' or 'b64_json'"}
+    minimax_sglang_generator.assert_not_called()
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", ("false", "true"))
+async def test_minimax_sglang_rejects_masked_edits_before_generation(
+    api_client, minimax_sglang_generator, stream
+):
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/images/edits",
+            data={"model": "test", "prompt": "a fox", "stream": stream},
+            files=_uploads(("images", "mask")),
+        )
+    _assert_client_error(response, api_client)
+    assert response.json() == {
+        "detail": "MiniMax-H3-Image does not support masked editing with SGLang"
+    }
+    minimax_sglang_generator.assert_not_called()
+
+
 def _stub_diffusers_model(api_client):
     """Route image calls through a real ModelActor and DiffusionModel."""
     import contextlib
@@ -1156,6 +1325,18 @@ async def test_embedding_token_array_input(api_client, value, expected):
     )
 
 
+@pytest.mark.asyncio
+async def test_embedding_mixed_batch_preserves_empty_text(api_client):
+    inputs = ["", {"image": "one.png", "text": ""}, ""]
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/embeddings", json={"model": "test", "input": inputs}
+        )
+
+    assert response.status_code == 200, response.text
+    api_client.model.create_embedding.assert_awaited_once_with(inputs, model_uid="test")
+
+
 class _TiktokenDecodingEngine(EmbeddingModel, BatchMixin):
     """Batching engine that decodes token arrays like the real engines do."""
 
@@ -1231,27 +1412,307 @@ class _ListRejectingEngine(_TiktokenDecodingEngine):
         return super()._create_embedding(sentences, **kwargs)
 
 
-async def _post_concurrently(api_client, engine, inputs, **options):
-    """Send ``inputs`` as concurrent /v1/embeddings requests through the real
-    route, ``ModelActor`` and batcher of ``engine``."""
+async def _post_embedding_requests(api_client, engine, requests):
+    """Use the actual embeddings route, ModelActor, and engine batcher."""
     actor = ModelActor("test:123", "test:345", engine, "test-rep0")  # type: ignore
     actor._model_state = "ready"
     actor.record_metrics = AsyncMock()
     api_client.model.create_embedding.side_effect = actor.create_embedding
 
-    async def post(client, value):
-        return await client.post(
-            "/v1/embeddings", json={"model": "test", "input": value, **options}
-        )
+    async def post(client, payload):
+        return await client.post("/v1/embeddings", json={"model": "test", **payload})
 
     try:
         async with api_client.client as client:
-            return await asyncio.gather(*(post(client, v) for v in inputs))
+            return await asyncio.gather(
+                *(post(client, payload) for payload in requests)
+            )
     finally:
         task = engine._process_batch_task
         if task is not None:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+
+async def _post_concurrently(api_client, engine, inputs, **options):
+    requests = [{"input": value, **options} for value in inputs]
+    return await _post_embedding_requests(api_client, engine, requests)
+
+
+@pytest.fixture
+def ovis_vl_sentence_transformers(monkeypatch):
+    import numpy as np
+    from jinja2.exceptions import TemplateError
+
+    from ...model.embedding.embed_family import match_embedding
+    from ...model.embedding.sentence_transformers.core import (
+        SentenceTransformerEmbeddingModel,
+    )
+
+    st = ModuleType("sentence_transformers")
+    st.SentenceTransformer = object
+    monkeypatch.setitem(sys.modules, "sentence_transformers", st)
+    family = match_embedding("Ovis-VL-Embedding-2B", "pytorch", "none")
+    engine = SentenceTransformerEmbeddingModel(
+        "test-rep0", "unused", family, batch_interval=0.02
+    )
+
+    def encode(conversations, **kwargs):
+        for messages in conversations:
+            for message in messages:
+                if message["role"] not in ("system", "user"):
+                    raise TemplateError(f"Unsupported role: {message['role']}")
+        return np.tile([1.0, 0.0], (len(conversations), 1))
+
+    engine._model = SimpleNamespace(encode=Mock(side_effect=encode))
+    return engine
+
+
+@pytest.mark.asyncio
+async def test_ovis_vl_invalid_role_only_fails_its_own_request(
+    api_client, ovis_vl_sentence_transformers
+):
+    engine = ovis_vl_sentence_transformers
+    bad, good = await _post_concurrently(
+        api_client, engine, [{"role": "assistant", "content": "bad"}, "valid text"]
+    )
+
+    assert (bad.status_code, good.status_code) == (400, 200), (bad.text, good.text)
+    assert "Unsupported role: assistant" in bad.json()["detail"]
+    assert good.json()["data"][0]["embedding"] == [1.0, 0.0]
+    attempts = engine._model.encode.call_args_list
+    assert [
+        [messages[0]["role"] for messages in call.args[0]] for call in attempts
+    ] == [["assistant", "user"], ["assistant"], ["user"]]
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_ovis_vl_usage_remains_unknown_after_batch_split(
+    api_client, ovis_vl_sentence_transformers
+):
+    engine = ovis_vl_sentence_transformers
+    short, longer = await _post_concurrently(
+        api_client,
+        engine,
+        ["short", ["a much longer sentence with more tokens", "another text"]],
+    )
+
+    engine._model.encode.assert_called_once()
+    assert len(engine._model.encode.call_args.args[0]) == 3
+    for response, size in ((short, 1), (longer, 2)):
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result["usage"] == {"prompt_tokens": -1, "total_tokens": -1}
+        assert [item["index"] for item in result["data"]] == list(range(size))
+
+
+def _openembed_test_image(size):
+    image = io.BytesIO()
+    Image.new("RGB", size, "red").save(image, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(image.getvalue()).decode()
+
+
+def _openembed_batch_stub(monkeypatch, engine_name):
+    import torch
+    from transformers.models.qwen2_vl.image_processing_qwen2_vl import smart_resize
+
+    from ...model.embedding.sentence_transformers.core import (
+        SentenceTransformerEmbeddingModel,
+    )
+    from ...model.embedding.vllm.core import VLLMEmbeddingModel
+
+    family = SimpleNamespace(
+        model_name="OpenEmbed-0.8B",
+        dimensions=1024,
+        max_tokens=262144,
+        model_specs=[None],
+        to_description=lambda: {},
+    )
+    seen = []
+
+    def tokenize(text, *, add_special_tokens, truncation, max_length):
+        # The published tokenizer appends a special token. An ordinary text
+        # budget should count text tokens only.
+        tokens = text.split()
+        if truncation:
+            tokens = tokens[: max(0, max_length - int(add_special_tokens))]
+        if add_special_tokens:
+            tokens.append("<embedding>")
+        return SimpleNamespace(input_ids=tokens)
+
+    tokenizer = Mock(side_effect=tokenize)
+    tokenizer.decode.side_effect = lambda tokens, **_: " ".join(
+        token for token in tokens if token != "<embedding>"
+    )
+
+    def check_image(image):
+        smart_resize(image.height, image.width)
+
+    if engine_name == "sentence_transformers":
+        sentence_transformers = ModuleType("sentence_transformers")
+        sentence_transformers.SentenceTransformer = object
+        monkeypatch.setitem(sys.modules, "sentence_transformers", sentence_transformers)
+        engine = SentenceTransformerEmbeddingModel(
+            "test-rep0", "unused", family, batch_interval=0.02
+        )
+
+        def encode(conversations, *, batch_size, convert_to_tensor):
+            outputs = []
+            for start in range(0, len(conversations), batch_size):
+                for (message,) in conversations[start : start + batch_size]:
+                    content = message["content"]
+                    for item in content:
+                        if item["type"] == "image":
+                            check_image(item["image"])
+                    seen.append(content)
+                    outputs.append([1.0, 0.0])
+            return torch.tensor(outputs)
+
+        engine._model = SimpleNamespace(encode=Mock(side_effect=encode))
+    else:
+        vllm = ModuleType("vllm")
+        vllm.__version__ = "0.34.0"
+        vllm.PoolingParams = SimpleNamespace
+        monkeypatch.setitem(sys.modules, "vllm", vllm)
+        limits = SimpleNamespace(get_limit_per_prompt=lambda modality: 1)
+        engine = VLLMEmbeddingModel("test-rep0", "unused", family, batch_interval=0.02)
+        engine._chat_template = "test chat template"
+
+        def render(messages, **kwargs):
+            (message,) = messages
+            content = message["content"]
+            seen.append(content)
+            return (
+                "".join(item["text"] for item in content if item["type"] == "text")
+                + "<embedding>"
+            )
+
+        def embed(prompts, **kwargs):
+            outputs = []
+            for prompt in prompts:
+                assert prompt["prompt"].endswith("<embedding>")
+                assert kwargs["tokenization_kwargs"] == {"add_special_tokens": False}
+                image = prompt.get("multi_modal_data", {}).get("image")
+                if isinstance(image, list):
+                    raise ValueError(
+                        "At most 1 image(s) may be provided in one request."
+                    )
+                if image is not None:
+                    check_image(image)
+                outputs.append(
+                    SimpleNamespace(outputs=SimpleNamespace(embedding=[1.0, 0.0]))
+                )
+            return outputs
+
+        tokenizer.apply_chat_template.side_effect = render
+        engine._model = SimpleNamespace(
+            embed=Mock(side_effect=embed),
+            model_config=SimpleNamespace(get_multimodal_config=lambda: limits),
+            llm_engine=SimpleNamespace(has_unfinished_requests=lambda: False),
+        )
+    engine._tokenizer = tokenizer
+    return engine, seen
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "engine_name,case,detail",
+    [
+        (engine, case, detail)
+        for engine in ("sentence_transformers", "vllm")
+        for case, detail in (
+            ("content_type", "content type"),
+            ("content_type_with_truncation", "content type"),
+            ("prompt", "prompt"),
+            ("image_geometry", "aspect ratio"),
+        )
+    ]
+    + [
+        ("sentence_transformers", "zero_batch_size", "batch_size"),
+        ("sentence_transformers", "negative_batch_size", "batch_size"),
+        ("vllm", "image_limit", "image"),
+    ],
+)
+async def test_openembed_bad_input_does_not_fail_concurrent_request(
+    api_client, monkeypatch, engine_name, case, detail
+):
+    engine, encoded = _openembed_batch_stub(monkeypatch, engine_name)
+    image = _openembed_test_image((14, 14))
+    requests = {
+        "content_type": {"input": {"content": [{"type": [], "text": "bad"}]}},
+        "prompt": {"input": "bad", "prompt": 7},
+        "image_geometry": {"input": {"image": _openembed_test_image((201, 1))}},
+        "zero_batch_size": {"input": "bad", "batch_size": 0},
+        "negative_batch_size": {"input": "bad", "batch_size": -1},
+        "image_limit": {"input": {"image": [image, image]}},
+    }
+    options = {}
+    if case == "content_type_with_truncation":
+        case = "content_type"
+        options["truncate_prompt_tokens"] = 2
+    bad, good = await _post_embedding_requests(
+        api_client,
+        engine,
+        [{**requests[case], **options}, {"input": "valid text continues", **options}],
+    )
+
+    assert (bad.status_code, good.status_code) == (400, 200), (bad.text, good.text)
+    assert detail in bad.json()["detail"]
+    assert good.json()["data"][0]["embedding"] == [1.0, 0.0]
+    if options:
+        assert encoded == [[{"type": "text", "text": "valid text"}]]
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine_name", ["sentence_transformers", "vllm"])
+@pytest.mark.parametrize("limit", [0, 2])
+async def test_openembed_truncates_assembled_text_before_rendering(
+    api_client, monkeypatch, engine_name, limit
+):
+    engine, encoded = _openembed_batch_stub(monkeypatch, engine_name)
+    text = "one two three"
+    image = _openembed_test_image((14, 14))
+    inputs = [
+        {"text": text},
+        {"content": text},
+        {"messages": [{"content": [{"type": "text", "text": text}]}]},
+        {
+            "content": [
+                {"type": "text", "text": "four"},
+                {"type": "image", "image": image},
+                {"type": "text", "text": "five six"},
+            ]
+        },
+        "seven eight nine",
+    ]
+    (response,) = await _post_concurrently(
+        api_client, engine, [inputs], truncate_prompt_tokens=limit
+    )
+
+    assert response.status_code == 200, response.text
+    assert [item["index"] for item in response.json()["data"]] == list(
+        range(len(inputs))
+    )
+    assert [
+        next(item["text"] for item in content if item["type"] == "text")
+        for content in encoded
+    ] == (
+        ["one two", "one two", "one two", "four five", "seven eight"]
+        if limit
+        else [""] * len(inputs)
+    )
+    (image_item, _) = encoded[3]
+    assert image_item["type"] == "image"
+    if engine_name == "sentence_transformers":
+        processed_image = image_item["image"]
+    else:
+        assert image_item["image"] == image
+        prompts = engine._model.embed.call_args.args[0]
+        processed_image = prompts[3]["multi_modal_data"]["image"]
+    assert processed_image.size == (14, 14)
+    assert processed_image.getpixel((0, 0)) == (255, 0, 0)
 
 
 @pytest.mark.asyncio
@@ -1696,6 +2157,180 @@ async def test_minimax_h3_invalid_default_remains_500(
     api_client.api._report_error_event.assert_awaited_once_with(
         "test", "num_inference_steps must be at least 1"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path,files,method",
+    [
+        ("/v1/video/generations", (), "text_to_video"),
+        ("/v1/video/generations/image", ("image",), "image_to_video"),
+        (
+            "/v1/video/generations/flf",
+            ("first_frame", "last_frame"),
+            "firstlastframe_to_video",
+        ),
+    ],
+)
+async def test_unsupported_video_response_format_is_rejected_before_generation(
+    api_client, path, files, method
+):
+    model = DiffusersVideoModel(
+        "test",
+        "unused",
+        SimpleNamespace(
+            model_family="CogVideoX", model_ability=[], default_generate_config={}
+        ),
+    )
+    model._model = Mock()
+    actor_method = "flf_to_video" if method == "firstlastframe_to_video" else method
+    getattr(api_client.model, actor_method).side_effect = getattr(model, method)
+    async with api_client.client as client:
+        body = {
+            "model": "test",
+            "prompt": "hello",
+            "kwargs": '{"response_format": "mp4"}',
+        }
+        if files:
+            response = await client.post(path, data=body, files=_uploads(files))
+        else:
+            response = await client.post(path, json=body)
+    assert response.status_code == 400, response.text
+    assert response.json() == {"detail": "Unsupported response format: mp4"}
+    model._model.assert_not_called()
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_native_and_mlx_video_reject_unsupported_response_format():
+    from ...model.video.mlx_video import MLXVideoModel
+    from ...model.video.native import _NativeVideoModel
+
+    with pytest.raises(InvalidModelRequestError, match="Unsupported response format"):
+        await _NativeVideoModel.text_to_video(
+            object.__new__(_NativeVideoModel), "hello", response_format="mp4"
+        )
+    with pytest.raises(InvalidModelRequestError, match="Unsupported response format"):
+        MLXVideoModel._generate(
+            object.__new__(MLXVideoModel), "hello", 1, None, "mp4", None, None, {}
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response_format", [[], {}, "gif"])
+@pytest.mark.parametrize(
+    "path,files,method",
+    [
+        ("/v1/video/generations", (), "text_to_video"),
+        ("/v1/video/generations/image", ("image",), "image_to_video"),
+    ],
+)
+async def test_phai_m1_unsupported_response_format_returns_400(
+    api_client, monkeypatch, path, files, method, response_format
+):
+    from pathlib import Path
+
+    from ...model.utils import flatten_model_src
+    from ...model.video.core import VideoModelFamilyV2
+    from ...model.video.ltx2 import LTX2VideoModel
+
+    _install_ltx_request_test_modules(monkeypatch)
+    with open(
+        Path(__file__).parents[2] / "model" / "video" / "models" / "Phai-M1-dev.json",
+        encoding="utf-8",
+    ) as spec_file:
+        raw_spec = json.load(spec_file)[0]
+    spec = VideoModelFamilyV2(**flatten_model_src(raw_spec)[0])
+    model = LTX2VideoModel("phai-test", "/tmp/phai-m1", spec)
+    pipeline = model._model = Mock(_execution_device="cpu")
+    actor = ModelActor("test:123", "test:345", model, "test-rep0")  # type: ignore
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
+    actor._get_progress_tracker_ref = AsyncMock()
+    getattr(api_client.model, method).side_effect = getattr(actor, method)
+
+    body = {
+        "model": "test",
+        "prompt": "hello",
+        "kwargs": json.dumps({"response_format": response_format}),
+    }
+    async with api_client.client as client:
+        if files:
+            response = await client.post(path, data=body, files=_uploads(files))
+        else:
+            response = await client.post(path, json=body)
+    assert response.status_code == 400, response.text
+    assert response.json() == {
+        "detail": f"Unsupported response format: {response_format}"
+    }
+    pipeline.assert_not_called()
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+_SEED_RANGE = "Seed must be -1 or between 0 and 2147483647"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("family", ["CogVideoX", "MiniMax-H3"])
+@pytest.mark.parametrize(
+    "seed,message",
+    [
+        (2**31, _SEED_RANGE),
+        (-2, _SEED_RANGE),
+        ("42", "Seed must be an integer"),
+        (True, "Seed must be an integer"),
+        (1.5, "Seed must be an integer"),
+    ],
+)
+async def test_invalid_request_video_seed_returns_400(
+    api_client, family, seed, message
+):
+    model = DiffusersVideoModel(
+        "test",
+        "unused",
+        SimpleNamespace(
+            model_family=family, model_ability=[], default_generate_config={}
+        ),
+    )
+    model._model = Mock()
+    api_client.model.text_to_video.side_effect = model.text_to_video
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/video/generations",
+            json={
+                "model": "test",
+                "prompt": "hello",
+                "kwargs": json.dumps({"seed": seed}),
+            },
+        )
+    assert response.status_code == 400, response.text
+    assert response.json() == {"detail": message}
+    model._model.assert_not_called()
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("family", ["CogVideoX", "MiniMax-H3"])
+async def test_invalid_default_video_seed_remains_500(api_client, family):
+    model = DiffusersVideoModel(
+        "test",
+        "unused",
+        SimpleNamespace(
+            model_family=family,
+            model_ability=[],
+            default_generate_config={"seed": 2**31},
+        ),
+    )
+    model._model = Mock()
+    api_client.model.text_to_video.side_effect = model.text_to_video
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/video/generations", json={"model": "test", "prompt": "hello"}
+        )
+    assert response.status_code == 500, response.text
+    assert response.json() == {"detail": _SEED_RANGE}
+    model._model.assert_not_called()
+    api_client.api._report_error_event.assert_awaited_once_with("test", _SEED_RANGE)
 
 
 @pytest.fixture
@@ -2303,3 +2938,89 @@ async def test_streamed_image_edit_reports_replica_request_id_conflict(monkeypat
     report.assert_called_once()
     assert report.call_args.args[2] is FailureOrigin.CLIENT
     api._report_error_event.assert_not_awaited()
+
+
+def _audio_spec(model_family: str) -> AudioModelFamilyV2:
+    return AudioModelFamilyV2(
+        version=2,
+        model_family=model_family,
+        model_name="test",
+        model_id="test/test",
+        multilingual=True,
+    )
+
+
+def _whisper_without_translation():
+    model = object.__new__(WhisperModel)
+    model._model_spec = SimpleNamespace(
+        model_name="whisper-tiny.en", multilingual=False
+    )
+    return model, "Model whisper-tiny.en is not suitable for translations."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "make_model",
+    [
+        lambda: (
+            object.__new__(FunASRModel),
+            "FunASR does not support translations API",
+        ),
+        lambda: (
+            object.__new__(Qwen3ASRModel),
+            "Qwen3-ASR does not support translations API",
+        ),
+        lambda: (
+            object.__new__(FireRedASR2Model),
+            "FireRedASR2 does not support translations.",
+        ),
+        lambda: (
+            object.__new__(MLXAudioSTTModel),
+            "This mlx-audio model does not support translations API",
+        ),
+        lambda: (
+            object.__new__(VLLMMossTranscribeDiarizeModel),
+            "MOSS-Transcribe-Diarize does not support translations API.",
+        ),
+        _whisper_without_translation,
+        # Adapters without a translations method: the actor rejects the request.
+        lambda: (
+            VLLMQwen3ASRAudioModel("test", "unused", _audio_spec("qwen3_asr")),
+            "Model test does not support translations.",
+        ),
+        lambda: (
+            MossTranscribeDiarizeModel(
+                "test", "unused", _audio_spec("moss_transcribe_diarize")
+            ),
+            "Model test does not support translations.",
+        ),
+    ],
+    ids=[
+        "funasr",
+        "qwen3-asr",
+        "fireredasr2",
+        "mlx-audio",
+        "moss",
+        "whisper",
+        "vllm-qwen3-asr-adapter",
+        "moss-transformers",
+    ],
+)
+async def test_translations_unsupported_by_model_returns_400(api_client, make_model):
+    model, message = make_model()
+    model.model_family = SimpleNamespace(to_description=lambda: {"model_type": "audio"})
+    actor = ModelActor("test:123", "test:345", model, "test-rep0")  # type: ignore
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
+    api_client.model.translations.side_effect = actor.translations
+
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/audio/translations",
+            data={"model": "test"},
+            files={"file": ("test.wav", b"audio", "audio/wav")},
+        )
+
+    assert response.status_code == 400, response.text
+    assert response.json() == {"detail": message}
+    api_client.api._report_error_event.assert_not_awaited()

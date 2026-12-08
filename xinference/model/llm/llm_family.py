@@ -41,6 +41,7 @@ from ..utils import (
 from . import LLM
 from .context_length import ContextLengthExtension
 from .model_metadata import ModelMetadata
+from .qwen4 import QWEN4_MOE_ARCHITECTURE
 from .reasoning_controls import ReasoningEffortConfig
 from .tool_parsers import TOOL_PARSERS
 
@@ -48,6 +49,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_CONTEXT_LENGTH = 2048
 HY_MT3_MODEL_NAMES = frozenset(("Hy-MT3-1.8B", "Hy-MT3-7B", "Hy-MT3-30B-A3B"))
+MINICPM5_MOE_ARCHITECTURE = "MiniCPM5MoEForCausalLM"
 BUILTIN_LLM_PROMPT_STYLE: Dict[str, Dict[str, Any]] = {}
 BUILTIN_LLM_MODEL_CHAT_FAMILIES: Set[str] = set()
 BUILTIN_LLM_MODEL_GENERATE_FAMILIES: Set[str] = set()
@@ -848,7 +850,15 @@ def check_engine_by_spec_parameters_with_virtual_env(
     ) -> Optional[Type[LLM]]:
         if not engine_classes:
             return None
-        if model_engine.lower() == "trt-llm" or model_name in HY_MT3_MODEL_NAMES:
+        if (
+            model_engine.lower() == "trt-llm"
+            or model_name in HY_MT3_MODEL_NAMES
+            or family.has_architecture(MINICPM5_MOE_ARCHITECTURE)
+            or (
+                model_engine.lower() in ("vllm", "llama.cpp")
+                and family.has_architecture(QWEN4_MOE_ARCHITECTURE)
+            )
+        ):
             # On-demand installation satisfies runtime dependencies but cannot
             # extend the engine's checkpoint support.
             token = virtualenv_discovery_var.set(True)

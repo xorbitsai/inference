@@ -58,6 +58,14 @@ msgstr ""
 "La interfaz firstlastframe-to-video genera un video basado en la transición "
 "entre el primer y el último fotograma."
 
+#: ../../source/models/model_abilities/video.rst:38
+msgid "Each endpoint returns the generated videos as ``b64_json`` (the default) or as ``url``. Pass ``response_format`` inside the JSON-encoded ``kwargs`` string, as in the text-to-video request below. The image-to-video and firstlastframe-to-video endpoints read the same JSON string from their ``kwargs`` form field, and a top-level ``response_format`` field is not read. Any other value is rejected with HTTP 400 before generation starts."
+msgstr "Cada endpoint devuelve los videos generados como ``b64_json`` (el valor predeterminado) o como ``url``. Pase ``response_format`` dentro de la cadena JSON de ``kwargs``, como en la solicitud de texto a video siguiente. Los endpoints de imagen a video y de primer y último fotograma leen la misma cadena JSON de su campo de formulario ``kwargs``, y un campo ``response_format`` de nivel superior no se lee. Cualquier otro valor se rechaza con HTTP 400 antes de que empiece la generación."
+
+#: ../../source/models/model_abilities/video.rst:49
+msgid "For LTX-2.5 and LTX-2.5-Dev, a ``seed`` in ``kwargs`` can be any integer from ``-(2**63)`` to ``2**64 - 1``, and ``-1`` is a fixed seed rather than a random one. For the other ``diffusers`` video models, including MiniMax-H3 and Phai-M1, and for the native MiniMax-H3 engines, a ``seed`` must be ``-1`` (a random seed) or an integer from 0 to 2147483647. Other values are rejected with HTTP 400 before generation starts."
+msgstr "Para LTX-2.5 y LTX-2.5-Dev, un ``seed`` en ``kwargs`` puede ser cualquier entero de ``-(2**63)`` a ``2**64 - 1``, y ``-1`` es allí una semilla fija, no aleatoria. Para los demás modelos de video de ``diffusers``, incluidos MiniMax-H3 y Phai-M1, y para los motores nativos de MiniMax-H3, un ``seed`` debe ser ``-1`` (una semilla aleatoria) o un entero de 0 a 2147483647. Otros valores se rechazan con HTTP 400 antes de que empiece la generación."
+
 #: ../../source/models/model_abilities/video.rst:39
 msgid "Supported models"
 msgstr "Lista de modelos compatibles"

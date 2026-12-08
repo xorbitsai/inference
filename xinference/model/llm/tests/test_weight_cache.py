@@ -408,8 +408,10 @@ def test_daemon_lifecycle(monkeypatch, engine, tp):
     if engine == "vllm":
         client = daemon.client_config()
         assert client["load_format"] == "ipc_cache"
-        assert client["model_loader_extra_config"]["fallback"] is False
-        assert client["model_loader_extra_config"]["mode"] == "zero_copy"
+        assert client["model_loader_extra_config"] == {
+            "socket_dir": str(daemon.directory),
+            "fallback": False,
+        }
     else:
         assert config["model-path"] == "/models/test"
         assert config["tp-size"] == 2

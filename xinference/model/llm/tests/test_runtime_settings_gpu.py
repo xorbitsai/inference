@@ -3,6 +3,7 @@
 # you may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 # http://www.apache.org/licenses/LICENSE-2.0
+# CI: linux
 
 """Opt-in vLLM/SGLang tests with local ModelScope checkpoints.
 
@@ -164,7 +165,7 @@ async def test_image_count_reload(backend, initial_limit):
         ipc = daemon.client_config()
         if backend == "vllm":
             assert ipc["load_format"] == "ipc_cache"
-            assert ipc["model_loader_extra_config"]["mode"] == "zero_copy"
+            assert "mode" not in ipc["model_loader_extra_config"]
             assert ipc["model_loader_extra_config"]["fallback"] is False
         else:
             assert ipc == {"weight_cache_mode": "client"}

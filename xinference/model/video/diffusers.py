@@ -829,8 +829,15 @@ class DiffusersVideoModel:
         if progressor and progressor.request_id:
             kwargs["callback_on_step_end"] = report_status_callback
 
-    def _process_seed(self, kwargs: dict):
-        seed = resolve_media_seed(kwargs.pop("seed", None))
+    def _process_seed(self, kwargs: dict, from_request: bool = False):
+        try:
+            seed = resolve_media_seed(kwargs.pop("seed", None))
+        except ValueError as e:
+            # A seed the client sent is a request error; an invalid default
+            # seed in the model spec stays a server error.
+            if from_request:
+                raise InvalidModelRequestError(str(e)) from e
+            raise
         if seed is None:
             return
 
@@ -860,7 +867,7 @@ class DiffusersVideoModel:
         generate_kwargs = (self._model_spec.default_generate_config or {}).copy()
         generate_kwargs.update(kwargs)
         resolve_request_lightning(generate_kwargs.pop("use_lightning", None), False)
-        self._process_seed(generate_kwargs)
+        self._process_seed(generate_kwargs, from_request="seed" in kwargs)
         return generate_kwargs
 
     def text_to_video(
@@ -873,6 +880,7 @@ class DiffusersVideoModel:
     ) -> VideoList:
         assert self._model is not None
         assert callable(self._model)
+        self._check_response_format(response_format)
         if self._is_minimax_h3(self._model_spec):
             return self._minimax_h3_generate(
                 prompt=prompt,
@@ -909,6 +917,7 @@ class DiffusersVideoModel:
     ):
         assert self._model is not None
         assert callable(self._model)
+        self._check_response_format(response_format)
         if self._is_minimax_h3(self._model_spec):
             return self._minimax_h3_generate(
                 prompt=prompt,
@@ -988,6 +997,7 @@ class DiffusersVideoModel:
     ):
         assert self._model is not None
         assert callable(self._model)
+        self._check_response_format(response_format)
         if self._is_minimax_h3(self._model_spec):
             return self._minimax_h3_generate(
                 prompt=prompt,
@@ -1050,7 +1060,7 @@ class DiffusersVideoModel:
         steps_from_request = num_inference_steps is not None
         generate_kwargs = (self._model_spec.default_generate_config or {}).copy()
         generate_kwargs.update(kwargs)
-        self._process_seed(generate_kwargs)
+        self._process_seed(generate_kwargs, from_request="seed" in kwargs)
         if num_inference_steps is None:
             default_steps = self._minimax_h3_lightning_steps if use_lightning else 50
             num_inference_steps = generate_kwargs.pop(
@@ -1308,6 +1318,14 @@ class DiffusersVideoModel:
             p = export(f, path, fps=fps)
             urls.append(p)
         return self._video_urls_to_response(urls, response_format)
+
+    @staticmethod
+    def _check_response_format(response_format: str) -> None:
+        """Reject an unsupported format as a client error before generating."""
+        if response_format not in ("url", "b64_json"):
+            raise InvalidModelRequestError(
+                f"Unsupported response format: {response_format}"
+            )
 
     @staticmethod
     def _video_urls_to_response(urls: List[str], response_format: str):

@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 import pytest
 from packaging.version import Version
 
+from ...llm_family import LLMFamilyV2
 from ..pd import configure_nixl_engine, configure_nixl_environment
 from ..xavier.transport import normalize_xavier_transport_backend
 
@@ -463,6 +464,7 @@ def test_nixl_load_configures_engine_args_or_rejects_multimodal(
     model = object.__new__(core.VLLMMultiModel if multimodal else core.VLLMModel)
     model.model_uid = "pd"
     model.model_path = "unused"
+    model.model_family = SimpleNamespace(has_architecture=lambda _architecture: False)
     model.model_spec = SimpleNamespace()
     model._n_worker = 1
     model._model_config = {}
@@ -497,8 +499,14 @@ async def test_multimodal_text_chat_preserves_pd_handoff(monkeypatch, tools):
     from .. import core
 
     model = object.__new__(core.VLLMMultiModel)
-    model.model_family = SimpleNamespace(
-        model_family="internvl", model_name="internvl", model_ability=["vision"]
+    model.model_family = LLMFamilyV2(
+        version=2,
+        model_family="internvl",
+        model_name="internvl",
+        architectures=["InternVLChatModel"],
+        model_ability=["vision"],
+        model_lang=["en"],
+        model_specs=[],
     )
     model.model_uid = "p"
     model.reasoning_parser = None

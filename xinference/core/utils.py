@@ -444,6 +444,9 @@ def is_valid_model_uid(model_uid: str) -> bool:
     model_uid = model_uid.strip()
     if not model_uid or len(model_uid) > 100:
         return False
+    # UIDs are used as URL path segments.
+    if model_uid in (".", ".."):
+        return False
     # Forbid user-supplied uids that look like a replica suffix so they
     # cannot collide with build_replica_model_uid output.
     if _REPLICA_MODEL_UID_RE.match(model_uid):
@@ -480,6 +483,15 @@ def purge_dir(d):
 
 
 def parse_model_version(model_version: str, model_type: str) -> Tuple:
+    if model_type == "decision":
+        from ..model.decision.core import get_decision_spec_by_version
+
+        spec = get_decision_spec_by_version(model_version)
+        result = (spec.model_name, spec.model_format, spec.quantization)
+        if spec.custom_registration or spec.model_hub != "huggingface":
+            return (*result, spec.model_hub)
+        return result
+
     results: List[str] = model_version.split("--")
     if model_type == "LLM":
         if len(results) != 4:
@@ -518,10 +530,6 @@ def parse_model_version(model_version: str, model_type: str) -> Tuple:
     elif model_type == "world":
         assert len(results) > 0, "World model_version parses failed!"
         return (results[0],)
-    elif model_type == "decision":
-        if len(results) != 3:
-            raise ValueError(f"Invalid decision model version: {model_version}")
-        return tuple(results)
     elif model_type == "3d":
         if len(results) != 2 or results[1] not in ("huggingface", "modelscope"):
             raise ValueError(f"Invalid 3D model version: {model_version}")
@@ -733,7 +741,7 @@ def build_subpool_envs_for_virtual_env(
             parent_site_packages = sysconfig.get_path("purelib")
             nvidia_lib_paths = []
             for site_packages in (child_site_packages, parent_site_packages):
-                for directory in ("cusparselt", "cu13"):
+                for directory in ("cusparselt", "cudnn", "cu13"):
                     path = os.path.join(site_packages, "nvidia", directory, "lib")
                     if path not in nvidia_lib_paths:
                         nvidia_lib_paths.append(path)
@@ -1031,7 +1039,7 @@ class CancelMixin:
     def _cancel_running_task(
         self,
         request_id: Optional[str],
-        block_duration: int = XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
+        block_duration: float = XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
     ):
         """Cancel the running asyncio task.
         :param request_id: The request id to cancel.
@@ -1071,3 +1079,29 @@ def check_marker(
             f"Failed to evaluate {package_name} version marker {op_version} against {package_version}: {e}"
         )
         return False
+
+
+async def list_model_registrations_compat(
+    peer: Any,
+    model_type: str,
+    detailed: bool = False,
+    is_builtin: Optional[bool] = None,
+) -> List[Dict[str, Any]]:
+    """List registrations while supporting peers from before selector support."""
+    if is_builtin is None:
+        return await peer.list_model_registrations(model_type, detailed=detailed)
+    try:
+        return await peer.list_model_registrations(
+            model_type, detailed=detailed, is_builtin=is_builtin
+        )
+    except TypeError as exc:
+        # Retry only a legacy RPC signature rejection, not catalog errors.
+        message = str(exc)
+        if not (
+            "list_model_registrations" in message
+            and "unexpected keyword argument 'is_builtin'" in message
+        ):
+            raise
+    # Older peers materialize all details; filter before merging or deduplication.
+    rows = await peer.list_model_registrations(model_type, detailed=detailed)
+    return [row for row in rows if row.get("is_builtin") is is_builtin]

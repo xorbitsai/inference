@@ -16,7 +16,7 @@
 import logging
 import os
 import time
-from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple
 
 import torch
 from transformers.cache_utils import DynamicCache
@@ -193,8 +193,9 @@ class _IncrementalDecoder:
     _CONTEXT_TOKENS = 8
     _MIN_CONTEXT_CHARS = 4
 
-    def __init__(self, tokenizer):
+    def __init__(self, tokenizer, special_token_ids_to_skip: Optional[Set[int]] = None):
         self._tokenizer = tokenizer
+        self._special_token_ids_to_skip = special_token_ids_to_skip
         try:
             from tokenizers.decoders import ByteLevel
         except ImportError:
@@ -209,9 +210,12 @@ class _IncrementalDecoder:
         self._context_text = ""
 
     def _decode(self, tokens: List[int]) -> str:
+        skipped = self._special_token_ids_to_skip
+        if skipped is not None:
+            tokens = [token for token in tokens if token not in skipped]
         return self._tokenizer.decode(
             tokens,
-            skip_special_tokens=True,
+            skip_special_tokens=skipped is None,
             spaces_between_special_tokens=False,
             clean_up_tokenization_spaces=True,
         )
@@ -240,10 +244,14 @@ class _IncrementalDecoder:
         return text
 
 
-def _decode_visible_tokens(r: InferenceRequest, tokenizer) -> str:
+def _decode_visible_tokens(
+    r: InferenceRequest, tokenizer, count: Optional[int] = None
+) -> str:
     if r.decoder is None:
         r.decoder = _IncrementalDecoder(tokenizer)
-    return r.decoder.decode(r.new_tokens, r.visible_new_tokens_count)
+    if count is None:
+        count = r.visible_new_tokens_count
+    return r.decoder.decode(r.new_tokens, count)
 
 
 def _get_pad_param(seq_len_idx: int, pad_len: int) -> Tuple:
@@ -606,12 +614,7 @@ def _batch_inference_one_step_internal(
                         r.visible_new_tokens_count,
                     )
                     outputs = (
-                        tokenizer.decode(
-                            r.new_tokens[:visible_token_count],
-                            skip_special_tokens=True,
-                            spaces_between_special_tokens=False,
-                            clean_up_tokenization_spaces=True,
-                        )
+                        _decode_visible_tokens(r, tokenizer, visible_token_count)
                         if r not in output_mapping
                         else output_mapping[r]
                     )

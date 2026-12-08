@@ -263,6 +263,41 @@ afterEach(async () => {
   Date.now = originalDateNow;
 });
 
+for (const [uid, instancePath, query] of [
+  ['qwen3.5#1', '/v1/models/qwen3.5%231', ''],
+  ['team/qwen3.5#1', '/v1/model-instances', '?model_uid=team%2Fqwen3.5%231'],
+]) {
+  it(`uses the submitted UID ${uid} for launch polling and cancellation`, async () => {
+    const paths: string[] = [];
+    let submittedUid: string | undefined;
+    const get = request.get;
+    const post = request.post;
+    request.get = ((url, ...args) => {
+      if (url.startsWith(instancePath)) paths.push(url);
+      return get(url, ...args);
+    }) as typeof request.get;
+    request.post = ((url, ...args) => {
+      if (url === '/v1/models') submittedUid = (args[0] as { model_uid?: string }).model_uid;
+      if (url.split('?')[0].endsWith('/cancel')) paths.push(url);
+      return post(url, ...args);
+    }) as typeof request.post;
+
+    await act(async () => form.setFieldsValue({ model_uid: uid }));
+    await deploy();
+    assert.equal(submittedUid, uid);
+    await act(async () => form.setFieldsValue({ model_uid: 'edited-after-submit' }));
+    assert.equal(form.getFieldValue('model_uid'), 'edited-after-submit');
+    await tick();
+    await stop();
+
+    assert.deepEqual(paths, [
+      `${instancePath}/progress${query}`,
+      `${instancePath}/replicas${query}`,
+      `${instancePath}/cancel${query}`,
+    ]);
+  });
+}
+
 it('shows replica progress without an overall launch bar', async () => {
   await act(async () => {
     Array.from(document.querySelectorAll('label'))
@@ -925,3 +960,48 @@ it('uses the available hub when the selected Decision quantization has a single 
   assert.equal(form.getFieldValue('quantization'), 'Q4_K_M');
   assert.equal(form.getFieldValue('download_hub'), 'huggingface');
 });
+
+for (const cachedHub of ['huggingface', 'modelscope']) {
+  it(`shows the native image cache badge for ${cachedHub} and auto`, async () => {
+    const get = request.get;
+    const modelName = 'MiniMax-H3-Image';
+    request.get = (async (url: string) => {
+      if (url === `/v1/engines/image/${modelName}`) {
+        return { SGLang: [{ model_format: 'diffusers', quantizations: ['none'] }] };
+      }
+      return get(url);
+    }) as typeof request.get;
+    const modelSpecs = [
+      ['huggingface', 'main'],
+      ['modelscope', 'master'],
+    ].map(([hub, revision]) => ({
+      model_engine: 'SGLang',
+      model_format: 'diffusers',
+      model_size_in_billions: '',
+      model_uri: '',
+      model_hub: hub,
+      model_revision: revision,
+      cache_name: `${modelName}-sglang--${hub}--${revision}`,
+      cache_status: hub === cachedHub,
+    }));
+    await renderDialog(
+      { ...model, model_name: modelName, abilities: ['text2image'], modelSpecs },
+      'en',
+      ModelType.Image
+    );
+    const label = Array.from(document.querySelectorAll('label')).find((item) =>
+      item.textContent?.startsWith('Model Engine')
+    );
+    const trigger = label?.parentElement?.querySelector<HTMLElement>('.h-9');
+    assert.ok(trigger);
+    await act(async () => trigger.click());
+    for (const hub of ['huggingface', 'modelscope', 'auto']) {
+      await act(async () => form.setFieldValue('download_hub', hub));
+      const option = Array.from(document.querySelectorAll('[data-slot="select-option"]')).find(
+        (item) => item.textContent?.startsWith('SGLang')
+      );
+      assert.ok(option);
+      assert.equal(option.textContent?.includes('Cached'), hub === cachedHub || hub === 'auto');
+    }
+  });
+}

@@ -2,6 +2,7 @@ import asyncio
 import gc
 import inspect
 import logging
+import math
 import os
 import uuid
 from collections import defaultdict
@@ -20,12 +21,30 @@ from ...batch import BatchMixin, BatchRequestError
 from ...utils import check_dependency_available
 from ...vllm_load import VLLMPoolingLoad
 from ..core import RerankModel, RerankModelFamilyV2, RerankSpecV1
+from ..instinct import (
+    INSTINCT_BATCH_SIZE,
+    INSTINCT_MODELS,
+    check_instinct_dependency,
+    instinct_label_ids,
+    instinct_prompts,
+    require_instinct_version,
+    validate_instinct_request,
+)
 from ..nemotron import (
-    NEMOTRON_RERANK_MODEL_NAME,
+    NEMOTRON_RERANK_MODELS,
     check_nemotron_dependencies,
     nemotron_content,
     nemotron_messages,
+    validate_nemotron_dependencies,
     validate_nemotron_rerank_options,
+)
+from ..utils import (
+    DEFAULT_RERANK_INSTRUCTION,
+    YUANBAO_V15_DOCUMENT_TEMPLATE,
+    YUANBAO_V15_QUERY_TEMPLATE,
+    YUANBAO_V15_SUFFIX,
+    is_yuanbao_reranker,
+    is_yuanbao_v15_reranker,
 )
 
 QWEN3_RERANK_TEMPLATE = int(os.getenv("XINFERENCE_QWEN3_RERANK_TEMPLATE", "1"))
@@ -42,6 +61,12 @@ class _PreparedNemotronPrompt:
     prompt: dict[str, Any]
 
 
+@dataclass(frozen=True)
+class _PreparedInstinctPrompt:
+    original: str
+    token_ids: list[int]
+
+
 class VLLMRerankModel(RerankModel, BatchMixin):
     replica_autoscaling = "native"
     _pooling_load: Optional[VLLMPoolingLoad] = None
@@ -55,6 +80,10 @@ class VLLMRerankModel(RerankModel, BatchMixin):
         self._native_pooling = False
 
     def load(self):
+        model_name = self.model_family.model_name
+        is_nemotron = model_name in NEMOTRON_RERANK_MODELS
+        if is_nemotron:
+            validate_nemotron_dependencies("vllm", model_name)
         with dependency_import_guard("vllm"):
             if is_vacc_available():
                 import vllm_vacc  # noqa: F401
@@ -75,11 +104,15 @@ class VLLMRerankModel(RerankModel, BatchMixin):
         self._kwargs.pop("batch_size", None)
         self._kwargs.pop("batch_interval", None)
 
-        model_name = self.model_family.model_name
-        is_nemotron = model_name == NEMOTRON_RERANK_MODEL_NAME
+        is_instinct = model_name in INSTINCT_MODELS
+        if is_instinct:
+            require_instinct_version("vllm", vllm_version)
+            self._kwargs["runner"] = "generate"
+            self._kwargs["logprobs_mode"] = "raw_logprobs"
+            self._kwargs.setdefault("dtype", "bfloat16")
+            self._kwargs.setdefault("max_model_len", self.model_family.max_tokens)
+            self._kwargs.setdefault("language_model_only", True)
         if is_nemotron:
-            if Version(vllm_version) < Version("0.32.0"):
-                raise ValueError("Nemotron reranker requires vllm>=0.32.0")
             self._kwargs["runner"] = "pooling"
             self._kwargs.setdefault("dtype", "bfloat16")
             self._kwargs.setdefault("max_model_len", self.model_family.max_tokens)
@@ -92,7 +125,7 @@ class VLLMRerankModel(RerankModel, BatchMixin):
             "Qwen3-Reranker-0.6B",
             "Qwen3-Reranker-4B",
             "Qwen3-Reranker-8B",
-        } or model_name.startswith("Yuanbao-Reranker-"):
+        } or is_yuanbao_reranker(model_name):
             if "hf_overrides" not in self._kwargs:
                 self._kwargs["hf_overrides"] = {
                     "architectures": ["Qwen3ForSequenceClassification"],
@@ -127,6 +160,7 @@ class VLLMRerankModel(RerankModel, BatchMixin):
             and not on_vacc
             and not is_qwen3_vl_reranker
             and not is_nemotron
+            and not is_instinct
         ):
             from vllm.engine.arg_utils import AsyncEngineArgs
             from vllm.v1.engine.async_llm import AsyncLLM
@@ -152,6 +186,18 @@ class VLLMRerankModel(RerankModel, BatchMixin):
         else:
             self._model = LLM(model=self._model_path, task="score", **self._kwargs)
         self._tokenizer = self._model.get_tokenizer()
+        if is_instinct:
+            from vllm import SamplingParams
+
+            self._instinct_yes_ids, self._instinct_no_ids = instinct_label_ids(
+                self._tokenizer
+            )
+            self._instinct_params = SamplingParams(
+                max_tokens=1,
+                temperature=0,
+                detokenize=False,
+                logprob_token_ids=self._instinct_yes_ids + self._instinct_no_ids,
+            )
         if load is not None:
             load.configure_sync(self._model)
 
@@ -186,10 +232,18 @@ class VLLMRerankModel(RerankModel, BatchMixin):
         Returns:
             Rerank: The reranked results.
         """
+        is_instinct = self.model_family.model_name in INSTINCT_MODELS
+        instruction = kwargs.pop("instruction", None) if is_instinct else None
         query_list, documents = self._prepare_pairs(documents, query, **kwargs)
-        is_nemotron = self.model_family.model_name == NEMOTRON_RERANK_MODEL_NAME
+        is_nemotron = self.model_family.model_name in NEMOTRON_RERANK_MODELS
         if is_nemotron:
             validate_nemotron_rerank_options(max_chunks_per_doc)
+        if is_instinct and (
+            not documents or not isinstance(documents[0], _PreparedInstinctPrompt)
+        ):
+            documents = self._prepare_instinct_documents(
+                documents, query_list, instruction, max_chunks_per_doc
+            )
         load = getattr(self, "_pooling_load", None)
         is_multimodal = self.model_family.model_name.startswith("Qwen3-VL-Reranker")
         with (
@@ -203,6 +257,8 @@ class VLLMRerankModel(RerankModel, BatchMixin):
                 outputs = self._rerank_nemotron(
                     documents, query_list, progress=progress
                 )
+            elif is_instinct:
+                outputs = self._rerank_instinct(documents, progress=progress)
             else:
                 outputs = self._score_pairs(
                     query_list, documents, is_multimodal, progress
@@ -307,11 +363,78 @@ class VLLMRerankModel(RerankModel, BatchMixin):
             raise RuntimeError("Nemotron reranker must return one score per document")
         return [ScoringRequestOutput.from_base(output) for output in outputs]
 
+    def _prepare_instinct_documents(
+        self,
+        documents: list[str],
+        query: Union[str, list[str]],
+        instruction: Optional[str],
+        max_chunks_per_doc: Optional[int],
+    ) -> list[_PreparedInstinctPrompt]:
+        queries = query if isinstance(query, list) else [query]
+        validate_instinct_request(queries, documents, instruction, max_chunks_per_doc)
+        if not isinstance(query, list):
+            queries = queries * len(documents)
+        prompts = instinct_prompts(self._tokenizer, queries, documents, instruction)
+        max_model_len = self._model.model_config.max_model_len
+        output_tokens = self._instinct_params.max_tokens
+        prepared = []
+        for document, prompt in zip(documents, prompts):
+            ids = self._tokenizer.encode(prompt, add_special_tokens=False)
+            if len(ids) + output_tokens > max_model_len:
+                raise InvalidModelRequestError(
+                    f"ZooWork Instinct reranker prompt has {len(ids)} input tokens "
+                    f"and needs {output_tokens} output token, exceeding vLLM "
+                    f"max_model_len={max_model_len}"
+                )
+            prepared.append(_PreparedInstinctPrompt(document, ids))
+        return prepared
+
+    def _rerank_instinct(
+        self,
+        documents: list[_PreparedInstinctPrompt],
+        *,
+        progress: Any,
+    ) -> list[Any]:
+        from vllm.outputs import ScoringOutput, ScoringRequestOutput
+
+        labels = self._instinct_yes_ids + self._instinct_no_ids
+        order = sorted(range(len(documents)), key=lambda i: len(documents[i].token_ids))
+        outputs: list[Any] = [None] * len(documents)
+        for start in range(0, len(order), INSTINCT_BATCH_SIZE):
+            chunk = order[start : start + INSTINCT_BATCH_SIZE]
+            requests = [{"prompt_token_ids": documents[i].token_ids} for i in chunk]
+            results = self._model.generate(
+                requests, self._instinct_params, use_tqdm=False
+            )
+            if len(results) != len(requests):
+                raise RuntimeError("vLLM returned an incomplete Instinct rerank batch")
+            if progress:
+                progress.update(len(requests))
+            for i, result in zip(chunk, results):
+                sample_logprobs = result.outputs[0].logprobs if result.outputs else None
+                row = sample_logprobs[0] if sample_logprobs else None
+                if row is None or any(label not in row for label in labels):
+                    raise RuntimeError("vLLM omitted a ZooWork Instinct label logprob")
+                logprobs = [row[label].logprob for label in labels]
+                if not all(map(math.isfinite, logprobs)):
+                    raise RuntimeError("vLLM returned a non-finite label logprob")
+                maximum = max(logprobs)
+                masses = [math.exp(logprob - maximum) for logprob in logprobs]
+                score = sum(masses[: len(self._instinct_yes_ids)]) / sum(masses)
+                outputs[i] = ScoringRequestOutput(
+                    request_id=result.request_id,
+                    outputs=ScoringOutput(score),
+                    prompt_token_ids=documents[i].token_ids,
+                    num_cached_tokens=result.num_cached_tokens or 0,
+                    finished=result.finished,
+                )
+        return outputs
+
     def _prepare_pairs(
         self, documents: List[Any], query: Union[Any, List[Any]], **kwargs
     ) -> Tuple[List[Any], List[Any]]:
         enable_qwen3_rerank_template = kwargs.pop("enable_qwen3_rerank_template", None)
-        is_yuanbao = self.model_family.model_name.startswith("Yuanbao-Reranker-")
+        is_yuanbao = is_yuanbao_reranker(self.model_family.model_name)
         instruction = kwargs.pop("instruction", None) if is_yuanbao else None
         if kwargs:
             raise RuntimeError("Unexpected keyword arguments: {}".format(kwargs))
@@ -339,8 +462,9 @@ class VLLMRerankModel(RerankModel, BatchMixin):
                 or enable_qwen3_rerank_template is True
                 or QWEN3_RERANK_TEMPLATE
             ):
-                if instruction is None:
-                    instruction = "Given a web search query, retrieve relevant passages that answer the query"
+                is_yuanbao_v15 = is_yuanbao_v15_reranker(self.model_family.model_name)
+                if instruction is None or (is_yuanbao_v15 and not instruction):
+                    instruction = DEFAULT_RERANK_INSTRUCTION
                 prefix = (
                     "<|im_start|>system\nJudge whether the Document meets the requirements based on"
                     " the Query and the Instruct provided. "
@@ -350,6 +474,10 @@ class VLLMRerankModel(RerankModel, BatchMixin):
                 separator = "\n\n" if is_yuanbao else "\n"
                 query_template = "{prefix}<Instruct>: {instruction}{separator}<Query>: {query}{separator}"
                 document_template = "<Document>: {doc}{suffix}"
+                if is_yuanbao_v15:
+                    suffix = YUANBAO_V15_SUFFIX
+                    query_template = "{prefix}" + YUANBAO_V15_QUERY_TEMPLATE
+                    document_template = YUANBAO_V15_DOCUMENT_TEMPLATE + "{suffix}"
                 processed_queries = [
                     query_template.format(
                         prefix=prefix,
@@ -684,8 +812,9 @@ class VLLMRerankModel(RerankModel, BatchMixin):
 
     @rerank.batch  # type: ignore
     def rerank(self, args_list, kwargs_list):
-        is_nemotron = self.model_family.model_name == NEMOTRON_RERANK_MODEL_NAME
+        is_nemotron = self.model_family.model_name in NEMOTRON_RERANK_MODELS
         is_qwen3_vl = self.model_family.model_name.startswith("Qwen3-VL-Reranker")
+        is_instinct = self.model_family.model_name in INSTINCT_MODELS
         results_with_index = []
         grouped = defaultdict(
             lambda: {
@@ -718,6 +847,17 @@ class VLLMRerankModel(RerankModel, BatchMixin):
                 except Exception as error:
                     results_with_index.append((i, BatchRequestError(error)))
                     continue
+            elif is_instinct:
+                try:
+                    documents = self._prepare_instinct_documents(
+                        documents,
+                        query,
+                        extra_kwargs.get("instruction"),
+                        extra_kwargs.get("max_chunks_per_doc"),
+                    )
+                except ValueError as error:
+                    results_with_index.append((i, BatchRequestError(error)))
+                    continue
 
             key = make_hashable(extra_kwargs)
             group = grouped[key]
@@ -746,7 +886,7 @@ class VLLMRerankModel(RerankModel, BatchMixin):
             # 3. Split and attach original index
             for (offset, n), idx in zip(offsets, indices):
                 tmp_documents = group["documents"][offset : offset + n]
-                if is_nemotron:
+                if is_nemotron or is_instinct:
                     tmp_documents = [doc.original for doc in tmp_documents]
                 data = score_list[offset : offset + n]
                 scores = map(lambda scoreoutput: scoreoutput.outputs.score, data)
@@ -866,10 +1006,14 @@ class VLLMRerankModel(RerankModel, BatchMixin):
         model_spec: RerankSpecV1,
         quantization: str,
     ) -> Union[bool, Tuple[bool, str]]:
-        if model_family.model_name == NEMOTRON_RERANK_MODEL_NAME:
+        if model_family.model_name in INSTINCT_MODELS:
             if model_spec.model_format != "pytorch":
                 return False, "vLLM rerank engine only supports pytorch format"
-            return check_nemotron_dependencies("vllm")
+            return check_instinct_dependency("vllm")
+        if model_family.model_name in NEMOTRON_RERANK_MODELS:
+            if model_spec.model_format != "pytorch":
+                return False, "vLLM rerank engine only supports pytorch format"
+            return check_nemotron_dependencies("vllm", model_family.model_name)
         if model_family.model_name.startswith("Qwen3-VL-Reranker"):
             # In virtualenv mode vLLM (and a compatible version) can be
             # installed on demand, so only the missing-library / old-version
@@ -896,7 +1040,9 @@ class VLLMRerankModel(RerankModel, BatchMixin):
         if model_spec.model_format not in ["pytorch"]:
             return False, "vLLM rerank engine only supports pytorch format"
         prefix = model_family.model_name.split("-", 1)[0]
-        if prefix not in SUPPORTED_MODELS_PREFIXES:
+        if prefix not in SUPPORTED_MODELS_PREFIXES and not is_yuanbao_reranker(
+            model_family.model_name
+        ):
             return (
                 False,
                 f"Model family {model_family.model_name} is not supported by vLLM rerank engine",

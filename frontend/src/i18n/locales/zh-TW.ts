@@ -11,6 +11,18 @@
 // All 1240 leaf entries in upstream main zh.ts are present here.
 
 const zhTW = {
+  cloudModelApi: {
+    menu: 'Model API 雲端服務',
+    action: '雲端使用',
+    linkLabel: '在 Xinference Cloud 使用 {{model}}（在新分頁開啟）',
+    dialogTitle: '使用 Xinference Cloud',
+    description: '無需自行部署，透過 Model API 即可呼叫此模型。',
+    noRecommendation: '找不到相符的部署設定，可透過雲端 API 使用此模型。',
+  },
+  openSource: {
+    support: '支持開源專案',
+    starProject: '在 GitHub 為 {{project}} 點 Star（在新分頁開啟）',
+  },
   benchmarks: {
     charts: {
       title: '效能曲線',
@@ -88,7 +100,6 @@ const zhTW = {
     systemSettings: '系統設定',
     auditCenter: '審計中心',
     xagent: 'Xagent 平台',
-    contactUs: '聯絡我們',
     documentation: '檔案',
     website: '官網',
   },
@@ -552,6 +563,18 @@ const zhTW = {
     emptyFile: '上傳檔案不能為空。',
   },
   launchModel: {
+    tabs: {
+      llm: '大語言',
+      embedding: '嵌入',
+      rerank: '重排序',
+      decision: '決策',
+      image: '影像',
+      audio: '音訊',
+      video: '影片',
+      world: '世界',
+      threeD: '3D',
+      custom: '自定義',
+    },
     runtimePrecision: '執行精度',
     runtimePrecisionDefault: '引擎預設（{{precision}}）',
     runtimePrecisionCustom: '使用進階設定',
@@ -1855,6 +1878,10 @@ const zhTW = {
   assistant: {
     setupNoModel: '請先啟動支援工具呼叫的語言模型，再重新整理此頁。',
     setupLaunchModel: '啟動模型',
+    setupChooseOtherModel: '選擇其他模型',
+    setupLoadDefaultModel: '載入預設模型',
+    setupLoadDefaultFailed: '無法載入預設助理模型。',
+    setupModelRefreshFailed: '模型已啟動。請重新整理模型清單後繼續。',
     setupXagentUrl: 'Xagent API 位址',
     setupWidgetUrl: '瀏覽器存取 Widget 的位址（選填）',
     setupXinferenceUrl: 'Xagent 可存取的 Xinference 位址',
@@ -1867,6 +1894,7 @@ const zhTW = {
     settingsTitle: 'AI 助理',
     settingsEnable: '啟用助理',
     settingsModel: '助理模型',
+    settingsReloadModel: '重新載入模型',
     settingsRefresh: '重新整理狀態',
     settingsLoadFailed: '無法讀取助理設定。',
     settingsSaveFailed: '無法儲存助理設定。',

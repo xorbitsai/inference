@@ -120,7 +120,7 @@ from ..core.supervisor import (
     ModelAlreadyAbsent,
     SupervisorActor,
 )
-from ..core.utils import CancelMixin
+from ..core.utils import CancelMixin, list_model_registrations_compat
 from ..request_priority import CHAT_PRIORITY_HINT, is_interactive_priority_hint
 from ..router.constants import TOKEN_ROUTER_BACKEND_AUTHORIZATION_HEADER
 from ..router.credentials import token_router_data_plane_token
@@ -5145,6 +5145,9 @@ class RESTfulAPI(CancelMixin):
                 **parsed_kwargs,
             )
             return Response(content=translation, media_type="application/json")
+        except (InvalidAudioInputError, InvalidModelRequestError) as e:
+            logger.warning("Invalid translation request for model %s: %s", model_uid, e)
+            raise HTTPException(status_code=400, detail=e.client_message) from e
         except Exception as e:
             e = await self._get_model_last_error(model_ref.uid, e)
             logger.error(e, exc_info=True)
@@ -5813,7 +5816,16 @@ class RESTfulAPI(CancelMixin):
             description = await (await self._get_supervisor_ref()).describe_model(
                 model_uid, selected_replica_uid=model_ref.uid.decode()
             )
-            preserve_alpha = description.get("model_name", "").lower() in {
+            model_name = description.get("model_name", "").lower()
+            if (
+                mask is not None
+                and model_name == "minimax-h3-image"
+                and (description.get("model_engine") or "").lower() == "sglang"
+            ):
+                raise InvalidModelRequestError(
+                    "MiniMax-H3-Image does not support masked editing with SGLang"
+                )
+            preserve_alpha = model_name in {
                 "qwen-image-2.1",
                 "qwen-image-2.1-turbo",
                 "ming-image-0.1-design",
@@ -7176,11 +7188,17 @@ class RESTfulAPI(CancelMixin):
         return JSONResponse(content=response_data)
 
     async def list_model_registrations(
-        self, model_type: str, detailed: bool = Query(False)
+        self,
+        model_type: str,
+        detailed: bool = Query(False),
+        is_builtin: Optional[bool] = None,
     ) -> JSONResponse:
         try:
-            data = await (await self._get_supervisor_ref()).list_model_registrations(
-                model_type, detailed=detailed
+            data = await list_model_registrations_compat(
+                await self._get_supervisor_ref(),
+                model_type,
+                detailed=detailed,
+                is_builtin=is_builtin,
             )
             # Remove duplicate model names.
             model_names = set()
@@ -7229,9 +7247,27 @@ class RESTfulAPI(CancelMixin):
     ) -> JSONResponse:
         try:
             payload = await request.json()
-            block_duration = payload.get(
-                "block_duration", XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION
+        except ValueError as exc:
+            # The body is optional; without one, block_duration keeps its default.
+            if (await request.body()).strip():
+                raise HTTPException(
+                    status_code=400, detail="Request body must be valid JSON"
+                ) from exc
+            payload = {}
+        if not isinstance(payload, dict):
+            raise HTTPException(
+                status_code=400, detail="Request body must be a JSON object"
             )
+        block_duration = payload.get(
+            "block_duration", XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION
+        )
+        # Checked before the abort is forwarded: the model compares it with 0
+        # after cancelling the running task, so a non-number failed part-way.
+        if not isinstance(block_duration, (int, float)):
+            raise HTTPException(
+                status_code=400, detail="block_duration must be a number"
+            )
+        try:
             logger.info(
                 "Abort request with model uid: %s, request id: %s, block duration: %s",
                 model_uid,

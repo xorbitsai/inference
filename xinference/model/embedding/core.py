@@ -431,11 +431,12 @@ class EmbeddingModel(abc.ABC):
         sentences: Union[str, Dict[str, Any], List[Union[str, Dict[str, Any]]]],
         **kwargs,
     ):
+        return self._create_embedding_with_truncation(sentences, **kwargs)
+
+    def _create_embedding_with_truncation(self, sentences: Any, **kwargs) -> Embedding:
         truncate_prompt_tokens = kwargs.pop("truncate_prompt_tokens", None)
         if truncate_prompt_tokens is not None:
-            return self._create_embedding(
-                self._truncate_sentences(sentences, truncate_prompt_tokens), **kwargs
-            )
+            sentences = self._truncate_sentences(sentences, truncate_prompt_tokens)
         return self._create_embedding(sentences, **kwargs)
 
     @staticmethod
@@ -483,22 +484,16 @@ class EmbeddingModel(abc.ABC):
             offsets = group["offsets"]
             indices = group["indices"]
 
-            # Honor ``truncate_prompt_tokens`` for embeddings (previously only
-            # implemented for vLLM LLMs). Pop it here so it never leaks into
-            # the engine's encode()/forward(), and bound the input length to
-            # avoid O(L^2) attention OOM on long documents.
-            truncate_prompt_tokens = kwargs.pop("truncate_prompt_tokens", None)
-            if truncate_prompt_tokens is not None:
-                sentences = self._truncate_sentences(sentences, truncate_prompt_tokens)
-
             try:
-                embedding_list = self._create_embedding(sentences, **kwargs)
+                embedding_list = self._create_embedding_with_truncation(
+                    sentences, **kwargs
+                )
             except (ContextLengthExceeded, InvalidModelRequestError) as exc:
                 if len(indices) == 1:
                     results_with_index.append((indices[0], BatchRequestError(exc)))
                 else:
-                    # The engine rejected a merged group. Retry each caller's
-                    # inputs together to identify which request was invalid.
+                    # Retry each caller with the original inputs and budget
+                    # to identify which request failed validation.
                     pending_groups.extend(
                         {
                             "sentences": sentences[offset : offset + count],
@@ -618,17 +613,16 @@ class EmbeddingModel(abc.ABC):
         ``None`` = no truncation, ``>0`` = cap at N tokens, ``==0`` = explicit
         empty (``max_length=0``), ``<0`` = cap at the model's own ``max_tokens``.
 
-        Structure-preserving: token arrays (``List[int]`` / ``List[List[int]]``)
-        are sliced to N ids; multimodal dicts (``Dict[str, Any]`` /
+        Token arrays (``List[int]`` / ``List[List[int]]``) are sliced to N ids.
+        By default, multimodal dicts (``Dict[str, Any]`` /
         ``List[Dict[str, Any]]``) keep their keys and non-text values, and only
         the ``text`` field is truncated (``image`` / ``video`` / ``audio`` and
         other media fields are preserved verbatim). Plain ``str`` / ``List[str]`` are
         truncated token-based (sentence_transformers / flag / vllm) with a
         character-based fallback (llama_cpp, or tokenizer failure).
 
-        This method must never raise: a tokenizer/decode failure degrades to a
-        character-based cut so embedding serving is not interrupted. It runs
-        *before* ``_fix_langchain_openai_inputs`` decodes token arrays, so it
+        A tokenizer/decode failure degrades to a character-based cut.
+        This runs before ``_fix_langchain_openai_inputs`` decodes token arrays, so it
         must not stringify structured inputs (that would corrupt them -- e.g.
         ``[[1, 2, 3]]`` embedded as the literal text ``"[[1,"``).
         """
@@ -685,19 +679,23 @@ class EmbeddingModel(abc.ABC):
         # Numbers / None / other primitives: leave untouched.
         return value
 
-    def _truncate_text(self, s: str, n_tokens: int) -> str:
+    def _truncate_text(
+        self, s: str, n_tokens: int, *, add_special_tokens: bool = True
+    ) -> str:
         """Token-based truncation of a single string, with a character-based
         fallback (llama_cpp has no Python tokenizer, or the call may raise).
 
-        ``n_tokens == 0`` matches vLLM ``max_length=0``: both the tokenizer
-        path (empty ``input_ids``) and the char fallback (``s[:0]``) yield "".
+        A zero limit matches vLLM ``max_length=0``. Without special tokens,
+        return the empty string without invoking the tokenizer.
         """
+        if n_tokens == 0 and not add_special_tokens:
+            return ""
         tokenizer = getattr(self, "_tokenizer", None)
         if tokenizer is not None:
             try:
                 ids = tokenizer(
                     s,
-                    add_special_tokens=True,
+                    add_special_tokens=add_special_tokens,
                     truncation=True,
                     max_length=n_tokens,
                 ).input_ids
@@ -791,14 +789,12 @@ def create_embedding_model_instance(
     model_family = match_embedding(model_name, model_format, quantization, download_hub)
 
     if model_engine is None:
-        # unlike LLM and for compatibility,
-        # we use sentence_transformers as the default engine for all models,
-        # except GGUF specs which can only run on llama.cpp.
-        model_engine = (
-            "llama.cpp"
-            if model_family.model_specs[0].model_format == "ggufv2"
-            else "sentence_transformers"
-        )
+        if model_family.model_specs[0].model_format == "ggufv2":
+            model_engine = "llama.cpp"
+        elif model_name == "Ovis-Omni-Embedding-3B":
+            model_engine = "transformers"
+        else:
+            model_engine = "sentence_transformers"
 
     from .embed_family import (
         check_engine_by_model_name_and_engine,

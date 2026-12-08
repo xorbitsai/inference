@@ -45,6 +45,7 @@ LOCAL_METHODS = {
     "close_model_generations",
     "fail_generation_reload",
     "handle_generation_pool_exit",
+    "get_scheduler_metrics",
 }
 
 

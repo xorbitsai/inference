@@ -36,6 +36,7 @@ from typing import (
     List,
     Optional,
     Set,
+    Tuple,
     Union,
     cast,
     no_type_check,
@@ -63,6 +64,15 @@ if TYPE_CHECKING:
 import logging
 
 logger = logging.getLogger(__name__)
+
+# Seconds between vLLM scheduler queue gauge updates (ModelActor).
+SCHEDULER_METRICS_INTERVAL = 5.0
+_ZERO_SCHEDULER_GAUGES: Dict[str, Any] = {
+    "waiting": 0,
+    "skipped_waiting": 0,
+    "running": 0,
+    "kv_cache_usage": 0.0,
+}
 
 from ..device_utils import empty_cache
 from .exceptions import (
@@ -473,8 +483,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
     _replica_model_uid: Optional[str]
     _realtime_runtime: Optional["RealtimeRuntime"]
     _model_state: str
+    _publishes_scheduler_metrics = True
 
     async def __pre_destroy__(self):
+        await ModelActor._stop_scheduler_metrics(self)
         ModelActor._shutdown_request_priority_executor(self)
         await ModelActor._drain_realtime(self)
         await self.close_model_generations()
@@ -691,6 +703,12 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         self._handle_pending_requests_task = asyncio.create_task(
             self._handle_pending_requests()
         )
+        if self._publishes_scheduler_metrics and callable(
+            getattr(self._model, "scheduler_metrics", None)
+        ):
+            self._scheduler_metrics_task = asyncio.create_task(
+                self._report_scheduler_metrics()
+            )
 
         # Report static request limit gauge
         limit_val = self._request_limits if self._request_limits != float("inf") else -1
@@ -2236,7 +2254,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
     async def abort_request(
         self,
         request_id: str,
-        block_duration: int = XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
+        block_duration: float = XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
         stream_uid: Optional[str] = None,
     ) -> str:
         from ..model.scheduler.core import AbortRequestMessage
@@ -2577,8 +2595,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 temperature,
                 timestamp_granularities,
             )
-        raise AttributeError(
-            f"Model {self._model.model_spec} is not for creating translations."
+        # A client asking an adapter without a translation method is a request
+        # error, like the models that raise InvalidModelRequestError themselves.
+        raise InvalidModelRequestError(
+            f"Model {self.model_uid()} does not support translations."
         )
 
     @request_limit
@@ -2979,16 +2999,17 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             self._model.register_request(request_id)
         try:
             progressor = await self._get_progressor(request_id)
-            return await self._call_wrapper_binary(
-                generate,
-                image,
-                seed=seed,
-                num_inference_steps=num_inference_steps,
-                progressor=progressor,
-                request_id=request_id,
-                _wait_for_sync_on_cancel=True,
-                **({"textured": True} if textured else {}),
-            )
+            with progressor:
+                return await self._call_wrapper_binary(
+                    generate,
+                    image,
+                    seed=seed,
+                    num_inference_steps=num_inference_steps,
+                    progressor=progressor,
+                    request_id=request_id,
+                    _wait_for_sync_on_cancel=True,
+                    **({"textured": True} if textured else {}),
+                )
         finally:
             if request_id and hasattr(self._model, "unregister_request"):
                 self._model.unregister_request(request_id)
@@ -3036,6 +3057,99 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
     async def record_metrics(self, name, op, kwargs):
         worker_ref = await self._get_worker_ref()
         await worker_ref.record_metrics(name, op, kwargs)
+
+    async def _report_scheduler_metrics(self) -> None:
+        """Publish the replica's scheduler gauges from its stable public actor."""
+        while True:
+            await asyncio.sleep(SCHEDULER_METRICS_INTERVAL)
+            try:
+                await self._export_scheduler_metrics()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.debug(
+                    "Failed to report scheduler metrics for %s", self, exc_info=True
+                )
+
+    def get_scheduler_metrics(self) -> Optional[Tuple[int, List[Dict[str, Any]]]]:
+        """Read the local engine, including its own in-flight request count."""
+        if self._model_state != "ready":
+            return None
+        read = getattr(self._model, "scheduler_metrics", None)
+        return self._serve_count, read() if callable(read) else []
+
+    async def _export_scheduler_metrics(self) -> None:
+        if not self._publishes_scheduler_metrics or self._model_state != "ready":
+            return
+
+        target = self.__dict__.get("_serving_generation")
+        if target is None:
+            snapshot = self.get_scheduler_metrics()
+        else:
+            try:
+                snapshot = await xo.wait_for(
+                    target.get_scheduler_metrics(), timeout=SCHEDULER_METRICS_INTERVAL
+                )
+            except AttributeError:
+                # A replacement running an older Xinference can serve requests
+                # without supporting scheduler metrics.
+                snapshot = (0, [])
+            if self.__dict__.get("_serving_generation") != target:
+                return
+        if snapshot is None:
+            return
+        serve_count, samples = snapshot
+
+        # Only the public actor writes these series. Its index inventory
+        # survives replacement pool exits, and its sequential writes prevent
+        # a delayed report from overwriting a newer round.
+        reported: Dict[int, Any] = self.__dict__.setdefault(
+            "_scheduler_metrics_series", {}
+        )
+        current = {sample["engine_index"] for sample in samples}
+        for index in reported.keys() - current:
+            await self._set_scheduler_gauges(index, _ZERO_SCHEDULER_GAUGES)
+            reported.pop(index)
+        for sample in samples:
+            index = sample["engine_index"]
+            generation = (target, sample.get("generation"))
+            replaced = index in reported and reported[index] != generation
+            if sample["fresh"]:
+                values = sample
+            elif not serve_count or replaced:
+                values = _ZERO_SCHEDULER_GAUGES
+            else:
+                # Preserve the serving engine's last sample while it is busy.
+                continue
+            # Record the index before the first write in case stop cancels it.
+            reported[index] = generation
+            await self._set_scheduler_gauges(index, values)
+
+    async def _set_scheduler_gauges(self, index: int, values: Dict[str, Any]) -> None:
+        replica_model_uid = self._replica_model_uid
+        if replica_model_uid is None:
+            return
+        worker = await self._get_worker_ref()
+        labels = {**self._metrics_labels, "engine_index": str(index)}
+        await worker.record_vllm_scheduler_gauges(
+            replica_model_uid, self.address, os.getpid(), labels, values
+        )
+
+    async def _stop_scheduler_metrics(self) -> None:
+        task = self.__dict__.get("_scheduler_metrics_task")
+        if task is None:
+            return
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
+        reported = self.__dict__.pop("_scheduler_metrics_series", {})
+        for index in reported:
+            try:
+                await self._set_scheduler_gauges(index, _ZERO_SCHEDULER_GAUGES)
+            except Exception:
+                logger.debug("Failed to zero scheduler metrics", exc_info=True)
 
     async def get_pending_requests_count(self):
         return self._pending_requests.qsize()
@@ -3341,6 +3455,8 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
 
 class ModelGenerationActor(ModelActor):
     """A fresh interpreter loads the model wrapper from its installed package."""
+
+    _publishes_scheduler_metrics = False
 
     def __init__(self, snapshot, supervisor_address, worker_address):
         from .model_generation import build_generation_model

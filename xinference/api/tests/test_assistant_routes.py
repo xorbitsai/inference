@@ -10,17 +10,20 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
+import pytest_asyncio
 from fastapi import APIRouter, FastAPI, Request, Security
 from jose import jwt
 
 from xinference.api.oauth2.advanced.auth_service import AdvancedAuthService
 from xinference.api.restful_api import RESTfulAPI
-from xinference.api.routers import assistant
+from xinference.api.routers import assistant, models
+from xinference.core import supervisor as supervisor_module
 from xinference.core.model_recommendation import (
     ModelRecommendationRequest,
     select_recommendation,
     spec_key,
 )
+from xinference.core.status_guard import InstanceInfo, LaunchStatus, StatusGuardActor
 
 
 async def call_tool(client, session_id, connector_key, name, arguments):
@@ -495,6 +498,55 @@ async def test_assistant_settings_are_admin_only_and_disable_existing_sessions(
         supervisor.reconcile_assistant_default.assert_awaited_once_with(
             "assistant-model", "shared-qwen", "a" * 32
         )
+
+        with monkeypatch.context() as patch:
+            for setting, path in (
+                ("XINFERENCE_SYSTEM_SETTINGS_PATH", system_settings_path),
+                ("XINFERENCE_DOWNLOAD_TASK_DB_PATH", tmp_path / "downloads.db"),
+                ("XINFERENCE_LAUNCH_HISTORY_DB_PATH", tmp_path / "history.db"),
+                ("XINFERENCE_TOKEN_ROUTER_DB_PATH", tmp_path / "router.db"),
+            ):
+                patch.setattr(supervisor_module, setting, str(path))
+
+            owner = supervisor_module.SupervisorActor(standby=True)
+            patch.setattr(
+                supervisor.reconcile_assistant_default,
+                "side_effect",
+                owner.reconcile_assistant_default,
+            )
+            reusable = supervisor.list_assistant_reusable_models.return_value
+            patch.setitem(
+                reusable,
+                "second-qwen",
+                {"model_uid": "second-qwen", "model_name": "qwen3.5"},
+            )
+            worker = SimpleNamespace(
+                get_launch_args=AsyncMock(return_value={}), terminate_model=AsyncMock()
+            )
+            for uid in reusable:
+                owner._model_uid_to_replica_info[uid] = owner._build_replica_info(1)
+                owner._replica_model_uid_to_worker[f"{uid}-rep0"] = worker
+
+            # The dedicated model is already stopped after the first selection.
+            for uid in ("second-qwen", "shared-qwen"):
+                response = await client.put(
+                    "/v1/assistant/settings",
+                    headers=headers["admin"],
+                    json={"reuse_model_uid": uid},
+                )
+                assert response.status_code == 200, response.text
+                assert response.json()["reuse_model_uid"] == uid
+                saved = await client.get(
+                    "/v1/assistant/settings", headers=headers["admin"]
+                )
+                assert saved.status_code == 200, saved.text
+                assert saved.json()["reuse_model_uid"] == uid
+                preferences = assistant.assistant_preferences(system_settings_path)
+                assert preferences["reuse_model_uid"] == uid
+
+            worker.terminate_model.assert_not_awaited()
+            assert set(owner._model_uid_to_replica_info) == set(reusable)
+
         ready_binding = binding.read_text()
         binding.write_text(json.dumps({**json.loads(ready_binding), "ready": False}))
         assert (await client.get("/v1/assistant")).json() == {
@@ -652,6 +704,265 @@ async def test_assistant_settings_are_admin_only_and_disable_existing_sessions(
             )
             assert rejected.status_code == 409
             assert "setup is in progress" in rejected.json()["detail"]
+
+
+@pytest_asyncio.fixture
+async def managed_assistant(monkeypatch, tmp_path):
+    model_uid = "xinference-assistant"
+    setup_id = "a" * 32
+    binding = tmp_path / "binding.json"
+    binding.write_text(
+        json.dumps(
+            {
+                "agent_id": 7,
+                "model_uid": model_uid,
+                "model_setup_id": setup_id,
+                "model_alias": model_uid,
+                "context_window": 65536,
+            }
+        )
+    )
+    monkeypatch.setenv("XINFERENCE_ASSISTANT_SHARED_SECRET", "x" * 32)
+    monkeypatch.setenv("XINFERENCE_ASSISTANT_XAGENT_URL", "https://xagent.example")
+    monkeypatch.setenv("XINFERENCE_ASSISTANT_BINDING_FILE", str(binding))
+    monkeypatch.delenv("XINFERENCE_ASSISTANT_AGENT_ID", raising=False)
+    monkeypatch.delenv(supervisor_module.ASSISTANT_AUTOSTART_HOLD_ENV, raising=False)
+    monkeypatch.setattr(assistant, "_probe_xagent", AsyncMock(return_value=True))
+    settings_path = tmp_path / "settings.json"
+    monkeypatch.setattr(
+        assistant, "XINFERENCE_SYSTEM_SETTINGS_PATH", str(settings_path)
+    )
+    for setting, path in (
+        ("XINFERENCE_SYSTEM_SETTINGS_PATH", settings_path),
+        ("XINFERENCE_DOWNLOAD_TASK_DB_PATH", tmp_path / "downloads.db"),
+        ("XINFERENCE_LAUNCH_HISTORY_DB_PATH", tmp_path / "history.db"),
+        ("XINFERENCE_TOKEN_ROUTER_DB_PATH", tmp_path / "router.db"),
+    ):
+        monkeypatch.setattr(supervisor_module, setting, str(path))
+
+    supervisor = supervisor_module.SupervisorActor()
+    supervisor._local_deployment = False
+    supervisor._collective_manager_mapping = {}
+    supervisor._block_tracker_mapping = {}
+    guard = StatusGuardActor()
+    supervisor._status_guard_ref = SimpleNamespace(
+        get_instance_info=AsyncMock(side_effect=guard.get_instance_info),
+    )
+    monkeypatch.setattr(
+        supervisor,
+        "get_launch_builtin_model_progress_details",
+        AsyncMock(return_value={"assistant_setup_verified": True}),
+    )
+    worker_models = {}
+
+    async def terminate(model_uid):
+        model = worker_models.pop(model_uid)
+        guard.update_instance_info(model["model_uid"], {"status": "TERMINATED"})
+
+    worker = SimpleNamespace(
+        address="127.0.0.1:12345",
+        list_models=AsyncMock(side_effect=worker_models.copy),
+        terminate_model=AsyncMock(side_effect=terminate),
+        get_model=AsyncMock(
+            return_value=SimpleNamespace(
+                get_assistant_runtime_context_length=AsyncMock(return_value=65536)
+            )
+        ),
+    )
+
+    def add_model(uid):
+        replica_uid = f"{uid}-rep0"
+        supervisor._worker_address_to_worker[worker.address] = worker
+        supervisor._model_uid_to_replica_info[uid] = supervisor._build_replica_info(1)
+        supervisor._replica_model_uid_to_worker[replica_uid] = worker
+        worker_models[replica_uid] = {
+            "model_uid": uid,
+            "model_name": "qwen3.5",
+            "model_type": "LLM",
+            "model_ability": ["chat", "tools"],
+        }
+        instance = InstanceInfo(
+            model_name="qwen3.5",
+            model_uid=uid,
+            model_version=None,
+            model_ability=["chat", "tools"],
+            replica=1,
+            status=LaunchStatus.READY.name,
+            instance_created_ts=0,
+        )
+        guard.set_instance_info(uid, instance)
+        supervisor._invalidate_list_models_debounce_cache()
+        return instance
+
+    launch = {"model_uid": model_uid, "model_name": "qwen3.5", "n_ctx": 65536}
+    supervisor._launch_history_store.claim_assistant_autostart(
+        {"launch": launch, "max_retries": 2, "retry_interval_seconds": 1},
+        "admin",
+        setup_id,
+        False,
+    )
+    auth = AdvancedAuthService(str(tmp_path / "auth.db"), "login-secret", "encryption")
+    permissions = ["admin", "models:list", "models:write"]
+    user_id = auth.db.create_user("admin", "unused", permissions=permissions)
+    token = auth.create_access_token(user_id, "admin", permissions)
+    api = object.__new__(RESTfulAPI)
+    api._app, api._router = FastAPI(), APIRouter()
+    api._auth_service = api._advanced_auth_service = auth
+    api._supervisor_ref = supervisor
+    api._uid_to_model_name = {}
+    assistant.register_routes(api)
+    models.register_routes(api)
+    api._app.include_router(api._router)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=api._app),
+            base_url="http://test",
+            headers={"Authorization": f"Bearer {token}"},
+        ) as client:
+            yield client, supervisor, add_model
+    finally:
+        task = supervisor._autostart_task
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+async def _get_assistant_settings(client):
+    response = await client.get("/v1/assistant/settings")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+@pytest.mark.asyncio
+async def test_assistant_settings_report_deleted_default_unavailable(
+    managed_assistant, monkeypatch
+):
+    client, supervisor, add_model = managed_assistant
+    uid = "xinference-assistant"
+    supervisor._schedule_autostart()
+    await asyncio.wait_for(supervisor._autostart_task, timeout=10)
+    assert (await _get_assistant_settings(client))["model"]["status"] == "starting"
+
+    instance = add_model(uid)
+    supervisor._launch_history_store.upsert_autostart(
+        {"launch": {"model_uid": "other", "model_name": "other"}, "priority": 200},
+        "admin",
+    )
+    launching, finish = asyncio.Event(), asyncio.Event()
+
+    async def launch_other(launch):
+        launching.set()
+        await finish.wait()
+        return launch["model_uid"]
+
+    monkeypatch.setattr(supervisor, "_launch_autostart_model", launch_other)
+    supervisor._schedule_autostart()
+    await asyncio.wait_for(launching.wait(), timeout=10)
+    instance.status = LaunchStatus.ERROR.name  # Worker recovery retains the route.
+    assert (await _get_assistant_settings(client))["model"]["status"] == "starting"
+    instance.status = LaunchStatus.READY.name
+    assert (await _get_assistant_settings(client))["model"]["status"] == "ready"
+
+    response = await client.delete(f"/v1/models/{uid}")
+    assert response.status_code == 200, response.text
+    running = await client.get("/v1/models")
+    assert running.status_code == 200, running.text
+    assert uid not in {model["id"] for model in running.json()["data"]}
+    after = await _get_assistant_settings(client)
+    finish.set()
+    await asyncio.wait_for(supervisor._autostart_task, timeout=10)
+    assert after["default_model"] == after["model"]
+    assert after["model"]["status"] == "unavailable"
+    assert after["model"]["detail"] is None
+    assert (await _get_assistant_settings(client))["model"]["status"] == "unavailable"
+
+
+@pytest.mark.asyncio
+async def test_assistant_settings_keep_polling_deleted_default_when_retry_scheduled(
+    managed_assistant, monkeypatch
+):
+    client, supervisor, add_model = managed_assistant
+    uid = "xinference-assistant"
+    add_model(uid)
+    for model_uid, priority in (("retry-first", 50), ("other", 200)):
+        supervisor._launch_history_store.upsert_autostart(
+            {
+                "launch": {"model_uid": model_uid, "model_name": model_uid},
+                "priority": priority,
+                "retry_interval_seconds": 1,
+            },
+            "admin",
+        )
+
+    launching, finish = asyncio.Event(), asyncio.Event()
+    attempts = 0
+
+    async def launch_model(launch: dict) -> str:
+        nonlocal attempts
+        model_uid = launch["model_uid"]
+        if model_uid == "retry-first":
+            attempts += 1
+            if attempts == 1:
+                raise RuntimeError("worker launch failed")
+        elif model_uid == "other":
+            launching.set()
+            await finish.wait()
+        add_model(model_uid)
+        return model_uid
+
+    monkeypatch.setattr(supervisor, "_launch_autostart_model", launch_model)
+    supervisor._schedule_autostart()
+    task = supervisor._autostart_task
+    await asyncio.wait_for(launching.wait(), timeout=10)
+    assert attempts == 1
+    assert uid in supervisor._autostart_completed_uids
+
+    response = await client.delete(f"/v1/models/{uid}")
+    assert response.status_code == 200, response.text
+    after = await _get_assistant_settings(client)
+    assert after["xagent_status"] == "ready"
+    assert after["model"]["status"] == "starting"
+    assert after["default_model"] == after["model"]
+
+    finish.set()
+    await asyncio.wait_for(task, timeout=10)
+    assert attempts == 2
+    assert (await _get_assistant_settings(client))["model"]["status"] == "ready"
+
+
+@pytest.mark.asyncio
+async def test_assistant_settings_keep_starting_until_autostart_retry_is_exhausted(
+    managed_assistant, monkeypatch
+):
+    client, supervisor, add_model = managed_assistant
+    add_model("shared-qwen")
+    observed = {}
+    wait = supervisor._wait_for_autostart_wakeup
+
+    async def launch(_):
+        observed["launch"] = (await _get_assistant_settings(client))["model"]["status"]
+        raise RuntimeError("worker launch failed")
+
+    async def backoff(delay):
+        observed["retry"] = (await _get_assistant_settings(client))["model"]["status"]
+        await wait(delay)
+
+    monkeypatch.setattr(supervisor, "_launch_autostart_model", launch)
+    monkeypatch.setattr(supervisor, "_wait_for_autostart_wakeup", backoff)
+    supervisor._schedule_autostart()
+    await asyncio.wait_for(supervisor._autostart_task, timeout=10)
+    assert observed["launch"] == "starting"
+    assert observed["retry"] == "starting"
+    failed = await _get_assistant_settings(client)
+    assert failed["model"]["status"] == "error"
+    assert failed["model"]["detail"] == "worker launch failed"
+
+    response = await client.put(
+        "/v1/assistant/settings", json={"reuse_model_uid": "shared-qwen"}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["model"]["status"] == "ready"
+    assert response.json()["default_model"]["status"] == "unavailable"
 
 
 @pytest.mark.asyncio
@@ -866,6 +1177,7 @@ async def test_manual_assistant_setup_reuses_models_without_managed_startup(
                 for uid in ("existing", "replacement")
             }
         ),
+        can_launch_model_uid=AsyncMock(return_value=True),
         get_model_runtime_info=AsyncMock(
             return_value={"runtime_context_length": 16384}
         ),
@@ -895,11 +1207,23 @@ async def test_manual_assistant_setup_reuses_models_without_managed_startup(
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=create_app()), base_url="http://test"
     ) as client:
+        reusable_models = supervisor.list_assistant_reusable_models.return_value
+        supervisor.list_assistant_reusable_models.return_value = {}
+        empty = (
+            await client.get("/v1/assistant/settings", headers=headers["admin"])
+        ).json()
+        default_launch = empty["setup_model_launch"]
+        expected_launch = assistant_stack.AssistantSettings().launch()
+        default_uid = default_launch.pop("model_uid")
+        assert default_uid != expected_launch.pop("model_uid")
+        assert default_launch == expected_launch
+        supervisor.list_assistant_reusable_models.return_value = reusable_models
         settings = (
             await client.get("/v1/assistant/settings", headers=headers["admin"])
         ).json()
         assert settings["can_setup"] and not settings["configured"]
         assert "binding_file" not in settings
+        assert "setup_model_launch" not in settings
         assert [item["model_uid"] for item in settings["reusable_models"]] == [
             "existing",
             "replacement",
@@ -959,6 +1283,50 @@ async def test_manual_assistant_setup_reuses_models_without_managed_startup(
                 "/v1/assistant/setup", json=payload, headers=headers["admin"]
             )
         ).status_code == 409
+
+        supervisor.list_assistant_reusable_models.return_value = {}
+        unavailable = (
+            await client.get("/v1/assistant/settings", headers=headers["admin"])
+        ).json()
+        assert unavailable["model"]["status"] == "unavailable"
+        assert "setup_model_launch" not in unavailable
+
+        supervisor.list_assistant_reusable_models.return_value = {
+            default_uid: {"model_uid": default_uid, "model_name": "qwen3.5"}
+        }
+        selected = await client.put(
+            "/v1/assistant/settings",
+            headers=headers["admin"],
+            json={"reuse_model_uid": default_uid},
+        )
+        assert selected.status_code == 200, selected.text
+        assert "setup_model_launch" not in selected.json()
+
+        supervisor.list_assistant_reusable_models.return_value = {}
+        stopped = (
+            await client.get("/v1/assistant/settings", headers=headers["admin"])
+        ).json()
+        assert stopped["model"]["status"] == "unavailable"
+        assert stopped["setup_model_launch"] == {
+            **expected_launch,
+            "model_uid": default_uid,
+        }
+
+        supervisor.can_launch_model_uid.return_value = False
+        busy = (
+            await client.get("/v1/assistant/settings", headers=headers["admin"])
+        ).json()
+        assert "setup_model_launch" not in busy
+
+    supervisor.can_launch_model_uid.return_value = True
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_app()), base_url="http://test"
+    ) as client:
+        retry = (
+            await client.get("/v1/assistant/settings", headers=headers["admin"])
+        ).json()
+        assert retry["setup_model_launch"] == stopped["setup_model_launch"]
+    supervisor.can_launch_model_uid.assert_awaited_with(default_uid)
 
 
 @pytest.mark.parametrize("supports_pairing", [False, True])

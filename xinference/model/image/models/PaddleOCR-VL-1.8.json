@@ -1,0 +1,38 @@
+[
+  {
+    "version": 2,
+    "model_name": "PaddleOCR-VL-1.8",
+    "model_family": "ocr",
+    "model_ability": [
+      "ocr"
+    ],
+    "virtualenv": {
+      "packages": [
+        "pillow==11.3.0 ; #engine# == \"transformers\"",
+        "transformers==5.25.0 ; #engine# == \"transformers\"",
+        "#system_torch# ; #engine# == \"transformers\"",
+        "#system_torchvision# ; #engine# == \"transformers\"",
+        "vllm==0.34.0 ; #engine# == \"vllm\"",
+        "transformers==5.22.2 ; #engine# == \"vllm\"",
+        "flashinfer-cubin==0.7.3 ; #engine# == \"vllm\"",
+        "#system_numpy#"
+      ],
+      "extra_index_url": [
+        "https://download.pytorch.org/whl/cu130",
+        "https://flashinfer.ai/whl"
+      ],
+      "index_strategy": "unsafe-best-match"
+    },
+    "model_src": {
+      "huggingface": {
+        "model_id": "PaddlePaddle/PaddleOCR-VL-1.8",
+        "model_revision": "main"
+      },
+      "modelscope": {
+        "model_id": "PaddlePaddle/PaddleOCR-VL-1.8",
+        "model_revision": "master"
+      }
+    },
+    "updated_at": 1796288108
+  }
+]
