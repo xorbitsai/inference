@@ -325,28 +325,8 @@ msgstr ""
 "prompts de solo texto."
 
 #: ../../source/user_guide/vllm_enhancement.rst:82
-msgid ""
-"A positive ``xavier_gpu_cache_bytes`` also keeps recent snapshot rows on "
-"each TP rank's GPU, up to that many bytes per GPU. A replica reads them "
-"over NIXL from the matching ranks of the replica that stored them and reads "
-"the remaining rows from CPU snapshots. This requires NVIDIA GPUs and "
-"``xoscar[nixl]>=0.11.1``. Each GPU also holds two transfer buffers of 256 "
-"MiB divided by ``tensor_parallel_size`` and a CUDA context of the transfer "
-"actor; leave room for them when setting ``gpu_memory_utilization``. On "
-"hosts with several network interfaces, set ``UCX_NET_DEVICES`` to the "
-"interface that the workers use; loopback addresses use ``lo``."
-msgstr ""
-"Un valor positivo de ``xavier_gpu_cache_bytes`` también mantiene filas "
-"recientes de las instantáneas en la GPU de cada rango TP, hasta esa "
-"cantidad de bytes por GPU. Una réplica las lee mediante NIXL desde los "
-"rangos correspondientes de la réplica que las almacenó y lee las filas "
-"restantes de las instantáneas en CPU. Esto requiere GPU NVIDIA y "
-"``xoscar[nixl]>=0.11.1``. Cada GPU también contiene dos búferes de "
-"transferencia de 256 MiB divididos entre ``tensor_parallel_size`` y un "
-"contexto CUDA del actor de transferencia; reserve espacio para ellos al "
-"configurar ``gpu_memory_utilization``. En hosts con varias interfaces de "
-"red, configure ``UCX_NET_DEVICES`` con la interfaz que usan los workers; "
-"las direcciones de loopback usan ``lo``."
+msgid "With vLLM >= ``0.34.0``, ordinary TP replicas on NVIDIA GPUs use NIXL to load completed KV blocks still resident in a peer's engine cache. Omit ``xavier_gpu_cache_bytes``. CPU snapshots or LMCache serve blocks that are absent from GPU or when NIXL is unavailable. NIXL requires Linux and ``xoscar[nixl]>=0.11.1`` in the worker and model environments. Allow room for two transfer buffers of up to 256 MiB divided by ``tensor_parallel_size`` per GPU, plus the transfer actor's CUDA context. On multi-interface hosts, set ``UCX_NET_DEVICES`` to the worker interface."
+msgstr "Con vLLM >= ``0.34.0``, las réplicas TP normales con GPU NVIDIA cargan mediante NIXL los bloques KV ya calculados que siguen en la caché de otro motor. Omita ``xavier_gpu_cache_bytes``. Si un bloque ya no está en la GPU o NIXL no está disponible, se usan instantáneas de CPU o LMCache. NIXL requiere Linux y ``xoscar[nixl]>=0.11.1`` en los entornos del worker y del modelo. Reserve por GPU espacio para dos búferes de hasta 256 MiB divididos por ``tensor_parallel_size`` y el contexto CUDA del actor de transferencia. En hosts con varias interfaces, configure ``UCX_NET_DEVICES`` con la interfaz del worker."
 
 #: ../../source/user_guide/vllm_enhancement.rst:84
 msgid ""
@@ -703,5 +683,5 @@ msgid "With vLLM >= ``0.34.0``, multiple replicas using direct GPU sharing can a
 msgstr "Con vLLM >= ``0.34.0``, varias réplicas con uso compartido directo de GPU pueden precargar automáticamente el prefijo remoto de una solicitud en espera mientras todos los cupos de ejecución estén ocupados. Esto puede reducir el tiempo hasta el primer token en cargas con aciertos frecuentes de prefijos entre réplicas. Las transferencias comparten el ancho de banda de la GPU con la decodificación en curso y pueden ralentizarla. En despliegues con respaldo de CPU, las cargas se programan de forma predeterminada cuando hay un cupo de ejecución disponible."
 
 #: ../../source/user_guide/vllm_enhancement.rst:86
-msgid "With vLLM >= ``0.34.0``, Xavier defaults ``max_num_inflight_kv_loads`` to ``1`` for TP>1 deployments with at least two replicas (``world_size > 2``) and either a positive ``xavier_gpu_cache_bytes`` or the Xavier LMCache backend. Eligible requests can start loading even when execution slots are free. A request uses the restored prefix after all TP ranks finish loading. At the default limit, requests can wait behind the head of vLLM's async load queue while a transfer is in progress, including requests that would miss the cache. Set ``max_num_inflight_kv_loads=0`` at launch to disable asynchronous TP prefetch."
-msgstr "Con vLLM >= ``0.34.0``, Xavier establece ``max_num_inflight_kv_loads`` en ``1`` de forma predeterminada para despliegues con TP>1, al menos dos réplicas (``world_size > 2``) y un valor positivo de ``xavier_gpu_cache_bytes`` o el backend Xavier LMCache. Las solicitudes elegibles pueden empezar a cargar aunque haya cupos de ejecución libres. La solicitud utiliza el prefijo restaurado cuando todos los rangos de TP terminan la carga. Con el límite predeterminado, mientras hay una transferencia en curso, las solicitudes pueden quedarse detrás de la primera solicitud de la cola de carga asíncrona de vLLM, incluso si no encontrarían el prefijo en caché. Define ``max_num_inflight_kv_loads=0`` al iniciar el modelo para desactivar la precarga asíncrona de TP."
+msgid "With vLLM >= ``0.34.0``, ordinary TP deployments can prefetch live GPU blocks and LMCache snapshots asynchronously. vLLM admits live GPU loads according to the available KV blocks. LMCache defaults to one in-flight load per replica. The restored prefix is available after all TP ranks finish loading."
+msgstr "Con vLLM >= ``0.34.0``, los despliegues TP normales pueden precargar de forma asíncrona bloques en GPU e instantáneas de LMCache. vLLM admite cargas desde GPU según los bloques KV libres. LMCache admite por defecto una carga en curso por réplica. El prefijo queda disponible cuando todos los rangos TP terminan la carga."

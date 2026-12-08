@@ -1313,7 +1313,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
 
     async def _close_gpu_caches(self):
         config = getattr(self, "_xavier_config", None)
-        if config is None or config.get("gpu_cache_bytes") is None:
+        if config is None or (
+            config.get("gpu_cache_bytes") is None
+            and not (config.get("rank_address") or "").startswith("nixl://")
+        ):
             return
         from ..model.llm.vllm.core import VLLMModel as LLMVLLMModel
 

@@ -13,6 +13,7 @@
 # limitations under the License.
 import logging
 import os
+import sys
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from packaging import version
@@ -188,6 +189,11 @@ class XavierEngine:
 
         role = xavier_config.get("role")
         tensor_parallel = getattr(engine_args, "tensor_parallel_size", 1) != 1
+        if tensor_parallel and (xavier_config.get("gpu_cache_bytes") or 0) > 0:
+            raise ValueError(
+                "Remove xavier_gpu_cache_bytes for Xavier TP>1 replicas. "
+                "They share resident KV automatically when NIXL is available."
+            )
         if tensor_parallel and (
             role in {"prefill", "decode"}
             or xavier_config.get("gpu_cache_bytes") == 0
@@ -195,9 +201,7 @@ class XavierEngine:
             or xavier_config.get("shared_prefix")
             or xavier_config.get("heterogeneous")
         ):
-            # Snapshots are sharded by TP rank; a positive GPU budget only adds
-            # per-rank GPU copies of them. Handoff tickets and resident GPU
-            # prefixes still address a single worker's cache.
+            # P/D and the hybrid checkpoint connector still address a single worker.
             raise ValueError(
                 "Xavier V1 supports TP>1 only for replicas sharing snapshots; "
                 "P/D roles, xavier_gpu_cache_bytes=0 and xavier_cache_bytes "
@@ -248,15 +252,16 @@ class XavierEngine:
             tensor_parallel
             and xavier_config.get("world_size", 0) > 2
             and (
-                (xavier_config.get("gpu_cache_bytes") or 0) > 0
+                xavier_config.get("rank_address", "").startswith("nixl://")
                 or xavier_config.get("cache_backend", {}).get("name") == "lmcache"
             )
             and hasattr(engine_args, "max_num_inflight_kv_loads")
             and engine_args.max_num_inflight_kv_loads is None
         ):
-            # Bound the overlap to one load by default. vLLM can hold later
-            # async-eligible requests behind a capacity-blocked queue head.
-            engine_args.max_num_inflight_kv_loads = 1
+            lmcache = xavier_config.get("cache_backend", {}).get("name") == "lmcache"
+            # vLLM admits live loads according to free KV blocks. LMCache also
+            # serializes storage reads, so bound the storage-backed queue.
+            engine_args.max_num_inflight_kv_loads = 1 if lmcache else sys.maxsize
         if xavier_config.get("enforce_eager", recurrent) and not getattr(
             engine_args, "enforce_eager", False
         ):
