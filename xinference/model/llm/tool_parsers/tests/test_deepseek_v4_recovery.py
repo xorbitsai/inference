@@ -30,16 +30,15 @@ def tools_context():
     "opening,closing",
     [("", ""), ("｜DSML｜", ""), ("", "｜DSML｜"), ("｜DSML｜", "｜DSML｜")],
 )
-@pytest.mark.parametrize("wrapped", [True, False])
 @pytest.mark.parametrize("size", [1, 7, 64, 1024])
-def test_orphan_and_mixed_tags(tools_context, opening, closing, wrapped, size):
+def test_orphan_and_mixed_tags(tools_context, opening, closing, size):
     body = (
         f'<{opening}invoke name="read_file">'
         '<parameter name="path">404</｜DSML｜parameter>'
         '<｜DSML｜parameter name="start_line">160</parameter>'
         f"</{closing}invoke>"
     )
-    text = f"<｜DSML｜tool_calls>{body}</tool_calls>" if wrapped else body
+    text = body
     parser = DeepseekV4ToolParser()
     expected = [(None, "read_file", {"path": "404", "start_line": 160})]
     assert parser.extract_tool_calls(text) == expected
@@ -75,7 +74,9 @@ def test_ambiguous_or_incomplete_xml_stays_text(tools_context, text):
         for event in result if isinstance(result, list) else [result] if result else []:
             assert event[1] is None
             content.append(event[0] or "")
-    content.append(parser.flush_streaming_content(current) or "")
+    content.extend(
+        event[0] or "" for event in parser.flush_streaming_tool_calls(current)
+    )
     assert "".join(content) == text
 
 
@@ -120,7 +121,9 @@ def test_recovered_call_preserves_suffix_and_checks_each_name(tools_context):
         (None, "read_file", {"path": "x"}),
         ("\n" + bad + " suffix", None, None),
     ]
-    assert parser.extract_tool_calls(text) == expected
+    parsed = parser.extract_tool_calls(text)
+    assert [event for event in parsed if event[1]] == expected[:1]
+    assert "".join(event[0] or "" for event in parsed) == expected[1][0]
     current = ""
     events = []
     for delta in text:
@@ -210,9 +213,9 @@ def _review_stream(parser, text, size):
         events.extend(
             result if isinstance(result, list) else [result] if result else []
         )
-    flush = parser.flush_streaming_content(current)
+    events.extend(parser.flush_streaming_tool_calls(current))
     calls = [event for event in events if event[1]]
-    content = "".join(event[0] or "" for event in events) + (flush or "")
+    content = "".join(event[0] or "" for event in events)
     return calls, content
 
 

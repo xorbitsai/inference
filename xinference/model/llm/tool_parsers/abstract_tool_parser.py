@@ -190,15 +190,19 @@ class _StreamProgress:
             while len(self._saved) > self.LIMIT:
                 self._saved.popitem(last=False)
 
-    def drop(self, text: str) -> None:
-        """
-        Forget the progress of the stream that finished with ``text``. What was
-        used from it stays (a few numbers, at most ``USED`` entries) for a
-        stream with the same text that finishes after it.
-        """
+    def drop(
+        self, text: str, *, keep: Optional[Callable[[Hashable], bool]] = None
+    ) -> None:
+        """Drop finished progress, optionally retaining kinds used by other streams."""
         key = _Prefix(text, len(text)).key()
         self._last = None
         with self._lock:
+            entry = self._saved.get(key)
+            if keep is not None and entry is not None:
+                remaining = {kind: value for kind, value in entry.items() if keep(kind)}
+                if remaining:
+                    self._saved[key] = remaining
+                    return
             self._saved.pop(key, None)
 
 
@@ -281,9 +285,11 @@ class ToolParser:
         """Release any plain text withheld at the end of a stream."""
         return None
 
-    def _finish_stream(self, current_text: str) -> None:
+    def _finish_stream(
+        self, current_text: str, *, keep: Optional[Callable[[Hashable], bool]] = None
+    ) -> None:
         """Forget the progress saved for the stream that ended with this text."""
-        self._stream_progress().drop(current_text)
+        self._stream_progress().drop(current_text, keep=keep)
 
     @staticmethod
     def _is_string_parameter(function_name: Optional[str], parameter_name: str) -> bool:
@@ -354,6 +360,7 @@ class ToolParser:
         final: bool = False,
         block_follows: Optional[str] = None,
         call_begin: Optional[str] = None,
+        content_spans: Optional[List[Tuple[int, int]]] = None,
     ) -> Optional[str]:
         """
         Return the plain text this chunk adds outside ``start``...``end``
@@ -414,12 +421,20 @@ class ToolParser:
         if final:
             position, open_body, resume = 0, -1, -1
         parts = []
+
+        def append_content(left: int, right: int) -> None:
+            if left < right:
+                if content_spans is None:
+                    parts.append(current_text[left:right])
+                else:
+                    content_spans.append((left, right))
+
         while (
             block := find_block_start(
                 current_text, start, position, block_follows, final
             )
         ) != -1:
-            parts.append(current_text[max(position, released) : block])
+            append_content(max(position, released), block)
             released = max(released, block)
             body = block + len(start)
             body_end, resume = self._scan_block(
@@ -455,13 +470,13 @@ class ToolParser:
                     # that opened it is text. At the token limit a block that
                     # ends where a call starts may have been cut in the call's
                     # first token, so it stays out of the content.
-                    parts.append(current_text[released:])
+                    append_content(released, len(current_text))
                 return "".join(parts) or None
             position = body_end + len(end)
         content_end = len(current_text)
         if not final:
             content_end -= self._partial_marker_length(current_text, markers)
-        parts.append(current_text[max(position, released) : content_end])
+        append_content(max(position, released), content_end)
         if not final:
             released = max(released, content_end)
             if state is not None:
