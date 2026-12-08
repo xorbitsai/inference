@@ -25,6 +25,7 @@ import asyncio
 import logging
 import threading
 import uuid
+from concurrent.futures import CancelledError as FutureCancelledError
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from typing import Any, AsyncIterator, Iterator, Optional, cast
@@ -51,6 +52,8 @@ class ChunkedBatchRunner:
         # Serialises submission admission with the shutdown snapshot.
         self._lifecycle_lock = threading.Lock()
         self._pending_futures: set[Future] = set()
+        # Open async generators whose reads/cleanup must be settled on shutdown.
+        self._open_generators: set = set()
         self._started = False
         self._closed = False
         self._thread.start()
@@ -109,6 +112,30 @@ class ChunkedBatchRunner:
         with self._lifecycle_lock:
             self._pending_futures.discard(future)
 
+    def _register_generator(self, generator) -> None:
+        """Track an open stream generator (closed on runner shutdown)."""
+        with self._lifecycle_lock:
+            if self._closed:
+                try:
+                    asyncio.run_coroutine_threadsafe(
+                        generator.aclose(), self._loop
+                    ).result(timeout=_STOP_TIMEOUT)
+                except Exception:  # pragma: no cover - defensive
+                    pass
+                raise RuntimeError("chunked batch runner is closed")
+            self._open_generators.add(generator)
+
+    def _unregister_generator(self, generator) -> None:
+        with self._lifecycle_lock:
+            self._open_generators.discard(generator)
+
+    async def _aclose_generators(self, generators) -> None:
+        for generator in generators:
+            try:
+                await generator.aclose()
+            except Exception:  # pragma: no cover - defensive
+                pass
+
     def _abort_runner_request(self, request_id: Optional[str]) -> None:
         """Abort a request on the runner loop from a foreign thread."""
         if not request_id:
@@ -153,33 +180,31 @@ class ChunkedBatchRunner:
             future.cancel()
             self._abort_runner_request(request_id)
             raise
+        self._register_generator(agen)
         return self._sync_iterator(agen)
 
     def _sync_iterator(self, agen) -> Iterator:
-        loop = self._loop
         try:
             while True:
                 try:
-                    item = asyncio.run_coroutine_threadsafe(
-                        agen.__anext__(), loop
-                    ).result()
+                    item = self._submit(agen.__anext__()).result()
                 except StopAsyncIteration:
                     return
                 except FutureTimeoutError:  # pragma: no cover - defensive
                     raise
-                except RuntimeError:
+                except (RuntimeError, FutureCancelledError):
                     if self._closed:
-                        # The runner loop was shut down under the caller.
+                        # Shutdown settled this read / rejected a late read.
                         return
                     raise
                 yield item
         finally:
-            try:
-                asyncio.run_coroutine_threadsafe(agen.aclose(), loop).result(
-                    timeout=_STOP_TIMEOUT
-                )
-            except Exception:  # pragma: no cover - defensive
-                pass
+            self._unregister_generator(agen)
+            if not self._closed:
+                try:
+                    self._submit(agen.aclose()).result(timeout=_STOP_TIMEOUT)
+                except Exception:  # pragma: no cover - defensive
+                    pass
 
     # ------------------------------------------------------------------
     # asynchronous adapters (multimodal ``generate``)
@@ -206,25 +231,32 @@ class ChunkedBatchRunner:
             loop = asyncio.get_running_loop()
             await loop.run_in_executor(None, self._abort_runner_request, request_id)
             raise
+        self._register_generator(result)
         return self._async_iterator(result)
 
     async def _async_iterator(self, agen) -> AsyncIterator:
         try:
             while True:
                 try:
-                    item = await asyncio.wrap_future(
-                        asyncio.run_coroutine_threadsafe(agen.__anext__(), self._loop)
-                    )
+                    item = await asyncio.wrap_future(self._submit(agen.__anext__()))
                 except StopAsyncIteration:
                     return
+                except asyncio.CancelledError:
+                    if self._closed:
+                        return
+                    raise
+                except RuntimeError:
+                    if self._closed:
+                        return
+                    raise
                 yield item
         finally:
-            try:
-                await asyncio.wrap_future(
-                    asyncio.run_coroutine_threadsafe(agen.aclose(), self._loop)
-                )
-            except Exception:  # pragma: no cover - defensive
-                pass
+            self._unregister_generator(agen)
+            if not self._closed:
+                try:
+                    await asyncio.wrap_future(self._submit(agen.aclose()))
+                except Exception:  # pragma: no cover - defensive
+                    pass
 
     # ------------------------------------------------------------------
     # control-plane adapters (abort / stop from another event loop)
@@ -262,6 +294,8 @@ class ChunkedBatchRunner:
                 return
             self._closed = True
             pending = list(self._pending_futures)
+            generators = list(self._open_generators)
+            self._open_generators.clear()
         with self._start_lock:
             started = self._started
             self._started = False
@@ -278,6 +312,14 @@ class ChunkedBatchRunner:
                 ).result(timeout=_STOP_TIMEOUT)
             except Exception:  # pragma: no cover - defensive
                 pass
+        if generators:
+            # Finalize open streams on the owning loop while it still runs.
+            try:
+                asyncio.run_coroutine_threadsafe(
+                    self._aclose_generators(generators), self._loop
+                ).result(timeout=_STOP_TIMEOUT)
+            except Exception as e:  # pragma: no cover - defensive
+                logger.warning("Failed to close chunked stream generators: %s", e)
         scheduler = getattr(self._model, "_batch_scheduler", None)
         if started and scheduler is not None:
             try:

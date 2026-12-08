@@ -1720,3 +1720,159 @@ def test_runner_close_racing_submission_is_atomic(monkeypatch, tmp_path):
     assert "error" in outcome, "the losing submission must fail with a terminal error"
     with runner._lifecycle_lock:
         assert not runner._pending_futures
+
+
+# ---------------------------------------------------------------------------
+# Fourth review round regression tests (stream shutdown lifecycle)
+# ---------------------------------------------------------------------------
+
+
+def _slow_multimodal_model(model, monkeypatch, delay=0.02):
+    """Make multimodal generation slow enough to keep a stream read pending."""
+    import time
+
+    original_launch = model.chunked_launch
+    original_forward = model.chunked_forward
+
+    def slow_launch(specs):
+        result = original_launch(specs)
+        time.sleep(delay)
+        return result
+
+    def slow_forward(specs):
+        result = original_forward(specs)
+        time.sleep(delay)
+        return result
+
+    monkeypatch.setattr(model, "chunked_launch", slow_launch)
+    monkeypatch.setattr(model, "chunked_forward", slow_forward)
+
+
+def _wait_pending(condition, timeout=5.0):
+    import time
+
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if condition():
+            return True
+        time.sleep(0.005)
+    return condition()
+
+
+def test_stream_shutdown_settles_sync_chat(monkeypatch, tmp_path):
+    """sync chat stream: an accepted read is settled by shutdown, a late read
+    terminates, and generator cleanup does not hang."""
+    import threading
+    import time
+
+    torch.manual_seed(80)
+    model = _make_multimodal_model(monkeypatch, tmp_path)
+    engine = model._chunked_engine
+    scheduler = model._batch_scheduler
+    runner = model._get_chunked_runner()
+    assert engine is not None and scheduler is not None
+    _slow_multimodal_model(model, monkeypatch)
+
+    messages = [{"role": "user", "content": "sync stream"}]
+    stream = model.chat(
+        messages,
+        {
+            "stream": True,
+            "max_tokens": 20,
+            "stream_interval": 1000,
+            "request_id": "sync-s",
+        },
+    )
+    late_stream = model.chat(
+        messages,
+        {
+            "stream": True,
+            "max_tokens": 20,
+            "stream_interval": 1000,
+            "request_id": "sync-l",
+        },
+    )
+    # make sure the request-submission future is no longer tracked
+    assert _wait_pending(lambda: not runner_pending(runner))
+    outcome = {}
+
+    def read():
+        try:
+            outcome["item"] = next(stream)
+        except BaseException as exc:  # noqa: BLE001 - termination contract
+            outcome["error"] = exc
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    assert _wait_pending(lambda: runner_pending(runner)), "read was not accepted"
+    model.stop()
+    reader.join(timeout=10)
+    assert not reader.is_alive(), "reader stayed blocked across shutdown"
+    assert "item" in outcome or "error" in outcome
+    assert not runner_pending(runner), "pending futures were not settled"
+    assert scheduler._id_to_req == {}
+    assert not scheduler._waiting_queue and not scheduler._running_queue
+    # read arriving after shutdown started terminates instead of hanging
+    started = time.time()
+    try:
+        next(late_stream)
+    except BaseException:  # noqa: BLE001 - StopIteration/CancelledError/closed
+        pass
+    assert time.time() - started < 5.0
+    # generator cleanup racing shutdown also returns promptly
+    late_stream.close()
+    stream.close()
+
+
+def runner_pending(runner):
+    with runner._lifecycle_lock:
+        return bool(runner._pending_futures)
+
+
+@pytest.mark.asyncio
+async def test_stream_shutdown_settles_async_generate(monkeypatch, tmp_path):
+    """async generate stream: accepted reads settle on shutdown, late reads
+    terminate, and generator cleanup racing shutdown returns promptly."""
+    import time
+
+    torch.manual_seed(81)
+    model = _make_multimodal_model(monkeypatch, tmp_path)
+    engine = model._chunked_engine
+    scheduler = model._batch_scheduler
+    runner = model._get_chunked_runner()
+    assert engine is not None and scheduler is not None
+    _slow_multimodal_model(model, monkeypatch)
+    loop = asyncio.get_running_loop()
+
+    config = {
+        "stream": True,
+        "max_tokens": 20,
+        "stream_interval": 1000,
+        "request_id": "async-s",
+    }
+    stream = await model.generate("async stream", dict(config))
+    late_stream = await model.generate(
+        "async stream late", dict(config, request_id="async-l")
+    )
+    assert _wait_pending(lambda: not runner_pending(runner))
+    read_task = asyncio.create_task(anext(stream))
+    for _ in range(500):
+        if runner_pending(runner):
+            break
+        await asyncio.sleep(0.005)
+    assert runner_pending(runner), "read was not accepted"
+
+    stop_future = loop.run_in_executor(None, model.stop)
+    result = await asyncio.wait_for(
+        asyncio.gather(read_task, return_exceptions=True), timeout=15
+    )
+    await asyncio.wait_for(stop_future, timeout=15)
+    assert isinstance(result[0], BaseException)
+    assert not runner_pending(runner), "pending futures were not settled"
+    assert scheduler._id_to_req == {}
+    assert not scheduler._waiting_queue and not scheduler._running_queue
+    with pytest.raises(StopAsyncIteration):
+        await asyncio.wait_for(anext(late_stream), timeout=5)
+    started = time.time()
+    await asyncio.wait_for(late_stream.aclose(), timeout=5)
+    assert time.time() - started < 5.0
