@@ -437,14 +437,17 @@ class _Counter:
 
     def __init__(self, monkeypatch):
         self.string_reads = 0
+        self.string_chars = 0
         self.searches = 0
         pattern = abstract_tool_parser._JSON_STRING_BODY
         search = abstract_tool_parser.find_outside_json_string
 
         class CountingPattern:
-            def match(_, *args):
+            def match(_, text, start):
                 self.string_reads += 1
-                return pattern.match(*args)
+                match = pattern.match(text, start)
+                self.string_chars += (match.end() if match else len(text)) - start + 1
+                return match
 
         def counting_search(*args, **kwargs):
             self.searches += 1
@@ -1328,6 +1331,28 @@ def test_the_scan_of_an_open_json_argument_resumes_across_deltas(name, monkeypat
     # 375 more deltas must not read the 4000 closed strings again each
     assert long - short < 20 * 375, (short, long)
     assert long < 4 * 4000, long
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "deepseek-v3.1",
+        "deepseek-v3.2",
+        "deepseek-v3.2-plain",
+        "deepseek-v4",
+        "deepseek-v4-plain",
+    ],
+)
+def test_a_long_open_json_string_is_scanned_incrementally(name, monkeypatch):
+    tools = [{"type": "function", "function": {"name": "get_weather"}}]
+    markers = _literal_end_markers(name)
+    value = markers + ("x" * 13 + '\\"') * 2048
+    text = "A " + _json_call(name, value) + " B"
+    counter = _Counter(monkeypatch)
+    content, calls = _stream_through_chat(name, _chunks_of(text, 8), tools)
+    assert content == "A  B"
+    assert _valid_calls(calls) == [("get_weather", {"location": value})]
+    assert counter.string_chars < 8 * len(text), counter.string_chars
 
 
 @pytest.mark.parametrize(

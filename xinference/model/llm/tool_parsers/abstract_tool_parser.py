@@ -546,9 +546,9 @@ def find_block_start(
     return found
 
 
-# The body of a JSON string up to and including its closing quote, read from
-# just after the opening quote.
-_JSON_STRING_BODY = re.compile(r'[^"\\]*(?:\\.[^"\\]*)*"', re.DOTALL)
+# The available body of a JSON string, including its closing quote if present.
+# A backslash at the end of a delta stays unconsumed until its escape arrives.
+_JSON_STRING_BODY = re.compile(r'[^"\\]*(?:\\.[^"\\]*)*(")?', re.DOTALL)
 
 
 def find_outside_json_string(
@@ -557,6 +557,8 @@ def find_outside_json_string(
     position: int,
     restart: Optional[str] = None,
     final: bool = False,
+    *,
+    use_progress: bool = True,
 ) -> int:
     """
     Return the index of the first ``marker`` at or after ``position`` that is
@@ -584,23 +586,24 @@ def find_outside_json_string(
     whether or not a marker was skipped before it.
 
     The marker is looked for once and the quotes are only looked for before
-    it, so a value that is still arriving costs little to check again on
-    every delta: a text without ``marker`` returns at once, and each string is
-    read with one regular expression. When the request keeps state, where the
-    scan of a value got to is kept there, and the next delta continues from it.
+    it. A text without ``marker`` returns at once. When the request keeps state,
+    the next delta resumes at the last scanned character, even in an open
+    string containing a marker.
     """
-    cache = _scan_cache()
+    cache = _scan_cache() if use_progress else None
     key = (position, marker, restart)
     index, skipped = position, False
+    open_string: Optional[Tuple[int, int]] = None
     saved = cache.get(key) if cache is not None else None
     if saved is not None:
-        resume, was_skipped, tail = saved
+        resume_index, was_skipped, pending_string, tail = saved
+        resume = pending_string[0] if pending_string is not None else resume_index
         if resume <= len(text) and text.startswith(tail, resume - len(tail)):
-            index, skipped = resume, was_skipped
-    resumable = (index, skipped)
+            index, skipped, open_string = resume_index, was_skipped, pending_string
+    resumable = (index, skipped, open_string)
     scanned = 0
     decided = True
-    found = text.find(marker, index)
+    found = open_string[1] if open_string is not None else text.find(marker, index)
     try:
         while True:
             if found == -1:
@@ -609,20 +612,29 @@ def find_outside_json_string(
                 if skipped and final and not _is_json_prefix(text[position:]):
                     return text.find(marker, position)
                 return -1
-            quote = text.find('"', index, found)
-            if quote == -1:
-                return found
-            body = _JSON_STRING_BODY.match(text, quote + 1)
-            end = body.end() if body is not None else len(text)
+            if open_string is not None:
+                string_start = open_string[0]
+                open_string = None
+            else:
+                quote = text.find('"', index, found)
+                if quote == -1:
+                    return found
+                string_start = quote + 1
+            body = _JSON_STRING_BODY.match(text, string_start)
+            assert body is not None
+            end = body.end()
+            closed = body[1] is not None
             undecided = (
-                body is not None
+                closed
                 and restart
                 and found + len(marker) <= end
                 and text.find(restart, found + 1, end) != -1
             )
             if undecided and _ends_cut_short_string(text, end, marker):
                 return found
-            if body is None:
+            if not closed:
+                if decided:
+                    resumable = (index, skipped, (end, found))
                 # The string is still open. When a marker was skipped inside a
                 # closed string before it, or the output was cut off at the
                 # token limit, the text is read as JSON up to here: when it is
@@ -643,16 +655,22 @@ def find_outside_json_string(
             # arrives, unless the check of its end looked past the text
             decided = decided and (not undecided or end + len(marker) + 32 <= len(text))
             if decided:
-                resumable = (index, skipped)
+                resumable = (index, skipped, None)
     finally:
-        # A scan of a slice (final) is not of the streamed text, so it keeps
-        # nothing: another scan with the same key would read its entry
-        if cache is not None and not final and scanned >= _RESUME_AFTER:
-            # The next delta of the request continues from here, so a value
-            # that is still arriving is not read from its first string again
+        pending_string = resumable[2]
+        if (
+            cache is not None
+            and not final
+            and (
+                pending_string is not None
+                or saved is not None
+                or scanned >= _RESUME_AFTER
+            )
+        ):
+            resume = pending_string[0] if pending_string is not None else resumable[0]
             cache[key] = (
                 *resumable,
-                text[max(position, resumable[0] - 32) : resumable[0]],
+                text[max(position, resume - 32) : resume],
             )
 
 

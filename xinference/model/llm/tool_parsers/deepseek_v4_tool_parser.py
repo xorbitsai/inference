@@ -4,11 +4,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from . import register_tool_parser
-from .abstract_tool_parser import (
-    ToolParser,
-    find_block_start,
-    flush_with_finish_reason,
-)
+from .abstract_tool_parser import ToolParser, find_block_start, flush_with_finish_reason
 from .argument_stream import ArgumentStart, dsml_argument_start
 from .invoke_scan import (
     detect_dsml,

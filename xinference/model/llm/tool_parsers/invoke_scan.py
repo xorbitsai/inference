@@ -77,6 +77,8 @@ def _parameter_close(
     invoke_start: str,
     final: bool,
     reliable: bool = True,
+    *,
+    use_progress: bool = True,
 ) -> Tuple[int, bool]:
     """
     Return ``(close, reliable)``: the index of the closing tag of the parameter
@@ -96,7 +98,9 @@ def _parameter_close(
     if not is_json or not reliable or first == -1:
         return first, reliable
     # A string cut short before the next invoke does not hide the tag
-    close = find_outside_json_string(text, parameter_close, value, invoke_start, final)
+    close = find_outside_json_string(
+        text, parameter_close, value, invoke_start, final, use_progress=use_progress
+    )
     if close not in (-1, first) and not _is_json(text[value:close]):
         return first, False
     return close, True
@@ -156,7 +160,15 @@ def iter_parameters(
         value = parameter.end()
         is_json = parameter[2] == "false"
         close, reliable = _parameter_close(
-            body, value, is_json, parameter_close, invoke_start, final, reliable
+            body,
+            value,
+            is_json,
+            parameter_close,
+            invoke_start,
+            final,
+            reliable,
+            # The sliced body uses different offsets from the whole stream.
+            use_progress=False,
         )
         if close == -1:
             return
