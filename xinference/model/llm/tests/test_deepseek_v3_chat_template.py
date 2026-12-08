@@ -13,12 +13,17 @@
 # limitations under the License.
 
 # CI: linux
+import json
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import pytest
 
 from ..llm_family import BUILTIN_LLM_FAMILIES
 from ..utils import ChatModelMixin
+
+if TYPE_CHECKING:
+    from ..transformers.core import PytorchChatModel
 
 
 def _family():
@@ -215,3 +220,71 @@ def test_user_turn_after_tool_results_closes_the_output_group(render):
         + _output_markup(1)
         + "<｜tool▁outputs▁end｜><｜User｜>again<｜Assistant｜>"
     )
+
+
+_EXP_BOS = "<｜begin▁of▁sentence｜>"
+
+
+@pytest.fixture
+def exp_model(monkeypatch: pytest.MonkeyPatch) -> "PytorchChatModel":
+    from ..transformers.core import PytorchChatModel
+
+    family = next(
+        f for f in BUILTIN_LLM_FAMILIES if f.model_name == "DeepSeek-V3.2-Exp"
+    )
+    model = PytorchChatModel("deepseek-exp-test", family, "unused")
+    tokenizer = _stub_tokenizer()
+    tokenizer.bos_token = _EXP_BOS
+    model._tokenizer = tokenizer
+
+    def fail_fallback(*args, **kwargs):
+        pytest.fail("Expected Transformers' tokenizer to render the catalog template")
+
+    monkeypatch.setattr(model, "_build_from_raw_template", fail_fallback)
+    return model
+
+
+@pytest.mark.parametrize(
+    "name, parameter",
+    [("zq_get_weather", "zq_city"), ("zq_find_train", "zq_stop")],
+)
+def test_deepseek_v32_exp_renders_request_tool_schema(
+    exp_model: "PytorchChatModel", name: str, parameter: str
+) -> None:
+    messages = [{"role": "system", "content": "SYS"}, {"role": "user", "content": "Q"}]
+    schema = {"type": "object", "properties": {parameter: {"type": "string"}}}
+    function = {"name": name, "description": "Lookup", "parameters": schema}
+    tools = [{"type": "function", "function": function}]
+    prompt = exp_model._get_full_prompt(messages, tools, {})
+
+    assert prompt.startswith(
+        f"{_EXP_BOS}SYS\n\n## Tools\nYou have access to the following tools:\n\n"
+        f"### {name}\nDescription: Lookup\n\nParameters: {json.dumps(schema)}\n"
+    )
+    assert "tool_call_name<｜tool▁sep｜>tool_call_arguments" in prompt
+    assert prompt.endswith("<｜User｜>Q<｜Assistant｜></think>")
+
+
+def test_deepseek_v32_exp_tool_history(exp_model: "PytorchChatModel") -> None:
+    messages: list[dict] = [
+        {"role": "user", "content": "Q"},
+        {"role": "assistant", "content": None, "tool_calls": [_call(1)]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "RESULT_1"},
+        {"role": "user", "content": "Again?"},
+    ]
+    history = (
+        "<｜User｜>Q<｜Assistant｜></think>"
+        "<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>tool_1<｜tool▁sep｜>"
+        '{"n": 1}<｜tool▁call▁end｜><｜tool▁calls▁end｜><｜end▁of▁sentence｜>'
+        "<｜tool▁output▁begin｜>RESULT_1<｜tool▁output▁end｜>"
+        "<｜User｜>Again?<｜Assistant｜><think>"
+    )
+    config = {"chat_template_kwargs": {"thinking": True}}
+    assert exp_model._get_full_prompt(messages, None, config) == _EXP_BOS + history
+    assert exp_model._get_full_prompt(messages, [], config) == _EXP_BOS + history
+
+    tools = [{"type": "function", "function": {"name": n}} for n in ("clock", "date")]
+    prompt = exp_model._get_full_prompt(messages, tools, config)
+    assert prompt.startswith(f"{_EXP_BOS}## Tools\n")
+    assert "### clock\nDescription: \n\nParameters: {}\n\n### date\n" in prompt
+    assert prompt.endswith(history)
