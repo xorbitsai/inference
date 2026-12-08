@@ -21,10 +21,12 @@ from vllm import __version__ as VLLM_VERSION
 from vllm.engine.async_llm_engine import AsyncLLMEngine
 from vllm.usage.usage_lib import UsageContext
 
+from ..utils import get_vllm_config_hash
 from .transport import (
     XAVIER_CONNECTOR,
     XAVIER_CONNECTOR_MODULE,
     XAVIER_TRANSPORT_XAVIER,
+    XAVIER_V0_VERSION_CUTOFF,
     set_xavier_transport_backend,
 )
 
@@ -94,6 +96,15 @@ class XavierEngine:
                     "Xavier GPU hybrid prefixes require async_scheduling=False"
                 )
             engine_args.async_scheduling = False
+            # World size includes the coordinator at rank zero. On GPU-only
+            # deployments with a peer, bound prefetch to a single pending load.
+            if (
+                xavier_config.get("world_size", 0) > 2
+                and cache_config is None
+                and hasattr(engine_args, "max_num_inflight_kv_loads")
+                and engine_args.max_num_inflight_kv_loads is None
+            ):
+                engine_args.max_num_inflight_kv_loads = 1
             if (
                 getattr(engine_args, "prefix_match_unit", None) is None
                 and getattr(engine_args, "nnodes", 1) == 1
@@ -131,7 +142,7 @@ class XavierEngine:
                                 "module_path": "xinference.model.llm.vllm.xavier.offload_tier",
                                 "address": cache_config["address"],
                                 "uid": cache_config["uid"],
-                                "model_hash": model_config.compute_hash(),
+                                "model_hash": get_vllm_config_hash(model_config),
                                 "state_dtypes": [
                                     getattr(engine_args, name, "auto")
                                     for name in (
@@ -164,6 +175,7 @@ class XavierEngine:
     ) -> None:
         from vllm.config import KVTransferConfig
 
+        # Xavier's snapshot schema tracks TP shards within one pipeline stage.
         if getattr(engine_args, "pipeline_parallel_size", 1) != 1:
             raise ValueError("Xavier V1 currently requires PP=1")
         if getattr(engine_args, "enable_lora", False):
@@ -232,6 +244,19 @@ class XavierEngine:
                 engine_args, model_config, xavier_config, gpu_prefix
             )
             return
+        if (
+            tensor_parallel
+            and xavier_config.get("world_size", 0) > 2
+            and (
+                (xavier_config.get("gpu_cache_bytes") or 0) > 0
+                or xavier_config.get("cache_backend", {}).get("name") == "lmcache"
+            )
+            and hasattr(engine_args, "max_num_inflight_kv_loads")
+            and engine_args.max_num_inflight_kv_loads is None
+        ):
+            # Bound the overlap to one load by default. vLLM can hold later
+            # async-eligible requests behind a capacity-blocked queue head.
+            engine_args.max_num_inflight_kv_loads = 1
         if xavier_config.get("enforce_eager", recurrent) and not getattr(
             engine_args, "enforce_eager", False
         ):
@@ -335,7 +360,7 @@ class XavierEngine:
             and version.parse(VLLM_VERSION) < version.parse("0.32.0")
         ):
             raise ValueError("Xavier hybrid prefix sharing requires vLLM >= 0.32.0")
-        if version.parse(VLLM_VERSION) < version.parse("0.11.0"):
+        if version.parse(VLLM_VERSION) < XAVIER_V0_VERSION_CUTOFF:
             from .legacy_engine import XavierEngine as LegacyXavierEngine
 
             return LegacyXavierEngine.from_engine_args(

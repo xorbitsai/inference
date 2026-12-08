@@ -39,6 +39,19 @@ from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import InvalidWheelFilename, parse_wheel_filename
 
 
+def serve_mirror() -> None:
+    from pypiserver import cache
+    from pypiserver.__main__ import main as pypiserver_main
+    from watchdog.observers.polling import PollingObserver
+
+    # On Linux, inotify reports opens and read-only closes as file events.
+    # pypiserver invalidates its directory and digest caches on those events,
+    # including the reads it performs when hashing wheels. Poll for changes
+    # to the mirror files so reads can reuse those caches.
+    cache.Observer = PollingObserver
+    pypiserver_main()
+
+
 def wait_for_server(index_url: str, timeout: int = 60) -> None:
     base = index_url.rstrip("/").removesuffix("/simple")
     deadline = time.time() + timeout

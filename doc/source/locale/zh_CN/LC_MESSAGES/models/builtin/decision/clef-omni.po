@@ -1,0 +1,19 @@
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-01 00:00+0000\n"
+"PO-Revision-Date: 2026-12-01 00:00+0000\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: zh_CN\n"
+"Language: zh_CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: ../../source/models/builtin/decision/clef-omni.rst:6
+msgid ""
+"clef-omni answers choice, yes/no, and score questions about text and up to "
+"one image through System One."
+msgstr "clef-omni 通过 System One 回答针对文本和最多一张图像的选择、是非和评分问题。"

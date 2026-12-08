@@ -1,5 +1,7 @@
 'use client';
 
+import { modelInstanceUrl } from '@/lib/model-instance-url';
+
 import { useCallback, useEffect, useId, useMemo, useState, useRef } from 'react';
 import { Ban, Download, Rocket, Sparkles } from 'lucide-react';
 import { toast } from 'sonner';
@@ -15,6 +17,8 @@ import { useMenuAuth } from '@/hooks/use-menu-auth';
 import { cn } from '@/lib/utils';
 import { Progress } from '@/components/ui/progress';
 import { Button } from '@/components/ui/button';
+import CloudModelApiLink from '@/components/ui/cloud-model-api-link';
+import { getCloudModelApi } from '@/lib/cloud-model-api';
 import { Switch } from '@/components/ui/switch';
 import {
   Dialog,
@@ -34,7 +38,12 @@ import type {
 import type { FieldName, FormValues } from '@/types/form';
 import CollapsibleConfig from './advanced-config';
 import ConfigCache from './config-cache';
-import { getLatestModelConfigHistory, saveLaunchConfigHistory } from './launch-history';
+import {
+  getLatestModelConfigHistory,
+  getLaunchHistoryContext,
+  ownsHistory,
+  saveLaunchConfigHistory,
+} from './launch-history';
 import { replaceLaunchHistoryFormSnapshot, useLaunchHistoryForm } from './use-launch-history-form';
 import type { CatalogModel, LaunchFieldConfig, RequestModelType, WorkerOption } from '../types';
 import {
@@ -42,6 +51,7 @@ import {
   buildEngineIndex,
   buildLaunchHistoryValues,
   createCacheKey,
+  isCachedImageFormat,
   isCachedSpec,
   normalizeModelSize,
   range,
@@ -79,6 +89,7 @@ interface LaunchDialogProps {
   modelType: RequestModelType;
   gpuAvailable: number;
   allowDownloadOnly?: boolean;
+  allowCloudApi?: boolean;
   onOpenChange: (open: boolean) => void;
   onCacheCompleted?: () => void | Promise<void>;
 }
@@ -97,7 +108,7 @@ export function getNGpuOptions(
   if ([ModelType.LLM, ModelType.Image].includes(modelType)) {
     return gpuAvailable > 0 ? ['auto', 'CPU', ...range(1, gpuAvailable)] : ['auto', 'CPU'];
   }
-  if (supportsRecommendation) {
+  if (supportsRecommendation || [ModelType.ThreeD, ModelType.Decision].includes(modelType)) {
     // A zero GPU count does not rule out Metal/MLX on Apple Silicon.
     return gpuAvailable > 0 ? ['auto', 'GPU', 'CPU'] : ['auto', 'CPU'];
   }
@@ -130,6 +141,7 @@ export default function LaunchDialog({
   modelType,
   gpuAvailable,
   allowDownloadOnly = true,
+  allowCloudApi = true,
   onOpenChange,
   onCacheCompleted,
 }: LaunchDialogProps) {
@@ -165,7 +177,7 @@ export default function LaunchDialog({
   );
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const cacheUidRef = useRef<string | undefined>(undefined);
-  const launchCancellationRef = useRef({ canceled: false });
+  const launchCancellationRef = useRef({ canceled: false, modelUid: '' });
   const visibleLaunchIdRef = useRef(0);
   const isCanceledDownloadRef = useRef(false);
   const modelEngineRequestIdRef = useRef(0);
@@ -186,6 +198,7 @@ export default function LaunchDialog({
   const launchFormValues = useFormValues(form);
   const modelEngineValue = toOptionValue(useWatch('model_engine', form));
   const modelFormatValue = toOptionValue(useWatch('model_format', form));
+  const downloadHubValue = toOptionValue(useWatch('download_hub', form));
   const modelSizeInBillionsValue = useWatch('model_size_in_billions', form) as
     | ModelEngineItem['model_size_in_billions']
     | undefined;
@@ -230,6 +243,9 @@ export default function LaunchDialog({
   const recommendationWarnings = recommendation.result
     ? recommendationWarningKeys(recommendation.result)
     : [];
+  const cloudModelApi = allowCloudApi && getCloudModelApi(modelType, model?.model_name);
+  const cloudAlternative =
+    !recommendation.pending && recommendation.result?.status === 'no_recommendation';
 
   const fetchWorkers = useCallback(async () => {
     if (clusterAuth?.auth && !isAdmin) {
@@ -328,16 +344,25 @@ export default function LaunchDialog({
     return { formats, sizes, quantizations };
   }, [model?.modelSpecs]);
 
+  const isCachedFormat = useCallback(
+    (engine: string, format: string) =>
+      modelType === ModelType.Image
+        ? isCachedImageFormat(model?.modelSpecs || [], engine, format, downloadHubValue)
+        : cacheIndex.formats.has(format),
+    [cacheIndex.formats, downloadHubValue, model?.modelSpecs, modelType]
+  );
+
   const modelEngineOptions = useMemo(() => {
     return Object.entries(modelEngineMap).map(([key, engineData]) => {
       if (typeof engineData === 'string') {
         return {
-          label: `${key} (${engineData})`,
+          label: key,
           value: key,
           disabled: true,
+          description: engineData,
         };
       }
-      const cached = engineData.some((item) => cacheIndex.formats.has(item.model_format));
+      const cached = engineData.some((item) => isCachedFormat(key, item.model_format));
 
       return {
         label: key,
@@ -345,7 +370,7 @@ export default function LaunchDialog({
         suffix: cached ? t('launchModel.cached') : undefined,
       };
     });
-  }, [cacheIndex.formats, modelEngineMap, t]);
+  }, [isCachedFormat, modelEngineMap, t]);
 
   const selectedEngineFormats = engineIndex.get(modelEngineValue);
   const selectedFormatIndex = selectedEngineFormats?.get(modelFormatValue);
@@ -355,9 +380,9 @@ export default function LaunchDialog({
       Array.from(selectedEngineFormats?.keys() || []).map((format) => ({
         label: format,
         value: format,
-        suffix: cacheIndex.formats.has(format) ? t('launchModel.cached') : undefined,
+        suffix: isCachedFormat(modelEngineValue, format) ? t('launchModel.cached') : undefined,
       })),
-    [cacheIndex.formats, selectedEngineFormats, t]
+    [isCachedFormat, modelEngineValue, selectedEngineFormats, t]
   );
   const modelSizeInBillionsOptions = useMemo(
     () =>
@@ -501,7 +526,36 @@ export default function LaunchDialog({
     };
   }, [gpuAvailable, modelType, supportsRecommendation, form, nGpuValue, workerOptions]);
 
+  const decisionHubs = useMemo(() => {
+    if (
+      modelType !== ModelType.Decision ||
+      !modelEngineValue ||
+      !modelFormatValue ||
+      !quantizationValue
+    ) {
+      return [];
+    }
+    return Array.from(
+      new Set(
+        (model?.modelSpecs || [])
+          .filter(
+            (spec) =>
+              Array.isArray(spec.engines) &&
+              spec.engines.includes(modelEngineValue) &&
+              spec.model_format === modelFormatValue &&
+              spec.quantization === quantizationValue
+          )
+          .map((spec) => toOptionValue(spec.model_hub))
+          .filter(Boolean)
+      )
+    );
+  }, [modelType, model?.modelSpecs, modelEngineValue, modelFormatValue, quantizationValue]);
+
   const downloadHubOptions = useMemo(() => {
+    if (decisionHubs.length > 0) {
+      const hubs = decisionHubs.length === 1 ? decisionHubs : ['auto', ...decisionHubs];
+      return hubs.map((hub) => ({ label: hub, value: hub }));
+    }
     const allSpecHubs = Array.from(
       new Set(
         (model?.modelSpecs || []).map((spec) => toOptionValue(spec.model_hub)).filter(Boolean)
@@ -529,7 +583,16 @@ export default function LaunchDialog({
       label: item,
       value: item,
     }));
-  }, [model?.download_hubs, model?.modelSpecs, modelEngineValue]);
+  }, [decisionHubs, model?.download_hubs, model?.modelSpecs, modelEngineValue]);
+  useEffect(() => {
+    if (
+      decisionHubs.length &&
+      !downloadHubOptions.some((option) => option.value === downloadHubValue)
+    ) {
+      form.setFieldValue('download_hub', downloadHubOptions[0].value);
+    }
+  }, [decisionHubs, downloadHubOptions, downloadHubValue, form]);
+
   const downloadHubOptionsRef = useRef(downloadHubOptions);
   const downloadHubTouchedRef = useRef(false);
   const downloadHubFieldProps = useMemo(
@@ -626,7 +689,7 @@ export default function LaunchDialog({
       'quantization',
       quantizationValue,
       quantizationOptions,
-      modelType === ModelType.Audio
+      modelType === ModelType.Audio || modelType === ModelType.Decision
     );
   }, [form, modelFormatValue, modelType, quantizationOptions, quantizationValue]);
 
@@ -690,6 +753,117 @@ export default function LaunchDialog({
           modelUid={modelUidValue}
         />
       ),
+    },
+  ];
+
+  const engineModelFields: LaunchFieldConfig[] = [
+    {
+      name: 'model_uid',
+      type: 'input',
+      label: t('launchModel.modelUid'),
+      placeholder: t('launchModel.modelUidPlaceholder'),
+    },
+    {
+      name: 'model_engine',
+      type: 'select',
+      label: t('launchModel.modelEngine'),
+      rules: [{ required: true }],
+      fieldProps: { options: modelEngineOptions },
+    },
+    ...(modelType === ModelType.Decision
+      ? ([
+          {
+            name: 'model_format',
+            type: 'select',
+            label: t('launchModel.modelFormat'),
+            rules: [{ required: true }],
+            disabled: !modelEngineValue,
+            fieldProps: { options: modelFormatOptions },
+          },
+          {
+            name: 'quantization',
+            type: 'select',
+            label: t('launchModel.quantization'),
+            rules: [{ required: true }],
+            disabled: !modelFormatValue,
+            fieldProps: { options: quantizationOptions },
+          },
+        ] satisfies LaunchFieldConfig[])
+      : []),
+    {
+      name: 'replica',
+      type: 'input',
+      label: t('launchModel.replica'),
+      rules: [
+        {
+          pattern: /^[1-9]\d*$/,
+          message: t('launchModel.enterIntegerGreaterThanZero'),
+        },
+      ],
+      fieldProps: { type: 'number', min: 1 },
+    },
+    ...replicaPlacementFields,
+    {
+      name: 'n_gpu',
+      type: 'select',
+      label: t('launchModel.nGPUDevice'),
+      fieldProps: nGpuFieldProps,
+    },
+    {
+      name: 'gpu_idx',
+      type: 'input',
+      label: t('launchModel.GPUIdx'),
+      placeholder: t('launchModel.GPUIdxPlaceholder'),
+      rules: [
+        {
+          pattern: GPU_IDX_PATTERN,
+          message: t('launchModel.enterCommaSeparatedNumbers'),
+        },
+      ],
+      show: nGpuValue === 'GPU',
+    },
+    {
+      name: 'download_hub',
+      type: 'select',
+      label: t('launchModel.downloadHub'),
+      placeholder: t('launchModel.downloadHubPlaceholder'),
+      fieldProps: downloadHubFieldProps,
+    },
+    {
+      name: 'request_limits',
+      type: 'input',
+      label: t('launchModel.requestLimits'),
+      placeholder: t('launchModel.requestLimitsPlaceholder'),
+      rules: [
+        {
+          pattern: /^[1-9]\d*$/,
+          message: t('launchModel.enterIntegerGreaterThanZero'),
+        },
+      ],
+      fieldProps: { type: 'number', min: 1 },
+      normalize: (v) => (v === '' ? undefined : Number(v)),
+    },
+    {
+      name: 'worker_ip',
+      type: 'multi-select',
+      label: t('launchModel.workerIp'),
+      placeholder: t('launchModel.workerIpPlaceholder'),
+      colSpan: 2,
+      fieldProps: workerIpFieldProps,
+      normalize: (v) => v || undefined,
+    },
+    {
+      name: 'model_path',
+      type: 'input',
+      label: t('launchModel.modelPath'),
+      placeholder: t('launchModel.modelPathPlaceholder'),
+      colSpan: 2,
+    },
+    {
+      name: 'collapsibleConfig',
+      type: 'custom',
+      colSpan: 2,
+      content: <CollapsibleConfig form={form} modelType={modelType} />,
     },
   ];
 
@@ -1454,6 +1628,8 @@ export default function LaunchDialog({
         content: <CollapsibleConfig form={form} modelType={modelType} />,
       },
     ],
+    [ModelType.ThreeD]: engineModelFields,
+    [ModelType.Decision]: engineModelFields,
     [ModelType.Video]: [
       {
         name: 'model_uid',
@@ -1741,10 +1917,12 @@ export default function LaunchDialog({
 
   const fetchProgress = useCallback(async () => {
     const launchId = visibleLaunchIdRef.current;
-    const modelUid = form.getFieldValue('model_uid') || model?.model_name;
+    const { modelUid } = launchCancellationRef.current;
     const [progressResult, replicaResult] = await Promise.allSettled([
-      request.get<number | string | LaunchProgressResponse>(`/v1/models/${modelUid}/progress`),
-      request.get<unknown>(`/v1/models/${modelUid}/replicas`),
+      request.get<number | string | LaunchProgressResponse>(
+        modelInstanceUrl(modelUid, '/progress')
+      ),
+      request.get<unknown>(modelInstanceUrl(modelUid, '/replicas')),
     ]);
     if (pollingRef.current === null || launchId !== visibleLaunchIdRef.current) return;
 
@@ -1755,7 +1933,7 @@ export default function LaunchDialog({
     if (replicaResult.status === 'fulfilled') {
       setReplicaStatuses(normalizeReplicaStatuses(replicaResult.value));
     }
-  }, [form, model]);
+  }, []);
 
   const fetchDownloadProgress = useCallback(async () => {
     const cacheUid = cacheUidRef.current;
@@ -1792,13 +1970,12 @@ export default function LaunchDialog({
   }, [fetchDownloadProgress]);
 
   const handleCancelLaunch = async () => {
-    const modelUid = form.getFieldValue('model_uid') || model?.model_name;
     const launchId = visibleLaunchIdRef.current;
     const cancellation = launchCancellationRef.current;
     setCanceling(true);
 
     try {
-      await request.post(`/v1/models/${encodeURIComponent(modelUid)}/cancel`);
+      await request.post(modelInstanceUrl(cancellation.modelUid, '/cancel'));
       cancellation.canceled = true;
       if (launchId !== visibleLaunchIdRef.current) return;
       visibleLaunchIdRef.current += 1;
@@ -1856,9 +2033,13 @@ export default function LaunchDialog({
       return;
     }
 
+    const launchContext = getLaunchHistoryContext(clusterAuth?.auth);
     const launchRequestValues = getLaunchRequestValues(values);
     if (!launchRequestValues) return;
-    const cancellation = { canceled: false };
+    const cancellation = {
+      canceled: false,
+      modelUid: toOptionValue(launchRequestValues.model_uid || launchRequestValues.model_name),
+    };
     launchCancellationRef.current = cancellation;
     const launchId = ++visibleLaunchIdRef.current;
     const isVisibleLaunch = () => launchId === visibleLaunchIdRef.current;
@@ -1871,10 +2052,14 @@ export default function LaunchDialog({
     setReplicaStatuses([]);
 
     request
-      .post<{ model_uid?: string }>('/v1/models', launchRequestValues, { noTimeout: true })
+      .post<{ model_uid?: string }>('/v1/models', launchRequestValues, {
+        noTimeout: true,
+        _auth: launchContext.auth,
+      })
       .then(async (launchResponse) => {
         // A canceled request can still resolve after a new deployment has started.
-        if (cancellation.canceled) {
+        if (cancellation.canceled || !ownsHistory(launchContext)) {
+          if (isVisibleLaunch()) stopPolling();
           return;
         }
 
@@ -1893,33 +2078,45 @@ export default function LaunchDialog({
             launchRequestValues.model_name,
         };
         const historyValues = buildLaunchHistoryValues(values, launchedValues);
-        void saveLaunchConfigHistory(historyValues.data, clusterAuth?.auth, historyValues.uiData)
+        void saveLaunchConfigHistory(
+          historyValues.data,
+          clusterAuth?.auth,
+          historyValues.uiData,
+          launchContext
+        )
           .then((historySaved) => {
-            if (!historySaved) {
+            if (!historySaved && ownsHistory(launchContext)) {
               toast.warning(t('launchModel.configHistorySyncFailed'));
             }
           })
           .catch((error) => {
+            if (!ownsHistory(launchContext)) return;
             console.error('Failed to save launch config history', error);
             toast.warning(t('launchModel.configHistorySyncFailed'));
           })
           .finally(() => {
-            if (isVisibleLaunch()) setConfigCacheRefreshKey((key) => key + 1);
+            if (isVisibleLaunch() && ownsHistory(launchContext))
+              setConfigCacheRefreshKey((key) => key + 1);
           });
         let autostartSaved = false;
         if (saveAutostart) {
           try {
-            await request.post('/v1/autostart/models', {
-              enabled: true,
-              priority: 100,
-              launch: launchedValues,
-            });
+            await request.post(
+              '/v1/autostart/models',
+              {
+                enabled: true,
+                priority: 100,
+                launch: launchedValues,
+              },
+              { _auth: launchContext.auth }
+            );
             autostartSaved = true;
           } catch (error) {
             console.error(error);
-            toast.error(t('launchModel.autostartSaveFailed'));
+            if (ownsHistory(launchContext)) toast.error(t('launchModel.autostartSaveFailed'));
           }
         }
+        if (!ownsHistory(launchContext)) return;
         if (isVisibleLaunch()) {
           setLoading(false);
           stopPolling();
@@ -2103,12 +2300,7 @@ export default function LaunchDialog({
   const initialValues = {
     model_name: model?.model_name,
     model_type: modelType,
-    n_gpu:
-      supportsRecommendation || modelType === ModelType.Image
-        ? 'auto'
-        : gpuAvailable === 0
-          ? 'CPU'
-          : 'GPU',
+    n_gpu: getNGpuOptions(modelType, gpuAvailable, supportsRecommendation)[0],
     n_gpu_layers: -1,
     replica: 1,
     replica_placement_mode: 'auto' as const,
@@ -2168,6 +2360,30 @@ export default function LaunchDialog({
               </div>
             </div>
           </DialogHeader>
+          {cloudModelApi && !loading && (
+            <div
+              className={cn(
+                'flex flex-col gap-3 rounded-lg border border-border p-3 sm:flex-row sm:items-center sm:justify-between',
+                cloudAlternative && 'border-primary/30 bg-primary/5'
+              )}
+            >
+              <div className="space-y-1">
+                <p className="text-sm font-medium">{t('cloudModelApi.dialogTitle')}</p>
+                <p className="text-xs leading-5 text-muted-foreground">
+                  {t(
+                    cloudAlternative
+                      ? 'cloudModelApi.noRecommendation'
+                      : 'cloudModelApi.description'
+                  )}
+                </p>
+              </div>
+              <CloudModelApiLink
+                modelType={modelType}
+                modelName={model?.model_name}
+                className="shrink-0 self-start sm:self-auto"
+              />
+            </div>
+          )}
           {supportsRecommendation &&
             (cannotRecommend || recommendation.failed || recommendation.result) && (
               <div className="space-y-2">

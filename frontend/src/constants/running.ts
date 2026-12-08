@@ -112,6 +112,7 @@ export const OCR_MODEL_SIZE_OPTIONS = [
 ];
 
 export const MODEL_TYPE_ABILITY_MAP: Record<string, ModelAbility[]> = {
+  [ModelType.Decision]: [ModelAbility.Decision],
   [ModelType.Rerank]: [ModelAbility.Rerank],
   [ModelType.Embedding]: [ModelAbility.Embed],
 };

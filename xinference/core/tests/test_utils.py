@@ -241,6 +241,16 @@ def test_is_valid_model_uid_rejects_replica_shaped_names():
     assert not is_valid_model_uid("")
 
 
+@pytest.mark.parametrize("uid", [".", "..", " .. "])
+def test_is_valid_model_uid_rejects_path_segments(uid):
+    assert not is_valid_model_uid(uid)
+
+
+@pytest.mark.parametrize("uid", ["qwen3.5", "qwen..test", "qwen3.5#1", "team/qwen3.5"])
+def test_is_valid_model_uid_allows_special_characters(uid):
+    assert is_valid_model_uid(uid)
+
+
 def test_parse_legacy_replica_model_uid():
     """Migration helper for pre--rep{n} recovery files."""
     assert parse_legacy_replica_model_uid("myllm-0") == ("myllm", 0)
@@ -532,7 +542,9 @@ def _run_prepare_virtual_env(
         mock.patch.object(
             WorkerActor,
             "_uninstall_venv_package",
-            side_effect=lambda _vem, pkg: result["uninstalled"].append(pkg),
+            side_effect=lambda _vem, pkg, _cancel_event: result["uninstalled"].append(
+                pkg
+            ),
         ),
     ):
         WorkerActor._prepare_virtual_env(
@@ -832,7 +844,8 @@ def test_build_subpool_envs_for_virtual_env_disabled():
     assert result is not base_envs
 
 
-def test_build_subpool_envs_for_virtual_env_enabled(monkeypatch):
+@pytest.mark.parametrize("model_engine", ["sglang", "vllm"])
+def test_build_subpool_envs_for_virtual_env_enabled(monkeypatch, model_engine):
     import sysconfig
 
     manager = DummyVirtualEnvManager("/venv/bin/python")
@@ -845,7 +858,7 @@ def test_build_subpool_envs_for_virtual_env_enabled(monkeypatch):
     monkeypatch.setattr(sysconfig, "get_path", lambda name: "/parent/site-packages")
 
     result = build_subpool_envs_for_virtual_env(
-        base_envs, True, manager, model_engine="sglang"
+        base_envs, True, manager, model_engine=model_engine
     )
 
     import os
@@ -856,8 +869,10 @@ def test_build_subpool_envs_for_virtual_env_enabled(monkeypatch):
     assert result["LD_LIBRARY_PATH"] == os.pathsep.join(
         [
             os.path.join("/venv/site-packages", "nvidia", "cusparselt", "lib"),
+            os.path.join("/venv/site-packages", "nvidia", "cudnn", "lib"),
             os.path.join("/venv/site-packages", "nvidia", "cu13", "lib"),
             os.path.join("/parent/site-packages", "nvidia", "cusparselt", "lib"),
+            os.path.join("/parent/site-packages", "nvidia", "cudnn", "lib"),
             os.path.join("/parent/site-packages", "nvidia", "cu13", "lib"),
             "/custom/lib",
         ]
@@ -1130,6 +1145,49 @@ def test_prepare_virtual_env_skips_on_second_call(tmp_path):
     assert call_count == 1  # Still 1 — second call skipped
 
 
+def test_cancelled_venv_reconfiguration_invalidates_old_setup(tmp_path):
+    import threading
+    from unittest.mock import Mock
+
+    from ...model.core import VirtualEnvSettings
+    from ..worker import WorkerActor
+
+    manager = Mock(env_path=str(tmp_path))
+    marker = tmp_path / ".xinference_setup_done"
+    installed = tmp_path / "installed"
+    cancelled = threading.Event()
+
+    def install(packages, **kwargs):
+        assert not marker.exists()
+        installed.write_text(packages[0])
+        if packages[0] == "example==2":
+            cancelled.set()
+
+    manager.install_packages.side_effect = install
+
+    def prepare(package, cancel_event=None):
+        return WorkerActor._prepare_virtual_env(
+            virtual_env_manager=manager,
+            settings=VirtualEnvSettings(packages=[package]),
+            virtual_env_packages=None,
+            model_engine=None,
+            cancel_event=cancel_event,
+        )
+
+    first_fingerprint = prepare("example==1")
+    assert marker.exists()
+
+    with pytest.raises(RuntimeError, match="Launch cancelled during dependency setup"):
+        prepare("example==2", cancelled)
+    assert installed.read_text() == "example==2"
+    assert not marker.exists()
+
+    assert prepare("example==1") == first_fingerprint
+    assert installed.read_text() == "example==1"
+    assert marker.exists()
+    assert manager.install_packages.call_count == 3
+
+
 def test_prepare_virtual_env_does_not_skip_different_packages(tmp_path):
     """Different packages invalidate the cache → install_packages runs again."""
     import contextlib
@@ -1381,6 +1439,50 @@ async def test_log_async_separates_correlation_and_operation_request_ids(caplog)
     assert records[1].xinference_fields["request_id"] == "http-correlation-id"
     assert records[1].xinference_fields["operation_request_id"] == "operation-id"
     assert records[1].xinference_fields["phase"] == "leave"
+
+
+@pytest.mark.asyncio
+async def test_log_async_logs_expected_exceptions_without_traceback(caplog):
+    from ..utils import log_async
+
+    test_logger = logging.getLogger("xinference.test.log_async.expected")
+
+    class Tracker:
+        @log_async(
+            test_logger,
+            is_expected_exception=lambda exc, _self, request_id: (
+                isinstance(exc, KeyError)
+                and exc.args == (request_id,)
+                and request_id == "missing"
+            ),
+        )
+        async def get_progress(self, request_id):
+            if request_id == "broken":
+                raise RuntimeError("tracker unavailable")
+            raise KeyError(request_id)
+
+    with caplog.at_level(logging.DEBUG, logger=test_logger.name):
+        with pytest.raises(KeyError) as miss:
+            await Tracker().get_progress("missing")
+        with pytest.raises(KeyError):
+            await Tracker().get_progress("other")
+        with pytest.raises(RuntimeError):
+            await Tracker().get_progress("broken")
+
+    # The exception itself is re-raised unchanged so it crosses RPC as-is.
+    assert miss.value.args == ("missing",)
+    errors = [
+        record
+        for record in caplog.records
+        if record.name == test_logger.name
+        and record.xinference_fields["phase"] == "error"
+    ]
+    assert [record.levelname for record in errors] == ["DEBUG", "ERROR", "ERROR"]
+    assert errors[0].exc_info is None
+    assert errors[0].xinference_fields["error_type"] == "KeyError"
+    assert errors[1].exc_info is not None
+    assert errors[2].exc_info is not None
+    assert errors[2].xinference_fields["error_type"] == "RuntimeError"
 
 
 def test_log_sync_separates_correlation_and_operation_request_ids(caplog):

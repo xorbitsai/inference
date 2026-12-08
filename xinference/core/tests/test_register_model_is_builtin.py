@@ -52,6 +52,7 @@ def _custom_llm_json() -> bytes:
 
 
 class _DummySupervisor:
+    address = "test-supervisor"
     control_address = SupervisorActor.control_address
     register_model = SupervisorActor.register_model
 
@@ -78,6 +79,7 @@ class _DummySupervisor:
 
 
 class _DummyWorker:
+    address = "test-worker"
     register_model = WorkerActor.register_model
 
     def __init__(self):
@@ -192,3 +194,313 @@ async def test_worker_listed_builtin_audio_registrations_can_be_described():
         registration = await worker.get_model_registration("audio", model_name)
         assert registration is not None, model_name
         assert registration.model_name == model_name
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("suffix", "quantizations"),
+    [
+        ("GGUF", ("Q4_0", "Q6_K", "Q8_0")),
+        ("Native", ("BF16", "FP8-E4M3FN-W8A8", "INT8-ConvRot-W8A8")),
+    ],
+)
+async def test_image_catalog_preserves_quantization_cache_status(
+    monkeypatch, suffix, quantizations
+):
+    import json
+
+    from ...api.restful_api import RESTfulAPI
+    from ...model import image
+    from ...model.image.cache_manager import ImageCacheManager
+
+    model_name = f"SenseNova-U1.6-8B-MoT-{suffix}"
+    cached_quantization = quantizations[1]
+    families = image.BUILTIN_IMAGE_MODELS[model_name]
+    monkeypatch.setattr(image, "BUILTIN_IMAGE_MODELS", {model_name: families})
+    monkeypatch.setattr("xinference.model.image.custom.get_user_defined_images", list)
+    worker = WorkerActor.__new__(WorkerActor)
+
+    monkeypatch.setattr(ImageCacheManager, "get_cache_status", lambda self: False)
+    uncached = await worker.list_model_registrations("image", detailed=True)
+    monkeypatch.setattr(
+        ImageCacheManager,
+        "get_cache_status",
+        lambda self: self._model_family.quantization == cached_quantization,
+    )
+    partially_cached = await worker.list_model_registrations("image", detailed=True)
+    supervisor = SupervisorActor.__new__(SupervisorActor)
+    supervisor._worker_address_to_worker = {
+        "first": SimpleNamespace(
+            list_model_registrations=AsyncMock(return_value=uncached)
+        ),
+        "second": SimpleNamespace(
+            list_model_registrations=AsyncMock(return_value=partially_cached)
+        ),
+    }
+    api = SimpleNamespace(_get_supervisor_ref=AsyncMock(return_value=supervisor))
+    response = await RESTfulAPI.list_model_registrations(api, "image", detailed=True)
+
+    (registration,) = json.loads(response.body)
+    assert registration["model_name"] == model_name
+    assert set(registration["download_hubs"]) == {"huggingface", "modelscope"}
+    specs = registration["model_specs"]
+    assert len(specs) == 6
+    assert {
+        (spec["model_hub"], spec["model_format"], spec["quantization"]): spec[
+            "cache_status"
+        ]
+        for spec in specs
+    } == {
+        (hub, "pytorch", quant): quant == cached_quantization
+        for hub in ("huggingface", "modelscope")
+        for quant in quantizations
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model_type", ["LLM", "embedding", "rerank", "image", "audio", "flexible"]
+)
+@pytest.mark.parametrize("detailed", [False, True])
+@pytest.mark.parametrize("is_builtin", [None, False, True])
+async def test_worker_registration_filter(
+    monkeypatch, model_type, detailed, is_builtin
+):
+    import importlib
+    from unittest.mock import Mock
+
+    module = importlib.import_module(f"xinference.model.{model_type.lower()}")
+    custom_module = (
+        module
+        if model_type == "LLM"
+        else importlib.import_module(f"{module.__name__}.custom")
+    )
+    names = {
+        "LLM": ("BUILTIN_LLM_FAMILIES", "get_user_defined_llm_families"),
+        "embedding": ("BUILTIN_EMBEDDING_MODELS", "get_user_defined_embeddings"),
+        "rerank": ("BUILTIN_RERANK_MODELS", "get_user_defined_reranks"),
+        "image": ("BUILTIN_IMAGE_MODELS", "get_user_defined_images"),
+        "audio": ("BUILTIN_AUDIO_MODELS", "get_user_defined_audios"),
+        "flexible": (None, "get_flexible_models"),
+    }
+    builtin_attr, custom_attr = names[model_type]
+
+    def registration(name):
+        return SimpleNamespace(
+            model_name=name,
+            model_hub="huggingface",
+            model_id=name,
+            model_format="pytorch",
+            engine="transformers",
+            quantization="none",
+            cache_name=name,
+            dict=Mock(return_value={"model_name": name, "model_description": name}),
+        )
+
+    builtin, custom = registration("builtin"), registration("custom")
+    if builtin_attr:
+        monkeypatch.setattr(
+            module,
+            builtin_attr,
+            [builtin] if model_type == "LLM" else {"builtin": [builtin]},
+        )
+    monkeypatch.setattr(custom_module, custom_attr, lambda: [custom])
+    if is_builtin is False:
+        builtin.dict.side_effect = AssertionError("Excluded builtin detail calculated")
+    if is_builtin is True:
+        custom.dict.side_effect = AssertionError("Excluded custom detail calculated")
+    specs = [{"model_format": "pytorch", "cache_status": False}]
+    worker = WorkerActor.__new__(WorkerActor)
+    worker._get_spec_dicts_with_cache_status = Mock(
+        return_value=(specs, ["huggingface"])
+    )
+    if model_type == "image":
+        monkeypatch.setattr(
+            "xinference.model.image.core.get_image_registration_specs", lambda _: specs
+        )
+    if model_type == "audio":
+        monkeypatch.setattr("xinference.model.cache_manager.CacheManager", Mock())
+    rows = await worker.list_model_registrations(
+        model_type, detailed, is_builtin=is_builtin
+    )
+    expected = []
+    if builtin_attr and is_builtin is not False:
+        expected.append("builtin")
+    if is_builtin is not True:
+        expected.append("custom")
+    assert [row["model_name"] for row in rows] == expected
+    assert all(is_builtin is None or row["is_builtin"] is is_builtin for row in rows)
+    if detailed:
+        assert all(row["model_description"] == row["model_name"] for row in rows)
+    else:
+        builtin.dict.assert_not_called()
+        custom.dict.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_builtin", [None, False, True])
+async def test_registration_filter_forwarding(is_builtin):
+    import json
+
+    from ...api.restful_api import RESTfulAPI
+
+    worker = SimpleNamespace(list_model_registrations=AsyncMock(return_value=[]))
+    supervisor = SimpleNamespace(_worker_address_to_worker={"worker": worker})
+    supervisor.list_model_registrations = (
+        lambda *args, **kwargs: SupervisorActor.list_model_registrations(
+            supervisor, *args, **kwargs
+        )
+    )
+    api = SimpleNamespace(_get_supervisor_ref=AsyncMock(return_value=supervisor))
+    response = await RESTfulAPI.list_model_registrations(
+        api, "LLM", detailed=True, is_builtin=is_builtin
+    )
+    assert json.loads(response.body) == []
+    kwargs = {"is_builtin": is_builtin} if is_builtin is not None else {}
+    worker.list_model_registrations.assert_awaited_once_with(
+        "LLM", detailed=True, **kwargs
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["api", "supervisor"])
+@pytest.mark.parametrize("detailed", [False, True])
+@pytest.mark.parametrize("is_builtin", [None, False, True])
+async def test_registration_filter_legacy_peer(boundary, detailed, is_builtin):
+    import json
+
+    from ...api.restful_api import RESTfulAPI
+
+    calls = []
+    rows = [{"model_name": "same-name", "is_builtin": flag} for flag in [True, False]]
+
+    class LegacyPeer:
+        async def list_model_registrations(self, model_type, detailed=False):
+            calls.append((model_type, detailed))
+            return rows
+
+    peer = LegacyPeer()
+    if boundary == "api":
+        api = SimpleNamespace(_get_supervisor_ref=AsyncMock(return_value=peer))
+        response = await RESTfulAPI.list_model_registrations(
+            api, "LLM", detailed=detailed, is_builtin=is_builtin
+        )
+        result = json.loads(response.body)
+        # REST deduplicates only after filtering, including same-name entries.
+        expected = [rows[1] if is_builtin is False else rows[0]]
+    else:
+        supervisor = SimpleNamespace(_worker_address_to_worker={"old": peer})
+        result = await SupervisorActor.list_model_registrations(
+            supervisor, "LLM", detailed=detailed, is_builtin=is_builtin
+        )
+        expected = [
+            row for row in rows if is_builtin is None or row["is_builtin"] is is_builtin
+        ]
+    assert result == expected
+    assert calls == [("LLM", detailed)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["api", "supervisor"])
+@pytest.mark.parametrize(
+    "error", [TypeError("catalog details failed"), ValueError("bad model")]
+)
+async def test_registration_filter_does_not_retry_catalog_errors(boundary, error):
+    from fastapi import HTTPException
+
+    from ...api.restful_api import RESTfulAPI
+
+    peer = SimpleNamespace(list_model_registrations=AsyncMock(side_effect=error))
+    if boundary == "api":
+        api = SimpleNamespace(_get_supervisor_ref=AsyncMock(return_value=peer))
+        with pytest.raises(HTTPException) as exc:
+            await RESTfulAPI.list_model_registrations(
+                api, "LLM", detailed=True, is_builtin=False
+            )
+        assert exc.value.status_code == (400 if isinstance(error, ValueError) else 500)
+    else:
+        supervisor = SimpleNamespace(_worker_address_to_worker={"new": peer})
+        with pytest.raises(type(error), match=str(error)):
+            await SupervisorActor.list_model_registrations(
+                supervisor, "LLM", detailed=True, is_builtin=False
+            )
+    assert peer.list_model_registrations.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("detailed", [False, True])
+@pytest.mark.parametrize("is_builtin", [None, False, True])
+async def test_decision_registration_filter(monkeypatch, detailed, is_builtin):
+    from unittest.mock import Mock
+
+    from ...model.decision import core, custom
+
+    families = []
+    for flag, name in [(True, "builtin"), (False, "custom")]:
+        row = {
+            "model_name": name,
+            "is_builtin": flag,
+            "model_specs": [{"cache_status": False}],
+        }
+        families.append(
+            SimpleNamespace(
+                model_name=name, is_builtin=flag, registration=Mock(return_value=row)
+            )
+        )
+    builtin, user = families
+    monkeypatch.setattr(core, "BUILTIN_DECISION_MODELS", {"builtin": [builtin]})
+    monkeypatch.setattr(custom.registry, "get_custom_models", lambda: [user])
+    worker = WorkerActor.__new__(WorkerActor)
+    rows = await worker.list_model_registrations(
+        "decision", detailed=detailed, is_builtin=is_builtin
+    )
+    expected = [
+        family
+        for family in families
+        if is_builtin is None or family.is_builtin is is_builtin
+    ]
+    assert [row["model_name"] for row in rows] == [
+        family.model_name for family in expected
+    ]
+    for family in families:
+        if detailed and family in expected:
+            family.registration.assert_called_once_with()
+        else:
+            family.registration.assert_not_called()
+
+
+@pytest.mark.parametrize("selector", [None, "true", "false", "invalid"])
+def test_registration_filter_query_parameter(selector):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from ...api.restful_api import RESTfulAPI
+
+    rows = [
+        {"model_name": "builtin", "is_builtin": True},
+        {"model_name": "custom", "is_builtin": False},
+    ]
+    flag = None if selector is None else selector == "true"
+    expected = [row for row in rows if flag is None or row["is_builtin"] is flag]
+    supervisor = SimpleNamespace(
+        list_model_registrations=AsyncMock(return_value=expected)
+    )
+    api = object.__new__(RESTfulAPI)
+    api._get_supervisor_ref = AsyncMock(return_value=supervisor)
+    app = FastAPI()
+    app.get("/v1/model_registrations/{model_type}")(api.list_model_registrations)
+    url = "/v1/model_registrations/LLM?detailed=true"
+    if selector is not None:
+        url += f"&is_builtin={selector}"
+    with TestClient(app) as client:
+        response = client.get(url)
+    if selector == "invalid":
+        assert response.status_code == 422
+        supervisor.list_model_registrations.assert_not_awaited()
+        return
+    assert response.status_code == 200
+    assert response.json() == expected
+    kwargs = {} if selector is None else {"is_builtin": flag}
+    supervisor.list_model_registrations.assert_awaited_once_with(
+        "LLM", detailed=True, **kwargs
+    )

@@ -178,3 +178,7 @@ msgid ""
 "change do not apply to them."
 msgstr "OIDC 用户没有本地密码，因此本地密码登录和修改密码不适用于他们。"
 
+
+#: ../../source/user_guide/oidc_sso.rst
+msgid "OIDC login follows the shared-tab sign-out and upgrade behavior described in :ref:`browser_login_sessions`."
+msgstr "OIDC 登录遵循 :ref:`browser_login_sessions` 中说明的跨标签页退出和升级行为。"

@@ -1,5 +1,6 @@
 'use client';
 
+import { modelInstanceUrl } from '@/lib/model-instance-url';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
 import {
@@ -72,10 +73,12 @@ const MODEL_REGISTRATION_TYPES = [
   ModelType.LLM,
   ModelType.Embedding,
   ModelType.Rerank,
+  ModelType.Decision,
   ModelType.Image,
   ModelType.Audio,
   ModelType.Video,
   ModelType.World,
+  ModelType.ThreeD,
   ModelType.Flexible,
 ] as const;
 type PendingAction =
@@ -442,7 +445,7 @@ export default function CacheManagement() {
         const endpoint =
           pendingAction.item.kind === 'cache' && pendingAction.item.cache_uid
             ? `/v1/cache/models/${encodeURIComponent(pendingAction.item.cache_uid)}/cancel`
-            : `/v1/models/${encodeURIComponent(pendingAction.item.model_uid)}/cancel`;
+            : modelInstanceUrl(pendingAction.item.model_uid, '/cancel');
         await request.post(endpoint);
         toast.success(t('cacheManagement.cancelSuccess'));
         await loadDownloads();

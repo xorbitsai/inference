@@ -47,6 +47,14 @@ class FlexibleModelRegistry(ModelRegistry):
             cache_manager = CacheManager(model_spec)
             cache_manager.register_custom_model(self.model_type)
 
+    def remove_ud_model_files(self, model_spec):
+        from ..cache_manager import CacheManager
+
+        # Flexible launchers use model_uri directly and do not own a cache link.
+        CacheManager(model_spec).unregister_custom_model(
+            self.model_type, remove_cache=False
+        )
+
 
 def get_flexible_models():
     from ..custom import RegistryManager

@@ -1,0 +1,333 @@
+# Copyright 2022-2026 Xinference Holdings Pte. Ltd
+# CI: linux
+import sys
+from contextvars import Context
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from ...utils import (
+    generate_model_file_names_with_quantization_parts,
+    get_engine_params_by_name_with_virtual_env,
+    virtualenv_discovery_var,
+)
+from ..core import chat_context_var
+from ..llama_cpp import core as llama_cpp
+from ..llm_family import (
+    LLM_ENGINES,
+    check_engine_by_spec_parameters_with_virtual_env,
+    match_llm,
+)
+from ..mlx import core as mlx
+from ..qwen4 import QWEN4_MOE_ARCHITECTURE
+from ..reasoning_controls import normalize_reasoning_controls
+from ..sglang import core as sglang
+from ..transformers.core import PytorchChatModel
+from ..vllm import core as vllm
+
+MODEL = "qwen4-35b-a3b"
+TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "lookup",
+            "parameters": {"type": "object", "properties": {"zip": {"type": "string"}}},
+        },
+    },
+]
+
+
+@pytest.mark.parametrize("hub", ["huggingface", "modelscope"])
+@pytest.mark.parametrize(
+    "fmt,quant,suffix", [("pytorch", "none", ""), ("fp8", "FP8", "-FP8")]
+)
+def test_builtin_registration(hub, fmt, quant, suffix):
+    family = match_llm(MODEL, fmt, 35, quant, hub)
+    assert family.architectures == [QWEN4_MOE_ARCHITECTURE]
+    assert family.context_length == 1048576
+    assert family.model_specs[0].model_id == f"Qwen/Qwen4-35B-A3B{suffix}"
+    assert family.chat_tool_parser_group == "qwen"
+    assert PytorchChatModel.match_json(family, family.model_specs[0], quant)[0] is False
+
+
+def test_mlx_registration_matches_vision_engine(monkeypatch):
+    family = match_llm(MODEL, "mlx", 35, "oQ4e", "modelscope")
+    assert family is not None
+    [spec] = family.model_specs
+    assert spec.model_hub == "modelscope"
+    assert spec.model_id == "mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
+    assert family.virtualenv is not None
+    assert 'mlx-vlm>=0.8.3 ; #engine# == "MLX"' in family.virtualenv.packages
+
+    monkeypatch.setattr(mlx.sys, "platform", "darwin")
+    monkeypatch.setattr(mlx.platform, "processor", lambda: "arm")
+    assert mlx.MLXVisionModel.match_json(family, spec, "oQ4e") is True
+
+
+@pytest.mark.parametrize("quantization", ["Q2_K", "Q4_K_M", "Q8_0"])
+def test_qwen4_gguf_modelscope_files(quantization):
+    projector = "mmproj-Qwen4-35B-A3B-Q8_0.gguf"
+    family = match_llm(MODEL, "ggufv2", 35, quantization, "modelscope")
+    [spec] = family.model_specs
+    assert spec.model_hub == "modelscope"
+    assert spec.model_id == "ggml-org/Qwen4-35B-A3B-GGUF"
+    assert spec.multimodal_projectors == [projector]
+    filenames, _, split = generate_model_file_names_with_quantization_parts(
+        spec, projector
+    )
+    assert split
+    assert filenames == [
+        f"Qwen4-35B-A3B-{quantization}-{part:05d}-of-00003.gguf" for part in range(1, 4)
+    ] + [projector]
+
+
+def test_llama_cpp_virtualenv_selects_gguf_and_checks_runtime(monkeypatch):
+    monkeypatch.setitem(
+        sys.modules, "xllamacpp", SimpleNamespace(__version__="2026.12.12950")
+    )
+    monkeypatch.setitem(LLM_ENGINES, MODEL, {})
+    engine = llama_cpp.XllamaCppModel
+    family = match_llm(MODEL, "ggufv2", 35, "Q4_K_M", "modelscope")
+    [spec] = family.model_specs
+
+    available = get_engine_params_by_name_with_virtual_env("LLM", MODEL, True)
+    available_gguf = available["llama.cpp"]
+    assert {spec["model_format"] for spec in available_gguf} == {"ggufv2"}
+    assert {quant for spec in available_gguf for quant in spec["quantizations"]} == {
+        "Q2_K",
+        "Q4_K_M",
+        "Q8_0",
+    }
+    assert (
+        check_engine_by_spec_parameters_with_virtual_env(
+            "llama.cpp", MODEL, "ggufv2", 35, "Q4_K_M", llm_family=family
+        )
+        is engine
+    )
+    with pytest.raises(ValueError, match=r"cannot be run on engine llama\.cpp"):
+        check_engine_by_spec_parameters_with_virtual_env(
+            "llama.cpp", MODEL, "fp8", 35, "FP8"
+        )
+
+    context = Context()
+    context.run(virtualenv_discovery_var.set, False)
+    match = context.run(engine.match_json, family, spec, "Q4_K_M")
+    assert match[0] is False
+    assert "xllamacpp >= 2026.12.13007" in match[1]
+    monkeypatch.setattr(sys.modules["xllamacpp"], "__version__", "2026.12.13007")
+    assert context.run(engine.match_json, family, spec, "Q4_K_M") is True
+
+
+def test_mlx_qwen4_chat_passes_native_ids_and_images(monkeypatch):
+    model = object.__new__(mlx.MLXVisionModel)
+    model.model_family = match_llm(MODEL, "mlx", 35, "oQ4e", "modelscope")
+    model.prepare_parse_reasoning_content(True, enable_thinking=False)
+    tokenizer = SimpleNamespace(apply_chat_template=Mock(return_value=[11, 12, 13]))
+    model._tokenizer = tokenizer
+    image = object()
+    decode = Mock(return_value=image)
+    monkeypatch.setattr(mlx, "_decode_image", decode)
+    monkeypatch.setattr(mlx, "validate_messages_media", Mock())
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "https://example.com/a.png"},
+                },
+                {"type": "text", "text": "Read this."},
+            ],
+        },
+    ]
+    config = normalize_reasoning_controls(
+        {"reasoning_effort": "high", "tools": TOOLS},
+        model.model_family.reasoning_effort,
+    )
+    _, config = model._prepare_chat_controls(config)
+    request_context = Context()
+    inputs, tools, context, _ = request_context.run(
+        model._prepare_chat_inputs, messages, config
+    )
+
+    assert inputs == {
+        "prompt_token_ids": [11, 12, 13],
+        "multi_modal_data": {"image": [image]},
+    }
+    assert tools == TOOLS
+    assert context["enable_thinking"] is True
+    assert request_context.get(chat_context_var) == context
+    assert tokenizer.apply_chat_template.call_args.kwargs["tokenize"] is True
+    assert tokenizer.apply_chat_template.call_args.kwargs["reasoning_effort"] == "high"
+    decode.assert_called_once_with("https://example.com/a.png")
+
+
+def test_vllm_virtualenv_discovery_without_worker_vllm(monkeypatch):
+    if sys.version_info < (3, 11):
+        pytest.skip("The vLLM nightly requires Python 3.11 or newer")
+
+    engine = vllm.VLLMMultiModel
+    monkeypatch.setattr(engine, "_is_linux", staticmethod(lambda: True))
+    monkeypatch.setattr(engine, "_has_cuda_device", staticmethod(lambda: True))
+    monkeypatch.setattr(vllm, "VLLM_INSTALLED", False)
+    monkeypatch.setitem(sys.modules, "vllm", None)
+    monkeypatch.setitem(LLM_ENGINES, MODEL, {})
+
+    available = get_engine_params_by_name_with_virtual_env("LLM", MODEL, True)
+    assert {
+        (spec["model_format"], tuple(spec["quantizations"]))
+        for spec in available["vLLM"]
+    } == {("pytorch", ("none",)), ("fp8", ("FP8",))}
+    assert isinstance(
+        get_engine_params_by_name_with_virtual_env("LLM", MODEL, False)["vLLM"],
+        str,
+    )
+    assert (
+        check_engine_by_spec_parameters_with_virtual_env(
+            "vLLM", MODEL, "fp8", 35, "FP8"
+        )
+        is engine
+    )
+    with pytest.raises(ValueError, match="cannot be run on engine vLLM"):
+        check_engine_by_spec_parameters_with_virtual_env(
+            "vLLM",
+            MODEL,
+            "mlx",
+            35,
+            "oQ4e",
+            llm_family=match_llm(MODEL, "mlx", 35, "oQ4e", "modelscope"),
+        )
+
+    monkeypatch.setattr(engine, "_is_linux", staticmethod(lambda: False))
+    available = get_engine_params_by_name_with_virtual_env("LLM", MODEL, True)
+    assert isinstance(available["vLLM"], str)
+
+
+def test_vllm_checks_installed_qwen4_architecture_at_load_in_virtualenv(monkeypatch):
+    fake_registry = SimpleNamespace(
+        get_supported_archs=lambda: ["Qwen4ExpForConditionalGeneration"]
+    )
+    monkeypatch.setitem(
+        sys.modules, "vllm", SimpleNamespace(ModelRegistry=fake_registry)
+    )
+    monkeypatch.setattr(vllm, "XINFERENCE_TRUST_REMOTE_CODE", True)
+    family = match_llm(MODEL, "pytorch", 35, "none")
+    base_load = Mock()
+    monkeypatch.setattr(vllm.VLLMModel, "load", base_load)
+    model = object.__new__(vllm.VLLMMultiModel)
+    model.model_family = family
+
+    context = Context()
+    context.run(virtualenv_discovery_var.set, True)
+    validate = vllm.VLLMMultiModel.validate_launch
+    context.run(validate, family)
+    with pytest.raises(ValueError, match="Qwen4-enabled"):
+        context.run(model.load)
+    base_load.assert_not_called()
+
+    context.run(virtualenv_discovery_var.set, False)
+    with pytest.raises(ValueError, match="Qwen4-enabled"):
+        context.run(validate, family)
+
+    fake_registry.get_supported_archs = lambda: [QWEN4_MOE_ARCHITECTURE]
+    context.run(virtualenv_discovery_var.set, True)
+    context.run(model.load)
+    base_load.assert_called_once_with()
+    monkeypatch.setattr(vllm, "XINFERENCE_TRUST_REMOTE_CODE", False)
+    with pytest.raises(ValueError, match="XINFERENCE_TRUST_REMOTE_CODE=1"):
+        context.run(validate, family)
+
+
+def test_qwen4_launch_build_uses_current_vllm_api(monkeypatch):
+    from packaging.version import Version
+
+    registry = SimpleNamespace(get_supported_archs=lambda: [QWEN4_MOE_ARCHITECTURE])
+    monkeypatch.setitem(sys.modules, "vllm", SimpleNamespace(ModelRegistry=registry))
+    launch_version = "0.1.dev26393+gf247de72b"
+    assert vllm._get_vllm_runtime_version(launch_version) == Version("0.34.0")
+    assert vllm._get_vllm_runtime_version("0.35.0") == Version("0.35.0")
+    registry.get_supported_archs = lambda: ["Qwen4ExpForConditionalGeneration"]
+    assert vllm._get_vllm_runtime_version(launch_version) == Version(launch_version)
+
+
+@pytest.mark.parametrize("backend", [vllm.VLLMMultiModel, sglang.SGLANGVisionModel])
+@pytest.mark.parametrize(
+    "effort,launch_default,native_effort,expected_thinking",
+    [
+        ("none", True, "off", False),
+        ("medium", False, "high", True),
+        (None, True, None, True),
+    ],
+)
+@pytest.mark.asyncio
+async def test_chat_passes_native_ids_and_preserves_reasoning_context(
+    monkeypatch, backend, effort, launch_default, native_effort, expected_thinking
+):
+    from PIL import Image
+
+    family = match_llm(MODEL, "pytorch", 35, "none")
+    model = object.__new__(backend)
+    model.model_family = family
+    model.model_path = "/not-a-checkpoint"
+    model.prepare_parse_reasoning_content(True, enable_thinking=launch_default)
+    model.prepare_parse_tool_calls()
+    tokenizer = SimpleNamespace(
+        apply_chat_template=Mock(return_value=[11, 12, 13]),
+        convert_tokens_to_ids=lambda tag: 14,
+    )
+    image = Image.new("RGB", (32, 32))
+    if backend is vllm.VLLMMultiModel:
+        model._get_tokenizer = AsyncMock(return_value=tokenizer)
+        monkeypatch.setitem(
+            sys.modules,
+            "qwen_omni_utils",
+            SimpleNamespace(
+                process_audio_info=None,
+                process_mm_info=None,
+                process_vision_info=lambda *args, **kwargs: ([image], None, {}),
+            ),
+        )
+    else:
+        model._get_tokenizer = Mock(return_value=tokenizer)
+        monkeypatch.setitem(
+            sys.modules,
+            "qwen_vl_utils",
+            SimpleNamespace(process_vision_info=lambda *args: ([image], None)),
+        )
+
+    messages = [{"role": "user", "content": [{"type": "text", "text": "Read this."}]}]
+    config = {"tools": TOOLS, "chat_template_kwargs": {"preserve_thinking": False}}
+    if effort is not None:
+        config["reasoning_effort"] = effort
+    config = normalize_reasoning_controls(config, family.reasoning_effort)
+    inputs = await model._prepare_chat_inputs(messages, config)
+    if backend is vllm.VLLMMultiModel:
+        prompt, tools, context, _ = inputs
+        assert prompt["prompt_token_ids"] == [11, 12, 13]
+        assert "prompt" not in prompt
+        assert prompt["multi_modal_data"] == {"image": [image]}
+        # A native prompt must bypass text tokenization even when max_tokens is omitted.
+        monkeypatch.setitem(sys.modules, "vllm", SimpleNamespace(TokensPrompt=dict))
+        assert await model._gen_tokens_prompt(tokenizer, prompt, {}) == prompt
+        closed = await model._close_reasoning_input(prompt)
+        assert closed["prompt_token_ids"] == [11, 12, 13, 14]
+        assert await model._close_reasoning_input(closed) == closed
+        assert prompt["prompt_token_ids"] == [11, 12, 13]
+    else:
+        prompt, images, tools, context, _ = inputs
+        assert sglang._prompt_payload(prompt) == {"input_ids": [11, 12, 13]}
+        assert images[0].startswith("data:image/jpeg;base64,")
+    assert tools == TOOLS
+    assert context["enable_thinking"] is expected_thinking
+    assert chat_context_var.get()["enable_thinking"] is expected_thinking
+    tokenizer.apply_chat_template.assert_called_once_with(
+        messages,
+        tools=TOOLS,
+        tokenize=True,
+        return_dict=False,
+        add_generation_prompt=True,
+        enable_thinking=expected_thinking,
+        reasoning_effort=native_effort,
+        preserve_thinking=False,
+    )

@@ -1,0 +1,46 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-01 00:00+0000\n"
+"PO-Revision-Date: 2026-12-01 00:00+0000\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: ja_JP\n"
+"Language: ja_JP\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "Decision"
+msgstr "意思決定"
+
+msgid "Learn how to make decisions from text or images."
+msgstr "テキストや画像に基づいて意思決定する方法を学びます。"
+
+msgid "3D"
+msgstr "3D"
+
+msgid "3D Model Generation"
+msgstr "3D モデル生成"
+
+msgid "Generate a GLB mesh from a reference image."
+msgstr "参照画像から GLB メッシュを生成します。"
+
+#: ../../source/index.rst:24
+msgid ""
+"For self-hosted team operations, explore :ref:`Xinference Enterprise "
+"<enterprise>`. For hosted inference, the Xinference team operates the `Model"
+" API <https://cloud.xinference.co/en/hosted-models>`_ in Australia. `Tuas AI <https://tuas.ai>`_ "
+"operates and manages a separate service in Singapore, powered by Xinference."
+" See :ref:`Enterprise and hosted services <enterprise>` for the core edition"
+" differences, managed dedicated deployments, and service options."
+msgstr ""
+"セルフホストでのチーム運用には :ref:`Xinference Enterprise <enterprise>` "
+"をご覧ください。ホスト型推論では、Xinference チームがオーストラリアで `Model API "
+"<https://cloud.xinference.co/en/hosted-models>`_ を運営しています。`Tuas AI <https://tuas.ai>`_ は、Xinference"
+" を技術基盤とする別のサービスをシンガポールで運営・管理しています。各エディションの主な違い、マネージド専用環境、サービスの選択肢は "
+":ref:`Enterprise とホスト型サービス <enterprise>` をご覧ください。"
+
+#: ../../source/index.rst:14
+msgid "Enterprise"
+msgstr "Enterprise"

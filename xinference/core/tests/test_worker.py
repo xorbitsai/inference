@@ -26,6 +26,7 @@ import venv
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, List, Optional, Tuple, Union
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import pytest_asyncio
@@ -40,6 +41,34 @@ from ..status_guard import InstanceInfo, LaunchStatus, ReplicaStatus
 from ..supervisor import ReplicaInfo, SupervisorActor
 from ..utils import merge_virtual_env_packages
 from ..worker import ModelStatus, WorkerActor, _inject_jina_v3_allocator_env
+from .test_cache_removal import remove_test_cache
+
+
+@pytest.mark.parametrize(
+    "package, rust_extensions",
+    [
+        (
+            "sglang @ git+https://github.com/sgl-project/sglang.git@"
+            "2b71d22d6a0acd96b045d87c8e71de2c1cc9a4a7#subdirectory=python",
+            "none",
+        ),
+        (
+            "sglang @ https://github.com/sgl-project/sglang/archive/"
+            "2b71d22d6a0acd96b045d87c8e71de2c1cc9a4a7.zip#subdirectory=python",
+            "none",
+        ),
+        ("sglang>=0.5.6", "all"),
+    ],
+)
+def test_sglang_source_build_environment_restores_env(
+    monkeypatch, package, rust_extensions
+):
+    monkeypatch.setenv("SGLANG_BUILD_RUST_EXTS", "all")
+
+    with worker_module._sglang_source_build_environment([package]):
+        assert os.environ["SGLANG_BUILD_RUST_EXTS"] == rust_extensions
+
+    assert os.environ["SGLANG_BUILD_RUST_EXTS"] == "all"
 
 
 @pytest.mark.parametrize("editable_style", ["path", "finder"])
@@ -1366,6 +1395,159 @@ def test_prepare_virtual_env_vllm_request_find_links_are_isolated(
     assert settings.find_links is None
 
 
+@pytest.mark.parametrize(
+    "offline,index_url",
+    [
+        (False, None),
+        (False, "http://xinference-pypiserver:8080/simple"),
+        (True, "http://xinference-pypiserver:8080/simple"),
+    ],
+    ids=["online-default-index", "online-private-index", "offline-private-index"],
+)
+@pytest.mark.parametrize(
+    "engine,package",
+    [
+        ("Transformers", "transformers>=5.25.0"),
+        ("vLLM", "vllm==0.35.0rc1.dev304"),
+        (
+            "SGLang",
+            "sglang @ https://github.com/sgl-project/sglang/archive/"
+            "2b71d22d6a0acd96b045d87c8e71de2c1cc9a4a7.zip#subdirectory=python",
+        ),
+    ],
+    ids=["transformers", "vllm", "sglang"],
+)
+def test_prepare_minicpm5_virtual_env_engine_sources(
+    tmp_path, monkeypatch, offline, index_url, engine, package
+):
+    from ...model.llm.llm_family import match_llm
+
+    model_name = "MiniCPM5-15B-A2.5B"
+    family = match_llm(model_name, "pytorch", 15, "none", "modelscope")
+    assert family is not None
+    settings = family.virtualenv
+    assert settings is not None
+    original_settings = settings.dict()
+    source_dir = tmp_path / "wheels"
+    source_dir.mkdir()
+    inherited_wheels = tmp_path / "inherited-wheels"
+    inherited_wheels.mkdir()
+    monkeypatch.setattr(
+        "xinference.core.virtual_env_manager.XINFERENCE_VIRTUAL_ENV_FIND_LINKS_ALLOWED_ROOTS",
+        (str(tmp_path),),
+    )
+    monkeypatch.setattr(
+        worker_module, "XINFERENCE_VIRTUAL_ENV_OFFLINE_INSTALL", offline
+    )
+    monkeypatch.setattr(
+        worker_module,
+        "get_pip_config_args",
+        lambda: (
+            {"index_url": index_url, "find_links": [str(inherited_wheels)]}
+            if index_url
+            else {}
+        ),
+    )
+    monkeypatch.setattr("xoscar.virtualenv.platform.get_cuda_version", lambda: "13.2")
+    monkeypatch.setattr(WorkerActor, "_is_cuda_device_available", lambda: False)
+
+    manager = DummyVirtualEnvManager()
+    manager.env_path = str(tmp_path / "venv")
+    launch_kwargs = {
+        "model_engine": engine,
+        "model_name": model_name,
+        "architectures": family.architectures,
+        "model_format": "pytorch",
+        "virtual_env_find_links": [str(source_dir)],
+    }
+
+    if offline and engine != "Transformers":
+        with pytest.raises(ValueError, match="requires online installation") as error:
+            WorkerActor._prepare_virtual_env(manager, settings, None, **launch_kwargs)
+
+        reason = original_settings["online_only_engines"][engine.lower()]["reason"]
+        assert model_name in str(error.value)
+        assert engine.lower() in str(error.value).lower()
+        assert reason in str(error.value)
+        assert manager.calls == []
+    else:
+        WorkerActor._prepare_virtual_env(manager, settings, None, **launch_kwargs)
+
+        [(packages, kwargs)] = manager.calls
+        assert package in packages
+        assert kwargs["index_url"] == index_url
+        assert "online_only_engines" not in kwargs
+        expected_find_links = [str(source_dir.resolve())]
+        if index_url:
+            expected_find_links.append(str(inherited_wheels))
+        if engine == "vLLM":
+            expected_find_links.append(
+                "https://wheels.vllm.ai/f065fb601f2c29f7e8257b85334f11a819f4cbb4/cu132/vllm/"
+            )
+        assert sorted(kwargs["find_links"]) == sorted(expected_find_links)
+
+    assert settings.dict() == original_settings
+
+
+@pytest.mark.parametrize("engine", ["vLLM", "SGLang"])
+@pytest.mark.parametrize("replace_engine", [True, False])
+def test_prepare_minicpm5_virtual_env_offline_named_wheel(
+    tmp_path, monkeypatch, engine, replace_engine
+):
+    from ...model.llm.llm_family import match_llm
+
+    model_name = "MiniCPM5-15B-A2.5B"
+    family = match_llm(model_name, "pytorch", 15, "none", "modelscope")
+    assert family is not None
+    assert family.virtualenv is not None
+    private_index = "http://xinference-pypiserver:8080/simple"
+    monkeypatch.setattr(worker_module, "XINFERENCE_VIRTUAL_ENV_OFFLINE_INSTALL", True)
+    monkeypatch.setattr(
+        worker_module, "get_pip_config_args", lambda: {"index_url": private_index}
+    )
+    monkeypatch.setattr("xoscar.virtualenv.platform.get_cuda_version", lambda: "13.2")
+    monkeypatch.setattr(WorkerActor, "_is_cuda_device_available", lambda: False)
+    monkeypatch.setattr(
+        "xinference.core.virtual_env_manager.XINFERENCE_VIRTUAL_ENV_FIND_LINKS_ALLOWED_ROOTS",
+        (str(tmp_path),),
+    )
+
+    wheel_dir = tmp_path / "wheels"
+    wheel_dir.mkdir()
+    package = engine.lower() if replace_engine else "unrelated"
+    wheel = wheel_dir / f"{package}-1.0.0-py3-none-any.whl"
+    wheel.touch()
+    replacement = f"{package} @ {wheel.as_uri()}"
+    manager = DummyVirtualEnvManager()
+    manager.env_path = str(tmp_path / "venv")
+    launch_kwargs = {
+        "model_engine": engine,
+        "model_name": model_name,
+        "architectures": family.architectures,
+        "model_format": "pytorch",
+        "virtual_env_find_links": [str(wheel_dir)],
+    }
+
+    if not replace_engine:
+        with pytest.raises(ValueError, match="requires online installation"):
+            WorkerActor._prepare_virtual_env(
+                manager, family.virtualenv, [replacement], **launch_kwargs
+            )
+        assert manager.calls == []
+        return
+
+    WorkerActor._prepare_virtual_env(
+        manager, family.virtualenv, [replacement], **launch_kwargs
+    )
+
+    [(packages, kwargs)] = manager.calls
+    assert replacement in packages
+    assert "vllm==0.35.0rc1.dev304" not in packages
+    assert all("github.com/sgl-project" not in spec for spec in packages)
+    assert kwargs["index_url"] == private_index
+    assert kwargs["find_links"] == [str(wheel_dir.resolve())]
+
+
 def test_jina_v3_allocator_env_is_persisted_for_recovery(monkeypatch):
     monkeypatch.delenv("PYTORCH_CUDA_ALLOC_CONF", raising=False)
     monkeypatch.delenv("PYTORCH_ALLOC_CONF", raising=False)
@@ -1471,6 +1653,38 @@ async def test_launch_ocr_resolves_default_engine_before_virtualenv(
         )
 
     assert captured["model_engine"] == expected
+
+
+@pytest.mark.asyncio
+async def test_ocria_nano_worker_persists_cpu_placement_before_allocation(monkeypatch):
+    import inspect
+
+    launch = inspect.unwrap(WorkerActor.launch_builtin_model)
+    request = dict(
+        model_uid="ocria-nano-rep0",
+        model_name="OCRia-nano-1",
+        model_size_in_billions=None,
+        model_format=None,
+        quantization=None,
+        model_engine=None,
+        model_type="image",
+    )
+
+    class EarlyLaunchStop(Exception):
+        pass
+
+    def check_launch_args(model_type, model_name, envs, launch_args):
+        assert launch_args["n_gpu"] is None
+        assert launch_args["gpu_idx"] is None
+        raise EarlyLaunchStop
+
+    monkeypatch.setattr(
+        worker_module, "_inject_jina_v3_allocator_env", check_launch_args
+    )
+    with pytest.raises(EarlyLaunchStop):
+        await launch(SimpleNamespace(), **request)
+    with pytest.raises(ValueError, match="OCRia-nano-1 is CPU-only"):
+        await launch(SimpleNamespace(), **request, gpu_idx=[0])
 
 
 @pytest.mark.asyncio
@@ -1974,7 +2188,8 @@ async def test_supervisor_remove_worker_clears_cached_metadata(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_supervisor_propagates_system_settings(monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True], ids=["valid", "legacy-oversized"])
+async def test_supervisor_propagates_system_settings(monkeypatch, legacy):
     supervisor = SupervisorActor()
     workers = {
         "worker-1": DummyReplicaWorkerRef("worker-1"),
@@ -1992,17 +2207,32 @@ async def test_supervisor_propagates_system_settings(monkeypatch):
         "hf_endpoint": "https://hf.example.com",
         "hf_token": "hf_abcdefgh12345678",
         "pip_index_url": "https://pip.example.com/simple",
-        "download_max_attempts": 5,
+        "download_max_attempts": 2**64 if legacy else 5,
         "hub_detect_timeout": 4.5,
         "model_download_workers": 6,
     }
 
     await supervisor.update_system_settings(settings)
 
-    assert applied[0].to_dict() == settings
-    assert supervisor._system_settings == settings
-    assert workers["worker-1"].system_settings_updates == [settings]
-    assert workers["worker-2"].system_settings_updates == [settings]
+    expected = {**settings, "download_max_attempts": 3 if legacy else 5}
+    assert applied[0].to_dict() == expected
+    assert supervisor._system_settings == expected
+    assert workers["worker-1"].system_settings_updates == [expected]
+    assert workers["worker-2"].system_settings_updates == [expected]
+
+
+def test_worker_normalizes_legacy_system_settings(monkeypatch: pytest.MonkeyPatch):
+    worker = WorkerActor("test", None, SimpleNamespace(), gpu_devices=[])
+    apply = Mock()
+    monkeypatch.setattr(system_settings_store_module, "apply_system_settings", apply)
+    settings = system_settings_store_module.get_system_settings_from_environment(
+        {"XINFERENCE_DOWNLOAD_MAX_ATTEMPTS": "7"}
+    ).to_dict()
+
+    worker.update_system_settings({**settings, "model_download_workers": 2**64})
+
+    apply.assert_called_once()
+    assert apply.call_args.args[0].to_dict() == settings
 
 
 @pytest.mark.asyncio
@@ -2543,6 +2773,41 @@ async def test_supervisor_add_worker_without_stored_instance_uses_defaults(
     assert instance_info.replica == 1
 
 
+@pytest.mark.asyncio
+async def test_supervisor_add_worker_after_eviction_clears_unexpected_down_marker(
+    monkeypatch,
+):
+    replica_uids = ["model-a-rep0", "model-a-rep1"]
+    worker_ref = DummyReplicaWorkerRef(
+        "worker-1",
+        models={uid: {"model_uid": uid, "address": "worker-1"} for uid in replica_uids},
+    )
+
+    async def fake_actor_ref(address, uid):
+        return worker_ref
+
+    monkeypatch.setattr(xo, "actor_ref", fake_actor_ref)
+    supervisor = SupervisorActor()
+    supervisor._status_guard_ref = DummyStatusGuardRef()
+    states = [_reconnect_replica_state(uid) for uid in replica_uids]
+    await supervisor.add_worker("worker-1", replica_states=states)
+
+    # The health check declares the worker dead after a long network blip.
+    assert await supervisor._remove_dead_worker(
+        "worker-1", supervisor._worker_address_to_worker["worker-1"]
+    )
+    assert set(supervisor._unexpected_down_replicas) == {
+        ("model-a", 0),
+        ("model-a", 1),
+    }
+
+    # It comes back with only rep0 still running and re-registers.
+    await supervisor.add_worker("worker-1", replica_states=states[:1])
+
+    assert supervisor._replica_model_uid_to_worker["model-a-rep0"] is worker_ref
+    assert set(supervisor._unexpected_down_replicas) == {("model-a", 1)}
+
+
 def test_prepare_virtual_env_without_engine_vars():
     manager = DummyVirtualEnvManager()
     settings = VirtualEnvSettings(packages=["pkgA==1.0.0"], inherit_pip_config=False)
@@ -2573,7 +2838,7 @@ def test_prepare_virtual_env_jina_flash_attn_uses_dedicated_hook_and_fingerprint
     monkeypatch.setattr(
         virtual_env_manager_module,
         "apply_flash_attn_wheel_post_install",
-        lambda *args: hook_calls.append(args),
+        lambda *args, cancel_event: hook_calls.append(args),
     )
     monkeypatch.setattr(
         WorkerActor, "_is_cuda_device_available", staticmethod(lambda: True)
@@ -2631,7 +2896,7 @@ def test_prepare_virtual_env_non_jina_keeps_flash_attn_in_regular_install(
     monkeypatch.setattr(
         virtual_env_manager_module,
         "apply_flash_attn_wheel_post_install",
-        lambda *args: hook_calls.append(args),
+        lambda *args, cancel_event: hook_calls.append(args),
     )
 
     WorkerActor._prepare_virtual_env(
@@ -3017,6 +3282,113 @@ def test_prepare_virtual_env_system_torch_injects_cuda_index_by_default(monkeypa
     assert len(manager.calls) == 1
     _, kwargs = manager.calls[0]
     assert kwargs["extra_index_url"] == [PYTORCH_CUDA_WHEEL_URLS["cu130"]]
+
+
+@pytest.mark.parametrize(
+    "model_name", ["Nemotron-3.5-Rerank-8B", "Nemotron-3.5-Rerank-1B-BF16"]
+)
+@pytest.mark.parametrize("engine", ["transformers", "sentence_transformers"])
+def test_prepare_nemotron_rerank_bf16_upgrades_old_torch_stack(
+    monkeypatch, tmp_path, model_name, engine
+):
+    from importlib import metadata
+
+    from ...model.rerank.rerank_family import match_rerank
+
+    family = match_rerank(model_name, download_hub="huggingface")
+    manager = DummyVirtualEnvManager()
+    manager.env_path = str(tmp_path / "venv")
+    installed = {
+        "torch": "2.7.1+cu128",
+        "torchvision": "0.22.1+cu128",
+        "torchaudio": "2.7.1+cu128",
+    }
+    real_version = metadata.version
+    monkeypatch.setattr(
+        metadata,
+        "version",
+        lambda name: installed[name] if name in installed else real_version(name),
+    )
+    monkeypatch.setattr(worker_module, "get_pip_config_args", lambda: {})
+    monkeypatch.setattr("xoscar.virtualenv.platform.get_cuda_version", lambda: "12.8")
+
+    WorkerActor._prepare_virtual_env(
+        manager, family.virtualenv, None, model_engine=engine, model_name=model_name
+    )
+
+    [(packages, _)] = manager.calls
+    assert "transformers==5.20.0" in packages
+    assert "torch>=2.8.0" in packages
+    assert "torchvision>=0.23.0" in packages
+    assert "torchaudio>=2.8.0" in packages
+    assert "#system_torch#" not in packages
+    assert "#system_torchvision#" not in packages
+    assert "#system_torchaudio#" not in packages
+
+
+@pytest.mark.parametrize(
+    "model_name", ["Nemotron-3.5-Rerank-1B-NVFP4", "Nemotron-3.5-Rerank-8B-NVFP4"]
+)
+def test_prepare_nemotron_rerank_nvfp4_keeps_private_mirror(
+    monkeypatch, tmp_path, model_name
+):
+    from ...model.rerank.rerank_family import match_rerank
+
+    family = match_rerank(model_name, download_hub="huggingface")
+    manager = DummyVirtualEnvManager()
+    manager.env_path = str(tmp_path / "venv")
+    mirror = "http://pypiserver:8080/simple"
+    monkeypatch.setattr(
+        worker_module,
+        "get_pip_config_args",
+        lambda: {"index_url": mirror, "extra_index_url": mirror},
+    )
+    monkeypatch.setattr(worker_module, "XINFERENCE_VIRTUAL_ENV_OFFLINE_INSTALL", True)
+    monkeypatch.setattr("xoscar.virtualenv.platform.get_cuda_version", lambda: "13.0")
+
+    WorkerActor._prepare_virtual_env(
+        manager, family.virtualenv, None, model_engine="vllm", model_name=model_name
+    )
+
+    [(packages, options)] = manager.calls
+    assert "vllm==0.34.0" in packages
+    assert options["index_url"] == mirror
+    assert options["extra_index_url"] == mirror
+
+
+@pytest.mark.parametrize(
+    "cuda_version, expected_indexes",
+    [
+        ("12.8", ["https://flashinfer.ai/whl"]),
+        (
+            "13.0",
+            ["https://download.pytorch.org/whl/cu130", "https://flashinfer.ai/whl"],
+        ),
+        ("13.2", ["https://flashinfer.ai/whl"]),
+        (None, ["https://flashinfer.ai/whl"]),
+    ],
+)
+def test_prepare_paddleocr_vl_vllm_preserves_flashinfer_index(
+    monkeypatch, tmp_path, cuda_version, expected_indexes
+):
+    from ...model.image.core import match_diffusion
+
+    spec = match_diffusion("PaddleOCR-VL-1.8", "huggingface")
+    manager = DummyVirtualEnvManager()
+    manager.env_path = str(tmp_path / "venv")
+    monkeypatch.setattr(worker_module, "get_pip_config_args", lambda: {})
+    monkeypatch.setattr(
+        "xoscar.virtualenv.platform.get_cuda_version", lambda: cuda_version
+    )
+
+    WorkerActor._prepare_virtual_env(
+        manager, spec.virtualenv, None, model_engine="vllm", model_name=spec.model_name
+    )
+
+    [(packages, options)] = manager.calls
+    assert "flashinfer-cubin==0.7.3" in packages
+    assert options["extra_index_url"] == expected_indexes
+    assert options["index_strategy"] == "unsafe-best-match"
 
 
 @pytest.mark.parametrize(
@@ -4697,6 +5069,43 @@ async def test_try_recover_models_marks_ready_via_wait_for_load(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("worker_restart", [False, True])
+async def test_ocria_nano_recovery_drops_legacy_gpu_reservations(worker_restart):
+    model_uid = "nano-rep0"
+    launch_args = {
+        "model_uid": model_uid,
+        "model_name": "OCRia-nano-1",
+        "model_type": "image",
+        "n_gpu": "auto",
+        "gpu_idx": [0],
+    }
+    supervisor = SimpleNamespace(
+        describe_model=AsyncMock(return_value={"model_name": "OCRia-nano-1"}),
+        can_recover_model=AsyncMock(return_value=True),
+    )
+    worker = SimpleNamespace(
+        address="worker-0:9978",
+        _supervisor_ref=supervisor,
+        _load_persisted_launch_args=lambda: {model_uid: launch_args},
+        _persist_launch_args=Mock(),
+        get_supervisor_ref=AsyncMock(return_value=supervisor),
+        launch_builtin_model=AsyncMock(return_value="subpool"),
+        wait_for_load=AsyncMock(),
+    )
+    if worker_restart:
+        await WorkerActor._try_recover_models(worker)
+    else:
+        await WorkerActor.recover_model(worker, launch_args)
+
+    worker.launch_builtin_model.assert_awaited_once_with(
+        **dict(launch_args, n_gpu=None, gpu_idx=None)
+    )
+    worker.wait_for_load.assert_awaited_once_with(model_uid)
+    assert launch_args["n_gpu"] == "auto"
+    assert launch_args["gpu_idx"] == [0]
+
+
+@pytest.mark.asyncio
 async def test_try_recover_models_migrates_legacy_replica_uid(monkeypatch):
     import xinference.core.worker as worker_module
 
@@ -4784,15 +5193,12 @@ async def test_remove_model_cache_removes_mlx_video_derived_artifacts(
             self._cache_tracker_ref = _Tracker()
             self.address = "127.0.0.1:0"
 
-        async def list_deletable_models(self, model_version):
-            return await WorkerActor.list_deletable_models(self, model_version)
-
     worker = _Worker()
-    paths = await WorkerActor.list_deletable_models(worker, "wan-mlx")
+    paths = WorkerActor._discover_cache_removal_paths("wan-mlx", str(cache_dir))
     assert str(converted_dir) in paths
     assert str(conversion_lock) in paths
 
-    assert await WorkerActor.confirm_and_remove_model(worker, "wan-mlx")
+    assert await remove_test_cache(worker, "wan-mlx")
     assert not cache_dir.exists()
     assert not converted_dir.exists()
     assert conversion_lock.exists()
@@ -4818,7 +5224,11 @@ def test_resolve_image_download_repositories_includes_auxiliary_models(monkeypat
         gguf_model_id="org/demo-image-gguf",
         lightning_model_id="org/demo-image-lightning",
     )
-    monkeypatch.setattr(image_core, "match_diffusion", lambda *_args: model_spec)
+    monkeypatch.setattr(
+        image_core,
+        "match_diffusion",
+        lambda name, hub, *, quantization=None: model_spec,
+    )
     payload = {
         "model_type": "image",
         "model_name": "demo-image",
@@ -4976,9 +5386,7 @@ def test_delete_incomplete_download_rejects_repository_used_by_other_task(
 
 
 @pytest.mark.asyncio
-async def test_remove_model_cache_waits_for_active_mlx_conversion(
-    tmp_path, monkeypatch
-):
+async def test_remove_model_cache_refuses_active_mlx_conversion(tmp_path, monkeypatch):
     from filelock import FileLock
 
     cache_root = tmp_path / "cache"
@@ -5023,46 +5431,31 @@ async def test_remove_model_cache_waits_for_active_mlx_conversion(
             self._cache_tracker_ref = _Tracker()
             self.address = "127.0.0.1:0"
 
-        async def list_deletable_models(self, model_version):
-            return await WorkerActor.list_deletable_models(self, model_version)
-
-    remove_task = asyncio.create_task(
-        WorkerActor.confirm_and_remove_model(_Worker(), "wan-mlx")
-    )
-    await asyncio.sleep(0.05)
-    assert not remove_task.done()
-    finish_conversion.set()
-
-    assert await remove_task
-    conversion_thread.join(timeout=5)
+    try:
+        assert await remove_test_cache(_Worker(), "wan-mlx") is False
+        assert cache_dir.is_dir()
+    finally:
+        finish_conversion.set()
+        conversion_thread.join(timeout=5)
     assert not conversion_thread.is_alive()
+    assert await remove_test_cache(_Worker(), "wan-mlx")
     assert not cache_dir.exists()
     assert not converted_dir.exists()
     assert conversion_lock_path.exists()
 
 
-@pytest.mark.asyncio
-async def test_wan_mlx_deletion_always_reserves_conversion_lock(tmp_path, monkeypatch):
+def test_wan_mlx_deletion_always_reserves_conversion_lock(tmp_path, monkeypatch):
     cache_root = tmp_path / "cache"
     cache_dir = cache_root / "v2" / "Wan2.1-1.3B-mlx"
     cache_dir.mkdir(parents=True)
     monkeypatch.setattr(worker_module, "XINFERENCE_CACHE_DIR", str(cache_root))
 
-    class _Tracker:
-        async def list_deletable_models(self, model_version, address):
-            return str(cache_dir)
-
-    class _Worker:
-        _cache_tracker_ref = _Tracker()
-        address = "127.0.0.1:0"
-
-    paths = await WorkerActor.list_deletable_models(_Worker(), "Wan2.1-1.3B-mlx")
+    paths = WorkerActor._discover_cache_removal_paths("Wan2.1-1.3B-mlx", str(cache_dir))
 
     assert f"{cache_dir}.mlx-video.lock" in paths
 
 
-@pytest.mark.asyncio
-async def test_list_deletable_models_includes_drafters(tmp_path, monkeypatch):
+def test_list_deletable_models_includes_drafters(tmp_path, monkeypatch):
     """Deleting a model's cache must also remove the drafters downloaded for
     speculative decoding, one per drafter quantization, instead of orphaning
     ~1GB directories next to it."""
@@ -5081,19 +5474,9 @@ async def test_list_deletable_models_includes_drafters(tmp_path, monkeypatch):
     other = tmp_path / "gemma-4-mlx-2b-4bit-draft-bf16"
     other.mkdir()
 
-    class _Tracker:
-        async def list_deletable_models(self, model_version, address):
-            return str(cache_dir)
-
-    # a plain stub: xoscar actors cannot be built with object.__new__
-    class _Worker:
-        def __init__(self):
-            self._cache_tracker_ref = _Tracker()
-            self.address = "127.0.0.1:0"
-
-    worker = _Worker()
-
-    paths = await WorkerActor.list_deletable_models(worker, "gemma-4-mlx-12b-4bit")
+    paths = WorkerActor._discover_cache_removal_paths(
+        "gemma-4-mlx-12b-4bit", str(cache_dir)
+    )
 
     assert str(cache_dir) in paths
     for quant in ("bf16", "8bit"):
@@ -5103,10 +5486,7 @@ async def test_list_deletable_models_includes_drafters(tmp_path, monkeypatch):
     assert str(other) not in paths
 
 
-@pytest.mark.asyncio
-async def test_list_deletable_models_keeps_shared_drafter_downloads(
-    tmp_path, monkeypatch
-):
+def test_list_deletable_models_keeps_shared_drafter_downloads(tmp_path, monkeypatch):
     """One drafter download is shared by every quantization of its target, so
     only our own cache entries may be deleted — resolving the links would take
     the download out from under the sibling quantizations."""
@@ -5132,16 +5512,7 @@ async def test_list_deletable_models_keeps_shared_drafter_downloads(
     snapshot_draft = tmp_path / "gemma-4-ggufv2-12b-Q4_K_M-draft-Q8_0"
     snapshot_draft.symlink_to(snapshot, target_is_directory=True)
 
-    class _Tracker:
-        async def list_deletable_models(self, model_version, address):
-            return str(cache_dir)
-
-    class _Worker:
-        def __init__(self):
-            self._cache_tracker_ref = _Tracker()
-            self.address = "127.0.0.1:0"
-
-    paths = await WorkerActor.list_deletable_models(_Worker(), "gemma-4")
+    paths = WorkerActor._discover_cache_removal_paths("gemma-4", str(cache_dir))
 
     assert str(gguf_draft) in paths
     assert str(linked_file) in paths
@@ -5195,18 +5566,15 @@ async def test_remove_model_cache_deletes_nested_symlink_targets(tmp_path, monke
             self._cache_tracker_ref = _Tracker()
             self.address = "127.0.0.1:0"
 
-        async def list_deletable_models(self, model_version):
-            return await WorkerActor.list_deletable_models(self, model_version)
-
     worker = _Worker()
 
-    paths = await WorkerActor.list_deletable_models(worker, "nested-model")
+    paths = WorkerActor._discover_cache_removal_paths("nested-model", str(cache_dir))
     assert str(cache_dir) in paths
     assert str(config) in paths
     assert str(weights) in paths
     assert str(unrelated) not in paths
 
-    assert await WorkerActor.confirm_and_remove_model(worker, "nested-model")
+    assert await remove_test_cache(worker, "nested-model")
     assert not cache_dir.exists()
     assert not config.exists()
     assert not weights.exists()
@@ -5266,10 +5634,7 @@ async def test_remove_model_cache_prunes_empty_modelscope_directories(
             self._cache_tracker_ref = _Tracker()
             self.address = "127.0.0.1:0"
 
-        async def list_deletable_models(self, model_version):
-            return await WorkerActor.list_deletable_models(self, model_version)
-
-    assert await WorkerActor.confirm_and_remove_model(_Worker(), "glm-image")
+    assert await remove_test_cache(_Worker(), "glm-image")
     assert not model_dir.exists()
     assert models_root.is_dir()
     assert sibling_model.exists() is with_sibling_model
@@ -5317,10 +5682,7 @@ async def test_remove_model_cache_preserves_openmind_hub_root(tmp_path, monkeypa
             self._cache_tracker_ref = _Tracker()
             self.address = "127.0.0.1:0"
 
-        async def list_deletable_models(self, model_version):
-            return await WorkerActor.list_deletable_models(self, model_version)
-
-    assert await WorkerActor.confirm_and_remove_model(_Worker(), "openmind-model")
+    assert await remove_test_cache(_Worker(), "openmind-model")
     assert not model_dir.exists()
     assert openmind_hub_root.is_dir()
     assert openmind_home.is_dir()
@@ -5381,12 +5743,9 @@ async def test_remove_model_cache_tracks_success_when_parent_pruning_fails(
             self._cache_tracker_ref = _Tracker()
             self.address = "127.0.0.1:0"
 
-        async def list_deletable_models(self, model_version):
-            return await WorkerActor.list_deletable_models(self, model_version)
-
     worker = _Worker()
 
-    assert await WorkerActor.confirm_and_remove_model(worker, "prune-failure-model")
+    assert await remove_test_cache(worker, "prune-failure-model")
     assert not cache_dir.exists()
     assert not weights.exists()
     assert snapshot.is_dir()
@@ -5435,14 +5794,11 @@ async def test_remove_model_cache_keeps_targets_used_by_another_cache(
             self._cache_tracker_ref = _Tracker()
             self.address = "127.0.0.1:0"
 
-        async def list_deletable_models(self, model_version):
-            return await WorkerActor.list_deletable_models(self, model_version)
-
     worker = _Worker()
 
-    paths = await WorkerActor.list_deletable_models(worker, "model-awq")
+    paths = WorkerActor._discover_cache_removal_paths("model-awq", str(first_cache))
     assert str(blob) not in paths
-    assert await WorkerActor.confirm_and_remove_model(worker, "model-awq")
+    assert await remove_test_cache(worker, "model-awq")
     assert not first_cache.exists()
     assert blob.exists()
     assert second_link.exists()
@@ -5490,14 +5846,11 @@ async def test_remove_model_cache_keeps_targets_used_by_model_uri(
             self._cache_tracker_ref = _Tracker()
             self.address = "127.0.0.1:0"
 
-        async def list_deletable_models(self, model_version):
-            return await WorkerActor.list_deletable_models(self, model_version)
-
     worker = _Worker()
 
-    paths = await WorkerActor.list_deletable_models(worker, "normal-model")
+    paths = WorkerActor._discover_cache_removal_paths("normal-model", str(normal_cache))
     assert str(blob) not in paths
-    assert await WorkerActor.confirm_and_remove_model(worker, "normal-model")
+    assert await remove_test_cache(worker, "normal-model")
     assert not normal_cache.exists()
     assert blob.exists()
     assert (model_uri_cache / "model.safetensors").exists()
@@ -5560,14 +5913,11 @@ async def test_remove_model_cache_handles_file_copy_fallback(
             self._cache_tracker_ref = _Tracker()
             self.address = "127.0.0.1:0"
 
-        async def list_deletable_models(self, model_version):
-            return await WorkerActor.list_deletable_models(self, model_version)
-
     worker = _Worker()
 
-    paths = await WorkerActor.list_deletable_models(worker, "first-model")
+    paths = WorkerActor._discover_cache_removal_paths("first-model", str(first_cache))
     assert (str(source) not in paths) is with_shared_cache
-    assert await WorkerActor.confirm_and_remove_model(worker, "first-model")
+    assert await remove_test_cache(worker, "first-model")
     assert not first_cache.exists()
     assert source.exists() is with_shared_cache
     if with_shared_cache:
@@ -5635,15 +5985,12 @@ async def test_remove_model_cache_ignores_unmanaged_manifest_paths(
             self._cache_tracker_ref = _Tracker()
             self.address = "127.0.0.1:0"
 
-        async def list_deletable_models(self, model_version):
-            return await WorkerActor.list_deletable_models(self, model_version)
-
     worker = _Worker()
 
-    paths = await WorkerActor.list_deletable_models(worker, "malicious-model")
+    paths = WorkerActor._discover_cache_removal_paths("malicious-model", str(cache_dir))
     assert str(managed_source) in paths
     assert str(unrelated) not in paths
-    assert await WorkerActor.confirm_and_remove_model(worker, "malicious-model")
+    assert await remove_test_cache(worker, "malicious-model")
     assert not cache_dir.exists()
     assert not managed_source.exists()
     assert unrelated.read_text() == "must survive"
@@ -5675,36 +6022,23 @@ async def test_remove_model_uri_cache_only_unlinks_cache_entry(tmp_path, monkeyp
             self._cache_tracker_ref = _Tracker()
             self.address = "127.0.0.1:0"
 
-        async def list_deletable_models(self, model_version):
-            return await WorkerActor.list_deletable_models(self, model_version)
-
     worker = _Worker()
 
-    assert await WorkerActor.confirm_and_remove_model(worker, "local-model")
+    assert await remove_test_cache(worker, "local-model")
     assert not cache_dir.exists()
     assert source.exists()
     assert weights.exists()
 
 
-@pytest.mark.asyncio
-async def test_list_deletable_models_rejects_unmanaged_source(tmp_path, monkeypatch):
+def test_list_deletable_models_rejects_unmanaged_source(tmp_path, monkeypatch):
     cache_root = tmp_path / "cache"
     cache_root.mkdir()
     monkeypatch.setattr(worker_module, "XINFERENCE_CACHE_DIR", str(cache_root))
     source = tmp_path / "flexible-model"
     source.mkdir()
 
-    class _Tracker:
-        async def list_deletable_models(self, model_version, address):
-            return str(source)
-
-    class _Worker:
-        def __init__(self):
-            self._cache_tracker_ref = _Tracker()
-            self.address = "127.0.0.1:0"
-
     with pytest.raises(ValueError, match="outside the Xinference cache directory"):
-        await WorkerActor.list_deletable_models(_Worker(), "flexible-model")
+        WorkerActor._discover_cache_removal_paths("flexible-model", str(source))
 
 
 @pytest.mark.asyncio
@@ -5715,7 +6049,7 @@ async def test_update_cache_status_skips_when_cache_tracker_ref_is_none():
     class _Worker:
         def __init__(self):
             self._cache_tracker_ref = None
-            self.address = "127.0.0.1:0"
+            self.address = "offline-cache-worker"
 
     worker = _Worker()
     await WorkerActor.update_cache_status(

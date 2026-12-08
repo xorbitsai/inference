@@ -200,6 +200,7 @@ class TransferActor(
         self._kv_schema_shards_v1: Dict[int, Tuple[int, dict, str]] = {}
         self._kv_schema_num_shards_v1 = 1
         self._shard_releases_v1: Dict[str, Set[int]] = {}
+        self._shard_reservations_v1: Dict[str, asyncio.Task[bool]] = {}
         self._read_locks_v1: Dict[int, asyncio.Lock] = {}
         self._schema_mismatch_warnings: Set[Tuple[str, str]] = set()
         self._layer_send_tasks_v1: Set[asyncio.Task[Any]] = set()
@@ -243,6 +244,9 @@ class TransferActor(
 
     async def __pre_destroy__(self):
         try:
+            reservations = getattr(self, "_shard_reservations_v1", None)
+            if reservations:
+                await asyncio.gather(*reservations.values(), return_exceptions=True)
             if getattr(self, "_local_read_tasks_v1", None):
                 await asyncio.gather(*self._local_read_tasks_v1, return_exceptions=True)
             for read_buffer in _local_read_owners(self):
@@ -383,6 +387,7 @@ class TransferActor(
         a buffer cannot be attached, and the worker then sends tensors instead.
         """
         from ...xavier.backends.torch.local_read import LocalReadBuffer
+        from ...xavier.backends.torch.request_transfer import copy_host_rows
         from ...xavier.backends.torch.snapshot import KVSnapshotStore
 
         store = self._snapshot_store
@@ -410,11 +415,11 @@ class TransferActor(
             # This actor shares its process with the model's request handling.
             # Copy the rows on one dedicated thread, each into storage of its
             # own, and leave only the bookkeeping to the event loop. The
-            # worker reuses the buffer once this call returns.
+            # worker reuses the buffer once this call returns. A torch clone
+            # per row gave up the GIL twice per row and held long prefills'
+            # stores to about 100 MB/s (see ``copy_host_rows``).
             copy = TransferActor._shard_stage_executor_v1(self).submit(
-                lambda: [
-                    row.clone() for row in packed.view(len(staged), row_bytes).unbind(0)
-                ]
+                copy_host_rows, packed, len(staged), row_bytes
             )
             copies.add(copy)
             rows = await asyncio.wrap_future(copy)
@@ -725,6 +730,15 @@ class TransferActor(
                     return_exceptions=True,
                 )
 
+    async def reserve_remote_shards_v1(self, lease, transfers) -> bool:
+        # Every destination rank needs this reservation, but LMCache should
+        # fetch the source pages only once for the whole replica.
+        task = self._shard_reservations_v1.get(lease)
+        if task is None:
+            task = asyncio.create_task(self.reserve_remote_blocks_v1(lease, transfers))
+            self._shard_reservations_v1[lease] = task
+        return await asyncio.shield(task)
+
     async def release_remote_blocks_v1(
         self, lease, transfers, shard: Optional[int] = None, num_shards: int = 1
     ):
@@ -736,6 +750,9 @@ class TransferActor(
             if len(released) < num_shards:
                 return
         pending.pop(lease, None)
+        task = self.__dict__.get("_shard_reservations_v1", {}).pop(lease, None)
+        if task is not None:
+            await asyncio.gather(task, return_exceptions=True)
 
         async def release(rank):
             ref = await xo.actor_ref(
@@ -979,10 +996,11 @@ class TransferActor(
         # mutated; the copy into the peer's buffer leaves the loop, so TP ranks
         # are served in parallel.
         nbytes = sum(read.nbytes for read in reads)
-        sources = collect_reads(self._snapshot_store, reads)
-        payload = (
-            None if sources is not None else pack_reads(self._snapshot_store, reads)
-        )
+        with profile_stage("shared_pack_collect", to_rank=to_rank, nbytes=nbytes):
+            sources = collect_reads(self._snapshot_store, reads)
+            payload = (
+                None if sources is not None else pack_reads(self._snapshot_store, reads)
+            )
         logger.debug(
             "Xavier V1 send snapshots: rank=%s, to_rank=%s, layers=%s, blocks=%s, "
             "bytes=%s",
@@ -1002,7 +1020,8 @@ class TransferActor(
 
         # The thread keeps writing after a cancellation: do not return, and let
         # the peer reuse its buffer, before the copy has finished.
-        await finish_before_cancel(asyncio.create_task(asyncio.to_thread(write)))
+        with profile_stage("shared_pack_write", to_rank=to_rank, nbytes=nbytes):
+            await finish_before_cancel(asyncio.create_task(asyncio.to_thread(write)))
         return True
 
     def get_local_read_metadata_v1(self, shard: Optional[int] = None):

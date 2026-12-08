@@ -95,14 +95,14 @@ beforeEach(() => {
     if (url === '/v1/models') return { data: [model] } as T;
     if (url === '/v1/cluster/info') return { workers: [] } as T;
     if (url === '/v1/autostart/models/summary') return { models: [] } as T;
-    if (url.endsWith('/reload/config'))
+    if (url.split('?')[0].endsWith('/reload/config'))
       return {
         enabled: true,
         can_upgrade_environment: false,
         parameters: { max_num_seqs: 'positive_int' },
         model_config: { max_num_seqs: 4 },
       } as T;
-    if (url.endsWith('/reload')) return { status: 'idle' } as T;
+    if (url.split('?')[0].endsWith('/reload')) return { status: 'idle' } as T;
     return [] as T;
   };
   request.post = async <T,>(url: string, body: unknown) => {
@@ -132,7 +132,7 @@ it('reconfigures the selected model from Running Models without navigating to ch
   assert.ok(reconfigureButton());
   await act(async () => reconfigureButton()!.click());
   assert.deepEqual(navigations, []);
-  assert.ok(requests.includes('/v1/models/model%2Fone/reload/config'));
+  assert.ok(requests.includes('/v1/model-instances/reload/config?model_uid=model%2Fone'));
   const input = document.querySelector<HTMLInputElement>('input[aria-label="max_num_seqs"]')!;
   await act(async () => {
     Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(
@@ -146,7 +146,10 @@ it('reconfigures the selected model from Running Models without navigating to ch
   )!;
   await act(async () => apply.click());
   assert.deepEqual(posts, [
-    { url: '/v1/models/model%2Fone/reload', body: { model_config: { max_num_seqs: 8 } } },
+    {
+      url: '/v1/model-instances/reload?model_uid=model%2Fone',
+      body: { model_config: { max_num_seqs: 8 } },
+    },
   ]);
 });
 
@@ -165,13 +168,13 @@ for (const overrides of [
 it('keeps reload polling scheduled when the list rerenders', async (context) => {
   const get = request.get;
   let statusReads = 0;
-  request.get = async <T,>(url: string) => {
-    if (url.endsWith('/reload')) {
+  request.get = (async (url: string) => {
+    if (url.split('?')[0].endsWith('/reload')) {
       statusReads++;
-      return { status: statusReads === 1 ? 'reloading' : 'ready' } as T;
+      return { status: statusReads === 1 ? 'reloading' : 'ready' };
     }
-    return get<T>(url);
-  };
+    return get(url);
+  }) as typeof request.get;
   await act(async () => root.render(<RunningModel />));
   context.mock.timers.enable({ apis: ['setTimeout'] });
   await act(async () => reconfigureButton()!.click());
@@ -190,5 +193,5 @@ it('offers reconfiguration for a multi-replica model', async () => {
   await act(async () => root.render(<RunningModel />));
   assert.ok(reconfigureButton());
   await act(async () => reconfigureButton()!.click());
-  assert.ok(requests.includes('/v1/models/model%2Fone/reload/config'));
+  assert.ok(requests.includes('/v1/model-instances/reload/config?model_uid=model%2Fone'));
 });

@@ -295,6 +295,10 @@ msgstr ""
 "모방했습니다. cURL, OpenAI Client 또는 Xinference의 Python 클라이언트를 통해 Translation API를"
 " 사용해볼 수 있습니다."
 
+#: ../../source/models/model_abilities/audio.rst:368
+msgid "A model that cannot translate, such as an English-only Whisper model (``*.en``) or a speech recognition model without a translation task, rejects the request with HTTP 400 and a ``detail`` message. Use the Transcription API with these models."
+msgstr "번역할 수 없는 모델(예: 영어 전용 Whisper 모델 ``*.en`` 또는 번역 작업이 없는 음성 인식 모델)은 HTTP 400과 ``detail`` 메시지로 요청을 거부합니다. 이러한 모델에서는 Transcription API를 사용하세요."
+
 #: ../../source/models/model_abilities/audio.rst:213
 msgid "Speech"
 msgstr "음성"
@@ -1052,3 +1056,43 @@ msgstr ""
 "경로들을 이 체크포인트의 엔진으로 등록하지 않습니다. 전체 지시 구문은 `업스트림 모델 카드 "
 "<https://huggingface.co/dots-studio/dots.tts.edit>`_ 와 `런타임 예제 "
 "<https://github.com/studio-dots-ai/dots.tts>`_ 를 참조하세요."
+
+#: ../../source/models/model_abilities/audio.rst:73
+msgid ":ref:`MOSS-Transcribe-Diarize <models_builtin_moss-transcribe-diarize>`"
+msgstr ""
+":ref:`MOSS-Transcribe-Diarize <models_builtin_moss-transcribe-diarize>`"
+
+#: ../../source/models/model_abilities/audio.rst:278
+msgid "Speaker diarization with MOSS-Transcribe-Diarize"
+msgstr "MOSS-Transcribe-Diarize를 사용한 화자 구분"
+
+#: ../../source/models/model_abilities/audio.rst:280
+msgid ""
+"MOSS-Transcribe-Diarize defaults to ``transformers``. Linux workers with "
+"NVIDIA GPUs can also launch it with ``--model-engine vLLM`` or ``--model-"
+"engine SGLang-Omni``. Use an isolated model virtual environment for the "
+"engine dependencies. SGLang-Omni 0.2.0 targets CUDA 13 and Python 3.11–3.12. "
+"The bundled vLLM 0.34.0 configuration uses CUDA 13 wheels and requires Python"
+" 3.11 or later. Transformers and vLLM use FFmpeg to decode uploaded audio. On"
+" Linux ARM64, installing SGLang-Omni from PyPI requires OpenFst 1.8.3 "
+"development files to build its pinned Pynini dependency."
+msgstr ""
+"MOSS-Transcribe-Diarize는 기본적으로 ``transformers`` 를 사용합니다. NVIDIA GPU가 있는 Linux"
+" 워커에서는 ``--model-engine vLLM`` 또는 ``--model-engine SGLang-Omni`` 로도 실행할 수 "
+"있습니다. 엔진 종속성은 모델 전용 가상 환경에 설치합니다. SGLang-Omni 0.2.0은 CUDA 13과 Python "
+"3.11–3.12를 대상으로 합니다. 제공되는 vLLM 0.34.0 설정은 CUDA 13용 wheel을 사용하며 Python 3.11 "
+"이상이 필요합니다. Transformers와 vLLM은 FFmpeg로 업로드한 오디오를 디코딩합니다. Linux ARM64에서 PyPI로 "
+"SGLang-Omni를 설치하려면 고정 버전의 Pynini를 빌드하는 데 필요한 OpenFst 1.8.3 개발 파일이 있어야 합니다."
+
+#: ../../source/models/model_abilities/audio.rst:289
+msgid ""
+"All three engines use the same transcription response. The default "
+"``response_format=json`` returns the transcript in ``text``. Use "
+"``response_format=diarized_json`` for speaker-labeled ``segments``. Each "
+"segment includes ``id``, ``type``, ``start`` and ``end`` in seconds, "
+"``text``, and an anonymous ``speaker`` label such as ``S01``."
+msgstr ""
+"세 엔진은 동일한 응답 형식을 사용합니다. 기본값인 ``response_format=json`` 은 전사문을 ``text`` 로 "
+"반환합니다. 화자 라벨이 있는 ``segments`` 를 받으려면 ``response_format=diarized_json`` 을 "
+"사용합니다. 각 구간에는 ``id``, ``type``, 초 단위의 ``start`` 와 ``end``, ``text``, 그리고 "
+"``S01`` 과 같은 익명 화자 라벨 ``speaker`` 가 포함됩니다."

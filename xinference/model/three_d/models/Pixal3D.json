@@ -1,0 +1,47 @@
+[
+  {
+    "version": 1,
+    "model_name": "Pixal3D",
+    "model_family": "Pixal3D",
+    "model_description": "Pixal3D generates white or PBR-textured GLB meshes from a single image using the TRELLIS.2-based pipeline.",
+    "model_format": "pytorch",
+    "model_ability": [
+      "image_to_mesh"
+    ],
+    "supports_mesh_texture": true,
+    "default_generate_config": {
+      "num_inference_steps": 12
+    },
+    "virtualenv": {
+      "packages": [
+        "#system_torch#",
+        "#system_torchvision#",
+        "#system_numpy#",
+        "accelerate>=1.13,<2",
+        "easydict",
+        "einops",
+        "kornia",
+        "opencv-python-headless",
+        "pillow>=12",
+        "plyfile",
+        "safetensors",
+        "scipy",
+        "timm>=1.0.22,<2",
+        "tqdm",
+        "transformers>=4.57.3,<6",
+        "trimesh>=4.10.1",
+        "zstandard"
+      ]
+    },
+    "model_src": {
+      "huggingface": {
+        "model_id": "TencentARC/Pixal3D",
+        "model_revision": "main"
+      },
+      "modelscope": {
+        "model_id": "TencentARC/Pixal3D",
+        "model_revision": "master"
+      }
+    }
+  }
+]

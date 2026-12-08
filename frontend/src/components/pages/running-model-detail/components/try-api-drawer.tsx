@@ -29,12 +29,13 @@ import { useI18n, type TFunc } from '@/contexts/i18n-context';
 import { copyToClipboard, getApiUrl } from '@/lib/utils';
 
 import { CAPABILITY_CONFIGS } from '../capability-config';
-import { getPrimaryModelAbilities } from '../utils';
+export { getDefaultModelAbility as getTryApiAbility } from '../utils';
 
 interface TryApiDrawerProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   modelUid?: string;
+  modelName?: string;
   ability?: ModelAbility;
 }
 
@@ -112,13 +113,12 @@ function shellValue(value: unknown): string {
   return JSON.stringify(value);
 }
 
-function javaValue(value: unknown): string {
+function javaValue(value: unknown, stringify?: boolean): string {
+  if (stringify) return `"${escapeString(compactJsonValue(value))}"`;
   if (typeof value === 'string') return `"${escapeString(value)}"`;
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
   if (value === null) return 'null';
-  return `objectMapper.writeValueAsString(objectMapper.readValue("""
-${jsonValue(value)}
-""", Object.class))`;
+  return `objectMapper.readValue("${escapeString(compactJsonValue(value))}", Object.class)`;
 }
 
 function goValue(value: unknown): string {
@@ -311,13 +311,14 @@ function generateJava(config: CodeExampleConfig, url: string, modelUid: string, 
     'import java.util.LinkedHashMap;',
     'import java.util.Map;',
     '',
+    'HttpClient client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();',
     'ObjectMapper objectMapper = new ObjectMapper();',
     'Map<String, Object> data = new LinkedHashMap<>();',
   ];
 
   config.fields.forEach((field) => {
     lines.push(
-      `data.put("${field.key}", ${javaValue(resolveValue(field, modelUid))});${fieldComment(field, '//', t)}`
+      `data.put("${field.key}", ${javaValue(resolveValue(field, modelUid), field.stringify)});${fieldComment(field, '//', t)}`
     );
   });
 
@@ -333,7 +334,7 @@ function generateJava(config: CodeExampleConfig, url: string, modelUid: string, 
     '    .POST(HttpRequest.BodyPublishers.ofString(body))',
     '    .build();',
     '',
-    'HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString());'
+    'client.send(request, HttpResponse.BodyHandlers.ofString());'
   );
 
   return lines.join('\n');
@@ -472,7 +473,8 @@ function generateCodeExample(
 }
 
 function getCodeExample(
-  ability?: ModelAbility
+  ability?: ModelAbility,
+  modelName?: string
 ): { requestApi: string; config: CodeExampleConfig } | null {
   if (ability === ModelAbility.Chat) {
     return {
@@ -488,26 +490,25 @@ function getCodeExample(
 
   return {
     requestApi: capabilityConfig.requestApi,
-    config: capabilityConfig.codeExample,
+    config:
+      typeof capabilityConfig.codeExample === 'function'
+        ? capabilityConfig.codeExample(modelName)
+        : capabilityConfig.codeExample,
   };
-}
-
-export function getTryApiAbility(abilities: ModelAbility[] = []) {
-  const primaryAbilities = getPrimaryModelAbilities(abilities);
-  return primaryAbilities.find((ability) => ability === ModelAbility.Chat) || primaryAbilities[0];
 }
 
 export function TryApiDrawer({
   open,
   onOpenChange,
   modelUid = '{MODEL_UID}',
+  modelName,
   ability,
 }: TryApiDrawerProps) {
   const router = useRouter();
   const { t } = useI18n();
   const { canAccessKeysPage } = useMenuAuth();
   const [language, setLanguage] = useState(CODE_LANGUAGE_OPTIONS[0].value);
-  const codeExample = getCodeExample(ability);
+  const codeExample = getCodeExample(ability, modelName);
   const url = codeExample ? `${getApiUrl()}${codeExample.requestApi}` : '';
   const code = useMemo(() => {
     if (!codeExample) return '';

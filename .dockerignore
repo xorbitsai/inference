@@ -10,6 +10,7 @@ frontend/.npm-cache/
 frontend/.npm-logs/
 xinference/web/ui/build/
 xinference/web/ui/node_modules/
+xinference/thirdparty/hunyuan3d_2_1/
 **/__pycache__/
 **/*.py[cod]
 **/*.egg-info/

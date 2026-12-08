@@ -1,5 +1,6 @@
 'use client';
 
+import { modelInstanceUrl } from '@/lib/model-instance-url';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import request from '@/lib/request';
 import type { LaunchProgressResponse, ModelInstanceInfo, RunningModelItem } from '@/types/services';
@@ -128,7 +129,7 @@ export function useInstanceLaunchProgress(model?: ModelListItem) {
       if (cancelled) return;
       try {
         const result = await request.get<number | string | LaunchProgressResponse>(
-          `/v1/models/${encodeURIComponent(uid)}/progress`,
+          modelInstanceUrl(uid, '/progress'),
           { suppressGlobalError: true }
         );
         if (!cancelled && result && typeof result === 'object') {

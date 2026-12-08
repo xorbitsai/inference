@@ -84,9 +84,9 @@ Use the version control at the bottom left of the Web UI to check for updates. C
 
 Xinference installs the selected version and its dependencies into a separate directory under ``XINFERENCE_HOME/upgrades``. Status shows ``installing`` and ``migrating`` before the usual replacement states. Preparation failure leaves the current component serving. Existing model environments and service hosts keep running; prepared environments are retained for diagnosis and reuse.
 
-Worker upgrades preserve the source environment's package versions, including inference engines and the Torch build. The new Worker environment reuses base Python packages and reinstalls the source environment's own packages. If the selected release requires incompatible dependencies, preparation fails and the existing Worker keeps serving; use a manually prepared compatible environment for that upgrade.
+Worker upgrades first try the installed package versions. If the selected release requires newer dependencies, Xinference retries in the new environment with compatible updates to its core runtime dependencies. Xinference pins installed inference engines, Torch builds, extensions, and packages installed from direct references. If dependency resolution still fails, the current Worker keeps serving. Use a manually prepared compatible environment for that upgrade.
 
-API and Supervisor upgrades also preserve source packages when guard protection or ``XINFERENCE_EXTENSIONS`` is enabled. Guard-enabled upgrades install the target release's ``guard`` extra. Dependency conflicts fail preparation while the current component keeps serving.
+API and Supervisor upgrades use the same dependency rules when guard protection or ``XINFERENCE_EXTENSIONS`` is enabled. Guard-enabled upgrades install the target release's ``guard`` extra.
 
 For preserved PyTorch builds with CUDA, CPU, ROCm or XPU version tags, Xinference first checks the configured package source. If that source cannot provide the build, uv selects the matching official PyTorch backend; other packages keep the configured source. The original build remains pinned. Bundled ``pip`` is excluded from the runtime package profile.
 
@@ -133,6 +133,8 @@ Run the package source on the same machine as the service, or use an address rea
 
 API and Web UI
 --------------
+
+After API, Supervisor or Worker replacement finishes, the Web UI refreshes cluster resource data. See :ref:`cluster_information` for GPU metrics and navigation.
 
 In **Cluster Information**, choose **Restart / upgrade API**, or run:
 

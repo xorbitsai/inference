@@ -30,8 +30,8 @@ request_tools_var: ContextVar[Optional[List[Dict[str, Any]]]] = ContextVar(
 # keep for the request), or None when the caller keeps none. What a stream owes
 # its request, such as the text that was held back, lives there: the progress a
 # parser caches under the text can be dropped or evicted by other streams.
-request_state_var: ContextVar[Optional[Dict[str, Any]]] = ContextVar(
-    "request_state", default=None
+request_tool_state_var: ContextVar[Optional[Dict[str, Any]]] = ContextVar(
+    "request_tool_state", default=None
 )
 
 
@@ -95,7 +95,7 @@ class _Prefix:
     def _chain(text: str, hasher: Any) -> None:
         # The request keeps the digest state of the text it streamed so far, so
         # the next delta does not hash that text again
-        state = request_state_var.get()
+        state = request_tool_state_var.get()
         if state is not None:
             state["prefix_chain"] = (text, hasher)
 
@@ -123,7 +123,7 @@ class _StreamProgress:
     that was not appended to, cannot be mistaken for it), and no progress of
     another stream is ever used. The caller reads from the start instead, and
     the entry stays for the stream it belongs to. The request keeps the digest
-    state of the text it read (``request_state_var``), so a delta hashes only
+    state of the text it read (``request_tool_state_var``), so a delta hashes only
     its own text; a caller that keeps no request state hashes the text before
     each delta again.
 
@@ -152,7 +152,7 @@ class _StreamProgress:
         if last is not None and last[0] is text and last[1].length == length:
             return last[1]
         chain = None
-        state = request_state_var.get()
+        state = request_tool_state_var.get()
         if state is not None:
             chain = state.get("prefix_chain")
         if chain is not None and len(chain[0]) == length and text.startswith(chain[0]):
@@ -378,7 +378,7 @@ class ToolParser:
         text after a call's start, that call is still open and is not read.
 
         The request remembers how far its text was released as content (in
-        ``request_state_var``; the stream's saved progress holds it when there
+        ``request_tool_state_var``; the stream's saved progress holds it when there
         is no request state). A block that is still open holds back the text
         after it, and when it closes late, that text is released from the mark
         and not from the start of the chunk. With ``final`` the text is
@@ -408,7 +408,7 @@ class ToolParser:
         # The position up to which the request got content is kept with the
         # request: the saved progress is only a cache and may be gone, and then
         # the text that a block held back would count as released
-        state = request_state_var.get()
+        state = request_tool_state_var.get()
         if state is not None and "content_released" in state:
             released = state["content_released"]
         if final:
@@ -662,7 +662,7 @@ _RESUME_AFTER = 32
 
 def _scan_cache() -> Optional[Dict[Hashable, Any]]:
     """Where the request keeps the progress of its JSON scans, if it keeps any."""
-    state = request_state_var.get()
+    state = request_tool_state_var.get()
     return state.setdefault("json_scans", {}) if state is not None else None
 
 

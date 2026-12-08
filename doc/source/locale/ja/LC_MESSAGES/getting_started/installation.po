@@ -274,6 +274,14 @@ msgstr ""
 msgid "``DeepSeek-V4-Flash``, ``DeepSeek-V4-Pro``"
 msgstr ""
 
+#: doc/source/getting_started/installation.rst:182
+msgid "``Hy-MT2-1.8B``, ``Hy-MT2-7B``, ``Hy-MT3-1.8B``, ``Hy-MT3-7B``"
+msgstr "``Hy-MT2-1.8B``, ``Hy-MT2-7B``, ``Hy-MT3-1.8B``, ``Hy-MT3-7B``"
+
+#: doc/source/getting_started/installation.rst:183
+msgid "``Hy-MT2-30B-A3B``, ``Hy-MT3-30B-A3B``"
+msgstr "``Hy-MT2-30B-A3B``, ``Hy-MT3-30B-A3B``"
+
 #: ../../source/getting_started/installation.rst:117
 msgid "Llama.cpp Backend"
 msgstr "Llama.cpp エンジン"
@@ -672,19 +680,33 @@ msgstr ""
 msgid "Upgrading an installation"
 msgstr "インストールのアップグレード"
 
-#: getting_started/installation.rst:63
+#: getting_started/installation.rst:50
 msgid ""
 "Run the same one-command installer again to update to the latest stable "
-"release. Set ``XINFERENCE_VERSION`` each time to select a specific release, "
-"including a downgrade. Without this variable, a previously pinned "
+"release. Set ``XINFERENCE_VERSION`` each time to select a specific release,"
+" including a downgrade. Without this variable, a previously pinned "
 "installation also updates to the latest stable release. If the selected "
-"version, Python, extras, and PyTorch backend are unchanged, the installer "
-"keeps the existing environment and does not restart a running service."
+"version, Python, extras, and PyTorch backend are unchanged and no new "
+"Xagent environment is needed, the installer keeps the existing environment "
+"without restarting a running service."
 msgstr ""
 "同じワンコマンドインストーラーを再実行すると、最新の安定版に更新されます。ダウングレードを含む特定のリリースを選ぶには、毎回 "
 "``XINFERENCE_VERSION`` "
 "を設定してください。この変数がなければ、以前にバージョンを固定したインストールも最新の安定版に更新されます。選択したバージョン、Python、追加依存関係、PyTorch"
-" バックエンドが変わらない場合、既存の環境を維持し、実行中のサービスを再起動しません。"
+" バックエンドが変わらず、新しい Xagent 環境も不要な場合は、実行中のサービスを再起動せずに既存の環境を維持します。"
+
+#: getting_started/installation.rst:52
+msgid ""
+"With the default ``XINFERENCE_START=1``, the installer restarts a running "
+"managed service to activate a replacement Xagent environment. For example, "
+"rerunning the installer with the new default ``xagent-ai>=0.9.1`` replaces "
+"an environment recorded under the old ``xagent-ai`` default, even if the "
+"installed Xagent version already meets the new requirement."
+msgstr ""
+"デフォルトの ``XINFERENCE_START=1`` では、インストーラーは新しい Xagent "
+"環境を有効にするため、実行中の管理対象サービスを再起動します。たとえば、新しいデフォルトの ``xagent-ai>=0.9.1`` "
+"でインストーラーを再実行すると、インストール済みの Xagent が新しい要件を満たしていても、従来のデフォルトの ``xagent-ai`` "
+"で記録された環境は置き換えられます。"
 
 #: getting_started/installation.rst:65
 msgid ""
@@ -799,17 +821,6 @@ msgstr "インストールと起動"
 msgid "Installation with pip"
 msgstr "pip によるインストール"
 
-#: ../../source/getting_started/installation.rst:6
-msgid ""
-"Xinference can be installed with the :ref:`one-command installer "
-"<one_line_install>` or :ref:`pip <pip_installation>`. Choose the installer "
-"for a managed tool environment, or pip to use an existing Python "
-"environment."
-msgstr ""
-"Xinference は :ref:`ワンコマンドインストーラー <one_line_install>` または :ref:`pip "
-"<pip_installation>` でインストールできます。管理されたツール環境を使う場合はインストーラーを、既存の Python 環境を使う場合は"
-" pip を選択してください。"
-
 #: ../glm53-doc-check/getting_started/installation.rst:176
 msgid "``glm-5``, ``glm-5.1``, ``glm-5.2``, ``glm-5.3``"
 msgstr "``glm-5``, ``glm-5.1``, ``glm-5.2``, ``glm-5.3``"
@@ -825,3 +836,69 @@ msgstr ""
 "v4.2.0 以降、管理者は Web UI から稼働中の環境をアップグレードできます。左下のバージョンをクリックして更新を確認し、 "
 "**インストールして更新** を選択します。コンポーネントの置き換え中も既存のモデルはサービスを継続します。要件とサポートされるデプロイ方法は"
 " :ref:`zero_downtime_upgrade` を参照してください。"
+
+#: ../../getting_started/installation.rst:29
+msgid ""
+"For releases with the AI Assistant, the installer installs ``xagent-"
+"ai>=0.9.1`` by default in a separate uv environment. Foreground startup and "
+"newly registered services start both components. The first setup on a clean "
+"data directory stores the generated administrator login in "
+"``assistant/admin.json`` under ``XINFERENCE_HOME``. For an existing "
+"administrator, set ``XINFERENCE_ASSISTANT_ADMIN_USERNAME`` and "
+"``XINFERENCE_ASSISTANT_ADMIN_PASSWORD`` when initializing the assistant. Set"
+" ``XINFERENCE_XAGENT_PACKAGE`` to pin a compatible Xagent version or use a "
+"candidate wheel. Set ``XINFERENCE_INSTALL_XAGENT=0`` to skip preparing "
+"Xagent."
+msgstr ""
+"AI アシスタント対応リリースでは、インストーラーはデフォルトで ``xagent-ai>=0.9.1`` を別の uv "
+"環境にインストールします。フォアグラウンド起動と新規サービスでは両方が起動します。初期管理者情報は ``XINFERENCE_HOME`` 内の "
+"``assistant/admin.json`` に保存されます。既存の管理者を使う場合は "
+"``XINFERENCE_ASSISTANT_ADMIN_USERNAME`` と "
+"``XINFERENCE_ASSISTANT_ADMIN_PASSWORD`` を指定します。``XINFERENCE_XAGENT_PACKAGE``"
+" で互換パッケージを選択できます。``XINFERENCE_INSTALL_XAGENT=0`` で準備を省略できます。"
+
+#: getting_started/installation.rst
+msgid ""
+"Choose the :ref:`one-command installer <one_line_install>`, :ref:`pip "
+"<pip_installation>`, or :ref:`Docker Compose <installation_docker_compose>`."
+msgstr ""
+":ref:`ワンコマンドインストーラー <one_line_install>`、 :ref:`pip <pip_installation>`、 "
+":ref:`Docker Compose <installation_docker_compose>` から選択できます。"
+
+#: getting_started/installation.rst
+msgid "Docker Compose deployment"
+msgstr "Docker Compose によるデプロイ"
+
+#: getting_started/installation.rst
+msgid ""
+"Starting with Xinference 5.0.0, we recommend Docker Compose with the AI "
+"Assistant for Docker deployments. This configuration starts Xinference and "
+"Xagent together."
+msgstr ""
+"Xinference 5.0.0 以降、Docker でデプロイする場合は AI アシスタントを含む Docker Compose "
+"構成を推奨します。この構成では Xinference と Xagent が一緒に起動します。"
+
+#: getting_started/installation.rst
+msgid ""
+"For CPU-only hosts, add ``-f docker-compose.cpu.yml`` before ``-f docker-"
+"compose.assistant.yml``. See :ref:`using_docker_compose` for prerequisites, "
+"the initial login, and remote access."
+msgstr ""
+"CPU のみのホストでは、 ``-f docker-compose.assistant.yml`` の前に ``-f docker-"
+"compose.cpu.yml`` を追加します。前提条件、初回ログイン、リモートアクセスについては "
+":ref:`using_docker_compose` を参照してください。"
+
+#: ../../source/getting_started/installation.rst:32
+msgid ""
+"When the installer starts the assistant, Xinference automatically launches a"
+" dedicated Qwen3.5 0.8B (Q4_K_M) model. The first launch downloads the model"
+" weights if they are not cached."
+msgstr ""
+"インストーラーがアシスタントを起動すると、Xinference は専用の Qwen3.5 "
+"0.8B（Q4_K_M）モデルを自動で読み込みます。初回起動時にキャッシュがなければ、モデルの重みをダウンロードします。"
+
+#: ../../source/getting_started/installation.rst:290
+msgid ""
+"Xinference automatically launches the dedicated Qwen3.5 0.8B (Q4_K_M) model "
+"when the assistant starts."
+msgstr "アシスタントの起動時に、Xinference は専用の Qwen3.5 0.8B（Q4_K_M）モデルを自動で読み込みます。"

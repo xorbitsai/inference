@@ -7,6 +7,7 @@ import request from '@/lib/request';
 import PageContainer from '@/components/ui/page-container';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
+import CloudModelApiLink from '@/components/ui/cloud-model-api-link';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { RadioGroup } from '@/components/ui/radio-group';
@@ -26,7 +27,6 @@ import CatalogRefresh from './catalog-refresh';
 import type { VirtualEnv } from '@/types/services';
 import type { CatalogModel, RouteModelType, RequestModelType } from './types';
 import {
-  getString,
   isRecord,
   normalizeModels,
   getLaunchModelEndpointType,
@@ -118,48 +118,14 @@ const LaunchModel = ({ routeType, initialCustomType }: LaunchModelProps) => {
 
       try {
         const endpointType = getLaunchModelEndpointType(nextType);
-        const url = isCustomRoute
-          ? `/v1/model_registrations/${endpointType}`
-          : `/v1/model_registrations/${endpointType}?detailed=true`;
-        const res = await request.get(url);
-        const modelList = Array.isArray(res) ? res.filter(isRecord) : [];
-        const filteredList = modelList.filter((item) =>
-          isCustomRoute ? item.is_builtin === false : item.is_builtin === true
+        const builtinFilter =
+          nextType === ModelType.Decision ? '' : `&is_builtin=${!isCustomRoute}`;
+        const res = await request.get(
+          `/v1/model_registrations/${endpointType}?detailed=true${builtinFilter}`
         );
-        // Setting `detailed=true` when fetching custom models avoids using Promise.all for details,
-        // but it's slow when there are too many LLM models.
-        // TODO: Add an `is_builtin` param to the backend `/v1/model_registrations/{modelType}` endpoint later.
-        // This will save us from fetching single model details one by one.
-        const modelsWithDetails = isCustomRoute
-          ? await Promise.all(
-              filteredList.map(async (item) => {
-                const modelName = getString(item, ['model_name']);
-
-                if (!modelName) {
-                  return item;
-                }
-
-                try {
-                  const detail = await request.get(
-                    `/v1/model_registrations/${endpointType}/${encodeURIComponent(modelName)}`
-                  );
-
-                  return isRecord(detail)
-                    ? {
-                        ...detail,
-                        ...item,
-                        model_name: modelName,
-                        is_builtin: false,
-                      }
-                    : item;
-                } catch {
-                  return item;
-                }
-              })
-            )
-          : filteredList;
+        const modelList = Array.isArray(res) ? res.filter(isRecord) : [];
         if (requestId === modelRequestIdRef.current) {
-          setModels(normalizeModels(modelsWithDetails));
+          setModels(normalizeModels(modelList));
         }
       } catch {
         if (requestId === modelRequestIdRef.current) {
@@ -379,7 +345,10 @@ const LaunchModel = ({ routeType, initialCustomType }: LaunchModelProps) => {
           </p>
         </div>
 
-        <div className="mt-5 flex items-center justify-end gap-3">
+        <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
+          {!isCustomRoute && (
+            <CloudModelApiLink modelType={requestType} modelName={model.model_name} />
+          )}
           <Button
             size="sm"
             onClick={(event) => {
@@ -397,8 +366,12 @@ const LaunchModel = ({ routeType, initialCustomType }: LaunchModelProps) => {
 
   return (
     <PageContainer title={t('menu.launchModel')}>
-      <Tabs value={routeType} onValueChange={onTabChange} className="w-full gap-6">
-        <div className="flex flex-col gap-3 border-b border-border/80 xl:flex-row xl:items-end xl:justify-between xl:gap-4">
+      <Tabs
+        value={routeType}
+        onValueChange={onTabChange}
+        className="w-full gap-6 [container-type:inline-size]"
+      >
+        <div className="flex flex-col gap-3 border-b border-border/80 [@container_(min-width:60rem)]:flex-row [@container_(min-width:60rem)]:items-end [@container_(min-width:60rem)]:justify-between [@container_(min-width:60rem)]:gap-4">
           <TabsList className="min-w-0 flex-1 justify-start bg-transparent p-0 h-auto rounded-none overflow-x-auto">
             <div className="flex space-x-4">
               {LAUNCH_MODEL_ROUTE_TABS.map((item) => (
@@ -439,8 +412,8 @@ const LaunchModel = ({ routeType, initialCustomType }: LaunchModelProps) => {
             </div>
           )}
 
-          <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-            <div className="relative w-full md:max-w-sm">
+          <div className="flex flex-col gap-3 [@container_(min-width:32rem)]:flex-row [@container_(min-width:32rem)]:items-center [@container_(min-width:32rem)]:justify-between">
+            <div className="relative w-full min-w-0 [@container_(min-width:32rem)]:max-w-sm">
               <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input
                 value={query}
@@ -449,7 +422,7 @@ const LaunchModel = ({ routeType, initialCustomType }: LaunchModelProps) => {
                 className="h-10 pl-9"
               />
             </div>
-            <div className="flex gap-3">
+            <div className="flex flex-wrap gap-3">
               {hasBrowserFavorites && (
                 <Button
                   variant="outline"
@@ -496,7 +469,7 @@ const LaunchModel = ({ routeType, initialCustomType }: LaunchModelProps) => {
               {t('runningModels.loadingModels')}
             </div>
           ) : visibleModels.length ? (
-            <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+            <div className="grid gap-5 [@container_(min-width:32rem)]:grid-cols-2 [@container_(min-width:57rem)]:grid-cols-3 [@container_(min-width:74rem)]:grid-cols-4">
               {visibleModels.map(renderModelCard)}
             </div>
           ) : (
@@ -526,6 +499,7 @@ const LaunchModel = ({ routeType, initialCustomType }: LaunchModelProps) => {
         modelType={requestType}
         gpuAvailable={gpuAvailable}
         allowDownloadOnly={!isCustomRoute}
+        allowCloudApi={!isCustomRoute}
         onCacheCompleted={() => fetchModels(requestType)}
         onOpenChange={(open) => !open && setSelectedModel(undefined)}
       />

@@ -9,7 +9,7 @@ import type { Root } from 'react-dom/client';
 import type { FormInstance } from '@/types/form';
 import type { DownloadProgressFile } from '@/types/services';
 import type { Locale } from '@/types/common';
-import type { CatalogModel } from '../types';
+import type { CatalogModel, RequestModelType } from '../types';
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost' });
 Object.assign(globalThis, {
@@ -117,15 +117,20 @@ async function tick() {
   });
 }
 
-async function renderDialog(visibleModel: CatalogModel | null = model, locale: Locale = 'en') {
+async function renderDialog(
+  visibleModel: CatalogModel | null = model,
+  locale: Locale = 'en',
+  modelType: RequestModelType = ModelType.LLM,
+  authenticated = false
+) {
   localStorage.setItem('app_locale', locale);
   await act(async () => {
     root.render(
-      <GlobalProvider initClusterAuth={{ auth: false }}>
+      <GlobalProvider key={String(authenticated)} initClusterAuth={{ auth: authenticated }}>
         <I18nProvider key={locale} initialLocale={locale}>
           <LaunchDialog
             model={visibleModel ?? undefined}
-            modelType={ModelType.LLM}
+            modelType={modelType}
             gpuAvailable={1}
             onOpenChange={(open) => {
               closed = !open;
@@ -257,6 +262,41 @@ afterEach(async () => {
   globalThis.clearInterval = originalClearInterval;
   Date.now = originalDateNow;
 });
+
+for (const [uid, instancePath, query] of [
+  ['qwen3.5#1', '/v1/models/qwen3.5%231', ''],
+  ['team/qwen3.5#1', '/v1/model-instances', '?model_uid=team%2Fqwen3.5%231'],
+]) {
+  it(`uses the submitted UID ${uid} for launch polling and cancellation`, async () => {
+    const paths: string[] = [];
+    let submittedUid: string | undefined;
+    const get = request.get;
+    const post = request.post;
+    request.get = ((url, ...args) => {
+      if (url.startsWith(instancePath)) paths.push(url);
+      return get(url, ...args);
+    }) as typeof request.get;
+    request.post = ((url, ...args) => {
+      if (url === '/v1/models') submittedUid = (args[0] as { model_uid?: string }).model_uid;
+      if (url.split('?')[0].endsWith('/cancel')) paths.push(url);
+      return post(url, ...args);
+    }) as typeof request.post;
+
+    await act(async () => form.setFieldsValue({ model_uid: uid }));
+    await deploy();
+    assert.equal(submittedUid, uid);
+    await act(async () => form.setFieldsValue({ model_uid: 'edited-after-submit' }));
+    assert.equal(form.getFieldValue('model_uid'), 'edited-after-submit');
+    await tick();
+    await stop();
+
+    assert.deepEqual(paths, [
+      `${instancePath}/progress${query}`,
+      `${instancePath}/replicas${query}`,
+      `${instancePath}/cancel${query}`,
+    ]);
+  });
+}
 
 it('shows replica progress without an overall launch bar', async () => {
   await act(async () => {
@@ -705,5 +745,263 @@ for (const locale of ['en', 'zh', 'zh-TW', 'ja', 'ko'] as const) {
       document.body.textContent!.includes(labels.launchElapsed.replace('{{seconds}}', '0'))
     );
     assert.doesNotMatch(document.body.textContent!, /launchModel\.launch/);
+  });
+}
+
+for (const transition of ['replacement', 'same-user-login', 'rotation'] as const) {
+  it(
+    'keeps a dispatched launch completion with its originating account: ' + transition,
+    async () => {
+      const token = (id: number) =>
+        'header.' +
+        Buffer.from(JSON.stringify({ user_id: id, sub: 'user-' + id, scopes: ['admin'] })).toString(
+          'base64url'
+        ) +
+        '.signature';
+      window.localStorage.setItem('token', token(1));
+      window.localStorage.setItem('xinference_auth_session', 'launch-A');
+      await renderDialog(model, 'en', ModelType.LLM, true);
+      const history = require('./launch-history') as typeof import('./launch-history');
+      const keyA = history.getLaunchHistoryContext(true).storageKey!;
+      const rows: Record<string, unknown>[] = [];
+      const get = request.get;
+      request.get = ((url: string, config?: import('axios').AxiosRequestConfig) =>
+        url === '/v1/launch_history'
+          ? Promise.resolve(rows)
+          : get(url, config)) as typeof request.get;
+      const writes: { url: string; bearer: unknown; owner?: string }[] = [];
+      request.post = <T,>(
+        url: string,
+        data?: unknown,
+        config?: import('axios').AxiosRequestConfig
+      ) =>
+        originalPost<T>(url, data, {
+          ...config,
+          adapter: async (config) => {
+            if (url === '/v1/models') {
+              writes.push({
+                url,
+                bearer: config.headers.Authorization,
+                owner: config._auth?.session,
+              });
+              const response = await new Promise<{ model_uid: string }>((resolve) => {
+                resolveLaunch = resolve;
+              });
+              return { config, data: response, status: 200, statusText: 'OK', headers: {} };
+            }
+            writes.push({
+              url,
+              bearer: config.headers.Authorization,
+              owner: config._auth?.session,
+            });
+            if (url === '/v1/launch_history')
+              rows.push({
+                ...JSON.parse(config.data),
+                created_by: 'user-1',
+                updated_at: Date.now(),
+                is_owner: true,
+              });
+            return { config, data: {}, status: 200, statusText: 'OK', headers: {} };
+          },
+        });
+      await deploy();
+      assert.equal(writes[0]?.url, '/v1/models');
+      assert.equal(writes[0]?.owner, 'launch-A');
+      window.localStorage.setItem(
+        'token',
+        transition === 'replacement' ? token(2) : token(1) + '-rotated'
+      );
+      if (transition !== 'rotation')
+        window.localStorage.setItem('xinference_auth_session', 'replacement-session');
+      const currentKey = history.getLaunchHistoryContext(true).storageKey!;
+      const before = window.localStorage.getItem(currentKey);
+      await act(async () => resolveLaunch({ model_uid: 'demo' }));
+      if (transition === 'rotation') {
+        assert.ok(writes.some((item) => item.url === '/v1/launch_history'));
+        assert.ok(window.localStorage.getItem(keyA)?.includes('demo'));
+        for (const item of writes.slice(1)) {
+          assert.equal(item.bearer, 'Bearer ' + token(1) + '-rotated');
+          assert.equal(item.owner, 'launch-A');
+        }
+        assert.deepEqual(navigations, ['/running-model']);
+      } else {
+        assert.deepEqual(
+          writes.map((item) => item.url),
+          ['/v1/models']
+        );
+        assert.equal(
+          window.localStorage.getItem(currentKey),
+          before,
+          'replacement cache must remain unchanged'
+        );
+        assert.deepEqual(navigations, []);
+      }
+    }
+  );
+}
+
+it('shows the full reason when a Decision engine is unavailable', async () => {
+  const get = request.get;
+  const reason = 'The mlx-decision backend requires Python 3.12 or newer.';
+  request.get = (async (url: string) => {
+    if (url.startsWith('/v1/engines/decision/')) {
+      return { MLX: reason };
+    }
+    return get(url);
+  }) as typeof request.get;
+  await renderDialog(
+    { ...model, model_name: 'd3-nano', abilities: ['decision'] },
+    'en',
+    ModelType.Decision
+  );
+  const label = Array.from(document.querySelectorAll('label')).find((node) =>
+    node.textContent?.startsWith('Model Engine')
+  );
+  const trigger = label?.parentElement?.querySelector<HTMLElement>('.h-9');
+  assert.ok(trigger);
+  await act(async () => trigger.click());
+  const option = document.querySelector<HTMLButtonElement>('[data-slot="select-option"]');
+  assert.ok(option?.disabled);
+  assert.equal(option.querySelector('span.font-medium')?.textContent, 'MLX');
+  assert.equal(option.querySelector('.whitespace-normal')?.textContent, reason);
+});
+
+it('launches a Decision checkpoint with the selected quantization', async () => {
+  const get = request.get;
+  const post = request.post;
+  let payload: Record<string, unknown> | undefined;
+  request.get = (async (url: string) => {
+    if (url.startsWith('/v1/engines/decision/')) {
+      return {
+        vLLM: [
+          { model_format: 'pytorch', model_size_in_billions: 0.6, quantizations: ['none'] },
+          { model_format: 'pytorch', model_size_in_billions: 0.6, quantizations: ['fp8-online'] },
+        ],
+      };
+    }
+    return get(url);
+  }) as typeof request.get;
+  request.post = ((url: string, data: Record<string, unknown>) => {
+    if (url === '/v1/models') payload = data;
+    return post(url, data);
+  }) as typeof request.post;
+  await renderDialog(
+    { ...model, model_name: 'd3-edge', abilities: ['decision'] },
+    'en',
+    ModelType.Decision
+  );
+  await act(async () => form.setFieldValue('model_engine', 'vLLM'));
+  assert.equal(form.getFieldValue('model_format'), 'pytorch');
+  assert.equal(form.getFieldValue('quantization'), 'none');
+  const field = Array.from(document.querySelectorAll('label')).find((label) =>
+    label.textContent?.startsWith('Quantization')
+  );
+  const trigger = field?.parentElement?.querySelector<HTMLElement>('.h-9');
+  assert.ok(trigger, 'Decision launch must show a quantization selector');
+  await act(async () => trigger.click());
+  const fp8 = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('[data-slot="select-option"]')
+  ).find((option) => option.textContent === 'fp8-online');
+  assert.ok(fp8);
+  await act(async () => fp8.click());
+  await act(async () =>
+    document
+      .querySelector('form')!
+      .dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }))
+  );
+  assert.equal(payload?.model_type, 'decision');
+  assert.equal(payload?.model_format, 'pytorch');
+  assert.equal(payload?.quantization, 'fp8-online');
+});
+
+it('uses the available hub when the selected Decision quantization has a single source', async () => {
+  const get = request.get;
+  request.get = (async (url: string) => {
+    if (url.startsWith('/v1/engines/decision/')) {
+      return {
+        vLLM: [{ model_format: 'pytorch', quantizations: ['none'] }],
+        'llama.cpp': [{ model_format: 'gguf', quantizations: ['Q4_K_M'] }],
+      };
+    }
+    return get(url);
+  }) as typeof request.get;
+  await renderDialog(
+    {
+      ...model,
+      model_name: 'clef-flash',
+      abilities: ['decision'],
+      download_hubs: ['modelscope', 'huggingface'],
+      modelSpecs: [
+        {
+          model_format: 'pytorch',
+          model_size_in_billions: 9,
+          model_uri: '',
+          quantization: 'none',
+          engines: ['vLLM'],
+          model_hub: 'modelscope',
+        },
+        {
+          model_format: 'gguf',
+          model_size_in_billions: 9,
+          model_uri: '',
+          quantization: 'Q4_K_M',
+          engines: ['llama.cpp'],
+          model_hub: 'huggingface',
+        },
+      ],
+    },
+    'en',
+    ModelType.Decision
+  );
+  await act(async () => form.setFieldValue('model_engine', 'vLLM'));
+  assert.equal(form.getFieldValue('download_hub'), 'modelscope');
+  await act(async () => form.setFieldValue('model_engine', 'llama.cpp'));
+  assert.equal(form.getFieldValue('model_format'), 'gguf');
+  assert.equal(form.getFieldValue('quantization'), 'Q4_K_M');
+  assert.equal(form.getFieldValue('download_hub'), 'huggingface');
+});
+
+for (const cachedHub of ['huggingface', 'modelscope']) {
+  it(`shows the native image cache badge for ${cachedHub} and auto`, async () => {
+    const get = request.get;
+    const modelName = 'MiniMax-H3-Image';
+    request.get = (async (url: string) => {
+      if (url === `/v1/engines/image/${modelName}`) {
+        return { SGLang: [{ model_format: 'diffusers', quantizations: ['none'] }] };
+      }
+      return get(url);
+    }) as typeof request.get;
+    const modelSpecs = [
+      ['huggingface', 'main'],
+      ['modelscope', 'master'],
+    ].map(([hub, revision]) => ({
+      model_engine: 'SGLang',
+      model_format: 'diffusers',
+      model_size_in_billions: '',
+      model_uri: '',
+      model_hub: hub,
+      model_revision: revision,
+      cache_name: `${modelName}-sglang--${hub}--${revision}`,
+      cache_status: hub === cachedHub,
+    }));
+    await renderDialog(
+      { ...model, model_name: modelName, abilities: ['text2image'], modelSpecs },
+      'en',
+      ModelType.Image
+    );
+    const label = Array.from(document.querySelectorAll('label')).find((item) =>
+      item.textContent?.startsWith('Model Engine')
+    );
+    const trigger = label?.parentElement?.querySelector<HTMLElement>('.h-9');
+    assert.ok(trigger);
+    await act(async () => trigger.click());
+    for (const hub of ['huggingface', 'modelscope', 'auto']) {
+      await act(async () => form.setFieldValue('download_hub', hub));
+      const option = Array.from(document.querySelectorAll('[data-slot="select-option"]')).find(
+        (item) => item.textContent?.startsWith('SGLang')
+      );
+      assert.ok(option);
+      assert.equal(option.textContent?.includes('Cached'), hub === cachedHub || hub === 'auto');
+    }
   });
 }

@@ -12,9 +12,127 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""MiniMax-H3-Image through the Diffusers modular pipeline."""
+"""MiniMax-H3-Image checkpoint variants and modular Diffusers pipeline."""
+
+import os
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal, Optional, Tuple
+from urllib.parse import quote
 
 from .modular import ModularDiffusionModel
+
+if TYPE_CHECKING:
+    from .core import ImageModelFamilyV2
+
+
+MINIMAX_H3_IMAGE_NAME = "MiniMax-H3-Image"
+MINIMAX_H3_IMAGE_NATIVE_CACHE_ENGINES = {
+    f"{MINIMAX_H3_IMAGE_NAME}-vllm": "vLLM",
+    f"{MINIMAX_H3_IMAGE_NAME}-sglang": "SGLang",
+}
+
+
+def get_native_cache_name(model_spec: "ImageModelFamilyV2", cache_name: str) -> str:
+    revision = quote(model_spec.model_revision, safe="").replace(".", "%2E")
+    return f"{cache_name}--{model_spec.model_hub}--{revision}"
+
+
+def parse_native_cache_version(
+    model_version: str,
+) -> Optional[Tuple[str, Optional[Literal["huggingface", "modelscope"]]]]:
+    parts = model_version.split("--", 2)
+    engine = MINIMAX_H3_IMAGE_NATIVE_CACHE_ENGINES.get(parts[0])
+    if engine is None:
+        return None
+    if len(parts) == 1:
+        return engine, None
+    if len(parts) == 3 and parts[2]:
+        if parts[1] == "huggingface":
+            return engine, "huggingface"
+        if parts[1] == "modelscope":
+            return engine, "modelscope"
+    return None
+
+
+def _native_snapshot_matches(legacy: Path, snapshot: Path) -> bool:
+    # The same model index may appear in multiple revisions. Verify all links
+    # so a different revision's weights cannot match through its index alone.
+    for path in legacy.rglob("*"):
+        if path.is_dir():
+            continue
+        cached_file = snapshot / path.relative_to(legacy)
+        if not cached_file.is_file() or path.resolve() != cached_file.resolve():
+            return False
+    return True
+
+
+def legacy_native_cache_matches(
+    model_spec: "ImageModelFamilyV2", cache_dir: str
+) -> bool:
+    """Check whether an old link tree points into the selected hub cache."""
+    legacy = Path(cache_dir)
+    if not (legacy / "model_index.json").is_file():
+        return False
+    if model_spec.model_hub == "huggingface":
+        from huggingface_hub import try_to_load_from_cache
+
+        cached_index = try_to_load_from_cache(
+            model_spec.model_id, "model_index.json", revision=model_spec.model_revision
+        )
+        return isinstance(cached_index, str) and _native_snapshot_matches(
+            legacy, Path(cached_index).parent
+        )
+
+    root = os.environ.get("MODELSCOPE_CACHE") or None
+    if root:
+        # The SDK prefers flat caches when both layouts exist. Preserve links
+        # that already point into the requested revision's snapshot.
+        snapshot = (
+            Path(root)
+            / "models"
+            / model_spec.model_id.replace("/", "--")
+            / "snapshots"
+            / model_spec.model_revision
+        )
+        if _native_snapshot_matches(legacy, snapshot):
+            return True
+
+    from modelscope.hub.errors import CacheNotFound
+    from modelscope.hub.snapshot_download import snapshot_download
+
+    try:
+        cached_snapshot = snapshot_download(
+            model_spec.model_id,
+            revision=model_spec.model_revision,
+            cache_dir=root,
+            local_files_only=True,
+        )
+    except CacheNotFound:
+        return False
+    return _native_snapshot_matches(legacy, Path(cached_snapshot))
+
+
+def prepare_native_model_spec(
+    model_spec: "ImageModelFamilyV2", cache_name: str, *, legacy: bool = False
+) -> "ImageModelFamilyV2":
+    """Use an engine- and source-specific link tree for the native hub snapshot."""
+    model_spec = model_spec.copy(deep=True)
+    model_spec.cache_name = (
+        cache_name if legacy else get_native_cache_name(model_spec, cache_name)
+    )
+    model_spec.cache_config = {
+        **(model_spec.cache_config or {}),
+        "allow_patterns": [
+            "model_index.json",
+            "pdd_*",
+            "transformer/*",
+            "text_encoder/*",
+            "tokenizer/*",
+            "processor/*",
+            "vae/*",
+        ],
+    }
+    return model_spec
 
 
 class MiniMaxH3ImageModel(ModularDiffusionModel):

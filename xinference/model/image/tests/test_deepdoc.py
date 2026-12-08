@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# CI: linux
 import importlib.util
 import io
 
@@ -64,8 +65,8 @@ def test_deepdoc_uses_standard_device_scheduling():
 @pytest.mark.parametrize(
     ("has_cuda", "expected", "unexpected"),
     [
-        (True, "deepdoc-lib[gpu]~=0.2.2", "deepdoc-lib~=0.2.2"),
-        (False, "deepdoc-lib~=0.2.2", "deepdoc-lib[gpu]~=0.2.2"),
+        (True, "deepdoc-lib[gpu]~=0.2.6", "deepdoc-lib~=0.2.6"),
+        (False, "deepdoc-lib~=0.2.6", "deepdoc-lib[gpu]~=0.2.6"),
     ],
 )
 def test_deepdoc_virtualenv_selects_runtime_package(
@@ -108,8 +109,8 @@ def test_deepdoc_gpu_repairs_onnxruntime_namespace(monkeypatch):
         manager,
         VirtualEnvSettings(
             packages=[
-                "deepdoc-lib[gpu]~=0.2.2 ; has_cuda",
-                "deepdoc-lib~=0.2.2 ; not has_cuda",
+                "deepdoc-lib[gpu]~=0.2.6 ; has_cuda",
+                "deepdoc-lib~=0.2.6 ; not has_cuda",
                 "transformers<5",
             ],
             inherit_pip_config=False,
@@ -120,8 +121,8 @@ def test_deepdoc_gpu_repairs_onnxruntime_namespace(monkeypatch):
     )
 
     assert uninstall.call_args_list == [
-        call(manager, "onnxruntime"),
-        call(manager, "onnxruntime-gpu"),
+        call(manager, "onnxruntime", None),
+        call(manager, "onnxruntime-gpu", None),
     ]
     assert manager.install_packages.call_args_list[-1].args == (
         ["onnxruntime-gpu>=1.19.2"],

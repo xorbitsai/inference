@@ -179,6 +179,7 @@ def prepare_runtime(config: dict, *, engine_version: str = TRT_PRIVATE_VERSION) 
             f"TRT-LLM tensor parallelism requires tensorrt-llm{TRT_PARALLEL_RANGE}; "
             "older versions require TP=PP=CP=1"
         )
+    # The adapter's MPI path only covers tensor-parallel replicas.
     for name in ("pipeline_parallel_size", "context_parallel_size"):
         if type(config.get(name, 1)) is not int or config.get(name, 1) != 1:
             raise ValueError("The TRT-LLM adapter currently requires PP=CP=1")

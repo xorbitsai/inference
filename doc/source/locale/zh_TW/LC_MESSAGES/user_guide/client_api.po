@@ -358,6 +358,12 @@ msgstr ""
 msgid "Xinference now checks client-supplied ``request_id`` values for all engines, including requests without ``priority``. IDs must be unique among active requests on a replica. After an abort, the ID is blocked for 30 seconds by default; use a fresh ID for retries, or configure ``block_duration`` in the abort request."
 msgstr "Xinference 現在會為所有引擎檢查用戶端傳入的 ``request_id``，包括未提供 ``priority`` 的請求。同一副本上的作用中請求必須使用唯一 ID。中止請求後，該 ID 預設封鎖 30 秒；重試時請使用新 ID，或透過中止請求中的 ``block_duration`` 設定封鎖時間。"
 
+msgid "Image requests under ``/v1/images`` (generations, variations, inpainting, edits, OCR and document analysis), the ``/sdapi/v1`` image routes, and video, world and mesh generation also return HTTP 409 when the ``request_id`` conflicts, as chat and completion requests do. If the earlier request is still running, retry with a fresh ID or after it finishes; after an abort, retry with a fresh ID or once the ``block_duration`` block expires. A streaming image edit that a replica rejects after the SSE response has started keeps its HTTP 200 status; the stream ends with an ``error`` event whose ``type`` is ``request_id_conflict`` and whose ``error`` holds the conflict message."
+msgstr "``/v1/images`` 下的圖像請求（生成、變體、局部重繪、編輯、OCR 和文件分析）、``/sdapi/v1`` 圖像介面以及影片、世界和網格生成在 ``request_id`` 衝突時同樣傳回 HTTP 409，與聊天和補全請求一致。如果先前的請求仍在執行，請使用新 ID 重試，或等其完成後再重試；中止請求後，請使用新 ID 重試，或等 ``block_duration`` 設定的封鎖結束後再重試。串流圖像編輯如果在 SSE 回應開始後才被副本拒絕，HTTP 狀態仍為 200；資料流會以一個 ``error`` 事件結束，其 ``type`` 為 ``request_id_conflict``，``error`` 欄位為衝突訊息。"
+
+msgid "The abort request body is optional, and so is ``block_duration`` in it: without either, the ID is blocked for the default 30 seconds. A body must be a JSON object, and ``block_duration``, when present, must be a number of seconds; otherwise the abort returns HTTP 400 and the request keeps running."
+msgstr "中止請求的請求本文是選用的，其中的 ``block_duration`` 也可以省略：兩者都不提供時，該 ID 依預設值封鎖 30 秒。請求本文必須是 JSON 物件；提供 ``block_duration`` 時，它必須是表示秒數的數字；否則中止請求傳回 HTTP 400，原請求繼續執行。"
+
 #: user_guide/client_api.rst:10
 msgid "Loaded context length"
 msgstr "已載入模型的上下文長度"
@@ -412,3 +418,9 @@ msgstr ""
 "針對使用 vLLM Xavier 混合 GPU 或分層連接器的文字提示，Xinference 可用提示詞元和 ``cache_salt`` 比對仍駐留於"
 " GPU 的前綴。較長的前綴可讓多處理一個請求的副本獲得優先。其他配接器在快取資訊不可用時依照負載和親和選擇。明確指定非零的 ``priority`` "
 "時，首選副本可用且仍有空間便維持工作階段親和。"
+
+msgid "Inline PDF attachments"
+msgstr "內嵌 PDF 附件"
+
+msgid "For vision-capable models, Chat Completions accepts Base64 PDF data in a user message's ``file.file_data``. Xinference renders up to 20 PDF pages per request as images, subject to the model's image limits. Install ``xinference[image]`` to enable PDF rendering."
+msgstr "對於支援視覺輸入的模型，Chat Completions 接受使用者訊息中 ``file.file_data`` 欄位內的 Base64 PDF 資料。Xinference 每個請求最多將 20 頁 PDF 轉譯成圖片，並遵循模型的圖片輸入限制。安裝 ``xinference[image]`` 即可啟用 PDF 轉譯。"

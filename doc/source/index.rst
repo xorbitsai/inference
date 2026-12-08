@@ -11,6 +11,7 @@ Welcome to Xinference!
    getting_started/index
    models/index
    user_guide/index
+   Enterprise <enterprise>
    reference/index
    development/index
 
@@ -20,10 +21,11 @@ of a wide array of AI models. With Xinference, you're empowered to run inference
 embedding models, and multimodal models either in the cloud or on your own premises, and create robust
 AI-driven applications.   
 
-**Xinference Enterprise** is the commercial edition for teams running models in production.
-Deploy it in your own cloud or data centre, or choose a managed dedicated deployment with
-**Xinference Cloud**. The hosted **Model API** gives you access to supported models through an
-OpenAI-compatible API without managing inference infrastructure. Learn more at `xinference.co <https://xinference.co>`_.
+For self-hosted team operations, explore :ref:`Xinference Enterprise <enterprise>`.
+For hosted inference, the Xinference team operates the `Model API <https://cloud.xinference.co/en/hosted-models>`_
+in Australia. `Tuas AI <https://tuas.ai>`_ operates and manages a separate service in Singapore,
+powered by Xinference. See :ref:`Enterprise and hosted services <enterprise>` for the core
+edition differences, managed dedicated deployments, and service options.
 
 Developing Real-world AI Applications with Xinference
 -----------------------------------------------------
@@ -115,6 +117,38 @@ Developing Real-world AI Applications with Xinference
     model = client.get_model("MODEL_UID")
 
     model.text_to_video("")
+
+
+  .. code-tab:: python Decision
+
+    from xinference.client import Client
+
+    client = Client("http://localhost:9997")
+    model = client.get_model("MODEL_UID")
+
+    answer = model.decide(
+        state="I was charged twice for my order.",
+        questions={
+            "team": {
+                "type": "choice",
+                "instructions": "Which team should handle the ticket?",
+                "criteria": {
+                    "billing": "Payments and refunds",
+                    "shipping": "Delivery issues",
+                },
+            },
+        },
+    )
+    print(answer)
+
+  .. code-tab:: python 3D
+
+    from xinference.client import Client
+
+    client = Client("http://localhost:9997")
+    model = client.get_model("MODEL_UID")
+
+    model.image_to_mesh("reference.png", output_path="mesh.glb")
 
 
 Getting Started
@@ -212,6 +246,21 @@ Explore the API
       :link-type: ref
 
       Learn how to generate video with Xinference.
+
+.. grid:: 2
+
+    .. grid-item-card::  Decision
+      :link: decision_models
+      :link-type: ref
+
+      Learn how to make decisions from text or images.
+
+    .. grid-item-card::  3D Model Generation
+      :link: 3d
+      :link-type: ref
+
+      Generate a GLB mesh from a reference image.
+
 
 .. grid:: 2
 

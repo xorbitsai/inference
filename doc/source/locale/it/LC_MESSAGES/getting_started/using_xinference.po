@@ -686,3 +686,118 @@ msgstr ""
 "protegge le porte degli attori; una chiave assente o vuota lascia il "
 "trasporto senza autenticazione. Limitare l’accesso a tali porte ai peer "
 "attendibili del cluster tramite i controlli di rete della distribuzione."
+
+#: ../../getting_started/using_xinference.rst:418
+msgid "Start with the Local Assistant"
+msgstr "Avviare con l’assistente locale"
+
+#: ../../getting_started/using_xinference.rst:418
+msgid "Install an assistant-compatible Xagent build with its bundled web UI and make the ``xagent`` executable available on ``PATH``. The following command starts both services."
+msgstr "Installa una versione di Xagent compatibile con l’assistente che includa l’interfaccia web e rendi disponibile l’eseguibile ``xagent`` in ``PATH``. Il comando seguente avvia entrambi i servizi."
+
+#: ../../getting_started/using_xinference.rst:418
+msgid "On first use, enter the Xinference administrator credentials in the terminal. For unattended setup, set ``XINFERENCE_ASSISTANT_ADMIN_USERNAME`` and ``XINFERENCE_ASSISTANT_ADMIN_PASSWORD``. The launcher loads the assistant model and configures the Xagent Agent. Open the assistant from the Xinference console when it is ready. Restarting reuses the saved resources."
+msgstr "Al primo utilizzo, immetti nel terminale le credenziali di amministratore di Xinference. Per una configurazione automatica, imposta ``XINFERENCE_ASSISTANT_ADMIN_USERNAME`` e ``XINFERENCE_ASSISTANT_ADMIN_PASSWORD``. Il programma di avvio carica il modello dell’assistente e configura l’agente Xagent. Apri l’assistente dalla console di Xinference quando è pronto. Al riavvio vengono riutilizzate le risorse salvate."
+
+#: ../../getting_started/using_xinference.rst:418
+msgid "Use ``--assistant-config`` with a YAML file to override the ``model`` launch parameters, ``xagent_executable``, or ``xagent_port``."
+msgstr "Usa ``--assistant-config`` con un file YAML per modificare i parametri di avvio in ``model``, ``xagent_executable`` o ``xagent_port``."
+
+#: ../../getting_started/using_xinference.rst:448
+msgid "To provision an existing Xagent, set ``xagent_url`` in the YAML file. Configure its ``XAGENT_XINFERENCE_WIDGET_BINDING_FILE`` to read ``assistant/binding.json`` in ``XINFERENCE_HOME``, and set ``XAGENT_XINFERENCE_WIDGET_MCP_URL`` to the Xinference ``/v1/assistant/mcp`` URL. Set the same secret in ``XAGENT_XINFERENCE_WIDGET_SHARED_SECRET`` on Xagent and ``XINFERENCE_ASSISTANT_SHARED_SECRET`` on Xinference. If Xinference uses a private address, allow its origin and IP in Xagent's model and MCP private endpoint settings."
+msgstr "Per configurare un’istanza Xagent esistente, imposta ``xagent_url`` nel file YAML. Configura ``XAGENT_XINFERENCE_WIDGET_BINDING_FILE`` per leggere ``assistant/binding.json`` in ``XINFERENCE_HOME`` e imposta ``XAGENT_XINFERENCE_WIDGET_MCP_URL`` sull’URL ``/v1/assistant/mcp`` di Xinference. Imposta lo stesso segreto in ``XAGENT_XINFERENCE_WIDGET_SHARED_SECRET`` su Xagent e in ``XINFERENCE_ASSISTANT_SHARED_SECRET`` su Xinference. Se Xinference usa un indirizzo privato, autorizza la sua origine e il suo indirizzo IP nelle impostazioni di Xagent per gli endpoint privati dei modelli e di MCP."
+
+#: ../../source/getting_started/using_xinference.rst:455
+msgid "Set Up the Assistant on Existing Services"
+msgstr "Configurare l’assistente su servizi esistenti"
+
+#: ../../source/getting_started/using_xinference.rst:457
+msgid ""
+"For an existing local or distributed Xinference cluster and Xagent "
+"deployment, initialize both administrator accounts first. Configure the "
+"Xinference API and Xagent with the same secret as described in "
+":doc:`environments`. Set ``XINFERENCE_ASSISTANT_BINDING_FILE`` and "
+"``XAGENT_XINFERENCE_WIDGET_BINDING_FILE`` on the respective services. Both "
+"services must be able to read the binding file written by the setup command. "
+"Share its directory when using separate containers or hosts."
+msgstr ""
+"Per usare un cluster Xinference locale o distribuito e un’installazione "
+"Xagent esistenti, inizializzare prima entrambi gli account amministratore. "
+"Configurare l’API di Xinference e Xagent con lo stesso segreto secondo "
+":doc:`environments`. Impostare ``XINFERENCE_ASSISTANT_BINDING_FILE`` e "
+"``XAGENT_XINFERENCE_WIDGET_BINDING_FILE`` sui rispettivi servizi. Entrambi i "
+"servizi devono poter leggere il file di associazione scritto dal comando di "
+"configurazione. Condividere la relativa directory se i servizi vengono "
+"eseguiti in container o su host distinti."
+
+#: ../../source/getting_started/using_xinference.rst:470
+msgid ""
+"The command configures the model, Agent, and Widget binding and then exits. "
+"Use ``--config`` to provide the same model settings as the local launcher. "
+"Set ``model.worker_ip`` to select a Worker, ``xinference_url`` for the "
+"address Xagent uses to reach Xinference, and ``xagent_widget_url`` when the "
+"Widget has its own public address. Run setup again with the same binding file"
+" and endpoints to reuse the resources."
+msgstr ""
+"Il comando configura il modello, l’agente e l’associazione del widget, quindi"
+" termina. Usare ``--config`` per specificare le stesse impostazioni del "
+"modello disponibili all’avvio locale. Impostare ``model.worker_ip`` per "
+"selezionare un worker, ``xinference_url`` per l’indirizzo a cui Xagent "
+"raggiunge Xinference e ``xagent_widget_url`` quando il widget ha un proprio "
+"indirizzo pubblico. Eseguire di nuovo setup con lo stesso file di "
+"associazione e gli stessi endpoint per riutilizzare le risorse."
+
+#: getting_started/using_xinference.rst:477
+msgid "After setup, open **System Settings > AI Assistant** as an administrator. The default model is Qwen3.5 0.8B (Q4_K_M). You can also select a running language model that supports tool calling. After Xinference switches to that instance, Xinference stops the dedicated model and pauses its autostart. Switch back to the default to start the dedicated model again. If a reused instance is no longer running, the assistant reports it as unavailable."
+msgstr "Dopo la configurazione, apri **Impostazioni di sistema > Assistente IA** come amministratore. Il modello predefinito è Qwen3.5 0.8B (Q4_K_M). Puoi anche selezionare un modello linguistico già in esecuzione che supporti le chiamate agli strumenti. Quando Xinference passa a quell’istanza, Xinference arresta il modello dedicato e ne sospende l’avvio automatico. Torna al modello predefinito per avviare di nuovo il modello dedicato. Se l’istanza riutilizzata si arresta, l’assistente la indica come non disponibile."
+
+#: ../../getting_started/using_xinference.rst:484
+msgid "Xagent uses the same model endpoint when Xinference switches instances. Set ``model_alias`` in the assistant YAML to change its model ID. ``context_window`` sets the context exposed to Xagent and defaults to the dedicated model's runtime context. A reused instance must support that context per request."
+msgstr "Xagent usa lo stesso endpoint del modello quando Xinference cambia istanza. Imposta ``model_alias`` nel YAML dell’assistente per modificare l’ID. ``context_window`` imposta il contesto esposto a Xagent e usa per impostazione predefinita il contesto a runtime del modello dedicato. L’istanza riutilizzata deve supportare questo contesto per richiesta."
+
+#: getting_started/using_xinference.rst:498
+msgid "If assistant setup or model selection reports an older serving process after a zero-downtime upgrade, relaunch that model with the current Xinference version."
+msgstr "Se la configurazione dell’assistente o la selezione del modello segnala un processo del modello con una versione precedente dopo un aggiornamento senza interruzioni, riavvia quel modello con la versione corrente di Xinference."
+
+#: ../../source/getting_started/using_xinference.rst:492
+msgid ""
+"For a regular Xinference startup with advanced authentication, an "
+"administrator can set up the assistant in **System Settings > AI "
+"Assistant**. Run a version of Xagent that supports automatic assistant "
+"setup. If no language model with tool calling is running, click **Load "
+"default model** to launch and select Qwen3.5 0.8B (Q4_K_M). If a compatible "
+"model is already running, select it from the list. Enter the service URLs "
+"and Xagent administrator credentials, then enable the assistant. Xinference "
+"uses the Xagent API to configure the Agent, MCP connector, and signed "
+"Widget. If Xagent has no administrator, Xinference initializes the account "
+"with the submitted credentials. The Xinference URL must be reachable under "
+"Xagent's network policy."
+msgstr ""
+"Dopo un avvio normale di Xinference con l’autenticazione avanzata, un "
+"amministratore può configurare l’assistente in **Impostazioni di sistema > "
+"Assistente IA**. Usa una versione di Xagent che supporti la configurazione "
+"automatica dell’assistente. Se non è in esecuzione un modello linguistico "
+"con chiamate agli strumenti, fai clic su **Load default model** per avviare "
+"e selezionare Qwen3.5 0.8B (Q4_K_M). Se un modello compatibile è già in "
+"esecuzione, selezionalo dall’elenco. Inserisci gli URL dei servizi e le "
+"credenziali di amministratore di Xagent, quindi abilita l’assistente. "
+"Xinference usa l’API Xagent per configurare l’agente, il connettore MCP e il"
+" widget firmato. Se non esiste un amministratore Xagent, Xinference "
+"inizializza l’account con le credenziali fornite. L’URL di Xinference deve "
+"essere raggiungibile secondo la politica di rete di Xagent."
+
+#: ../../source/getting_started/using_xinference.rst:38
+msgid ""
+"To start Xagent and the dedicated assistant model automatically, use "
+":ref:`assistant_local`."
+msgstr ""
+"Per avviare automaticamente Xagent e il modello dedicato all’assistente, "
+"consulta :ref:`assistant_local`."
+
+#: ../../source/getting_started/using_xinference.rst:433
+msgid ""
+"Xinference automatically launches the dedicated Qwen3.5 0.8B (Q4_K_M) model "
+"when the assistant starts."
+msgstr ""
+"All’avvio dell’assistente, Xinference carica automaticamente il modello "
+"dedicato Qwen3.5 0.8B (Q4_K_M)."

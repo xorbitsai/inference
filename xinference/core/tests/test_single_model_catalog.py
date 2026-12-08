@@ -16,21 +16,23 @@
 
 """GitHub category and single-model refresh."""
 
+import asyncio
 import json
 import os
 import stat
 import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from importlib import import_module
 from pathlib import Path
-from threading import Event
+from threading import Event, get_ident
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 import requests
 
+from xinference._model_catalog import model_package_name
 from xinference.core import model_catalog
 from xinference.core.exceptions import (
     ModelCatalogUnavailableError,
@@ -44,7 +46,20 @@ COMMIT = "a" * 40
 
 
 def catalog_record(model_type, name):
-    directory = Path(__file__).parents[2] / "model" / model_type / "models"
+    if model_type == "3d":
+        return {
+            "version": 1,
+            "model_name": name,
+            "model_family": "example-3d",
+            "model_format": "pytorch",
+            "model_ability": ["image_to_mesh"],
+            "model_src": {
+                "huggingface": {"model_id": f"example/{name}", "model_revision": "main"}
+            },
+        }
+    directory = (
+        Path(__file__).parents[2] / "model" / model_package_name(model_type) / "models"
+    )
     source = (
         directory / "LingBot-World-V2.json"
         if model_type == "world"
@@ -207,7 +222,7 @@ async def test_worker_stores_and_reloads_github_catalog(
     tmp_path, monkeypatch, model_type
 ):
     monkeypatch.setattr("xinference.constants.XINFERENCE_MODEL_DIR", str(tmp_path))
-    module = import_module(f"xinference.model.{model_type}")
+    module = import_module(f"xinference.model.{model_package_name(model_type)}")
     reload = Mock()
     monkeypatch.setattr(module, "register_builtin_model", reload)
     path = model_catalog.github_catalog_path(model_type)
@@ -272,7 +287,8 @@ async def test_worker_rejects_invalid_family_before_publication(
     monkeypatch.setattr("xinference.constants.XINFERENCE_MODEL_DIR", str(tmp_path))
     path = model_catalog.github_catalog_path(model_type)
     reload = Mock()
-    monkeypatch.setattr(f"xinference.model.{model_type}.register_builtin_model", reload)
+    module = import_module(f"xinference.model.{model_package_name(model_type)}")
+    monkeypatch.setattr(module, "register_builtin_model", reload)
     store_model_catalog(
         path, [catalog_record(model_type, "keep")], github_commit=COMMIT
     )
@@ -293,21 +309,298 @@ async def test_worker_rejects_invalid_family_before_publication(
 
 
 @pytest.mark.parametrize("has_previous", [False, True])
-def test_failed_reload_restores_local_catalog(tmp_path, has_previous):
+@pytest.mark.parametrize("threaded", [False, True])
+def test_failed_reload_restores_local_catalog(tmp_path, has_previous, threaded):
     path = tmp_path / "catalog.json"
     previous = [{"model_name": "previous"}]
     if has_previous:
         store_model_catalog(path, previous, github_commit=COMMIT)
     reload = Mock(side_effect=[RuntimeError("reload failed"), None])
-    with pytest.raises(RuntimeError, match="reload failed"):
-        store_model_catalog(
-            path, [{"model_name": "new"}], github_commit=COMMIT, reload_catalog=reload
-        )
+    # A worker reload runs on another thread; its rollback must behave the same.
+    pool = ThreadPoolExecutor(max_workers=1)
+    run_reload = (lambda func: pool.submit(func).result()) if threaded else None
+    try:
+        with pytest.raises(RuntimeError, match="reload failed"):
+            store_model_catalog(
+                path,
+                [{"model_name": "new"}],
+                github_commit=COMMIT,
+                reload_catalog=reload,
+                run_reload=run_reload,
+            )
+    finally:
+        pool.shutdown(wait=True)
     assert model_catalog.read_github_catalog(path) == (
         has_previous,
         previous if has_previous else [],
     )
     assert reload.call_count == 2
+
+
+@pytest.mark.parametrize("has_previous", [False, True])
+@pytest.mark.parametrize(
+    "failure",
+    [RuntimeError("Event loop is closed"), CancelledError()],
+    ids=["dispatch", "cancelled"],
+)
+def test_reload_that_never_starts_restores_local_catalog(
+    tmp_path, has_previous, failure
+):
+    path = tmp_path / "catalog.json"
+    if has_previous:
+        store_model_catalog(path, [{"model_name": "previous"}], github_commit=COMMIT)
+    before = path.read_bytes() if has_previous else None
+    reload = Mock()
+    queued = []
+
+    def run_reload(func):
+        # The call fails before it starts, like a closed actor loop or a
+        # scheduled coroutine cancelled before its first step.
+        queued.append(func)
+        raise failure
+
+    with pytest.raises(type(failure)):
+        store_model_catalog(
+            path,
+            [{"model_name": "new"}],
+            github_commit=COMMIT,
+            reload_catalog=reload,
+            run_reload=run_reload,
+        )
+    # A call that starts after the rollback must not reload or touch the file.
+    queued[0]()
+    reload.assert_not_called()
+    if has_previous:
+        assert path.read_bytes() == before
+    else:
+        assert not path.exists()
+    assert not list(tmp_path.glob(".catalog-*"))
+
+
+def pause_llm_validation(monkeypatch):
+    """Hold the real LLM catalog validation until the test releases it."""
+    real_validate = model_catalog._validate_runtime_catalog
+    validating = Event()
+    release = Event()
+
+    def paused_validate(source, model_type):
+        real_validate(source, model_type)
+        validating.set()
+        assert release.wait(10), "validation was never released"
+
+    monkeypatch.setattr(model_catalog, "_validate_runtime_catalog", paused_validate)
+    return validating, release
+
+
+async def wait_for_event(event):
+    deadline = asyncio.get_running_loop().time() + 60
+    while not event.is_set():
+        assert asyncio.get_running_loop().time() < deadline, "validation never ran"
+        await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+async def test_worker_failed_reload_restores_catalog_from_actor_loop(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr("xinference.constants.XINFERENCE_MODEL_DIR", str(tmp_path))
+    module = import_module("xinference.model.llm")
+    previous = catalog_record("llm", "previous")
+    store_model_catalog(
+        model_catalog.github_catalog_path("llm"),
+        [previous],
+        github_commit=COMMIT,
+        model_type="llm",
+    )
+    before = model_catalog.github_catalog_path("llm").read_bytes()
+    reload_loops = []
+    failures = [RuntimeError("reload failed")]
+
+    def reload():
+        if failures:
+            raise failures.pop()
+        reload_loops.append(asyncio.get_running_loop())
+
+    monkeypatch.setattr(module, "register_builtin_model", reload)
+    with pytest.raises(ModelCatalogUpdateError):
+        await WorkerActor.update_model_type(
+            SimpleNamespace(),
+            "llm",
+            COMMIT,
+            catalog=[catalog_record("llm", "unrelated")],
+        )
+    assert model_catalog.github_catalog_path("llm").read_bytes() == before
+    assert reload_loops == [asyncio.get_running_loop()]
+    assert not list(model_catalog.github_catalog_path("llm").parent.glob(".catalog-*"))
+
+
+@pytest.mark.asyncio
+async def test_worker_rolls_back_failed_reload_before_other_rpcs_run(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr("xinference.constants.XINFERENCE_MODEL_DIR", str(tmp_path))
+    module = import_module("xinference.model.llm")
+    path = model_catalog.github_catalog_path("llm")
+    store_model_catalog(
+        path,
+        [catalog_record("llm", "previous")],
+        github_commit=COMMIT,
+        model_type="llm",
+    )
+    registry = ["previous"]
+    failures = [RuntimeError("reload failed")]
+
+    def reload():
+        # Like the real installers: clear the registry, then rebuild it.
+        registry.clear()
+        if failures:
+            raise failures.pop()
+        _, records = model_catalog.read_github_catalog(path)
+        registry.extend(record["model_name"] for record in records)
+
+    monkeypatch.setattr(module, "register_builtin_model", reload)
+    loop_thread = get_ident()
+    restoring = Event()
+    probed = Event()
+    real_replace = model_catalog._replace_catalog
+
+    def replace(source, target):
+        # A restore on another thread leaves the actor loop free, so hold it
+        # until an unrelated RPC has had its turn there.
+        if source.suffix == ".bak" and get_ident() != loop_thread:
+            restoring.set()
+            assert probed.wait(10), "the actor loop never ran the probe"
+        real_replace(source, target)
+
+    monkeypatch.setattr(model_catalog, "_replace_catalog", replace)
+    refresh = asyncio.create_task(
+        WorkerActor.update_model_type(
+            SimpleNamespace(),
+            "llm",
+            COMMIT,
+            catalog=[catalog_record("llm", "unrelated")],
+        )
+    )
+    deadline = asyncio.get_running_loop().time() + 60
+    while not (restoring.is_set() or refresh.done()):
+        assert asyncio.get_running_loop().time() < deadline, "refresh never ended"
+        await asyncio.sleep(0.01)
+    seen = list(registry)
+    probed.set()
+    with pytest.raises(ModelCatalogUpdateError):
+        await refresh
+    assert seen == ["previous"]
+    assert registry == ["previous"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_previous", [False, True])
+@pytest.mark.parametrize("dispatch", ["closed", "cancelled"])
+async def test_worker_restores_catalog_when_reload_never_starts(
+    tmp_path, monkeypatch, has_previous, dispatch
+):
+    monkeypatch.setattr("xinference.constants.XINFERENCE_MODEL_DIR", str(tmp_path))
+    module = import_module("xinference.model.llm")
+    path = model_catalog.github_catalog_path("llm")
+    if has_previous:
+        store_model_catalog(
+            path,
+            [catalog_record("llm", "previous")],
+            github_commit=COMMIT,
+            model_type="llm",
+        )
+    before = path.read_bytes() if has_previous else None
+    reload = Mock()
+    monkeypatch.setattr(module, "register_builtin_model", reload)
+
+    def run_coroutine_threadsafe(coro, loop):
+        coro.close()
+        if dispatch == "closed":
+            raise RuntimeError("Event loop is closed")
+        # What the installing thread sees when the scheduled coroutine is
+        # cancelled before its first step.
+        future = Future()
+        future.cancel()
+        return future
+
+    monkeypatch.setattr(asyncio, "run_coroutine_threadsafe", run_coroutine_threadsafe)
+    # asyncio turns the thread's concurrent CancelledError into its own.
+    expected = (
+        ModelCatalogUpdateError if dispatch == "closed" else asyncio.CancelledError
+    )
+    with pytest.raises(expected):
+        await WorkerActor.update_model_type(
+            SimpleNamespace(),
+            "llm",
+            COMMIT,
+            catalog=[catalog_record("llm", "unrelated")],
+        )
+    if has_previous:
+        assert path.read_bytes() == before
+    else:
+        assert not path.exists()
+    reload.assert_not_called()
+    assert not list(path.parent.glob(".catalog-*"))
+
+
+@pytest.mark.asyncio
+async def test_worker_refresh_keeps_actor_loop_responsive(tmp_path, monkeypatch):
+    monkeypatch.setattr("xinference.constants.XINFERENCE_MODEL_DIR", str(tmp_path))
+    module = import_module("xinference.model.llm")
+    reload_loops = []
+    monkeypatch.setattr(
+        module,
+        "register_builtin_model",
+        lambda: reload_loops.append(asyncio.get_running_loop()),
+    )
+    validating, release = pause_llm_validation(monkeypatch)
+    worker = SimpleNamespace()
+    record = catalog_record("llm", "unrelated")
+    refresh = asyncio.create_task(
+        WorkerActor.update_model_type(worker, "llm", COMMIT, catalog=[record])
+    )
+    try:
+        await wait_for_event(validating)
+        # An unrelated RPC completes while the refresh still validates.
+        await asyncio.wait_for(WorkerActor.list_model_registrations(worker, "LLM"), 30)
+        assert not refresh.done()
+    finally:
+        release.set()
+    await asyncio.wait_for(refresh, 30)
+    assert reload_loops == [asyncio.get_running_loop()]
+    assert model_catalog.read_github_catalog(
+        model_catalog.github_catalog_path("llm")
+    ) == (True, [record])
+
+
+@pytest.mark.asyncio
+async def test_cancelled_worker_refresh_commits_before_propagating(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr("xinference.constants.XINFERENCE_MODEL_DIR", str(tmp_path))
+    module = import_module("xinference.model.llm")
+    reload = Mock()
+    monkeypatch.setattr(module, "register_builtin_model", reload)
+    validating, release = pause_llm_validation(monkeypatch)
+    worker = SimpleNamespace()
+    record = catalog_record("llm", "unrelated")
+    refresh = asyncio.create_task(
+        WorkerActor.update_model_type(worker, "llm", COMMIT, catalog=[record])
+    )
+    try:
+        await wait_for_event(validating)
+        refresh.cancel()
+        await asyncio.sleep(0.05)
+        # The refresh stays admitted until its commit or rollback finishes.
+        assert not refresh.done()
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(refresh, 30)
+    reload.assert_called_once_with()
+    assert model_catalog.read_github_catalog(
+        model_catalog.github_catalog_path("llm")
+    ) == (True, [record])
 
 
 @pytest.mark.asyncio
@@ -524,12 +817,17 @@ def test_windows_busy_reader_retries_replacement_without_truncating(
     assert not list(tmp_path.glob(".catalog-*"))
 
 
-def test_github_category_pins_directory_and_files_to_one_commit(monkeypatch):
+@pytest.mark.parametrize(
+    ("model_type", "package"), [("image", "image"), ("3d", "three_d")]
+)
+def test_github_category_pins_directory_and_files_to_one_commit(
+    monkeypatch, model_type, package
+):
     def get(url, *, timeout, params=None):
         assert timeout == 30
         if url.endswith("/commits/main"):
             payload = {"sha": COMMIT}
-        elif url.endswith("/contents/xinference/model/image/models"):
+        elif url.endswith(f"/contents/xinference/model/{package}/models"):
             assert params == {"ref": COMMIT}
             payload = [
                 {"name": "Zebra.json", "type": "file"},
@@ -537,13 +835,13 @@ def test_github_category_pins_directory_and_files_to_one_commit(monkeypatch):
                 {"name": "README.md", "type": "file"},
             ]
         else:
-            assert f"/{COMMIT}/xinference/model/image/models/" in url
+            assert f"/{COMMIT}/xinference/model/{package}/models/" in url
             payload = [{"model_name": Path(url).stem}]
         return SimpleNamespace(raise_for_status=Mock(), json=lambda: payload)
 
     mock = Mock(side_effect=get)
     monkeypatch.setattr(requests, "get", mock)
-    assert model_catalog.download_github_catalog("image") == (
+    assert model_catalog.download_github_catalog(model_type) == (
         COMMIT,
         None,
         [{"model_name": "alpha"}, {"model_name": "Zebra"}],

@@ -188,3 +188,7 @@ msgid ""
 "change do not apply to them."
 msgstr "OIDC ユーザーはローカルパスワードを持たないため、ローカルパスワードでのログインやパスワード変更は適用されません。"
 
+
+#: ../../source/user_guide/oidc_sso.rst
+msgid "OIDC login follows the shared-tab sign-out and upgrade behavior described in :ref:`browser_login_sessions`."
+msgstr "OIDC ログインのタブ間ログアウトと更新時の動作は :ref:`browser_login_sessions` の説明に従います。"

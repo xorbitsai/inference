@@ -16,23 +16,27 @@ import os
 
 
 def _install():
-    from .audio import _install as audio_install
-    from .embedding import _install as embedding_install
+    from . import audio, embedding, image, llm, rerank
+    from .decision import register_builtin_model as decision_install
+    from .decision.custom import install_custom_decision
     from .flexible import _install as flexible_install
-    from .image import _install as image_install
-    from .llm import _install as llm_install
-    from .rerank import _install as rerank_install
+    from .three_d import register_builtin_model as three_d_install
     from .video import _install as video_install
     from .world import _install as world_install
 
-    llm_install()
-    audio_install()
-    embedding_install()
+    custom_model_modules = (llm, audio, embedding, image, rerank)
+    for module in custom_model_modules:
+        module._install(restore_custom=False)
     flexible_install()
-    image_install()
-    rerank_install()
     video_install()
     world_install()
+    three_d_install()
+    decision_install()
+    # Registrations share cache paths across model types. Always load every
+    # built-in catalog before validating models saved in an earlier process.
+    for module in custom_model_modules:
+        module.register_custom_model()
+    install_custom_decision()
 
 
 # The worker resolves the engine and serializes the selected adapter into the

@@ -9,6 +9,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
+from ...core.assistant_settings import ASSISTANT_ADMISSION_HEADER
 from ..restful_api import RESTfulAPI
 from ..routers import models
 
@@ -53,6 +54,21 @@ async def test_runtime_endpoint_is_separate_from_compatibility_metadata():
     ) as client:
         response = await client.get("/v1/models/demo/runtime")
         assert response.status_code == 200 and response.json() == expected
+        supervisor.get_model_runtime_info.assert_awaited_once_with("demo")
+        retained = {
+            **expected,
+            "runtime_context_length": None,
+            "assistant_admission_unsupported": True,
+            "assistant_admission_verified": False,
+        }
+        supervisor.get_model_runtime_info.return_value = retained
+        response = await client.get(
+            "/v1/models/demo/runtime", headers={ASSISTANT_ADMISSION_HEADER: "true"}
+        )
+        assert response.status_code == 200 and response.json() == retained
+        supervisor.get_model_runtime_info.assert_awaited_with(
+            "demo", require_assistant_admission=True
+        )
         response = await client.get("/v1/models/demo")
         assert response.json() == {"model_name": "demo", "context_length": 131072}
         supervisor.get_model_runtime_info.side_effect = ValueError("Model not found")

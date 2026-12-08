@@ -24,6 +24,7 @@ from .autostart import (
     DEFAULT_MAX_RETRIES,
     DEFAULT_PRIORITY,
     DEFAULT_RETRY_INTERVAL_SECONDS,
+    assistant_autostart_owner,
 )
 
 logger = logging.getLogger(__name__)
@@ -39,6 +40,7 @@ CREATE TABLE IF NOT EXISTS launch_history (
     autostart_priority INTEGER NOT NULL DEFAULT 100,
     autostart_max_retries INTEGER NOT NULL DEFAULT 3,
     autostart_retry_interval_seconds INTEGER NOT NULL DEFAULT 30,
+    autostart_setup_id TEXT,
     created_by TEXT DEFAULT '',
     updated_by TEXT DEFAULT '',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -64,6 +66,7 @@ LAUNCH_HISTORY_COLUMNS = {
     "autostart_retry_interval_seconds": (
         f"INTEGER NOT NULL DEFAULT {DEFAULT_RETRY_INTERVAL_SECONDS}"
     ),
+    "autostart_setup_id": "TEXT",
 }
 
 # Fields that are safe to expose to other users when sharing launch history.
@@ -180,6 +183,10 @@ def create_launch_history_store(
     return store
 
 
+class AssistantAutostartConflict(ValueError):
+    """The assistant cannot claim a model UID owned by another launch."""
+
+
 class LaunchHistoryStore:
     """SQLite-backed store for model launch configuration history.
 
@@ -263,6 +270,7 @@ class LaunchHistoryStore:
     ) -> Dict[str, Any]:
         item = dict(row)
         item.pop("model_python_executable", None)
+        item.pop("autostart_setup_id", None)
         for key in ("data", "ui_data"):
             try:
                 item[key] = json.loads(item[key])
@@ -324,22 +332,21 @@ class LaunchHistoryStore:
             launch["model_uid"] = (
                 launch.get("model_uid") or item.get("model_uid") or item["model_name"]
             )
-            result.append(
-                {
-                    "enabled": True,
-                    "priority": item.get("autostart_priority", DEFAULT_PRIORITY),
-                    "max_retries": item.get(
-                        "autostart_max_retries", DEFAULT_MAX_RETRIES
-                    ),
-                    "retry_interval_seconds": item.get(
-                        "autostart_retry_interval_seconds",
-                        DEFAULT_RETRY_INTERVAL_SECONDS,
-                    ),
-                    "launch": launch,
-                    "created_by": item.get("created_by", ""),
-                    "updated_at": item.get("updated_at"),
-                }
-            )
+            entry = {
+                "enabled": True,
+                "priority": item.get("autostart_priority", DEFAULT_PRIORITY),
+                "max_retries": item.get("autostart_max_retries", DEFAULT_MAX_RETRIES),
+                "retry_interval_seconds": item.get(
+                    "autostart_retry_interval_seconds",
+                    DEFAULT_RETRY_INTERVAL_SECONDS,
+                ),
+                "launch": launch,
+                "created_by": item.get("created_by", ""),
+                "updated_at": item.get("updated_at"),
+            }
+            if username is None and row["autostart_setup_id"] is not None:
+                entry["_assistant_setup_id"] = row["autostart_setup_id"]
+            result.append(entry)
         return result
 
     def upsert(
@@ -390,6 +397,30 @@ class LaunchHistoryStore:
                 )
 
     def upsert_autostart(self, entry: Dict[str, Any], username: str = "") -> None:
+        self._upsert_autostart(entry, username)
+
+    def claim_assistant_autostart(
+        self,
+        entry: Dict[str, Any],
+        username: str,
+        setup_id: str,
+        model_active: bool,
+        previous_launch: Optional[Dict[str, Any]] = None,
+        previous_setup_id: Optional[str] = None,
+    ) -> None:
+        self._upsert_autostart(
+            entry, username, setup_id, model_active, previous_launch, previous_setup_id
+        )
+
+    def _upsert_autostart(
+        self,
+        entry: Dict[str, Any],
+        username: str,
+        setup_id: Optional[str] = None,
+        model_active: bool = False,
+        previous_launch: Optional[Dict[str, Any]] = None,
+        previous_setup_id: Optional[str] = None,
+    ) -> None:
         launch = entry["launch"]
         if "model_python_executable" in launch:
             raise ValueError(
@@ -402,6 +433,35 @@ class LaunchHistoryStore:
 
         with self._lock:
             with self._get_conn() as conn:
+                if setup_id is not None:
+                    conn.execute("BEGIN IMMEDIATE")
+                    existing = conn.execute(
+                        "SELECT autostart_setup_id, data FROM launch_history "
+                        "WHERE model_uid = ? AND autostart_enabled = 1",
+                        (model_uid,),
+                    ).fetchone()
+                    if (
+                        existing is not None
+                        and existing["autostart_setup_id"] == setup_id
+                    ):
+                        if json.loads(existing["data"]) == launch:
+                            return
+                        raise AssistantAutostartConflict(
+                            f"Assistant setup for {model_uid} already has a different launch configuration."
+                        )
+                    replacing = (
+                        existing is not None
+                        and previous_launch is not None
+                        and json.loads(existing["data"]) == previous_launch
+                        and (
+                            previous_setup_id is None
+                            or existing["autostart_setup_id"] == previous_setup_id
+                        )
+                    )
+                    if model_active or (existing is not None and not replacing):
+                        raise AssistantAutostartConflict(
+                            f"Assistant model UID {model_uid} is already in use."
+                        )
                 conn.execute(
                     "UPDATE launch_history SET autostart_enabled = 0, "
                     "updated_by = ?, updated_at = CURRENT_TIMESTAMP "
@@ -413,8 +473,8 @@ class LaunchHistoryStore:
                            (model_name, model_uid, data, created_by, updated_by,
                             autostart_enabled, autostart_priority,
                             autostart_max_retries,
-                            autostart_retry_interval_seconds)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            autostart_retry_interval_seconds, autostart_setup_id)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                        ON CONFLICT(model_name, model_uid, created_by) DO UPDATE SET
                            data = excluded.data,
                            updated_by = excluded.updated_by,
@@ -423,6 +483,7 @@ class LaunchHistoryStore:
                            autostart_max_retries = excluded.autostart_max_retries,
                            autostart_retry_interval_seconds =
                                excluded.autostart_retry_interval_seconds,
+                           autostart_setup_id = excluded.autostart_setup_id,
                            updated_at = CURRENT_TIMESTAMP""",
                     (
                         model_name,
@@ -437,6 +498,7 @@ class LaunchHistoryStore:
                             "retry_interval_seconds",
                             DEFAULT_RETRY_INTERVAL_SECONDS,
                         ),
+                        setup_id,
                     ),
                 )
 
@@ -491,8 +553,31 @@ class LaunchHistoryStore:
                 )
 
     def remove_autostart(self, model_uid: str) -> bool:
+        return self._remove_autostart(model_uid)
+
+    def release_assistant_autostart(self, model_uid: str, owner: str) -> bool:
+        return self._remove_autostart(model_uid, assistant_owner=owner)
+
+    def _remove_autostart(
+        self, model_uid: str, assistant_owner: Optional[str] = None
+    ) -> bool:
         with self._lock:
             with self._get_conn() as conn:
+                if assistant_owner is not None:
+                    conn.execute("BEGIN IMMEDIATE")
+                    row = conn.execute(
+                        "SELECT data, autostart_setup_id FROM launch_history "
+                        "WHERE model_uid = ? AND autostart_enabled = 1",
+                        (model_uid,),
+                    ).fetchone()
+                    if (
+                        row is None
+                        or assistant_autostart_owner(
+                            json.loads(row["data"]), row["autostart_setup_id"]
+                        )
+                        != assistant_owner
+                    ):
+                        return False
                 cursor = conn.execute(
                     "UPDATE launch_history SET autostart_enabled = 0, "
                     "updated_at = CURRENT_TIMESTAMP "

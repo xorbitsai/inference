@@ -493,18 +493,21 @@ msgstr ""
 "``source_version`` 、 ``target_version`` 、 ``home`` "
 "を含む辞書を受け取ります。安全に再試行でき、稼働中のコンポーネントと互換性がある必要があります。フックの失敗で更新は停止しますが、フレームワークはデータ変更を元に戻しません。"
 
-#: ../source/user_guide/zero_downtime_upgrade.rst:26
+#: ../source/user_guide/zero_downtime_upgrade.rst:87
 msgid ""
-"Worker upgrades preserve the source environment's package versions, "
-"including inference engines and the Torch build. The new Worker environment "
-"reuses base Python packages and reinstalls the source environment's own "
-"packages. If the selected release requires incompatible dependencies, "
-"preparation fails and the existing Worker keeps serving; use a manually "
-"prepared compatible environment for that upgrade."
+"Worker upgrades first try the installed package versions. If the selected "
+"release requires newer dependencies, Xinference retries in the new "
+"environment with compatible updates to its core runtime dependencies. "
+"Xinference pins installed inference engines, Torch builds, extensions, and"
+" packages installed from direct references. If dependency resolution still"
+" fails, the current Worker keeps serving. Use a manually prepared "
+"compatible environment for that upgrade."
 msgstr ""
-"Worker のアップグレードでは、推論エンジンと Torch ビルドを含む元の環境のパッケージバージョンを保持します。新しい環境は基盤 Python "
-"のパッケージを再利用し、元の環境固有のパッケージを再インストールします。選択したリリースの依存関係が非互換なら準備が失敗し、元の Worker "
-"がサービスを続けます。その場合は手動で準備した互換環境を使用してください。"
+"Worker "
+"のアップグレードでは、まずインストール済みのパッケージバージョンを使用します。選択したリリースが新しい依存関係を要求する場合は、新しい環境で "
+"Xinference の基本依存関係を互換性のあるバージョンに更新して再試行します。インストール済みの推論エンジン、Torch "
+"のビルド、拡張機能、直接参照でインストールしたパッケージのバージョンは固定されます。それでも依存関係を解決できない場合は、現在の Worker "
+"がリクエストの処理を続けます。このアップグレードには、手動で準備した互換環境を使用してください。"
 
 #: ../source/user_guide/zero_downtime_upgrade.rst:52
 msgid "Use a custom package source"
@@ -535,16 +538,15 @@ msgstr ""
 "を起動する前に次の URL を設定します。左下のバージョン表示で更新を確認し、インストールします。更新後に ``GET "
 "/v1/cluster/version`` が公開したバージョンを返し、サービスが引き続き要求を処理することを確認してください。"
 
-#: ../source/user_guide/zero_downtime_upgrade.rst:28
+#: ../source/user_guide/zero_downtime_upgrade.rst:89
 msgid ""
-"API and Supervisor upgrades also preserve source packages when guard "
-"protection or ``XINFERENCE_EXTENSIONS`` is enabled. Guard-enabled upgrades "
-"install the target release's ``guard`` extra. Dependency conflicts fail "
-"preparation while the current component keeps serving."
+"API and Supervisor upgrades use the same dependency rules when guard "
+"protection or ``XINFERENCE_EXTENSIONS`` is enabled. Guard-enabled upgrades"
+" install the target release's ``guard`` extra."
 msgstr ""
-"セキュリティ保護または ``XINFERENCE_EXTENSIONS`` が有効な場合、API と Supervisor "
-"のアップグレードも元の環境のパッケージを保持します。保護が有効な場合は、対象リリースの ``guard`` "
-"追加依存関係もインストールします。依存関係が競合すると準備が失敗し、現在のコンポーネントがサービスを続けます。"
+"Guard 保護または ``XINFERENCE_EXTENSIONS`` が有効な場合、API と Supervisor "
+"のアップグレードにも同じ依存関係のルールが適用されます。Guard が有効な場合は、対象リリースの ``guard`` extra "
+"をインストールします。"
 
 #: ../source/user_guide/zero_downtime_upgrade.rst:30
 msgid ""
@@ -653,3 +655,7 @@ msgstr "``restore_worker(..., coordinators=...)`` は ``-rank0`` UID のリス�
 
 msgid "Providers must await ``call()`` directly in the callback task; task-spawning wrappers such as ``asyncio.wait_for`` and ``asyncio.shield`` are unsupported. Local port restore methods require provider-owned ordering while management is paused. Explicit coordinator UIDs are selected by the caller separately from replica filtering, because a Worker may host only a coordinator."
 msgstr "プロバイダーはコールバックと同じタスクで ``call()`` を直接 await する必要があります。``asyncio.wait_for`` や ``asyncio.shield`` などタスクを作るラッパーは非対応です。管理操作の停止中、ローカルポートの復元メソッドの順序はプロバイダーが管理します。Worker が coordinator のみを持つ場合があるため、明示的な coordinator UID はレプリカの絞り込みとは別に呼び出し元が選びます。"
+
+#: ../source/user_guide/zero_downtime_upgrade.rst:137
+msgid "After API, Supervisor or Worker replacement finishes, the Web UI refreshes cluster resource data. See :ref:`cluster_information` for GPU metrics and navigation."
+msgstr "API、Supervisor、Worker の置き換えが終了すると、Web UI がクラスターのリソース情報を更新します。GPU の指標と画面操作については :ref:`cluster_information` を参照してください。"

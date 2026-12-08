@@ -112,6 +112,7 @@ _MODEL_INFERENCE_PATHS = frozenset(
         "/v1/embeddings",
         "/v1/convert_ids_to_tokens",
         "/v1/rerank",
+        "/v1/systemone",
         "/v1/audio/embeddings",
         "/v1/audio/transcriptions",
         "/v1/audio/translations",
@@ -120,10 +121,12 @@ _MODEL_INFERENCE_PATHS = frozenset(
         "/v1/images/variations",
         "/v1/images/inpainting",
         "/v1/images/ocr",
+        "/v1/images/docanalyze",
         "/v1/images/edits",
         "/v1/video/generations",
         "/v1/video/generations/image",
         "/v1/video/generations/flf",
+        "/v1/meshes/generations",
         "/v1/worlds/generations",
         "/v1/flexible/infers",
         "/sdapi/v1/txt2img",
@@ -372,6 +375,9 @@ def _body_size(request: Request) -> Optional[int]:
 async def _capture_request_body(request: Request) -> Tuple[str, Any]:
     """Capture an already-authorized request without pre-reading large bodies."""
 
+    if _request_route_path(request) == "/v1/meshes/generations":
+        return "request_body_omitted", {"reason": "binary_upload"}
+
     body_size = _body_size(request)
     max_bytes = XINFERENCE_MODEL_REQUEST_LOG_BODY_MAX_BYTES
     if body_size is None:
@@ -413,10 +419,14 @@ def _model_type_for_path(path: str) -> str:
         return "image"
     if path.startswith("/v1/video/"):
         return "video"
+    if path.startswith("/v1/meshes/"):
+        return "3d"
     if path.startswith("/v1/worlds/"):
         return "world"
     if path in ("/v1/embeddings", "/v1/convert_ids_to_tokens"):
         return "embedding"
+    if path == "/v1/systemone":
+        return "decision"
     if path == "/v1/rerank":
         return "rerank"
     if path == "/v1/flexible/infers":
@@ -948,6 +958,9 @@ class ModelRequestLoggingRoute(APIRoute):
                 exc_info=True,
             )
         model_uid, stream = _request_metadata(body)
+        model_uid = model_uid or _first_bounded_identifier(
+            getattr(request.state, _BODY_MODEL_STATE_ATTR, None)
+        )
         event = _base_event(
             "model_request_started",
             "INFO",

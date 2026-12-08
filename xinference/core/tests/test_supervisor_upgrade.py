@@ -15,6 +15,7 @@ from xoscar.utils import get_next_port
 
 from ...isolation import Isolation
 from .. import supervisor as supervisor_module
+from .. import system_settings_store
 from ..replica_config import DeviceConfig, ReplicaConfig
 from ..router_config_store import RouterConfigStore
 from ..router_orchestration import RouterOrchestrationController
@@ -35,7 +36,7 @@ async def test_shared_catalog_is_frozen_until_handoff_reservation_is_removed(
     schema = MagicMock()
     schema.parse_raw.return_value = SimpleNamespace(model_name="catalog-test")
     source._custom_register_type_to_cls = {
-        "catalog-test": (
+        "rerank": (
             schema,
             register,
             unregister,
@@ -54,9 +55,9 @@ async def test_shared_catalog_is_frozen_until_handoff_reservation_is_removed(
 
     async def change():
         if operation == "register":
-            await source.register_model("catalog-test", "{}", False)
+            await source.register_model("rerank", "{}", False)
         else:
-            await source.unregister_model("catalog-test", "catalog-test")
+            await source.unregister_model("rerank", "catalog-test")
 
     with pytest.raises(RuntimeError, match="handoff is in progress"):
         await change()
@@ -147,6 +148,7 @@ def supervisor_snapshot(tmp_path, monkeypatch):
     worker.worker_incarnation = AsyncMock(return_value="worker-incarnation")
     worker.list_models = AsyncMock(return_value={"model-rep0": {}})
     worker.get_extension_resources = AsyncMock(return_value={"extensions": {}})
+    worker.worker_handoff_process_identity = AsyncMock(return_value=None)
     worker.get_node_metadata = AsyncMock(return_value={"software_version": "worker-v1"})
     worker.ping = AsyncMock()
     worker.get_model = AsyncMock(return_value=MagicMock(address="model:1234"))
@@ -461,6 +463,27 @@ async def test_restore_preserves_history_or_defaults_missing_v1_route(
 
 
 @pytest.mark.asyncio
+async def test_restore_normalizes_legacy_system_settings(
+    supervisor_snapshot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source, _ = supervisor_snapshot
+    expected = system_settings_store.get_system_settings_from_environment(
+        {"XINFERENCE_MODEL_DOWNLOAD_WORKERS": "6"}
+    ).to_dict()
+    source._system_settings = {**expected, "download_max_attempts": 2**64}
+    apply = MagicMock()
+    monkeypatch.setattr(system_settings_store, "apply_system_settings", apply)
+    target = SupervisorActor(service_address="public:9999", standby=True)
+    try:
+        await target.restore_supervisor(source.get_supervisor_snapshot())
+        assert target._system_settings == expected
+        apply.assert_called_once()
+        assert apply.call_args.args[0].to_dict() == expected
+    finally:
+        await target.__pre_destroy__()
+
+
+@pytest.mark.asyncio
 async def test_local_mode_survives_role_separation(supervisor_snapshot):
     source, worker = supervisor_snapshot
     source._local_deployment = True
@@ -508,6 +531,7 @@ async def test_lost_local_worker_does_not_redirect_pinned_launches(
         ref.worker_handoff_ready = AsyncMock(return_value=True)
         ref.list_models = AsyncMock(return_value=models)
         ref.get_extension_resources = AsyncMock(return_value={"extensions": {}})
+        ref.worker_handoff_process_identity = AsyncMock(return_value=None)
         ref.get_node_metadata = AsyncMock(return_value={})
         ref.get_gpu_allocation_status = AsyncMock(
             return_value={

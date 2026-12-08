@@ -16,13 +16,21 @@
 
 """Unit tests for admin router handlers."""
 
+import asyncio
 import json
+from contextlib import AsyncExitStack
+from functools import partial
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
-from fastapi import HTTPException, Request
+from fastapi import APIRouter, FastAPI, HTTPException, Request
+from xoscar.backends.message import ErrorMessage
 
 from xinference.api.routers import admin, models
+from xinference.core.supervisor import SupervisorActor
+from xinference.core.tests.test_cache_removal import cache_cluster as cache_cluster
 from xinference.core.virtual_env_manager import VirtualEnvConflictError
 
 
@@ -386,13 +394,16 @@ async def test_list_model_files_returns_paths(mock_api, mock_supervisor):
 
 
 @pytest.mark.asyncio
-async def test_confirm_and_remove_model_returns_result(mock_api, mock_supervisor):
-    mock_supervisor.confirm_and_remove_model.return_value = True
+@pytest.mark.parametrize("result", [True, False])
+async def test_confirm_and_remove_model_returns_result(
+    mock_api, mock_supervisor, result
+):
+    mock_supervisor.confirm_and_remove_model.return_value = result
     response = await admin.confirm_and_remove_model(
         api=mock_api, model_version="1.0", worker_ip=None
     )
     assert response.status_code == 200
-    assert _json_body(response) == {"result": True}
+    assert _json_body(response) == {"result": result}
 
 
 @pytest.mark.asyncio
@@ -523,13 +534,183 @@ async def test_get_progress_returns_progress(mock_api, mock_supervisor):
 
 
 @pytest.mark.asyncio
-async def test_get_progress_raises_400_on_key_error(mock_api, mock_supervisor):
+async def test_get_progress_returns_404_for_unknown_request(mock_api, mock_supervisor):
     mock_supervisor.get_progress_snapshot.side_effect = KeyError("req-missing")
     with pytest.raises(HTTPException) as exc_info:
         await admin.get_progress(
             request=_request(), request_id="req-missing", api=mock_api
         )
-    assert exc_info.value.status_code == 400
+    assert exc_info.value.status_code == 404
+    assert exc_info.value.detail == "Request operation req-missing not found"
+
+
+_CACHE_OPERATIONS = [
+    ("cancel_cache_model", "cancel_cache_builtin_model", "is not running"),
+    ("delete_cache_download", "delete_cache_builtin_model", "does not exist"),
+    ("pause_cache_model", "pause_cache_builtin_model", "does not exist"),
+    ("resume_cache_model", "resume_cache_builtin_model", "does not exist"),
+]
+_CACHE_ROUTES = [
+    ("cancel_cache_builtin_model", "POST", "/v1/cache/models/{uid}/cancel"),
+    ("delete_cache_builtin_model", "DELETE", "/v1/downloads/{uid}"),
+    ("pause_cache_builtin_model", "POST", "/v1/downloads/{uid}/pause"),
+    ("resume_cache_builtin_model", "POST", "/v1/downloads/{uid}/resume"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("handler,method_name,suffix", _CACHE_OPERATIONS)
+async def test_cache_operations_return_404_for_unknown_uid(
+    mock_api, mock_supervisor, handler, method_name, suffix
+):
+    # The Supervisor keeps raising the built-in RuntimeError (see the RPC
+    # tests below); the REST layer matches its message for the requested UID.
+    getattr(mock_supervisor, method_name).side_effect = RuntimeError(
+        f"Cache operation cache-missing {suffix}"
+    )
+    with pytest.raises(HTTPException) as exc_info:
+        await getattr(admin, handler)(cache_uid="cache-missing", api=mock_api)
+    assert exc_info.value.status_code == 404
+    assert exc_info.value.detail == "Cache operation cache-missing not found"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "handler,method_name,error",
+    [
+        (
+            "cancel_cache_model",
+            "cancel_cache_builtin_model",
+            RuntimeError("Cache operation cache-missing is still running"),
+        ),
+        (
+            "delete_cache_download",
+            "delete_cache_builtin_model",
+            RuntimeError("Cache operation other does not exist"),
+        ),
+        (
+            "pause_cache_model",
+            "pause_cache_builtin_model",
+            RuntimeError(
+                "Cache operation cache-missing cannot be paused from state paused"
+            ),
+        ),
+        (
+            "resume_cache_model",
+            "resume_cache_builtin_model",
+            RuntimeError("Cache operation cache-missing has no resume payload"),
+        ),
+    ],
+)
+async def test_cache_operation_conflicts_still_return_409(
+    mock_api, mock_supervisor, handler, method_name, error
+):
+    getattr(mock_supervisor, method_name).side_effect = error
+    with pytest.raises(HTTPException) as exc_info:
+        await getattr(admin, handler)(cache_uid="cache-missing", api=mock_api)
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail == str(error)
+
+
+def _empty_supervisor() -> SupervisorActor:
+    supervisor = SupervisorActor.__new__(SupervisorActor)
+    supervisor._download_task_store = MagicMock()
+    supervisor._download_task_store.get.return_value = None
+    supervisor._download_task_store.delete.return_value = False
+    supervisor._cache_uid_to_worker = {}
+    supervisor._cache_uid_to_task = {}
+    supervisor._cache_cancel_requested = set()
+    return supervisor
+
+
+def _supervisor_over_rpc(supervisor: SupervisorActor) -> SimpleNamespace:
+    """Call the real Supervisor methods and re-raise their errors the way xoscar
+    delivers them to the API process (``ErrorMessage.as_instanceof_cause``)."""
+
+    async def call(method_name: str, cache_uid: str):
+        try:
+            await getattr(SupervisorActor, method_name)(supervisor, cache_uid)
+        except Exception as exc:
+            raise ErrorMessage(
+                address="127.0.0.1:9999",
+                pid=1234,
+                error_type=type(exc),
+                error=exc,
+            ).as_instanceof_cause() from exc
+
+    return SimpleNamespace(
+        **{method: partial(call, method) for method, _, _ in _CACHE_ROUTES}
+    )
+
+
+@pytest.fixture
+def cache_api_client(mock_supervisor):
+    api = MagicMock()
+    api._auth_service = None
+    api.is_authenticated = MagicMock(return_value=False)
+    api._router = APIRouter()
+    api._get_supervisor_ref = AsyncMock(return_value=mock_supervisor)
+    admin.register_routes(api)
+    app = FastAPI()
+    app.include_router(api._router)
+    app.state.api = api
+    return api, httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method_name,http_method,route", _CACHE_ROUTES)
+async def test_missing_cache_operation_over_rpc_returns_404(
+    method_name, http_method, route, cache_api_client
+):
+    # A SupervisorGateway from an older release cannot deserialize a custom
+    # exception class during a rolling upgrade, so the Supervisor must keep
+    # raising the built-in RuntimeError with its original message.
+    api, client = cache_api_client
+    api._get_supervisor_ref = AsyncMock(
+        return_value=_supervisor_over_rpc(_empty_supervisor())
+    )
+    async with client:
+        response = await client.request(http_method, route.format(uid="cache-missing"))
+    assert response.status_code == 404, response.text
+    assert response.json() == {"detail": "Cache operation cache-missing not found"}
+
+
+@pytest.mark.asyncio
+async def test_cache_state_conflict_over_rpc_returns_409(cache_api_client):
+    api, client = cache_api_client
+    supervisor = _empty_supervisor()
+    supervisor._download_task_store.get.return_value = {
+        "cache_uid": "cache-conflict",
+        "status": "paused",
+    }
+    api._get_supervisor_ref = AsyncMock(return_value=_supervisor_over_rpc(supervisor))
+    async with client:
+        response = await client.post("/v1/downloads/cache-conflict/pause")
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"].endswith(
+        "Cache operation cache-conflict cannot be paused from state paused"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "command,kind",
+    [
+        ("get", "API relaunch"),
+        ("supervisor-get", "Supervisor relaunch"),
+    ],
+)
+async def test_get_service_relaunch_404_hides_key_error_repr(command, kind):
+    with patch(
+        "xinference.deploy.api_host.host_request",
+        new=AsyncMock(side_effect=KeyError("missing")),
+    ):
+        with pytest.raises(HTTPException) as exc_info:
+            await admin._get_service_relaunch("missing", command)
+    assert exc_info.value.status_code == 404
+    assert exc_info.value.detail == f"{kind} operation missing not found"
 
 
 @pytest.mark.asyncio
@@ -1712,3 +1893,312 @@ async def test_get_model_request_body_rejects_hit_without_body_fields(
     with pytest.raises(HTTPException) as exc_info:
         await admin.get_model_request_body("xinf-finished", api=mock_api)
     assert exc_info.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_cache_preview_and_delete_return_400_for_multiple_owners(
+    cache_api_client,
+):
+    from xinference.core.cache_tracker import CacheTrackerActor
+    from xinference.core.tests.test_cache_removal import cache_row, cache_tracker_ref
+
+    api, client = cache_api_client
+    tracker = CacheTrackerActor()
+    tracker.record_model_version({"shared": [cache_row("/rerank/shared")]}, "a")
+    tracker.record_model_version(
+        {"shared": [cache_row("/rerank/shared"), cache_row("/image/shared", "image")]},
+        "b",
+    )
+    worker = SimpleNamespace(
+        list_deletable_models=AsyncMock(return_value=[]),
+        confirm_and_remove_model=AsyncMock(return_value=True),
+    )
+    supervisor = SupervisorActor.__new__(SupervisorActor)
+    supervisor._cache_tracker_ref = cache_tracker_ref(tracker)
+    supervisor._worker_address_to_worker = {"a": worker, "b": worker}
+    api._get_supervisor_ref.return_value = supervisor
+    async with client:
+        preview = await client.get(
+            "/v1/cache/models/files", params={"model_version": "shared"}
+        )
+        deletion = await client.delete(
+            "/v1/cache/models", params={"model_version": "shared"}
+        )
+
+    for response in (preview, deletion):
+        assert response.status_code == 400
+        assert (
+            response.json()["detail"]
+            == "Cache version 'shared' has multiple owners on the selected workers."
+        )
+    worker.confirm_and_remove_model.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "missing_path", [False, True], ids=["no-artifact", "missing-path"]
+)
+async def test_flexible_registration_does_not_block_cache_deletion(
+    tmp_path, cache_cluster, cache_api_client, missing_path
+):
+    from xinference.core.tests.test_cache_removal import cache_row
+    from xinference.core.worker import WorkerActor
+    from xinference.model.flexible.core import (
+        FlexibleModelSpec,
+        generate_flexible_model_description,
+    )
+    from xinference.model.flexible.custom import (
+        register_flexible_model,
+        unregister_flexible_model,
+    )
+
+    supervisor, tracker, make_worker = cache_cluster
+    api, client = cache_api_client
+    api._get_supervisor_ref.return_value = supervisor
+    path = tmp_path / "unique"
+    worker = make_worker("flexible-worker", path)
+    name = "admin-no-artifact"
+    worker._custom_register_type_to_cls = {
+        "flexible": (
+            FlexibleModelSpec,
+            register_flexible_model,
+            unregister_flexible_model,
+            generate_flexible_model_description,
+        )
+    }
+    try:
+        if missing_path:
+            real_report = {
+                **cache_row(path, "image", name),
+                "model_file_location": None,
+            }
+            tracker.record_model_version({name: [real_report]}, worker.address)
+        else:
+            await WorkerActor.register_model(
+                worker,
+                "flexible",
+                json.dumps({"model_name": name, "launcher": "demo.run"}),
+                False,
+            )
+            [version] = tracker.get_model_versions(name, "flexible")
+            assert version["cache_status"] is True
+            assert version["model_file_location"] == {worker.address: None}
+
+        params = {"model_version": "shared"}
+        async with client:
+            preview = await client.get("/v1/cache/models/files", params=params)
+            deletion = await client.delete("/v1/cache/models", params=params)
+        if missing_path:
+            for response in (preview, deletion):
+                assert response.status_code == 400
+                assert "incomplete cache report" in response.json()["detail"]
+            worker.confirm_and_remove_model.assert_not_awaited()
+            assert path.read_text(encoding="utf-8") == worker.address
+        else:
+            assert preview.status_code == 200
+            assert preview.json()["paths"] == [str(path)]
+            assert deletion.status_code == 200
+            assert deletion.json() == {"result": True}
+            assert not path.exists()
+    finally:
+        if not missing_path:
+            unregister_flexible_model(name, False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stage",
+    [
+        "preflight",
+        "preflight-busy",
+        "final-check",
+        "final-check-busy",
+        "final-check-active-producer",
+        "final-check-producer-lock",
+        "unexpected-error",
+    ],
+)
+async def test_cache_delete_continues_after_late_refusal(
+    tmp_path, cache_cluster, cache_api_client, stage
+):
+    from filelock import FileLock, Timeout
+
+    from xinference.core.cache_metadata import cache_operation_lock
+    from xinference.core.tests.test_cache_removal import cache_locations, cache_row
+    from xinference.core.worker import WorkerActor
+
+    supervisor, tracker, make_worker = cache_cluster
+    api, client = cache_api_client
+    api._get_supervisor_ref.return_value = supervisor
+    a, b, c = (tmp_path / address for address in ("a", "b", "c"))
+    first, second, third = (make_worker(path.name, path) for path in (a, b, c))
+    extra = tmp_path / "second-owner"
+    lock_path = b.with_suffix(".mlx-video.lock")
+    expected_b = cache_locations(tracker, "b")
+
+    async def add_owner():
+        extra.write_text("image", encoding="utf-8")
+        await WorkerActor.update_cache_status(
+            second, "shared", cache_row(extra, "image")
+        )
+        expected_b.add(("shared", "image", "shared", str(extra)))
+
+    def check_ownership(address, target):
+        if address == "b":
+            raise RuntimeError("unexpected tracker failure")
+        return tracker.get_other_cache_paths(address, target)
+
+    async def remove_first(**kwargs):
+        assert await WorkerActor.confirm_and_remove_model(first, **kwargs) is True
+        assert not a.exists()
+        if stage == "final-check":
+            await add_owner()
+        elif stage == "final-check-busy":
+            await stack.enter_async_context(cache_operation_lock(second.address))
+        elif stage == "final-check-active-producer":
+            second._cache_uid_to_download_info = {"producer": object()}
+        elif stage == "final-check-producer-lock":
+            stack.enter_context(FileLock(lock_path, preserve_lock_file=True))
+        elif stage == "unexpected-error":
+            second._cache_tracker_ref.get_other_cache_paths.side_effect = (
+                check_ownership
+            )
+        return True
+
+    params = {"model_version": "shared"}
+    async with AsyncExitStack() as stack, client:
+        if stage == "preflight":
+            await add_owner()
+        elif stage == "preflight-busy":
+            await stack.enter_async_context(cache_operation_lock(second.address))
+        else:
+            first.confirm_and_remove_model.side_effect = remove_first
+        preview = await client.get("/v1/cache/models/files", params=params)
+        deletion = await client.delete("/v1/cache/models", params=params)
+        if stage == "final-check-producer-lock":
+            assert lock_path.is_file()
+            with pytest.raises(Timeout):
+                with FileLock(lock_path, timeout=0, preserve_lock_file=True):
+                    pytest.fail("Producer lock was released during deletion")
+
+    if stage.startswith("preflight"):
+        detail = (
+            "multiple owners" if stage == "preflight" else "Cache operations are active"
+        )
+        for response in (preview, deletion):
+            assert response.status_code == 400
+            assert detail in response.json()["detail"]
+        for worker in (first, second, third):
+            worker.confirm_and_remove_model.assert_not_awaited()
+        assert a.exists() and c.exists()
+    else:
+        assert preview.status_code == 200
+        assert set(preview.json()["paths"]) == {str(a), str(b), str(c)}
+        assert not a.exists() and not cache_locations(tracker, "a")
+        second.confirm_and_remove_model.assert_awaited_once()
+        if stage == "unexpected-error":
+            assert deletion.status_code == 500
+            assert deletion.json() == {"detail": "unexpected tracker failure"}
+            third.confirm_and_remove_model.assert_not_awaited()
+            assert c.exists() and cache_locations(tracker, "c")
+        else:
+            assert deletion.status_code == 200, deletion.text
+            assert deletion.json() == {"result": False}
+            third.confirm_and_remove_model.assert_awaited_once()
+            assert not c.exists() and not cache_locations(tracker, "c")
+    assert b.read_text(encoding="utf-8") == "b"
+    if stage in ("preflight", "final-check"):
+        assert extra.read_text(encoding="utf-8") == "image"
+    assert cache_locations(tracker, "b") == expected_b
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("producer", ["phai", "wan"])
+async def test_producer_lock_on_second_worker_blocks_all_removals(
+    tmp_path, monkeypatch, cache_cluster, cache_api_client, producer
+):
+    from filelock import FileLock
+
+    from xinference.core import worker as worker_module
+    from xinference.core.tests.test_cache_removal import cache_locations, cache_row
+    from xinference.model.video.cache_manager import phai_m1_base_lock_path
+
+    supervisor, tracker, make_worker = cache_cluster
+    api, client = cache_api_client
+    api._get_supervisor_ref.return_value = supervisor
+    version = "Phai-M1-dev" if producer == "phai" else "Wan2.1-1.3B-mlx"
+    checkpoints = {}
+    workers = []
+
+    def on_worker(root, method):
+        async def call(*args, **kwargs):
+            with monkeypatch.context() as patch:
+                patch.setattr(worker_module, "XINFERENCE_CACHE_DIR", str(root))
+                return await method(*args, **kwargs)
+
+        return call
+
+    for address in ("a", "b"):
+        root = tmp_path / address
+        path = root / "v2" / version
+        path.parent.mkdir(parents=True)
+        path.write_text(address, encoding="utf-8")
+        worker = make_worker(address)
+        tracker.record_model_version(
+            {version: [cache_row(path, "video", version)]}, address
+        )
+        worker.list_deletable_models.side_effect = on_worker(
+            root, partial(worker_module.WorkerActor.list_deletable_models, worker)
+        )
+        worker.confirm_and_remove_model.side_effect = on_worker(
+            root, partial(worker_module.WorkerActor.confirm_and_remove_model, worker)
+        )
+        checkpoints[address] = path
+        workers.append(worker)
+
+    second_path = checkpoints["b"]
+    if producer == "phai":
+        lock_path = phai_m1_base_lock_path(second_path.parent, "modelscope")
+    else:
+        lock_path = second_path.with_name(f"{second_path.name}.mlx-video.lock")
+    lock_path.write_bytes(b"existing producer lock contents")
+    lock = FileLock(lock_path, preserve_lock_file=True)
+    before = {address: cache_locations(tracker, address) for address in checkpoints}
+    second = workers[1]
+    dispatch = second.confirm_and_remove_model.side_effect
+    release = None
+
+    async def finish_legacy_request(*args, **kwargs):
+        # Older workers wait for the lock after dispatch. Keep it held through
+        # preflight, then allow the baseline request to finish.
+        nonlocal release
+        release = asyncio.get_running_loop().call_later(0.25, lock.release)
+        return await dispatch(*args, **kwargs)
+
+    second.confirm_and_remove_model.side_effect = finish_legacy_request
+    params = {"model_version": version}
+    async with client:
+        preview = await client.get("/v1/cache/models/files", params=params)
+        assert preview.status_code == 200
+        assert lock_path.read_bytes() == b"existing producer lock contents"
+        try:
+            with lock:
+                held_preview = await client.get("/v1/cache/models/files", params=params)
+                deletion = await client.delete("/v1/cache/models", params=params)
+        finally:
+            if release is not None:
+                release.cancel()
+
+    dispatches = [worker.confirm_and_remove_model.await_count for worker in workers]
+    surviving = {address: path.exists() for address, path in checkpoints.items()}
+    assert (held_preview.status_code, deletion.status_code, dispatches, surviving) == (
+        400,
+        400,
+        [0, 0],
+        {"a": True, "b": True},
+    )
+    for response in (held_preview, deletion):
+        assert response.json()["detail"] == "Cache producers are active on b."
+    for address, path in checkpoints.items():
+        assert path.read_text(encoding="utf-8") == address
+        assert cache_locations(tracker, address) == before[address]

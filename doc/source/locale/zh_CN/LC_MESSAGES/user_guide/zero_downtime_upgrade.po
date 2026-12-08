@@ -468,17 +468,19 @@ msgstr ""
 "``component`` 、 ``source_version`` 、 ``target_version`` 和 ``home`` "
 "的字典。钩子必须可安全重试，并兼容仍在服务的组件。钩子失败会停止升级；框架不会撤销它对数据的修改。"
 
-#: ../source/user_guide/zero_downtime_upgrade.rst:26
+#: ../source/user_guide/zero_downtime_upgrade.rst:87
 msgid ""
-"Worker upgrades preserve the source environment's package versions, "
-"including inference engines and the Torch build. The new Worker environment "
-"reuses base Python packages and reinstalls the source environment's own "
-"packages. If the selected release requires incompatible dependencies, "
-"preparation fails and the existing Worker keeps serving; use a manually "
-"prepared compatible environment for that upgrade."
+"Worker upgrades first try the installed package versions. If the selected "
+"release requires newer dependencies, Xinference retries in the new "
+"environment with compatible updates to its core runtime dependencies. "
+"Xinference pins installed inference engines, Torch builds, extensions, and"
+" packages installed from direct references. If dependency resolution still"
+" fails, the current Worker keeps serving. Use a manually prepared "
+"compatible environment for that upgrade."
 msgstr ""
-"Worker 升级保留原环境的软件包版本，包括推理引擎和 Torch 构建。新 Worker 环境复用基础 Python "
-"的软件包，并重新安装原环境自己的软件包。如果所选版本的依赖不兼容，准备过程会失败，原 Worker 继续服务；此时请使用手动准备的兼容环境升级。"
+"升级 Worker 时，Xinference 会先尝试沿用已安装的软件包版本。如果所选版本需要更新的依赖，Xinference "
+"会在新环境中将核心运行依赖更新到兼容版本后重试。推理引擎、Torch 构建、扩展以及通过直接引用安装的软件包均锁定版本。如果依赖仍然无法解析，当前 "
+"Worker 会继续服务。此时可使用手动准备的兼容环境升级。"
 
 #: ../source/user_guide/zero_downtime_upgrade.rst:52
 msgid "Use a custom package source"
@@ -509,15 +511,14 @@ msgstr ""
 "前设置下面的地址。然后在界面左下角版本处检查并安装更新。升级后，确认 ``GET /v1/cluster/version`` "
 "返回你发布的版本，且服务仍能处理请求。"
 
-#: ../source/user_guide/zero_downtime_upgrade.rst:28
+#: ../source/user_guide/zero_downtime_upgrade.rst:89
 msgid ""
-"API and Supervisor upgrades also preserve source packages when guard "
-"protection or ``XINFERENCE_EXTENSIONS`` is enabled. Guard-enabled upgrades "
-"install the target release's ``guard`` extra. Dependency conflicts fail "
-"preparation while the current component keeps serving."
+"API and Supervisor upgrades use the same dependency rules when guard "
+"protection or ``XINFERENCE_EXTENSIONS`` is enabled. Guard-enabled upgrades"
+" install the target release's ``guard`` extra."
 msgstr ""
-"启用安全防护或 ``XINFERENCE_EXTENSIONS`` 时，API 和 Supervisor "
-"升级也会保留原环境的软件包。启用安全防护时还会安装目标版本的 ``guard`` 扩展依赖。依赖冲突会使准备过程失败，当前组件继续提供服务。"
+"启用 Guard 保护或 ``XINFERENCE_EXTENSIONS`` 时，API 和 Supervisor 升级采用相同的依赖规则。启用 "
+"Guard 后，升级会安装目标版本的 ``guard`` extra。"
 
 #: ../source/user_guide/zero_downtime_upgrade.rst:30
 msgid ""
@@ -624,3 +625,7 @@ msgstr "``restore_worker(..., coordinators=...)`` 接受 ``-rank0`` UID 的列�
 
 msgid "Providers must await ``call()`` directly in the callback task; task-spawning wrappers such as ``asyncio.wait_for`` and ``asyncio.shield`` are unsupported. Local port restore methods require provider-owned ordering while management is paused. Explicit coordinator UIDs are selected by the caller separately from replica filtering, because a Worker may host only a coordinator."
 msgstr "提供方必须在回调所在任务中直接 await ``call()``；不支持 ``asyncio.wait_for``、``asyncio.shield`` 等创建任务的包装。管理操作暂停期间，本地端口的恢复方法由提供方负责排序。调用方应独立于副本过滤选择显式 coordinator UID，因为 Worker 可能只承载 coordinator。"
+
+#: ../source/user_guide/zero_downtime_upgrade.rst:137
+msgid "After API, Supervisor or Worker replacement finishes, the Web UI refreshes cluster resource data. See :ref:`cluster_information` for GPU metrics and navigation."
+msgstr "API、Supervisor 或 Worker 替换完成后，Web UI 会刷新集群资源数据。GPU 指标与页面操作说明见 :ref:`cluster_information`。"

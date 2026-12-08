@@ -72,7 +72,11 @@ require.cache[require.resolve('next/navigation')]!.exports = {
   ...navigation,
   useRouter: () => ({ push: (path: string) => navigated.push(path) }),
 };
-// Keep the page/list integration real; engine launch and cache dialogs are unrelated.
+type LaunchDialogProps = React.ComponentProps<
+  typeof import('./launch-dialog/launch-dialog').default
+>;
+let launchDialogProps: LaunchDialogProps | undefined;
+// Keep the page/list integration real and capture the launch dialog's route-specific options.
 for (const path of [
   './launch-dialog/launch-dialog',
   './cache-management.dialog',
@@ -84,10 +88,21 @@ for (const path of [
     id: filename,
     filename,
     loaded: true,
-    exports: { __esModule: true, default: () => null },
+    exports: {
+      __esModule: true,
+      default:
+        path === './launch-dialog/launch-dialog'
+          ? (props: LaunchDialogProps) => {
+              launchDialogProps = props;
+              return null;
+            }
+          : () => null,
+    },
   } as NodeModule;
 }
 const LaunchModel = require('./index').default as typeof import('./index').default;
+const { getCloudModelApi } =
+  require('@/lib/cloud-model-api') as typeof import('@/lib/cloud-model-api');
 let root: Root;
 let host: HTMLDivElement;
 let posts: { url: string; body: unknown }[];
@@ -100,6 +115,7 @@ const originalPost = request.post,
   originalGet = request.get,
   originalSuccess = toast.success;
 beforeEach(() => {
+  launchDialogProps = undefined;
   translateChinese = false;
   permissions = ['models:register'];
   authenticated = true;
@@ -112,6 +128,7 @@ beforeEach(() => {
   catalog = [{ model_name: 'wanted', model_description: 'Before update', is_builtin: true }];
   respond = async () => ({});
   window.sessionStorage.clear();
+  window.localStorage.clear();
   window.localStorage.clear();
   request.post = async <T,>(url: string, body: unknown) => {
     posts.push({ url, body });
@@ -154,6 +171,129 @@ async function render(modelType: RequestModelType = ModelType.LLM) {
     )
   );
 }
+
+it('maps exact hosted model releases and rejects unrelated families, variants and model types', () => {
+  for (const [type, registered, hosted] of [
+    [ModelType.LLM, 'DeepSeek-V4.1-Flash-1017', 'deepseek-v4.1-flash'],
+    [ModelType.LLM, 'GLM-5.3', 'glm-5.3'],
+    [ModelType.Embedding, 'Qwen3-Embedding-0.6B', 'qwen3-embedding-0.6b'],
+    [ModelType.Embedding, 'Qwen3-Embedding-8B', 'qwen3-embedding-8b'],
+    [ModelType.Image, 'DeepDoc', 'deepdoc'],
+    [ModelType.Video, 'MiniMax-H3', 'minimax-h3'],
+  ]) {
+    const cloud = getCloudModelApi(type, registered)!;
+    const url = new URL(cloud.href);
+    assert.equal(url.origin, 'https://cloud.xinference.co');
+    assert.equal(url.pathname, '/en/hosted-models');
+    assert.equal(url.searchParams.get('model'), hosted);
+  }
+  for (const name of [undefined, '', 'DeepSeek-R1', 'DeepSeek-V4.1-Flash', 'constructor']) {
+    assert.equal(getCloudModelApi(ModelType.LLM, name), undefined);
+  }
+  assert.equal(getCloudModelApi(ModelType.Embedding, 'glm-5.3'), undefined);
+  assert.equal(getCloudModelApi(ModelType.LLM, 'DeepDoc'), undefined);
+  assert.equal(getCloudModelApi(ModelType.Image, 'MiniMax-H3'), undefined);
+  assert.equal(getCloudModelApi(ModelType.Embedding, 'Qwen3-Embedding-4B'), undefined);
+  assert.equal(getCloudModelApi(ModelType.Image, 'MiniMax-H3-Image'), undefined);
+});
+
+for (const { type, name, id, unsupported } of [
+  {
+    type: ModelType.Embedding,
+    name: 'Qwen3-Embedding-0.6B',
+    id: 'qwen3-embedding-0.6b',
+    unsupported: 'Qwen3-Embedding-4B',
+  },
+  {
+    type: ModelType.Embedding,
+    name: 'Qwen3-Embedding-8B',
+    id: 'qwen3-embedding-8b',
+    unsupported: 'Qwen3-Embedding-4B',
+  },
+  { type: ModelType.Image, name: 'DeepDoc', id: 'deepdoc', unsupported: 'PaddleOCR-VL' },
+  { type: ModelType.Video, name: 'MiniMax-H3', id: 'minimax-h3', unsupported: 'Wan2.2-A14B' },
+] as const) {
+  it(`offers Cloud API for the built-in ${name} and hides it for custom registrations`, async () => {
+    catalog = [name, unsupported].map((model_name) => ({ model_name, is_builtin: true }));
+    await act(async () =>
+      root.render(<LaunchModel routeType={type} initialCustomType={ModelType.LLM} />)
+    );
+    const links = [...host.querySelectorAll<HTMLAnchorElement>('a[href*="hosted-models?"]')];
+    assert.equal(links.length, 1);
+    assert.equal(new URL(links[0].href).searchParams.get('model'), id);
+    const launch = [...host.querySelectorAll('button')].find(
+      (button) => button.textContent === 'launchModel.launch'
+    )!;
+    await act(async () => launch.click());
+    assert.equal(launchDialogProps?.modelType, type);
+    assert.equal(launchDialogProps?.model?.model_name, name);
+    assert.equal(launchDialogProps?.allowCloudApi, true);
+
+    catalog = [{ model_name: name, is_builtin: false }];
+    await act(async () =>
+      root.render(
+        <LaunchModel key="custom" routeType={ModelType.Custom} initialCustomType={type} />
+      )
+    );
+    assert.equal(host.querySelector('a[href*="hosted-models?"]'), null);
+    const customLaunch = [...host.querySelectorAll('button')].find(
+      (button) => button.textContent === 'launchModel.launch'
+    )!;
+    await act(async () => customLaunch.click());
+    assert.equal(launchDialogProps?.model?.model_name, name);
+    assert.equal(launchDialogProps?.modelType, type);
+    assert.equal(launchDialogProps?.allowCloudApi, false);
+  });
+}
+
+it('offers Cloud API on supported built-in cards while keeping local Launch and model favorites', async () => {
+  catalog = ['DeepSeek-V4.1-Flash-1017', 'glm-5.3', 'DeepSeek-V4.1-Flash', 'DeepSeek-R1'].map(
+    (model_name) => ({
+      model_name,
+      is_builtin: true,
+    })
+  );
+  await act(async () =>
+    root.render(<LaunchModel routeType={ModelType.LLM} initialCustomType={ModelType.LLM} />)
+  );
+  const links = [...host.querySelectorAll<HTMLAnchorElement>('a[href*="hosted-models?"]')];
+  assert.equal(links.length, 2);
+  for (const link of links) {
+    assert.equal(link.target, '_blank');
+    assert.equal(link.rel, 'noopener noreferrer');
+    assert.equal(link.textContent, 'cloudModelApi.action');
+  }
+  assert.equal(
+    [...host.querySelectorAll('button')].filter((b) => b.textContent === 'launchModel.launch')
+      .length,
+    4
+  );
+  assert.equal(host.querySelectorAll('button[aria-pressed]').length, 4);
+  assert.equal(posts.length, 0);
+  assert.ok(gets.every((url) => !url.includes('cloud.xinference.co')));
+  const launch = [...host.querySelectorAll('button')].find(
+    (button) => button.textContent === 'launchModel.launch'
+  )!;
+  await act(async () => launch.click());
+  assert.equal(launchDialogProps?.allowCloudApi, true);
+  assert.equal(launchDialogProps?.model?.model_name, 'DeepSeek-V4.1-Flash-1017');
+});
+
+it('does not advertise a hosted model for a custom registration with the same name', async () => {
+  catalog = [{ model_name: 'DeepSeek-V4.1-Flash-1017', is_builtin: false }];
+  await act(async () =>
+    root.render(<LaunchModel routeType={ModelType.Custom} initialCustomType={ModelType.LLM} />)
+  );
+  assert.equal(host.querySelector('a[href*="hosted-models?"]'), null);
+  const launch = [...host.querySelectorAll('button')].find(
+    (button) => button.textContent === 'launchModel.launch'
+  )!;
+  assert.ok(launch);
+  await act(async () => launch.click());
+  assert.equal(launchDialogProps?.allowCloudApi, false);
+  assert.equal(launchDialogProps?.model?.model_name, 'DeepSeek-V4.1-Flash-1017');
+});
+
 function singleButton() {
   return [...host.querySelectorAll<HTMLButtonElement>('button')].find(
     (button) => button.textContent === 'launchModel.updateOneModel'
@@ -176,8 +316,9 @@ function submit() {
   return document.querySelector<HTMLButtonElement>('[role="dialog"] button[type="submit"]')!;
 }
 function categoryButton() {
+  const label = translateChinese ? '更新' : 'common.update';
   return [...host.querySelectorAll<HTMLButtonElement>('button')].find(
-    (button) => button.textContent === 'common.update'
+    (button) => button.textContent === label
   )!;
 }
 function categorySelect() {
@@ -191,13 +332,13 @@ async function selectCategory(label: string) {
   await act(async () => option.click());
 }
 
-for (const { value, label } of LAUNCH_MODEL_UPDATE_OPTIONS) {
+for (const { value, label, labelKey } of LAUNCH_MODEL_UPDATE_OPTIONS) {
   it(`updates a named ${value} model through the single-model API`, async () => {
     await render(value as RequestModelType);
     await openDialog();
     assert.equal(
       document.querySelector('[role="dialog"] form p')?.textContent,
-      `launchModel.modelType: ${label}`
+      `launchModel.modelType: ${labelKey ?? label}`
     );
     assert.ok(submit().disabled);
     await typeName('  org/model & variant  ');
@@ -213,6 +354,21 @@ for (const { value, label } of LAUNCH_MODEL_UPDATE_OPTIONS) {
     assert.equal(document.querySelector('[role="dialog"]'), null);
   });
 }
+
+it('keeps the public 3d category visible with an empty catalog', async () => {
+  translateChinese = true;
+  catalog = [];
+  await act(async () =>
+    root.render(<LaunchModel routeType={ModelType.ThreeD} initialCustomType={ModelType.LLM} />)
+  );
+  const tab = [...host.querySelectorAll('[role="tab"]')].find(
+    (element) => element.textContent === '3D'
+  );
+  assert.equal(tab?.getAttribute('aria-selected'), 'true');
+  assert.equal(categorySelect().textContent, '3D 模型');
+  assert.ok(gets.includes('/v1/model_registrations/3d?detailed=true&is_builtin=true'));
+  assert.match(host.textContent || '', /未找到模型/);
+});
 
 it('keeps whole-category refresh on its existing endpoint and payload', async () => {
   await render();
@@ -371,7 +527,10 @@ for (const single of [false, true]) {
     assert.match(host.textContent || '', /After update/);
     assert.deepEqual(
       gets.filter((url) => url.startsWith('/v1/model_registrations/')),
-      ['/v1/model_registrations/LLM?detailed=true', '/v1/model_registrations/LLM?detailed=true']
+      [
+        '/v1/model_registrations/LLM?detailed=true&is_builtin=true',
+        '/v1/model_registrations/LLM?detailed=true&is_builtin=true',
+      ]
     );
     assert.deepEqual(navigated, []);
   });
@@ -516,8 +675,52 @@ it('keeps featured badges off custom registrations', async () => {
   assert.ok(!host.textContent!.includes('launchModel.featuredModel'));
 });
 
+for (const cachedEngine of ['diffusers', 'vLLM']) {
+  it(`shows MiniMax in the Cached filter with only the ${cachedEngine} cache`, async () => {
+    const { isCachedImageFormat } = require('./utils') as typeof import('./utils');
+    const specs = ['diffusers', 'vLLM'].map((engine) => ({
+      model_engine: engine,
+      model_format: 'diffusers',
+      model_uri: '',
+      model_size_in_billions: '',
+      cache_status: engine === cachedEngine,
+    }));
+    catalog = [
+      { model_name: 'MiniMax-H3-Image', is_builtin: true, model_specs: specs },
+      {
+        model_name: 'uncached-image',
+        is_builtin: true,
+        model_specs: specs.map((spec) => ({ ...spec, cache_status: false })),
+      },
+    ];
+    await act(async () =>
+      root.render(<LaunchModel routeType={ModelType.Image} initialCustomType={ModelType.LLM} />)
+    );
+    assert.ok(gets.includes('/v1/model_registrations/image?detailed=true&is_builtin=true'));
+    const status = [...host.querySelectorAll('span')].find(
+      (span) => span.textContent === 'launchModel.status'
+    )!;
+    await act(async () => status.click());
+    const cached = [...document.querySelectorAll<HTMLElement>('[data-slot="select-option"]')].find(
+      (option) => option.textContent === 'launchModel.cached'
+    )!;
+    await act(async () => cached.click());
+    assert.deepEqual(
+      [...host.querySelectorAll('h3')].map((heading) => heading.textContent),
+      ['MiniMax-H3-Image']
+    );
+    for (const { model_engine: engine } of specs) {
+      assert.equal(isCachedImageFormat(specs, engine, 'diffusers'), engine === cachedEngine);
+      assert.equal(
+        isCachedImageFormat(specs, engine, 'diffusers', 'modelscope'),
+        engine === cachedEngine
+      );
+    }
+  });
+}
+
 it('connects the catalog star to the current account favorites API', async () => {
-  window.sessionStorage.setItem(
+  window.localStorage.setItem(
     'token',
     'header.' + Buffer.from(JSON.stringify({ user_id: 1 })).toString('base64url') + '.signature'
   );
@@ -601,7 +804,7 @@ it('uses the shared request client to send the session header and only catalog f
     const address = server.address();
     assert.ok(address && typeof address === 'object');
     const endpoint = `http://127.0.0.1:${address.port}`;
-    window.sessionStorage.setItem('token', 'session-test-token');
+    window.localStorage.setItem('token', 'session-test-token');
     let response: Promise<unknown>;
     request.post = <T,>(url: string, body: unknown) => {
       const pending = originalPost<T>(endpoint + url, body, { adapter: 'http', proxy: false });
@@ -625,5 +828,59 @@ it('uses the shared request client to send the session header and only catalog f
     assert.equal(refreshed.length, 1);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+for (const type of [
+  ModelType.LLM,
+  ModelType.Embedding,
+  ModelType.Rerank,
+  ModelType.Image,
+  ModelType.Audio,
+  ModelType.Flexible,
+] as const) {
+  for (const custom of [false, true]) {
+    if (!custom && type === ModelType.Flexible) continue;
+    it(`loads 100 ${custom ? 'custom' : 'built-in'} ${type} models with one detailed list request`, async () => {
+      catalog = Array.from({ length: 100 }, (_, index) => ({
+        model_name: `model-${index}`,
+        model_description: `Description ${index}`,
+        model_ability: ['generate'],
+        model_lang: ['en'],
+        is_builtin: !custom,
+      }));
+      await act(async () =>
+        root.render(
+          <LaunchModel
+            routeType={custom || type === ModelType.Flexible ? ModelType.Custom : type}
+            initialCustomType={type}
+          />
+        )
+      );
+      assert.deepEqual(
+        gets.filter((url) => url.startsWith('/v1/model_registrations/')),
+        [`/v1/model_registrations/${type}?detailed=true&is_builtin=${!custom}`]
+      );
+      assert.ok(host.textContent?.includes('model-99'));
+      assert.ok(host.textContent?.includes('Description 99'));
+    });
+  }
+}
+
+it('loads built-in and custom decision models with one unfiltered detailed list request', async () => {
+  catalog = [
+    { model_name: 'builtin-decision', model_description: 'Built-in decision', is_builtin: true },
+    { model_name: 'custom-decision', model_description: 'Custom decision', is_builtin: false },
+  ];
+  await act(async () =>
+    root.render(<LaunchModel routeType={ModelType.Decision} initialCustomType={ModelType.LLM} />)
+  );
+  assert.deepEqual(
+    gets.filter((url) => url.startsWith('/v1/model_registrations/')),
+    ['/v1/model_registrations/decision?detailed=true']
+  );
+  for (const model of catalog) {
+    assert.ok(host.textContent?.includes(String(model.model_name)));
+    assert.ok(host.textContent?.includes(String(model.model_description)));
   }
 });

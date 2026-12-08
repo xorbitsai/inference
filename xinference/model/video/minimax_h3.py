@@ -239,7 +239,13 @@ class _MiniMaxH3VideoModel(_NativeVideoModel):
                         f"This Lightning version requires {key}={value}"
                     )
                 config[key] = value
-        config["seed"] = resolve_media_seed(config.get("seed", -1))
+        try:
+            config["seed"] = resolve_media_seed(config.get("seed", -1))
+        except ValueError as e:
+            # Only a seed the client sent is a request error.
+            if kwargs.get("seed") is not None:
+                raise InvalidModelRequestError(str(e)) from e
+            raise
         return width, height, float(duration), config
 
     async def _generate(
@@ -400,6 +406,9 @@ class SGLangMiniMaxH3Model(
             num_outputs_per_prompt=n,
             save_output=True,
             output_path=workdir,
+            # Without a name, SGLang builds one from the first 100 characters
+            # of the prompt and logs the path with every request.
+            output_file_name=uuid.uuid4().hex,
             output_mode="decoded_files",
             return_frames=False,
         )

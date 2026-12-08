@@ -13,6 +13,7 @@
 # limitations under the License.
 import asyncio
 import json
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, AsyncIterator, Dict, List, Optional, Union
 from urllib.parse import quote
 
@@ -20,13 +21,16 @@ import aiohttp
 
 from ..common import (
     IMAGE_DOWNLOAD_TIMEOUT,
+    MESH_DOWNLOAD_CHUNK_SIZE,
     async_streaming_response_iterator,
     convert_float_to_int_or_str,
     encode_world_reference,
     is_http_url,
+    mesh_output_file,
     normalize_endpoint,
     read_file_input,
 )
+from .restful_client import _model_instance_path
 
 if TYPE_CHECKING:
     from ...types import (
@@ -893,6 +897,97 @@ class AsyncRESTfulVideoModelHandle(AsyncRESTfulModelHandle):
         return response_data
 
 
+class AsyncRESTfulMeshModelHandle(AsyncRESTfulModelHandle):
+    async def image_to_mesh(
+        self,
+        image: Union[str, bytes],
+        *,
+        seed: Optional[int] = None,
+        num_inference_steps: Optional[int] = None,
+        textured: bool = False,
+        request_id: Optional[str] = None,
+        output_path: Optional[Union[str, Path]] = None,
+    ) -> Union[bytes, Path]:
+        """Generate a GLB from image bytes or a local image path.
+
+        Return GLB bytes by default. With output_path, download in chunks and
+        return the destination path.
+        Set textured to generate textures on a model that supports it.
+        """
+        data = aiohttp.FormData()
+        params = _filter_params(
+            {
+                "model": self._model_uid,
+                "seed": seed,
+                "num_inference_steps": num_inference_steps,
+                "request_id": request_id,
+                "textured": "true" if textured else None,
+            }
+        )
+        for key, value in params.items():
+            data.add_field(key, str(value))
+        data.add_field(
+            "image",
+            await asyncio.to_thread(read_file_input, image),
+            filename="image",
+            content_type="application/octet-stream",
+        )
+        async with self.session.post(
+            f"{self._base_url}/v1/meshes/generations",
+            data=data,
+            headers=self.auth_headers,
+        ) as response:
+            if response.status != 200:
+                raise RuntimeError(
+                    "Failed to generate the mesh, detail: "
+                    f"{await _get_error_string(response)}"
+                )
+            if output_path is None:
+                return await response.read()
+            destination = Path(output_path)
+            with mesh_output_file(destination) as file:
+                async for chunk in response.content.iter_chunked(
+                    MESH_DOWNLOAD_CHUNK_SIZE
+                ):
+                    file.write(chunk)
+            return destination
+
+
+class _AsyncRESTfulDecisionMixin(AsyncRESTfulModelHandle):
+    async def decide(
+        self,
+        state: Union[str, dict, list],
+        questions: Dict[str, dict],
+        *,
+        images: Optional[List[str]] = None,
+        **kwargs,
+    ) -> dict:
+        """Return the answers to named choice, score and noul questions."""
+        payload = {
+            **kwargs,
+            "model": self._model_uid,
+            "state": state,
+            "questions": questions,
+        }
+        if images is not None:
+            payload["images"] = images
+        async with self.session.post(
+            f"{self._base_url}/v1/systemone", json=payload, headers=self.auth_headers
+        ) as response:
+            if response.status != 200:
+                raise RuntimeError(
+                    f"Decision inference failed: {await _get_error_string(response)}"
+                )
+            return await response.json()
+
+    async def decision(self, state, questions: dict, **kwargs) -> dict:
+        return await self.decide(state, questions, **kwargs)
+
+
+class AsyncRESTfulDecisionModelHandle(_AsyncRESTfulDecisionMixin):
+    pass
+
+
 class AsyncRESTfulWorldModelHandle(AsyncRESTfulModelHandle):
     async def generate(
         self,
@@ -939,7 +1034,7 @@ class AsyncRESTfulWorldModelHandle(AsyncRESTfulModelHandle):
         return response_data
 
 
-class AsyncRESTfulGenerateModelHandle(AsyncRESTfulModelHandle):
+class AsyncRESTfulGenerateModelHandle(_AsyncRESTfulDecisionMixin):
     async def generate(
         self,
         prompt: str,
@@ -1727,7 +1822,7 @@ class AsyncClient:
         ``get_model_reload_status`` to wait for ready/error after HTTP 202.
         """
         await self._ensure_initialized()
-        url = f"{self.base_url}/v1/models/{quote(model_uid, safe='')}/reload"
+        url = self.base_url + _model_instance_path(model_uid, "/reload")
         payload = {"model_config": model_config, "drain_timeout": drain_timeout}
         if python_executable is not None:
             payload["python_executable"] = python_executable
@@ -1761,7 +1856,7 @@ class AsyncClient:
     async def get_model_reload_status(self, model_uid: str) -> Dict[str, Any]:
         """Return the latest reload operation, including its stage and error."""
         await self._ensure_initialized()
-        url = f"{self.base_url}/v1/models/{quote(model_uid, safe='')}/reload"
+        url = self.base_url + _model_instance_path(model_uid, "/reload")
         response = await self.session.get(url, headers=self._headers)
         if response.status != 200:
             raise RuntimeError(
@@ -1774,7 +1869,7 @@ class AsyncClient:
     async def get_model_reload_config(self, model_uid: str) -> Dict[str, Any]:
         """Return editable parameters, their types and current explicit values."""
         await self._ensure_initialized()
-        url = f"{self.base_url}/v1/models/{quote(model_uid, safe='')}/reload/config"
+        url = self.base_url + _model_instance_path(model_uid, "/reload/config")
         response = await self.session.get(url, headers=self._headers)
         if response.status != 200:
             raise RuntimeError(
@@ -1801,7 +1896,7 @@ class AsyncClient:
         """
 
         await self._ensure_initialized()
-        url = f"{self.base_url}/v1/models/{model_uid}"
+        url = f"{self.base_url}{_model_instance_path(model_uid)}"
 
         response = await self.session.delete(url, headers=self._headers)
         if response.status != 200:
@@ -1849,7 +1944,7 @@ class AsyncClient:
             when more than one replica is requested.
         """
         await self._ensure_initialized()
-        url = f"{self.base_url}/v1/models/{model_uid}/replicas"
+        url = self.base_url + _model_instance_path(model_uid, "/replicas")
         payload: Dict[str, Any] = {}
         if replica_config is not None:
             payload["replica_config"] = replica_config
@@ -1872,7 +1967,7 @@ class AsyncClient:
         """Terminate a specific replica of a running model."""
 
         await self._ensure_initialized()
-        url = f"{self.base_url}/v1/models/{model_uid}/replicas/{replica_id}"
+        url = self.base_url + _model_instance_path(model_uid, f"/replicas/{replica_id}")
 
         response = await self.session.delete(url, headers=self._headers)
         if response.status != 200:
@@ -1904,7 +1999,7 @@ class AsyncClient:
             Report failure to get the wanted model with given model_uid. Provide details of failure through error message.
         """
         await self._ensure_initialized()
-        url = f"{self.base_url}/v1/models/{model_uid}/progress"
+        url = f"{self.base_url}/v1/models/{quote(model_uid, safe='')}/progress"
 
         response = await self.session.get(url, headers=self._headers)
         if response.status != 200:
@@ -1930,7 +2025,7 @@ class AsyncClient:
             Report failure to get the wanted model with given model_uid. Provide details of failure through error message.
         """
         await self._ensure_initialized()
-        url = f"{self.base_url}/v1/models/{model_uid}/cancel"
+        url = self.base_url + _model_instance_path(model_uid, "/cancel")
 
         response = await self.session.post(url, headers=self._headers)
         if response.status != 200:
@@ -1988,7 +2083,7 @@ class AsyncClient:
         """
 
         await self._ensure_initialized()
-        url = f"{self.base_url}/v1/models/{model_uid}"
+        url = f"{self.base_url}{_model_instance_path(model_uid)}"
         response = await self.session.get(url, headers=self._headers)
         if response.status != 200:
             raise RuntimeError(
@@ -2027,8 +2122,18 @@ class AsyncClient:
             return AsyncRESTfulVideoModelHandle(
                 model_uid, self.base_url, auth_headers=self._headers
             )
+        elif desc["model_type"] == "decision":
+            return AsyncRESTfulDecisionModelHandle(
+                model_uid, self.base_url, auth_headers=self._headers
+            )
         elif desc["model_type"] == "world":
             return AsyncRESTfulWorldModelHandle(
+                model_uid, self.base_url, auth_headers=self._headers
+            )
+        elif desc["model_type"] == "3d":
+            if "image_to_mesh" not in desc["model_ability"]:
+                raise ValueError(f"Unrecognized model ability: {desc['model_ability']}")
+            return AsyncRESTfulMeshModelHandle(
                 model_uid, self.base_url, auth_headers=self._headers
             )
         elif desc["model_type"] == "flexible":
@@ -2081,7 +2186,7 @@ class AsyncClient:
         """
 
         await self._ensure_initialized()
-        url = f"{self.base_url}/v1/models/{model_uid}"
+        url = f"{self.base_url}{_model_instance_path(model_uid)}"
         response = await self.session.get(url, headers=self._headers)
         if response.status != 200:
             raise RuntimeError(
@@ -2367,7 +2472,7 @@ class AsyncClient:
         return response_data
 
     async def abort_request(
-        self, model_uid: str, request_id: str, block_duration: int = 30
+        self, model_uid: str, request_id: str, block_duration: float = 30
     ):
         """
         Abort a request.
@@ -2380,7 +2485,7 @@ class AsyncClient:
             Model uid.
         request_id: str
             Request id.
-        block_duration: int
+        block_duration: float
             The duration to make the request id abort. If set to 0, the abort_request will be immediate, which may
             prevent it from taking effect if it arrives before the request operation.
         Returns
@@ -2389,7 +2494,9 @@ class AsyncClient:
             Return empty dict.
         """
         await self._ensure_initialized()
-        url = f"{self.base_url}/v1/models/{model_uid}/requests/{request_id}/abort"
+        url = self.base_url + _model_instance_path(
+            model_uid, f"/requests/{request_id}/abort"
+        )
         response = await self.session.post(
             url, headers=self._headers, json={"block_duration": block_duration}
         )

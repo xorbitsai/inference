@@ -13,13 +13,17 @@
 # limitations under the License.
 
 import asyncio
+import json
 import logging
 import multiprocessing
 import os
 import signal
 import socket
+import subprocess
 import sys
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
+from types import ModuleType
 from typing import Dict, Iterator, Optional, Tuple
 
 import pytest
@@ -238,6 +242,81 @@ def _setup_cluster(use_test_pool: bool = True) -> Iterator[Tuple[str, str]]:
             raise RuntimeError("Endpoint is not available after multiple attempts")
 
         yield f"http://127.0.0.1:{port}", supervisor_addr
+
+
+def _load_legacy_settings_module(
+    name: str, revision: str, monkeypatch: pytest.MonkeyPatch
+) -> ModuleType:
+    source = f"{revision}:xinference/core/{name}.py"
+    code = subprocess.check_output(["git", "show", source], cwd=Path(__file__).parent)
+    module = ModuleType(f"xinference.core._legacy_{name}")
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    exec(compile(code, source, "exec"), vars(module))
+    return module
+
+
+@pytest.fixture
+def legacy_system_settings_store(monkeypatch: pytest.MonkeyPatch):
+    return _load_legacy_settings_module(
+        "system_settings_store", "addb389e178d0a4dcf404f80bdc0ba1cdee83778", monkeypatch
+    ).SystemSettingsStore
+
+
+@pytest.fixture
+def settings_api_host(monkeypatch: pytest.MonkeyPatch):
+    from anyio.from_thread import start_blocking_portal
+
+    from .deploy.api_host import API_HOST_ENV, APIHost
+
+    @contextmanager
+    def start(settings_store, observability_store=None) -> Iterator[APIHost]:
+        with socket.socket() as listener, start_blocking_portal() as portal:
+            host = APIHost(
+                listener, {"supervisor_address": "127.0.0.1:1"}, settings_store
+            )
+            if observability_store is not None:
+                host.observability_store = observability_store
+            server = portal.call(asyncio.start_server, host._connection, "127.0.0.1", 0)
+            try:
+                with monkeypatch.context() as host_environment:
+                    host_environment.setenv(
+                        API_HOST_ENV,
+                        json.dumps(
+                            {
+                                "port": server.sockets[0].getsockname()[1],
+                                "token": host.token,
+                            }
+                        ),
+                    )
+                    yield host
+            finally:
+                portal.call(server.close)
+                portal.call(server.wait_closed)
+
+    return start
+
+
+@pytest.fixture
+def legacy_observability_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, settings_api_host
+):
+    from .core.system_settings_store import SystemSettingsStore
+
+    module = _load_legacy_settings_module(
+        "observability_settings_store",
+        "eb7411b40ca08d38830649dd9ccbb18a20fa60ba",
+        monkeypatch,
+    )
+
+    @contextmanager
+    def start(environ: dict[str, str]):
+        path = str(tmp_path / "settings.json")
+        store = SystemSettingsStore(path, environ={})
+        legacy_store = module.ObservabilitySettingsStore(path, environ=dict(environ))
+        with settings_api_host(store, legacy_store) as host:
+            yield host
+
+    return start
 
 
 @pytest.fixture

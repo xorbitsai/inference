@@ -1,0 +1,10 @@
+.. _models_3d_index:
+
+3D Models
+=========
+{% if models %}
+.. toctree::
+   :maxdepth: 1
+
+{% for model in models %}   {{ model.model_name|lower }}
+{% endfor %}{% endif %}

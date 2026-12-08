@@ -12,6 +12,16 @@ logger = logging.getLogger(__name__)
 class CacheManager:
     is_initialized: bool = False
 
+    @staticmethod
+    def get_cache_dir_for_family(model_family: "CacheableModelSpec") -> str:
+        """Compute a cache path without initializing or creating directories."""
+        from ..constants import XINFERENCE_CACHE_DIR
+
+        cache_name = (
+            getattr(model_family, "cache_name", None) or model_family.model_name
+        )
+        return os.path.join(XINFERENCE_CACHE_DIR, "v2", cache_name.replace(".", "_"))
+
     def __init__(self, model_family: "CacheableModelSpec"):
         from ..constants import XINFERENCE_CACHE_DIR, XINFERENCE_MODEL_DIR
 
@@ -22,13 +32,7 @@ class CacheManager:
             os.makedirs(self._v2_cache_dir_prefix, exist_ok=True)
             os.makedirs(self._v2_custom_dir_prefix, exist_ok=True)
             CacheManager.is_initialized = True
-        cache_name = (
-            getattr(self._model_family, "cache_name", None)
-            or self._model_family.model_name
-        )
-        self._cache_dir = os.path.join(
-            self._v2_cache_dir_prefix, cache_name.replace(".", "_")
-        )
+        self._cache_dir = self.get_cache_dir_for_family(model_family)
 
     def get_cache_dir(self):
         return self._cache_dir
@@ -55,12 +59,13 @@ class CacheManager:
             os.unlink(cache_dir)
         return link_model_uri(src_root, cache_dir)
 
-    def _cache(self) -> str:
-        from .utils import (
-            IS_NEW_HUGGINGFACE_HUB,
-            create_symlink,
-            retry_snapshot_download,
-        )
+    def _link_snapshot(self, download_dir: str, cache_dir: str) -> None:
+        from .utils import create_symlink
+
+        create_symlink(download_dir, cache_dir)
+
+    def _cache(self, *, use_shared_hf_snapshot: bool = False) -> str:
+        from .utils import IS_NEW_HUGGINGFACE_HUB, retry_snapshot_download
 
         if (
             hasattr(self._model_family, "model_uri")
@@ -74,6 +79,9 @@ class CacheManager:
             return cache_dir
 
         from_modelscope: bool = self._model_family.model_hub == "modelscope"
+        link_snapshot = (
+            from_modelscope or IS_NEW_HUGGINGFACE_HUB or use_shared_hf_snapshot
+        )
         cache_config = (
             self._model_family.cache_config.copy()
             if self._model_family.cache_config
@@ -97,12 +105,11 @@ class CacheManager:
                 revision=self._model_family.model_revision,
                 **cache_config,
             )
-            create_symlink(download_dir, cache_dir)
         else:
             from huggingface_hub import snapshot_download as hf_download
 
             use_symlinks = cache_config
-            if not IS_NEW_HUGGINGFACE_HUB:
+            if not link_snapshot:
                 use_symlinks = {
                     **cache_config,
                     "local_dir_use_symlinks": True,
@@ -116,8 +123,8 @@ class CacheManager:
                 revision=self._model_family.model_revision,
                 **use_symlinks,
             )
-            if IS_NEW_HUGGINGFACE_HUB:
-                create_symlink(download_dir, cache_dir)
+        if link_snapshot:
+            self._link_snapshot(download_dir, cache_dir)
         return cache_dir
 
     def cache(self) -> str:
@@ -133,7 +140,12 @@ class CacheManager:
         with open(persist_path, mode="w") as fd:
             fd.write(self._model_family.json())
 
-    def unregister_custom_model(self, model_type: str):
+    def unregister_custom_model(self, model_type: str, *, remove_cache: bool = True):
+        """Remove the persisted custom model definition.
+
+        The remove_cache keyword is accepted for compatibility. Only the worker
+        removes cache links after verifying ownership.
+        """
         persist_path = os.path.join(
             self._v2_custom_dir_prefix,
             model_type,
@@ -141,16 +153,3 @@ class CacheManager:
         )
         if os.path.exists(persist_path):
             os.remove(persist_path)
-
-        cache_dir = self.get_cache_dir()
-        if os.path.exists(cache_dir):
-            logger.warning(
-                f"Remove the cache of user-defined model {self._model_family.model_name}. "
-                f"Cache directory: {cache_dir}"
-            )
-            if os.path.islink(cache_dir):
-                os.remove(cache_dir)
-            else:
-                logger.warning(
-                    f"Cache directory is not a soft link, please remove it manually."
-                )

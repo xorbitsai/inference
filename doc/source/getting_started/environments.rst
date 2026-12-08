@@ -119,6 +119,13 @@ Health check timeout (seconds) at Xinference startup. The supervisor also
 counts a worker as missing a check once its last report is older than this.
 Default value is 10.
 
+XINFERENCE_STARTUP_TIMEOUT
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+How long (seconds) Xinference waits for the local cluster, Supervisor or API
+process to start before startup fails. Increase it when cold starts are slow,
+for example on the first run of a large Docker image.
+Default value is 120.
+
 XINFERENCE_MODEL_GPU_MEMORY_CACHE_TTL
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 Maximum age in seconds of the last valid per-model GPU-memory snapshot retained
@@ -384,3 +391,37 @@ XINFERENCE_MEDIA_MAX_BYTES
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 Maximum size in bytes of one fetched media file.
 Default value is 67108864 (64 MiB).
+
+Xinference Assistant
+~~~~~~~~~~~~~~~~~~~~
+
+.. versionadded:: v5.0.0
+
+Enable advanced authentication (``XINFERENCE_AUTH_ADVANCED``) and deploy Xagent
+with the Xinference Widget integration. Configure the same Widget-enabled agent
+on both services. Set ``XAGENT_XINFERENCE_WIDGET_AGENT_ID`` on Xagent and point
+``XAGENT_XINFERENCE_WIDGET_MCP_URL`` at the server-side URL of Xinference's
+``/v1/assistant/mcp`` endpoint.
+
+``XINFERENCE_ASSISTANT_XAGENT_URL`` is the Xagent base URL that users' browsers
+open. Set ``XINFERENCE_ASSISTANT_XAGENT_API_URL`` if Xinference should use a
+different base URL to request Widget tickets, such as an internal service URL.
+The API URL defaults to the browser URL.
+
+Generate a shared secret with at least 32 bytes, for example with
+``openssl rand -hex 32``. Set it privately as
+``XINFERENCE_ASSISTANT_SHARED_SECRET`` on Xinference and
+``XAGENT_XINFERENCE_WIDGET_SHARED_SECRET`` on Xagent.
+
+Set ``XINFERENCE_ASSISTANT_AGENT_ID`` to the numeric Xagent agent ID. If it is
+unset, Xinference reads the ID from the JSON file named by
+``XINFERENCE_ASSISTANT_BINDING_FILE``, for example ``{"agent_id": 7}``.
+A configured binding without a valid ID reports that initialization is in
+progress. A binding with ``{"failed": true}`` and no valid ID reports the
+assistant as unavailable. Without the required settings, the assistant is disabled.
+
+Users need a signed-in session with ``models:list`` to open or renew the Widget
+session. Tool access lasts up to 15 minutes and ends sooner if the login token
+expires. The same user can renew the session with a valid login token for up
+to one hour after tool access expires. The session is kept in memory, so
+users must reopen it after Xinference restarts.

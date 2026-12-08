@@ -25,3 +25,4 @@ def register_routes(api) -> None:
         await realtime_session(api, websocket, model_uid)
 
     api._router.add_api_websocket_route("/v1/models/{model_uid}/realtime", connect)
+    api._router.add_api_websocket_route("/v1/model-instances/realtime", connect)

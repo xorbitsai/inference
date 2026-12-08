@@ -84,10 +84,11 @@ FROM downloader AS selfcheck
 ARG PLATFORM=amd64
 ARG PYTHON_VERSION
 
-# Selfcheck queries the same wheel files repeatedly. Cache directory entries
-# and file digests while keeping hashed index links.
-RUN pip install --no-cache-dir 'pypiserver[cache]==2.3.2' waitress
-RUN (pypi-server run --backend cached-dir -p 8080 --disable-fallback /data/packages &) \
+# Use the polling observer so repeated wheel reads keep directory entries
+# and file digests cached while preserving hashed index links.
+RUN pip install --no-cache-dir 'pypiserver[cache]==2.3.2' watchdog==7.1.1 waitress
+RUN (python -c 'from selfcheck import serve_mirror; serve_mirror()' \
+       run --backend cached-dir -p 8080 --disable-fallback /data/packages &) \
     && python selfcheck.py \
          --index http://127.0.0.1:8080/simple/ \
          --manifest-dir /build/out \

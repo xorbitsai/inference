@@ -8,7 +8,7 @@ import pickle
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -49,6 +49,28 @@ def decode(cross_module, tokens):
         kv_transfer_params=dict(do_remote_prefill=True),
     )
     return instance, request
+
+
+@pytest.mark.parametrize("has_base_hook", [True, False])
+def test_vllm_decode_keeps_pd_async_admission(
+    connector_module, cross_module, monkeypatch, has_base_hook
+):
+    instance, request = decode(cross_module, [1, 2])
+    base_hook = Mock(
+        side_effect=lambda req: bool(req.kv_transfer_params.get("do_remote_prefill"))
+    )
+    if has_base_hook:
+        monkeypatch.setattr(
+            connector_module.KVConnectorBase_V1,
+            "may_load_async",
+            base_hook,
+            raising=False,
+        )
+    assert instance.may_load_async(request)
+    if has_base_hook:
+        base_hook.assert_called_once_with(request)
+    request.kv_transfer_params["do_remote_prefill"] = False
+    assert not instance.may_load_async(request)
 
 
 @pytest.mark.parametrize("allocated_pages", [3, 4])

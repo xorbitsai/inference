@@ -112,6 +112,7 @@ for faster inference:
 * GLM-Image (SGLang only)
 * Krea-2-Raw (SGLang only)
 * Krea-2-Turbo (SGLang only)
+* MiniMax-H3-Image
 * Qwen-Image
 * Qwen-Image-2.1
 * Qwen-Image-2.1-Turbo
@@ -120,8 +121,9 @@ for faster inference:
 * Z-Image-Turbo
 * sd3.5-medium (vLLM only)
 
-The SGLang and vLLM engines support text-to-image only. Use ``diffusers`` for
-image-to-image generation.
+These engines support text-to-image generation. The ``SGLang`` engine also
+supports image editing for MiniMax-H3-Image. Use ``diffusers`` for editing with
+the other models where supported.
 
 On the vLLM engine, models whose vllm-omni pipeline supports request-level
 batching (e.g. sd3.5-medium, Qwen-Image, FLUX.1-dev) can additionally batch
@@ -134,6 +136,25 @@ Supported vLLM-Omni pipelines can use ``step_execution=true`` for experimental
 continuous batching. Batching is opt-in, requires compatible requests and model
 support, and increases GPU memory usage. Send independent API requests
 concurrently. The ``n`` parameter controls the number of outputs within one request.
+
+:ref:`MiniMax-H3-Image <models_builtin_minimax-h3-image>` supports text-to-image
+generation and editing with up to 16 ordered reference images on ``SGLang``.
+This engine requires ``sglang[diffusion]>=1.0.0,<2``. PyPI provides SGLang 1.0.0
+Linux wheels for CPython 3.11 through 3.13. On ARM64, installing the diffusion
+extra builds ``xatlas`` from source and needs a C++ compiler. The ``vLLM``
+engine supports text-to-image generation with ``vllm-omni==0.34.*`` and
+``vllm==0.34.*``.
+
+Both engines use the native checkpoint from Hugging Face (``main``) or
+ModelScope (``master``). Generation uses six distilled steps with guidance
+scale 1. The SGLang sampler does not accept negative prompts. Each output
+in a multi-image response is generated in a separate engine request.
+
+.. code-block:: bash
+
+   xinference launch --model-name MiniMax-H3-Image --model-type image --model-engine SGLang --download_hub huggingface
+   xinference launch --model-name MiniMax-H3-Image --model-type image --model-engine SGLang --download_hub modelscope
+   xinference launch --model-name MiniMax-H3-Image --model-type image --model-engine vLLM
 
 By default, Xinference installs the engine dependencies in a per-model virtual
 environment. For manual installs of Qwen-Image-2.1 or Qwen-Image-2.1-Turbo, use
@@ -251,6 +272,14 @@ We can try Text-to-image API out either via cURL, OpenAI Client, or Xinference's
         }
       ]
     }
+
+For Ming-Image Design, set ``size`` in width-by-height order, such as
+``2560x1440`` for a rectangular image or ``2048x2048`` for a square image.
+Ming-Image-0.2-Design also returns the requested dimensions for square sizes
+such as ``1536x1536``, resizing from an internal resolution bucket when needed.
+
+Ming-Image Design text-to-image requests support sides from 1 to 4096 pixels,
+up to 4,435,968 pixels per image, and width-to-height ratios from 1:4 to 4:1.
 
 Image-to-image
 --------------------
@@ -493,6 +522,51 @@ We can try OCR API out either via cURL, or Xinference's python client:
 
     <OCR result string>
 
+OCRia-1 and OCRia-nano-1
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+:ref:`OCRia-1 <models_builtin_ocria-1>` runs on Transformers 5.3 or later.
+It uses the checkpoint's official system prompt and returns Markdown with
+HTML tables and LaTeX formulas. :ref:`OCRia-nano-1 <models_builtin_ocria-nano-1>`
+uses LiteParse with ONNX Runtime on CPU and returns Markdown with structured tables.
+
+Launch either model from ModelScope, or omit ``--download_hub modelscope``
+to use the configured default hub::
+
+   xinference launch --model-name OCRia-1 --model-type image --model-engine transformers --download_hub modelscope
+   xinference launch --model-name OCRia-nano-1 --model-type image --model-engine onnxruntime --n-gpu none --download_hub modelscope
+
+To run OCRia-1 with Transformers on CPU, set ``--device cpu`` and keep its
+default FP32 dtype::
+
+   xinference launch --model-name OCRia-1 --model-type image --model-engine transformers --n-gpu none --device cpu --download_hub modelscope
+
+OCRia-1 also runs on llama.cpp with the official ``Q8_0`` and ``BF16``
+GGUF checkpoints. ``Q8_0`` is the default when you select llama.cpp.
+Xinference caches the selected checkpoint, the shared vision projector,
+and the official ``prompt.txt``. The GGUF path accepts the same image and PDF
+requests and returns Markdown, HTML tables, and formulas. To run it on CPU,
+set ``--device cpu``::
+
+   xinference launch --model-name OCRia-1 --model-type image --model-engine llama.cpp --model-format ggufv2 --quantization Q8_0 --n-gpu none --device cpu
+
+Add ``--download_hub modelscope`` to select the ModelScope GGUF repository.
+When model virtual environments are disabled, install
+``xllamacpp==2026.11.12815`` for the llama.cpp engine. For a local checkpoint,
+keep the official vision projector and ``prompt.txt`` alongside the GGUF file.
+
+When model virtual environments are disabled, install ``transformers>=5.3,<6``
+and a matching PyTorch and Torchvision for OCRia-1, or ``liteparse==2.21.4``
+and ``onnxruntime>=1.24.3,<2`` for OCRia-nano-1 on Python 3.11 or later.
+On Python 3.10 or a platform without a compatible wheel, install LiteParse
+and set ``ORT_DYLIB_PATH`` to the official CPU ONNX Runtime shared library
+(1.24.3 or later), including when using a model virtual environment.
+
+Xinference downloads and caches the checkpoint from the selected hub. Both
+models accept images and scanned PDFs at ``/v1/images/ocr``. Xinference sends
+each PDF page to the model as a separate image and joins the results in page
+order. Install ``pypdfium2`` in the API server environment for PDF uploads.
+
 Unlimited-OCR-2 with vLLM
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -550,6 +624,49 @@ The adapter uses vLLM's offline engine. In vLLM 0.34.0, this model does not
 support pipeline or context parallelism, dual batch overlap, LoRA, speculative
 decoding, quantized weights, non-default KV cache dtypes, or KV transfer
 (including disaggregated prefill/decode). Prefix caching is disabled by vLLM.
+
+
+Unlimited-OCR-2 with SGLang
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Select the ``sglang`` engine to run
+:ref:`Unlimited-OCR-2 <models_builtin_unlimited-ocr-2>`
+with the native DASH attention backend in SGLang 1.0.0. The published wheels
+target Linux x86_64 and aarch64 with glibc 2.34 or newer and CPython 3.11
+through 3.13. The NVIDIA installation requires a CUDA 13-compatible driver
+and CUDA Toolkit 13.0 or newer. Enable per-model virtual environments to
+install the SGLang engine and its CUDA dependencies alongside the other OCR
+engines.
+
+The SGLang environment uses PyTorch 2.14.1, Torchvision 0.29.1,
+Transformers 5.19.0, Tokenizers 0.23.2, SGLang Kernel 0.4.11, and
+FlashInfer Python 0.7.4. The NumPy and pandas bounds keep the environment
+compatible with packages inherited from the worker.
+
+For example, download from ModelScope and launch with SGLang::
+
+   xinference launch --model-name Unlimited-OCR-2 --model-type image --model-engine sglang --download_hub modelscope
+
+Use the OCR API shown above. The response contains OCR text with its native
+``<PAGE>`` and ``<BLOCK>`` markers. Save the returned text on the client.
+For PDF uploads, install ``pypdfium2`` in the API service environment.
+Xinference rasterizes and recognizes PDF pages individually and returns their
+text in page order.
+
+The adapter uses ``model_size="gundam"`` for a single image and
+``model_size="base"`` for a list of page images by default. Set ``model_size``
+to ``tiny``, ``small``, ``base``, ``large``, or ``gundam`` to select the
+image geometry. ``crop_mode=True`` or ``crop_mode=False`` selects
+``gundam`` or ``base``, respectively.
+
+``max_new_tokens`` and ``max_tokens`` set the total output budget, which
+defaults to 8192 tokens per input page. The launch option
+``uocr_max_page_tokens`` defaults to 20000 and can be reduced for a request
+using ``max_page_tokens``. Document inference uses the whole document by
+default. Launch with ``uocr_doc_split=True`` to enable SGLang's page-window
+processing for longer page lists. Page-window processing requires a single
+data-parallel rank. SGLang rejects speculative decoding, pipeline parallelism,
+and disaggregated prefill/decode for this model.
 
 
 OvisOCR2 Usage
@@ -711,7 +828,7 @@ path's. When a render finds no text *anywhere in the document*, DeepDoc
 re-renders the whole thing at three times the zoom, repeatedly, until the scale
 reaches 9 — so a request at ``zoomin=3`` may end up rendering at 9.
 
-With ``deepdoc-lib`` 0.2.2 that re-render is in practice unreachable for any
+With ``deepdoc-lib`` 0.2.2 through 0.2.6 that re-render is in practice unreachable for any
 document that renders at all — DeepDoc appends to its box list on every page,
 including an empty list for a page that yields nothing, so the
 ``len(boxes) == 0`` condition it guards on only holds when there were no pages

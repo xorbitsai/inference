@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional, Protocol
 
+from ..constants import XINFERENCE_STARTUP_TIMEOUT
 from ..core.system_settings_store import SystemSettingsStore
 from ..core.worker_relaunch import validate_relaunch_options
 from .process_host import (
@@ -35,7 +36,10 @@ if TYPE_CHECKING:
     from .supervisor_host import SupervisorHost
 
 API_HOST_ENV = "XINFERENCE_API_HOST"
-STARTUP_TIMEOUT = 120
+STARTUP_TIMEOUT = XINFERENCE_STARTUP_TIMEOUT
+# Live replacement and drain deadlines stay fixed; only readiness waits follow
+# XINFERENCE_STARTUP_TIMEOUT.
+HANDOFF_TIMEOUT = 120
 DIAGNOSTIC_LIMIT = 8192
 
 
@@ -191,12 +195,12 @@ class APIProcess:
         self.writer.write(json.dumps({"command": command}).encode() + b"\n")
         await self.writer.drain()
 
-    async def wait(self, event: asyncio.Event) -> None:
+    async def wait(self, event: asyncio.Event, timeout: Optional[float] = None) -> None:
         pending = asyncio.create_task(event.wait())
         try:
             done, _ = await asyncio.wait(
                 {pending, self.exited},
-                timeout=STARTUP_TIMEOUT,
+                timeout=STARTUP_TIMEOUT if timeout is None else timeout,
                 return_when=asyncio.FIRST_COMPLETED,
             )
             if pending in done and self.process.poll() is None:
@@ -349,7 +353,11 @@ class APIHost:
             elif command == "get":
                 result = copy.deepcopy(self.operations[request["operation_id"]])
             elif command == "list":
-                result = copy.deepcopy(list(self.operations.values()))
+                if request.get("require_single_api"):
+                    self._check_relaunch_idle()
+                    result = True
+                else:
+                    result = copy.deepcopy(list(self.operations.values()))
             elif command == "settings":
                 try:
                     result = await self.settings(
@@ -420,6 +428,15 @@ class APIHost:
         self.children[identity] = child
         return child
 
+    def _check_relaunch_idle(self) -> None:
+        if self.operation_task is not None and not self.operation_task.done():
+            raise RuntimeError("An API relaunch is already in progress")
+        if any(
+            child is not self.active and child.process.poll() is None
+            for child in self.children.values()
+        ):
+            raise RuntimeError("A previous API process is still draining")
+
     def create(self, executable=None, request_id=None, version=None) -> Dict[str, Any]:
         from .upgrade import validate_upgrade
 
@@ -439,13 +456,7 @@ class APIHost:
         if self.active is None:
             raise RuntimeError("API is not ready")
         validate_upgrade(version, current_version=self.active.version)
-        if self.operation_task is not None and not self.operation_task.done():
-            raise RuntimeError("An API relaunch is already in progress")
-        if any(
-            child is not self.active and child.process.poll() is None
-            for child in self.children.values()
-        ):
-            raise RuntimeError("A previous API process is still draining")
+        self._check_relaunch_idle()
         identity = uuid.uuid4().hex
         operation = self.operations[identity] = {
             "operation_id": identity,
@@ -506,7 +517,7 @@ class APIHost:
             operation["status"] = "draining"
             try:
                 await source.send("drain")
-                await source.wait(source.draining)
+                await source.wait(source.draining, HANDOFF_TIMEOUT)
             except (ConnectionError, RuntimeError):
                 # Control EOF also starts draining, including on Windows where
                 # Popen.terminate() would immediately cancel active requests.
@@ -535,7 +546,10 @@ class APIHost:
             from .supervisor_host import SupervisorHost
 
             self.supervisor_host = SupervisorHost(
-                self.configuration, self.directory, self.settings_store
+                self.configuration,
+                self.directory,
+                self.settings_store,
+                observability_store=self.observability_store,
             )
             await self.supervisor_host.start(environment)
         self.active = await self.spawn(sys.executable, environment)

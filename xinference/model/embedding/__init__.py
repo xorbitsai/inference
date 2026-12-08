@@ -67,6 +67,9 @@ def register_custom_model():
                         json.load(fd)
                     )
                     register_embedding(user_defined_llm_family, persist=False)
+                    EMBEDDING_MODEL_DESCRIPTIONS.update(
+                        generate_embedding_description(user_defined_llm_family)
+                    )
             except Exception as e:
                 warnings.warn(f"{user_defined_embedding_dir}/{f} has error, {e}")
 
@@ -176,7 +179,7 @@ def load_downloaded_models_to_dict(target_dict):
 
 
 # will be called in xinference/model/__init__.py
-def _install():
+def _install(*, restore_custom: bool = True):
     # Install models with intelligent merging based on timestamps
     from ..utils import install_models_with_merge
 
@@ -205,7 +208,13 @@ def _install():
     from .flag.core import FlagEmbeddingModel
     from .llama_cpp.core import XllamaCppEmbeddingModel
     from .llama_cpp.embeddinggemma2 import XllamaCppEmbeddingGemma2Model
+    from .nemotron import (
+        SentenceTransformerNemotronEmbeddingModel,
+        TransformersNemotronEmbeddingModel,
+        VLLMNemotronEmbeddingModel,
+    )
     from .sentence_transformers.core import SentenceTransformerEmbeddingModel
+    from .transformers.ovis_omni import OvisOmniEmbeddingModel
     from .vllm.core import VLLMEmbeddingModel
 
     extend_classes_once(
@@ -214,8 +223,14 @@ def _install():
     # Specific modality-aware adapters take precedence over the generic text path.
     if SentenceTransformerEmbeddingGemma2Model not in SENTENCE_TRANSFORMER_CLASSES:
         SENTENCE_TRANSFORMER_CLASSES.insert(0, SentenceTransformerEmbeddingGemma2Model)
+    if SentenceTransformerNemotronEmbeddingModel not in SENTENCE_TRANSFORMER_CLASSES:
+        SENTENCE_TRANSFORMER_CLASSES.insert(
+            0, SentenceTransformerNemotronEmbeddingModel
+        )
     extend_classes_once(FLAG_EMBEDDER_CLASSES, [FlagEmbeddingModel])
     extend_classes_once(VLLM_CLASSES, [VLLMEmbeddingModel])
+    if VLLMNemotronEmbeddingModel not in VLLM_CLASSES:
+        VLLM_CLASSES.insert(0, VLLMNemotronEmbeddingModel)
     extend_classes_once(
         LLAMA_CPP_CLASSES,
         [XllamaCppEmbeddingModel, XllamaCppEmbeddingGemma2Model],
@@ -225,7 +240,11 @@ def _install():
     SUPPORTED_ENGINES["flag"] = FLAG_EMBEDDER_CLASSES
     SUPPORTED_ENGINES["vllm"] = VLLM_CLASSES
     SUPPORTED_ENGINES["llama.cpp"] = LLAMA_CPP_CLASSES
-    SUPPORTED_ENGINES["transformers"] = [TransformersEmbeddingGemma2Model]
+    SUPPORTED_ENGINES["transformers"] = [
+        TransformersEmbeddingGemma2Model,
+        TransformersNemotronEmbeddingModel,
+        OvisOmniEmbeddingModel,
+    ]
 
     # Distribution-specific engines are appended after the built-ins.
     _run_engine_registration_hooks(MODEL_TYPE_EMBEDDING, SUPPORTED_ENGINES)
@@ -238,7 +257,8 @@ def _install():
         for model_spec in model_spec_list:
             generate_engine_config_by_model_name(model_spec, new_embedding_engines)
 
-    register_custom_model()
+    if restore_custom:
+        register_custom_model()
 
     # register model description
     user_defined_embeddings = get_user_defined_embeddings()

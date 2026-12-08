@@ -1,0 +1,295 @@
+# Xinference Enterprise and hosted services.
+# Copyright (C) 2026 Xinference Holdings Pte. Ltd
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-03 22:15+0800\n"
+"PO-Revision-Date: 2026-12-03 18:00+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: de <LL@li.org>\n"
+"Language: de\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+"Generated-By: Babel 2.18.0\n"
+
+#: ../../source/enterprise.rst:4
+msgid "Enterprise and hosted services"
+msgstr "Enterprise und gehostete Dienste"
+
+#: ../../source/enterprise.rst:6
+msgid ""
+"Xinference Enterprise adds active/standby high availability, centralized "
+"security and access governance, and integrated observability to the open-"
+"source inference platform. Deploy it in your own cloud or data center."
+msgstr ""
+"Xinference Enterprise ergänzt die Open-Source-Inferenzplattform um "
+"Active/Standby-Hochverfügbarkeit, zentrale Sicherheits- und Zugriffsverwaltung"
+" sowie integrierte Observability. Die Bereitstellung erfolgt in Ihrer eigenen "
+"Cloud oder Ihrem Rechenzentrum."
+
+#: ../../source/enterprise.rst:10
+msgid ""
+"Enterprise includes the SaaS edition as a delivery option for larger "
+"deployments."
+msgstr ""
+"Enterprise umfasst die SaaS-Edition als Bereitstellungsoption für größere "
+"Installationen."
+
+#: ../../source/enterprise.rst:13
+msgid "Open source and Enterprise"
+msgstr "Open Source und Enterprise"
+
+#: ../../source/enterprise.rst:22
+msgid "Capability"
+msgstr "Funktion"
+
+#: ../../source/enterprise.rst:23
+msgid "Open source"
+msgstr "Open Source"
+
+#: ../../source/enterprise.rst:24
+msgid "Enterprise"
+msgstr "Enterprise"
+
+#: ../../source/enterprise.rst:25
+msgid "Active/standby control plane and automatic failover"
+msgstr "Active/Standby-Steuerungsebene mit automatischem Failover"
+
+#: ../../source/enterprise.rst:26 ../../source/enterprise.rst:29
+#: ../../source/enterprise.rst:32 ../../source/enterprise.rst:35
+#: ../../source/enterprise.rst:38 ../../source/enterprise.rst:41
+#: ../../source/enterprise.rst:44 ../../source/enterprise.rst:47
+msgid "|not-included|"
+msgstr "|not-included|"
+
+#: ../../source/enterprise.rst:131
+msgid "Not included"
+msgstr "Nicht enthalten"
+
+#: ../../source/enterprise.rst:27 ../../source/enterprise.rst:30
+#: ../../source/enterprise.rst:33 ../../source/enterprise.rst:36
+#: ../../source/enterprise.rst:39 ../../source/enterprise.rst:42
+#: ../../source/enterprise.rst:45 ../../source/enterprise.rst:48
+#: ../../source/enterprise.rst:50 ../../source/enterprise.rst:51
+#: ../../source/enterprise.rst:53 ../../source/enterprise.rst:54
+#: ../../source/enterprise.rst:56 ../../source/enterprise.rst:57
+#: ../../source/enterprise.rst:59 ../../source/enterprise.rst:60
+#: ../../source/enterprise.rst:62 ../../source/enterprise.rst:63
+msgid "|included|"
+msgstr "|included|"
+
+#: ../../source/enterprise.rst:125
+msgid "Included"
+msgstr "Enthalten"
+
+#: ../../source/enterprise.rst:28
+msgid "Centralized roles and page/API permissions"
+msgstr "Zentrale Rollen und Seiten-/API-Berechtigungen"
+
+#: ../../source/enterprise.rst:31
+msgid "Enterprise SSO and account binding"
+msgstr "Unternehmens-SSO und Kontoverknüpfung"
+
+#: ../../source/enterprise.rst:34
+msgid "Inference tracing and usage analytics console"
+msgstr "Konsole für Inferenz-Traces und Nutzungsanalysen"
+
+#: ../../source/enterprise.rst:37
+msgid "Autoscaling with GPU pools and replica bounds"
+msgstr "Autoscaling mit GPU-Pools und Replikagrenzen"
+
+#: ../../source/enterprise.rst:40
+msgid "Multiple database backends"
+msgstr "Unterstützung mehrerer Datenbank-Backends"
+
+#: ../../source/enterprise.rst:43
+msgid "OpenAI-compatible Batch / Files APIs"
+msgstr "OpenAI-kompatible Batch-/Files-APIs"
+
+#: ../../source/enterprise.rst:46
+msgid "Fine-tuning jobs and checkpoint resume"
+msgstr "Fine-Tuning-Jobs und Checkpoint-Fortsetzung"
+
+#: ../../source/enterprise.rst:49
+msgid "Multi-engine, heterogeneous and distributed serving"
+msgstr "Mehrere Engines, heterogene Hardware und verteilte Inferenz"
+
+#: ../../source/enterprise.rst:52
+msgid "Web UI / CLI / OpenAI-compatible APIs"
+msgstr "Web UI / CLI / OpenAI-kompatible APIs"
+
+#: ../../source/enterprise.rst:55
+msgid "Accounts / API keys / OIDC login"
+msgstr "Konten / API-Schlüssel / OIDC-Anmeldung"
+
+#: ../../source/enterprise.rst:58
+msgid "Metrics / logs / audit / OpenTelemetry export"
+msgstr "Metriken / Logs / Audit / OpenTelemetry-Export"
+
+#: ../../source/enterprise.rst:61
+msgid "Online manual replica scaling"
+msgstr "Manuelle Replikaskalierung im laufenden Betrieb"
+
+#: ../../source/enterprise.rst:65
+msgid "|included| Included · |not-included| Not included"
+msgstr "|included| Enthalten · |not-included| Nicht enthalten"
+
+#: ../../source/enterprise.rst:0
+msgid "Scope and deployment requirements"
+msgstr "Vergleichsumfang und Bereitstellungsbedingungen"
+
+#: ../../source/enterprise.rst:69
+msgid ""
+"Comparison covers built-in edition features. Model, engine, and hardware "
+"availability depends on the deployment."
+msgstr ""
+"Verglichen werden die integrierten Funktionen der Editionen. Verfügbare "
+"Modelle, Engines und Hardware hängen von der Bereitstellung ab."
+
+#: ../../source/enterprise.rst:71
+msgid ""
+"Autoscaling is available for supported embedding, reranking, image, video, and"
+" audio model/engine combinations. Configure GPU resources, replica bounds, and"
+" scaling thresholds. The current policy uses automatic placement and one GPU "
+"per replica."
+msgstr ""
+"Autoscaling ist für unterstützte Modell-/Engine-Kombinationen für Embeddings, "
+"Reranking, Bild, Video und Audio verfügbar. Konfigurieren Sie GPU-Ressourcen, "
+"Replikagrenzen und Skalierungsschwellen. Die aktuelle Richtlinie nutzt "
+"automatische Platzierung und eine GPU pro Replikat."
+
+#: ../../source/enterprise.rst:75
+msgid ""
+"High availability uses active/standby candidates with database-backed leader "
+"election and fencing. Supported running models on healthy Workers can remain "
+"loaded during takeover. Enable it with a shared database and a load balancer "
+"or virtual IP; it does not replay requests or recover a failed Worker."
+msgstr ""
+"Hochverfügbarkeit nutzt Active/Standby-Kandidaten mit datenbankgestützter "
+"Leader-Wahl und Fencing. Unterstützte laufende Modelle auf intakten Workern "
+"können während der Übernahme geladen bleiben. Aktivieren Sie die Funktion mit "
+"einer gemeinsamen Datenbank und einem Load Balancer oder einer virtuellen IP. "
+"Anfragen werden nicht wiederholt und ausgefallene Worker nicht "
+"wiederhergestellt."
+
+#: ../../source/enterprise.rst:80
+msgid ""
+"Enterprise security and access governance combines centrally managed roles, "
+"page/API permissions and SSO account bindings. Monitoring and tracing "
+"connection credentials are encrypted and access is permission-checked."
+msgstr ""
+"Die Enterprise-Sicherheits- und Zugriffsverwaltung kombiniert zentral "
+"verwaltete Rollen, Seiten-/API-Berechtigungen und SSO-Kontoverknüpfungen. "
+"Zugangsdaten für Monitoring- und Tracing-Verbindungen werden verschlüsselt "
+"gespeichert; Zugriffe werden auf Berechtigungen geprüft."
+
+#: ../../source/enterprise.rst:84
+msgid ""
+"Integrated observability adds an inference trace browser and dashboards for "
+"request latency, errors and reported token usage. Configure the supported "
+"monitoring and tracing integrations to enable these views."
+msgstr ""
+"Integrierte Observability ergänzt einen Inferenz-Trace-Browser und Dashboards "
+"für Anfragelatenz, Fehler und gemeldeten Tokenverbrauch. Konfigurieren Sie die"
+" unterstützten Monitoring- und Tracing-Integrationen, um diese Ansichten zu "
+"nutzen."
+
+#: ../../source/enterprise.rst:88
+msgid ""
+"Fine-tuning requires a separately configured training environment on selected "
+"Workers. Supported training methods and hardware depend on the deployment. "
+"Enterprise extensions require a commercial license."
+msgstr ""
+"Fine-Tuning erfordert eine separat konfigurierte Trainingsumgebung auf "
+"ausgewählten Workern. Unterstützte Trainingsmethoden und Hardware hängen von "
+"der Bereitstellung ab. Enterprise-Erweiterungen erfordern eine kommerzielle "
+"Lizenz."
+
+#: ../../source/enterprise.rst:93
+msgid "Hosted inference services"
+msgstr "Gehostete Inferenzdienste"
+
+#: ../../source/enterprise.rst:95
+msgid ""
+"Use the Xinference Model API for LLMs, embeddings, OCR/document parsing, and"
+" video generation without operating inference infrastructure. The following "
+"services have different operators and hosting locations."
+msgstr ""
+"Nutzen Sie die Xinference Model API für LLMs, Embeddings, "
+"OCR/Dokumentenanalyse und Videogenerierung, ohne eigene "
+"Inferenzinfrastruktur zu betreiben. Die folgenden Dienste haben "
+"unterschiedliche Betreiber und Hosting-Standorte."
+
+#: ../../source/enterprise.rst:104
+msgid "Service"
+msgstr "Dienst"
+
+#: ../../source/enterprise.rst:105
+msgid "Operator"
+msgstr "Betreiber"
+
+#: ../../source/enterprise.rst:106
+msgid "Hosting location"
+msgstr "Hosting-Standort"
+
+#: ../../source/enterprise.rst:107
+msgid "`Xinference Model API <https://cloud.xinference.co/en/hosted-models>`_"
+msgstr "`Xinference Model API <https://cloud.xinference.co/en/hosted-models>`_"
+
+#: ../../source/enterprise.rst:108
+msgid "Operated by the Xinference team."
+msgstr "Vom Xinference-Team betrieben."
+
+#: ../../source/enterprise.rst:109
+msgid "Australia"
+msgstr "Australien"
+
+#: ../../source/enterprise.rst:110
+msgid "`Tuas AI <https://tuas.ai>`_"
+msgstr "`Tuas AI <https://tuas.ai>`_"
+
+#: ../../source/enterprise.rst:111
+msgid "Operated and managed by Tuas AI, powered by Xinference."
+msgstr "Von Tuas AI betrieben und verwaltet, powered by Xinference."
+
+#: ../../source/enterprise.rst:112
+msgid "Singapore"
+msgstr "Singapur"
+
+#: ../../source/enterprise.rst:114
+msgid ""
+"Xinference Cloud also offers managed dedicated deployments. Contact the "
+"Xinference team to discuss a dedicated deployment and its hosting location."
+msgstr ""
+"Xinference Cloud bietet auch verwaltete dedizierte Bereitstellungen. "
+"Besprechen Sie eine dedizierte Bereitstellung und deren Hosting-Standort mit "
+"dem Xinference-Team."
+
+#: ../../source/enterprise.rst:118
+msgid "Contact"
+msgstr "Kontakt"
+
+#: ../../source/enterprise.rst:120
+msgid ""
+"`Enterprise enquiry form "
+"<https://docs.google.com/forms/d/e/1FAIpQLSf3f_G6aayz27RMiY8XI2XYXimhlH7H4GpktP6Qq1_7e9VFmQ/viewform>`_"
+msgstr ""
+"`Enterprise-Anfrageformular "
+"<https://docs.google.com/forms/d/e/1FAIpQLSf3f_G6aayz27RMiY8XI2XYXimhlH7H4GpktP6Qq1_7e9VFmQ/viewform>`_"
+
+#: ../../source/enterprise.rst:122
+msgid ""
+"For Enterprise licensing, deployment options, and support, visit the "
+"`Enterprise overview <https://xinference.co/enterprise.html>`_ or email "
+"`info@xinference.co <mailto:info@xinference.co>`_. For the Singapore-hosted "
+"service, contact `Tuas AI <https://tuas.ai>`_."
+msgstr ""
+"Informationen zu Enterprise-Lizenzierung, Bereitstellungsoptionen und Support "
+"finden Sie in der `Enterprise-Übersicht "
+"<https://xinference.co/enterprise.html>`_ oder per E-Mail an "
+"`info@xinference.co <mailto:info@xinference.co>`_. Für den in Singapur "
+"gehosteten Dienst wenden Sie sich an `Tuas AI <https://tuas.ai>`_."

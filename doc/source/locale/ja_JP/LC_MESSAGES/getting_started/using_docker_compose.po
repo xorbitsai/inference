@@ -1,0 +1,59 @@
+# SOME DESCRIPTIVE TITLE.
+# Copyright (C) 2026, XINFERENCE HOLDINGS PTE. LTD.
+# This file is distributed under the same license as the Xinference package.
+# FIRST AUTHOR <EMAIL@ADDRESS>, 2026.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference \n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-07-17 15:37+0800\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language: ja\n"
+"Language-Team: ja <LL@li.org>\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.18.0\n"
+
+#: ../../getting_started/using_docker_compose.rst:35
+msgid "Sign in at ``http://127.0.0.1:9997``. Xagent listens on ``127.0.0.1:8000`` by default. For remote access, set ``XINFERENCE_ASSISTANT_XAGENT_URL`` to the public HTTPS URL of Xagent and route it through your reverse proxy. Use ``XAGENT_PORT`` to change the local port, ``XAGENT_BIND_HOST`` to change its bind address, and ``XINFERENCE_ASSISTANT_SUBNET`` if the assistant network overlaps an existing network. ``XAGENT_BACKEND_IMAGE`` and ``XAGENT_FRONTEND_IMAGE`` select the images and default to Xagent 0.9.1."
+msgstr "``http://127.0.0.1:9997`` でログインします。Xagent の既定の待受先は ``127.0.0.1:8000`` です。リモートアクセスでは逆プロキシの公開 HTTPS URL を ``XINFERENCE_ASSISTANT_XAGENT_URL`` に設定します。ポート、待受アドレス、サブネットは ``XAGENT_PORT``、``XAGENT_BIND_HOST``、``XINFERENCE_ASSISTANT_SUBNET`` で変更できます。``XAGENT_BACKEND_IMAGE`` と ``XAGENT_FRONTEND_IMAGE`` でイメージを指定できます。既定は Xagent 0.9.1 です。"
+
+#: ../../source/getting_started/using_docker_compose.rst:28
+msgid "Quick Start with the AI Assistant"
+msgstr "AI アシスタントのクイックスタート"
+
+#: ../../source/getting_started/using_docker_compose.rst:32
+msgid ""
+"The assistant overlay starts Xagent alongside Xinference and automatically "
+"launches a dedicated Qwen3.5 0.8B (Q4_K_M) model for the assistant. On a GPU"
+" host, start the stack with::"
+msgstr ""
+"アシスタント用の追加設定により、Xinference とともに Xagent が起動し、アシスタント専用の Qwen3.5 "
+"0.8B（Q4_K_M）モデルが自動で読み込まれます。GPU ホストでは次のコマンドで一式を起動します::"
+
+#: ../../source/getting_started/using_docker_compose.rst:38
+msgid ""
+"For CPU, add ``-f docker-compose.cpu.yml`` before ``-f docker-"
+"compose.assistant.yml``. This configuration uses an assistant-compatible "
+"Xinference image and pulls the published Xagent images. Xinference and "
+"Xagent keep their data in persistent volumes. On first startup, read the "
+"generated Xinference login locally::"
+msgstr ""
+"CPU を使う場合は、``-f docker-compose.assistant.yml`` の前に ``-f docker-"
+"compose.cpu.yml`` を追加します。この構成ではアシスタント対応の Xinference イメージを使い、公開済みの Xagent "
+"イメージを取得します。Xinference と Xagent はデータを永続ボリュームに保存します。初回起動時に、生成された Xinference "
+"のログイン情報をローカルで確認してください::"
+
+#: ../../source/getting_started/using_docker_compose.rst:46
+msgid "Start Xinference Only (GPU)"
+msgstr "Xinference のみを起動（GPU）"
+
+#: ../../source/getting_started/using_docker_compose.rst:48
+msgid ""
+"Use the base Compose file to start just Xinference with all GPUs of the "
+"host."
+msgstr "基本の Compose ファイルを使うと、ホストのすべての GPU を利用して Xinference だけを起動できます。"

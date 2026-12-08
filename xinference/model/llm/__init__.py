@@ -65,9 +65,11 @@ from .utils import (
     LLAMA3_TOOL_CALL_FAMILY,
     MINICPM5_TOOL_CALL_FAMILY,
     QWEN_TOOL_CALL_FAMILY,
+    TOOL_CALL_FAMILIES_BY_PARSER_GROUP,
+    get_tool_parser_group,
 )
 
-_metadata_lock = threading.Lock()
+_metadata_lock = threading.RLock()
 _metadata_loaded = False
 
 
@@ -163,6 +165,9 @@ def register_custom_model():
                 ) as fd:
                     user_defined_llm_family = CustomLLMFamilyV2.parse_raw(fd.read())
                     register_llm(user_defined_llm_family, persist=False)
+                    LLM_VERSION_INFOS.update(
+                        generate_llm_version_info(user_defined_llm_family)
+                    )
             except Exception as e:
                 warnings.warn(f"{user_defined_llm_dir}/{f} has error, {e}")
 
@@ -224,23 +229,10 @@ def _register_model_family_metadata(model_spec: "LLMFamilyV2") -> None:
         BUILTIN_LLM_MODEL_GENERATE_FAMILIES.add(model_spec.model_name)
     if "tools" in model_spec.model_ability:
         BUILTIN_LLM_MODEL_TOOL_CALL_FAMILIES.add(model_spec.model_name)
-        if tool_parser := getattr(model_spec, "tool_parser", None):
-            if tool_parser in ("qwen", "seed-oss") or tool_parser.startswith("minimax"):
-                QWEN_TOOL_CALL_FAMILY.add(model_spec.model_name)
-            elif tool_parser == "gemma":
-                GEMMA_TOOL_CALL_FAMILY.add(model_spec.model_name)
-            elif tool_parser == "glm4":
-                GLM4_TOOL_CALL_FAMILY.add(model_spec.model_name)
-            elif tool_parser == "glm5":
-                GLM5_TOOL_CALL_FAMILY.add(model_spec.model_name)
-            elif tool_parser == "llama3":
-                LLAMA3_TOOL_CALL_FAMILY.add(model_spec.model_name)
-            elif tool_parser.startswith("deepseek"):
-                DEEPSEEK_TOOL_CALL_FAMILY.add(model_spec.model_name)
-            elif tool_parser == "kimi-k3":
-                KIMI_K3_TOOL_CALL_FAMILY.add(model_spec.model_name)
-            elif tool_parser == "minicpm5":
-                MINICPM5_TOOL_CALL_FAMILY.add(model_spec.model_name)
+        if tool_parser := model_spec.tool_parser:
+            group = get_tool_parser_group(tool_parser)
+            if group is not None:
+                TOOL_CALL_FAMILIES_BY_PARSER_GROUP[group].add(model_spec.model_name)
             else:
                 warnings.warn(
                     f"Unknown tool parser {tool_parser} for model family "
@@ -342,34 +334,25 @@ def _load_model_metadata():
     BUILTIN_LLM_MODEL_CHAT_FAMILIES.clear()
     BUILTIN_LLM_MODEL_GENERATE_FAMILIES.clear()
     BUILTIN_LLM_MODEL_TOOL_CALL_FAMILIES.clear()
-    for family_set in (
-        QWEN_TOOL_CALL_FAMILY,
-        GEMMA_TOOL_CALL_FAMILY,
-        GLM4_TOOL_CALL_FAMILY,
-        GLM5_TOOL_CALL_FAMILY,
-        LLAMA3_TOOL_CALL_FAMILY,
-        DEEPSEEK_TOOL_CALL_FAMILY,
-        KIMI_K3_TOOL_CALL_FAMILY,
-        MINICPM5_TOOL_CALL_FAMILY,
-    ):
+    for family_set in TOOL_CALL_FAMILIES_BY_PARSER_GROUP.values():
         family_set.clear()
     for family in BUILTIN_LLM_FAMILIES:
         _register_model_family_metadata(family)
 
-    register_custom_model()
 
-
-def _ensure_model_metadata(*, refresh: bool = False):
+def _ensure_model_metadata(*, refresh: bool = False, restore_custom: bool = False):
     # Replicas still need model-family metadata for chat templates, tool calls,
     # inherited capabilities and auxiliary files such as GGUF tokenizers.
     global _metadata_loaded
     with _metadata_lock:
         if refresh or not _metadata_loaded:
             _load_model_metadata()
+            if restore_custom:
+                register_custom_model()
             _metadata_loaded = True
 
 
-def _install():
+def _install(*, restore_custom: bool = True):
     from .llama_cpp.core import XllamaCppModel
     from .mlx.core import MLXChatModel, MLXModel, MLXVisionModel
     from .sglang.core import SGLANGChatModel, SGLANGModel, SGLANGVisionModel
@@ -397,7 +380,7 @@ def _install():
 
     # Distribution-specific engines are appended after the built-ins.
     _run_engine_registration_hooks(MODEL_TYPE_LLM, SUPPORTED_ENGINES)
-    _ensure_model_metadata(refresh=True)
+    _ensure_model_metadata(refresh=True, restore_custom=restore_custom)
 
     # Rebuild the engine and version registries from all currently live families.
     # Custom registration may have populated the old engine table as a side

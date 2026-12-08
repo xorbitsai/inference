@@ -212,6 +212,7 @@ class DeepDocModel(OCRModel):
       than a page image.
     """
 
+    replica_autoscaling = "serialized"
     required_libs = ("deepdoc",)
 
     @classmethod
@@ -318,6 +319,17 @@ class DeepDocModel(OCRModel):
             return self._pdf_parser
 
         from deepdoc import PdfModelConfig, PdfParser
+
+        # deepdoc-lib parses documents longer than PDF_PARSER_PAGE_BATCH_SIZE
+        # (default 50) in page windows. The whole-document pixel budget in
+        # ``xinference.api.pdf_ocr`` is sized for every page being rendered at
+        # once, so by default one window spans the page ceiling; the variable
+        # is read on each call. An operator may still set a smaller window to
+        # cap memory: since 0.2.6 (xorbitsai/deepdoc-lib#25) ``top``/``bottom``
+        # stay document-wide across windows.
+        from ....api.pdf_ocr import MAX_PDF_OCR_PAGES
+
+        os.environ.setdefault("PDF_PARSER_PAGE_BATCH_SIZE", str(MAX_PDF_OCR_PAGES))
 
         xgb_dir = self._xgb_model_dir()
         # `model_provider="local"` keeps the onnx/booster side offline. The
@@ -459,7 +471,17 @@ class DeepDocModel(OCRModel):
         try:
             # `__images__` accepts bytes directly (it wraps them in a BytesIO),
             # so no temporary file is needed.
-            elements = parser.parse_into_bboxes(data, zoomin=zoomin)
+            try:
+                elements = parser.parse_into_bboxes(data, zoomin=zoomin)
+            except ValueError as e:
+                # The arguments were validated above, so a ValueError from
+                # inside deepdoc is a parser defect (numpy's "argmin of an
+                # empty sequence" was one), not bad input. The REST layer
+                # answers ValueError with 400, which would blame the caller
+                # for a server fault and hide it from 5xx alerting.
+                raise RuntimeError(
+                    f"DeepDoc failed to parse the document: {type(e).__name__}: {e}"
+                ) from e
             return {
                 "task": "parse",
                 "elements": [_element_to_json(e, image_scope) for e in elements or []],

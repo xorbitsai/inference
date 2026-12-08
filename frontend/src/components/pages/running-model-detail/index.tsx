@@ -1,5 +1,6 @@
 'use client';
 
+import { modelInstanceUrl } from '@/lib/model-instance-url';
 import { type FC, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Info, WandSparkles, Code } from 'lucide-react';
 import { useRouter } from 'next/navigation';
@@ -21,7 +22,12 @@ import { ReloadDialog } from './components/reload-dialog';
 import { type ModelRuntime, RuntimeContext, useModelRuntime } from './components/runtime-context';
 import { TryApiDrawer } from './components/try-api-drawer';
 import { RouterStatusBadge } from '@/components/pages/token-router/router-status-badge';
-import { getPrimaryModelAbilities, isTokenRouterModel, transformRunningModelDetail } from './utils';
+import {
+  getDefaultModelAbility,
+  getPrimaryModelAbilities,
+  isTokenRouterModel,
+  transformRunningModelDetail,
+} from './utils';
 
 interface RunningModelDetailProps {
   modelUid: string;
@@ -164,7 +170,6 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
   const { t } = useI18n();
   const [model, setModel] = useState<RunningModelDetailType | null>(null);
   const [loading, setLoading] = useState(true);
-  const isChat = (model?.model_ability || []).includes(ModelAbility.Chat);
   const tokenRouterModel = isTokenRouterModel(model);
   const runtime = useModelRuntime(
     modelUid,
@@ -176,7 +181,6 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
   const [tryApiOpen, setTryApiOpen] = useState(false);
   const [reloadOpen, setReloadOpen] = useState(false);
   const capabilityTaskPanelRef = useRef<CapabilityTaskPanelMethod>(null);
-  const tryApiAbility = isChat ? ModelAbility.Chat : selectAbility;
 
   const fetchModel = useCallback(() => {
     // modelUid is derived from usePathname(), so this only trips if the shell
@@ -186,11 +190,10 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
 
     setLoading(true);
     request
-      .get<RunningModelDetailType>(`/v1/models/${modelUid}`)
+      .get<RunningModelDetailType>(modelInstanceUrl(modelUid))
       .then((res) => {
         const newModelDetail = transformRunningModelDetail(res) as RunningModelDetailType;
-        const firstAbility = getPrimaryModelAbilities(newModelDetail.model_ability)[0];
-        setSelectAbility(firstAbility);
+        setSelectAbility(getDefaultModelAbility(newModelDetail.model_ability));
         setModel(newModelDetail);
       })
       .finally(() => setLoading(false));
@@ -198,8 +201,15 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
 
   const abilityOptions = useMemo(() => {
     const abilities = model?.model_ability || [];
-    if (!abilities.length) return [];
-    return getPrimaryModelAbilities(abilities).map((item) => {
+    // Chat already handles the LLM's generation and multimodal abilities.
+    const selectable = abilities.includes(ModelAbility.Chat)
+      ? abilities.filter(
+          (ability) => ability === ModelAbility.Chat || ability === ModelAbility.Decision
+        )
+      : getPrimaryModelAbilities(abilities).filter(
+          (ability) => ability !== ModelAbility.Vision || !abilities.includes(ModelAbility.Decision)
+        );
+    return selectable.map((item) => {
       const Icon = CAPABILITY_CONFIGS[item]?.icon;
       return {
         value: item,
@@ -217,7 +227,7 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
   const renderCapability = () => {
     if (!model) return null;
 
-    if (isChat) {
+    if (selectAbility === ModelAbility.Chat) {
       return (
         <ChatPanel
           model={model}
@@ -233,6 +243,7 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
 
     return (
       <CapabilityTaskPanel
+        key={selectAbility}
         config={CAPABILITY_CONFIGS[selectAbility]}
         model={model}
         modelUid={modelUid}
@@ -265,7 +276,7 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
       headerClassName="flex-col items-stretch gap-3 sm:flex-row sm:items-center"
       extraContent={
         <div className="flex min-w-0 items-center gap-2">
-          {!isChat && (
+          {abilityOptions.length > 1 && (
             <Select
               className="min-w-0 flex-1 sm:w-40 sm:flex-none"
               allowClear={false}
@@ -311,7 +322,8 @@ const RunningModelDetail: FC<RunningModelDetailProps> = ({ modelUid }) => {
         open={tryApiOpen}
         onOpenChange={setTryApiOpen}
         modelUid={modelUid}
-        ability={tryApiAbility}
+        modelName={model?.model_name}
+        ability={selectAbility}
       />
     </PageContainer>
   );

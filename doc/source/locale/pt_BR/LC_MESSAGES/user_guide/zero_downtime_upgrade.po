@@ -568,21 +568,24 @@ msgstr ""
 "componentes ainda ativos. Uma falha interrompe a atualização; o framework "
 "não desfaz suas alterações nos dados."
 
-#: ../source/user_guide/zero_downtime_upgrade.rst:26
+#: ../source/user_guide/zero_downtime_upgrade.rst:87
 msgid ""
-"Worker upgrades preserve the source environment's package versions, "
-"including inference engines and the Torch build. The new Worker environment "
-"reuses base Python packages and reinstalls the source environment's own "
-"packages. If the selected release requires incompatible dependencies, "
-"preparation fails and the existing Worker keeps serving; use a manually "
-"prepared compatible environment for that upgrade."
+"Worker upgrades first try the installed package versions. If the selected "
+"release requires newer dependencies, Xinference retries in the new "
+"environment with compatible updates to its core runtime dependencies. "
+"Xinference pins installed inference engines, Torch builds, extensions, and"
+" packages installed from direct references. If dependency resolution still"
+" fails, the current Worker keeps serving. Use a manually prepared "
+"compatible environment for that upgrade."
 msgstr ""
-"A atualização do Worker preserva as versões dos pacotes originais, incluindo"
-" os mecanismos de inferência e a compilação do Torch. O novo ambiente "
-"reutiliza os pacotes do Python base e reinstala os pacotes próprios do "
-"ambiente original. Se a versão escolhida exigir dependências incompatíveis, "
-"a preparação falha e o Worker atual continua atendendo; use um ambiente "
-"compatível preparado manualmente."
+"As atualizações de um Worker tentam primeiro usar as versões dos pacotes "
+"instalados. Se a versão selecionada exigir dependências mais recentes, o "
+"Xinference tenta novamente no novo ambiente com atualizações compatíveis "
+"das dependências principais. O Xinference fixa as versões dos mecanismos "
+"de inferência, builds do Torch, extensões e pacotes instalados por "
+"referência direta. Se ainda não for possível resolver as dependências, o "
+"Worker atual continua atendendo às solicitações. Use um ambiente "
+"compatível preparado manualmente para essa atualização."
 
 #: ../source/user_guide/zero_downtime_upgrade.rst:52
 msgid "Use a custom package source"
@@ -618,18 +621,16 @@ msgstr ""
 " retorna a versão publicada e que o serviço continua processando "
 "solicitações."
 
-#: ../source/user_guide/zero_downtime_upgrade.rst:28
+#: ../source/user_guide/zero_downtime_upgrade.rst:89
 msgid ""
-"API and Supervisor upgrades also preserve source packages when guard "
-"protection or ``XINFERENCE_EXTENSIONS`` is enabled. Guard-enabled upgrades "
-"install the target release's ``guard`` extra. Dependency conflicts fail "
-"preparation while the current component keeps serving."
+"API and Supervisor upgrades use the same dependency rules when guard "
+"protection or ``XINFERENCE_EXTENSIONS`` is enabled. Guard-enabled upgrades"
+" install the target release's ``guard`` extra."
 msgstr ""
-"As atualizações da API e do Supervisor também preservam os pacotes originais"
-" quando a proteção de segurança ou ``XINFERENCE_EXTENSIONS`` está ativada. "
-"Com a proteção ativada, o extra ``guard`` da versão de destino é instalado. "
-"Conflitos de dependências fazem a preparação falhar e o componente atual "
-"continua atendendo."
+"As atualizações da API e do Supervisor usam as mesmas regras de "
+"dependências quando a proteção Guard ou ``XINFERENCE_EXTENSIONS`` está "
+"ativada. Com o Guard ativo, a atualização instala o extra ``guard`` da "
+"versão de destino."
 
 #: ../source/user_guide/zero_downtime_upgrade.rst:30
 msgid ""
@@ -753,3 +754,7 @@ msgstr "``restore_worker(..., coordinators=...)`` aceita uma lista ou tupla de U
 
 msgid "Providers must await ``call()`` directly in the callback task; task-spawning wrappers such as ``asyncio.wait_for`` and ``asyncio.shield`` are unsupported. Local port restore methods require provider-owned ordering while management is paused. Explicit coordinator UIDs are selected by the caller separately from replica filtering, because a Worker may host only a coordinator."
 msgstr "Os provedores devem aguardar ``call()`` diretamente na tarefa do callback; wrappers que criam tarefas, como ``asyncio.wait_for`` e ``asyncio.shield``, não são suportados. O provedor ordena os métodos de restauração da porta local enquanto a gestão está pausada. O chamador seleciona os UIDs explícitos de coordinators separadamente da filtragem de réplicas, pois um Worker pode hospedar apenas um coordinator."
+
+#: ../source/user_guide/zero_downtime_upgrade.rst:137
+msgid "After API, Supervisor or Worker replacement finishes, the Web UI refreshes cluster resource data. See :ref:`cluster_information` for GPU metrics and navigation."
+msgstr "Ao concluir a substituição da API, do Supervisor ou de um Worker, a interface Web atualiza os recursos do cluster. Consulte :ref:`cluster_information` para as métricas de GPU e a navegação."

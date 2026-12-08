@@ -213,6 +213,22 @@ msgstr ""
 "Releases：https://github.com/xorbitsai/inference/releases"
  
 #: ../../source/getting_started/release_notes.rst:12
+msgid "v5.0.0"
+msgstr "v5.0.0"
+
+#: ../../source/getting_started/release_notes.rst:12
+msgid "`View release notes <https://xinference.co/release_notes/v5.0.0.html>`_"
+msgstr "`查看版本說明 <https://xinference.cn/release_notes/v5.0.0.html>`_"
+
+#: ../../source/getting_started/release_notes.rst:12
+msgid "v4.3.0"
+msgstr "v4.3.0"
+
+#: ../../source/getting_started/release_notes.rst:12
+msgid "`View release notes <https://xinference.co/release_notes/v4.3.0.html>`_"
+msgstr "`查看版本說明 <https://xinference.cn/release_notes/v4.3.0.html>`_"
+
+#: ../../source/getting_started/release_notes.rst:12
 msgid "v4.2.0"
 msgstr "v4.2.0"
 
@@ -316,10 +332,32 @@ msgstr "從低於 3.0 的版本升級時，請先閱讀 :ref:`migration_3_0`，�
 msgid "Detailed version notes"
 msgstr "各版本詳細說明"
 
-#: ../../source/getting_started/release_notes.rst:6
-msgid "Unreleased"
-msgstr "尚未發佈"
+#: getting_started/release_notes.rst
+msgid "New in Xinference 5.0.0"
+msgstr "Xinference 5.0.0 新增功能"
 
-#: ../../source/getting_started/release_notes.rst:9
-msgid "Custom PyTorch Int4 registrations for compressed-tensors checkpoints, including Ling-3.0 and MiniCPM-V-4.7, now require ``\"quantization_method\": \"compressed-tensors\"`` in the corresponding ``model_specs`` entry to select vLLM. The Web UI registration form does not expose this field yet. Add it to the model JSON and register the file through the CLI (shown below) or the Python client; see :ref:`models_custom`."
-msgstr "自訂註冊 compressed-tensors 檢查點（包括 Ling-3.0 和 MiniCPM-V-4.7）的 PyTorch Int4 規格時，現在需要在對應的 ``model_specs`` 項目中設定 ``\"quantization_method\": \"compressed-tensors\"`` 才能選擇 vLLM。Web UI 註冊表單尚未提供此欄位。請將其加入模型 JSON，然後透過下方 CLI 命令或 Python 用戶端註冊檔案；參見 :ref:`models_custom`。"
+#: ../../source/getting_started/release_notes.rst:25
+msgid ""
+"**AI Assistant.** The :ref:`one-command installer <one_line_install>` and "
+":ref:`Docker Compose with the AI Assistant <installation_docker_compose>` "
+"start Xagent alongside Xinference and automatically launch a dedicated "
+"Qwen3.5 0.8B (Q4_K_M) model. On first startup, Xinference downloads the "
+"model weights if they are not cached. Once the assistant is ready, click "
+"**Ask AI Assistant** in the console to inspect running models and manage the"
+" cluster."
+msgstr ""
+"**AI 助理。** :ref:`一鍵安裝 <one_line_install>` 和 :ref:`搭配 AI 助理的 Docker Compose "
+"部署 <installation_docker_compose>` 會隨 Xinference 啟動 Xagent，並自動載入專用的 Qwen3.5 "
+"0.8B（Q4_K_M）模型。首次啟動時，如果尚未快取模型權重，Xinference 會自動下載。助理就緒後，點選主控台上的 **詢問 AI "
+"助理**，即可查詢執行中的模型並管理叢集。"
+
+#: ../../source/getting_started/release_notes.rst:32
+msgid ""
+"**Starting or upgrading a standalone server.** A regular ``xinference-"
+"local`` command starts the Xinference server. To enable the assistant, use "
+":ref:`the explicit local startup option <assistant_local>` or "
+":ref:`configure it on existing services <assistant_existing_services>`."
+msgstr ""
+"**啟動或升級獨立服務。** 直接執行 ``xinference-local`` 會啟動 Xinference 服務。若要啟用助理，請使用 "
+":ref:`本機啟動選項 <assistant_local>`，或 :ref:`在既有服務上設定助理 "
+"<assistant_existing_services>`。"

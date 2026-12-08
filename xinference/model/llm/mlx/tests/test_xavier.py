@@ -173,6 +173,69 @@ def model(model_type="qwen2"):
     return value
 
 
+async def _get_external_history_actor(address: str) -> xo.ActorRef:
+    # Bound the RPC wait even if the remote actor cannot acknowledge cancellation.
+    store = await xo.wait_for(xo.actor_ref(address=address, uid="mlx-history-live"), 5)
+    await xo.wait_for(store.get_stats(), 5)
+    return store
+
+
+@metal
+@pytest.mark.asyncio
+async def test_ordinary_replica_restores_lmcache_prefix(monkeypatch):
+    from uuid import uuid4
+
+    import mlx.core as mx
+    from mlx_lm.models.cache import make_prompt_cache
+
+    from ...xavier.backends.bytes.history import XavierHistoryCacheActor
+    from ...xavier.tests.utils import mock_lmcache_backend
+
+    external = os.environ.get("XINFERENCE_TEST_MLX_HISTORY_ADDRESS")
+    replica_model = model()
+    cache_contract = contract()
+    tokens = [index % 128 for index in range(129)]
+    salt = uuid4().hex
+
+    pool = await xo.create_actor_pool("127.0.0.1", n_process=0)
+    async with pool:
+        if external:
+            store = await _get_external_history_actor(external)
+        else:
+            backend, _ = mock_lmcache_backend(monkeypatch, cpu_bytes=32768)
+            store = await xo.create_actor(
+                XavierHistoryCacheActor, backend, address=pool.external_address
+            )
+
+        config = dict(address=store.address, uid=store.uid)
+        writer = MLXXavierCache(cache_contract, config)
+        assert await writer.fetch(tokens, cache_salt=salt) == (None, 0)
+        cache = make_prompt_cache(replica_model)
+        mx.eval(replica_model(mx.array(tokens[:-1])[None], cache=cache))
+        await writer.flush([writer.publish(cache, tokens[:-1], cache_salt=salt)])
+        if external:
+            await store.force_disk_reads()
+        before = await store.get_stats()
+
+        reader = MLXXavierCache(cache_contract, config)
+        assert await reader.fetch(tokens, cache_salt=salt + "-other") == (None, 0)
+        restored, reused = await reader.fetch(tokens, cache_salt=salt)
+        assert reused == len(tokens) - 1
+        actual = replica_model(mx.array(tokens[reused:])[None], cache=restored)[:, -1]
+        expected = replica_model(
+            mx.array(tokens)[None], cache=make_prompt_cache(replica_model)
+        )[:, -1]
+        mx.eval(actual, expected)
+        assert float(mx.max(mx.abs(actual.astype(mx.float32) - expected))) < 0.02
+        after = await store.get_stats()
+        assert after["read_pages"] - before["read_pages"] == 2
+        if external:
+            assert (
+                after["backend_stats"]["l2_hits"] - before["backend_stats"]["l2_hits"]
+                == 2
+            )
+
+
 @metal
 @pytest.mark.asyncio
 @pytest.mark.parametrize("host", [False, True])
@@ -198,8 +261,7 @@ async def test_pd_prefill_restores_l2_history_after_live_cache_is_recreated(
     pool = await xo.create_actor_pool("127.0.0.1", n_process=0)
     async with pool:
         if external:
-            store = await xo.actor_ref(address=external, uid="mlx-history-live")
-            await asyncio.wait_for(store.get_stats(), 5)
+            store = await _get_external_history_actor(external)
         else:
             store = await xo.create_actor(
                 XavierHistoryCacheActor, backend, address=pool.external_address

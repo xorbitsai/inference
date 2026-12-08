@@ -23,6 +23,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from click.testing import CliRunner
+
+from .. import service as service_module
 
 _script = Path(__file__).resolve().parents[3] / "scripts/manage_install.py"
 if not _script.is_file():
@@ -507,3 +510,258 @@ def test_windows_foreground_waits_and_propagates_exit_code(installer, monkeypatc
         installer.execute()
     assert result.value.code == 17
     assert calls[0][:4] == [str(installer.python), "-I", "-u", "-c"]
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        "installed",
+        "probe failed",
+        "install failed",
+        "start failed",
+        "same-version start failed",
+        "rollback failed",
+    ],
+)
+def test_installer_prepares_an_isolated_xagent_before_stopping_xinference(
+    installer, monkeypatch, outcome
+):
+    installed_tool = installer.install_tool
+    root = installer.root / ".xinference-assistant-tools"
+    command = "xagent.exe" if module.os.name == "nt" else "xagent"
+    original_executable = root / "bin" / command
+    original_executable.parent.mkdir(parents=True)
+    original_executable.write_text("original")
+    unrelated_runtime = root / "runtimes" / "candidate-unrelated"
+    unrelated_runtime.mkdir(parents=True)
+    (root / "package.txt").write_text("xagent-ai==1.0.0")
+    config = root / "assistant.json"
+    original = json.dumps(
+        {"bootstrap": True, "xagent_executable": str(original_executable)}
+    )
+    config.write_text(original)
+    installer.env["XINFERENCE_XAGENT_PACKAGE"] = "xagent-ai==9.8.7"
+    service = installer.service
+    if outcome == "same-version start failed":
+        installer.target = "1.0.0"
+    installer.fail_install = outcome == "install failed"
+    installer.fail_start = outcome in {"start failed", "rollback failed"}
+
+    def run(args, env=None, check=True):
+        failed = not check and outcome == "probe failed"
+        return subprocess.CompletedProcess(args, int(failed), "True\n", "")
+
+    def install(spec, python, backend, env, *extra):
+        if not spec.startswith("xagent-ai"):
+            return installed_tool(spec, python, backend, env, *extra)
+        runtime = Path(env["UV_TOOL_DIR"]).parent
+        assert runtime.parent == root / "runtimes"
+        assert Path(env["UV_TOOL_BIN_DIR"]) == runtime / "bin"
+        assert config.read_text() == original
+        installer.calls.append(("xagent", spec, python, backend))
+        executable = runtime / "bin" / command
+        executable.parent.mkdir(parents=True)
+        executable.touch()
+        candidate_python = module.python_path(runtime / "tools/xagent-ai")
+        candidate_python.parent.mkdir(parents=True)
+        candidate_python.touch()
+
+    def control(action, *args, python=None):
+        if outcome == "rollback failed" and action == "stop" and python is not None:
+            raise RuntimeError("could not stop service for recovery")
+        if (
+            outcome == "same-version start failed"
+            and action == "start"
+            and config.read_text() != original
+        ):
+            raise RuntimeError("new service is not ready")
+        return service(action, *args, python=python)
+
+    monkeypatch.setattr(module, "run", run)
+    monkeypatch.setattr(installer, "install_tool", install)
+    monkeypatch.setattr(installer, "service", control)
+    if outcome == "rollback failed":
+        with pytest.raises(RuntimeError, match="Rollback failed"):
+            installer.update()
+        transaction = json.loads(installer.journal.read_text())
+        retained = root / "runtimes" / transaction["assistant_candidate_runtime"]
+        assert (retained / "bin" / command).is_file()
+        monkeypatch.setattr(installer, "service", service)
+        installer.restore(transaction)
+        assert not retained.exists()
+        assert config.read_text() == original
+        assert installer.running
+        assert not installer.journal.exists()
+        assert unrelated_runtime.is_dir()
+        return
+    if outcome != "installed":
+        with pytest.raises(
+            RuntimeError, match="assistant-compatible|not ready|interrupted"
+        ):
+            installer.update()
+        assert config.read_text() == original
+        assert original_executable.read_text() == "original"
+        assert installer.running
+        assert not installer.journal.exists()
+        assert list((root / "runtimes").iterdir()) == [unrelated_runtime]
+        if outcome == "probe failed":
+            assert [call[0] for call in installer.calls] == ["prepare", "xagent"]
+        if outcome == "same-version start failed":
+            assert all(call[0] != "install" for call in installer.calls)
+            assert installer.python.read_text() == "1.0.0"
+        return
+
+    installer.update()
+    assert [call[0] for call in installer.calls][:3] == ["prepare", "xagent", "stop"]
+    selection = json.loads(installer.assistant_config.read_text())
+    executable = Path(selection["xagent_executable"])
+    assert executable.parent.parent.parent == root / "runtimes"
+    assert executable.is_file()
+    assert selection["bootstrap"]
+    assert original_executable.read_text() == "original"
+    installer.prepare_assistant(True)
+    assert sum(call[0] == "xagent" for call in installer.calls) == 1
+
+
+def test_installer_replaces_an_unpinned_xagent_runtime(installer, monkeypatch):
+    command = "xagent.exe" if module.os.name == "nt" else "xagent"
+    root = installer.root / ".xinference-assistant-tools"
+    old_runtime = root / "runtimes" / "candidate-previous"
+
+    def create_runtime(runtime):
+        executable = runtime / "bin" / command
+        python = module.python_path(runtime / "tools/xagent-ai")
+        for path in (executable, python):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        return executable
+
+    old_executable = create_runtime(old_runtime)
+    (old_runtime / "package.txt").write_text("xagent-ai\n")
+    previous = json.dumps({"bootstrap": True, "xagent_executable": str(old_executable)})
+    (root / "assistant.json").write_text(previous)
+
+    def install(spec, python, backend, env):
+        assert spec == "xagent-ai>=0.9.1"
+        create_runtime(Path(env["UV_TOOL_DIR"]).parent)
+
+    monkeypatch.setattr(installer, "install_tool", install)
+    installer.prepare_assistant(True)
+    new_executable = Path(
+        json.loads(installer.assistant_candidate)["xagent_executable"]
+    )
+    assert new_executable != old_executable
+    assert (root / "assistant.json").read_text() == previous
+    assert (
+        new_executable.parent.parent / "package.txt"
+    ).read_text() == "xagent-ai>=0.9.1\n"
+
+
+@pytest.mark.parametrize("registered", [False, True])
+def test_installer_hands_native_assistant_credentials_over_stdin(
+    installer, monkeypatch, registered
+):
+    installer.mode = "user"
+    installer.assistant_config = installer.root / "assistant.json"
+    if registered:
+        installer.config = {
+            "registered": True,
+            "command": ["--assistant-config", str(installer.assistant_config)],
+        }
+    credentials = {"username": "existing-admin", "password": "private-password"}
+    installer.env.update(
+        XINFERENCE_ASSISTANT_ADMIN_USERNAME=credentials["username"],
+        XINFERENCE_ASSISTANT_ADMIN_PASSWORD=credentials["password"],
+        XINFERENCE_HOME=str(installer.root / "existing-data"),
+    )
+    requests = []
+
+    def service(*args, input_text=None):
+        requests.append((args, input_text))
+        return subprocess.CompletedProcess([], 0, "", "")
+
+    monkeypatch.setattr(installer, "service", service)
+    installer.configure()
+    args, payload = requests[0]
+    assert "--assistant-credentials-stdin" in args
+    if registered:
+        assert args[0] == "start"
+        assert len(requests) == 1
+    else:
+        assert args[0] == "install"
+        assert "--assistant-config" in args
+    assert all(credentials["password"] not in arg for arg in args)
+    assert json.loads(payload) == credentials
+
+
+def test_unchanged_install_preserves_running_service_with_disabled_assistant(
+    installer, monkeypatch
+):
+    from ..cmdline import cli
+
+    installer.target = "1.0.0"
+    installer.env["XINFERENCE_ASSISTANT_ADMIN_PASSWORD"] = "supplied-password"
+    root = installer.root / ".xinference-assistant-tools"
+    runtime = root / "runtimes" / "current"
+    executable = (
+        runtime / "bin" / ("xagent.exe" if module.os.name == "nt" else "xagent")
+    )
+    for path in (executable, module.python_path(runtime / "tools/xagent-ai")):
+        path.parent.mkdir(parents=True)
+        path.touch()
+    (runtime / "package.txt").write_text("xagent-ai>=0.9.1")
+    assistant_config = root / "assistant.json"
+    assistant_config.write_text(
+        json.dumps({"bootstrap": True, "xagent_executable": str(executable)})
+    )
+
+    installer.find_service()
+    installer.config["command"] = [
+        str(installer.python),
+        "--assistant-config",
+        str(assistant_config),
+    ]
+    monkeypatch.setattr(installer, "find_service", lambda: None)
+    Path(installer.config["home"]).mkdir()
+    monkeypatch.setattr(service_module.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(
+        service_module.ServiceManager, "load", lambda self: installer.config
+    )
+    monkeypatch.setattr(service_module, "_wait_ready", lambda *args: None)
+    monkeypatch.setattr(service_module, "_check_port", lambda *args: None)
+
+    def systemctl(args, check=True):
+        if "start" in args or "stop" in args:
+            installer.running = "start" in args
+        code = 3 if "is-active" in args and not installer.running else 0
+        return subprocess.CompletedProcess(args, code, "", "")
+
+    probes = []
+
+    def open_status(url: str, timeout: float) -> io.BytesIO:
+        probes.append(url)
+        return io.BytesIO(
+            b'{"configured": true, "enabled": false, "initializing": false}'
+        )
+
+    monkeypatch.setattr(service_module, "_run", systemctl)
+    monkeypatch.setattr(
+        service_module.urllib.request,
+        "build_opener",
+        lambda *args: SimpleNamespace(open=open_status),
+    )
+    original_run = module.run
+
+    def run(args, env=None, check=True, input_text=None):
+        if args[5:6] == ["service"]:
+            result = CliRunner().invoke(cli, args[5:], input=input_text)
+            assert result.exit_code == 0, result.output
+            return subprocess.CompletedProcess(args, 0, result.output, "")
+        if args[1:3] == ["-I", "-c"]:
+            return subprocess.CompletedProcess(args, 0, "True\n", "")
+        return original_run(args, env, check)
+
+    monkeypatch.delattr(installer, "service")
+    monkeypatch.setattr(module, "run", run)
+    installer.update()
+    assert probes == ["http://127.0.0.1:19997/v1/assistant"]

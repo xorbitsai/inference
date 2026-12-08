@@ -65,7 +65,7 @@ def test_catalog_and_dispatch(monkeypatch, spec, tmp_path):
     assert not spec.default_generate_config
     assert MiniMaxH3DiffusersImageModel.match(spec)
     assert not DiffusersImageModel.match(spec)
-    assert set(IMAGE_ENGINES[spec.model_name]) == {"diffusers"}
+    assert "diffusers" in IMAGE_ENGINES[spec.model_name]
     assert "diffusers>=0.43.0" in UVVirtualEnvManager.process_packages(
         spec.virtualenv.packages, engine="diffusers"
     )
@@ -175,6 +175,71 @@ def test_factory_caches_after_successful_preflight(spec, launch_runtime, cpu_off
         launch_runtime.backend.assert_called_once_with("cuda:1")
     else:
         launch_runtime.backend.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("system", "machine", "libc", "cuda", "version", "error"),
+    [
+        ("Darwin", "arm64", ("", ""), True, (3, 12), "Linux.*CUDA"),
+        ("Linux", "x86_64", ("glibc", "2.35"), False, (3, 12), "Linux.*CUDA"),
+        ("Linux", "ppc64le", ("glibc", "2.35"), True, (3, 12), "x86-64 or ARM64"),
+        ("Linux", "aarch64", ("glibc", "2.33"), True, (3, 12), "glibc 2.34"),
+        ("Linux", "aarch64", ("glibc", "2.35"), True, (3, 10), "Python 3.11.*3.13"),
+        ("Linux", "x86_64", ("glibc", "2.35"), True, (3, 14), "Python 3.11.*3.13"),
+    ],
+)
+def test_sglang_factory_checks_host_and_model_python_before_cache(
+    monkeypatch, spec, launch_runtime, system, machine, libc, cuda, version, error
+):
+    from .... import utils
+    from .. import engine
+
+    monkeypatch.setattr(engine.platform, "system", lambda: system)
+    monkeypatch.setattr(engine.platform, "machine", lambda: machine)
+    monkeypatch.setattr(engine.platform, "libc_ver", lambda: libc)
+    monkeypatch.setattr(engine, "has_cuda_device", lambda: cuda)
+    model_python = "/model-env/bin/python"
+    probe = Mock(return_value=version)
+    monkeypatch.setattr(utils, "get_model_python_version", probe)
+
+    with pytest.raises(ValueError, match=error):
+        create_image_model_instance(
+            "minimax-sglang",
+            spec.model_name,
+            download_hub=spec.model_hub,
+            model_engine="SGLang",
+            enable_virtual_env=True,
+            _xinference_model_python_executable=model_python,
+        )
+    launch_runtime.cache.assert_not_called()
+    if version in ((3, 10), (3, 14)):
+        probe.assert_called_once_with(model_python, model_name=spec.model_name)
+    else:
+        probe.assert_not_called()
+
+
+@pytest.mark.parametrize("enable_virtual_env", [False, True])
+def test_sglang_cache_only_accepts_unsupported_host(
+    monkeypatch, spec, launch_runtime, enable_virtual_env
+):
+    from .. import engine
+    from ..engine_family import IMAGE_ENGINES
+
+    monkeypatch.setattr(engine.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(engine, "has_cuda_device", lambda: False)
+    monkeypatch.delitem(IMAGE_ENGINES[spec.model_name], "SGLang", raising=False)
+
+    model = create_image_model_instance(
+        "minimax-sglang-cache",
+        spec.model_name,
+        download_hub=spec.model_hub,
+        model_engine="sglang",
+        enable_virtual_env=enable_virtual_env,
+        _xinference_skip_runtime_preflight=True,
+    )
+    assert model.model_family.model_engine == "SGLang"
+    assert model.model_family.model_hub == spec.model_hub
+    launch_runtime.cache.assert_called_once_with()
 
 
 @pytest.fixture

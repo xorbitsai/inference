@@ -1,0 +1,226 @@
+.. _3d:
+.. _d-model-generation:
+
+3D Model Generation (Experimental)
+==================================
+
+.. versionadded:: v5.0.0
+
+Models with the ``image_to_mesh`` ability take a reference image and return a
+GLB mesh. Launch them with the ``3d`` model type.
+
+The :ref:`Hunyuan3D-2.1 <models_builtin_hunyuan3d-2.1>` adapter generates an
+untextured GLB mesh (white mesh) from one reference image. This model is subject
+to the `Tencent Hunyuan 3D 2.1 Community License Agreement
+<https://huggingface.co/tencent/Hunyuan3D-2.1/blob/main/LICENSE>`_.
+
+The :ref:`Pixal3D <models_builtin_pixal3d>` adapter uses the TRELLIS.2-based
+single-image pipeline. It removes the background from opaque images, estimates
+the camera with MoGe-2, and exports either a white mesh or a PBR-textured GLB.
+
+Launch
+------
+
+The native engine requires Linux and one NVIDIA CUDA GPU per replica. Install
+PyTorch 2.10 or later with CUDA support and enable the Xinference model virtual
+environment to install the adapter's Python dependencies.
+
+Obtain the Shape runtime from the official `Hunyuan3D-2.1 source repository
+<https://github.com/Tencent-Hunyuan/Hunyuan3D-2.1/tree/82920d643c0dc2f7bfd7255f45f62d386edfe60c>`_.
+Use revision ``82920d643c0dc2f7bfd7255f45f62d386edfe60c`` or a compatible runtime
+prepared from it. Before starting each Worker that will serve the model, set
+``XINFERENCE_HUNYUAN3D_RUNTIME_ROOT`` to the trusted absolute path of the
+checkout (containing ``hy3dshape/hy3dshape``) or a prepared root directly
+containing the ``hy3dshape`` package. For Docker, mount the source read-only
+from outside the build context and set the variable to the path inside the
+Worker container.
+
+For local deployment, start Xinference with the runtime path set in its
+environment. In a cluster, set the same variable on each eligible
+``xinference-worker`` process before starting it.
+
+.. code-block:: bash
+
+   XINFERENCE_HUNYUAN3D_RUNTIME_ROOT=/opt/Hunyuan3D-2.1 \
+     xinference-local --host 127.0.0.1 --port 9997
+
+After Xinference starts, run the launch command in a separate terminal. This
+example uses ModelScope weights from the ``master`` revision. Hugging Face
+weights from the ``main`` revision are also supported.
+
+.. code-block:: bash
+
+   xinference launch \
+     --model-name hunyuan3d-2.1 \
+     --model-type 3d \
+     --model-engine native \
+     --model-uid hunyuan-shape \
+     --download_hub modelscope \
+     --enable-virtual-env
+
+Launch TRELLIS.2-4B
+-------------------
+
+:ref:`TRELLIS.2-4B <models_builtin_trellis.2-4b>` accepts one reference image
+and generates either an untextured mesh or a GLB with PBR textures. The
+official runtime requires Linux, an NVIDIA CUDA GPU with at least 24 GB of
+GPU memory, and a CUDA toolkit compatible with the installed PyTorch build.
+
+Check out the official `TRELLIS.2 runtime
+<https://github.com/microsoft/TRELLIS.2/tree/75fbf0183001ed9876c8dbb35de6b68552ee08bd>`_
+with its submodules. Prepare the `official inference dependencies
+<https://github.com/microsoft/TRELLIS.2/blob/75fbf0183001ed9876c8dbb35de6b68552ee08bd/setup.sh>`_
+in the Python environment used by the model process. GLB export uses
+CuMesh, FlexGEMM, O-Voxel, and nvdiffrast. For the default attention backend,
+install a FlashAttention build compatible with the GPU and PyTorch.
+
+Set ``XINFERENCE_TRELLIS2_RUNTIME_ROOT`` before starting each eligible Worker.
+Use a trusted absolute checkout path containing the ``trellis2`` package.
+For Docker, mount the checkout read-only and use the path inside the container.
+
+.. code-block:: bash
+
+   XINFERENCE_TRELLIS2_RUNTIME_ROOT=/opt/TRELLIS.2 \
+     xinference-local --host 127.0.0.1 --port 9997
+
+   # Run in a separate terminal.
+   xinference launch \
+     --model-name TRELLIS.2-4B \
+     --model-type 3d \
+     --model-engine native \
+     --model-uid trellis2 \
+     --download_hub modelscope \
+     --disable-virtual-env
+
+This example installs the dependencies in the Worker environment. To use a
+Xinference model virtual environment, install compatible extension wheels
+in the model environment instead.
+
+Xinference caches the pipeline checkpoints, the TRELLIS-image-large sparse
+structure decoder, DINOv3, and RMBG-2.0 using the selected hub. The model loads
+these files from the local cache. ModelScope uses the ``master`` revision and
+Hugging Face uses ``main``. For Hugging Face, the Worker needs access to
+the gated `DINOv3 <https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m>`_
+and `RMBG-2.0 <https://huggingface.co/briaai/RMBG-2.0>`_ repositories. Check the
+RMBG-2.0 terms for your intended use with either hub.
+
+Launch Pixal3D
+--------------
+
+Install the CUDA extensions from the official
+`TRELLIS.2 setup instructions <https://github.com/microsoft/TRELLIS.2#installation>`_
+and the additional dependencies listed in the
+`Pixal3D installation instructions <https://github.com/TencentARC/Pixal3D#installation>`_
+in the same Python environment as the worker. Build or install NATTEN for the
+worker's PyTorch, CUDA, GPU architecture, and Python versions.
+
+With the Xinference model virtual environment enabled, the catalog supplies
+the common Python dependencies and matches the worker's PyTorch, torchvision,
+and NumPy versions. Make the ABI-matched CUDA extensions, MoGe, and the
+compatible ``utils3d`` package available to the model process before launching.
+The command below uses the prepared worker environment directly.
+
+Check out `Pixal3D <https://github.com/TencentARC/Pixal3D/tree/f7cf38429b0bd264f1995f0f8743a88b1c728b94>`_
+and `NAF <https://github.com/valeoai/NAF/tree/37f2dfc180f2de53d98bd601109c0da0dd6b0f43>`_
+from their official repositories into sibling directories named ``Pixal3D`` and
+``NAF``. Set ``XINFERENCE_PIXAL3D_RUNTIME_ROOT`` to the absolute path of the
+Pixal3D checkout before starting each worker. To use the upstream low-VRAM
+1024 cascade with stage-by-stage CPU offloading, set
+``XINFERENCE_PIXAL3D_LOW_VRAM=1``. The standard mode uses the 1536 cascade.
+
+.. code-block:: bash
+
+   xinference launch \
+     --model-name Pixal3D \
+     --model-type 3d \
+     --model-engine native \
+     --model-uid pixal3d \
+     --download_hub modelscope \
+     --disable-virtual-env
+
+The cache reads the single-image ``pipeline.json`` to select the main
+checkpoints. DINOv3, RMBG-2.0, and MoGe-2 use ModelScope when their required
+files are available there and fall back to Hugging Face when files are missing.
+NAF uses its official release checkpoint. The cache records the selected
+sources in ``pixal3d-sources.json``.
+
+Generate a mesh
+---------------
+
+``POST /v1/meshes/generations`` accepts multipart fields ``model`` (the running
+model UID) and ``image`` (one PNG or JPEG up to 16 MiB and 4096 pixels per
+side). The bounding box of nontransparent pixels must be at least 3 pixels
+wide and 3 pixels high. Optional fields are
+``request_id``, ``seed`` (-1 for random or an integer from 0 to 2147483647),
+and ``num_inference_steps`` (1 to 50, with a default of 50 for Hunyuan3D-2.1
+and 12 for Pixal3D).
+The Hunyuan3D-2.1 adapter uses an octree resolution of 256 for mesh extraction.
+The response body contains GLB bytes with media type ``model/gltf-binary``.
+If authentication is enabled, include a bearer token with ``models:read``.
+
+.. code-block:: bash
+
+   curl --fail --show-error --output mesh.glb \
+     -F 'model=hunyuan-shape' \
+     -F 'image=@reference.png' \
+     -F 'request_id=mesh-request-1' \
+     http://127.0.0.1:9997/v1/meshes/generations
+
+Both Python clients expose ``image_to_mesh()`` on the model handle.
+Pass image bytes or a local file path. Use ``output_path`` to download to a file,
+or omit it to receive the GLB bytes.
+
+.. code-block:: python
+
+   from xinference.client import Client
+
+   client = Client("http://127.0.0.1:9997")
+   model = client.get_model("hunyuan-shape")
+   model.image_to_mesh(
+       "reference.png", seed=42, request_id="mesh-request-1", output_path="mesh.glb"
+   )
+
+While the request runs, use ``GET /v1/requests/{request_id}/progress`` to poll
+progress, or ``POST /v1/models/{model_uid}/requests/{request_id}/abort`` to
+cancel it. The corresponding client methods are ``get_progress`` and
+``abort_request``.
+
+Texture generation
+------------------
+
+Hunyuan3D-2.1 supports white meshes. Pixal3D also supports embedded base-color
+and metallic-roughness textures with UV coordinates.
+
+If the running model description reports ``supports_mesh_texture: true``,
+add the optional multipart field ``textured=true`` or pass ``textured=True``
+to ``image_to_mesh()`` in either Python client. The default is an untextured
+mesh.
+
+TRELLIS.2-4B uses 12 inference steps by default. Add ``textured=true`` to
+generate a GLB with embedded base-color and metallic-roughness textures.
+
+.. code-block:: bash
+
+   curl --fail --show-error --output textured.glb \
+     -F 'model=trellis2' \
+     -F 'image=@reference.png' \
+     -F 'textured=true' \
+     http://127.0.0.1:9997/v1/meshes/generations
+
+Web UI preview and downloads
+----------------------------
+
+Open a deployed 3D model under **Running Models**, upload a reference image,
+and select **Generate**. Models that support textures offer **White mesh**
+and **Textured mesh** under **Mesh output**.
+
+The result panel previews the GLB. Open **Download** to choose a format.
+Each format uses the same generated mesh. Downloads remain available when
+the preview cannot load.
+
+* **GLB** saves the original GLB bytes.
+* **OBJ** saves an ``.obj`` for an untextured mesh. For a textured mesh, the
+  ZIP contains the OBJ, its MTL file, and the PNG textures.
+* **FBX** saves a binary ``.fbx`` for an untextured mesh. For a textured mesh,
+  the ZIP contains the FBX and its PNG textures.
+* **STL** saves triangle geometry in a binary ``.stl`` file.

@@ -16,6 +16,7 @@ import codecs
 import json
 import os
 import warnings
+from typing import Any, Dict, List
 
 from ..._model_catalog import read_model_records
 from ...constants import XINFERENCE_MODEL_DIR
@@ -30,6 +31,7 @@ from .core import (
     ImageModelFamilyV2,
     generate_image_description,
     get_image_model_descriptions,
+    get_minimax_image_versions,
 )
 from .custom import (
     CustomImageModelFamilyV2,
@@ -61,14 +63,18 @@ def register_custom_model():
                         json.load(fd)
                     )
                     register_image(user_defined_image_family, persist=False)
+                    IMAGE_MODEL_DESCRIPTIONS.update(
+                        generate_image_description(user_defined_image_family)
+                    )
             except Exception as e:
                 warnings.warn(f"{user_defined_image_dir}/{f} has error, {e}")
 
 
-def _install():
+def _install(*, restore_custom: bool = True):
     # Install models with intelligent merging based on timestamps
     from ..utils import install_models_with_merge
     from .engine import register_builtin_image_engines
+    from .minimax_h3 import MINIMAX_H3_IMAGE_NAME
     from .ocr import register_builtin_ocr_engines
     from .ocr.ocr_family import OCR_ENGINES, generate_engine_config_by_model_name
 
@@ -83,13 +89,25 @@ def _install():
 
     # register model description
     for model_name, model_specs in BUILTIN_IMAGE_MODELS.items():
-        model_spec = [x for x in model_specs if x.model_hub == "huggingface"][0]
-        IMAGE_MODEL_DESCRIPTIONS.update(generate_image_description(model_spec))
+        hf_specs = [spec for spec in model_specs if spec.model_hub == "huggingface"]
+        model_spec = hf_specs[0]
+        if model_name == MINIMAX_H3_IMAGE_NAME:
+            IMAGE_MODEL_DESCRIPTIONS[model_name] = get_minimax_image_versions(
+                model_specs
+            )
+        elif model_spec.model_family == "sensenova_u1" and getattr(
+            model_spec, "quantization", None
+        ):
+            IMAGE_MODEL_DESCRIPTIONS[model_name] = [
+                version for spec in hf_specs for version in spec.to_version_info()
+            ]
+        else:
+            IMAGE_MODEL_DESCRIPTIONS.update(generate_image_description(model_spec))
 
     register_builtin_image_engines()
     register_builtin_ocr_engines()
-    new_image_engines = {}
-    new_ocr_engines = {}
+    new_image_engines: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
+    new_ocr_engines: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
     for model_specs in BUILTIN_IMAGE_MODELS.values():
         for model_spec in model_specs:
             if model_spec.model_ability and "ocr" not in model_spec.model_ability:
@@ -97,7 +115,8 @@ def _install():
             if model_spec.model_ability and "ocr" in model_spec.model_ability:
                 generate_engine_config_by_model_name(model_spec, new_ocr_engines)
 
-    register_custom_model()
+    if restore_custom:
+        register_custom_model()
 
     user_defined_images = get_user_defined_images()
     for ud_image in user_defined_images:

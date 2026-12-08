@@ -26,6 +26,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from packaging import version
 
+from ...llm_family import match_llm
 from ...tool_parsers.qwen_tool_parser import QwenToolParser
 
 
@@ -187,11 +188,8 @@ class TestVLLMMultiModelChatTemplate:
 
         model = object.__new__(VLLMMultiModel)
         model.model_uid = "kimi-k3-test"
-        model.model_family = MagicMock()
-        model.model_family.model_name = "Kimi-K3"
-        model.model_family.model_family = None
-        model.model_family.model_ability = ["chat", "vision", "reasoning", "tools"]
-        model.model_family.chat_template = ""
+        model.model_family = match_llm("Kimi-K3", download_hub="huggingface")
+        assert model.model_family is not None
         tokenizer = NativeTokenizer()
 
         async def get_tokenizer(_):
@@ -199,7 +197,7 @@ class TestVLLMMultiModelChatTemplate:
 
         model._get_tokenizer = get_tokenizer
         chat_template, resolved_tokenizer = (
-            await model._get_chat_template_and_tokenizer("Kimi-K3")
+            await model._get_chat_template_and_tokenizer()
         )
         assert chat_template is None
         assert resolved_tokenizer is tokenizer
@@ -394,7 +392,7 @@ class TestVLLMBase64Media:
             return_value={}
         )
 
-        async def get_chat_template_and_tokenizer(_model_family):
+        async def get_chat_template_and_tokenizer():
             return "chat-template", None
 
         model._get_chat_template_and_tokenizer = get_chat_template_and_tokenizer
@@ -532,7 +530,7 @@ class TestVLLMBase64Media:
             return_value={}
         )
 
-        async def get_chat_template_and_tokenizer(_model_family):
+        async def get_chat_template_and_tokenizer():
             return "chat-template", None
 
         model._get_chat_template_and_tokenizer = get_chat_template_and_tokenizer
@@ -2349,12 +2347,8 @@ async def test_async_chat_tool_choice_rendering(
     from .. import core
 
     model = object.__new__(getattr(core, model_class))
-    family = json.loads((Path(__file__).parents[2] / "models/qwen3.json").read_text())[
-        0
-    ]
-    model.model_family = types.SimpleNamespace(
-        **family, model_family=None, has_architecture=lambda _: False
-    )
+    model.model_family = match_llm("qwen3", download_hub="huggingface")
+    assert model.model_family is not None
     model.model_uid = "test-model"
     model.reasoning_parser = None
     model.tool_parser = QwenToolParser()

@@ -22,7 +22,7 @@ import sys
 import uuid
 import weakref
 from enum import Enum
-from typing import Any, Dict, Generator, List, Optional, Set, Tuple, Union
+from typing import Any, Callable, Dict, Generator, List, Optional, Set, Tuple, Union
 
 import orjson
 from packaging.markers import Marker
@@ -72,6 +72,24 @@ def normalize_n_worker(value: Any) -> int:
     if n_worker < 1:
         raise ValueError("n_worker must be a positive integer.")
     return n_worker
+
+
+def is_cpu_only_model(model_type: Optional[str], model_name: str) -> bool:
+    return (model_type or "").lower() == "image" and model_name == "OCRia-nano-1"
+
+
+def validate_cpu_only_placement(
+    model_name: str,
+    n_gpu: Optional[Union[int, str]],
+    gpu_idx: Optional[Union[int, List[int]]],
+    device: Optional[str] = None,
+) -> None:
+    if (
+        (n_gpu not in (None, "auto") and (type(n_gpu) is not int or n_gpu != 0))
+        or gpu_idx not in (None, [])
+        or device not in (None, "cpu")
+    ):
+        raise ValueError(f"{model_name} is CPU-only and cannot use GPU placement")
 
 
 def get_path_size(path: str, follow_file_symlinks: bool = False) -> int:
@@ -127,7 +145,15 @@ def log_async(
     log_exception=True,
     wrap_result: bool = True,
     own_result: bool = False,
+    is_expected_exception: Optional[Callable[..., bool]] = None,
 ):
+    # ``is_expected_exception(exc, *args, **kwargs)`` is called with the
+    # exception and the arguments of the decorated call. Exceptions it
+    # accepts are logged at ``level`` without a traceback because the caller
+    # treats them as a normal outcome, such as a lookup miss that the REST
+    # layer maps to a 404. The exception itself is re-raised unchanged so it
+    # crosses RPC as-is. Other exceptions keep the ``log_exception``
+    # behaviour.
     import time
     from functools import wraps
     from inspect import signature
@@ -220,7 +246,9 @@ def log_async(
                     "elapsed_ms": round(elapsed * 1000, 3),
                     "error_type": type(e).__name__,
                 }
-                if log_exception:
+                if log_exception and not (
+                    is_expected_exception and is_expected_exception(e, *args, **kwargs)
+                ):
                     logger.error(
                         message,
                         exc_info=True,
@@ -416,6 +444,9 @@ def is_valid_model_uid(model_uid: str) -> bool:
     model_uid = model_uid.strip()
     if not model_uid or len(model_uid) > 100:
         return False
+    # UIDs are used as URL path segments.
+    if model_uid in (".", ".."):
+        return False
     # Forbid user-supplied uids that look like a replica suffix so they
     # cannot collide with build_replica_model_uid output.
     if _REPLICA_MODEL_UID_RE.match(model_uid):
@@ -452,6 +483,15 @@ def purge_dir(d):
 
 
 def parse_model_version(model_version: str, model_type: str) -> Tuple:
+    if model_type == "decision":
+        from ..model.decision.core import get_decision_spec_by_version
+
+        spec = get_decision_spec_by_version(model_version)
+        result = (spec.model_name, spec.model_format, spec.quantization)
+        if spec.custom_registration or spec.model_hub != "huggingface":
+            return (*result, spec.model_hub)
+        return result
+
     results: List[str] = model_version.split("--")
     if model_type == "LLM":
         if len(results) != 4:
@@ -474,11 +514,26 @@ def parse_model_version(model_version: str, model_type: str) -> Tuple:
         assert len(results) > 0, "Rerank model_version parses failed!"
         return (results[0],)
     elif model_type == "image":
+        if len(results) >= 3:
+            from ..model.image import BUILTIN_IMAGE_MODELS
+            from ..model.image.utils import OCRIA_MODEL_NAMES, get_model_version
+
+            if results[0] in OCRIA_MODEL_NAMES:
+                if any(
+                    get_model_version(spec, None) == model_version
+                    for spec in BUILTIN_IMAGE_MODELS.get(results[0], [])
+                ):
+                    return tuple(results)
+                raise ValueError(f"Invalid OCRia model version: {model_version}")
         assert 2 >= len(results) >= 1, "Image model_version parses failed!"
         return tuple(results)
     elif model_type == "world":
         assert len(results) > 0, "World model_version parses failed!"
         return (results[0],)
+    elif model_type == "3d":
+        if len(results) != 2 or results[1] not in ("huggingface", "modelscope"):
+            raise ValueError(f"Invalid 3D model version: {model_version}")
+        return tuple(results)
     else:
         raise ValueError(f"Not supported model_type: {model_type}")
 
@@ -686,7 +741,7 @@ def build_subpool_envs_for_virtual_env(
             parent_site_packages = sysconfig.get_path("purelib")
             nvidia_lib_paths = []
             for site_packages in (child_site_packages, parent_site_packages):
-                for directory in ("cusparselt", "cu13"):
+                for directory in ("cusparselt", "cudnn", "cu13"):
                     path = os.path.join(site_packages, "nvidia", directory, "lib")
                     if path not in nvidia_lib_paths:
                         nvidia_lib_paths.append(path)
@@ -984,7 +1039,7 @@ class CancelMixin:
     def _cancel_running_task(
         self,
         request_id: Optional[str],
-        block_duration: int = XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
+        block_duration: float = XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
     ):
         """Cancel the running asyncio task.
         :param request_id: The request id to cancel.
@@ -1024,3 +1079,29 @@ def check_marker(
             f"Failed to evaluate {package_name} version marker {op_version} against {package_version}: {e}"
         )
         return False
+
+
+async def list_model_registrations_compat(
+    peer: Any,
+    model_type: str,
+    detailed: bool = False,
+    is_builtin: Optional[bool] = None,
+) -> List[Dict[str, Any]]:
+    """List registrations while supporting peers from before selector support."""
+    if is_builtin is None:
+        return await peer.list_model_registrations(model_type, detailed=detailed)
+    try:
+        return await peer.list_model_registrations(
+            model_type, detailed=detailed, is_builtin=is_builtin
+        )
+    except TypeError as exc:
+        # Retry only a legacy RPC signature rejection, not catalog errors.
+        message = str(exc)
+        if not (
+            "list_model_registrations" in message
+            and "unexpected keyword argument 'is_builtin'" in message
+        ):
+            raise
+    # Older peers materialize all details; filter before merging or deduplication.
+    rows = await peer.list_model_registrations(model_type, detailed=detailed)
+    return [row for row in rows if row.get("is_builtin") is is_builtin]

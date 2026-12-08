@@ -8,8 +8,8 @@
     ],
     "virtualenv": {
       "packages": [
-        "deepdoc-lib[gpu]~=0.2.2 ; has_cuda",
-        "deepdoc-lib~=0.2.2 ; not has_cuda",
+        "deepdoc-lib[gpu]~=0.2.6 ; has_cuda",
+        "deepdoc-lib~=0.2.6 ; not has_cuda",
         "transformers>=4.51.0,<5"
       ]
     },

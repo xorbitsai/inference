@@ -82,6 +82,309 @@ def test_tensor_parallel_gpu_budget_is_per_rank(connector_module, shared_config)
         instance.shutdown()
 
 
+@pytest.fixture(params=["native", "lmcache"])
+def prefetch_config(shared_config, request):
+    shared_config.parallel_config.tensor_parallel_size = 2
+    shared_config.scheduler_config = SimpleNamespace(max_num_inflight_kv_loads=1)
+    options = (
+        {"gpu_cache_bytes": 1024}
+        if request.param == "native"
+        else {"cache_backend": {"name": "lmcache"}}
+    )
+    shared_config.kv_transfer_config.get_from_extra_config = lambda *a: {
+        "rank": 2,
+        "role": "hybrid",
+        **options,
+    }
+    return shared_config
+
+
+@pytest.mark.parametrize("num_external_tokens", [16, 0], ids=["accepted", "discarded"])
+def test_shard_prefetch_metadata_follows_scheduler_allocation(
+    connector_module, prefetch_config, num_external_tokens
+):
+    scheduler = connector_module.XavierConnector(
+        prefetch_config, None, _groups((["layer"], _spec()))
+    )
+    release_lookup = asyncio.Event()
+
+    async def delayed_lookup(*args):
+        await release_lookup.wait()
+        return {1: {(1, 3, 0)}}
+
+    scheduler._query_remote_blocks = AsyncMock(side_effect=delayed_lookup)
+    scheduler._reserve_load_request = AsyncMock(return_value=True)
+    release = scheduler._release_load_request = AsyncMock()
+    request = SimpleNamespace(
+        request_id="request",
+        prompt_token_ids=list(range(17)),
+        num_prompt_tokens=17,
+        num_computed_tokens=0,
+        skip_reading_external_kv=True,
+    )
+    try:
+        assert not scheduler.may_load_async(request)
+        assert scheduler.get_num_new_matched_tokens(request, 0) == (0, False)
+        request.skip_reading_external_kv = False
+        assert scheduler.may_load_async(request)
+        # The scheduler can keep stepping while discovery waits for the tracker.
+        for _ in range(3):
+            assert scheduler.get_num_new_matched_tokens(request, 0) == (None, False)
+        scheduler._query_remote_blocks.assert_awaited_once()
+        assert not scheduler._requests_need_load
+        release_lookup.set()
+        lookup = scheduler._pending_prefetch_lookups[request.request_id].task
+        scheduler._call(lookup)
+        assert scheduler.get_num_new_matched_tokens(request, 0) == (16, True)
+        assert scheduler.get_num_new_matched_tokens(request, 0) == (16, True)
+        scheduler._query_remote_blocks.assert_awaited_once()
+        scheduler._reserve_load_request.assert_not_awaited()
+
+        blocks = SimpleNamespace(get_block_ids=lambda: ([7],))
+        # vLLM can discard the hit before allocation and run a regular prefill.
+        scheduler.update_state_after_alloc(request, blocks, num_external_tokens)
+        scheduled_new_reqs = (
+            [] if num_external_tokens else [SimpleNamespace(req_id=request.request_id)]
+        )
+        meta = connector_module.XavierConnectorMetadata()
+        scheduler._build_load_meta(
+            SimpleNamespace(
+                scheduled_new_reqs=scheduled_new_reqs,
+                scheduled_cached_reqs=SimpleNamespace(req_ids=[]),
+            ),
+            meta,
+        )
+        if not num_external_tokens:
+            assert not meta.load_requests
+            assert request.request_id not in scheduler._requests_need_load
+            assert request.request_id not in scheduler._shard_prefetch_attempted
+            release.assert_not_awaited()
+            return
+
+        assert not scheduler.may_load_async(request)
+        assert len(meta.load_requests) == 1
+        load = meta.load_requests[0]
+        assert load.prefetch_shards
+        assert load.local_transfers_by_group == {0: {1: {3: 7}}}
+        assert not scheduler._leased_requests
+        assert scheduler.get_num_new_matched_tokens(request, 0) == (0, False)
+        # vLLM increments this counter when it requeues a preempted request.
+        request.num_preemptions = 1
+        assert scheduler.may_load_async(request)
+        assert scheduler.get_num_new_matched_tokens(request, 0) == (16, True)
+        assert scheduler._query_remote_blocks.await_count == 2
+        release.assert_not_awaited()
+    finally:
+        scheduler.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("tp_size", "limit", "options"),
+    [
+        (1, 1, {"gpu_cache_bytes": 1024}),
+        (2, None, {"cache_backend": {"name": "lmcache"}}),
+        (2, 0, {"cache_backend": {"name": "lmcache"}}),
+        (2, 1, {}),
+    ],
+)
+def test_shard_prefetch_requires_supported_scheduler_and_backend(
+    connector_module, shared_config, tp_size, limit, options
+):
+    shared_config.parallel_config.tensor_parallel_size = tp_size
+    if limit is not None:
+        shared_config.scheduler_config = SimpleNamespace(
+            max_num_inflight_kv_loads=limit
+        )
+    shared_config.kv_transfer_config.get_from_extra_config = lambda *a: {
+        "role": "hybrid",
+        **options,
+    }
+    scheduler = connector_module.XavierConnector(
+        shared_config, None, _groups((["layer"], _spec()))
+    )
+    try:
+        assert not scheduler._prefetch_shards
+        assert not scheduler.may_load_async(SimpleNamespace(kv_transfer_params=None))
+    finally:
+        scheduler.shutdown()
+
+
+def test_tracker_lookup_cap_counts_only_pending_tasks(
+    connector, connector_module, monkeypatch
+):
+    monkeypatch.setattr(connector_module, "_MAX_PENDING_PREFETCH_LOOKUPS", 1)
+    hold = asyncio.Event()
+
+    async def delayed_lookup():
+        await hold.wait()
+        return "hit"
+
+    async def immediate_miss():
+        return None
+
+    assert connector._poll_prefetch_lookup("delayed", 0, delayed_lookup) == (
+        False,
+        None,
+    )
+    assert connector._poll_prefetch_lookup("cold", 0, immediate_miss) == (False, None)
+    hold.set()
+    connector._call(asyncio.sleep(0))
+    assert connector._poll_prefetch_lookup("cold", 0, immediate_miss) == (True, None)
+    assert connector._poll_prefetch_lookup("delayed", 0, immediate_miss) == (
+        True,
+        "hit",
+    )
+
+
+def test_tracker_lookup_times_out_after_poll_budget(
+    connector, connector_module, monkeypatch
+):
+    monkeypatch.setattr(connector_module, "_MAX_PREFETCH_LOOKUP_POLLS", 3)
+    hold = asyncio.Event()
+
+    assert connector._poll_prefetch_lookup("r", 0, hold.wait) == (False, None)
+    task = connector._pending_prefetch_lookups["r"].task
+    clock = connector._loop.time
+    monkeypatch.setattr(connector._loop, "time", lambda: clock() + 10)
+    assert connector._poll_prefetch_lookup("r", 0, hold.wait) == (False, None)
+    assert connector._poll_prefetch_lookup("r", 0, hold.wait) == (True, None)
+    assert not connector._pending_prefetch_lookups
+    with pytest.raises(asyncio.CancelledError):
+        connector._call(task)
+
+
+def test_shard_lookup_is_replaced_refreshed_and_cancelled(
+    connector_module, prefetch_config, monkeypatch
+):
+    scheduler = connector_module.XavierConnector(
+        prefetch_config, None, _groups((["layer"], _spec()))
+    )
+    clock = Mock(return_value=10)
+    monkeypatch.setattr(connector_module, "time", SimpleNamespace(monotonic=clock))
+    hold = asyncio.Event()
+
+    async def query(request_id, hashes):
+        if hashes[0][1] == 0:
+            await hold.wait()
+        return {1: {(key, 100 + position, position) for key, position in hashes}}
+
+    scheduler._query_remote_blocks = AsyncMock(side_effect=query)
+    request = SimpleNamespace(
+        request_id="r",
+        prompt_token_ids=list(range(33)),
+        num_prompt_tokens=33,
+        num_computed_tokens=0,
+    )
+    try:
+        assert scheduler.get_num_new_matched_tokens(request, 0) == (None, False)
+        task = scheduler._pending_prefetch_lookups["r"].task
+        assert scheduler.get_num_new_matched_tokens(request, 16) == (16, True)
+        assert task.cancelled()
+        assert scheduler.get_num_new_matched_tokens(request, 16) == (16, True)
+        assert scheduler._query_remote_blocks.await_count == 2
+        clock.return_value += 1
+        assert scheduler.get_num_new_matched_tokens(request, 16) == (16, True)
+        assert scheduler._query_remote_blocks.await_count == 3
+
+        assert scheduler.get_num_new_matched_tokens(request, 0) == (None, False)
+        task = scheduler._pending_prefetch_lookups["r"].task
+        scheduler.request_finished(request, [])
+        with pytest.raises(asyncio.CancelledError):
+            scheduler._call(task)
+        assert not scheduler._requests_need_load
+        assert not scheduler._pending_prefetch_lookups
+        assert not scheduler._shard_prefetch_lookups
+    finally:
+        scheduler.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("reserved", "failed"), [(True, False), (True, True), (False, False)]
+)
+def test_shard_prefetch_reports_completion_after_its_lease_is_released(
+    connector_module, prefetch_config, monkeypatch, reserved, failed
+):
+    worker = _worker(
+        connector_module,
+        prefetch_config,
+        _groups((["layer"], _spec())),
+        1,
+        {"layer": torch.zeros(8, 2, 4)},
+    )
+    worker._is_producer = False
+    load = connector_module.XavierLoadRequest(
+        "request", {1: {3: 0}}, "lease", prefetch_shards=True
+    )
+    metadata = connector_module.XavierConnectorMetadata(load_requests=[load])
+    worker._get_connector_metadata = lambda: metadata
+    allow_load = asyncio.Event()
+    allow_release = asyncio.Event()
+
+    async def restore(request, stream):
+        await allow_load.wait()
+        if failed:
+            raise OSError("source disconnected")
+
+    async def release(request):
+        await allow_release.wait()
+
+    worker._reserve_load_request = AsyncMock(return_value=reserved)
+    worker._load_shard_rows = AsyncMock(side_effect=restore)
+    worker._release_load_request = AsyncMock(side_effect=release)
+
+    def get_transfer_results(instance, ids):
+        sent, received = instance.get_finished(ids)
+        return SimpleNamespace(finished_recving=received, failed_recving=set())
+
+    monkeypatch.setattr(
+        connector_module.KVConnectorBase_V1,
+        "get_transfer_results",
+        get_transfer_results,
+        raising=False,
+    )
+    try:
+        worker.start_load_kv(SimpleNamespace())
+        assert not worker.get_transfer_results(set()).finished_recving
+        allow_load.set()
+        pending = worker.get_transfer_results({"request"})
+        assert not pending.finished_recving and not pending.failed_recving
+        allow_release.set()
+        result = worker.get_transfer_results({"request"})
+        assert result.finished_recving == {"request"}
+        assert result.failed_recving == (
+            {"request"} if failed or not reserved else set()
+        )
+        assert not worker.get_transfer_results(set()).finished_recving
+        worker._reserve_load_request.assert_awaited_once_with(load)
+        assert worker._load_shard_rows.await_count == int(reserved)
+        worker._release_load_request.assert_awaited_once_with(load)
+    finally:
+        allow_load.set()
+        allow_release.set()
+        worker.shutdown()
+
+
+def test_shutdown_keeps_local_read_open_until_prefetch_drains(
+    connector, connector_module
+):
+    local_read = connector._local_read = Mock()
+    unblock = asyncio.Event()
+    loaded = Mock()
+
+    async def prefetch(request):
+        await unblock.wait()
+        local_read.close.assert_not_called()
+        loaded(request)
+
+    connector._prefetch_shard = prefetch
+    request = connector_module.XavierLoadRequest("r", {}, prefetch_shards=True)
+    connector._call(connector._submit_shard_prefetches([request]))
+    connector._loop.call_soon(unblock.set)
+    connector.shutdown()
+    loaded.assert_called_once_with(request)
+    local_read.close.assert_called_once()
+
+
 def test_multimodal_requires_shared_snapshots(connector_module, shared_config):
     shared_config.model_config.is_multimodal_model = True
     instance = connector_module.XavierConnector(shared_config, None, _groups())
@@ -209,11 +512,10 @@ def test_only_prefix_cacheable_groups_are_shared(connector_module, shared_config
         assert load.local_transfers_by_group == {1: {2: {40: 1, 41: 2}}}
         assert instance._get_local_transfer_map(load, "index", 2) == {40: 1, 41: 2}
         # Only the prefix-cacheable group identifies the request's blocks.
-        instance.request_finished = lambda request, block_ids: block_ids
-        assert instance.request_finished_all_groups(None, ([9], [1, 2], [0, 5])) == [
-            1,
-            2,
-        ]
+        instance.request_finished = lambda request, block_ids: (False, block_ids)
+        assert instance.request_finished_all_groups(
+            SimpleNamespace(request_id="r"), ([9], [1, 2], [0, 5])
+        ) == (False, [1, 2])
     finally:
         instance.shutdown()
 
@@ -416,6 +718,46 @@ async def test_lease_is_released_after_every_shard(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_shard_workers_share_one_source_reservation(monkeypatch):
+    import xoscar as xo
+
+    started = asyncio.Event()
+    ready = asyncio.Event()
+    transfers = {0: {44: 0}}
+
+    async def reserve(lease, requested_transfers):
+        assert lease == "lease" and requested_transfers == transfers
+        started.set()
+        await ready.wait()
+        return True
+
+    actor = SimpleNamespace(
+        _shard_reservations_v1={},
+        _world_addresses=["producer"],
+        reserve_remote_blocks_v1=AsyncMock(side_effect=reserve),
+    )
+    remote = SimpleNamespace(release_blocks_v1=AsyncMock())
+    monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=remote))
+    workers = [
+        asyncio.create_task(
+            TransferActor.reserve_remote_shards_v1(actor, "lease", transfers)
+        )
+        for _ in range(2)
+    ]
+    await asyncio.wait_for(started.wait(), timeout=2)
+    assert all(not worker.done() for worker in workers)
+    ready.set()
+    assert await asyncio.gather(*workers) == [True, True]
+    actor.reserve_remote_blocks_v1.assert_awaited_once()
+    await TransferActor.release_remote_blocks_v1(actor, "lease", transfers, 0, 2)
+    assert "lease" in actor._shard_reservations_v1
+    remote.release_blocks_v1.assert_not_awaited()
+    await TransferActor.release_remote_blocks_v1(actor, "lease", transfers, 1, 2)
+    assert not actor._shard_reservations_v1
+    remote.release_blocks_v1.assert_awaited_once_with("lease")
+
+
+@pytest.mark.asyncio
 async def test_concurrent_shard_reads_do_not_interleave(monkeypatch):
     import xoscar as xo
     from xoscar.collective import xoscar_pygloo as xp
@@ -588,7 +930,7 @@ def test_rank_loads_peer_rows_into_its_caches(connector_module, shared_config):
         stored = {44: 4, 66: 6}  # Content key -> block on the producer.
         reads = []
 
-        async def read(transfer, rank, batch, device):
+        async def read(transfer, rank, batch, device, stream=None):
             reads.append((rank, [(part.layer, part.keys) for part in batch]))
             keys = [key for part in batch for key in part.keys]
             sources = {name: [stored[k] for k in keys] for name in rows.caches}
@@ -636,7 +978,7 @@ def test_rank_reads_from_cpu_only_rows_the_gpu_did_not_load(
         stored = {44: 4, 66: 6}
         reads, gpu_calls = [], []
 
-        async def read(transfer, rank, batch, device):
+        async def read(transfer, rank, batch, device, stream=None):
             keys = [key for part in batch for key in part.keys]
             reads.append(keys)
             sources = {name: [stored[k] for k in keys] for name in rows.caches}
@@ -819,6 +1161,240 @@ def test_tp_workers_hand_their_shard_over_without_waiting(
     finally:
         for worker, _ in workers:
             worker.shutdown()
+        _close_shard_actor(actor)
+
+
+def test_finished_request_keeps_its_blocks_for_tp_staging(
+    connector_module, shared_config, monkeypatch
+):
+    shared_config.parallel_config.tensor_parallel_size = 2
+    scheduler = connector_module.XavierConnector(
+        shared_config, None, _groups((["layer"], _spec()))
+    )
+    empty_step = SimpleNamespace(
+        scheduled_new_reqs=[],
+        scheduled_cached_reqs=SimpleNamespace(req_ids=[]),
+        num_scheduled_tokens={},
+    )
+    try:
+        meta = connector_module.XavierConnectorMetadata()
+        scheduler._add_store_request(meta, "r", list(range(50)), [[1, 2, 3, 4]], 48)
+        hashes = meta.store_requests[0].block_hashes
+        assert len(hashes) == 3
+        # Without vLLM's keep-alive hook an idle engine could stop with the
+        # blocks held: they are freed at once.
+        request = SimpleNamespace(request_id="r", num_computed_tokens=48)
+        assert scheduler.request_finished_all_groups(request, ([1, 2, 3],)) == (
+            False,
+            None,
+        )
+        assert not scheduler.has_pending_push_work()
+
+        monkeypatch.setattr(
+            connector_module.KVConnectorBase_V1,
+            "has_pending_push_work",
+            lambda self: False,
+            raising=False,
+        )
+        scheduler._add_store_request(meta, "r", list(range(50)), [[1, 2, 3, 4]], 48)
+        # The request holds other blocks after a preemption, and only the
+        # first two are computed completely.
+        request = SimpleNamespace(request_id="r", num_computed_tokens=40)
+        assert scheduler.request_finished_all_groups(request, ([7, 8, 9],)) == (
+            True,
+            None,
+        )
+        drains = scheduler.build_connector_meta(empty_step).drain_requests
+        assert drains == [
+            connector_module.XavierStoreRequest("r", [7, 8], hashes[:2], [[7, 8]])
+        ]
+        assert not scheduler.build_connector_meta(empty_step).drain_requests
+        # The engine keeps stepping until every worker reported the request.
+        assert scheduler.has_pending_push_work()
+        scheduler.update_connector_output(SimpleNamespace(finished_sending=None))
+        assert scheduler.has_pending_push_work()
+        scheduler.update_connector_output(SimpleNamespace(finished_sending={"r"}))
+        assert not scheduler.has_pending_push_work()
+        # Without a store request there is nothing to stage.
+        assert scheduler.request_finished_all_groups(request, ([7, 8],)) == (
+            False,
+            None,
+        )
+    finally:
+        scheduler.shutdown()
+
+
+def test_drain_skips_blocks_that_were_cached_when_scheduled(
+    connector_module, shared_config, monkeypatch
+):
+    monkeypatch.setattr(
+        connector_module.KVConnectorBase_V1,
+        "has_pending_push_work",
+        lambda self: False,
+        raising=False,
+    )
+    shared_config.parallel_config.tensor_parallel_size = 2
+    scheduler = connector_module.XavierConnector(
+        shared_config, None, _groups((["layer"], _spec()))
+    )
+    try:
+        # The first block came from the prefix cache or the store.
+        new = SimpleNamespace(
+            req_id="r",
+            prompt_token_ids=list(range(50)),
+            block_ids=([1, 2, 3, 4],),
+            num_computed_tokens=16,
+        )
+        meta = connector_module.XavierConnectorMetadata()
+        scheduler._build_store_meta(
+            SimpleNamespace(
+                scheduled_new_reqs=[new],
+                scheduled_cached_reqs=SimpleNamespace(req_ids=[]),
+                num_scheduled_tokens={"r": 34},
+            ),
+            meta,
+        )
+        hashes = meta.store_requests[0].block_hashes
+        request = SimpleNamespace(request_id="r", num_computed_tokens=50)
+        assert scheduler.request_finished_all_groups(request, ([1, 2, 3, 4],)) == (
+            True,
+            None,
+        )
+        drains = scheduler.build_connector_meta(
+            SimpleNamespace(
+                scheduled_new_reqs=[],
+                scheduled_cached_reqs=SimpleNamespace(req_ids=[]),
+                num_scheduled_tokens={},
+            )
+        ).drain_requests
+        assert drains == [
+            # The last, partial block is not offered either.
+            connector_module.XavierStoreRequest("r", [2, 3], hashes[1:3], [[2, 3]])
+        ]
+        assert not scheduler.__dict__.get("_drain_from")
+    finally:
+        scheduler.shutdown()
+
+
+def test_resumed_request_never_drains_blocks_it_did_not_compute(
+    connector_module, shared_config, monkeypatch
+):
+    monkeypatch.setattr(
+        connector_module.KVConnectorBase_V1,
+        "has_pending_push_work",
+        lambda self: False,
+        raising=False,
+    )
+    shared_config.parallel_config.tensor_parallel_size = 2
+    scheduler = connector_module.XavierConnector(
+        shared_config, None, _groups((["layer"], _spec()))
+    )
+    tokens = list(range(50))
+    try:
+        new = SimpleNamespace(
+            req_id="r",
+            prompt_token_ids=tokens,
+            block_ids=([1, 2, 3, 4],),
+            num_computed_tokens=0,
+        )
+        meta = connector_module.XavierConnectorMetadata()
+        scheduler._build_store_meta(
+            SimpleNamespace(
+                scheduled_new_reqs=[new],
+                scheduled_cached_reqs=SimpleNamespace(req_ids=[]),
+                num_scheduled_tokens={"r": 48},
+            ),
+            meta,
+        )
+        assert len(meta.store_requests[0].block_hashes) == 3
+        # Preempted and resumed in a new block table: the step computes only
+        # part of the first block, then the request is cancelled.
+        meta = connector_module.XavierConnectorMetadata()
+        scheduler._build_store_meta(
+            SimpleNamespace(
+                scheduled_new_reqs=[],
+                scheduled_cached_reqs=SimpleNamespace(
+                    req_ids=["r"],
+                    num_computed_tokens=[0],
+                    new_block_ids=[([9],)],
+                    resumed_req_ids={"r"},
+                ),
+                num_scheduled_tokens={"r": 10},
+            ),
+            meta,
+        )
+        assert not meta.store_requests
+        request = SimpleNamespace(request_id="r", num_computed_tokens=10)
+        assert scheduler.request_finished_all_groups(request, ([9],)) == (
+            False,
+            None,
+        )
+        assert not scheduler.has_pending_push_work()
+    finally:
+        scheduler.shutdown()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="requires /dev/shm")
+def test_finished_requests_are_staged_before_their_blocks_are_freed(
+    connector_module, shared_config, monkeypatch
+):
+    shared_config.parallel_config.tensor_parallel_size = 2
+    tracker = SimpleNamespace(
+        unregister_blocks=AsyncMock(), register_snapshot_blocks=AsyncMock()
+    )
+    actor = _shard_actor(tracker, monkeypatch)
+    worker, calls = _handover(
+        connector_module, shared_config, actor, 0, torch.zeros(8, 2, 4)
+    )
+    monkeypatch.setattr(connector_module, "_MAX_SHARD_STAGE_BYTES", 2 * 4 * 4)
+    Request = connector_module.XavierStoreRequest
+    finished = Request("done", [1, 2, 3], [11, 12, 13], [[1, 2, 3]])
+    live = Request("live", [5], [15], [[5]])
+
+    def step(store=(), drains=()):
+        meta = connector_module.XavierConnectorMetadata(
+            store_requests=list(store), drain_requests=list(drains)
+        )
+        worker._connector_metadata = meta
+        worker._get_connector_metadata = lambda: meta
+        worker.wait_for_save()
+        jobs = worker._shard_stage.jobs
+        if jobs:
+            worker._call(asyncio.wait([job[0] for job in jobs]))
+        sent, _ = worker.get_finished(set())
+        return sent
+
+    try:
+        # One row per step: the finished request goes first, and it is
+        # reported once, when its last block left the device. The actor
+        # does not confirm rank 0's rows alone; they are not staged twice.
+        assert step([live], [finished]) == set()
+        assert step([live]) == set()
+        assert step([live]) == {"done"}
+        assert step([live]) == set()
+        staged = [keys for call in calls for _, _, keys in call[1]]
+        assert staged == [[11], [12], [13], [15]]
+
+        # The last request of an idle engine: steps without new work still
+        # stage it, one batch at a time.
+        assert step(drains=[Request("last", [2, 3], [21, 22], [[2, 3]])]) == set()
+        assert step() == {"last"}
+        staged = [keys for call in calls for _, _, keys in call[1]]
+        assert staged[-2:] == [[21], [22]]
+
+        # Staging that makes no progress releases the blocks after a while.
+        worker._save_shard_blocks = lambda pending: True
+        assert step(drains=[Request("stalled", [6], [16], [[6]])]) == set()
+        later = time.monotonic() + connector_module._SHARD_DRAIN_STALL_SECONDS + 1
+        monkeypatch.setattr(connector_module.time, "monotonic", lambda: later)
+        assert step() == {"stalled"}
+
+        # A worker that cannot stage releases a finished request at once.
+        worker._kv_schema_complete = False
+        worker._register_kv_schema = AsyncMock(return_value=False)
+        assert step(drains=[Request("early", [7], [17], [[7]])]) == {"early"}
+    finally:
+        worker.shutdown()
         _close_shard_actor(actor)
 
 

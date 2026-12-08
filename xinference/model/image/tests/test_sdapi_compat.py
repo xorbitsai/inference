@@ -447,3 +447,61 @@ def test_model_free_preprocessors(module, controlnet_dependencies):
         controlnet_processor_res=64,
     )
     assert len(result["images"]) == 1
+
+
+def test_prompt_weights_do_not_rescale_the_negative_prompt():
+    from ..prompt_converter import TextConditionalModel
+
+    class StubEncoder(TextConditionalModel):
+        def encode_with_transformers(self, tokens):
+            # Rows differ, so a batch-wide mean would differ from each row's own.
+            base = torch.arange(1, 1 + tokens.shape[1] * 4, dtype=torch.float32)
+            z = base.reshape(1, tokens.shape[1], 4).repeat(tokens.shape[0], 1, 1)
+            return z * torch.arange(1, tokens.shape[0] + 1).reshape(-1, 1, 1)
+
+    pipeline = SimpleNamespace(
+        tokenizer=SimpleNamespace(model_max_length=6),
+        text_encoder=SimpleNamespace(device="cpu"),
+    )
+    encoder = StubEncoder(pipeline)
+    encoder.id_end = encoder.id_pad = 2
+    tokens = [[0, 5, 6, 2, 2, 2], [0, 7, 2, 2, 2, 2]]
+    raw = encoder.encode_with_transformers(torch.asarray(tokens))
+
+    # "(cat:2.0)" as the prompt, an unweighted negative prompt.
+    z = encoder.process_tokens(tokens, [[1.0, 2.0, 2.0, 1.0, 1.0, 1.0], [1.0] * 6])
+
+    assert torch.allclose(z[1], raw[1])
+    assert torch.allclose(z[0].mean(), raw[0].mean())
+    assert not torch.allclose(z[0], raw[0])
+
+
+def test_prompt_weight_mean_falls_back_when_fp16_scale_overflows():
+    from ..prompt_converter import TextConditionalModel
+
+    raw = torch.tensor(
+        [[[1.0], [-0.5], [6e-6], [0.0]], [[1.0], [1.0], [1.0], [1.0]]],
+        dtype=torch.float16,
+    )
+
+    class StubEncoder(TextConditionalModel):
+        def encode_with_transformers(self, tokens):
+            return raw.clone()
+
+    pipeline = SimpleNamespace(
+        tokenizer=SimpleNamespace(model_max_length=6),
+        text_encoder=SimpleNamespace(device="cpu"),
+    )
+    encoder = StubEncoder(pipeline)
+    encoder.id_end = encoder.id_pad = 2
+    tokens = [[0, 5, 6, 2], [0, 7, 2, 2]]
+
+    # The weighted positive row's mean is about 1.5e-6, so restoring the original
+    # mean (about 0.125) would need a scale above the FP16 maximum.
+    z = encoder.process_tokens(tokens, [[1.0, 2.0, 1.0, 1.0], [1.0] * 4])
+
+    assert torch.isfinite(z).all()
+    assert torch.equal(
+        z[0], raw[0] * torch.tensor([[1.0], [2.0], [1.0], [1.0]], dtype=torch.float16)
+    )
+    assert torch.equal(z[1], raw[1])

@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Union
 from packaging.requirements import Requirement
 
 from ...constants import XINFERENCE_VIDEO_DIR
+from ...core.exceptions import InvalidModelRequestError
 from ...types import Video, VideoList
 
 if TYPE_CHECKING:
@@ -435,7 +436,9 @@ class MLXVideoModel:
         if n < 1:
             raise ValueError("n must be at least 1")
         if response_format not in ("url", "b64_json"):
-            raise ValueError(f"Unsupported response format: {response_format}")
+            raise InvalidModelRequestError(
+                f"Unsupported response format: {response_format}"
+            )
         if last_image is not None:
             if "firstlastframe2video" not in self._abilities:
                 raise ValueError(

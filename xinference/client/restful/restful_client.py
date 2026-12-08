@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import json
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Union
 from urllib.parse import quote
 
@@ -19,9 +20,11 @@ import requests
 
 from ..common import (
     IMAGE_DOWNLOAD_TIMEOUT,
+    MESH_DOWNLOAD_CHUNK_SIZE,
     convert_float_to_int_or_str,
     encode_world_reference,
     is_http_url,
+    mesh_output_file,
     normalize_endpoint,
     read_file_input,
     streaming_response_iterator,
@@ -39,6 +42,13 @@ if TYPE_CHECKING:
         PytorchGenerateConfig,
         VideoList,
     )
+
+
+def _model_instance_path(model_uid: str, suffix: str = "") -> str:
+    uid = quote(model_uid, safe="")
+    if "/" in model_uid:
+        return f"/v1/model-instances{suffix}?model_uid={uid}"
+    return f"/v1/models/{uid}{suffix}"
 
 
 def _get_error_string(response: requests.Response) -> str:
@@ -783,6 +793,86 @@ class RESTfulVideoModelHandle(RESTfulModelHandle):
         return response_data
 
 
+class RESTfulMeshModelHandle(RESTfulModelHandle):
+    def image_to_mesh(
+        self,
+        image: Union[str, bytes],
+        *,
+        seed: Optional[int] = None,
+        num_inference_steps: Optional[int] = None,
+        textured: bool = False,
+        request_id: Optional[str] = None,
+        output_path: Optional[Union[str, Path]] = None,
+    ) -> Union[bytes, Path]:
+        """Generate a GLB from image bytes or a local image path.
+
+        Return GLB bytes by default. With output_path, download in chunks and
+        return the destination path.
+        Set textured to generate textures on a model that supports it.
+        """
+        with self.session.post(
+            f"{self._base_url}/v1/meshes/generations",
+            data={
+                "model": self._model_uid,
+                "seed": seed,
+                "num_inference_steps": num_inference_steps,
+                "request_id": request_id,
+                **({"textured": "true"} if textured else {}),
+            },
+            files={
+                "image": ("image", read_file_input(image), "application/octet-stream")
+            },
+            headers=self.auth_headers,
+            stream=output_path is not None,
+        ) as response:
+            if response.status_code != 200:
+                raise RuntimeError(
+                    f"Failed to generate the mesh, detail: {_get_error_string(response)}"
+                )
+            if output_path is None:
+                return response.content
+            destination = Path(output_path)
+            with mesh_output_file(destination) as file:
+                for chunk in response.iter_content(chunk_size=MESH_DOWNLOAD_CHUNK_SIZE):
+                    file.write(chunk)
+            return destination
+
+
+class _RESTfulDecisionMixin(RESTfulModelHandle):
+    def decide(
+        self,
+        state: Union[str, dict, list],
+        questions: Dict[str, dict],
+        *,
+        images: Optional[List[str]] = None,
+        **kwargs,
+    ) -> dict:
+        """Return the answers to named choice, score and noul questions."""
+        payload = {
+            **kwargs,
+            "model": self._model_uid,
+            "state": state,
+            "questions": questions,
+        }
+        if images is not None:
+            payload["images"] = images
+        with self.session.post(
+            f"{self._base_url}/v1/systemone", json=payload, headers=self.auth_headers
+        ) as response:
+            if response.status_code != 200:
+                raise RuntimeError(
+                    f"Decision inference failed: {_get_error_string(response)}"
+                )
+            return response.json()
+
+    def decision(self, state, questions: dict, **kwargs) -> dict:
+        return self.decide(state, questions, **kwargs)
+
+
+class RESTfulDecisionModelHandle(_RESTfulDecisionMixin):
+    pass
+
+
 class RESTfulWorldModelHandle(RESTfulModelHandle):
     def generate(
         self,
@@ -824,7 +914,7 @@ class RESTfulWorldModelHandle(RESTfulModelHandle):
         return response.json()
 
 
-class RESTfulGenerateModelHandle(RESTfulModelHandle):
+class RESTfulGenerateModelHandle(_RESTfulDecisionMixin):
     def generate(
         self,
         prompt: str,
@@ -1266,8 +1356,15 @@ class Client:
             self._cluster_authed = False
         else:
             if response.status_code != 200:
+                # The server's JSON detail when there is one; otherwise only the
+                # status, because str(HTTPError) includes the URL and any
+                # credentials embedded in it.
+                try:
+                    detail = response.json()["detail"]
+                except Exception:
+                    detail = f"{response.status_code} {response.reason}".strip()
                 raise RuntimeError(
-                    f"Failed to get cluster information, detail: {response.json()['detail']}"
+                    f"Failed to get cluster information, detail: {detail}"
                 )
             response_data = response.json()
             self._cluster_authed = bool(response_data["auth"])
@@ -1518,7 +1615,7 @@ class Client:
         a standalone ``reasoning_content`` update does not. Use
         ``get_model_reload_status`` to wait for ready/error after HTTP 202.
         """
-        url = f"{self.base_url}/v1/models/{quote(model_uid, safe='')}/reload"
+        url = self.base_url + _model_instance_path(model_uid, "/reload")
         payload = {"model_config": model_config, "drain_timeout": drain_timeout}
         if python_executable is not None:
             payload["python_executable"] = python_executable
@@ -1545,7 +1642,7 @@ class Client:
 
     def get_model_reload_status(self, model_uid: str) -> Dict[str, Any]:
         """Return the latest reload operation, including its stage and error."""
-        url = f"{self.base_url}/v1/models/{quote(model_uid, safe='')}/reload"
+        url = self.base_url + _model_instance_path(model_uid, "/reload")
         response = self.session.get(url, headers=self._headers)
         if response.status_code != 200:
             raise RuntimeError(
@@ -1555,7 +1652,7 @@ class Client:
 
     def get_model_reload_config(self, model_uid: str) -> Dict[str, Any]:
         """Return editable parameters, their types and current explicit values."""
-        url = f"{self.base_url}/v1/models/{quote(model_uid, safe='')}/reload/config"
+        url = self.base_url + _model_instance_path(model_uid, "/reload/config")
         response = self.session.get(url, headers=self._headers)
         if response.status_code != 200:
             raise RuntimeError(
@@ -1579,7 +1676,7 @@ class Client:
 
         """
 
-        url = f"{self.base_url}/v1/models/{model_uid}"
+        url = f"{self.base_url}{_model_instance_path(model_uid)}"
 
         response = self.session.delete(url, headers=self._headers)
         if response.status_code != 200:
@@ -1625,7 +1722,7 @@ class Client:
             A single-replica result, or ``{"replica": int, "replicas": list}``
             when more than one replica is requested.
         """
-        url = f"{self.base_url}/v1/models/{model_uid}/replicas"
+        url = self.base_url + _model_instance_path(model_uid, "/replicas")
         payload: Dict[str, Any] = {}
         if replica_config is not None:
             payload["replica_config"] = replica_config
@@ -1645,7 +1742,7 @@ class Client:
     def terminate_model_replica(self, model_uid: str, replica_id: int) -> int:
         """Terminate a specific replica of a running model."""
 
-        url = f"{self.base_url}/v1/models/{model_uid}/replicas/{replica_id}"
+        url = self.base_url + _model_instance_path(model_uid, f"/replicas/{replica_id}")
 
         response = self.session.delete(url, headers=self._headers)
         if response.status_code != 200:
@@ -1675,7 +1772,7 @@ class Client:
         RuntimeError
             Report failure to get the wanted model with given model_uid. Provide details of failure through error message.
         """
-        url = f"{self.base_url}/v1/models/{model_uid}/progress"
+        url = f"{self.base_url}/v1/models/{quote(model_uid, safe='')}/progress"
 
         response = self.session.get(url, headers=self._headers)
         if response.status_code != 200:
@@ -1698,7 +1795,7 @@ class Client:
         RuntimeError
             Report failure to get the wanted model with given model_uid. Provide details of failure through error message.
         """
-        url = f"{self.base_url}/v1/models/{model_uid}/cancel"
+        url = self.base_url + _model_instance_path(model_uid, "/cancel")
 
         response = self.session.post(url, headers=self._headers)
         if response.status_code != 200:
@@ -1750,7 +1847,7 @@ class Client:
 
         """
 
-        url = f"{self.base_url}/v1/models/{model_uid}"
+        url = f"{self.base_url}{_model_instance_path(model_uid)}"
         response = self.session.get(url, headers=self._headers)
         if response.status_code != 200:
             raise RuntimeError(
@@ -1789,8 +1886,18 @@ class Client:
             return RESTfulVideoModelHandle(
                 model_uid, self.base_url, auth_headers=self._headers
             )
+        elif desc["model_type"] == "decision":
+            return RESTfulDecisionModelHandle(
+                model_uid, self.base_url, auth_headers=self._headers
+            )
         elif desc["model_type"] == "world":
             return RESTfulWorldModelHandle(
+                model_uid, self.base_url, auth_headers=self._headers
+            )
+        elif desc["model_type"] == "3d":
+            if "image_to_mesh" not in desc["model_ability"]:
+                raise ValueError(f"Unrecognized model ability: {desc['model_ability']}")
+            return RESTfulMeshModelHandle(
                 model_uid, self.base_url, auth_headers=self._headers
             )
         elif desc["model_type"] == "flexible":
@@ -1842,7 +1949,7 @@ class Client:
 
         """
 
-        url = f"{self.base_url}/v1/models/{model_uid}"
+        url = f"{self.base_url}{_model_instance_path(model_uid)}"
         response = self.session.get(url, headers=self._headers)
         if response.status_code != 200:
             raise RuntimeError(
@@ -2109,7 +2216,9 @@ class Client:
         response_data = response.json()
         return response_data
 
-    def abort_request(self, model_uid: str, request_id: str, block_duration: int = 30):
+    def abort_request(
+        self, model_uid: str, request_id: str, block_duration: float = 30
+    ):
         """
         Abort a request.
         Abort a submitted request. If the request is finished or not found, this method will be a no-op.
@@ -2121,7 +2230,7 @@ class Client:
             Model uid.
         request_id: str
             Request id.
-        block_duration: int
+        block_duration: float
             The duration to make the request id abort. If set to 0, the abort_request will be immediate, which may
             prevent it from taking effect if it arrives before the request operation.
         Returns
@@ -2129,7 +2238,9 @@ class Client:
         Dict
             Return empty dict.
         """
-        url = f"{self.base_url}/v1/models/{model_uid}/requests/{request_id}/abort"
+        url = self.base_url + _model_instance_path(
+            model_uid, f"/requests/{request_id}/abort"
+        )
         response = self.session.post(
             url, headers=self._headers, json={"block_duration": block_duration}
         )

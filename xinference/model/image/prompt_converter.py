@@ -368,13 +368,23 @@ class TextConditionalModel(torch.nn.Module):
         pooled = getattr(z, "pooled", None)
 
         multipliers = torch.asarray(batch_multipliers, device=z.device, dtype=z.dtype)
-        original_mean = z.mean()
-        z = z * multipliers.reshape(multipliers.shape + (1,)).expand(z.shape)
+        # Restore the mean per prompt: gen_prompt_embeds encodes the prompt and the
+        # negative prompt in one batch, and a batch-wide mean would let the weights
+        # of one rescale the other (the WebUI encodes them in separate batches).
+        original_mean = z.mean(dim=(1, 2), keepdim=True)
+        weighted = z * multipliers.reshape(multipliers.shape + (1,)).expand(z.shape)
         # restoring original mean is likely not correct, but it seems to work well to prevent artifacts that happen otherwise
-        new_mean = z.mean()
-        z = z * torch.where(
-            new_mean.abs() > 1e-6, original_mean / new_mean, torch.ones_like(new_mean)
+        new_mean = weighted.mean(dim=(1, 2), keepdim=True)
+        scale = original_mean / new_mean
+        normalized = weighted * scale
+        # Keep a row's weighted embedding when its mean is near zero, or when the scale
+        # or the scaled values are not finite in this dtype (a small mean overflows FP16).
+        restorable = (
+            (new_mean.abs() > 1e-6)
+            & torch.isfinite(scale)
+            & torch.isfinite(normalized).flatten(1).all(dim=1).view(-1, 1, 1)
         )
+        z = torch.where(restorable, normalized, weighted)
 
         if pooled is not None:
             z.pooled = pooled

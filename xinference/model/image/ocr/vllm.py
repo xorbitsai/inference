@@ -15,7 +15,7 @@
 import concurrent.futures
 import logging
 import threading
-from typing import Any, Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
 import PIL.Image
 
@@ -26,6 +26,7 @@ from ...utils import allow_trust_remote_code
 from .deepseek_ocr import DeepSeekOCRModel
 from .got_ocr2 import GotOCR2Model
 from .hunyuan_ocr import HunyuanOCRModel
+from .lighton_ocr3 import ThreadedLightOnOCR3Model
 from .minicpm_ocr import MiniCPMOCRModel
 from .navidc_ocr import NaviDCOCRModel
 from .ovisocr2 import OvisOCR2Model
@@ -33,6 +34,9 @@ from .ovisocr3 import ThreadedOvisOCR3Model
 from .paddleocr_vl import PaddleOCRVLModel
 from .teleocr import TeleOCRModel
 from .unlimited_ocr2 import UnlimitedOCR2Model
+
+if TYPE_CHECKING:
+    from ..core import ImageModelFamilyV2
 
 logger = logging.getLogger(__name__)
 _navidc_vllm_executor_lock = threading.Lock()
@@ -137,6 +141,10 @@ def _shutdown_vllm_model(model: Any) -> None:
         return
     try:
         engine_shutdown = getattr(engine, "shutdown", None)
+        if not callable(engine_shutdown):
+            engine_shutdown = getattr(
+                getattr(engine, "engine_core", None), "shutdown", None
+            )
         if callable(engine_shutdown):
             engine_shutdown()
     except Exception:
@@ -313,17 +321,7 @@ class VLLMUnlimitedOCR2Model(UnlimitedOCR2Model):
         crop_mode = kwargs.pop(
             "crop_mode", model_size == "gundam" and not isinstance(image, list)
         )
-        text = self._normalize_prompt(prompt)
-        prefix = "<PAGE><image>" * len(images)
-        if "<image>" in text or "<PAGE>" in text:
-            if (
-                not text.startswith(prefix)
-                or text.count("<image>") != len(images)
-                or text.count("<PAGE>") != len(images)
-            ):
-                raise ValueError("Prompt must contain one <PAGE><image> per image")
-        else:
-            text = prefix + text
+        text = self._prepare_page_prompt(prompt, len(images))
 
         from vllm import SamplingParams
 
@@ -713,6 +711,156 @@ class VLLMOvisOCR3Model(ThreadedOvisOCR3Model):
 
 class VLLMPaddleOCRVLModel(PaddleOCRVLModel):
     required_libs = ("vllm",)
+
+    @classmethod
+    def match(cls, model_family: "ImageModelFamilyV2") -> bool:
+        return model_family.model_name == "PaddleOCR-VL-1.8"
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        # The worker serializes the adapter before load().
+        self._executor: Optional[concurrent.futures.ThreadPoolExecutor] = None
+
+    def _run_on_engine_thread(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
+        assert self._executor is not None
+        return self._executor.submit(fn, *args, **kwargs).result()
+
+    def load(self) -> None:
+        if self._model_path is None:
+            raise ValueError("PaddleOCR-VL-1.8 requires a model path.")
+        config = _sanitize_vllm_kwargs(self._kwargs)
+        # The sizing arguments below use the native processor's size fields.
+        config["trust_remote_code"] = False
+        config.setdefault("max_model_len", 8192)
+        config.setdefault("max_num_batched_tokens", 16384)
+        config.setdefault("max_num_seqs", 8)
+        config.setdefault("enable_prefix_caching", False)
+        config.setdefault("mm_processor_cache_gb", 0)
+        config.setdefault("limit_mm_per_prompt", {"image": 1})
+        if "gpu_memory_utilization" not in config:
+            config["gpu_memory_utilization"] = 0.25
+            # Keep the default cache size independent of total device memory.
+            config.setdefault("kv_cache_memory_bytes", 1 << 30)
+
+        self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        try:
+            model = self._run_on_engine_thread(
+                _load_vllm_model, self._model_path, config
+            )
+            self._model = model
+            self._processor = self._run_on_engine_thread(model.get_tokenizer)
+        except Exception:
+            self.stop()
+            raise
+
+    def stop(self) -> None:
+        try:
+            if self._model is not None:
+                self._run_on_engine_thread(_shutdown_vllm_model, self._model)
+        finally:
+            self._model = None
+            self._processor = None
+            executor, self._executor = self._executor, None
+            if executor is not None:
+                executor.shutdown(wait=True)
+
+    def _process_single(
+        self, image: PIL.Image.Image, prompt: str, max_new_tokens: int, task: str
+    ) -> str:
+        from vllm import SamplingParams
+
+        assert self._processor is not None
+        assert self._model is not None
+        messages = [
+            {
+                "role": "user",
+                "content": [{"type": "image"}, {"type": "text", "text": prompt}],
+            }
+        ]
+        text = self._processor.apply_chat_template(
+            messages, tokenize=False, add_generation_prompt=True
+        )
+        inputs = [
+            {
+                "prompt": text,
+                "multi_modal_data": {"image": self._prepare_image(image, task)},
+                "mm_processor_kwargs": {
+                    "size": {
+                        "shortest_edge": 144 * 28 * 28,
+                        "longest_edge": self._max_image_pixels(task),
+                    }
+                },
+            }
+        ]
+        outputs = self._run_on_engine_thread(
+            self._model.generate,
+            inputs,
+            SamplingParams(
+                max_tokens=max_new_tokens, temperature=0.0, detokenize=False
+            ),
+        )
+        if not outputs or not outputs[0].outputs:
+            return ""
+        # Keep special tokens used by OTSL and remove only the final EOS.
+        token_ids = list(outputs[0].outputs[0].token_ids)
+        if token_ids[-1:] == [self._processor.eos_token_id]:
+            token_ids.pop()
+        return self._processor.decode(token_ids)
+
+
+class VLLMLightOnOCR3Model(ThreadedLightOnOCR3Model):
+    required_libs = ("vllm",)
+
+    def load(self) -> None:
+        config = _sanitize_vllm_kwargs(self._kwargs)
+        config.setdefault(
+            "trust_remote_code", allow_trust_remote_code(self.model_family)
+        )
+        config.setdefault("max_model_len", self._context_length)
+        config.setdefault("limit_mm_per_prompt", {"image": 1, "video": 0})
+        config.setdefault("mm_processor_cache_gb", 0)
+        config.setdefault("enable_prefix_caching", False)
+        try:
+            self._model = self._run_on_engine_thread(
+                _load_vllm_model, self._model_path, config
+            )
+            self._processor = self._run_on_engine_thread(self._model.get_tokenizer)
+        except Exception:
+            self.stop()
+            raise
+
+    def _shutdown_model(self) -> None:
+        _shutdown_vllm_model(self._model)
+
+    def ocr(
+        self, image: PIL.Image.Image, prompt: Optional[str] = None, **kwargs: Any
+    ) -> str:
+        from vllm import SamplingParams
+
+        image = self._prepare_image(image)
+        if self._model is None or self._processor is None:
+            self.load()
+        assert self._model is not None
+        assert self._processor is not None
+        text = self._processor.apply_chat_template(
+            self._messages(prompt),
+            tokenize=False,
+            add_generation_prompt=True,
+            **self._chat_template_kwargs,
+        )
+        inputs = [{"prompt": text, "multi_modal_data": {"image": image}}]
+        sampling_kwargs = self._generation_kwargs(kwargs)
+        sampling_kwargs.pop("use_cache", None)
+        sampling_kwargs["max_tokens"] = sampling_kwargs.pop("max_new_tokens")
+        if sampling_kwargs.pop("do_sample", True):
+            sampling_kwargs.setdefault("temperature", 0.1)
+        else:
+            sampling_kwargs["temperature"] = 0.0
+        outputs = self._run_on_engine_thread(
+            self._model.generate, inputs, SamplingParams(**sampling_kwargs)
+        )
+        texts = _extract_text(outputs)
+        return texts[0] if texts else ""
 
 
 class VLLMMiniCPMOCRModel(MiniCPMOCRModel):

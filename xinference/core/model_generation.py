@@ -45,6 +45,7 @@ LOCAL_METHODS = {
     "close_model_generations",
     "fail_generation_reload",
     "handle_generation_pool_exit",
+    "get_scheduler_metrics",
 }
 
 
@@ -274,6 +275,7 @@ class ModelGenerationMixin:
             "class": type(model).__name__,
             "model_uid": model.raw_model_uid,
             "generation_uid": self.uid,
+            "assistant_setup_id": self.__dict__.get("_assistant_setup_id"),
             "model_python_executable": self.__dict__.get(
                 "_generation_python_executable"
             ),

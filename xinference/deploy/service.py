@@ -25,6 +25,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -70,11 +71,15 @@ def _unit_value(value: str, executable: bool = False) -> str:
     )
 
 
-def _wait_ready(host: str, port: int, timeout: float) -> None:
+def _service_url(host: str, port: int) -> str:
     target = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
     if ":" in target:
         target = f"[{target}]"
-    url = f"http://{target}:{port}/status"
+    return f"http://{target}:{port}"
+
+
+def _wait_ready(host: str, port: int, timeout: float) -> None:
+    url = f"{_service_url(host, port)}/status"
     # Do not send local health requests through a user's HTTP proxy.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     deadline = time.monotonic() + timeout
@@ -95,6 +100,31 @@ def _wait_ready(host: str, port: int, timeout: float) -> None:
         time.sleep(min(0.5, max(0, deadline - time.monotonic())))
     raise click.ClickException(
         f"Xinference did not become ready at {url} within {timeout:g}s. Run 'xinference service logs' for details."
+    )
+
+
+def _assistant_needs_retry(host: str, port: int, timeout: float) -> bool:
+    url = f"{_service_url(host, port)}/v1/assistant"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with opener.open(
+                url, timeout=min(2, max(0.1, deadline - time.monotonic()))
+            ) as response:
+                status = json.load(response)
+                if status.get("enabled") is True:
+                    return False
+                if (
+                    status.get("enabled") is False
+                    and status.get("initializing") is False
+                ):
+                    return status.get("configured") is not True
+        except (OSError, ValueError, AttributeError):
+            pass
+        time.sleep(min(0.5, max(0, deadline - time.monotonic())))
+    raise click.ClickException(
+        "Could not confirm assistant initialization status. Run 'xinference service logs' for details."
     )
 
 
@@ -294,8 +324,46 @@ class ServiceManager:
         ET.SubElement(log, "keepFiles").text = "4"
         return ET.tostring(root, encoding="utf-8", xml_declaration=True)
 
+    def _save_assistant_credentials(
+        self, config: Dict[str, Any], credentials: Dict[str, str]
+    ) -> None:
+        directory = Path(config["home"]) / "assistant"
+        created = not directory.exists()
+        directory.mkdir(mode=0o700, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=directory, delete=False) as stream:
+            temporary = Path(stream.name)
+        try:
+            if self.platform == "Windows":
+                _run(
+                    [
+                        "icacls",
+                        str(temporary),
+                        "/inheritance:r",
+                        "/grant:r",
+                        "*S-1-5-18:(F)",
+                        "*S-1-5-32-544:(F)",
+                    ]
+                )
+            elif self.system:
+                import pwd
+
+                entry = pwd.getpwnam(config["user"])
+                os.chown(temporary, entry.pw_uid, entry.pw_gid)
+                if created:
+                    os.chown(directory, entry.pw_uid, entry.pw_gid)
+            temporary.write_text(json.dumps(credentials), encoding="utf-8")
+            temporary.replace(directory / "admin.json")
+        finally:
+            temporary.unlink(missing_ok=True)
+
     def install(
-        self, host: str, port: int, home: Optional[str], user: Optional[str]
+        self,
+        host: str,
+        port: int,
+        home: Optional[str],
+        user: Optional[str],
+        assistant_config: Optional[str] = None,
+        assistant_credentials: Optional[Dict[str, str]] = None,
     ) -> None:
         self._permission()
         # A service must outlive uv cache cleanup.
@@ -347,6 +415,13 @@ class ServiceManager:
             "--port",
             str(port),
         ]
+        if assistant_config:
+            config_path = str(Path(assistant_config).resolve())
+            if any(character in config_path for character in ("\n", "\r")):
+                raise click.ClickException(
+                    "The assistant config path cannot contain line breaks."
+                )
+            command.extend(["--assistant-config", config_path])
         config = {
             "managed_by": "xinference",
             "platform": self.platform,
@@ -407,6 +482,8 @@ class ServiceManager:
         Path(data_home).mkdir(parents=True, exist_ok=True)
         if not home_exists and self.system and self.platform != "Windows":
             os.chown(data_home, entry.pw_uid, entry.pw_gid)
+        if assistant_credentials is not None:
+            self._save_assistant_credentials(config, assistant_credentials)
         if self.system and self.platform == "Darwin":
             # The service account must be able to open launchd's output files.
             console_log = self.directory / "logs/console.log"
@@ -435,7 +512,9 @@ class ServiceManager:
         self._save_config(config)
         click.echo("Installed Xinference service.")
 
-    def start(self, timeout: float) -> None:
+    def start(
+        self, timeout: float, assistant_credentials: Optional[Dict[str, str]] = None
+    ) -> None:
         self._permission()
         config = self.load()
         running = self._control(
@@ -446,6 +525,24 @@ class ServiceManager:
             active = "started" in running.stdout.lower()
         elif self.platform == "Darwin":
             active = active and "state = running" in running.stdout
+        if assistant_credentials is not None:
+            if "--assistant-config" not in config["command"]:
+                raise click.ClickException(
+                    "This service is not configured for the assistant."
+                )
+            if not active or _assistant_needs_retry(
+                config["host"], config["port"], timeout
+            ):
+                self._save_assistant_credentials(config, assistant_credentials)
+                if active:
+                    click.echo("Retrying Xinference Assistant initialization.")
+                    self.stop()
+                    self.start(timeout)
+                    if _assistant_needs_retry(config["host"], config["port"], timeout):
+                        raise click.ClickException(
+                            "Assistant initialization failed again. Run 'xinference service logs' for details."
+                        )
+                    return
         if not active:
             _check_port(config["host"], config["port"])
             if self.platform == "Darwin" and running.returncode == 0:
@@ -605,6 +702,8 @@ def service(ctx: click.Context, system: bool) -> None:
     help="Persistent Xinference data directory.",
 )
 @click.option("--user", help="Account for a Linux/macOS system service.")
+@click.option("--assistant-config", type=click.Path(exists=True, dir_okay=False))
+@click.option("--assistant-credentials-stdin", is_flag=True, hidden=True)
 @click.option("--start", is_flag=True, help="Start the service and wait for readiness.")
 @click.option(
     "--timeout",
@@ -621,10 +720,33 @@ def install(
     user: Optional[str],
     start: bool,
     timeout: float,
+    assistant_config: Optional[str],
+    assistant_credentials_stdin: bool,
 ) -> None:
-    manager.install(host, port, home, user)
+    credentials = None
+    if assistant_credentials_stdin:
+        if not assistant_config:
+            raise click.ClickException(
+                "Assistant credentials require --assistant-config."
+            )
+        credentials = _read_assistant_credentials()
+    manager.install(host, port, home, user, assistant_config, credentials)
     if start:
         manager.start(timeout)
+
+
+def _read_assistant_credentials() -> Dict[str, str]:
+    try:
+        credentials = json.loads(click.get_text_stream("stdin").read(65536))
+    except ValueError:
+        raise click.ClickException("Invalid assistant credentials on stdin.") from None
+    if (
+        not isinstance(credentials, dict)
+        or set(credentials) != {"username", "password"}
+        or not all(isinstance(value, str) and value for value in credentials.values())
+    ):
+        raise click.ClickException("Invalid assistant credentials on stdin.")
+    return credentials
 
 
 @service.command("start")
@@ -634,9 +756,15 @@ def install(
     default=120,
     show_default=True,
 )
+@click.option("--assistant-credentials-stdin", is_flag=True, hidden=True)
 @click.pass_obj
-def start(manager: ServiceManager, timeout: float) -> None:
-    manager.start(timeout)
+def start(
+    manager: ServiceManager, timeout: float, assistant_credentials_stdin: bool
+) -> None:
+    if assistant_credentials_stdin:
+        manager.start(timeout, _read_assistant_credentials())
+    else:
+        manager.start(timeout)
 
 
 @service.command("stop")

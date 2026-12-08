@@ -37,21 +37,22 @@ msgstr ""
 "modelo de embeddings e modelo multimodal em ambientes de nuvem ou locais, e "
 "criar aplicações de IA poderosas."
 
-#: ../../source/index.rst:23
+#: ../../source/index.rst:24
 msgid ""
-"**Xinference Enterprise** is the commercial edition for teams running models "
-"in production. Deploy it in your own cloud or data centre, or choose a "
-"managed dedicated deployment with **Xinference Cloud**. The hosted **Model "
-"API** gives you access to supported models through an OpenAI-compatible API "
-"without managing inference infrastructure. Learn more at `xinference.co "
-"<https://xinference.co>`_."
+"For self-hosted team operations, explore :ref:`Xinference Enterprise "
+"<enterprise>`. For hosted inference, the Xinference team operates the `Model"
+" API <https://cloud.xinference.co/en/hosted-models>`_ in Australia. `Tuas AI <https://tuas.ai>`_ "
+"operates and manages a separate service in Singapore, powered by Xinference."
+" See :ref:`Enterprise and hosted services <enterprise>` for the core edition"
+" differences, managed dedicated deployments, and service options."
 msgstr ""
-"**Xinference Enterprise** é a edição comercial para equipes que executam "
-"modelos em produção. Implante-a na sua própria nuvem ou no seu data center, "
-"ou escolha uma implantação dedicada gerenciada com **Xinference Cloud**. A "
-"**Model API** hospedada permite acessar os modelos compatíveis por meio de "
-"uma API compatível com OpenAI sem gerenciar a infraestrutura de inferência. "
-"Saiba mais em `xinference.co <https://xinference.co>`_."
+"Para operações de equipe em hospedagem própria, conheça :ref:`Xinference "
+"Enterprise <enterprise>`. A equipe Xinference opera a `Model API "
+"<https://cloud.xinference.co/en/hosted-models>`_ hospedada na Austrália. A `Tuas AI "
+"<https://tuas.ai>`_ opera e gerencia um serviço separado em Singapura, "
+"powered by Xinference. Consulte :ref:`Enterprise e serviços hospedados "
+"<enterprise>` para conhecer as principais diferenças entre edições, as "
+"implantações dedicadas gerenciadas e as opções de serviço."
 
 #: ../../source/index.rst:25
 msgid "Developing Real-world AI Applications with Xinference"
@@ -215,3 +216,22 @@ msgstr ":fab:`github` Abra um PR no Github"
 
 #~ msgid "Vision"
 #~ msgstr "visão"
+
+msgid "Decision"
+msgstr "Decisão"
+
+msgid "Learn how to make decisions from text or images."
+msgstr "Aprenda a tomar decisões com base em texto ou imagens."
+
+msgid "3D"
+msgstr "3D"
+
+msgid "3D Model Generation"
+msgstr "Geração de modelos 3D"
+
+msgid "Generate a GLB mesh from a reference image."
+msgstr "Gere uma malha GLB a partir de uma imagem de referência."
+
+#: ../../source/index.rst:14
+msgid "Enterprise"
+msgstr "Enterprise"

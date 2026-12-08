@@ -16,6 +16,7 @@
 
 import json
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -273,3 +274,54 @@ def test_export_batch_size_must_not_exceed_queue_size(tmp_path):
 
     with pytest.raises(ValueError, match="must not exceed"):
         store.save_public(payload)
+
+
+def test_store_rejects_oversized_integer_before_saving(tmp_path: Path) -> None:
+    path = tmp_path / "system-settings.json"
+    store = ObservabilitySettingsStore(str(path), environ={})
+    field = "otel_batch_export_schedule_delay"
+    payload = store.get_public()
+    payload["opentelemetry"][field] = 2**53
+
+    with pytest.raises(ValueError, match=f"{field} must not exceed {2**53 - 1}"):
+        store.save_public(payload)
+    assert not path.exists()
+
+
+def test_oversized_environment_integer_uses_default(tmp_path: Path) -> None:
+    environ = {
+        "XINFERENCE_OTEL_BATCH_EXPORT_TIMEOUT": str(2**53 - 1),
+        "XINFERENCE_OTEL_METRIC_EXPORT_TIMEOUT": str(2**53),
+    }
+    store = ObservabilitySettingsStore(str(tmp_path / "settings.json"), environ=environ)
+    settings = store.get_startup().opentelemetry
+    assert settings.otel_batch_export_timeout == 2**53 - 1
+    assert settings.otel_metric_export_timeout == 30000
+
+
+@pytest.mark.parametrize(
+    ("queue", "batch", "expected"),
+    [(2**53, 4096, 4096), (128, 2**53, 128)],
+    ids=["queue", "batch"],
+)
+def test_saved_queue_and_batch_sizes_recover_from_oversized_integer(
+    tmp_path: Path, queue: int, batch: int, expected: int
+) -> None:
+    path = tmp_path / "settings.json"
+    saved = {
+        "otel_max_queue_size": queue,
+        "otel_max_export_batch_size": batch,
+        "otel_sampling_rate": 0.75,
+    }
+    path.write_text(
+        json.dumps({"version": 1, "observability": {"opentelemetry": saved}}),
+        encoding="utf-8",
+    )
+
+    runtime = ObservabilitySettingsStore(str(path), environ={}).get_runtime()
+
+    assert (
+        runtime.opentelemetry.otel_max_queue_size,
+        runtime.opentelemetry.otel_max_export_batch_size,
+        runtime.opentelemetry.otel_sampling_rate,
+    ) == (expected, expected, 0.75)

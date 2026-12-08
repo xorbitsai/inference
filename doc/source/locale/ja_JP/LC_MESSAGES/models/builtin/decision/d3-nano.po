@@ -1,0 +1,19 @@
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-01 00:00+0000\n"
+"PO-Revision-Date: 2026-12-01 00:00+0000\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: ja_JP\n"
+"Language: ja_JP\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: ../../source/models/builtin/decision/d3-nano.rst:6
+msgid ""
+"d3-nano answers choice, yes/no, and score questions about text and up to one"
+" image through System One."
+msgstr "d3-nano は System One を通じて、テキストと最大 1 枚の画像に関する選択、はい／いいえ、スコアの質問に答えます。"

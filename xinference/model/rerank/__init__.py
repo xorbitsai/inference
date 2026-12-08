@@ -67,6 +67,9 @@ def register_custom_model():
                         json.load(fd)
                     )
                     register_rerank(user_defined_rerank_spec, persist=False)
+                    RERANK_MODEL_DESCRIPTIONS.update(
+                        generate_rerank_description(user_defined_rerank_spec)
+                    )
             except Exception as e:
                 warnings.warn(f"{user_defined_rerank_dir}/{f} has error, {e}")
 
@@ -156,7 +159,7 @@ def load_model_family_from_json(json_filename, target_families):
                 bucket.append(model_spec)
 
 
-def _install():
+def _install(*, restore_custom: bool = True):
     # Install models with intelligent merging based on timestamps
     from ..utils import install_models_with_merge
 
@@ -178,6 +181,7 @@ def _install():
 
     from .llama_cpp.core import XllamaCppRerankModel
     from .sentence_transformers.core import SentenceTransformerRerankModel
+    from .transformers.core import NemotronTransformersRerankModel
     from .vllm.core import VLLMRerankModel
 
     extend_classes_once(SENTENCE_TRANSFORMER_CLASSES, [SentenceTransformerRerankModel])
@@ -186,6 +190,7 @@ def _install():
 
     SUPPORTED_ENGINES["sentence_transformers"] = SENTENCE_TRANSFORMER_CLASSES
     SUPPORTED_ENGINES["vllm"] = VLLM_CLASSES
+    SUPPORTED_ENGINES["transformers"] = [NemotronTransformersRerankModel]
     SUPPORTED_ENGINES["llama.cpp"] = LLAMA_CPP_CLASSES
 
     # Distribution-specific engines are appended after the built-ins.
@@ -196,7 +201,8 @@ def _install():
         for model_spec in model_spec_list:
             generate_engine_config_by_model_name(model_spec, new_rerank_engines)
 
-    register_custom_model()
+    if restore_custom:
+        register_custom_model()
 
     # register model description
     user_defined_reranks = get_user_defined_reranks()

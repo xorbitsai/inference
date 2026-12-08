@@ -1,0 +1,153 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-01 00:00+0000\n"
+"PO-Revision-Date: 2026-12-01 00:00+0000\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: fr\n"
+"Language: fr\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "Decision Models (Experimental)"
+msgstr "Modèles de décision (expérimentaux)"
+
+msgid ""
+"Decision models answer several named questions about the same input through "
+"``/v1/systemone``. They accept text or structured JSON and optionally one "
+"PNG, JPEG, or WebP image as a Base64 data URL. They return yes/no "
+"probabilities, choices with option probabilities, or scores over ordered "
+"levels."
+msgstr ""
+"Les modèles de décision répondent à plusieurs questions nommées sur la même "
+"entrée via ``/v1/systemone``. Ils acceptent du texte ou du JSON structuré "
+"et, en option, une image PNG, JPEG ou WebP sous forme d'URL de données "
+"Base64. Ils renvoient des probabilités oui/non, des choix avec leurs "
+"probabilités ou des scores sur des échelles ordonnées."
+
+msgid "Launch the model"
+msgstr "Lancer le modèle"
+
+msgid "Clef Flash supports the following engines. Xinference can install their dependencies in the model's virtual environment."
+msgstr "Clef Flash prend en charge les moteurs suivants. Xinference peut installer leurs dépendances dans l’environnement virtuel du modèle."
+
+msgid "Engine"
+msgstr "Moteur"
+
+msgid "Checkpoint"
+msgstr "Point de contrôle"
+
+msgid "Runtime"
+msgstr "Environnement d’exécution"
+
+msgid "vLLM 0.34.0 or newer on Linux with one GPU"
+msgstr "vLLM 0.34.0 ou ultérieur sous Linux avec un GPU"
+
+msgid "SGLang 0.5.23 or newer on Linux with one GPU"
+msgstr "SGLang 0.5.23 ou ultérieur sous Linux avec un GPU"
+
+msgid "BF16 weights"
+msgstr "Poids BF16"
+
+msgid "Transformers 5.10.2 and PyTorch 2.11 or newer"
+msgstr "Transformers 5.10.2 et PyTorch 2.11 ou ultérieurs"
+
+msgid "xllamacpp 2026.11.12815 or newer"
+msgstr "xllamacpp 2026.11.12815 ou ultérieur"
+
+msgid "8-bit MLX"
+msgstr "MLX 8 bits"
+
+msgid "mlx-vlm 0.8.1 or newer on Apple Silicon"
+msgstr "mlx-vlm 0.8.1 ou ultérieur sur Apple Silicon"
+
+msgid "For SGLang, the static GPU memory fraction for weights and caches defaults to 0.88. Set ``--mem_fraction_static`` at launch to tune this budget."
+msgstr "Pour SGLang, la fraction de mémoire GPU réservée aux poids et aux caches est de 0,88 par défaut. Utilisez ``--mem_fraction_static`` au lancement pour ajuster ce budget."
+
+msgid "The GGUF vision projector is required for images. The built-in GGUF registration downloads it with the weights. For a local GGUF path, place the projector next to the weights."
+msgstr "Le projecteur visuel GGUF est requis pour les images. L’enregistrement GGUF intégré le télécharge avec les poids. Pour un chemin GGUF local, placez le projecteur à côté des poids."
+
+msgid "Ask a decision question"
+msgstr "Poser une question de décision"
+
+msgid ""
+"For the Python client, use ``client.get_model(\"d3-edge\").decide(state, "
+"questions)``. The API returns an ``answers`` object keyed by question name "
+"and includes token usage. Each engine's confidence values reflect its "
+"decision implementation."
+msgstr ""
+"Avec le client Python, utilisez "
+"``client.get_model(\"d3-edge\").decide(state, questions)``. L’API renvoie un"
+" objet ``answers`` indexé par nom de question et indique le nombre de jetons"
+" utilisés. Les valeurs de confiance dépendent de l’implémentation du moteur."
+
+#: ../../source/models/model_abilities/decision.rst:45
+msgid "Choose quantization"
+msgstr "Choisir la quantification"
+
+#: ../../source/models/model_abilities/decision.rst:48
+msgid ""
+"In the Web UI, select the model engine, model format, and quantization in "
+"the Decision launch dialog. The choices come from the model registration. "
+"Clef Flash offers Q4_K_M with llama.cpp and 8bit with MLX."
+msgstr ""
+"Dans la fenêtre de lancement d'un modèle de décision de l'interface Web, "
+"sélectionnez le moteur, le format du modèle et la quantification. Les "
+"options proviennent de l'enregistrement du modèle. Clef Flash propose Q4_K_M"
+" avec llama.cpp et 8bit avec MLX."
+
+#: ../../source/models/model_abilities/decision.rst:50
+msgid ""
+"On vLLM, D3 27B offers the prequantized ``fp8`` checkpoint. Its weights are "
+"about 31.9 GB and one GPU must also have room for the runtime. D3 Flash, "
+"Mini, Nano, Lite, and Edge offer ``fp8-online``, which loads the original "
+"checkpoint and quantizes the language model's linear layers during startup. "
+"The vision encoder and decision readout keep their checkpoint precision."
+msgstr ""
+"Sous vLLM, D3 27B propose le point de contrôle préquantifié ``fp8``. Ses "
+"poids occupent environ 31,9 Go et un seul GPU doit également disposer de "
+"mémoire pour l'exécution. D3 Flash, Mini, Nano, Lite et Edge proposent "
+"``fp8-online``, qui charge le point de contrôle d'origine et quantifie les "
+"couches linéaires du modèle de langage au démarrage. L'encodeur visuel et la"
+" tête de décision conservent la précision du point de contrôle."
+
+#: ../../source/models/model_abilities/decision.rst:10
+msgid "Built-in Decision models"
+msgstr "Modèles de décision intégrés"
+
+#: ../../source/models/model_abilities/decision.rst:16
+msgid "Model"
+msgstr "Modèle"
+
+#: ../../source/models/model_abilities/decision.rst:17
+msgid "Size"
+msgstr "Taille"
+
+#: ../../source/models/model_abilities/decision.rst:44
+msgid ""
+"Clef Omni and the D3 family use vLLM 0.34.x on Linux with one GPU per "
+"replica."
+msgstr ""
+"Clef Omni et la famille D3 utilisent vLLM 0.34.x sous Linux avec un GPU par "
+"réplique."
+
+#: ../../source/models/model_abilities/decision.rst:119
+msgid ""
+"A running vLLM language model that advertises the ``decision`` ability can "
+"also answer text-only questions through ``/v1/systemone``. Use the running "
+"model's UID in the request."
+msgstr ""
+"Un modèle de langage vLLM en cours d'exécution qui expose la capacité "
+"``decision`` peut aussi répondre à des questions textuelles via "
+"``/v1/systemone``. Indiquez l'UID du modèle en cours d'exécution dans la "
+"requête."
+
+#: ../../source/models/model_abilities/decision.rst:46
+msgid "D3 on Apple Silicon uses ``mlx-decision`` 1.4.0 or newer and Python 3.12 or newer. Select MLX with ``pytorch`` and ``none`` to load the original BF16 checkpoint. Xinference installs ``mlx-decision`` in the model's virtual environment when it is enabled."
+msgstr "Sur Apple Silicon, D3 utilise ``mlx-decision`` 1.4.0 ou une version ultérieure et Python 3.12 ou une version ultérieure. Sélectionnez MLX avec le format ``pytorch`` et la quantification ``none`` pour charger le point de contrôle BF16 d'origine. Xinference installe ``mlx-decision`` dans l'environnement virtuel du modèle lorsqu'il est activé."
+
+#: ../../source/models/model_abilities/decision.rst:122
+msgid "A replica processes one decision request at a time. Replica policy extensions can inspect engine load and move waiting requests to an idle replica."
+msgstr "Chaque réplique traite une requête de décision à la fois. Les extensions de politique de réplication peuvent consulter la charge du moteur et déplacer les requêtes en attente vers une réplique libre."
