@@ -414,7 +414,7 @@ def test_host_shard_timeout_reports_failure_without_reusing_live_resources(
         return torch.zeros(worker._shard_rows.row_bytes, dtype=torch.uint8)
 
     async def release(request):
-        if stalled == "release":
+        if stalled == "release" and request == load:
             await unblock.wait()
 
     worker._reserve_load_request = AsyncMock(side_effect=reserve)
@@ -446,14 +446,40 @@ def test_host_shard_timeout_reports_failure_without_reusing_live_resources(
         assert reason in caplog.text
         assert worker._release_load_request.await_count == int(stalled == "release")
 
+        if stalled in {"read", "release"}:
+            later = replace(load, request_id="later", lease="later-lease")
+            worker._get_connector_metadata = (
+                lambda: connector_module.XavierConnectorMetadata(load_requests=[later])
+            )
+            worker.start_load_kv(SimpleNamespace())
+            for _ in range(60):
+                next_result = worker.get_transfer_results(set())
+                if next_result.finished_recving:
+                    break
+            assert next_result.finished_recving == {"later"}
+            assert next_result.failed_recving == (
+                {"later"} if stalled == "read" else set()
+            )
+            assert len(worker._late_shard_loads) == 1
+            if stalled == "read":
+                assert "request=slow is still draining" in caplog.text
+                worker._reserve_load_request.assert_awaited_once_with(load)
+
         # vLLM may reuse the destination immediately after failure. A late
         # read must drain and release its source without writing into it.
         cache[0].fill_(17)
         unblock.set()
-        worker._call(asyncio.wait(tuple(worker._late_shard_loads), timeout=1))
+        for _ in range(60):
+            worker.get_transfer_results(set())
+            if not worker._late_shard_loads and not worker._pending_shard_releases:
+                break
         assert not worker._late_shard_loads
-        assert worker._read_shard_rows.await_count == int(stalled != "reserve")
-        worker._release_load_request.assert_awaited_once_with(load)
+        assert not worker._pending_shard_releases
+        assert not worker._late_shard_reads
+        assert worker._read_shard_rows.await_count == int(stalled != "reserve") + int(
+            stalled == "release"
+        )
+        assert worker._release_load_request.await_args_list.count(((load,), {})) == 1
         assert cache[0].eq(17).all()
         assert not worker.get_transfer_results(set()).failed_recving
     finally:
@@ -468,7 +494,9 @@ def test_host_shard_progress_extends_only_the_stall_deadline(
     connector_module, shared_config, monkeypatch, caplog, total_timeout
 ):
     shared_config.parallel_config.tensor_parallel_size = 2
-    monkeypatch.setattr(connector_module, "_HOST_SHARD_STALL_TIMEOUT", 0.12)
+    monkeypatch.setattr(
+        connector_module, "_HOST_SHARD_STALL_TIMEOUT", 1.0 if total_timeout else 0.12
+    )
     monkeypatch.setattr(
         connector_module, "_HOST_SHARD_TRANSFER_TIMEOUT", 0.15 if total_timeout else 0.6
     )

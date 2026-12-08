@@ -377,6 +377,9 @@ class XavierEngine:
             raise RuntimeError("Xavier V1 requires vLLM >= 0.21.0")
         cls._xavier_config = xavier_config
         cls._patch_v1_engine_args(engine_args, xavier_config)
+        # vLLM represents a disabled prefetch queue with None and rejects zero.
+        if getattr(engine_args, "max_num_inflight_kv_loads", None) == 0:
+            engine_args.max_num_inflight_kv_loads = None
         # EngineCore calls back into the actor runtime. Forking the loaded model
         # process can inherit actor clients whose event-loop threads are gone.
         os.environ.setdefault("VLLM_WORKER_MULTIPROC_METHOD", "spawn")

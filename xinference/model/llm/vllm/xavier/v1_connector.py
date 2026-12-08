@@ -97,6 +97,8 @@ _PREFETCH_LOOKUP_INTERVAL = 0.1
 _PREFETCH_LOOKUP_TIMEOUT = 0.5
 _HOST_SHARD_STALL_TIMEOUT = 5.0
 _HOST_SHARD_TRANSFER_TIMEOUT = 30.0
+_HOST_SHARD_CLEANUP_TIMEOUT = 5.0
+_HOST_SHARD_DRAIN_WARNING_INTERVAL = 30.0
 # vLLM's load budget applies after discovery. Limit concurrent tracker probes.
 _MAX_PENDING_PREFETCH_LOOKUPS = 4
 # The scheduler pumps the actor loop. Long model steps do not use this budget.
@@ -176,6 +178,7 @@ class _HostShardLoadWatchdog:
         self._deadline = self.started_at + reservation_timeout
         self._reason = "reservation deadline"
         self._timer = self._loop.call_at(self._deadline, self._expire)
+        self.reading = True
 
     def _expire(self) -> None:
         if not self.expired.done():
@@ -455,7 +458,11 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         self._shard_prefetch_lookups: dict[str, _PrefetchLookup] = {}
         self._shard_prefetch_attempted: dict[str, int] = {}
         self._failed_shard_loads: set[str] = set()
-        self._late_shard_loads: set[asyncio.Task[bool]] = set()
+        self._host_shard_read_slot = asyncio.Lock()
+        self._late_shard_reads: dict[str, tuple[XavierLoadRequest, float]] = {}
+        self._late_shard_loads: set[asyncio.Task[Any]] = set()
+        self._pending_shard_releases: set[asyncio.Task[Any]] = set()
+        self._last_shard_drain_warning = float("-inf")
         self._shard_prefetch_stream: Optional[torch.cuda.Stream] = None
         self._direct_sends: set[str] = set()
         self._invalid_block_ids: set[int] = set()
@@ -521,6 +528,17 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                             exc_info=(type(result), result, result.__traceback__),
                         )
                 self._gpu_load_jobs.clear()
+            late = getattr(self, "_late_shard_loads", set()) | getattr(
+                self, "_pending_shard_releases", set()
+            )
+            if late:
+                _, pending = self._call(
+                    asyncio.wait(late, timeout=_HOST_SHARD_CLEANUP_TIMEOUT)
+                )
+                if pending:
+                    logger.warning(
+                        "Xavier shutdown has %d outstanding host KV tasks", len(pending)
+                    )
             if getattr(self, "_ipc_export_jobs", None):
                 try:
                     self._poll_ipc_exports(wait=True)
@@ -628,7 +646,11 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             assert self._transfer_ref is not None
             sent = self._call(self._transfer_ref.poll_direct_gpu_v1())
             self._direct_sends.difference_update(sent)
-        if not self._gpu_load_jobs and not getattr(self, "_late_shard_loads", None):
+        if not (
+            self._gpu_load_jobs
+            or getattr(self, "_late_shard_loads", None)
+            or getattr(self, "_pending_shard_releases", None)
+        ):
             return sent, set()
         # Pump responses on the shared actor loop without waiting for any RPC.
         # CUDA writes and lease cleanup progress in the independent actor process.
@@ -2042,53 +2064,110 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             if not await self._restore_shard(request):
                 self._failed_shard_loads.add(request.request_id)
             return
+        # Start the watchdog only after this worker can issue a read. A batch
+        # waiting behind another host load is not a stalled transport.
+        async with self._host_shard_read_slot:
+            await self._prefetch_host_shard(request)
+
+    async def _prefetch_host_shard(self, request: XavierLoadRequest) -> None:
+        outstanding = next(
+            (
+                item
+                for item in self._late_shard_reads.values()
+                if item[0].transfers.keys() & request.transfers.keys()
+            ),
+            None,
+        )
+        if outstanding is not None:
+            previous, started = outstanding
+            now = asyncio.get_running_loop().time()
+            if (
+                now - self._last_shard_drain_warning
+                >= _HOST_SHARD_DRAIN_WARNING_INTERVAL
+            ):
+                self._last_shard_drain_warning = now
+                logger.warning(
+                    "Xavier TP host KV read for request=%s is still draining after %.2fs; "
+                    "recomputing request=%s on tp_rank=%s",
+                    previous.request_id,
+                    now - started,
+                    request.request_id,
+                    self._tp_rank,
+                )
+            # Report this rank's lease release even if another rank has already
+            # started reserving the request. It must not keep the gate closed.
+            self._track_shard_cleanup(
+                asyncio.create_task(self._release_shard_snapshot(request)),
+                self._pending_shard_releases,
+            )
+            self._failed_shard_loads.add(request.request_id)
+            return
 
         # A delayed host read may still own a shared-memory buffer and the
         # source lease. Detach its cleanup instead of cancelling the RPC.
         backend = self._xavier_config.get("cache_backend", {})
         reservation_timeout = _HOST_SHARD_STALL_TIMEOUT
         if backend.get("name") == "lmcache":
-            reservation_timeout = backend.get("config", {}).get("read_timeout", 30.0)
+            per_source = backend.get("config", {}).get("read_timeout", 30.0)
+            reservation_timeout += per_source * len(request.transfers)
         watchdog = _HostShardLoadWatchdog(reservation_timeout)
-        if self._late_shard_loads:
-            watchdog.expired.set_result("previous load still draining")
         task = asyncio.create_task(self._restore_shard(request, watchdog))
         try:
-            if not watchdog.expired.done():
-                waitables: list[asyncio.Future[Any]] = [task, watchdog.expired]
-                done, _ = await asyncio.wait(
-                    waitables, return_when=asyncio.FIRST_COMPLETED
-                )
-                if task in done and not watchdog.should_stop():
-                    if not task.result():
-                        self._failed_shard_loads.add(request.request_id)
-                    return
-                blocks = sum(len(mapping) for mapping in request.transfers.values())
-                logger.warning(
-                    "Xavier TP host KV load timed out after %.2fs (%s); "
-                    "recomputing: request=%s tp_rank=%s peer_ranks=%s blocks=%s bytes=%s",
-                    asyncio.get_running_loop().time() - watchdog.started_at,
-                    watchdog.expired.result(),
-                    request.request_id,
-                    self._tp_rank,
-                    list(request.transfers),
-                    blocks,
-                    blocks * self._shard_rows.row_bytes,
-                )
+            waitables: list[asyncio.Future[Any]] = [task, watchdog.expired]
+            done, _ = await asyncio.wait(waitables, return_when=asyncio.FIRST_COMPLETED)
+            if task in done and not watchdog.should_stop():
+                if not task.result():
+                    self._failed_shard_loads.add(request.request_id)
+                return
+            blocks = len(
+                {
+                    (rank, key)
+                    for group in request.local_transfers_by_group.values()
+                    for rank, mapping in group.items()
+                    for key in mapping
+                }
+            )
+            logger.warning(
+                "Xavier TP host KV load timed out after %.2fs (%s); "
+                "recomputing: request=%s tp_rank=%s peer_ranks=%s blocks=%s bytes=%s",
+                asyncio.get_running_loop().time() - watchdog.started_at,
+                watchdog.expired.result(),
+                request.request_id,
+                self._tp_rank,
+                list(request.transfers),
+                blocks,
+                blocks * self._shard_rows.row_bytes,
+            )
         finally:
             watchdog.close()
-        self._late_shard_loads.add(task)
-
-        def completed(future):
-            self._late_shard_loads.discard(future)
-            if not future.cancelled():
-                future.result()
-
-        task.add_done_callback(completed)
+        if watchdog.reading:
+            self._late_shard_reads[request.lease] = (request, watchdog.started_at)
+        self._track_shard_cleanup(task, self._late_shard_loads)
         # Drain writes queued before the deadline, then let vLLM recycle the
         # destination slots. A late payload checks the watchdog before scattering.
         await self._drain_shard_stream(self._shard_prefetch_stream)
         self._failed_shard_loads.add(request.request_id)
+
+    @staticmethod
+    def _track_shard_cleanup(
+        task: asyncio.Task[Any], pending: set[asyncio.Task[Any]]
+    ) -> None:
+        pending.add(task)
+
+        def completed(future):
+            pending.discard(future)
+            if not future.cancelled():
+                future.result()
+
+        task.add_done_callback(completed)
+
+    async def _release_shard_snapshot(self, request: XavierLoadRequest) -> None:
+        try:
+            await self._release_load_request(request)
+        except Exception:
+            logger.warning(
+                "Failed to release Xavier snapshot shard lease", exc_info=True
+            )
 
     @staticmethod
     async def _drain_shard_stream(stream: Optional[torch.cuda.Stream]) -> None:
@@ -2123,18 +2202,20 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             await self._load_shard_rows(request, stream, watchdog=watchdog)
             return watchdog is None or not watchdog.should_stop()
         except Exception:
-            logger.warning("Xavier TP shard prefetch failed", exc_info=True)
+            logger.warning(
+                "Xavier TP shard prefetch failed: request=%s",
+                request.request_id,
+                exc_info=True,
+            )
             return False
         finally:
+            if watchdog is not None:
+                watchdog.reading = False
+                self._late_shard_reads.pop(request.lease, None)
             # vLLM aggregates completion from every rank. Each rank reports
             # only after its own writes drain, even for failed or aborted loads.
             await self._drain_shard_stream(stream)
-            try:
-                await self._release_load_request(request)
-            except Exception:
-                logger.warning(
-                    "Failed to release Xavier snapshot shard lease", exc_info=True
-                )
+            await self._release_shard_snapshot(request)
 
     async def _load_shard_rows(
         self,
