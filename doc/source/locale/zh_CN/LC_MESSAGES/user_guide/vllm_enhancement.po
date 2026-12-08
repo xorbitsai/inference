@@ -210,8 +210,8 @@ msgid "``read_timeout`` bounds a cache lookup's wait in seconds (default: 30). M
 msgstr "``read_timeout`` 限制缓存查找的等待秒数（默认 30）。缓存缺失、不可用或读取超时会回退到本地 prefill。每个存储实例最多运行一个 LMCache 预取任务；超时或取消后，任务仍会释放 LMCache 读取锁。超过临时容量的读取会返回有界前缀或回退到本地 prefill。请根据工作负载比较 TTFT、读取延迟和 prefill 成本。"
 
 #: source/user_guide/vllm_enhancement.rst
-msgid "Ordinary deployments support one or more replicas of the same engine and retain existing Xavier model, dtype and parallelism limits. MLX requires a Linux supervisor for LMCache storage; Metal model workers remain separate. Hybrid vLLM uses ``xavier_gpu_cache_bytes=0`` and backend ``cpu_bytes`` for its offload tier. Legacy vLLM V0 and mixed-engine ordinary LMCache groups remain unsupported. For P/D history, see :ref:`xavier-pd-lmcache`. Namespaces are deployment-scoped; entries are not recovered after relaunch and graceful shutdown removes the owned directory. Single-replica vLLM requires a recurrent-hybrid model and vLLM >= 0.32."
-msgstr "普通部署支持同一引擎的单副本或多副本，保留现有 Xavier 模型、dtype 和并行度限制。MLX 的 LMCache 存储需要 Linux supervisor，Metal 模型 worker 单独运行。混合模型 vLLM 使用 ``xavier_gpu_cache_bytes=0`` 和后端 ``cpu_bytes`` 配置卸载层。旧版 vLLM V0 和普通混合引擎 LMCache 组仍不支持。P/D 历史缓存见 :ref:`xavier-pd-lmcache`。命名空间按部署隔离；重启不恢复条目，正常关闭会清理该部署自己的目录。单副本 vLLM 要求 recurrent-hybrid 模型和 vLLM >= 0.32。"
+msgid "Ordinary deployments support one or more replicas of the same engine and retain existing Xavier model, dtype and parallelism limits. MLX requires a Linux supervisor for LMCache storage; Metal model workers remain separate. Hybrid vLLM uses ``xavier_gpu_cache_bytes=0`` and backend ``cpu_bytes`` for its offload tier. Legacy vLLM V0 and mixed-engine ordinary LMCache groups remain unsupported. For P/D history, see :ref:`xavier-pd-lmcache`. Namespaces are deployment-scoped; entries are not recovered after relaunch and graceful shutdown removes the owned directory. A single vLLM replica with TP=PP=1 requires a recurrent-hybrid model and vLLM >= 0.32."
+msgstr "普通部署支持同一引擎的单副本或多副本，保留现有 Xavier 模型、dtype 和并行度限制。MLX 的 LMCache 存储需要 Linux supervisor，Metal 模型 worker 单独运行。混合模型 vLLM 使用 ``xavier_gpu_cache_bytes=0`` 和后端 ``cpu_bytes`` 配置卸载层。旧版 vLLM V0 和普通混合引擎 LMCache 组仍不支持。P/D 历史缓存见 :ref:`xavier-pd-lmcache`。命名空间按部署隔离；重启不恢复条目，正常关闭会清理该部署自己的目录。TP=PP=1 的单副本 vLLM 要求循环混合模型和 vLLM >= 0.32。"
 
 #: source/user_guide/vllm_enhancement.rst:34
 msgid "LMCache storage for ordinary vLLM V1, SGLang and TRT-LLM replicas."
@@ -617,3 +617,7 @@ msgstr "使用 vLLM >= ``0.34.0`` 时，如果多个副本直接共享 GPU 缓�
 #: ../../source/user_guide/vllm_enhancement.rst:86
 msgid "With vLLM >= ``0.34.0``, Xavier enables asynchronous prefetch for TP>1 deployments with at least two replicas (``world_size > 2``) and either a positive ``xavier_gpu_cache_bytes`` or the Xavier LMCache backend. vLLM admits each load using the GPU KV blocks needed for the matched prefix, the free blocks, and reservations for active work. A request uses the restored prefix after all TP ranks finish loading. Set ``max_num_inflight_kv_loads=0`` at launch to disable asynchronous TP prefetch."
 msgstr "使用 vLLM >= ``0.34.0`` 时，Xavier 会为至少有两个副本（``world_size > 2``）且使用正数 ``xavier_gpu_cache_bytes`` 或 Xavier LMCache 后端的 TP>1 部署启用异步预取。vLLM 根据命中前缀所需的 GPU KV 块、空闲块和正在执行的任务的预留块决定是否加载。所有 TP rank 加载完毕后，请求即可使用恢复的前缀。启动时设置 ``max_num_inflight_kv_loads=0`` 可停用 TP 异步预取。"
+
+#: user_guide/vllm_enhancement.rst:270
+msgid "A non-recurrent vLLM replica with tensor parallelism can restore its own LMCache snapshots. With vLLM >= ``0.34.0``, these replicas also support pipeline parallelism with DP=PCP=DCP=1. A prefix becomes reusable when every TP rank in every pipeline stage has stored its shard."
+msgstr "使用张量并行的非循环 vLLM 副本可从 LMCache 恢复自身保存的快照。vLLM >= ``0.34.0`` 时，这些副本也支持 DP=PCP=DCP=1 的流水线并行。等每个流水线阶段的所有 TP rank 存好各自的分片后，前缀才可复用。"

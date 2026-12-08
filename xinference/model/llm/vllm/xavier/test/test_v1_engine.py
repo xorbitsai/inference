@@ -245,6 +245,28 @@ def test_tensor_parallel_replicas_share_cpu_snapshots(engine):
     assert args.kv_transfer_config.kv_role == "kv_both"
 
 
+def test_lmcache_snapshot_replica_supports_pipeline_parallelism(engine, monkeypatch):
+    module, factory = engine
+    monkeypatch.setattr(module, "VLLM_VERSION", "0.34.0")
+    args = SimpleNamespace(
+        tensor_parallel_size=2,
+        pipeline_parallel_size=2,
+        create_model_config=lambda: SimpleNamespace(is_hybrid=False),
+    )
+    module.XavierEngine.from_engine_args(
+        args,
+        xavier_config={
+            "role": "hybrid",
+            "rank": 1,
+            "world_size": 2,
+            "cache_backend": {"name": "lmcache"},
+        },
+    )
+    factory.assert_called_once()
+    assert args.kv_transfer_config.kv_connector == "XavierConnector"
+    assert args.kv_transfer_config.kv_role == "kv_both"
+
+
 @pytest.mark.parametrize(
     "xavier_config,recurrent",
     [

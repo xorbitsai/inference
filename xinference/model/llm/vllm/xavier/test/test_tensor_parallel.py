@@ -44,7 +44,7 @@ def _worker(connector_module, config, caches, tp_rank, kv_caches):
     instance = connector_module.XavierConnector(config, None, caches)
     # vLLM initializes the TP group in each worker before its connector
     # registers the caches; the scheduler process has no TP group.
-    instance._current_tp_rank = lambda: tp_rank
+    instance._current_snapshot_shard = lambda: tp_rank
     instance.register_kv_caches(kv_caches)
     return instance
 
@@ -454,6 +454,75 @@ def test_workers_register_rank_qualified_shards(connector_module, shared_config)
     finally:
         for instance in (*workers, scheduler):
             instance.shutdown()
+
+
+def test_pipeline_stages_register_distinct_snapshot_shards(
+    connector_module, shared_config, monkeypatch
+):
+    shared_config.parallel_config.tensor_parallel_size = 2
+    shared_config.parallel_config.pipeline_parallel_size = 2
+    shared_config.kv_transfer_config.get_from_extra_config = lambda *a: {
+        "rank": 1,
+        "role": "hybrid",
+        "world_size": 2,
+        "cache_backend": {"name": "lmcache"},
+    }
+    caches = _groups((["stage0", "stage1"], _spec()))
+    scheduler = connector_module.XavierConnector(shared_config, None, caches)
+    ranks = SimpleNamespace(
+        get_tp_group=lambda: SimpleNamespace(rank_in_group=rank),
+        get_pp_group=lambda: SimpleNamespace(rank_in_group=stage),
+    )
+    monkeypatch.setitem(sys.modules, "vllm.distributed.parallel_state", ranks)
+    workers = []
+    try:
+        schemas = {}
+        for stage in range(2):
+            for rank in range(2):
+                worker = connector_module.XavierConnector(shared_config, None, caches)
+                workers.append(worker)
+                worker.register_kv_caches({f"stage{stage}": torch.zeros(8, 2, 4)})
+                assert worker._shard_args() == (2 * stage + rank, 4)
+                schemas[stage, rank] = worker.get_handshake_metadata()
+
+        with pytest.raises(ValueError, match="every pipeline and tensor rank"):
+            scheduler.set_xfer_handshake_metadata_pp_aware({(0, 0): schemas[0, 0]})
+        scheduler.set_xfer_handshake_metadata_pp_aware(schemas)
+        assert scheduler._reuse_own_snapshots
+        assert len(scheduler._kv_schema.layers) == 4
+    finally:
+        for instance in (*workers, scheduler):
+            instance.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_single_lmcache_replica_reads_snapshot_without_peer_rpc(monkeypatch):
+    transfer = TransferActor.__new__(TransferActor)
+    transfer._rank = 1
+    transfer._kv_schema_v1 = (16, {"row": ((2,), torch.uint8)}, "auto")
+    transfer.prefetch_and_reserve_blocks_v1 = AsyncMock(return_value=True)
+    transfer.release_blocks_v1 = Mock()
+    tensor = torch.tensor([[1, 2]], dtype=torch.uint8)
+    transfer._snapshot_store = SimpleNamespace(
+        has_layer=Mock(return_value=True), read=Mock(return_value=tensor)
+    )
+    actor_ref = AsyncMock(side_effect=AssertionError("local reads do not need RPC"))
+    monkeypatch.setattr(
+        "xinference.model.llm.vllm.xavier.transfer.xo.actor_ref", actor_ref
+    )
+
+    transfers = {1: {42: 7}}
+    assert await transfer.reserve_remote_blocks_v1("lease", transfers)
+    transfer.prefetch_and_reserve_blocks_v1.assert_awaited_once_with(
+        "lease", [42], transfer._kv_schema_v1
+    )
+    read = LayerRead("row", [42], [0], (2,), torch.uint8, torch.uint8)
+    assert torch.equal(
+        await transfer.read_request_blocks_v1(1, [read]), tensor.reshape(-1)
+    )
+    await transfer.release_remote_blocks_v1("lease", transfers)
+    transfer.release_blocks_v1.assert_called_once_with("lease")
+    actor_ref.assert_not_called()
 
 
 def test_single_worker_layer_names_are_unchanged(connector):
@@ -1065,7 +1134,7 @@ def _handover(connector_module, config, actor, tp_rank, values):
         actor, schema.block_size, schema.layers, schema.cache_dtype, tp_rank, 2
     )
     worker._kv_schema_complete = True  # The test registers every rank up front.
-    worker._tp_rank = tp_rank
+    worker._snapshot_shard = tp_rank
     worker._get_transfer_ref = transfer_ref
     worker._stage_missing_registered_layers = Mock(
         side_effect=AssertionError("staged through actor RPCs")

@@ -693,6 +693,7 @@ class TransferActor(
             self._snapshot_store.release_consumer(rank)
 
     async def reserve_remote_blocks_v1(self, lease, transfers):
+        local_rank = getattr(self, "_rank", None)
         schema = self._kv_schema_v1
         if not schema or not schema[1]:
             logger.debug(
@@ -703,6 +704,12 @@ class TransferActor(
         success = False
         try:
             for rank, mapping in transfers.items():
+                if rank == local_rank:
+                    if not await self.prefetch_and_reserve_blocks_v1(
+                        lease, list(mapping), schema
+                    ):
+                        return False
+                    continue
                 ref = await xo.actor_ref(
                     address=self._world_addresses[rank],
                     uid=f"{TransferActor.default_uid()}-{rank}",
@@ -725,6 +732,8 @@ class TransferActor(
             return False
         finally:
             if not success:
+                if local_rank in transfers:
+                    self.release_blocks_v1(lease)
                 await asyncio.gather(
                     *(ref.release_blocks_v1(lease) for ref in refs),
                     return_exceptions=True,
@@ -742,6 +751,7 @@ class TransferActor(
     async def release_remote_blocks_v1(
         self, lease, transfers, shard: Optional[int] = None, num_shards: int = 1
     ):
+        local_rank = getattr(self, "_rank", None)
         pending = self.__dict__.setdefault("_shard_releases_v1", {})
         if shard is not None and num_shards > 1:
             # Other TP workers of this replica may still be reading the lease.
@@ -755,6 +765,9 @@ class TransferActor(
             await asyncio.gather(task, return_exceptions=True)
 
         async def release(rank):
+            if rank == local_rank:
+                self.release_blocks_v1(lease)
+                return
             ref = await xo.actor_ref(
                 address=self._world_addresses[rank],
                 uid=f"{TransferActor.default_uid()}-{rank}",
@@ -1082,7 +1095,7 @@ class TransferActor(
         lease, payload = acquired
         shared = owner in self.__dict__.get("_local_read_shard_buffers_v1", {}).values()
         direct = self.__dict__.setdefault("_shared_pack_ranks_v1", {})
-        if shared and direct.get(from_rank, True):
+        if shared and from_rank != self._rank and direct.get(from_rank, True):
             # A peer on this host writes the blocks into the leased buffer
             # itself. TP ranks then read in parallel instead of queueing for
             # Gloo, which pairs sends and receives between two ranks in order.
@@ -1145,6 +1158,12 @@ class TransferActor(
             owner.release(lease)  # Only the buffer holding this lease reacts.
 
     async def read_request_blocks_v1(self, from_rank, reads, *, _buffer=None):
+        if from_rank == self._rank:
+            from ...xavier.backends.torch.request_transfer import pack_reads
+
+            payload = pack_reads(self._snapshot_store, reads)
+            return payload if _buffer is None else _buffer.copy_(payload)
+
         from xoscar.collective import xoscar_pygloo as xp
 
         fields = dict(

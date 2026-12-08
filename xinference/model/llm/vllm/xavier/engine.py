@@ -179,9 +179,6 @@ class XavierEngine:
     ) -> None:
         from vllm.config import KVTransferConfig
 
-        # Xavier's snapshot schema tracks TP shards within one pipeline stage.
-        if getattr(engine_args, "pipeline_parallel_size", 1) != 1:
-            raise ValueError("Xavier V1 currently requires PP=1")
         if getattr(engine_args, "enable_lora", False):
             raise ValueError("Xavier V1 currently supports models without LoRA")
 
@@ -191,7 +188,30 @@ class XavierEngine:
         set_xavier_transport_backend(xavier_config, XAVIER_TRANSPORT_XAVIER)
 
         role = xavier_config.get("role")
+        pipeline_parallel = getattr(engine_args, "pipeline_parallel_size", 1) > 1
         tensor_parallel = getattr(engine_args, "tensor_parallel_size", 1) != 1
+        use_lmcache = xavier_config.get("cache_backend", {}).get("name") == "lmcache"
+        if pipeline_parallel and (
+            version.parse(VLLM_VERSION) < version.parse("0.34.0")
+            or not use_lmcache
+            or role in {"prefill", "decode"}
+            or xavier_config.get("gpu_cache_bytes") is not None
+            or xavier_config.get("cpu_prefix_cache")
+            or xavier_config.get("shared_prefix")
+            or xavier_config.get("heterogeneous")
+            or any(
+                getattr(engine_args, name, 1) != 1
+                for name in (
+                    "data_parallel_size",
+                    "prefill_context_parallel_size",
+                    "decode_context_parallel_size",
+                )
+            )
+        ):
+            raise ValueError(
+                "Xavier V1 requires PP=1 outside ordinary LMCache replicas "
+                "with vLLM >= 0.34.0 and DP=PCP=DCP=1"
+            )
         if tensor_parallel and (
             role in {"prefill", "decode"}
             or xavier_config.get("gpu_cache_bytes") == 0
@@ -225,8 +245,8 @@ class XavierEngine:
 
         model_config = engine_args.create_model_config()
         recurrent = model_config.is_hybrid
-        if tensor_parallel and recurrent:
-            raise ValueError("Xavier V1 requires TP=1 for recurrent-hybrid models")
+        if recurrent and (tensor_parallel or pipeline_parallel):
+            raise ValueError("Xavier V1 requires TP=PP=1 for recurrent-hybrid models")
         if (
             xavier_config.get("world_size") == 2
             and role not in {"prefill", "decode"}
@@ -249,12 +269,9 @@ class XavierEngine:
             )
             return
         if (
-            tensor_parallel
+            (tensor_parallel or pipeline_parallel)
             and xavier_config.get("world_size", 0) > 2
-            and (
-                (xavier_config.get("gpu_cache_bytes") or 0) > 0
-                or xavier_config.get("cache_backend", {}).get("name") == "lmcache"
-            )
+            and ((xavier_config.get("gpu_cache_bytes") or 0) > 0 or use_lmcache)
             and hasattr(engine_args, "max_num_inflight_kv_loads")
             and engine_args.max_num_inflight_kv_loads is None
         ):
