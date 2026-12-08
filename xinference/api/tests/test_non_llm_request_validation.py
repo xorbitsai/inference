@@ -1707,6 +1707,61 @@ async def test_openembed_bad_input_does_not_fail_concurrent_request(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad_input,detail",
+    [
+        ({"video": None}, "video input cannot be empty"),
+        ({"foo": 1}, "input must contain"),
+        ({"content": [{"type": [], "text": "x"}]}, "unhashable"),
+    ],
+    ids=["empty_video", "no_modality", "list_content_type"],
+)
+async def test_wemm_bad_input_does_not_fail_concurrent_request(
+    api_client, monkeypatch, bad_input, detail
+):
+    from ...model.embedding.vllm.core import VLLMEmbeddingModel
+
+    vllm = ModuleType("vllm")
+    vllm.__version__ = "0.34.0"
+    vllm.PoolingParams = SimpleNamespace
+    multimodal_utils = ModuleType("vllm.multimodal.utils")
+    multimodal_utils.fetch_image = Mock()
+    multimodal_utils.fetch_video = Mock()
+    monkeypatch.setitem(sys.modules, "vllm", vllm)
+    monkeypatch.setitem(sys.modules, "vllm.multimodal", ModuleType("vllm.multimodal"))
+    monkeypatch.setitem(sys.modules, "vllm.multimodal.utils", multimodal_utils)
+    family = SimpleNamespace(
+        model_name="WeMM-Embedding-2B",
+        dimensions=2,
+        max_tokens=8192,
+        model_specs=[None],
+        to_description=lambda: {},
+    )
+    engine = VLLMEmbeddingModel("test-rep0", "unused", family, batch_interval=0.02)
+    engine._chat_template = "test chat template"
+    engine._tokenizer = Mock()
+    engine._tokenizer.apply_chat_template.return_value = "prompt"
+    engine._model = SimpleNamespace(
+        embed=Mock(
+            side_effect=lambda prompts, **kwargs: [
+                SimpleNamespace(outputs=SimpleNamespace(embedding=[1.0, 0.0]))
+                for _ in prompts
+            ]
+        ),
+        llm_engine=SimpleNamespace(has_unfinished_requests=lambda: False),
+    )
+
+    bad, good = await _post_embedding_requests(
+        api_client, engine, [{"input": bad_input}, {"input": "valid text continues"}]
+    )
+
+    assert (bad.status_code, good.status_code) == (400, 200), (bad.text, good.text)
+    assert detail in bad.json()["detail"]
+    assert good.json()["data"][0]["embedding"] == [1.0, 0.0]
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("engine_name", ["sentence_transformers", "vllm"])
 @pytest.mark.parametrize("limit", [0, 2])
 async def test_openembed_truncates_assembled_text_before_rendering(
