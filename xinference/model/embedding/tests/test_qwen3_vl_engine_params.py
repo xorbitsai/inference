@@ -285,6 +285,7 @@ def test_qwen3_vl_st_native_encode_preserves_request_order():
     model._fix_langchain_openai_inputs = lambda value: value
     model._clean_cache_if_needed = Mock()
     model._qwen3_vl_video_frames = Mock(return_value=2)
+    model._prepare_qwen3_vl_frame_list = Mock(side_effect=lambda frames: frames)
 
     def encode(inputs, **kwargs):
         return torch.tensor(
@@ -331,7 +332,9 @@ def test_qwen3_vl_st_native_encode_preserves_request_order():
     assert video.kwargs["processing_kwargs"] == {
         "video": {"fps": None, "num_frames": 2}
     }
-    assert frames.kwargs["processing_kwargs"] == {"video": {"do_sample_frames": False}}
+    assert frames.kwargs["processing_kwargs"] == {
+        "video": {"do_sample_frames": False, "do_resize": False}
+    }
     assert frames.args[0][0][0]["content"][0]["video"] == [image, image]
 
 
@@ -367,8 +370,27 @@ def test_qwen3_vl_st_native_encode_preserves_request_order():
             [1, 4, 4],
             [2, 22, 22],
         ),
+        ({}, 64, 64, 1, [1, 4, 4], [1, 4, 4]),
+        ({"max_frames": 1}, 64, 64, 3, [1, 4, 4], [1, 4, 4]),
+        ({"num_frames": 2, "max_frames": 2}, 64, 1536, 2, [1, 4, 4], [1, 54, 54]),
+        (
+            {"num_frames": 2, "max_frames": 2, "total_pixels": 3145728},
+            64,
+            1024,
+            2,
+            [1, 4, 4],
+            [1, 54, 54],
+        ),
     ],
-    ids=["image-and-frame-caps", "image-floor-and-video-budget", "odd-frame-cap"],
+    ids=[
+        "image-and-frame-caps",
+        "image-floor-and-video-budget",
+        "odd-frame-cap",
+        "single-frame",
+        "sampled-to-one-frame",
+        "default-per-frame-ceiling",
+        "large-budget-per-frame-ceiling",
+    ],
 )
 def test_qwen3_vl_st_preserves_launch_media_limits(
     tmp_path,
@@ -476,7 +498,7 @@ def test_qwen3_vl_st_preserves_launch_media_limits(
 
     handle = model._model[0].register_forward_pre_hook(capture_grids)
     try:
-        model._create_embedding(
+        result = model._create_embedding(
             [
                 {"image": image_uri(image_size)},
                 {"video": [image_uri(video_size)] * frame_count},
@@ -485,6 +507,7 @@ def test_qwen3_vl_st_preserves_launch_media_limits(
     finally:
         handle.remove()
 
+    assert [len(item["embedding"]) for item in result["data"]] == [32, 32]
     # The image uses 16x16 patches and the video groups two frames per patch.
     assert grids == {"image_grid_thw": expected_image, "video_grid_thw": expected_video}
 

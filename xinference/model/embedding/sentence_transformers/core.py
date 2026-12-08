@@ -19,6 +19,7 @@ import shutil
 import tempfile
 import unicodedata
 from typing import (
+    TYPE_CHECKING,
     Any,
     Awaitable,
     Callable,
@@ -68,10 +69,15 @@ from ..openembed import (
 from ..ovis_vl import is_ovis_vl_model, validate_ovis_dimensions
 from ..wemm import ensure_wemm_video_reader, is_wemm_model, normalize_wemm_inputs
 
+if TYPE_CHECKING:
+    from PIL.Image import Image
+
 logger = logging.getLogger(__name__)
 SENTENCE_TRANSFORMER_MODEL_LIST: List[str] = []
 # Keep short queries together to avoid extra model-forward overhead.
 _SENTENCE_BATCH_MIN_SPLIT_CHARS = 256
+_QWEN3_VL_MAX_FRAME_PIXELS = 786_432
+_QWEN3_VL_DEFAULT_TOTAL_PIXELS = 10 * _QWEN3_VL_MAX_FRAME_PIXELS
 
 
 def _openembed_version_error() -> Optional[str]:
@@ -1360,18 +1366,6 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
             )
 
         try:
-            frame_list_size = None
-            if (total_pixels := self._kwargs.get("total_pixels")) is not None:
-                video_processor = self._model[0].processor.video_processor
-                temporal_patch_size = video_processor.temporal_patch_size
-                # The legacy frame-list budget counts one frame per temporal patch.
-                max_video_pixels = total_pixels * temporal_patch_size
-                frame_list_size = {
-                    "shortest_edge": min(
-                        video_processor.size["shortest_edge"], max_video_pixels
-                    ),
-                    "longest_edge": max_video_pixels,
-                }
             with media_workspace() as workspace:
                 for index, sample in enumerate(samples):
                     messages = self._qwen3_vl_messages(sample)
@@ -1405,19 +1399,7 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
                                             0, len(video) - 1, limit, dtype=int
                                         )
                                         video = [video[i] for i in indices]
-                                    video = [
-                                        (
-                                            local_path(frame)
-                                            if isinstance(frame, str)
-                                            else frame
-                                        )
-                                        for frame in video
-                                    ]
-                                    if frame_list_size is not None:
-                                        # Align the length before the native spatial resize.
-                                        padding = -len(video) % temporal_patch_size
-                                        if padding:
-                                            video.extend([video[-1]] * padding)
+                                    video = self._prepare_qwen3_vl_frame_list(video)
                                 item["video"] = video
                     options = sample if isinstance(sample, dict) else {}
                     instruction = options.get("instruction")
@@ -1461,9 +1443,7 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
                 for (prompt, fps, num_frames, has_frame_list), batch in batches.items():
                     video_options: Dict[str, Any] = {}
                     if has_frame_list:
-                        video_options["do_sample_frames"] = False
-                        if frame_list_size is not None:
-                            video_options["size"] = frame_list_size
+                        video_options.update(do_sample_frames=False, do_resize=False)
                     if fps is not None:
                         video_options["fps"] = fps
                     if num_frames is not None:
@@ -1493,6 +1473,51 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
             raise InvalidModelRequestError(
                 f"{model_name} could not process the input: {exc}"
             ) from exc
+
+    def _prepare_qwen3_vl_frame_list(self, frames: List[str]) -> List["Image"]:
+        from transformers.image_utils import load_image
+        from transformers.models.qwen3_vl.video_processing_qwen3_vl import smart_resize
+
+        if not frames:
+            raise ValueError(
+                "Qwen3-VL video frame lists must contain at least one frame."
+            )
+
+        assert self._model is not None
+        processor = self._model[0].processor.video_processor
+        temporal_patch_size = processor.temporal_patch_size
+        padding = -len(frames) % temporal_patch_size
+        frame_count = len(frames) + padding
+
+        total_pixels = self._kwargs.get("total_pixels")
+        if total_pixels is None:
+            total_pixels = _QWEN3_VL_DEFAULT_TOTAL_PIXELS
+        # The legacy budget counts one frame per temporal patch. The native resize
+        # uses the pixel area of all padded frames.
+        max_pixels = min(
+            total_pixels * temporal_patch_size, _QWEN3_VL_MAX_FRAME_PIXELS * frame_count
+        )
+        min_pixels = min(processor.size["shortest_edge"], max_pixels)
+        factor = processor.patch_size * processor.merge_size
+
+        # The processor's size options are shared by the whole batch, so apply
+        # each frame list's budget before handing it to ST.
+        resized_frames = []
+        for frame in frames:
+            image = load_image(local_path(frame))
+            height, width = smart_resize(
+                num_frames=frame_count,
+                height=image.height,
+                width=image.width,
+                factor=factor,
+                temporal_factor=temporal_patch_size,
+                min_pixels=min_pixels,
+                max_pixels=max_pixels,
+            )
+            if image.size != (width, height):
+                image = image.resize((width, height), resample=processor.resample)
+            resized_frames.append(image)
+        return resized_frames + [resized_frames[-1]] * padding
 
     def _qwen3_vl_messages(self, sample: Any) -> List[Dict[str, Any]]:
         if isinstance(sample, str) and not sample:
