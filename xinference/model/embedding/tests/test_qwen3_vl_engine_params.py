@@ -176,10 +176,13 @@ def test_qwen3_vl_embedding_format_check_not_bypassed_under_virtualenv(monkeypat
 
 
 @pytest.mark.parametrize("size", ("2B", "8B"))
-def test_qwen3_vl_native_catalog_and_cache(size, tmp_path, monkeypatch):
+def test_qwen3_vl_vllm_reuses_original_cache(size, tmp_path, monkeypatch):
     from xinference import constants
+    from xinference.model import utils as model_utils
 
     monkeypatch.setattr(constants, "XINFERENCE_CACHE_DIR", str(tmp_path))
+    download = Mock(side_effect=AssertionError("Cache reuse must not download files"))
+    monkeypatch.setattr(model_utils, "retry_snapshot_download", download)
     _install()
     name = f"Qwen3-VL-Embedding-{size}"
     family = match_embedding(name, "pytorch", "none")
@@ -190,10 +193,64 @@ def test_qwen3_vl_native_catalog_and_cache(size, tmp_path, monkeypatch):
     )
     legacy = tmp_path / "v2" / f"{name}-pytorch-none"
     legacy.mkdir(parents=True)
-    assert EmbeddingCacheManager(family).get_cache_dir() == str(
-        legacy.with_name(f"{legacy.name}-st")
+    (legacy / "config.json").write_text("{}")
+    model = create_embedding_model_instance(
+        name, name, "vllm", "pytorch", "none", enable_virtual_env=True
     )
-    assert legacy.is_dir()
+    assert model._model_path == str(legacy)
+    download.assert_not_called()
+
+
+@pytest.mark.parametrize("hub", ("huggingface", "modelscope"))
+def test_qwen3_vl_st_completes_original_cache(hub, tmp_path, monkeypatch):
+    from xinference import constants
+    from xinference.model.utils import ModelArtifactSource
+
+    monkeypatch.setattr(constants, "XINFERENCE_CACHE_DIR", str(tmp_path))
+    _install()
+    name = "Qwen3-VL-Embedding-2B"
+    cache = tmp_path / "v2" / f"{name}-pytorch-none"
+    cache.mkdir(parents=True)
+    weight = cache / "model.safetensors"
+    weight.write_bytes(b"old weights")
+    (cache / "sentence_bert_config.json").write_text("existing config")
+    snapshot = tmp_path / "snapshot"
+    missing = {
+        "1_Pooling/config.json",
+        "config_sentence_transformers.json",
+        "modules.json",
+    }
+    for name_in_snapshot in missing:
+        artifact = snapshot / name_in_snapshot
+        artifact.parent.mkdir(parents=True, exist_ok=True)
+        artifact.write_text("{}")
+
+    calls = []
+
+    def snapshot_download(self, model_id, *, revision, allow_patterns):
+        calls.append((self.hub, model_id, revision, set(allow_patterns)))
+        return str(snapshot)
+
+    monkeypatch.setattr(ModelArtifactSource, "snapshot_download", snapshot_download)
+    family = match_embedding(name, "pytorch", "none", download_hub=hub)
+    for _ in range(2):
+        model = create_embedding_model_instance(
+            name,
+            name,
+            "sentence_transformers",
+            "pytorch",
+            "none",
+            download_hub=hub,
+            enable_virtual_env=True,
+        )
+        assert model._model_path == str(cache)
+
+    assert calls == [
+        (hub, f"Qwen/{name}", family.model_specs[0].model_revision, missing)
+    ]
+    assert all((cache / filename).is_file() for filename in missing)
+    assert weight.read_bytes() == b"old weights"
+    assert (cache / "sentence_bert_config.json").read_text() == "existing config"
 
 
 def test_qwen3_vl_st_version_check_respects_virtualenv(monkeypatch):
