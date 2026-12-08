@@ -181,6 +181,13 @@ class TestRasterizePdf:
         with pytest.raises(ValueError, match="out of range"):
             rasterize_pdf(make_pdf(page_count=2), pages=[3])
 
+    def test_unreadable_pdf_raises_value_error(self):
+        pytest.importorskip("pypdfium2")
+        # a truncated upload still starts with the PDF magic bytes, so it
+        # reaches PDFium; its error must surface as bad input
+        with pytest.raises(ValueError, match="Could not read the uploaded PDF"):
+            rasterize_pdf(make_pdf()[:40])
+
     def test_rendering_is_lazy(self):
         pytest.importorskip("pypdfium2")
         page_iter = rasterize_pdf(make_pdf(page_count=3))
