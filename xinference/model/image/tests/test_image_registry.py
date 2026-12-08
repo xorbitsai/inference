@@ -31,6 +31,7 @@ from ..cache_manager import ImageCacheManager
 from ..core import (
     BUILTIN_IMAGE_MODELS,
     IMAGE_MODEL_DESCRIPTIONS,
+    ImageModelFamilyV2,
     create_image_model_instance,
     create_ocr_model_instance,
     match_diffusion,
@@ -38,6 +39,37 @@ from ..core import (
 from ..engine import DiffusersImageModel
 from ..engine_family import IMAGE_ENGINES
 from ..ocr.ocr_family import OCR_ENGINES
+
+
+@pytest.mark.parametrize("controlnet", [None, []], ids=["absent", "empty"])
+def test_plain_image_version_omits_controlnet(
+    controlnet: Optional[List[ImageModelFamilyV2]],
+) -> None:
+    spec = match_diffusion("cogview4", "huggingface").copy(
+        update={"controlnet": controlnet}
+    )
+    [version] = spec.to_version_info()
+    assert "controlnet" not in version
+
+
+@pytest.mark.parametrize(
+    "model_name,controlnets",
+    [
+        ("stable-diffusion-xl-base-1.0", ["canny", "depth", "zoe-depth"]),
+        (
+            "stable-diffusion-v1.5",
+            ["canny", "hed", "mlsd", "normal", "openpose", "scribble", "seg"],
+        ),
+    ],
+)
+def test_image_versions_keep_registered_controlnets(
+    model_name: str, controlnets: List[str]
+) -> None:
+    spec = match_diffusion(model_name, "huggingface")
+    assert sorted(
+        (version["model_version"], version["controlnet"])
+        for version in spec.to_version_info()
+    ) == [(f"{model_name}--{name}", name) for name in sorted(controlnets)]
 
 
 @pytest.mark.parametrize(
