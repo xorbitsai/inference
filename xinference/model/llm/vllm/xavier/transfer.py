@@ -693,6 +693,7 @@ class TransferActor(
             self._snapshot_store.release_consumer(rank)
 
     async def reserve_remote_blocks_v1(self, lease, transfers):
+        local_rank = getattr(self, "_rank", None)
         schema = self._kv_schema_v1
         if not schema or not schema[1]:
             logger.debug(
@@ -703,6 +704,12 @@ class TransferActor(
         success = False
         try:
             for rank, mapping in transfers.items():
+                if rank == local_rank:
+                    if not await self.prefetch_and_reserve_blocks_v1(
+                        lease, list(mapping), schema
+                    ):
+                        return False
+                    continue
                 ref = await xo.actor_ref(
                     address=self._world_addresses[rank],
                     uid=f"{TransferActor.default_uid()}-{rank}",
@@ -725,6 +732,8 @@ class TransferActor(
             return False
         finally:
             if not success:
+                if local_rank in transfers:
+                    self.release_blocks_v1(lease)
                 await asyncio.gather(
                     *(ref.release_blocks_v1(lease) for ref in refs),
                     return_exceptions=True,
@@ -742,6 +751,7 @@ class TransferActor(
     async def release_remote_blocks_v1(
         self, lease, transfers, shard: Optional[int] = None, num_shards: int = 1
     ):
+        local_rank = getattr(self, "_rank", None)
         pending = self.__dict__.setdefault("_shard_releases_v1", {})
         if shard is not None and num_shards > 1:
             # Other TP workers of this replica may still be reading the lease.
@@ -755,6 +765,9 @@ class TransferActor(
             await asyncio.gather(task, return_exceptions=True)
 
         async def release(rank):
+            if rank == local_rank:
+                self.release_blocks_v1(lease)
+                return
             ref = await xo.actor_ref(
                 address=self._world_addresses[rank],
                 uid=f"{TransferActor.default_uid()}-{rank}",
@@ -973,13 +986,7 @@ class TransferActor(
         False tells the peer that the buffer is not reachable from here, for
         example on another host, and that it has to receive over Gloo.
         """
-        from ...xavier.backends.torch.gpu_transfer import finish_before_cancel
         from ...xavier.backends.torch.local_read import LocalReadBuffer
-        from ...xavier.backends.torch.request_transfer import (
-            collect_reads,
-            pack_reads,
-            write_reads,
-        )
 
         writers = self.__dict__.setdefault("_shared_pack_writers_v1", {})
         token = metadata["token"]
@@ -992,15 +999,7 @@ class TransferActor(
                 writers.pop(token, None)
                 return False
             writers[token] = writer
-        # Validate and hold the blocks on the actor loop, where the store is
-        # mutated; the copy into the peer's buffer leaves the loop, so TP ranks
-        # are served in parallel.
         nbytes = sum(read.nbytes for read in reads)
-        with profile_stage("shared_pack_collect", to_rank=to_rank, nbytes=nbytes):
-            sources = collect_reads(self._snapshot_store, reads)
-            payload = (
-                None if sources is not None else pack_reads(self._snapshot_store, reads)
-            )
         logger.debug(
             "Xavier V1 send snapshots: rank=%s, to_rank=%s, layers=%s, blocks=%s, "
             "bytes=%s",
@@ -1010,7 +1009,27 @@ class TransferActor(
             sum(len(read.keys) for read in reads),
             nbytes,
         )
-        target = writer.view(lease, nbytes)
+        await TransferActor._write_request_blocks_v1(
+            self, reads, writer.view(lease, nbytes), to_rank
+        )
+        return True
+
+    async def _write_request_blocks_v1(self, reads, target, to_rank):
+        from ...xavier.backends.torch.gpu_transfer import finish_before_cancel
+        from ...xavier.backends.torch.request_transfer import (
+            collect_reads,
+            pack_reads,
+            write_reads,
+        )
+
+        # Resolve and hold the source on the actor loop. Distinct destination
+        # buffers can then be filled in parallel without delaying actor RPCs.
+        nbytes = target.numel()
+        with profile_stage("shared_pack_collect", to_rank=to_rank, nbytes=nbytes):
+            sources = collect_reads(self._snapshot_store, reads)
+            payload = (
+                None if sources is not None else pack_reads(self._snapshot_store, reads)
+            )
 
         def write():
             if payload is None:
@@ -1022,7 +1041,6 @@ class TransferActor(
         # the peer reuse its buffer, before the copy has finished.
         with profile_stage("shared_pack_write", to_rank=to_rank, nbytes=nbytes):
             await finish_before_cancel(asyncio.create_task(asyncio.to_thread(write)))
-        return True
 
     def get_local_read_metadata_v1(self, shard: Optional[int] = None):
         if sys.platform != "linux":
@@ -1082,7 +1100,7 @@ class TransferActor(
         lease, payload = acquired
         shared = owner in self.__dict__.get("_local_read_shard_buffers_v1", {}).values()
         direct = self.__dict__.setdefault("_shared_pack_ranks_v1", {})
-        if shared and direct.get(from_rank, True):
+        if shared and from_rank != self._rank and direct.get(from_rank, True):
             # A peer on this host writes the blocks into the leased buffer
             # itself. TP ranks then read in parallel instead of queueing for
             # Gloo, which pairs sends and receives between two ranks in order.
@@ -1145,6 +1163,15 @@ class TransferActor(
             owner.release(lease)  # Only the buffer holding this lease reacts.
 
     async def read_request_blocks_v1(self, from_rank, reads, *, _buffer=None):
+        if from_rank == self._rank:
+            payload = _buffer
+            if payload is None:
+                payload = torch.empty(
+                    sum(read.nbytes for read in reads), dtype=torch.uint8
+                )
+            await self._write_request_blocks_v1(reads, payload, self._rank)
+            return payload
+
         from xoscar.collective import xoscar_pygloo as xp
 
         fields = dict(
