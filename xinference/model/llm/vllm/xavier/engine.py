@@ -13,6 +13,7 @@
 # limitations under the License.
 import logging
 import os
+import sys
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from packaging import version
@@ -34,6 +35,10 @@ if TYPE_CHECKING:
     from vllm.config import ModelConfig
 
 logger = logging.getLogger(__name__)
+
+# vLLM uses a positive limit to enable its async KV queue. Leave admission to
+# its block allocator, which accounts for the matched prefix and reservations.
+_ASYNC_KV_QUEUE_ENABLED = sys.maxsize
 
 
 class XavierEngine:
@@ -96,15 +101,14 @@ class XavierEngine:
                     "Xavier GPU hybrid prefixes require async_scheduling=False"
                 )
             engine_args.async_scheduling = False
-            # World size includes the coordinator at rank zero. On GPU-only
-            # deployments with a peer, bound prefetch to a single pending load.
+            # The world size includes the coordinator at rank zero.
             if (
                 xavier_config.get("world_size", 0) > 2
                 and cache_config is None
                 and hasattr(engine_args, "max_num_inflight_kv_loads")
                 and engine_args.max_num_inflight_kv_loads is None
             ):
-                engine_args.max_num_inflight_kv_loads = 1
+                engine_args.max_num_inflight_kv_loads = _ASYNC_KV_QUEUE_ENABLED
             if (
                 getattr(engine_args, "prefix_match_unit", None) is None
                 and getattr(engine_args, "nnodes", 1) == 1
@@ -254,9 +258,7 @@ class XavierEngine:
             and hasattr(engine_args, "max_num_inflight_kv_loads")
             and engine_args.max_num_inflight_kv_loads is None
         ):
-            # Bound the overlap to one load by default. vLLM can hold later
-            # async-eligible requests behind a capacity-blocked queue head.
-            engine_args.max_num_inflight_kv_loads = 1
+            engine_args.max_num_inflight_kv_loads = _ASYNC_KV_QUEUE_ENABLED
         if xavier_config.get("enforce_eager", recurrent) and not getattr(
             engine_args, "enforce_eager", False
         ):

@@ -274,7 +274,12 @@ def test_tensor_parallel_requires_shared_cpu_snapshots(
     ("scheduler_args", "world_size", "cache_options", "expected"),
     [
         ({}, 3, {"gpu_cache_bytes": 1024}, None),
-        ({"max_num_inflight_kv_loads": None}, 3, {"gpu_cache_bytes": 1024}, 1),
+        (
+            {"max_num_inflight_kv_loads": None},
+            3,
+            {"gpu_cache_bytes": 1024},
+            sys.maxsize,
+        ),
         ({"max_num_inflight_kv_loads": 4}, 3, {"gpu_cache_bytes": 1024}, 4),
         ({"max_num_inflight_kv_loads": None}, 2, {"gpu_cache_bytes": 1024}, None),
         ({"max_num_inflight_kv_loads": None}, 3, {}, None),
@@ -282,7 +287,7 @@ def test_tensor_parallel_requires_shared_cpu_snapshots(
             {"max_num_inflight_kv_loads": None},
             3,
             {"cache_backend": {"name": "lmcache"}},
-            1,
+            sys.maxsize,
         ),
         (
             {"max_num_inflight_kv_loads": 0},
@@ -482,7 +487,7 @@ def test_hybrid_prefix_prefers_gpu(engine, hybrid_prefix_config, cpu_fallback):
 @pytest.mark.parametrize(
     ("world_size", "gpu_prefix", "cpu_fallback", "scheduler_args", "expected"),
     [
-        (3, True, False, {"max_num_inflight_kv_loads": None}, 1),
+        (3, True, False, {"max_num_inflight_kv_loads": None}, sys.maxsize),
         (3, True, False, {"max_num_inflight_kv_loads": 0}, None),
         (3, True, False, {"max_num_inflight_kv_loads": 4}, 4),
         (2, True, False, {"max_num_inflight_kv_loads": None}, None),
