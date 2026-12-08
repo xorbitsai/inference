@@ -852,3 +852,13 @@ msgstr "Clef 或 Decision 3.0 檢查點使用 vLLM 0.34.x 模型環境。註冊�
 #: ../../source/user_guide/launch.rst:293
 msgid "On an upgraded supervisor, cache preview and version-only deletion return HTTP 400 when the selected workers' cached reports or guarded path checks reveal a conflict during preflight. A conflict detected during preflight prevents all removal. If a conflict first appears during a selected worker's final check, that worker returns ``false`` and keeps its files and tracker rows. The upgraded supervisor can then return HTTP 200 with ``{\"result\": false}``, and any earlier removals stay in effect. An older supervisor can return ``{\"result\": false}`` when an upgraded worker refuses deletion."
 msgstr "在升級後的 Supervisor 上，如果所選 Worker 的快取回報或受保護的路徑檢查在預先檢查期間發現衝突，快取預覽和僅依版本刪除會回傳 HTTP 400。預先檢查發現衝突時不會刪除任何檔案。如果在所選 Worker 的最終檢查中首次發現衝突，該 Worker 會回傳 ``false``，並保留其檔案和追蹤器中的記錄。此時，升級後的 Supervisor 可能回傳 HTTP 200，回應為 ``{\"result\": false}``，先前已完成的刪除仍然有效。升級後的 Worker 拒絕刪除時，舊版 Supervisor 可能回傳 ``{\"result\": false}``。"
+
+#: ../../source/user_guide/launch.rst:567
+msgid ""
+"For image models, the ``vLLM`` and ``SGLang`` engines batch requests in "
+"their native schedulers, while the ``diffusers`` engine provides opt-in "
+"Xinference-managed continuous batching through the "
+"``enable_image_batching`` launch option. For video models, batching "
+"depends on the selected native engine and model. See :ref:`image` and "
+":ref:`video`."
+msgstr ""

@@ -1007,3 +1007,13 @@ msgstr "Utilisez un environnement vLLM 0.34.x pour les points de contrôle Clef 
 #: ../../source/user_guide/launch.rst:293
 msgid "On an upgraded supervisor, cache preview and version-only deletion return HTTP 400 when the selected workers' cached reports or guarded path checks reveal a conflict during preflight. A conflict detected during preflight prevents all removal. If a conflict first appears during a selected worker's final check, that worker returns ``false`` and keeps its files and tracker rows. The upgraded supervisor can then return HTTP 200 with ``{\"result\": false}``, and any earlier removals stay in effect. An older supervisor can return ``{\"result\": false}`` when an upgraded worker refuses deletion."
 msgstr "Avec un superviseur mis à niveau, l’aperçu du cache et la suppression par version seule renvoient HTTP 400 si les rapports de cache des workers sélectionnés ou les vérifications protégées des chemins révèlent un conflit lors de la vérification préalable. Un conflit détecté lors de la vérification préalable empêche toute suppression. Si un conflit apparaît pour la première fois lors de la vérification finale d’un worker sélectionné, ce worker renvoie ``false`` et conserve ses fichiers ainsi que ses entrées de suivi. Le superviseur mis à niveau peut alors renvoyer HTTP 200 avec ``{\"result\": false}``, et les suppressions précédentes restent en vigueur. Un superviseur plus ancien peut renvoyer ``{\"result\": false}`` si un worker mis à niveau refuse la suppression."
+
+#: ../../source/user_guide/launch.rst:567
+msgid ""
+"For image models, the ``vLLM`` and ``SGLang`` engines batch requests in "
+"their native schedulers, while the ``diffusers`` engine provides opt-in "
+"Xinference-managed continuous batching through the "
+"``enable_image_batching`` launch option. For video models, batching "
+"depends on the selected native engine and model. See :ref:`image` and "
+":ref:`video`."
+msgstr ""

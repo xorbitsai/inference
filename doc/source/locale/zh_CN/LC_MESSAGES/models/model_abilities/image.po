@@ -666,3 +666,15 @@ msgstr "对于单张图像，适配器默认使用 ``model_size=\"gundam\"``，�
 #: ../../source/models/model_abilities/image.rst:653
 msgid "``max_new_tokens`` and ``max_tokens`` set the total output budget, which defaults to 8192 tokens per input page. The launch option ``uocr_max_page_tokens`` defaults to 20000 and can be reduced for a request using ``max_page_tokens``. Document inference uses the whole document by default. Launch with ``uocr_doc_split=True`` to enable SGLang's page-window processing for longer page lists. Page-window processing requires a single data-parallel rank. SGLang rejects speculative decoding, pipeline parallelism, and disaggregated prefill/decode for this model."
 msgstr "``max_new_tokens`` 和 ``max_tokens`` 设置总输出 token 上限，默认每个输入页面为 8192 个 token。启动选项 ``uocr_max_page_tokens`` 默认为 20000，可用 ``max_page_tokens`` 针对单次请求调低该上限。默认对整份文档进行推理。若页面列表较长，可在启动时设置 ``uocr_doc_split=True``，启用 SGLang 的页面窗口处理。页面窗口处理要求数据并行 rank 数量为 1。SGLang 不支持在此模型上使用推测解码、流水线并行或分离式预填充和解码。"
+
+#: ../../source/models/model_abilities/image.rst:140
+msgid ""
+"Text-to-image models on the ``diffusers`` engine also support Xinference-"
+"managed continuous batching. Enable it at launch with "
+"``--enable_image_batching 1`` and optionally tune ``batching_max_size``, "
+"``batching_max_images``, ``batching_max_pixels`` and "
+"``batching_delay_ms``. The REST and OpenAI-compatible image APIs stay the"
+" same, and requests that cannot be batched safely keep using the serial "
+"path. See :ref:`user_guide_continuous_batching` for the batching behavior"
+" and launch examples."
+msgstr ""

@@ -564,7 +564,11 @@ Example (LLM, transformers):
   XINFERENCE_BATCH_SIZE=32 XINFERENCE_BATCH_INTERVAL=0.003 xinference-local --log-level debug
   xinference launch -e <endpoint> --model-engine transformers -n qwen1.5-chat -s 4 -f pytorch -q none
 
-For image and video models, batching depends on the selected native engine and model. Diffusers does not use a Xinference step-level scheduler. See :ref:`image` and :ref:`video`.
+For image models, the ``vLLM`` and ``SGLang`` engines batch requests in their native
+schedulers, while the ``diffusers`` engine provides opt-in Xinference-managed
+continuous batching through the ``enable_image_batching`` launch option. For video
+models, batching depends on the selected native engine and model. See
+:ref:`image` and :ref:`video`.
 
 For detailed behavior, supported models, and aborting requests, see
 :ref:`Continuous Batching <user_guide_continuous_batching>`.
