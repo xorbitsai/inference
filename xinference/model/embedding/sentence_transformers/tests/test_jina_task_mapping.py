@@ -30,7 +30,7 @@ import asyncio
 import pytest
 import torch
 
-from ..core import (
+from ..adapters.jina import (
     JINA_V3_TASK_TO_PROMPT_NAME,
     JINA_V4_VALID_TASKS,
     JINA_V5_PROMPT_NAME_ALIASES,

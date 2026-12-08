@@ -33,6 +33,7 @@ from xinference.model.embedding.cache_manager import EmbeddingCacheManager
 from xinference.model.embedding.core import create_embedding_model_instance
 from xinference.model.embedding.embed_family import match_embedding
 from xinference.model.embedding.sentence_transformers import core as st_core
+from xinference.model.embedding.sentence_transformers.adapters import qwen3_vl
 from xinference.model.utils import (
     check_dependency_available,
     get_engine_params_by_name,
@@ -258,7 +259,7 @@ def test_qwen3_vl_st_completes_original_cache(hub, tmp_path, monkeypatch):
 def test_qwen3_vl_st_version_check_respects_virtualenv(monkeypatch):
     from xinference.model.utils import virtualenv_discovery_var
 
-    monkeypatch.setattr(st_core, "_qwen3_vl_version_error", lambda: "old dependency")
+    monkeypatch.setattr(qwen3_vl, "_qwen3_vl_version_error", lambda: "old dependency")
     family = SimpleNamespace(model_name="Qwen3-VL-Embedding-2B")
     spec = SimpleNamespace(model_format="pytorch")
     for enabled, expected in [(False, (False, "old dependency")), (True, True)]:
@@ -284,7 +285,9 @@ def test_qwen3_vl_st_native_encode_preserves_request_order():
     model._model_name = model.model_family.model_name
     model._fix_langchain_openai_inputs = lambda value: value
     model._clean_cache_if_needed = Mock()
-    model._prepare_qwen3_vl_frame_list = Mock(side_effect=lambda frames: frames)
+    model._adapter._prepare_qwen3_vl_frame_list = Mock(
+        side_effect=lambda frames: frames
+    )
 
     def encode(inputs, **kwargs):
         return torch.tensor(
@@ -344,7 +347,7 @@ def test_qwen3_vl_st_native_encode_preserves_request_order():
 
 @pytest.fixture(scope="module")
 def qwen3_vl_cpu_checkpoint(tmp_path_factory):
-    if error := st_core._qwen3_vl_version_error():
+    if error := qwen3_vl._qwen3_vl_version_error():
         pytest.skip(error)
 
     from sentence_transformers import SentenceTransformer
@@ -582,7 +585,7 @@ def test_qwen3_vl_st_rejects_snapshot_without_modules(tmp_path, monkeypatch):
     scripts = tmp_path / "scripts"
     scripts.mkdir()
     (scripts / "qwen3_vl_embedding.py").write_text("raise AssertionError")
-    monkeypatch.setattr(st_core, "_qwen3_vl_version_error", lambda: None)
+    monkeypatch.setattr(qwen3_vl, "_qwen3_vl_version_error", lambda: None)
     with pytest.raises(ValueError, match="snapshot containing modules.json"):
         model.load()
 

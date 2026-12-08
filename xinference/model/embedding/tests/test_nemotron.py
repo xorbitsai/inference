@@ -45,7 +45,7 @@ from ..vllm.core import VLLMEmbeddingModel
 
 CLASSES = (
     nemotron.TransformersNemotronEmbeddingModel,
-    nemotron.SentenceTransformerNemotronEmbeddingModel,
+    SentenceTransformerEmbeddingModel,
     nemotron.VLLMNemotronEmbeddingModel,
 )
 
@@ -95,17 +95,24 @@ def test_catalog_and_engine_discovery(name):
         family = match_embedding(name, "pytorch", "none")
         generate_engine_config_by_model_name(family, engines)
         assert set(engines[name]) == expected
+        if "sentence_transformers" in expected:
+            assert (
+                engines[name]["sentence_transformers"][0]["embedding_class"]
+                is SentenceTransformerEmbeddingModel
+            )
         for cls in CLASSES:
             assert (
                 cls.match_json(family, SimpleNamespace(model_format="ggufv2"), "none")
                 is False
             )
-        assert (
-            SentenceTransformerEmbeddingModel.match_json(
-                family, family.model_specs[0], "none"
-            )
-            is not True
+        st_match = SentenceTransformerEmbeddingModel.match_json(
+            family, family.model_specs[0], "none"
         )
+        if name.endswith("NVFP4"):
+            assert st_match[0] is False
+            assert "requires vLLM" in st_match[1]
+        else:
+            assert st_match is True
         assert (
             VLLMEmbeddingModel.match_json(family, family.model_specs[0], "none")
             is not True
@@ -495,17 +502,18 @@ def test_image_loading_obeys_local_file_policy(tmp_path, monkeypatch, cls):
     image_path = tmp_path / "image with spaces.png"
     Image.new("RGBA", (2, 3)).save(image_path)
     model = make_model(cls)
-    model._encode_samples = MagicMock(return_value=([torch.ones(3)], [1]))
+    encoder = model._adapter if cls is CLASSES[1] else model
+    encoder._encode_samples = MagicMock(return_value=([torch.ones(3)], [1]))
     monkeypatch.delenv("XINFERENCE_MEDIA_ALLOW_LOCAL_PATH", raising=False)
     for source in (str(image_path), image_path.as_uri()):
         with pytest.raises(InvalidModelRequestError, match="Local file media"):
             model._create_embedding({"image": source})
-    model._encode_samples.assert_not_called()
+    encoder._encode_samples.assert_not_called()
 
     monkeypatch.setenv("XINFERENCE_MEDIA_ALLOW_LOCAL_PATH", "true")
     for source in (str(image_path), image_path.as_uri()):
         model._create_embedding({"image": source})
-        image = model._encode_samples.call_args.args[0][0]["image"]
+        image = encoder._encode_samples.call_args.args[0][0]["image"]
         assert image.mode == "RGB"
         assert image.size == (2, 3)
 
@@ -559,7 +567,8 @@ async def test_batch_image_failure_is_request_local(monkeypatch, cls):
     load = MagicMock(side_effect=[png.getvalue(), OSError("download failed")])
     monkeypatch.setattr(nemotron, "load_media_bytes", load)
     model = make_model(cls, batch_size=4, batch_interval=0.05)
-    model._encode_samples = MagicMock(
+    encoder = model._adapter if cls is CLASSES[1] else model
+    encoder._encode_samples = MagicMock(
         return_value=([torch.tensor([1.0, 0.0]), torch.tensor([0.0, 1.0])], [2, 3])
     )
     failed, first, second = await asyncio.gather(
@@ -576,7 +585,7 @@ async def test_batch_image_failure_is_request_local(monkeypatch, cls):
     assert isinstance(failed, InvalidModelRequestError)
     assert "download failed" in failed.client_message
     assert load.call_count == 2
-    model._encode_samples.assert_called_once_with(
+    encoder._encode_samples.assert_called_once_with(
         [{"text": "first text"}, {"text": "second text"}], "passage:"
     )
     assert first["data"][0]["embedding"] == [1.0, 0.0]
@@ -808,6 +817,7 @@ def test_load_uses_official_entry_points(monkeypatch, cls, start_method, name):
     model = make_model(cls, name=name, device="cpu")
     if cls is CLASSES[1]:
         st = ModuleType("sentence_transformers")
+        st.__version__ = "6.3.0"
         st.SentenceTransformer = MagicMock()
         modules = ModuleType("sentence_transformers.models")
         modules.Normalize = torch.nn.Identity

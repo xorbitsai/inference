@@ -12,6 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# CI: linux
+
+import asyncio
 import copy
 import json
 import sys
@@ -31,11 +34,15 @@ from ..sentence_transformers.core import SentenceTransformerEmbeddingModel
 from ..vllm.core import VLLMEmbeddingModel
 
 
-def _make_model(cls=gemma.SentenceTransformerEmbeddingGemma2Model, **kwargs):
+def _make_model(cls=SentenceTransformerEmbeddingModel, **kwargs):
     family = match_embedding("embeddinggemma-2", "pytorch", "none")
     model = cls("gemma", "/unused", family, **kwargs)
     model._model = MagicMock()
-    model._prompts = {"SearchQuery": "task: search result | query: "}
+    prompts = {"SearchQuery": "task: search result | query: "}
+    if cls is SentenceTransformerEmbeddingModel:
+        model._model.prompts = prompts
+    else:
+        model._prompts = prompts
     model._clean_cache_if_needed = lambda *args: None
     return model
 
@@ -61,13 +68,13 @@ def test_catalog_hubs_and_engine_discovery():
         }
         assert (
             engines["embeddinggemma-2"]["sentence_transformers"][0]["embedding_class"]
-            is gemma.SentenceTransformerEmbeddingGemma2Model
+            is SentenceTransformerEmbeddingModel
         )
         assert (
             SentenceTransformerEmbeddingModel.match_json(
                 family, family.model_specs[0], "none"
             )
-            is not True
+            is True
         )
         unsupported = SimpleNamespace(model_format="ggufv2")
         assert (
@@ -199,6 +206,26 @@ def test_single_and_empty_inputs_have_correct_cardinality():
     model._model.encode.assert_not_called()
 
 
+@pytest.mark.asyncio
+async def test_sentence_transformers_keeps_aggregate_usage_request_local():
+    model = _make_model(batch_interval=0.05, batch_size=2)
+
+    def encode(messages, **kwargs):
+        callback = model._model.register_forward_pre_hook.call_args.args[0]
+        callback(None, ({"attention_mask": torch.ones(len(messages), 5)},))
+        return torch.ones(len(messages), 768)
+
+    model._model.encode.side_effect = encode
+    first, second = await asyncio.gather(
+        model.create_embedding("hello"),
+        model.create_embedding({"image": "image.png"}),
+    )
+    model._model.encode.assert_called_once()
+    assert [item["usage"]["total_tokens"] for item in (first, second)] == [-1, -1]
+    single = await model.create_embedding("hello")
+    assert single["usage"]["total_tokens"] == 5
+
+
 def test_sentence_transformers_removes_token_hook_after_failure():
     model = _make_model()
     model._model.encode.side_effect = RuntimeError("encode failed")
@@ -309,7 +336,7 @@ def test_native_transformers_and_sentence_transformers_agree_on_mixed_batch(tmp_
     results = []
     for cls in (
         gemma.TransformersEmbeddingGemma2Model,
-        gemma.SentenceTransformerEmbeddingGemma2Model,
+        SentenceTransformerEmbeddingModel,
     ):
         model = cls(
             "native", str(tmp_path), match_embedding("embeddinggemma-2"), device="cpu"
