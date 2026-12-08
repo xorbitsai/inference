@@ -58,6 +58,7 @@ class XavierCacheActor(xo.StatelessActor):
             evicted_pages=0,
             imported_pages=0,
         )
+        self._backend_prefix_timeouts = 0
         self._handoffs: dict[str, tuple[list[int], float, bool]] = {}
         # Engine-owned pins: the owner that took each, the tickets released
         # before their reserve arrived, and owners that have shut down.
@@ -259,55 +260,70 @@ class XavierCacheActor(xo.StatelessActor):
         return ticket
 
     async def reserve_backend_prefix(
-        self, namespace: str, keys: list[str], ticket: str, owner: str
-    ) -> Optional[str]:
-        """Stage and pin all rank shards before an engine schedules their import."""
+        self, namespace: str, keys: list[str], ticket: str, owner: str, group_size: int
+    ) -> Optional[int]:
+        """Stage the leading complete groups and return their pinned count."""
         storage_keys = self._keys(namespace, keys, limit=4096)
+        if group_size < 1 or len(storage_keys) % group_size:
+            raise ValueError("Xavier prefix keys must contain whole TP groups")
         store = self._store
         assert store is not None
-        if (
-            not storage_keys
-            or len(storage_keys) > store.capacity
-            or not self._owned_pin(ticket, owner)
-        ):
+        limit = min(len(storage_keys), store.capacity) // group_size
+        if not limit or not self._owned_pin(ticket, owner):
             return None
-        # Leave room in LMCache L1 for resident pages and asynchronous writes.
-        # Each batch yields owned CPU pages that remain pinned during later reads.
-        batch_size = max(1, store.capacity // 8)
+
+        # Leave room for L1 buffers and asynchronous writes. A lease holds
+        # each successful batch while we stage the next.
+        batch_groups = max(1, store.capacity // (8 * group_size))
         provisional = uuid.uuid4().hex
+        count = 0
         try:
-            async with timeout(self._backend_options["read_timeout"]):
-                for start in range(0, len(storage_keys), batch_size):
-                    batch = storage_keys[start : start + batch_size]
-                    if not await store.prefetch(batch):
-                        return None
-                    # The owner or ticket may have been released during the read.
-                    if not self._owned_pin(ticket, owner) or not store.reserve(
-                        provisional, batch
-                    ):
-                        return None
-            if not store.reserve(ticket, storage_keys):
+            try:
+                async with timeout(self._backend_options["read_timeout"]):
+                    while count < limit:
+                        end = min(count + batch_groups, limit)
+                        batch = storage_keys[count * group_size : end * group_size]
+                        if store.can_stage(set(batch)) and await store.prefetch(batch):
+                            if not self._owned_pin(ticket, owner):
+                                return None
+                            if store.reserve(provisional, batch):
+                                count = end
+                                continue
+                        # Capacity can shrink while another request pins pages.
+                        # A miss may also be inside this batch. Retry its leading
+                        # groups only, stopping at the first group we cannot pin.
+                        batch_groups = (end - count) // 2
+                        if not batch_groups or not self._owned_pin(ticket, owner):
+                            break
+            except asyncio.TimeoutError:
+                self._backend_prefix_timeouts += 1
+
+            if not count or not self._owned_pin(ticket, owner):
                 return None
-            self._handoffs[ticket] = (storage_keys, float("inf"), False)
+            pinned = storage_keys[: count * group_size]
+            if not store.reserve(ticket, pinned):
+                return None
+            self._handoffs[ticket] = (pinned, float("inf"), False)
             self._pin_owners[ticket] = owner
-            return ticket
-        except asyncio.TimeoutError:
-            return None
+            return count
         finally:
             store.release(provisional)
 
-    def get_pinned(self, namespace: str, keys: list[str]) -> list[torch.Tensor]:
-        """Read owned CPU copies without re-entering the backend prefetch queue."""
+    def get_pinned(
+        self, namespace: str, keys: list[str], ticket: str
+    ) -> list[torch.Tensor]:
+        """Read owned CPU copies from the caller's prefix lease."""
         storage_keys = self._keys(namespace, keys)
         store = self._store
         assert store is not None
-        pinned = {
-            key
-            for held_keys, _, preparing in self._handoffs.values()
-            if not preparing
-            for key in held_keys
-        }
-        if not set(storage_keys).issubset(pinned):
+        handoff = self._handoffs.get(ticket)
+        pinned = store.leases.get(ticket)
+        if (
+            handoff is None
+            or handoff[2]
+            or pinned is None
+            or not pinned.issuperset(storage_keys)
+        ):
             raise ValueError("Xavier engine prefix pages are no longer pinned")
         if not storage_keys:
             return []
@@ -527,6 +543,10 @@ class XavierCacheActor(xo.StatelessActor):
                 "active_handoffs": 0,
             }
         backend_stats = self._store.get_stats() if self._store else {}
+        if self._backend_prefix_timeouts:
+            backend_stats["timeouts"] = (
+                backend_stats.get("timeouts", 0) + self._backend_prefix_timeouts
+            )
         return {
             **self._counts,
             "backend": self._backend_name,

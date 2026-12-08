@@ -10,6 +10,7 @@ import torch
 
 class SnapshotBackend(Protocol):
     capacity: int
+    leases: Dict[str, Set[int]]
 
     def stage(self, layer, keys, tensors, logical_dtype=None): ...
 

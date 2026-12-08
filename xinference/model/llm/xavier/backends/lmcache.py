@@ -153,6 +153,7 @@ class _LMCacheStorage:
         if not config.get("_retain_prefetched_pages", True):
             # Tensor-parallel imports keep their own pinned copies. Reclaim
             # L2 read buffers as each batch finishes so later shards have room.
+            # Before skip_l1 was added, default already released those buffers.
             try:
                 from lmcache.v1.distributed.storage_controllers.prefetch_policy import (
                     get_registered_prefetch_policies,

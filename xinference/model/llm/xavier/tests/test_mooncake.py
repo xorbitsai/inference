@@ -173,21 +173,24 @@ def make_storage(namespace="first"):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "retain,has_buffer_policy,expected",
-    [(True, True, "default"), (False, True, "skip_l1"), (False, False, "default")],
+    "retain,policies,expected",
+    [
+        (True, ["default", "skip_l1"], "default"),
+        (False, ["default", "skip_l1"], "skip_l1"),
+        (False, ["default"], "default"),
+        (False, None, "default"),
+    ],
 )
 async def test_lmcache_staging_can_release_l2_buffers(
-    storage_runtime, monkeypatch, retain, has_buffer_policy, expected
+    storage_runtime, monkeypatch, retain, policies, expected
 ):
     _, managers = storage_runtime
     monkeypatch.setitem(
         sys.modules,
         "lmcache.v1.distributed.storage_controllers.prefetch_policy",
         (
-            SimpleNamespace(
-                get_registered_prefetch_policies=lambda: ["default", "skip_l1"]
-            )
-            if has_buffer_policy
+            SimpleNamespace(get_registered_prefetch_policies=lambda: policies)
+            if policies is not None
             else None
         ),
     )

@@ -363,19 +363,17 @@ msgstr ""
 #: ../../source/user_guide/vllm_enhancement.rst:146
 msgid ""
 "With ``tensorrt-llm>=1.4.0rc3,<1.5``, ordinary replicas can use tensor "
-"parallelism. Give every replica the same ``n_gpu``; "
-"``tensor_parallel_size`` defaults to it. Each rank stores and loads its "
-"own share of the KV heads, and a page is reused only once every rank has "
-"stored its share. ``num_key_value_heads`` must be divisible by TP, and "
-"TP>1 requires the native cache backend. P/D roles still require TP=1. "
-"Because chunked prefill is disabled, prompts must fit in "
+"parallelism. Give every replica the same ``n_gpu``; ``tensor_parallel_size`` "
+"defaults to it. Each rank stores and loads its own share of the KV heads, and"
+" a page is reused only once every rank has stored its share. "
+"``num_key_value_heads`` must be divisible by TP. P/D roles still require "
+"TP=1. Because chunked prefill is disabled, prompts must fit in "
 "``max_num_tokens``; raise it for long prompts."
 msgstr ""
 "使用 ``tensorrt-llm>=1.4.0rc3,<1.5`` 时，普通副本可以使用张量并行。请为每个副本设置相同的 "
-"``n_gpu``；``tensor_parallel_size`` 默认取该值。每个 rank 只存取自己负责的那部分 KV head，只有所有"
-" rank 都存入各自的分片后，该页才会被复用。``num_key_value_heads`` 必须能被 TP 整除，TP>1 时需要使用 "
-"native 缓存后端。P/D 角色仍要求 TP=1。由于分块预填充被禁用，提示词长度不能超过 "
-"``max_num_tokens``；处理长提示词时请调大该值。"
+"``n_gpu``；``tensor_parallel_size`` 默认取该值。每个 rank 只存取自己负责的那部分 KV head，只有所有 "
+"rank 都存入各自的分片后，该页才会被复用。``num_key_value_heads`` 必须能被 TP 整除。P/D 角色仍要求 "
+"TP=1。由于分块预填充被禁用，提示词长度不能超过 ``max_num_tokens``；处理长提示词时请调大该值。"
 
 #: ../../source/user_guide/vllm_enhancement.rst:148
 msgid ""
@@ -540,8 +538,8 @@ msgid "Requests must use options supported by every engine in the deployment. TR
 msgstr "请求必须使用部署中所有引擎均支持的选项。TRT-LLM 不支持工具、``response_format``、对数概率、``echo`` 和 ``n>1``。MLX Xavier 不支持结构化 ``response_format``、强制工具选择和思考预算。否则，请求能否成功可能取决于被路由到的副本。"
 
 #: ../user_guide/vllm_enhancement.rst:270
-msgid "Ordinary tensor-parallel TRT-LLM replicas require ``tensorrt-llm>=1.4.0rc3,<1.5``. With LMCache, size ``cpu_bytes`` to hold the prefix shards of all ranks until they finish loading."
-msgstr "启用张量并行的普通 TRT-LLM 副本需要 ``tensorrt-llm>=1.4.0rc3,<1.5``。使用 LMCache 时，请为 ``cpu_bytes`` 预留足够空间，直到所有 rank 加载完各自的前缀分片。"
+msgid "Ordinary tensor-parallel TRT-LLM replicas require ``tensorrt-llm>=1.4.0rc3,<1.5``. With LMCache, Xavier reuses the longest leading sequence of pages it can stage in CPU memory with the shards from every TP rank. TRT-LLM recomputes the remaining suffix."
+msgstr "启用张量并行的普通 TRT-LLM 副本需要 ``tensorrt-llm>=1.4.0rc3,<1.5``。使用 LMCache 时，Xavier 从开头复用 CPU 内存能暂存所有 TP rank 分片的最长连续前缀。剩余部分由 TRT-LLM 重算。"
 
 #: source/user_guide/vllm_enhancement.rst
 msgid "LMCache history for P/D"
