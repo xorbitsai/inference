@@ -433,6 +433,32 @@ def test_scheduler_submit_requires_started_scheduler():
         )
 
 
+def test_scheduler_submit_after_shutdown_raises():
+    scheduler = _make_scheduler(_FakeBackend())
+    scheduler.start()
+    scheduler.shutdown()
+    with pytest.raises(BatchingUnavailableError):
+        asyncio.run(
+            scheduler.submit(
+                prompt="p",
+                n=1,
+                size="512*512",
+                response_format="b64_json",
+                generate_kwargs={},
+            )
+        )
+
+
+def test_scheduler_failed_start_can_be_shutdown():
+    backend = _FakeBackend()
+    backend.prepare = Mock(side_effect=RuntimeError("prepare failed"))
+    scheduler = _make_scheduler(backend)
+    with pytest.raises(RuntimeError):
+        scheduler.start()
+    scheduler.shutdown()
+    assert backend.closed is True
+
+
 # ---------------------------------------------------------------------------
 # DiffusionModel integration
 # ---------------------------------------------------------------------------
@@ -530,6 +556,24 @@ def test_replica_autoscaling_disables_batching_instead_of_rejecting():
     model.validate_serialized_replica_admission()
     assert model._batching_config.enabled is False
     assert model.allow_batch is False
+
+
+def test_image_batching_start_failure_does_not_break_load(monkeypatch):
+    import xinference.model.image.batching.backend as batching_backend
+    import xinference.model.image.stable_diffusion.core as core_module
+
+    class _BoomBackend:
+        def __init__(self, *args, **kwargs):
+            raise RuntimeError("backend construction failed")
+
+    monkeypatch.setattr(core_module, "detect_pipeline_capability", lambda model: None)
+    monkeypatch.setattr(batching_backend, "DiffusersBatchBackend", _BoomBackend)
+
+    model = _diffusion_model()
+    model._init_image_batching()
+    assert model._batching_scheduler is None
+    assert model.allow_batch is False
+    assert model._batching_disabled_reason == "failed to start batching runtime"
 
 
 # ---------------------------------------------------------------------------

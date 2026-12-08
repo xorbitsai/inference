@@ -262,6 +262,10 @@ class DiffusionBatchScheduler:
             height=height,
         )
         with self._cv:
+            if self._closed or not self._started:
+                raise BatchingUnavailableError(
+                    "image batching scheduler is not running"
+                )
             if request_id in self._ids:
                 raise ValueError(f"Duplicate image request id: {request_id}")
             self._ids[request_id] = request
@@ -350,6 +354,27 @@ class DiffusionBatchScheduler:
             self._resolve(request, result=images, error=error, cancelled=cancelled)
 
     def _control_loop(self) -> None:
+        try:
+            self._control_loop_inner()
+        except BaseException:  # noqa: BLE001 - never leave callers waiting
+            logger.exception("Image batching control loop failed")
+            self._fail_pending(RuntimeError("image batching control loop failed"))
+        finally:
+            if self._gate_held and self._execution_gate is not None:
+                self._execution_gate.release()
+                self._gate_held = False
+
+    def _fail_pending(self, error: BaseException) -> None:
+        with self._cv:
+            pending = list(self._waiting) + list(self._active.values())
+            self._waiting = []
+            self._active = {}
+            self._ids = {}
+            self._finished = []
+        for request in pending:
+            self._resolve(request, error=error)
+
+    def _control_loop_inner(self) -> None:
         while True:
             dispatch: List[BatchingRequest] = []
             acquire_gate = False

@@ -1283,11 +1283,13 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
         from ..batching.backend import DiffusersBatchBackend
         from ..batching.scheduler import DiffusionBatchScheduler
 
-        backend = DiffusersBatchBackend(self, self._batching_config)
-        scheduler = DiffusionBatchScheduler(
-            self._batching_config, backend, execution_gate=self._execution_gate
-        )
+        backend = None
+        scheduler = None
         try:
+            backend = DiffusersBatchBackend(self, self._batching_config)
+            scheduler = DiffusionBatchScheduler(
+                self._batching_config, backend, execution_gate=self._execution_gate
+            )
             scheduler.start()
         except Exception:  # noqa: BLE001 - batching must never break loading
             logger.exception(
@@ -1296,10 +1298,23 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
             )
             self._batching_disabled_reason = "failed to start batching runtime"
             self.allow_batch = False
-            try:
-                backend.close()
-            except Exception:  # noqa: BLE001
-                logger.debug("Failed to clean up image batching backend", exc_info=True)
+            if scheduler is not None:
+                # A partially started scheduler can own coordinator threads and
+                # the backend; shut it down through the normal path.
+                try:
+                    scheduler.shutdown()
+                except Exception:  # noqa: BLE001
+                    logger.debug(
+                        "Failed to clean up image batching scheduler",
+                        exc_info=True,
+                    )
+            elif backend is not None:
+                try:
+                    backend.close()
+                except Exception:  # noqa: BLE001
+                    logger.debug(
+                        "Failed to clean up image batching backend", exc_info=True
+                    )
             return
         self._batching_scheduler = scheduler
         self._batching_disabled_reason = None
