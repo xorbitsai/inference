@@ -45,7 +45,7 @@ from ...model.audio.vllm import VLLMQwen3ASRAudioModel, VLLMQwen3ASRModel
 from ...model.audio.vllm_omni import VLLMOmniTTSModel
 from ...model.audio.whisper import WhisperModel
 from ...model.batch import BatchMixin
-from ...model.embedding.core import EmbeddingModel
+from ...model.embedding.core import _EMBEDDING_TRUNCATE_CHAR_PER_TOKEN, EmbeddingModel
 from ...model.image import load_model_family_from_json
 from ...model.image.engine import Flux3ImageModel, MiniMaxH3DiffusersImageModel
 from ...model.image.sglang.core import SGLangDiffusionModel
@@ -1823,6 +1823,33 @@ async def test_token_ids_are_validated_after_truncation(
     )
     assert arr.status_code == status, arr.text
     assert text.status_code == 200, text.text
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("truncate", ["2", 2.0])
+@pytest.mark.parametrize(
+    "value,length",
+    [
+        ([9906, 1917, 1917], len("Hello world")),
+        ("x" * 100, 2 * _EMBEDDING_TRUNCATE_CHAR_PER_TOKEN),
+    ],
+    ids=["token_array", "text"],
+)
+async def test_truncation_uses_the_validated_integer(
+    api_client, truncate, value, length
+):
+    # The schema accepts "2" and 2.0 as 2. Forwarding the raw JSON value
+    # failed this request and every request batched with it.
+    engine = _TiktokenDecodingEngine()
+    truncated, other = await _post_embedding_requests(
+        api_client,
+        engine,
+        [{"input": value, "truncate_prompt_tokens": truncate}, {"input": "other"}],
+    )
+    assert truncated.status_code == 200, truncated.text
+    assert other.status_code == 200, other.text
+    assert truncated.json()["data"][0]["embedding"] == [float(length)]
     api_client.api._report_error_event.assert_not_awaited()
 
 
