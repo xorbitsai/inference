@@ -623,10 +623,16 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
                 "max_length", self.model_family.max_tokens
             )
             processor = self._model[0].processor
-            if (max_pixels := self._kwargs.get("max_pixels")) is not None:
+            min_pixels = self._kwargs.get("min_pixels")
+            max_pixels = self._kwargs.get("max_pixels")
+            if min_pixels is not None or max_pixels is not None:
                 # Qwen's image processor expresses these limits as pixel areas.
                 size = processor.image_processor.size
-                size["shortest_edge"] = min(size["shortest_edge"], max_pixels)
+                if min_pixels is None:
+                    min_pixels = size["shortest_edge"]
+                if max_pixels is None:
+                    max_pixels = max(size["longest_edge"], min_pixels)
+                size["shortest_edge"] = min(min_pixels, max_pixels)
                 size["longest_edge"] = max_pixels
             video_processor = processor.video_processor
             video_processor.fps = self._kwargs.get("fps", 1)
@@ -1354,6 +1360,18 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
             )
 
         try:
+            frame_list_size = None
+            if (total_pixels := self._kwargs.get("total_pixels")) is not None:
+                video_processor = self._model[0].processor.video_processor
+                temporal_patch_size = video_processor.temporal_patch_size
+                # The legacy frame-list budget counts one frame per temporal patch.
+                max_video_pixels = total_pixels * temporal_patch_size
+                frame_list_size = {
+                    "shortest_edge": min(
+                        video_processor.size["shortest_edge"], max_video_pixels
+                    ),
+                    "longest_edge": max_video_pixels,
+                }
             with media_workspace() as workspace:
                 for index, sample in enumerate(samples):
                     messages = self._qwen3_vl_messages(sample)
@@ -1395,6 +1413,11 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
                                         )
                                         for frame in video
                                     ]
+                                    if frame_list_size is not None:
+                                        # Align the length before the native spatial resize.
+                                        padding = -len(video) % temporal_patch_size
+                                        if padding:
+                                            video.extend([video[-1]] * padding)
                                 item["video"] = video
                     options = sample if isinstance(sample, dict) else {}
                     instruction = options.get("instruction")
@@ -1436,9 +1459,11 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
                 # not leak into other samples in a merged Xinference batch.
                 embeddings: List[Any] = [None] * len(samples)
                 for (prompt, fps, num_frames, has_frame_list), batch in batches.items():
-                    video_options: Dict[str, Union[int, float, None]] = {}
+                    video_options: Dict[str, Any] = {}
                     if has_frame_list:
                         video_options["do_sample_frames"] = False
+                        if frame_list_size is not None:
+                            video_options["size"] = frame_list_size
                     if fps is not None:
                         video_options["fps"] = fps
                     if num_frames is not None:

@@ -18,6 +18,7 @@ import base64
 import os
 import site
 import sys
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -334,7 +335,50 @@ def test_qwen3_vl_st_native_encode_preserves_request_order():
     assert frames.args[0][0][0]["content"][0]["video"] == [image, image]
 
 
-def test_qwen3_vl_st_preserves_launch_media_limits(tmp_path):
+@pytest.mark.parametrize(
+    "launch_kwargs,image_size,video_size,frame_count,expected_image,expected_video",
+    [
+        (
+            {"max_pixels": 4096, "num_frames": 8, "max_frames": 2},
+            192,
+            192,
+            10,
+            [1, 4, 4],
+            [1, 12, 12],
+        ),
+        (
+            {
+                "min_pixels": 65536,
+                "total_pixels": 262144,
+                "num_frames": 2,
+                "max_frames": 2,
+            },
+            64,
+            768,
+            2,
+            [1, 16, 16],
+            [1, 32, 32],
+        ),
+        (
+            {"total_pixels": 262144, "num_frames": 5, "max_frames": 3},
+            64,
+            768,
+            5,
+            [1, 4, 4],
+            [2, 22, 22],
+        ),
+    ],
+    ids=["image-and-frame-caps", "image-floor-and-video-budget", "odd-frame-cap"],
+)
+def test_qwen3_vl_st_preserves_launch_media_limits(
+    tmp_path,
+    launch_kwargs,
+    image_size,
+    video_size,
+    frame_count,
+    expected_image,
+    expected_video,
+):
     if error := st_core._qwen3_vl_version_error():
         pytest.skip(error)
 
@@ -377,7 +421,7 @@ def test_qwen3_vl_st_preserves_launch_media_limits(tmp_path):
             patch_size=16, size={"shortest_edge": 4096, "longest_edge": 1310720}
         ),
         tokenizer,
-        Qwen3VLVideoProcessor(),
+        Qwen3VLVideoProcessor(size={"shortest_edge": 4096, "longest_edge": 25165824}),
         chat_template=template,
     ).save_pretrained(checkpoint)
     config = Qwen3VLConfig(
@@ -414,14 +458,14 @@ def test_qwen3_vl_st_preserves_launch_media_limits(tmp_path):
         str(checkpoint),
         match_embedding("Qwen3-VL-Embedding-2B", "pytorch", "none"),
         device="cpu",
-        max_pixels=4096,
-        num_frames=8,
-        max_frames=2,
+        **launch_kwargs,
     )
     model.load()
-    image = tmp_path / "image.png"
-    Image.new("RGB", (192, 192)).save(image)
-    image_uri = "data:image/png;base64," + base64.b64encode(image.read_bytes()).decode()
+
+    def image_uri(size):
+        with BytesIO() as png:
+            Image.new("RGB", (size, size)).save(png, format="PNG")
+            return "data:image/png;base64," + base64.b64encode(png.getvalue()).decode()
 
     grids = {}
 
@@ -432,12 +476,17 @@ def test_qwen3_vl_st_preserves_launch_media_limits(tmp_path):
 
     handle = model._model[0].register_forward_pre_hook(capture_grids)
     try:
-        model._create_embedding([{"image": image_uri}, {"video": [image_uri] * 10}])
+        model._create_embedding(
+            [
+                {"image": image_uri(image_size)},
+                {"video": [image_uri(video_size)] * frame_count},
+            ]
+        )
     finally:
         handle.remove()
 
     # The image uses 16x16 patches and the video groups two frames per patch.
-    assert (grids["image_grid_thw"], grids["video_grid_thw"][0]) == ([1, 4, 4], 1)
+    assert grids == {"image_grid_thw": expected_image, "video_grid_thw": expected_video}
 
 
 def test_qwen3_vl_st_rejects_snapshot_without_modules(tmp_path, monkeypatch):
