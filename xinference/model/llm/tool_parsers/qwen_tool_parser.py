@@ -302,6 +302,59 @@ class QwenToolParser(ToolParser):
                 if next_start != -1 and next_start < tag_end:
                     next_start = text.find(start_token, tag_end)
 
+    @staticmethod
+    def _trailing_whitespace_start(text: str) -> int:
+        """Return where the whitespace at the end of ``text`` starts."""
+        index = len(text)
+        while index and text[index - 1].isspace():
+            index -= 1
+        return index
+
+    @staticmethod
+    def _plain_text_window(text: str, start: int, end: int) -> str:
+        """
+        Return the plain text that is checked for whitespace before release.
+
+        Only new text and the suffix still held back pass through here, so the
+        work per chunk does not grow with the text already streamed.
+        """
+        return text[start:end]
+
+    def _released_plain_text_end(
+        self, text: str, run_start: int, start: int, end: int, trailing: bool
+    ) -> int:
+        """
+        Return where the plain text in ``text[start:end]`` may be streamed up to.
+
+        ``run_start`` is where the run of plain text begins. When ``start`` is
+        past it, the run already held streamed content. A run between two tags
+        is released whole, unless it is only the whitespace that separates
+        tool calls. A run at the end of the text holds its trailing whitespace
+        back until later text shows whether it is part of the content.
+        """
+        window = self._plain_text_window(text, start, end)
+        if trailing:
+            return start + len(window.rstrip())
+        if start > run_start or window.strip():
+            return end
+        return start
+
+    def flush_streaming_content(self, text: str) -> Optional[str]:
+        """Release the trailing whitespace of content that follows a tool call."""
+        blocks, partial_start = self._scan_tool_calls(text)
+        if not blocks or partial_start != -1:
+            # No tool call yet, so nothing was held back, or the text ends
+            # inside an unfinished call.
+            return None
+        held = self._trailing_whitespace_start(text)
+        if held == len(text) or any(
+            text.endswith(tag, 0, held)
+            for tag in (self.tool_call_start_token, self.tool_call_end_token)
+        ):
+            # No whitespace held, or only the whitespace after a tag.
+            return None
+        return text[held:]
+
     def extract_tool_calls(
         self, model_output: str
     ) -> List[Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]]]:
@@ -519,18 +572,38 @@ class QwenToolParser(ToolParser):
                             e,
                         )
 
-                new_text_start = len(current_text) - len(delta_text)
+                # Text before ``pending_start`` has already been streamed or
+                # dropped. After a tool call tag, the whitespace at the end of
+                # the previous text is held back until later text shows whether
+                # it is content, so it is released together with that text.
+                # New text that is only whitespace cannot classify the held
+                # run, and releases nothing, so the run is scanned once, when
+                # text that classifies it arrives, rather than on every chunk.
+                previous = previous_text[-1]
+                classifies = bool(current_text[len(previous) :].strip())
+                pending_start = len(previous)
+                if classifies and previous_blocks and previous_partial_start == -1:
+                    pending_start = self._trailing_whitespace_start(previous)
+
+                def release(run_start: int, end: int, trailing: bool) -> None:
+                    if not classifies:
+                        return
+                    start = max(run_start, pending_start)
+                    if start >= end:
+                        return
+                    stop = self._released_plain_text_end(
+                        current_text, run_start, start, end, trailing
+                    )
+                    if start < stop:
+                        tool_events.append((current_text[start:stop], None, None))
+
                 inside_tool_call = False
                 cursor = 0
                 for tag_start, tag_end, is_start_tag in self._iter_tool_call_tags(
                     current_text
                 ):
                     if not inside_tool_call:
-                        content_start = max(cursor, new_text_start)
-                        if content_start < tag_start:
-                            content = current_text[content_start:tag_start]
-                            if content.strip():
-                                tool_events.append((content, None, None))
+                        release(cursor, tag_start, False)
 
                     if is_start_tag:
                         inside_tool_call = True
@@ -542,11 +615,7 @@ class QwenToolParser(ToolParser):
                     cursor = tag_end
 
                 if not inside_tool_call:
-                    content_start = max(cursor, new_text_start)
-                    if content_start < len(current_text):
-                        content = current_text[content_start:]
-                        if content.strip():
-                            tool_events.append((content, None, None))
+                    release(cursor, len(current_text), True)
 
                 partial_call = self._last_function_call(
                     current_text, current_blocks, current_partial_start

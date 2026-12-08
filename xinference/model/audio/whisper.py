@@ -120,6 +120,31 @@ class WhisperModel:
             device=self._device,
         )
 
+    def _generation_kwargs(self, task: str, language: Optional[str]) -> Dict:
+        generate_kwargs: Dict = {}
+        if task == "transcribe":
+            # Let Whisper's generation config account for the decoder prefix by default.
+            if self._max_new_tokens is not None:
+                generate_kwargs["max_new_tokens"] = self._max_new_tokens
+            # The ASR pipeline applies checkpoint task-specific generation settings.
+            generation_config = getattr(self._model, "generation_config", None)
+            multilingual = getattr(generation_config, "is_multilingual", None)
+            if not isinstance(multilingual, bool):
+                backend = getattr(self._model, "model", None)
+                generation_config = getattr(backend, "generation_config", None)
+                multilingual = getattr(generation_config, "is_multilingual", None)
+            if multilingual is False:
+                # Transformers rejects both task and language for these checkpoints.
+                if language and language.lower() not in ("en", "english", "<|en|>"):
+                    raise InvalidModelRequestError(
+                        f"Model {self._model_spec.model_name} only supports English transcription."
+                    )
+                return generate_kwargs
+        generate_kwargs["task"] = task
+        if language is not None:
+            generate_kwargs["language"] = language
+        return generate_kwargs
+
     @staticmethod
     def _pipeline_kwargs(
         generate_kwargs: Dict,
@@ -233,16 +258,9 @@ class WhisperModel:
             logger.warning(
                 "Prompt for whisper transcriptions will be ignored: %s", prompt
             )
-        generate_kwargs: Dict = {"task": "transcribe"}
-        # Let Whisper's generation config account for the decoder prefix by default.
-        if self._max_new_tokens is not None:
-            generate_kwargs["max_new_tokens"] = self._max_new_tokens
-        if language is not None:
-            generate_kwargs["language"] = language
-
         return self._call_model(
             audio=audio,
-            generate_kwargs=generate_kwargs,
+            generate_kwargs=self._generation_kwargs("transcribe", language),
             response_format=response_format,
             temperature=temperature,
             timestamp_granularities=timestamp_granularities,
@@ -267,11 +285,7 @@ class WhisperModel:
             )
         return self._call_model(
             audio=audio,
-            generate_kwargs=(
-                {"language": language, "task": "translate"}
-                if language is not None
-                else {"task": "translate"}
-            ),
+            generate_kwargs=self._generation_kwargs("translate", language),
             response_format=response_format,
             temperature=temperature,
             timestamp_granularities=timestamp_granularities,
@@ -340,13 +354,11 @@ class WhisperModel:
             logger.warning(
                 "Prompt for whisper transcriptions will be ignored: %s", prompt
             )
-        generate_kwargs: Dict = {"task": task}
-        if task == "transcribe" and self._max_new_tokens is not None:
-            generate_kwargs["max_new_tokens"] = self._max_new_tokens
-        if language is not None:
-            generate_kwargs["language"] = language
         pipeline_kwargs = self._pipeline_kwargs(
-            generate_kwargs, response_format, temperature, timestamp_granularities
+            self._generation_kwargs(task, language),
+            response_format,
+            temperature,
+            timestamp_granularities,
         )
         return await self._batcher.submit(
             dict(
