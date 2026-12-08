@@ -1164,3 +1164,66 @@ def test_streaming_keeps_whitespace_chunks_of_content_after_tool_call(tools):
     assert "".join(content) == "".join(expected)
     assert "".join(content) == "Let me check.\n\n\nIt is sunny.\n\n Bye\n"
     assert [c["index"] for c in calls if "name" in c["function"]] == [0, 1]
+
+
+def test_streaming_prose_after_tool_call_checks_only_new_and_held_text(monkeypatch):
+    from ...utils import ChatModelMixin
+
+    examined = []
+    window = QwenToolParser._plain_text_window
+
+    def counting_window(text, start, end):
+        examined.append(end - start)
+        return window(text, start, end)
+
+    monkeypatch.setattr(
+        QwenToolParser, "_plain_text_window", staticmethod(counting_window)
+    )
+    call = (
+        '<tool_call>\n{"name": "get_weather", "arguments": {"city": "Paris"}}'
+        "\n</tool_call>"
+    )
+    tools = [{"type": "function", "function": {"name": "get_weather"}}]
+
+    def stream(prose):
+        model = ChatModelMixin()
+        model.tool_parser = QwenToolParser()
+        deltas = ["Checking.", call, "\n", call, "\n\n"]
+        deltas += [prose[i : i + 8] for i in range(0, len(prose), 8)]
+        deltas += [" ", "\n"]
+        previous_texts, state, content = [""], {}, []
+        examined.clear()
+        for i, delta in enumerate(deltas + [""]):
+            finish_reason = "stop" if i == len(deltas) else None
+            chunk = {
+                "id": "id",
+                "model": "qwen",
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {"content": delta},
+                        "finish_reason": finish_reason,
+                    }
+                ],
+            }
+            result = model._post_process_completion_chunk(
+                None,
+                "qwen",
+                chunk,
+                previous_texts=previous_texts,
+                tool_call_state=state,
+                tools=tools,
+            )
+            if result:
+                content.append(result["choices"][0]["delta"]["content"])
+        return "".join(content), sum(examined)
+
+    for size in (4096, 32768):
+        prose = ("The weather is fine.  \n\n" * size)[:size]
+        content, checked = stream(prose)
+        # The newline between the two calls is a separator, not content; the
+        # whitespace that ends the stream is flushed with the finish chunk.
+        assert content == "Checking.\n\n" + prose + " \n"
+        # Each character is checked while new and again while held back as
+        # trailing whitespace; the streamed prose is never scanned again.
+        assert checked <= 3 * len(prose) + 64
