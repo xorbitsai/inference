@@ -63,6 +63,26 @@ class ImageEditRequest(TypedDict, total=False):
     response_format: str
 
 
+class ImageModelBatchingConfig(TypedDict, total=False):
+    """Launch-time options for diffusers image continuous batching.
+
+    Pass these to ``launch_model`` (they are engine kwargs, not request
+    fields).  Batching is opt-in and disabled by default; requests that cannot
+    be batched safely keep using the serial path.
+    """
+
+    enable_image_batching: bool
+    batching_max_size: int
+    batching_max_images: int
+    batching_max_pixels: int
+    batching_delay_ms: float
+    batching_fusion_window_ms: float
+    batching_embedding_cache_size: int
+    batching_coalesce_text_encoder: bool
+    batching_text_fusion_window_ms: float
+    batching_vae_decode_overlap: bool
+
+
 class SDAPIResult(TypedDict):
     images: List[str]
     parameters: dict

@@ -1,0 +1,532 @@
+# Copyright 2022-2026 Xinference Holdings Pte. Ltd
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Admission scheduler for diffusers image continuous batching.
+
+The scheduler owns the request queue and the worker threads that execute whole
+pipeline calls.  Actual step-level batching happens inside the denoiser
+coalescer (see :mod:`.fusion`); from the scheduler's point of view each request
+simply runs to completion in a worker thread while sharing fused forward passes
+with the other in-flight requests.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import logging
+import queue
+import threading
+import time
+import uuid
+from typing import Any, Dict, List, Optional
+
+from ..utils import parse_image_size
+from .config import ImageBatchingConfig
+
+logger = logging.getLogger(__name__)
+
+
+class BatchingUnavailableError(RuntimeError):
+    """Raised when a request is submitted to an unavailable scheduler."""
+
+
+class RequestCancelled(Exception):
+    """Raised inside a pipeline callback when the request has been aborted."""
+
+
+@dataclasses.dataclass
+class BatchingRequest:
+    request_id: str
+    prompt: str
+    n: int
+    size: str
+    response_format: str
+    generate_kwargs: Dict[str, Any]
+    progressor: Any
+    future: "asyncio.Future[Any]"
+    loop: asyncio.AbstractEventLoop
+    submitted_at: float
+    cancel_event: threading.Event = dataclasses.field(default_factory=threading.Event)
+    width: int = 0
+    height: int = 0
+    started_at: float = 0.0
+    finished_at: float = 0.0
+    steps_done: int = 0
+
+    @property
+    def pixels(self) -> int:
+        return max(1, self.width * self.height) * max(1, self.n)
+
+    @property
+    def rows(self) -> int:
+        """Denoiser rows this request contributes to a fused forward.
+
+        Classifier-free guidance duplicates the latent batch, so a guided
+        request needs twice as many activation rows.  When the guidance scale
+        is not set we assume the pipeline default enables CFG (conservative).
+        """
+        guidance = self.generate_kwargs.get("guidance_scale")
+        try:
+            guided = guidance is None or float(guidance) > 1.0
+        except (TypeError, ValueError):
+            guided = True
+        return max(1, self.n) * (2 if guided else 1)
+
+    @property
+    def cancelled(self) -> bool:
+        return self.cancel_event.is_set()
+
+
+class ImageBatchBackend:
+    """Execution backend contract implemented by the diffusers engine."""
+
+    max_rows: int = 32
+
+    def prepare(self) -> None:  # pragma: no cover - interface
+        raise NotImplementedError
+
+    def close(self) -> None:  # pragma: no cover - interface
+        raise NotImplementedError
+
+    def run(self, request: BatchingRequest) -> List[Any]:  # pragma: no cover
+        raise NotImplementedError
+
+    def format(self, request: BatchingRequest, images: List[Any]) -> Any:
+        return images
+
+
+class DiffusionBatchScheduler:
+    def __init__(
+        self,
+        config: ImageBatchingConfig,
+        backend: ImageBatchBackend,
+        execution_gate: Optional[Any] = None,
+    ):
+        self._config = config
+        self._backend = backend
+        self._execution_gate = execution_gate
+        self._started = False
+        self._closed = False
+        self._cv = threading.Condition()
+        self._waiting: List[BatchingRequest] = []
+        self._active: Dict[str, BatchingRequest] = {}
+        self._ids: Dict[str, BatchingRequest] = {}
+        self._tasks: "queue.Queue[Optional[BatchingRequest]]" = queue.Queue()
+        self._finished: List[Any] = []
+        self._control_thread: Optional[threading.Thread] = None
+        self._worker_threads: List[threading.Thread] = []
+        self._gate_held = False
+        self._admission_deadline: Optional[float] = None
+        self._active_images = 0
+        self._active_pixels = 0
+        self._active_rows = 0
+        self._max_seqs_current = max(1, config.max_num_seqs)
+        self._stopping = False
+        self.stats = {
+            "submitted": 0,
+            "completed": 0,
+            "cancelled": 0,
+            "errors": 0,
+            "oom_backoffs": 0,
+            "max_active": 0,
+            "total_queue_ms": 0.0,
+            "total_latency_ms": 0.0,
+        }
+
+    # ------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------
+    @property
+    def started(self) -> bool:
+        return self._started and not self._closed
+
+    def start(self) -> None:
+        if self._started:
+            return
+        self._backend.prepare()
+        # Backends may need fewer concurrent pipelines than requested (for
+        # example SDXL gives every copy its own VAE for dtype isolation).
+        pool_size = int(
+            getattr(self._backend, "pool_size", self._config.max_num_seqs)
+            or self._config.max_num_seqs
+        )
+        self._max_seqs_current = max(1, min(self._config.max_num_seqs, pool_size))
+        self._started = True
+        self._control_thread = threading.Thread(
+            target=self._control_loop,
+            name="xinference-image-batch-scheduler",
+            daemon=True,
+        )
+        self._control_thread.start()
+        for index in range(self._max_seqs_current):
+            thread = threading.Thread(
+                target=self._worker_loop,
+                name=f"xinference-image-batch-worker-{index}",
+                daemon=True,
+            )
+            thread.start()
+            self._worker_threads.append(thread)
+
+    def shutdown(self, timeout: float = 10.0) -> None:
+        with self._cv:
+            if self._closed:
+                return
+            self._closed = True
+            self._cv.notify_all()
+        for _ in self._worker_threads:
+            self._tasks.put(None)
+        if self._control_thread is not None:
+            self._control_thread.join(timeout=timeout)
+        for thread in self._worker_threads:
+            thread.join(timeout=timeout)
+        workers_alive = any(thread.is_alive() for thread in self._worker_threads)
+        with self._cv:
+            pending = list(self._waiting) + list(self._active.values())
+            self._waiting = []
+            self._active = {}
+            self._ids = {}
+            self._finished = []
+            self._active_images = 0
+            self._active_pixels = 0
+            self._active_rows = 0
+        for request in pending:
+            self._resolve(request, cancelled=True)
+        self._update_backend_activity()
+        self._started = False
+        if workers_alive:
+            # Closing the backend would uninstall the forward wrapper while a
+            # still-running pipeline call is using it.  On teardown it is safer
+            # to leave the runtime allocated than to pull it from under a
+            # worker; the process is about to exit.
+            logger.warning(
+                "Image batching workers did not stop within %.1fs; "
+                "skipping backend teardown to avoid use-after-close",
+                timeout,
+            )
+        else:
+            try:
+                self._backend.close()
+            except Exception:  # noqa: BLE001
+                logger.exception("Failed to close image batching backend")
+        if self._gate_held and self._execution_gate is not None:
+            self._execution_gate.release()
+            self._gate_held = False
+
+    # ------------------------------------------------------------------
+    # Submission / cancellation (event-loop thread)
+    # ------------------------------------------------------------------
+    async def submit(
+        self,
+        *,
+        prompt: str,
+        n: int,
+        size: str,
+        response_format: str,
+        generate_kwargs: Dict[str, Any],
+        progressor: Any = None,
+    ) -> Any:
+        if not self.started:
+            raise BatchingUnavailableError("image batching scheduler is not running")
+        loop = asyncio.get_running_loop()
+        request_id = str(
+            generate_kwargs.get("request_id") or f"image-batch-{uuid.uuid4().hex}"
+        )
+        try:
+            width, height = parse_image_size(size)
+        except Exception:  # noqa: BLE001 - parse errors surface from the pipeline
+            width, height = 0, 0
+        request = BatchingRequest(
+            request_id=request_id,
+            prompt=prompt,
+            n=n,
+            size=size,
+            response_format=response_format,
+            generate_kwargs=dict(generate_kwargs),
+            progressor=progressor,
+            future=loop.create_future(),
+            loop=loop,
+            submitted_at=time.monotonic(),
+            width=width,
+            height=height,
+        )
+        with self._cv:
+            if request_id in self._ids:
+                raise ValueError(f"Duplicate image request id: {request_id}")
+            self._ids[request_id] = request
+            self._waiting.append(request)
+            self._cv.notify_all()
+        self.stats["submitted"] += 1
+        try:
+            return await request.future
+        except asyncio.CancelledError:
+            self.cancel(request_id)
+            raise
+
+    def cancel(self, request_id: str) -> str:
+        from ....model.scheduler.core import AbortRequestMessage
+
+        with self._cv:
+            request = self._ids.get(request_id)
+            if request is None:
+                return AbortRequestMessage.NOT_FOUND.name
+            request.cancel_event.set()
+            if request in self._waiting:
+                self._waiting.remove(request)
+                self._ids.pop(request_id, None)
+                self._finished.append((request, None, None, True))
+            self._cv.notify_all()
+        return AbortRequestMessage.DONE.name
+
+    # ------------------------------------------------------------------
+    # Control thread
+    # ------------------------------------------------------------------
+    def _fits_budget(self, request: BatchingRequest) -> bool:
+        if (
+            self._active_images + request.n > self._config.max_num_images
+            or self._active_pixels + request.pixels > self._config.max_num_pixels
+            or self._active_rows + request.rows > self._config.max_fused_rows
+        ):
+            return False
+        return True
+
+    def _dispatch_locked(self, request: BatchingRequest) -> None:
+        request.started_at = time.monotonic()
+        self._active[request.request_id] = request
+        self._active_images += request.n
+        self._active_pixels += request.pixels
+        self._active_rows += request.rows
+        self.stats["max_active"] = max(self.stats["max_active"], len(self._active))
+
+    def _update_backend_activity(self) -> None:
+        setter = getattr(self._backend, "set_active_requests", None)
+        if callable(setter):
+            try:
+                setter(len(self._active))
+            except Exception:  # noqa: BLE001 - observability must not fail
+                pass
+
+    def _finalize_locked(self) -> List[Any]:
+        to_resolve = []
+        while self._finished:
+            request, images, error, cancelled = self._finished.pop(0)
+            if self._active.pop(request.request_id, None) is not None:
+                self._active_images = max(0, self._active_images - request.n)
+                self._active_pixels = max(0, self._active_pixels - request.pixels)
+                self._active_rows = max(0, self._active_rows - request.rows)
+            self._ids.pop(request.request_id, None)
+            request.finished_at = time.monotonic()
+            if request.started_at:
+                self.stats["total_queue_ms"] += (
+                    request.started_at - request.submitted_at
+                ) * 1000.0
+                self.stats["total_latency_ms"] += (
+                    request.finished_at - request.submitted_at
+                ) * 1000.0
+            if cancelled or request.cancel_event.is_set():
+                self.stats["cancelled"] += 1
+                to_resolve.append((request, None, None, True))
+            elif error is not None:
+                self.stats["errors"] += 1
+                to_resolve.append((request, None, error, False))
+            else:
+                self.stats["completed"] += 1
+                to_resolve.append((request, images, None, False))
+        return to_resolve
+
+    def _resolve_all(self, to_resolve: List[Any]) -> None:
+        for request, images, error, cancelled in to_resolve:
+            self._resolve(request, result=images, error=error, cancelled=cancelled)
+
+    def _control_loop(self) -> None:
+        while True:
+            dispatch: List[BatchingRequest] = []
+            acquire_gate = False
+            release_gate = False
+            to_resolve: List[Any] = []
+            with self._cv:
+                to_resolve = self._finalize_locked()
+                self._update_backend_activity()
+                if self._closed and not self._waiting and not self._active:
+                    break
+                if self._waiting:
+                    now = time.monotonic()
+                    if self._active:
+                        # Continuous admission: fill the batch as soon as a
+                        # worker becomes free.
+                        self._admission_deadline = None
+                    elif self._admission_deadline is None:
+                        self._admission_deadline = now + self._config.delay_ms / 1000.0
+                    if (
+                        self._admission_deadline is not None
+                        and now < self._admission_deadline
+                        and len(self._waiting) < self._max_seqs_current
+                    ):
+                        self._cv.wait(self._admission_deadline - now)
+                        self._resolve_all(to_resolve)
+                        continue
+                    self._admission_deadline = None
+                    if any(req.cancel_event.is_set() for req in self._waiting):
+                        remaining = []
+                        for req in self._waiting:
+                            if req.cancel_event.is_set():
+                                self._finished.append((req, None, None, True))
+                            else:
+                                remaining.append(req)
+                        self._waiting = remaining
+                    while self._waiting and len(self._active) < self._max_seqs_current:
+                        picked_index = next(
+                            (
+                                index
+                                for index, request in enumerate(self._waiting)
+                                if self._fits_budget(request)
+                            ),
+                            None,
+                        )
+                        if picked_index is None:
+                            if not self._active:
+                                # Nothing fits an empty batch (a single request
+                                # larger than the budget must still make
+                                # progress); admit the oldest request.
+                                picked_index = 0
+                            else:
+                                break
+                        request = self._waiting.pop(picked_index)
+                        self._dispatch_locked(request)
+                        dispatch.append(request)
+                    if dispatch:
+                        self._update_backend_activity()
+                if dispatch and not self._gate_held:
+                    acquire_gate = True
+                elif not dispatch and not self._active and self._gate_held:
+                    release_gate = True
+                if not dispatch and not release_gate:
+                    self._resolve_all(to_resolve)
+                    self._cv.wait(timeout=0.1)
+                    continue
+            self._resolve_all(to_resolve)
+            if acquire_gate and self._execution_gate is not None:
+                self._execution_gate.acquire()
+                with self._cv:
+                    self._gate_held = True
+            for request in dispatch:
+                self._tasks.put(request)
+            if release_gate and self._execution_gate is not None:
+                self._execution_gate.release()
+                with self._cv:
+                    self._gate_held = False
+        self._resolve_all(to_resolve)
+        self._update_backend_activity()
+        if self._gate_held and self._execution_gate is not None:
+            self._execution_gate.release()
+            self._gate_held = False
+
+    # ------------------------------------------------------------------
+    # Worker threads
+    # ------------------------------------------------------------------
+    def _worker_loop(self) -> None:
+        while True:
+            request = self._tasks.get()
+            if request is None:
+                return
+            if request.cancel_event.is_set():
+                with self._cv:
+                    self._finished.append((request, None, None, True))
+                    self._cv.notify_all()
+                continue
+            images = None
+            error: Optional[BaseException] = None
+            try:
+                images = self._backend.run(request)
+            except RequestCancelled:
+                error = None
+            except asyncio.CancelledError:
+                error = None
+            except BaseException as exc:  # noqa: BLE001 - per-request isolation
+                error = exc
+                message = str(exc).lower()
+                if "out of memory" in message:
+                    self._handle_oom(exc)
+                else:
+                    logger.exception(
+                        "Image batching request %s failed", request.request_id
+                    )
+            if error is None and images is not None:
+                try:
+                    images = self._backend.format(request, images)
+                except BaseException as exc:  # noqa: BLE001
+                    error = exc
+            with self._cv:
+                self._finished.append((request, images, error, False))
+                self._cv.notify_all()
+
+    def _handle_oom(self, exc: BaseException) -> None:
+        with self._cv:
+            if self._max_seqs_current > 1:
+                self._max_seqs_current = max(1, self._max_seqs_current // 2)
+            self.stats["oom_backoffs"] += 1
+        logger.warning(
+            "Image batching ran out of memory (%s); reduced concurrency to %d",
+            exc,
+            self._max_seqs_current,
+        )
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:  # noqa: BLE001
+            pass
+
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+    def _resolve(
+        self,
+        request: BatchingRequest,
+        *,
+        result: Any = None,
+        error: Optional[BaseException] = None,
+        cancelled: bool = False,
+    ) -> None:
+        def _set() -> None:
+            if request.future.done():
+                return
+            if cancelled:
+                request.future.cancel()
+            elif error is not None:
+                request.future.set_exception(error)
+            else:
+                request.future.set_result(result)
+
+        try:
+            request.loop.call_soon_threadsafe(_set)
+        except RuntimeError:  # event loop already closed
+            pass
+
+    def describe_stats(self) -> Dict[str, Any]:
+        stats = dict(self.stats)
+        completed = max(1, stats["submitted"])
+        stats["avg_queue_ms"] = round(stats["total_queue_ms"] / completed, 2)
+        stats["avg_latency_ms"] = round(stats["total_latency_ms"] / completed, 2)
+        stats["active"] = len(self._active)
+        stats["waiting"] = len(self._waiting)
+        stats["max_num_seqs_current"] = self._max_seqs_current
+        coordinator_stats = getattr(self._backend, "coordinator_stats", None)
+        if coordinator_stats:
+            try:
+                stats["fusion"] = coordinator_stats
+            except Exception:  # noqa: BLE001 - diagnostics only
+                pass
+        return stats
