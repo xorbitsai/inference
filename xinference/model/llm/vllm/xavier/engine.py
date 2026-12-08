@@ -13,6 +13,7 @@
 # limitations under the License.
 import logging
 import os
+import sys
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from packaging import version
@@ -247,16 +248,17 @@ class XavierEngine:
         if (
             tensor_parallel
             and xavier_config.get("world_size", 0) > 2
-            and (
-                (xavier_config.get("gpu_cache_bytes") or 0) > 0
-                or xavier_config.get("cache_backend", {}).get("name") == "lmcache"
-            )
             and hasattr(engine_args, "max_num_inflight_kv_loads")
             and engine_args.max_num_inflight_kv_loads is None
         ):
-            # Bound the overlap to one load by default. vLLM can hold later
-            # async-eligible requests behind a capacity-blocked queue head.
-            engine_args.max_num_inflight_kv_loads = 1
+            # Use asynchronous receive for native CPU snapshots as well. Let
+            # vLLM's allocator admit those loads against available KV blocks.
+            engine_args.max_num_inflight_kv_loads = (
+                1
+                if (xavier_config.get("gpu_cache_bytes") or 0) > 0
+                or xavier_config.get("cache_backend", {}).get("name") == "lmcache"
+                else sys.maxsize
+            )
         if xavier_config.get("enforce_eager", recurrent) and not getattr(
             engine_args, "enforce_eager", False
         ):

@@ -95,6 +95,7 @@ _MAX_HASH_CACHE_TOKENS = 128 * 1024
 _MAX_HASH_CACHE_ENTRIES = 128
 _PREFETCH_LOOKUP_INTERVAL = 0.1
 _PREFETCH_LOOKUP_TIMEOUT = 0.5
+_HOST_SHARD_LOAD_TIMEOUT = 5.0
 # vLLM's load budget applies after discovery. Limit concurrent tracker probes.
 _MAX_PENDING_PREFETCH_LOOKUPS = 4
 # The scheduler pumps the actor loop. Long model steps do not use this budget.
@@ -339,10 +340,6 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         self._prefetch_shards = (
             self._tp_size > 1
             and self._shared_snapshots
-            and (
-                self._shard_gpu_budget > 0
-                or self._xavier_config.get("cache_backend", {}).get("name") == "lmcache"
-            )
             and bool(
                 getattr(
                     getattr(vllm_config, "scheduler_config", None),
@@ -417,6 +414,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         self._shard_prefetch_lookups: dict[str, _PrefetchLookup] = {}
         self._shard_prefetch_attempted: dict[str, int] = {}
         self._failed_shard_loads: set[str] = set()
+        self._late_shard_loads: set[asyncio.Task[bool]] = set()
         self._shard_prefetch_stream: Optional[torch.cuda.Stream] = None
         self._direct_sends: set[str] = set()
         self._invalid_block_ids: set[int] = set()
@@ -589,7 +587,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             assert self._transfer_ref is not None
             sent = self._call(self._transfer_ref.poll_direct_gpu_v1())
             self._direct_sends.difference_update(sent)
-        if not self._gpu_load_jobs:
+        if not self._gpu_load_jobs and not getattr(self, "_late_shard_loads", None):
             return sent, set()
         # Pump responses on the shared actor loop without waiting for any RPC.
         # CUDA writes and lease cleanup progress in the independent actor process.
@@ -1077,13 +1075,17 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             return tokens - num_computed_tokens, True
         prefetch_shards = False
         if getattr(self, "_prefetch_shards", False):
-            if not _can_read_prefix(request) or self._has_shard_prefetch_attempt(
-                request
+            prefetch_shards = self.may_load_async(request)
+            if not prefetch_shards and (
+                not self._shard_gpu_budget
+                or not _can_read_prefix(request)
+                or self._has_shard_prefetch_attempt(request)
             ):
+                # Host snapshot loads must use the asynchronous receive path
+                # so a failed load can be reported before the request runs.
                 self._cancel_prefetch_lookup(request.request_id)
                 self._shard_prefetch_lookups.pop(request.request_id, None)
                 return 0, False
-            prefetch_shards = self.may_load_async(request)
             lookup = self._shard_prefetch_lookups.get(request.request_id)
             if (
                 prefetch_shards
@@ -1994,42 +1996,101 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         await asyncio.sleep(0)
 
     async def _prefetch_shard(self, request: XavierLoadRequest) -> None:
+        if self._shard_gpu_budget:
+            # A GPU peer may be writing directly into vLLM's destination slots.
+            if not await self._restore_shard(request):
+                self._failed_shard_loads.add(request.request_id)
+            return
+
+        # A delayed host read may still own a shared-memory buffer and the
+        # source lease. Detach its cleanup instead of cancelling the RPC.
+        stop = asyncio.Event()
+        if self._late_shard_loads:
+            stop.set()  # Skip more host reads until the previous read drains.
+        task = asyncio.create_task(self._restore_shard(request, stop))
+        if not stop.is_set():
+            backend = self._xavier_config.get("cache_backend", {})
+            timeout = _HOST_SHARD_LOAD_TIMEOUT
+            if backend.get("name") == "lmcache":
+                timeout += backend.get("config", {}).get("read_timeout", 30.0)
+            done, _ = await asyncio.wait({task}, timeout=timeout)
+            if done:
+                if not task.result():
+                    self._failed_shard_loads.add(request.request_id)
+                return
+            stop.set()
+            blocks = sum(len(mapping) for mapping in request.transfers.values())
+            logger.warning(
+                "Xavier TP host KV load timed out after %.2fs; recomputing: "
+                "request=%s tp_rank=%s peer_ranks=%s blocks=%s bytes=%s",
+                timeout,
+                request.request_id,
+                self._tp_rank,
+                list(request.transfers),
+                blocks,
+                blocks * self._shard_rows.row_bytes,
+            )
+        self._late_shard_loads.add(task)
+
+        def completed(future):
+            self._late_shard_loads.discard(future)
+            if not future.cancelled():
+                future.result()
+
+        task.add_done_callback(completed)
+        # Drain writes queued before the deadline, then let vLLM recycle the
+        # destination slots. A late payload checks stop before scattering.
+        await self._drain_shard_stream(self._shard_prefetch_stream)
+        self._failed_shard_loads.add(request.request_id)
+
+    @staticmethod
+    async def _drain_shard_stream(stream: Optional[torch.cuda.Stream]) -> None:
+        if stream is not None:
+            event = stream.record_event()
+            while not event.query():
+                await asyncio.sleep(0.001)
+
+    async def _restore_shard(
+        self, request: XavierLoadRequest, stop: Optional[asyncio.Event] = None
+    ) -> bool:
         stream = None
-        failed = False
         try:
+            if stop is not None and stop.is_set():
+                return False
             # LMCache may read from storage while reserving the remote lease.
             # Start that read in the worker's load job, outside scheduling.
             if not await self._reserve_load_request(request):
-                failed = True
-            else:
-                device = next(iter(self._shard_rows.caches.values())).device
-                if device.type == "cuda":
-                    if self._shard_prefetch_stream is None:
-                        self._shard_prefetch_stream = torch.cuda.Stream(device=device)
-                    stream = self._shard_prefetch_stream
-                    stream.wait_stream(torch.cuda.current_stream(device))
-                await self._load_shard_rows(request, stream)
+                return False
+            if stop is not None and stop.is_set():
+                return False
+            device = next(iter(self._shard_rows.caches.values())).device
+            if device.type == "cuda":
+                if self._shard_prefetch_stream is None:
+                    self._shard_prefetch_stream = torch.cuda.Stream(device=device)
+                stream = self._shard_prefetch_stream
+                stream.wait_stream(torch.cuda.current_stream(device))
+            await self._load_shard_rows(request, stream, stop=stop)
+            return stop is None or not stop.is_set()
         except Exception:
-            failed = True
             logger.warning("Xavier TP shard prefetch failed", exc_info=True)
+            return False
         finally:
             # vLLM aggregates completion from every rank. Each rank reports
             # only after its own writes drain, even for failed or aborted loads.
-            if stream is not None:
-                event = stream.record_event()
-                while not event.query():
-                    await asyncio.sleep(0.001)
+            await self._drain_shard_stream(stream)
             try:
                 await self._release_load_request(request)
             except Exception:
                 logger.warning(
                     "Failed to release Xavier snapshot shard lease", exc_info=True
                 )
-        if failed:
-            self._failed_shard_loads.add(request.request_id)
 
     async def _load_shard_rows(
-        self, request: XavierLoadRequest, stream: Optional[torch.cuda.Stream] = None
+        self,
+        request: XavierLoadRequest,
+        stream: Optional[torch.cuda.Stream] = None,
+        *,
+        stop: Optional[asyncio.Event] = None,
     ) -> None:
         """Read this TP rank's rows from the peers and scatter them."""
         from ...xavier.backends.torch.request_transfer import LayerRead, batch_reads
@@ -2037,6 +2098,8 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         rows = self._shard_rows
         transfer = await self._get_transfer_ref()
         local = await self._attach_local_read(transfer)
+        if stop is not None and stop.is_set():
+            return
         devices = {cache.device for cache in rows.caches.values()}
         # Upload the packed rows once when the caches share a device.
         device = next(iter(devices)) if len(devices) == 1 else torch.device("cpu")
@@ -2063,8 +2126,10 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             keys = list(dict.fromkeys(key for m in groups.values() for key in m))
             if not keys:
                 continue
-            loaded = await self._load_shard_rows_gpu(
-                transfer, request, rank, keys, groups
+            loaded = (
+                await self._load_shard_rows_gpu(transfer, request, rank, keys, groups)
+                if stop is None
+                else set()
             )
             if loaded:
                 keys = [key for key in keys if key not in loaded]
@@ -2094,6 +2159,8 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                     payload = await self._read_shard_rows(
                         transfer, rank, batch, device, stream
                     )
+                if stop is not None and stop.is_set():
+                    return
                 with torch.cuda.stream(stream) if stream is not None else nullcontext():
                     payload = payload.view(count, rows.row_bytes)
                     resolved: Dict[int, List[int]] = {}

@@ -83,7 +83,7 @@ model requirements and GPU history settings.
 
    With TP>1, do not set ``XINFERENCE_VLLM_EXECUTOR_BACKEND=native_mp``; Xavier starts vLLM's multiprocessing executor itself.
 
-With vLLM >= ``0.34.0``, Xavier defaults ``max_num_inflight_kv_loads`` to ``1`` for TP>1 deployments with at least two replicas (``world_size > 2``) and either a positive ``xavier_gpu_cache_bytes`` or the Xavier LMCache backend. Eligible requests can start loading even when execution slots are free. A request uses the restored prefix after all TP ranks finish loading. At the default limit, requests can wait behind the head of vLLM's async load queue while a transfer is in progress, including requests that would miss the cache. Set ``max_num_inflight_kv_loads=0`` at launch to disable asynchronous TP prefetch.
+With vLLM >= ``0.34.0``, Xavier prefetches KV asynchronously for TP>1 deployments with at least two replicas. For native CPU snapshots, vLLM admits loads based on available KV blocks. GPU snapshots and LMCache default to one in-flight load. A request uses the restored prefix after all TP ranks finish loading. An asynchronous native CPU snapshot load that exceeds five seconds falls back to local prefill. For LMCache CPU snapshots the deadline adds its configured ``read_timeout`` for staging from L1 or L2. Set ``max_num_inflight_kv_loads=0`` at launch to disable asynchronous TP prefetch.
 
 The vLLM GPU transfer path requires NVIDIA GPUs.
 
