@@ -13,10 +13,19 @@ class EmbeddingCacheManager(CacheManager):
         """Compute a cache path without initializing or creating directories."""
         from ...constants import XINFERENCE_CACHE_DIR
 
+        name = f"{model_name}-{spec.model_format}-{spec.quantization}"
+        if (
+            model_name in {"Qwen3-VL-Embedding-2B", "Qwen3-VL-Embedding-8B"}
+            and spec.model_id == f"Qwen/{model_name}"
+            and spec.model_uri is None
+        ):
+            # Keep the pre-ST snapshot available to older workers. The new
+            # snapshot adds modules.json and the official pooling configuration.
+            name += "-st"
         return os.path.join(
             XINFERENCE_CACHE_DIR,
             "v2",
-            f"{model_name}-{spec.model_format}-{spec.quantization}",
+            name,
         )
 
     def __init__(self, model_family: "EmbeddingModelFamilyV2"):

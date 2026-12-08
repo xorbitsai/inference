@@ -12,9 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# CI: linux
+
 import os
 import site
 import sys
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import torch
@@ -26,6 +30,7 @@ from xinference.model.embedding import _install
 from xinference.model.embedding.cache_manager import EmbeddingCacheManager
 from xinference.model.embedding.core import create_embedding_model_instance
 from xinference.model.embedding.embed_family import match_embedding
+from xinference.model.embedding.sentence_transformers import core as st_core
 from xinference.model.utils import (
     check_dependency_available,
     get_engine_params_by_name,
@@ -170,6 +175,120 @@ def test_qwen3_vl_embedding_format_check_not_bypassed_under_virtualenv(monkeypat
         virtualenv_discovery_var.reset(token)
 
 
+@pytest.mark.parametrize("size", ("2B", "8B"))
+def test_qwen3_vl_native_catalog_and_cache(size, tmp_path, monkeypatch):
+    from xinference import constants
+
+    monkeypatch.setattr(constants, "XINFERENCE_CACHE_DIR", str(tmp_path))
+    _install()
+    name = f"Qwen3-VL-Embedding-{size}"
+    family = match_embedding(name, "pytorch", "none")
+    packages = family.virtualenv.packages
+    assert any(
+        package.startswith("sentence-transformers[image,video]>=6.3.0")
+        for package in packages
+    )
+    legacy = tmp_path / "v2" / f"{name}-pytorch-none"
+    legacy.mkdir(parents=True)
+    assert EmbeddingCacheManager(family).get_cache_dir() == str(
+        legacy.with_name(f"{legacy.name}-st")
+    )
+    assert legacy.is_dir()
+
+
+def test_qwen3_vl_st_version_check_respects_virtualenv(monkeypatch):
+    from xinference.model.utils import virtualenv_discovery_var
+
+    monkeypatch.setattr(st_core, "_qwen3_vl_version_error", lambda: "old dependency")
+    family = SimpleNamespace(model_name="Qwen3-VL-Embedding-2B")
+    spec = SimpleNamespace(model_format="pytorch")
+    for enabled, expected in [(False, (False, "old dependency")), (True, True)]:
+        token = virtualenv_discovery_var.set(enabled)
+        try:
+            assert (
+                st_core.SentenceTransformerEmbeddingModel.match_json(
+                    family, spec, "none"
+                )
+                == expected
+            )
+        finally:
+            virtualenv_discovery_var.reset(token)
+
+
+def test_qwen3_vl_st_native_encode_preserves_request_order():
+    model = st_core.SentenceTransformerEmbeddingModel.__new__(
+        st_core.SentenceTransformerEmbeddingModel
+    )
+    model.model_family = SimpleNamespace(model_name="Qwen3-VL-Embedding-2B")
+    model._kwargs = {}
+    model._model_uid = "qwen"
+    model._model_name = model.model_family.model_name
+    model._fix_langchain_openai_inputs = lambda value: value
+    model._clean_cache_if_needed = Mock()
+    model._qwen3_vl_video_frames = Mock(return_value=2)
+
+    def encode(inputs, **kwargs):
+        return torch.tensor(
+            [[len(messages[0]["content"][-1]["text"])] for messages in inputs],
+            dtype=torch.float32,
+        )
+
+    model._model = SimpleNamespace(encode=Mock(side_effect=encode))
+    image = "data:image/png;base64,YQ=="
+    result = model._create_embedding(
+        [
+            "A",
+            {"image": image, "text": "BB", "instruction": "Find images"},
+            {"text": "CCC"},
+            {
+                "video": "data:video/mp4;base64,YQ==",
+                "text": "DDDD",
+                "fps": 2,
+                "max_frames": 3,
+            },
+            {"video": [image, image], "text": "EEEEE"},
+        ],
+        dimensions=1,
+        normalize_embedding=False,
+    )
+    assert [row["embedding"] for row in result["data"]] == [
+        [1.0],
+        [2.0],
+        [3.0],
+        [4.0],
+        [5.0],
+    ]
+    assert result["usage"]["prompt_tokens"] == -1
+    assert result.token_counts == [-1] * 5
+    default, instructed, video, frames = model._model.encode.call_args_list
+    assert default.kwargs["prompt"] is None
+    assert instructed.kwargs["prompt"] == "Find images."
+    assert instructed.kwargs["truncate_dim"] == 1
+    assert instructed.kwargs["normalize_embeddings"] is False
+    assert instructed.args[0][0][0]["content"][0] == {
+        "type": "image",
+        "image": image,
+    }
+    assert video.kwargs["processing_kwargs"] == {
+        "video": {"fps": None, "num_frames": 2}
+    }
+    assert frames.kwargs["processing_kwargs"] == {"video": {"do_sample_frames": False}}
+
+
+def test_qwen3_vl_st_rejects_snapshot_without_modules(tmp_path, monkeypatch):
+    model = st_core.SentenceTransformerEmbeddingModel.__new__(
+        st_core.SentenceTransformerEmbeddingModel
+    )
+    model.model_family = SimpleNamespace(model_name="Qwen3-VL-Embedding-2B")
+    model._model_path = str(tmp_path)
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "qwen3_vl_embedding.py").write_text("raise AssertionError")
+    monkeypatch.setattr(st_core, "_qwen3_vl_version_error", lambda: None)
+    with pytest.raises(ValueError, match="snapshot containing modules.json"):
+        model.load()
+
+
 def _get_cached_model_path():
     family = match_embedding("Qwen3-VL-Embedding-2B", "pytorch", "none")
     cache_manager = EmbeddingCacheManager(family)
@@ -241,8 +360,8 @@ def test_qwen3_vl_embedding_sentence_transformers_startup_virtualenv():
         pytest.skip("Qwen3-VL embedding startup tests require GPU")
     _install()
     _prepare_engine_virtualenv("sentence_transformers")
-    _purge_modules(["transformers", "qwen_vl_utils", "PIL"])
-    for module_name in ("transformers", "qwen_vl_utils", "PIL"):
+    _purge_modules(["sentence_transformers", "transformers", "PIL"])
+    for module_name in ("sentence_transformers", "transformers", "PIL"):
         dep_check = check_dependency_available(module_name, module_name)
         if dep_check != True:
             pytest.skip(dep_check[1])
@@ -257,3 +376,5 @@ def test_qwen3_vl_embedding_sentence_transformers_startup_virtualenv():
         enable_virtual_env=True,
     )
     model.load()
+    result = model._create_embedding("A quiet beach", dimensions=128)
+    assert len(result["data"][0]["embedding"]) == 128

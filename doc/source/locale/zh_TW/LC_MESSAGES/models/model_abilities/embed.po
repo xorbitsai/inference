@@ -223,3 +223,6 @@ msgstr ""
 "當 vLLM 或 llama.cpp 因嵌入輸入超過上下文上限而拒絕請求時，API 對該請求傳回 HTTP 400。如果同步 vLLM "
 "在拒絕後仍有工作留在佇列中，則沿用引擎原有的錯誤回應。各引擎仍可依自身預設設定截斷輸入。"
 
+#: ../../source/models/model_abilities/embed.rst:59
+msgid "Qwen3-VL-Embedding uses the official Sentence Transformers modules. Use Sentence Transformers 6.3 and Transformers 5.13.1 or compatible newer versions. A local model directory must contain the updated snapshot's ``modules.json``."
+msgstr "Qwen3-VL-Embedding 使用 Sentence Transformers 官方模組。請使用 Sentence Transformers 6.3 和 Transformers 5.13.1，或相容的更新版本。手動指定的本機模型目錄必須包含新版快照中的 ``modules.json``。"

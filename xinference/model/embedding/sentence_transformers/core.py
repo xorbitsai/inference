@@ -12,12 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import importlib.util
 import json
 import logging
 import os
 import shutil
 import tempfile
+import unicodedata
 from typing import (
     Any,
     Awaitable,
@@ -54,7 +54,11 @@ from ...utils import (
     virtual_env_allows_missing_engine,
 )
 from ..core import EmbeddingModel, EmbeddingModelFamilyV2, EmbeddingSpecV1
-from ..multimodal import EmbeddingInput, normalize_embedding_inputs
+from ..multimodal import (
+    EmbeddingInput,
+    normalize_embedding_inputs,
+    normalize_embedding_messages,
+)
 from ..openembed import (
     is_openembed_model,
     load_openembed_image,
@@ -80,6 +84,25 @@ def _openembed_version_error() -> Optional[str]:
         ("transformers", "5.15.0"),
     ):
         requirement = f"OpenEmbed requires {package}>={minimum}"
+        try:
+            installed = version(package)
+        except PackageNotFoundError:
+            return requirement
+        if Version(installed) < Version(minimum):
+            return f"{requirement}, current: {installed}"
+    return None
+
+
+def _qwen3_vl_version_error() -> Optional[str]:
+    from importlib.metadata import PackageNotFoundError, version
+
+    from packaging.version import Version
+
+    for package, minimum in (
+        ("sentence-transformers", "6.3.0"),
+        ("transformers", "5.13.1"),
+    ):
+        requirement = f"Qwen3-VL-Embedding requires {package}>={minimum}"
         try:
             installed = version(package)
         except PackageNotFoundError:
@@ -456,7 +479,6 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
     def __init__(self, *args, **kwargs) -> None:
         EmbeddingModel.__init__(self, *args, **kwargs)
         BatchMixin.__init__(self, self.create_embedding, **kwargs)  # type: ignore
-        self._embedder = None
         self._native_embedding_dimensions = self.model_family.dimensions
 
     def _wrap_method(self) -> Callable[..., Awaitable[Embedding]]:
@@ -466,7 +488,7 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
             model: "SentenceTransformerEmbeddingModel", *args: Any, **kwargs: Any
         ) -> Embedding:
             dimensions = kwargs.get("dimensions")
-            if dimensions is not None and model._embedder is None:
+            if dimensions is not None:
                 if (
                     isinstance(dimensions, bool)
                     or not isinstance(dimensions, int)
@@ -491,32 +513,15 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
         return create_embedding
 
     def load(self):
-        # TODO: load model
-        if self.model_family.model_name.startswith("Qwen3-VL-Embedding"):
-            module_path = os.path.join(
-                self._model_path, "scripts", "qwen3_vl_embedding.py"
-            )
-            if not os.path.exists(module_path):
-                raise FileNotFoundError(
-                    f"Missing qwen3_vl_embedding.py under {self._model_path}. "
-                    "Please verify the model repository files."
-                )
-            spec = importlib.util.spec_from_file_location(
-                "qwen3_vl_embedding", module_path
-            )
-            if spec is None or spec.loader is None:
-                raise ImportError(f"Failed to load embedding module from {module_path}")
-            if not allow_trust_remote_code(self.model_family):
+        qwen3_vl = self.model_family.model_name.startswith("Qwen3-VL-Embedding")
+        if qwen3_vl:
+            if error := _qwen3_vl_version_error():
+                raise ImportError(error)
+            if not os.path.isfile(os.path.join(self._model_path, "modules.json")):
                 raise ValueError(
-                    "Loading this model executes code shipped in the model "
-                    "repository; set XINFERENCE_TRUST_REMOTE_CODE=1 to allow it."
+                    "Qwen3-VL-Embedding requires the official Sentence Transformers "
+                    "snapshot containing modules.json. Update the supplied model directory."
                 )
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            self._embedder = module.Qwen3VLEmbedder(
-                model_name_or_path=self._model_path, **self._kwargs
-            )
-            return
         openembed = is_openembed_model(self.model_family.model_name)
         if openembed and (error := _openembed_version_error()):
             raise ImportError(error)
@@ -597,6 +602,32 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
                 model_kwargs={"dtype": torch_dtype or torch.bfloat16},
                 processor_kwargs={"use_fast": False},
             )
+        elif qwen3_vl:
+            from sentence_transformers.sentence_transformer.modules.normalize import (
+                Normalize,
+            )
+
+            model_kwargs = dict(self._kwargs.get("model_kwargs") or {})
+            model_kwargs.setdefault("dtype", torch_dtype or "auto")
+            for key in ("attn_implementation", "device_map"):
+                if key in self._kwargs:
+                    model_kwargs.setdefault(key, self._kwargs[key])
+            self._model = SentenceTransformer(
+                self._model_path,
+                device=self._device,
+                trust_remote_code=False,
+                truncate_dim=dimensions,
+                model_kwargs=model_kwargs,
+            )
+            self._model.max_seq_length = self._kwargs.get(
+                "max_length", self.model_family.max_tokens
+            )
+            video_processor = self._model[0].processor.video_processor
+            video_processor.fps = self._kwargs.get("fps", 1)
+            video_processor.max_frames = self._kwargs.get("max_frames", 64)
+            # Move normalization to encode() so callers can opt out or truncate first.
+            if isinstance(self._model[-1], Normalize):
+                del self._model[-1]
         elif (
             "gte" in self.model_family.model_name.lower()
             and "qwen2" in self.model_family.model_name.lower()
@@ -741,8 +772,6 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
         sentences: Union[str, Dict[str, Any], List[Union[str, Dict[str, Any]]]],
         **kwargs,
     ):
-        if self._embedder is not None:
-            return self._create_qwen3_vl_embedding(sentences, **kwargs)
         sentences = self._fix_langchain_openai_inputs(sentences)
         model_uid = kwargs.pop("model_uid", None)
 
@@ -1059,6 +1088,12 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
             # Sentence Transformers encode does not return token counts.
             all_token_nums = -1 if openembed_inputs else 0
             token_counts = [-1] * len(openembed_inputs)
+        elif self.model_family.model_name.startswith("Qwen3-VL-Embedding"):
+            if isinstance(sentences, (str, dict)):
+                sentences = [sentences]
+            all_embeddings = self._encode_qwen3_vl(sentences, **kwargs)
+            all_token_nums = -1 if sentences else 0
+            token_counts = [-1] * len(sentences)
         elif is_ovis_vl_model(self.model_family.model_name):
             encode_kwargs = dict(kwargs)
             encode_kwargs.pop("convert_to_numpy", None)
@@ -1299,52 +1334,177 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
             ) from exc
         return outputs, len(inputs)
 
-    def _normalize_vl_inputs(
-        self, inputs: Union[str, Dict[str, Any], List[str], List[Dict[str, Any]]]
-    ) -> List[Dict[str, Any]]:
-        if isinstance(inputs, str):
-            return [{"text": inputs}]
-        if isinstance(inputs, dict):
-            return [inputs]
-        if isinstance(inputs, list):
-            if not inputs:
-                return []
-            if isinstance(inputs[0], str):
-                return [{"text": item} for item in inputs]
-            if isinstance(inputs[0], dict):
-                return cast(List[Dict[str, Any]], inputs)
-        raise ValueError("Unsupported input type for Qwen3-VL embedding.")
-
-    def _create_qwen3_vl_embedding(self, sentences, **kwargs):
-        sentences = self._fix_langchain_openai_inputs(sentences)
-        model_uid = kwargs.pop("model_uid", None)
-        normalize_embedding = kwargs.get("normalize_embedding", True)
-        inputs = self._normalize_vl_inputs(sentences)
-        if not inputs:
-            return Embedding(
-                object="list",
-                model=model_uid,
-                model_replica=self._model_uid,
-                data=[],
-                usage=EmbeddingUsage(prompt_tokens=0, total_tokens=0),
+    def _encode_qwen3_vl(self, samples: List[Any], **kwargs: Any) -> List[Any]:
+        assert self._model is not None
+        model_name = self.model_family.model_name
+        batches: Dict[
+            Tuple[Optional[str], Optional[float], Optional[int], bool],
+            List[Tuple[int, List[Dict[str, Any]]]],
+        ] = {}
+        batch_size = kwargs.get("batch_size", 1)
+        if type(batch_size) is not int or batch_size <= 0:
+            raise InvalidModelRequestError(
+                "The `batch_size` argument must be a positive integer."
             )
 
-        embeddings = self._embedder.process(inputs, normalize=normalize_embedding)
-        embedding_list = []
-        for index, data in enumerate(embeddings):
-            if isinstance(data, torch.Tensor):
-                data = data.tolist()
-            embedding_list.append(
-                EmbeddingData(index=index, object="embedding", embedding=data)
+        try:
+            with media_workspace() as workspace:
+                for index, sample in enumerate(samples):
+                    messages = self._qwen3_vl_messages(sample)
+                    materialize_messages_media(messages, workspace)
+                    video_paths = []
+                    has_frame_list = False
+                    for message in messages:
+                        if not isinstance(message["content"], list):
+                            continue
+                        for item in message["content"]:
+                            if item["type"] == "video":
+                                video = item["video"]
+                                if isinstance(video, str) and video.startswith("data:"):
+                                    with tempfile.NamedTemporaryFile(
+                                        dir=workspace, suffix=".mp4", delete=False
+                                    ) as video_file:
+                                        video_file.write(decode_data_uri(video))
+                                    video = video_file.name
+                                if isinstance(video, str):
+                                    video = local_path(video)
+                                    video_paths.append(video)
+                                elif isinstance(video, list):
+                                    has_frame_list = True
+                                    limit = (
+                                        self._kwargs.get("num_frames")
+                                        or self._kwargs.get("max_frames")
+                                        or 64
+                                    )
+                                    if len(video) > limit:
+                                        indices = np.linspace(
+                                            0, len(video) - 1, limit, dtype=int
+                                        )
+                                        video = [video[i] for i in indices]
+                                    video = [
+                                        (
+                                            local_path(frame)
+                                            if isinstance(frame, str)
+                                            else frame
+                                        )
+                                        for frame in video
+                                    ]
+                                item["video"] = video
+                    options = sample if isinstance(sample, dict) else {}
+                    instruction = options.get("instruction")
+                    if instruction is not None and not isinstance(instruction, str):
+                        raise ValueError("`instruction` must be a string.")
+                    if instruction:
+                        instruction = instruction.strip()
+                        if instruction and not unicodedata.category(
+                            instruction[-1]
+                        ).startswith("P"):
+                            instruction += "."
+                    prompt = instruction or kwargs.get("prompt")
+                    if prompt is None and kwargs.get("prompt_name") is None:
+                        prompt = self._kwargs.get("default_instruction")
+
+                    fps = options.get("fps") if video_paths else None
+                    max_frames = options.get("max_frames") if video_paths else None
+                    num_frames = None
+                    if max_frames is not None:
+                        if len(video_paths) != 1:
+                            raise ValueError(
+                                "`max_frames` applies to one video per input."
+                            )
+                        num_frames = self._qwen3_vl_video_frames(
+                            video_paths[0],
+                            fps or self._kwargs.get("fps", 1),
+                            max_frames,
+                        )
+                        fps = None  # Transformers takes either fps or num_frames.
+                    if has_frame_list and video_paths:
+                        raise ValueError(
+                            "Use video files or frame lists within one input."
+                        )
+                    batches.setdefault(
+                        (prompt, fps, num_frames, has_frame_list), []
+                    ).append((index, messages))
+
+                # Per-item instructions and legacy video sampling options must
+                # not leak into other samples in a merged Xinference batch.
+                embeddings: List[Any] = [None] * len(samples)
+                for (prompt, fps, num_frames, has_frame_list), batch in batches.items():
+                    video_options: Dict[str, Union[int, float, None]] = {}
+                    if has_frame_list:
+                        video_options["do_sample_frames"] = False
+                    if fps is not None:
+                        video_options["fps"] = fps
+                    if num_frames is not None:
+                        # Override the processor's default fps as well.
+                        video_options.update(fps=None, num_frames=num_frames)
+                    vectors = self._model.encode(
+                        [messages for _, messages in batch],
+                        prompt=prompt,
+                        prompt_name=(
+                            kwargs.get("prompt_name") if prompt is None else None
+                        ),
+                        batch_size=batch_size,
+                        truncate_dim=kwargs.get("dimensions"),
+                        normalize_embeddings=kwargs.get(
+                            "normalize_embedding",
+                            kwargs.get("normalize_embeddings", True),
+                        ),
+                        convert_to_tensor=True,
+                        processing_kwargs=(
+                            {"video": video_options} if video_options else None
+                        ),
+                    )
+                    for (index, _), vector in zip(batch, vectors):
+                        embeddings[index] = vector
+                return embeddings
+        except (HTTPError, OSError, TemplateError, TypeError, ValueError) as exc:
+            raise InvalidModelRequestError(
+                f"{model_name} could not process the input: {exc}"
+            ) from exc
+
+    def _qwen3_vl_messages(self, sample: Any) -> List[Dict[str, Any]]:
+        if isinstance(sample, str) and not sample:
+            sample = "NULL"
+        if isinstance(sample, dict) and not (
+            {"messages", "role", "content", "image_url", "video_url"}.intersection(
+                sample
             )
-        usage = EmbeddingUsage(prompt_tokens=-1, total_tokens=-1)
-        return Embedding(
-            object="list",
-            model=model_uid,
-            model_replica=self._model_uid,
-            data=embedding_list,
-            usage=usage,
+        ):
+            # Keep the legacy media order, and keep a list of frames as one video.
+            content = [
+                {"type": key, key: sample[key]}
+                for key in ("video", "image", "text")
+                if sample.get(key)
+            ]
+            sample = {
+                "role": "user",
+                "content": content or [{"type": "text", "text": "NULL"}],
+            }
+        return normalize_embedding_messages(
+            sample, model_name=self.model_family.model_name
         )
+
+    @staticmethod
+    def _qwen3_vl_video_frames(path: str, fps: float, max_frames: int) -> int:
+        if type(max_frames) is not int or max_frames < 1:
+            raise ValueError("`max_frames` must be a positive integer.")
+        import av
+
+        with av.open(path) as container:
+            if not container.streams.video:
+                raise ValueError("The input file does not contain a video stream.")
+            stream = container.streams.video[0]
+            duration = (
+                float(stream.duration * stream.time_base)
+                if stream.duration and stream.time_base
+                else (container.duration or 0) / av.time_base
+            )
+            return (
+                min(max_frames, max(1, round(duration * fps)))
+                if duration
+                else max_frames
+            )
 
     @classmethod
     def check_lib(cls) -> Union[bool, Tuple[bool, str]]:
@@ -1429,18 +1589,11 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
         from ....constants import XINFERENCE_ENABLE_VIRTUAL_ENV
 
         if model_family.model_name.startswith("Qwen3-VL-Embedding"):
-            if not XINFERENCE_ENABLE_VIRTUAL_ENV:
-                dep_check = check_dependency_available("transformers", "transformers")
-                if dep_check != True:
-                    return dep_check
-                dep_check = check_dependency_available("qwen_vl_utils", "qwen_vl_utils")
-                if dep_check != True:
-                    return dep_check
-                dep_check = check_dependency_available("PIL", "Pillow")
-                if dep_check != True:
-                    return dep_check
-            if model_spec.model_format not in ["pytorch"]:
+            if model_spec.model_format != "pytorch":
                 return False, "Qwen3-VL embedding supports pytorch format only"
+            if not virtual_env_allows_missing_engine():
+                if error := _qwen3_vl_version_error():
+                    return False, error
             return True
 
         # virtualenv mode: dependencies provided by child venv, skip import check
