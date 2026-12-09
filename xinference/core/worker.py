@@ -7386,18 +7386,26 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         download_hub = payload.get("download_hub")
 
         if model_type == "llm":
-            from ..model.llm.llm_family import match_llm
+            from ..model.llm.llm_family import get_llm_family_by_name, match_llm
 
+            model_size_in_billions = payload.get("model_size_in_billions")
             family = match_llm(
                 model_name,
                 model_format,
-                payload.get("model_size_in_billions"),
+                model_size_in_billions,
                 quantization,
                 download_hub,
                 payload.get("model_path"),
             )
             if family is None:
-                raise ValueError(f"Model {model_name} is no longer registered")
+                if get_llm_family_by_name(model_name) is None:
+                    raise ValueError(f"Model {model_name} is no longer registered")
+                raise ValueError(
+                    f"Model {model_name} has no matching spec for "
+                    f"model_format={model_format!r}, "
+                    f"model_size_in_billions={model_size_in_billions!r}, "
+                    f"quantization={quantization!r}, download_hub={download_hub!r}."
+                )
             spec = family.model_specs[0]
         elif model_type == "embedding":
             from ..model.embedding.embed_family import match_embedding
