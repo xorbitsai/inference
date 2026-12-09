@@ -284,7 +284,6 @@ def test_qwen3_vl_st_native_encode_preserves_request_order():
     model._model_name = model.model_family.model_name
     model._fix_langchain_openai_inputs = lambda value: value
     model._clean_cache_if_needed = Mock()
-    model._qwen3_vl_video_frames = Mock(return_value=2)
     model._prepare_qwen3_vl_frame_list = Mock(side_effect=lambda frames: frames)
 
     def encode(inputs, **kwargs):
@@ -330,7 +329,12 @@ def test_qwen3_vl_st_native_encode_preserves_request_order():
         "image": image,
     }
     assert video.kwargs["processing_kwargs"] == {
-        "video": {"fps": None, "num_frames": 2}
+        "video": {
+            "fps": 2,
+            "max_frames": 3,
+            "do_sample_frames": True,
+            "do_resize": False,
+        }
     }
     assert frames.kwargs["processing_kwargs"] == {
         "video": {"do_sample_frames": False, "do_resize": False}
@@ -338,70 +342,11 @@ def test_qwen3_vl_st_native_encode_preserves_request_order():
     assert frames.args[0][0][0]["content"][0]["video"] == [image, image]
 
 
-@pytest.mark.parametrize(
-    "launch_kwargs,image_size,video_sizes,expected_image,expected_video",
-    [
-        (
-            {"max_pixels": 4096, "num_frames": 8, "max_frames": 2},
-            192,
-            [192] * 10,
-            [1, 4, 4],
-            [1, 12, 12],
-        ),
-        (
-            {
-                "min_pixels": 65536,
-                "total_pixels": 262144,
-                "num_frames": 2,
-                "max_frames": 2,
-            },
-            64,
-            [768, 768],
-            [1, 16, 16],
-            [1, 32, 32],
-        ),
-        (
-            {"total_pixels": 262144, "num_frames": 5, "max_frames": 3},
-            64,
-            [768] * 5,
-            [1, 4, 4],
-            [2, 22, 22],
-        ),
-        ({}, 64, [64], [1, 4, 4], [1, 4, 4]),
-        ({"max_frames": 1}, 64, [64] * 3, [1, 4, 4], [1, 4, 4]),
-        ({"num_frames": 2, "max_frames": 2}, 64, [1536, 1536], [1, 4, 4], [1, 54, 54]),
-        (
-            {"num_frames": 2, "max_frames": 2, "total_pixels": 3145728},
-            64,
-            [1024, 1024],
-            [1, 4, 4],
-            [1, 54, 54],
-        ),
-        ({"num_frames": 2, "max_frames": 2}, 64, [500, 530], [1, 4, 4], [1, 32, 32]),
-    ],
-    ids=[
-        "image-and-frame-caps",
-        "image-floor-and-video-budget",
-        "odd-frame-cap",
-        "single-frame",
-        "sampled-to-one-frame",
-        "default-per-frame-ceiling",
-        "large-budget-per-frame-ceiling",
-        "mixed-frame-sizes",
-    ],
-)
-def test_qwen3_vl_st_preserves_launch_media_limits(
-    tmp_path,
-    launch_kwargs,
-    image_size,
-    video_sizes,
-    expected_image,
-    expected_video,
-):
+@pytest.fixture(scope="module")
+def qwen3_vl_cpu_checkpoint(tmp_path_factory):
     if error := st_core._qwen3_vl_version_error():
         pytest.skip(error)
 
-    from PIL import Image
     from sentence_transformers import SentenceTransformer
     from sentence_transformers.base.modules.transformer import Transformer
     from sentence_transformers.sentence_transformer.modules.pooling import Pooling
@@ -415,7 +360,7 @@ def test_qwen3_vl_st_preserves_launch_media_limits(
         Qwen3VLVideoProcessor,
     )
 
-    checkpoint = tmp_path / "qwen"
+    checkpoint = tmp_path_factory.mktemp("qwen")
     media_tokens = [
         "<|image_pad|>",
         "<|video_pad|>",
@@ -471,10 +416,74 @@ def test_qwen3_vl_st_preserves_launch_media_limits(
     SentenceTransformer(
         modules=[encoder, Pooling(32, pooling_mode="lasttoken")], device="cpu"
     ).save_pretrained(checkpoint)
+    return checkpoint
+
+
+@pytest.mark.parametrize(
+    "launch_kwargs,image_size,video_sizes,expected_image,expected_video",
+    [
+        (
+            {"max_pixels": 4096, "num_frames": 8, "max_frames": 2},
+            192,
+            [192] * 10,
+            [1, 4, 4],
+            [1, 12, 12],
+        ),
+        (
+            {
+                "min_pixels": 65536,
+                "total_pixels": 262144,
+                "num_frames": 2,
+                "max_frames": 2,
+            },
+            64,
+            [768, 768],
+            [1, 16, 16],
+            [1, 32, 32],
+        ),
+        (
+            {"total_pixels": 262144, "num_frames": 5, "max_frames": 3},
+            64,
+            [768] * 5,
+            [1, 4, 4],
+            [2, 22, 22],
+        ),
+        ({}, 64, [64], [1, 4, 4], [1, 4, 4]),
+        ({"max_frames": 1}, 64, [64] * 3, [1, 4, 4], [1, 4, 4]),
+        ({"num_frames": 2, "max_frames": 2}, 64, [1536, 1536], [1, 4, 4], [1, 54, 54]),
+        (
+            {"num_frames": 2, "max_frames": 2, "total_pixels": 3145728},
+            64,
+            [1024, 1024],
+            [1, 4, 4],
+            [1, 54, 54],
+        ),
+        ({"num_frames": 2, "max_frames": 2}, 64, [500, 530], [1, 4, 4], [1, 32, 32]),
+    ],
+    ids=[
+        "image-and-frame-caps",
+        "image-floor-and-video-budget",
+        "odd-frame-cap",
+        "single-frame",
+        "sampled-to-one-frame",
+        "default-per-frame-ceiling",
+        "large-budget-per-frame-ceiling",
+        "mixed-frame-sizes",
+    ],
+)
+def test_qwen3_vl_st_preserves_launch_media_limits(
+    qwen3_vl_cpu_checkpoint,
+    launch_kwargs,
+    image_size,
+    video_sizes,
+    expected_image,
+    expected_video,
+):
+    from PIL import Image
 
     model = st_core.SentenceTransformerEmbeddingModel(
         "qwen",
-        str(checkpoint),
+        str(qwen3_vl_cpu_checkpoint),
         match_embedding("Qwen3-VL-Embedding-2B", "pytorch", "none"),
         device="cpu",
         **launch_kwargs,
@@ -507,6 +516,61 @@ def test_qwen3_vl_st_preserves_launch_media_limits(
     assert [len(item["embedding"]) for item in result["data"]] == [32, 32]
     # The image uses 16x16 patches and the video groups two frames per patch.
     assert grids == {"image_grid_thw": expected_image, "video_grid_thw": expected_video}
+
+
+@pytest.mark.parametrize(
+    "video_size,source_frames,options,expected_grid",
+    [
+        (64, 12, {"max_frames": 8}, [2, 4, 4]),
+        (64, 12, {"fps": 30, "max_frames": 16}, [6, 4, 4]),
+        (1024, 12, {}, [2, 54, 54]),
+        (64, 12, {"max_frames": 1}, [1, 4, 4]),
+        (64, 1, {}, [1, 4, 4]),
+    ],
+    ids=["short", "high-fps", "pixel-cap", "cap-to-one", "single-source-frame"],
+)
+def test_qwen3_vl_st_video_file_limits(
+    tmp_path, qwen3_vl_cpu_checkpoint, video_size, source_frames, options, expected_grid
+):
+    from PIL import Image
+    from transformers.utils import is_torchcodec_available
+
+    av = pytest.importorskip("av")
+    if not is_torchcodec_available():
+        pytest.skip("TorchCodec is required to exercise native video-file decoding")
+
+    path = tmp_path / "video.mp4"
+    with av.open(str(path), mode="w") as container:
+        stream = container.add_stream("mpeg4", rate=12)
+        stream.width = stream.height = video_size
+        stream.pix_fmt = "yuv420p"
+        for index in range(source_frames):
+            image = Image.new("RGB", (video_size, video_size), (index * 12, 0, 0))
+            container.mux(stream.encode(av.VideoFrame.from_image(image)))
+        container.mux(stream.encode())
+    video_uri = "data:video/mp4;base64," + base64.b64encode(path.read_bytes()).decode()
+
+    model = st_core.SentenceTransformerEmbeddingModel(
+        "qwen",
+        str(qwen3_vl_cpu_checkpoint),
+        match_embedding("Qwen3-VL-Embedding-2B", "pytorch", "none"),
+        device="cpu",
+    )
+    model.load()
+
+    grids = []
+
+    def capture_grid(_, args):
+        grids.extend(args[0]["video_grid_thw"].tolist())
+
+    handle = model._model[0].register_forward_pre_hook(capture_grid)
+    try:
+        result = model._create_embedding({"video": video_uri, **options})
+    finally:
+        handle.remove()
+
+    assert [len(item["embedding"]) for item in result["data"]] == [32]
+    assert grids == [expected_grid]
 
 
 def test_qwen3_vl_st_rejects_snapshot_without_modules(tmp_path, monkeypatch):

@@ -76,8 +76,6 @@ logger = logging.getLogger(__name__)
 SENTENCE_TRANSFORMER_MODEL_LIST: List[str] = []
 # Keep short queries together to avoid extra model-forward overhead.
 _SENTENCE_BATCH_MIN_SPLIT_CHARS = 256
-_QWEN3_VL_MAX_FRAME_PIXELS = 786_432
-_QWEN3_VL_DEFAULT_TOTAL_PIXELS = 10 * _QWEN3_VL_MAX_FRAME_PIXELS
 
 
 def _openembed_version_error() -> Optional[str]:
@@ -613,6 +611,8 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
                 Normalize,
             )
 
+            from .qwen3_vl import Qwen3VLEmbeddingVideoProcessor
+
             model_kwargs = dict(self._kwargs.get("model_kwargs") or {})
             model_kwargs.setdefault("dtype", torch_dtype or "auto")
             for key in ("attn_implementation", "device_map"):
@@ -640,9 +640,11 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
                     max_pixels = max(size["longest_edge"], min_pixels)
                 size["shortest_edge"] = min(min_pixels, max_pixels)
                 size["longest_edge"] = max_pixels
-            video_processor = processor.video_processor
-            video_processor.fps = self._kwargs.get("fps", 1)
-            video_processor.max_frames = self._kwargs.get("max_frames", 64)
+            processor.video_processor = Qwen3VLEmbeddingVideoProcessor.from_dict(
+                processor.video_processor.to_dict(),
+                fps=self._kwargs.get("fps", 1),
+                max_frames=self._kwargs.get("max_frames", 64),
+            )
             # Move normalization to encode() so callers can opt out or truncate first.
             if isinstance(self._model[-1], Normalize):
                 del self._model[-1]
@@ -1356,7 +1358,7 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
         assert self._model is not None
         model_name = self.model_family.model_name
         batches: Dict[
-            Tuple[Optional[str], Optional[float], Optional[int], bool],
+            Tuple[Optional[str], Optional[float], Optional[int], Optional[str]],
             List[Tuple[int, List[Dict[str, Any]]]],
         ] = {}
         batch_size = kwargs.get("batch_size", 1)
@@ -1370,7 +1372,7 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
                 for index, sample in enumerate(samples):
                     messages = self._qwen3_vl_messages(sample)
                     materialize_messages_media(messages, workspace)
-                    video_paths = []
+                    video_file_count = 0
                     has_frame_list = False
                     for message in messages:
                         if not isinstance(message["content"], list):
@@ -1386,7 +1388,7 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
                                     video = video_file.name
                                 if isinstance(video, str):
                                     video = local_path(video)
-                                    video_paths.append(video)
+                                    video_file_count += 1
                                 elif isinstance(video, list):
                                     has_frame_list = True
                                     frame_cap = self._kwargs.get("max_frames") or 64
@@ -1415,40 +1417,34 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
                     if prompt is None and kwargs.get("prompt_name") is None:
                         prompt = self._kwargs.get("default_instruction")
 
-                    fps = options.get("fps") if video_paths else None
-                    max_frames = options.get("max_frames") if video_paths else None
-                    num_frames = None
-                    if max_frames is not None:
-                        if len(video_paths) != 1:
-                            raise ValueError(
-                                "`max_frames` applies to one video per input."
-                            )
-                        num_frames = self._qwen3_vl_video_frames(
-                            video_paths[0],
-                            fps or self._kwargs.get("fps", 1),
-                            max_frames,
-                        )
-                        fps = None  # Transformers takes either fps or num_frames.
-                    if has_frame_list and video_paths:
+                    fps = options.get("fps") if video_file_count else None
+                    max_frames = options.get("max_frames") if video_file_count else None
+                    if max_frames is not None and video_file_count != 1:
+                        raise ValueError("`max_frames` applies to one video per input.")
+                    if has_frame_list and video_file_count:
                         raise ValueError(
                             "Use video files or frame lists within one input."
                         )
+                    video_kind = "file" if video_file_count else None
+                    if has_frame_list:
+                        video_kind = "frames"
                     batches.setdefault(
-                        (prompt, fps, num_frames, has_frame_list), []
+                        (prompt, fps, max_frames, video_kind), []
                     ).append((index, messages))
 
                 # Per-item instructions and legacy video sampling options must
                 # not leak into other samples in a merged Xinference batch.
                 embeddings: List[Any] = [None] * len(samples)
-                for (prompt, fps, num_frames, has_frame_list), batch in batches.items():
+                for (prompt, fps, max_frames, video_kind), batch in batches.items():
                     video_options: Dict[str, Any] = {}
-                    if has_frame_list:
-                        video_options.update(do_sample_frames=False, do_resize=False)
+                    if video_kind is not None:
+                        video_options.update(
+                            do_sample_frames=video_kind == "file", do_resize=False
+                        )
                     if fps is not None:
                         video_options["fps"] = fps
-                    if num_frames is not None:
-                        # Override the processor's default fps as well.
-                        video_options.update(fps=None, num_frames=num_frames)
+                    if max_frames is not None:
+                        video_options["max_frames"] = max_frames
                     vectors = self._model.encode(
                         [messages for _, messages in batch],
                         prompt=prompt,
@@ -1476,7 +1472,8 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
 
     def _prepare_qwen3_vl_frame_list(self, frames: List[str]) -> List["Image"]:
         from transformers.image_utils import load_image
-        from transformers.models.qwen3_vl.video_processing_qwen3_vl import smart_resize
+
+        from .qwen3_vl import DEFAULT_TOTAL_PIXELS
 
         if not frames:
             raise ValueError(
@@ -1491,14 +1488,10 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
 
         total_pixels = self._kwargs.get("total_pixels")
         if total_pixels is None:
-            total_pixels = _QWEN3_VL_DEFAULT_TOTAL_PIXELS
+            total_pixels = DEFAULT_TOTAL_PIXELS
         # The legacy budget counts one frame per temporal patch. The native resize
         # uses the pixel area of all padded frames.
-        max_pixels = min(
-            total_pixels * temporal_patch_size, _QWEN3_VL_MAX_FRAME_PIXELS * frame_count
-        )
-        min_pixels = min(processor.size["shortest_edge"], max_pixels)
-        factor = processor.patch_size * processor.merge_size
+        max_pixels = total_pixels * temporal_patch_size
 
         # Choose one size from the first sampled frame so ST can stack the clip.
         target_size = None
@@ -1506,14 +1499,8 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
         for frame in frames:
             image = load_image(local_path(frame))
             if target_size is None:
-                height, width = smart_resize(
-                    num_frames=frame_count,
-                    height=image.height,
-                    width=image.width,
-                    factor=factor,
-                    temporal_factor=temporal_patch_size,
-                    min_pixels=min_pixels,
-                    max_pixels=max_pixels,
+                height, width = processor.frame_size(
+                    frame_count, image.height, image.width, max_pixels
                 )
                 target_size = (width, height)
             if image.size != target_size:
@@ -1542,27 +1529,6 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
         return normalize_embedding_messages(
             sample, model_name=self.model_family.model_name
         )
-
-    @staticmethod
-    def _qwen3_vl_video_frames(path: str, fps: float, max_frames: int) -> int:
-        if type(max_frames) is not int or max_frames < 1:
-            raise ValueError("`max_frames` must be a positive integer.")
-        import av
-
-        with av.open(path) as container:
-            if not container.streams.video:
-                raise ValueError("The input file does not contain a video stream.")
-            stream = container.streams.video[0]
-            duration = (
-                float(stream.duration * stream.time_base)
-                if stream.duration and stream.time_base
-                else (container.duration or 0) / av.time_base
-            )
-            return (
-                min(max_frames, max(1, round(duration * fps)))
-                if duration
-                else max_frames
-            )
 
     @classmethod
     def check_lib(cls) -> Union[bool, Tuple[bool, str]]:
