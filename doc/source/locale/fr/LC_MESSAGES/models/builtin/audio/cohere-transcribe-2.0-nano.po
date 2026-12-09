@@ -1,0 +1,48 @@
+# cohere-transcribe-2.0-nano translations for Xinference.
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version:  Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-09 11:47+0800\n"
+"PO-Revision-Date: 2026-12-09 11:48+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language: fr\n"
+"Language-Team: fr\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.18.0\n"
+
+#: ../../source/models/builtin/audio/cohere-transcribe-2.0-nano.rst:5
+msgid "cohere-transcribe-2.0-nano"
+msgstr "cohere-transcribe-2.0-nano"
+
+#: ../../source/models/builtin/audio/cohere-transcribe-2.0-nano.rst:7
+msgid "**Model Name:** cohere-transcribe-2.0-nano"
+msgstr "**Nom du modèle:** cohere-transcribe-2.0-nano"
+
+#: ../../source/models/builtin/audio/cohere-transcribe-2.0-nano.rst:8
+msgid "**Model Family:** cohere_asr_v2"
+msgstr "**Famille de modèles:** cohere_asr_v2"
+
+#: ../../source/models/builtin/audio/cohere-transcribe-2.0-nano.rst:9
+msgid "**Abilities:** ['audio2text']"
+msgstr "**Capacités:** ['audio2text']"
+
+#: ../../source/models/builtin/audio/cohere-transcribe-2.0-nano.rst:10
+msgid "**Multilingual:** True"
+msgstr "**Multilingue:** Oui"
+
+#: ../../source/models/builtin/audio/cohere-transcribe-2.0-nano.rst:13
+msgid "Specifications"
+msgstr "Spécifications"
+
+#: ../../source/models/builtin/audio/cohere-transcribe-2.0-nano.rst:15
+msgid "**Model ID:** CohereLabs/cohere-transcribe-2.0-nano"
+msgstr "**Identifiant du modèle:** CohereLabs/cohere-transcribe-2.0-nano"
+
+#: ../../source/models/builtin/audio/cohere-transcribe-2.0-nano.rst:17
+msgid "Execute the following command to launch the model::"
+msgstr "Exécutez la commande suivante pour lancer le modèle::"

@@ -23,6 +23,10 @@ The following is a list of built-in audio models in Xinference:
    breeze-tts-2
 
    chattts
+
+   cohere-transcribe-2.0
+
+   cohere-transcribe-2.0-nano
   
    confucius4-tts
 

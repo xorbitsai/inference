@@ -15,7 +15,6 @@
 import math
 import re
 import shutil
-import subprocess
 from contextlib import nullcontext
 from typing import (
     TYPE_CHECKING,
@@ -32,6 +31,7 @@ from typing import (
 from ...core.exceptions import InvalidAudioInputError, InvalidModelRequestError
 from ...device_utils import get_available_device, is_device_available
 from ..utils import allow_trust_remote_code
+from .utils import decode_audio as _decode_audio
 from .vllm import join_transcripts
 
 if TYPE_CHECKING:
@@ -126,46 +126,6 @@ def _validate_transcription_request(
         )
     if not audio:
         raise InvalidAudioInputError("Invalid audio file: audio is empty.")
-
-
-def _decode_audio(audio: bytes, sampling_rate: int) -> "np.ndarray":
-    import numpy as np
-
-    # Containers with trailing metadata need to seek back to their audio packets.
-    # FFmpeg manages the temporary cache and only reads from the upload pipe.
-    command = [
-        "ffmpeg",
-        "-nostdin",
-        "-loglevel",
-        "error",
-        "-protocol_whitelist",
-        "cache,pipe",
-        "-read_ahead_limit",
-        "-1",
-        "-i",
-        "cache:pipe:0",
-        "-ac",
-        "1",
-        "-ar",
-        str(sampling_rate),
-        "-f",
-        "f32le",
-        "pipe:1",
-    ]
-    try:
-        pcm = subprocess.run(
-            command, input=audio, capture_output=True, check=True
-        ).stdout
-        if not pcm:
-            raise ValueError("FFmpeg returned no audio samples.")
-        samples = np.frombuffer(pcm, dtype="<f4")
-    except (OSError, subprocess.CalledProcessError, ValueError) as exc:
-        raise InvalidAudioInputError(
-            "Invalid audio file: cannot decode audio."
-        ) from exc
-    if not np.isfinite(samples).all():
-        raise InvalidAudioInputError("Invalid audio file: non-finite samples.")
-    return samples
 
 
 def _transcription_instruction(language: Optional[str], prompt: Optional[str]) -> str:

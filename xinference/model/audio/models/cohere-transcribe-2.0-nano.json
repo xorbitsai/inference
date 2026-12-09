@@ -1,0 +1,49 @@
+[
+  {
+    "version": 2,
+    "model_name": "cohere-transcribe-2.0-nano",
+    "model_family": "cohere_asr_v2",
+    "model_description": "Cohere Labs' 450M multilingual speech recognition model with automatic language detection and word timestamps.",
+    "model_ability": [
+      "audio2text"
+    ],
+    "multilingual": true,
+    "model_lang": [
+      "ar",
+      "de",
+      "el",
+      "en",
+      "es",
+      "fr",
+      "it",
+      "ja",
+      "ko",
+      "nl",
+      "pl",
+      "pt",
+      "vi",
+      "zh"
+    ],
+    "model_format": "pytorch",
+    "updated_at": 1796601600,
+    "engine": "transformers",
+    "model_src": {
+      "huggingface": {
+        "model_id": "CohereLabs/cohere-transcribe-2.0-nano",
+        "model_revision": "main"
+      },
+      "modelscope": {
+        "model_id": "CohereLabs/cohere-transcribe-2.0-nano",
+        "model_revision": "master"
+      }
+    },
+    "virtualenv": {
+      "packages": [
+        "transformers>=5.27.0,<6 ; #engine# == \"transformers\"",
+        "#system_torch# ; #engine# == \"transformers\"",
+        "#system_torchaudio# ; #engine# == \"transformers\"",
+        "#system_numpy# ; #engine# == \"transformers\""
+      ]
+    }
+  }
+]
