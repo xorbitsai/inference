@@ -731,7 +731,7 @@ def _isolated_hub(tmp_path, monkeypatch):
     # llama.cpp is listed for a registration only if xllamacpp is installed;
     # these tests build the engine object but never load it.
     monkeypatch.setattr(XllamaCppModel, "check_lib", classmethod(lambda cls: True))
-    hub = SimpleNamespace(downloads=[], shipped={}, interrupted=set())
+    hub = SimpleNamespace(downloads=[], filenames=[], shipped={}, interrupted=set())
 
     def download(repo_id, revision, local_dir, files):
         hub.downloads.append((repo_id, revision))
@@ -749,6 +749,9 @@ def _isolated_hub(tmp_path, monkeypatch):
         return download(repo_id, revision, local_dir, files)
 
     def file_download(repo_id, name, revision, local_dir):
+        hub.filenames.append(name)
+        if os.path.isabs(name):
+            raise ValueError(f"Expected a repository-relative filename, got {name!r}")
         root = download(repo_id, revision, local_dir, {name: f"{repo_id}@{revision}"})
         return os.path.join(root, name)
 
@@ -1299,6 +1302,8 @@ def test_gguf_cache_hit_requires_one_declared_source_for_weights_and_projector(
     # Both repositories remain declared, but their files cannot be used together.
     with pytest.raises(ValueError, match="different sources"):
         _launch_gguf("my-llm", "modelscope", multimodal_projector="mmproj.gguf")
+    local = os.path.realpath(os.path.join(cache_dir, "mmproj.gguf"))
+    assert _launch_gguf("my-llm", "modelscope", multimodal_projector=local) == cache_dir
     assert fake_hub.downloads == [
         ("org/model-a", None),
         ("org/model-a", None),
@@ -1308,6 +1313,90 @@ def test_gguf_cache_hit_requires_one_declared_source_for_weights_and_projector(
     assert _readme(cache_dir, "mmproj.gguf") == "org/model-a@None"
     with open(record_path, "rb") as fd:
         assert fd.read() == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hub", ["huggingface", "modelscope"])
+@pytest.mark.parametrize("size", ["0_8", 397], ids=["single", "split"])
+async def test_cold_gguf_launch_downloads_only_hub_files(
+    fake_hub, monkeypatch, tmp_path, hub, size
+):
+    import httpx
+    from fastapi import FastAPI
+
+    from .... import constants
+    from ....api.restful_api import RESTfulAPI
+    from ...core import create_model_instance
+    from .. import llm_family
+    from ..llama_cpp.core import XllamaCppModel
+
+    monkeypatch.setattr(
+        llm_family, "check_engine_by_spec_parameters", lambda *args: XllamaCppModel
+    )
+
+    async def launch_in_process(**kwargs):
+        model = create_model_instance(**kwargs)
+        assert model._llamacpp_model_config["multimodal_projector"] == projector
+        return model.model_uid
+
+    api = RESTfulAPI.__new__(RESTfulAPI)
+    api._supervisor_ref = SimpleNamespace(launch_builtin_model=launch_in_process)
+    api._uid_to_model_name = {}
+    app = FastAPI()
+    app.add_api_route("/v1/models", api.launch_model, methods=["POST"])
+
+    weights = ["Qwen3.5-0.8B-Q4_K_M.gguf"]
+    if size == 397:
+        stem = "Q4_K_M/Qwen3.5-397B-A17B-Q4_K_M"
+        weights = [f"{stem}-{i:05d}-of-00006.gguf" for i in range(1, 7)]
+    local = tmp_path / "mmproj-BF16.gguf"
+    local.touch()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        for uid, projector, expected in (
+            ("relative", local.name, [*weights, local.name]),
+            ("absolute", str(local), weights),
+        ):
+            monkeypatch.setattr(constants, "XINFERENCE_CACHE_DIR", str(tmp_path / uid))
+            fake_hub.filenames.clear()
+            response = await client.post(
+                "/v1/models",
+                json={
+                    "model_uid": uid,
+                    "model_name": "qwen3.5",
+                    "model_engine": "llama.cpp",
+                    "model_size_in_billions": size,
+                    "model_format": "ggufv2",
+                    "quantization": "Q4_K_M",
+                    "download_hub": hub,
+                    "enable_virtual_env": False,
+                    "multimodal_projector": projector,
+                },
+            )
+            assert fake_hub.filenames == expected, response.text
+            assert response.status_code == 200, response.text
+
+
+def test_gguf_top_up_drops_stale_records_for_external_projectors(fake_hub, tmp_path):
+    import json
+
+    _register_gguf("my-llm", GGUF_A, GGUF_B)
+    cache_dir = _launch_gguf("my-llm", "huggingface")
+    manager = _gguf_manager("my-llm")
+    projector = tmp_path / "local-mmproj.gguf"
+    os.link(os.path.realpath(os.path.join(cache_dir, "a.gguf")), projector)
+    stale_key = os.path.relpath(projector, cache_dir).replace(os.sep, "/")
+    source_a = _source("huggingface", "org/model-a")
+    source_b = _source("modelscope", "org-ms/model-b")
+    # A stale outside-cache key now aliases a weight from a different source.
+    manager._record_source({"a.gguf": source_a, stale_key: source_b})
+
+    assert _launch_gguf("my-llm", "huggingface") == cache_dir
+    missing = tmp_path / "missing-mmproj.gguf"
+    _launch_gguf("my-llm", "modelscope", multimodal_projector=str(missing))
+    with open(manager._source_record_path(), encoding="utf-8") as fd:
+        assert json.load(fd) == {"a.gguf": source_a, "b.gguf": source_b}
 
 
 def test_split_gguf_cache_hit_requires_one_declared_source_for_all_shards(fake_hub):
