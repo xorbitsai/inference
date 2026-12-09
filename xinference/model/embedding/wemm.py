@@ -14,6 +14,7 @@
 
 from typing import Any, Dict, List, Union
 
+from ...core.exceptions import InvalidModelRequestError
 from .multimodal import (
     EmbeddingInput,
     ensure_qwen_video_reader,
@@ -41,4 +42,9 @@ def normalize_wemm_messages(
 
 
 def normalize_wemm_inputs(inputs: WeMMInput) -> List[List[Dict[str, Any]]]:
-    return normalize_embedding_inputs(inputs, model_name="WeMM-Embedding")
+    try:
+        return normalize_embedding_inputs(inputs, model_name="WeMM-Embedding")
+    except (TypeError, ValueError) as exc:
+        # A malformed input is the caller's error. Answer it alone with 400
+        # instead of failing every request batched with it.
+        raise InvalidModelRequestError(str(exc)) from exc
