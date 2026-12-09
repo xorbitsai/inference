@@ -393,8 +393,9 @@ def _wrapped_parameter_boundary(text, start, boundary, dsml, probe):
             return False, 0, False
         completed_invoke = reliable and not text[position:close].strip()
         position = close + len(invoke_close)
-        while position < boundary and text[position].isspace():
-            position += 1
+        whitespace = _INVOKE_HEAD_SPACE.match(text, position, boundary)
+        assert whitespace is not None
+        position = whitespace.end()
     return False, 0, completed_invoke
 
 
@@ -501,8 +502,9 @@ def scan_bare_invoke(
     )
     while True:
         if not search_from:
-            while position < len(text) and text[position].isspace():
-                position += 1
+            whitespace = _INVOKE_HEAD_SPACE.match(text, position)
+            assert whitespace is not None
+            position = whitespace.end()
             closing = _BARE_END.match(text, position)
             if closing:
                 return closing.end(), parameters, None
@@ -689,8 +691,9 @@ def scan_bare_invoke(
                     nested_dsml = opener[0].startswith(_DSML)
                     nested_invoke, _, _, _, nested_start = _TAGS[nested_dsml]
                     after_opener = opener.end()
-                    while after_opener < len(text) and text[after_opener].isspace():
-                        after_opener += 1
+                    whitespace = _INVOKE_HEAD_SPACE.match(text, after_opener)
+                    assert whitespace is not None
+                    after_opener = whitespace.end()
                     if nested_invoke.match(text, after_opener):
                         inside, _, _ = _wrapped_parameter_boundary(
                             text, following, opener.start(), dsml, 0

@@ -12,7 +12,7 @@ from .abstract_tool_parser import (
     request_tool_state_var,
     request_tools_var,
 )
-from .argument_stream import ArgumentStart, dsml_argument_start, requested_tool
+from .argument_stream import ArgumentStart, dsml_argument_start
 from .invoke_scan import (
     BARE_HEAD,
     BARE_WRAPPER_OPEN,
@@ -107,6 +107,8 @@ class DeepseekV4ToolParser(ToolParser):
     _WRAPPER_VIEW_PROGRESS = "v4-wrapper-view"
     _bare_markers = ("<invoke", "<｜DSML｜invoke")
     _bare_start = re.compile(r"<(?:｜DSML｜)?(?:invoke(?=\s|$)|tool_calls>)")
+    _thematic_pattern = r"(?P<rule> {0,3}(?P<mark>[-*_])(?:[ \t]*(?P=mark))*[ \t]*)"
+    _thematic_rule = re.compile(_thematic_pattern)
     _list_marker = re.compile(r"(?:[-+*]|[0-9]{1,9}[.)])(?=[ \t\r]|$)")
     _tail = re.compile(r"(?:\s*</(?:｜DSML｜)?(?:parameter|invoke|tool_calls)>)+")
     _tail_markers = tuple(
@@ -130,15 +132,20 @@ class DeepseekV4ToolParser(ToolParser):
             )
         )
 
-    def _is_string_parameter(self, function_name, parameter_name):
+    @staticmethod
+    def _tool_schema(name):
         for tool in request_tools_var.get() or ():
-            function = tool.get("function", tool)
-            if isinstance(function, dict) and function.get("name") == function_name:
-                schema = function.get("parameters") or {}
-                return self._schema_includes_string(
-                    (schema.get("properties") or {}).get(parameter_name)
-                )
-        return False
+            function = tool.get("function", tool) if isinstance(tool, dict) else None
+            if isinstance(function, dict) and function.get("name") == name:
+                schema = function.get("parameters")
+                return schema if isinstance(schema, dict) else {}
+        return None
+
+    def _schema_parameter_is_string(self, schema, parameter_name):
+        properties = schema.get("properties")
+        return isinstance(properties, dict) and self._schema_includes_string(
+            properties.get(parameter_name)
+        )
 
     @staticmethod
     def _finite_number(value):
@@ -147,11 +154,11 @@ class DeepseekV4ToolParser(ToolParser):
             raise ValueError("Non-finite JSON number")
         return number
 
-    def _bare_arguments(self, name, parameters):
+    def _bare_arguments(self, schema, parameters):
         arguments = {}
         for key, kind, value in parameters:
             if kind != "true" and not (
-                kind is None and self._is_string_parameter(name, key)
+                kind is None and self._schema_parameter_is_string(schema, key)
             ):
                 try:
                     value = json.loads(
@@ -162,22 +169,17 @@ class DeepseekV4ToolParser(ToolParser):
                 except ValueError:
                     pass
             arguments[key] = value
-        for tool in request_tools_var.get() or ():
-            function = tool.get("function", tool) if isinstance(tool, dict) else None
-            if not isinstance(function, dict) or function.get("name") != name:
-                continue
-            schema = function.get("parameters")
-            required = schema.get("required", ()) if isinstance(schema, dict) else ()
-            if isinstance(required, list) and any(
-                not isinstance(key, str) or key not in arguments for key in required
-            ):
-                return None
-            return arguments
-        return None
+        required = schema.get("required", ())
+        if isinstance(required, list) and any(
+            not isinstance(key, str) or key not in arguments for key in required
+        ):
+            return None
+        return arguments
 
     def _bare_content(self, state, delta, final=False, at_wrapper_boundary=False):
         text = state.pop("pending", "") + delta
         checkpoint = state.pop("bare_checkpoint", None)
+        saved_schema = state.pop("bare_schema", None)
         events = []
         pos = 0
 
@@ -194,17 +196,82 @@ class DeepseekV4ToolParser(ToolParser):
                 state.pop("fence")
             return levels[-1] if levels else 0
 
+        def scan_inline_code(fragment):
+            run = state.get("backtick_run", 0)
+            delimiter = state.get("inline_code", 0)
+            escaped = state.get("inline_escape", False)
+            if (
+                not run
+                and not escaped
+                and chr(96) not in fragment
+                and chr(92) not in fragment
+            ):
+                return
+            for char in fragment:
+                if char == chr(96) and (run or delimiter or not escaped):
+                    run += 1
+                    escaped = False
+                    continue
+                if run:
+                    if not delimiter:
+                        delimiter = run
+                    elif run == delimiter:
+                        delimiter = 0
+                    run = 0
+                escaped = not delimiter and char == chr(92) and not escaped
+            state.update(backtick_run=run, inline_code=delimiter, inline_escape=escaped)
+
+        def scan_thematic_line(line):
+            prefix = state.get("thematic_prefix", "")
+            if prefix is None:
+                return
+            candidate = prefix + line.rstrip("\r")
+            rule = self._thematic_rule.fullmatch(candidate)
+            if rule:
+                if "thematic_lists" not in state:
+                    state["thematic_lists"] = state.get("list_indents", ())
+                mark = rule["mark"]
+                state["thematic_prefix"] = mark * min(3, candidate.count(mark))
+            elif len(candidate) <= 3 and not candidate.strip(" "):
+                state["thematic_prefix"] = candidate
+            else:
+                state["thematic_prefix"] = None
+
         def prose(value):
             if not value:
                 return
             for index, line in enumerate(value.split("\n")):
                 if index:
+                    thematic = state.pop("thematic_prefix", None)
+                    previous_lists = state.pop("thematic_lists", ())
+                    thematic_line = (
+                        thematic is not None
+                        and len(thematic) == 3
+                        and thematic[0] in "-*_"
+                    )
+                    heading_prefix = state.pop("heading_prefix", None)
+                    heading_line = state.pop("heading_line", False)
+                    if (
+                        heading_line
+                        or thematic_line
+                        or (
+                            heading_prefix
+                            and re.fullmatch(r" {0,3}#{1,6}\r?", heading_prefix)
+                        )
+                        or state.get("line", "") == ""
+                    ):
+                        state.update(backtick_run=0, inline_code=0, inline_escape=False)
+                    else:
+                        scan_inline_code("\n")
                     candidate = state.pop("fence_candidate", None)
                     if candidate is not None:
                         marker, count, whitespace, valid_info, base = candidate
                         fence = state.get("fence")
                         if fence is None and count >= 3 and valid_info:
                             state["fence"] = (marker, count, base)
+                            state.update(
+                                backtick_run=0, inline_code=0, inline_escape=False
+                            )
                         elif (
                             fence is not None
                             and marker == fence[0]
@@ -215,7 +282,9 @@ class DeepseekV4ToolParser(ToolParser):
                     # A marker-only item ends if another blank line follows.
                     state.pop("pending_list_indent", None)
                     pending_marker = state.pop("list_prefix", "").rstrip(" \t\r")
-                    if self._list_marker.fullmatch(pending_marker):
+                    if thematic_line:
+                        state["list_indents"] = previous_lists
+                    elif self._list_marker.fullmatch(pending_marker):
                         # Confirm this indentation only on the immediately
                         # following content line.
                         state["pending_list_indent"] = (
@@ -224,6 +293,25 @@ class DeepseekV4ToolParser(ToolParser):
                     state["line"] = ""
                     state["indent"] = 0
 
+                if not state.get("fence"):
+                    scan_thematic_line(line)
+                    heading_prefix = state.get("heading_prefix", "")
+                    if heading_prefix is not None:
+                        # The longest valid heading prefix is three spaces,
+                        # six hashes and a separator. No heading text is held.
+                        prefix = (heading_prefix + line[:10])[:10]
+                        if re.match(r" {0,3}#{1,6}[ \t]", prefix):
+                            state["heading_line"] = True
+                            state.update(
+                                backtick_run=0, inline_code=0, inline_escape=False
+                            )
+                            state["heading_prefix"] = None
+                        elif re.fullmatch(r" {0,3}(?:#{1,6}\r?)?", prefix):
+                            state["heading_prefix"] = prefix
+                        else:
+                            state["heading_prefix"] = None
+                    if not state.get("heading_line"):
+                        scan_inline_code(line)
                 candidate = state.get("fence_candidate")
                 if candidate is None:
                     pending_list = state.pop("list_prefix", "")
@@ -244,6 +332,9 @@ class DeepseekV4ToolParser(ToolParser):
                     state["line"] = None
                     if indent - base > 3:
                         continue
+                    new_list_paragraph = False
+                    ordered_lists = state.get("ordered_lists", ())
+                    found_list_marker = False
                     while (
                         state.get("fence") is None
                         and indent - base <= 3
@@ -271,10 +362,35 @@ class DeepseekV4ToolParser(ToolParser):
                         base = (
                             indent + len(marker[0]) + (padding if padding <= 4 else 1)
                         )
+                        item_marker = marker[0]
+                        ordered = item_marker[-1] in ".)"
+                        continues_ordered = any(
+                            column == indent and delimiter == item_marker[-1]
+                            for column, delimiter, _ in ordered_lists
+                        )
+                        interrupts = (
+                            item_marker in ("-", "+", "*", "1.", "1)")
+                            or continues_ordered
+                        )
+                        new_list_paragraph = new_list_paragraph or interrupts
+                        found_list_marker = True
+                        ordered_lists = tuple(
+                            entry for entry in ordered_lists if entry[0] < indent
+                        )
+                        if ordered and (interrupts or not state.get("inline_code")):
+                            ordered_lists += ((indent, item_marker[-1], base),)
                         state["list_indents"] += (base,)
                         indent += width
                         state["indent"] = indent
                         line = content
+                    if not found_list_marker and line:
+                        ordered_lists = tuple(
+                            entry for entry in ordered_lists if indent >= entry[2]
+                        )
+                    state["ordered_lists"] = ordered_lists
+                    if new_list_paragraph:
+                        state.update(backtick_run=0, inline_code=0, inline_escape=False)
+                        scan_inline_code(line)
                     if not line or indent - base > 3 or line[0] not in ("`", "~"):
                         continue
                     candidate = (line[0], 0, None, True, base)
@@ -339,6 +455,93 @@ class DeepseekV4ToolParser(ToolParser):
             indented_code = (
                 state.get("line", "") == "" and indent - list_base(indent) >= 4
             )
+            inline_code = state.get("inline_code", 0)
+            if inline_code and not state.get("fence") and not indented_code:
+                # An unmatched delimiter is ordinary prose. Wait until a
+                # complete matching run is visible before suppressing a call.
+                scanned = state.pop("inline_probe", 0)
+                probe = pos + max(0, scanned - inline_code - 1)
+                # A fence starts a new block. A still-growing fence line
+                # may gain an invalid info string, so wait for its newline.
+                # A bullet or an ordered item starting at 1 can interrupt
+                # a paragraph. Further list markers may nest the fence.
+                fence_prefix = (
+                    r"\n {0,3}(?:(?:[-+*]|1[.)])[ \t]{1,4}"
+                    r"(?:(?:[-+*]|[0-9]{1,9}[.)])[ \t]{1,4})*)?"
+                )
+                fence_pattern = (
+                    fence_prefix
+                    + r"(?:~{3,}[^\r\n]*|`{3,}[^`\r\n]*)(?P<fence_end>\r?\n|\r?\Z)|"
+                )
+                if not final:
+                    fence_pattern += (
+                        fence_prefix
+                        + r"(?P<partial_fence>~{1,2}|`{1,2}|(?:[-+*]|[0-9]{1,9}[.)]?)[ \t]{0,4}|)\Z|"
+                    )
+                ordered_items = "".join(
+                    rf"|\n {{{column}}}[0-9]{{1,9}}{re.escape(delimiter)}"
+                    r"[ \t]+(?=[^ \t\r\n])"
+                    for column, delimiter, content_indent in state.get(
+                        "ordered_lists", ()
+                    )
+                    if indent >= content_indent
+                )
+                boundary_pattern = re.compile(
+                    fence_pattern
+                    + rf"(?P<ticks>(?<!{chr(96)}){chr(96)}{{{inline_code}}}(?!{chr(96)}))"
+                    r"|(?P<list_item>\n {0,3}(?:[-+*]|1[.)])[ \t]+(?=[^ \t\r\n])"
+                    + ordered_items
+                    + ")"
+                    + r"|\n[ \t\r]*(?P<blank>\n|\Z)"
+                    r"|\n {0,3}#{1,6}(?:(?P<heading>[ \t]|\r?\n)|(?P<partial_heading>\r?\Z))"
+                    rf"|\n{self._thematic_pattern}(?=\r?\n|\r?\Z)"
+                )
+                matching = boundary_pattern.search(text, probe)
+                while (
+                    matching
+                    and matching["rule"]
+                    and matching["rule"].count(matching["mark"]) < 3
+                    and text.startswith(("\n", "\r\n"), matching.end())
+                ):
+                    matching = boundary_pattern.search(text, matching.end())
+                if (
+                    matching
+                    and matching["ticks"]
+                    and (final or matching.end() < len(text))
+                ):
+                    prose(start[0])
+                    pos = start.end()
+                    continue
+                paragraph_ended = matching is not None and (
+                    matching["blank"] == "\n"
+                    or matching["heading"] is not None
+                    or matching["list_item"] is not None
+                    or (
+                        matching["fence_end"] is not None
+                        and (final or matching["fence_end"].endswith("\n"))
+                    )
+                    or (
+                        matching["rule"] is not None
+                        and matching["rule"].count(matching["mark"]) >= 3
+                        and (final or text.startswith(("\n", "\r\n"), matching.end()))
+                    )
+                )
+                if not final and not paragraph_ended:
+                    # Keep the first newline of a partial paragraph boundary.
+                    state["inline_probe"] = (
+                        matching.start() - pos
+                        if matching
+                        and (
+                            matching["blank"] == ""
+                            or matching["partial_heading"] is not None
+                            or matching["rule"] is not None
+                            or matching["fence_end"] is not None
+                            or matching.groupdict().get("partial_fence") is not None
+                        )
+                        else len(text) - pos
+                    )
+                    break
+                state["inline_code"] = 0
             if start[0].endswith("tool_calls>") and not state.get("fence"):
                 following = text[start.end() :].lstrip()
                 if any(
@@ -368,7 +571,10 @@ class DeepseekV4ToolParser(ToolParser):
                 prose(text[pos : start.end()])
                 pos = start.end()
                 continue
-            if not requested_tool(head[1]):
+            schema = (
+                saved_schema if checkpoint is not None else self._tool_schema(head[1])
+            )
+            if schema is None:
                 prose(text[pos : head.end()])
                 pos = head.end()
                 continue
@@ -378,13 +584,16 @@ class DeepseekV4ToolParser(ToolParser):
                 checkpoint,
                 final,
                 at_wrapper_boundary,
-                is_string_parameter=self._is_string_parameter,
+                is_string_parameter=lambda _, key: self._schema_parameter_is_string(
+                    schema, key
+                ),
             )
             checkpoint = None
             if resume is not None:
                 # The next delta starts with the held candidate, so keep
                 # its offsets relative to the start of that candidate.
                 position, saved, search_from, json_state, wrapper_probe = resume
+                state["bare_schema"] = schema
                 state["bare_checkpoint"] = (
                     position - pos,
                     saved,
@@ -397,7 +606,7 @@ class DeepseekV4ToolParser(ToolParser):
                 prose(text[pos:end])
                 pos = end
                 continue
-            args = self._bare_arguments(head[1], parameters)
+            args = self._bare_arguments(schema, parameters)
             if args is None:
                 prose(text[pos:end])
             else:
@@ -576,12 +785,15 @@ class DeepseekV4ToolParser(ToolParser):
                     candidate = state["pending"] + text[offset:]
                     bare_head = BARE_HEAD.match(candidate)
                     assert bare_head is not None
+                    bare_schema = state["bare_schema"]
                     _, parameters, _ = scan_bare_invoke(
                         candidate,
                         bare_head,
                         state["bare_checkpoint"],
                         final=finished,
-                        is_string_parameter=self._is_string_parameter,
+                        is_string_parameter=lambda _, key: self._schema_parameter_is_string(
+                            bare_schema, key
+                        ),
                     )
                     if parameters is not None:
                         literal = True

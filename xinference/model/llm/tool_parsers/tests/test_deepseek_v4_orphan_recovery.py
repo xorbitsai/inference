@@ -330,7 +330,10 @@ def test_wrapped_boundary_check_does_not_revisit_completed_wrappers(
             "deepseek-v4", chunks(WRAPPED * 100, (8,)), tools=TOOLS
         )
         assert content == ""
-        assert _valid_calls(calls) == [("write", {"code": "wrapped"})] * 100
+        assert len(calls) == 100
+        assert [(name, json.loads(args)) for name, args in calls] == [
+            ("write", {"code": "wrapped"})
+        ] * 100
     assert len(scanned) == len(set(scanned)) == 99
 
 
@@ -1225,3 +1228,186 @@ def test_wrapped_parameter_literal_does_not_steal_closer(sizes, dsml, with_param
         value = value.replace("｜DSML｜", "")
         wrapper = wrapper.replace("｜DSML｜", "")
     test_orphan_chat_boundaries(sizes, prefix + wrapper, prefix, [value])
+
+
+@pytest.mark.parametrize("sizes", [(1,), (7,), (1024,), (3, 11, 1, 36)])
+@pytest.mark.parametrize("width", [1, 2])
+@pytest.mark.parametrize("with_call", [False, True])
+def test_multiline_inline_code_keeps_bare_example_as_content(sizes, width, with_call):
+    delimiter = chr(96) * width
+    content = "Example: " + delimiter + "\n" + BARE + "\n" + delimiter + "\n"
+    test_orphan_chat_boundaries(
+        sizes,
+        content + (BARE if with_call else ""),
+        content,
+        ["404"] if with_call else [],
+    )
+
+
+@pytest.mark.parametrize("sizes", [(1,), (7,), (1024,), (3, 11, 1, 36)])
+@pytest.mark.parametrize("separator", ["\n\n", "\n \t\n", "\r\n \t\r\n"])
+def test_inline_code_delimiters_do_not_pair_across_blank_line(sizes, separator):
+    tick = chr(96)
+    prefix = "Example: " + tick + "\n"
+    suffix = separator + tick + "\n"
+    test_orphan_chat_boundaries(sizes, prefix + BARE + suffix, prefix + suffix, ["404"])
+
+
+@pytest.mark.parametrize("sizes", [(1,), (7,), (1024,), (3, 11, 1, 36)])
+@pytest.mark.parametrize("heading", ["# New section", "   ######\tSection", "##"])
+def test_inline_code_delimiters_do_not_pair_across_atx_heading(sizes, heading):
+    tick = chr(96)
+    prefix = "Example: " + tick + "\n"
+    suffix = "\n" + heading + "\n" + tick + "\n"
+    test_orphan_chat_boundaries(sizes, prefix + BARE + suffix, prefix + suffix, ["404"])
+
+
+@pytest.mark.parametrize("sizes", [(1,), (7,), (1024,)])
+@pytest.mark.parametrize(
+    "line", ["#not a heading", "####### too many", "    # indented"]
+)
+def test_heading_like_prose_does_not_break_inline_code_span(sizes, line):
+    tick = chr(96)
+    text = "Example: " + tick + "\n" + BARE + "\n" + line + "\n" + tick + "\n"
+    test_orphan_chat_boundaries(sizes, text, text, [])
+
+
+@pytest.mark.parametrize("sizes", [(1,), (7,), (1024,), (3, 11, 1, 36)])
+@pytest.mark.parametrize(
+    "heading",
+    ["# New section", "   ######\tSection", "##", "# heading with " + chr(96)],
+)
+def test_preceding_atx_heading_resets_inline_code_context(sizes, heading):
+    tick = chr(96)
+    prefix = "Example: " + tick + "\n" + heading + "\n"
+    suffix = "\n" + tick + "\n"
+    test_orphan_chat_boundaries(sizes, prefix + BARE + suffix, prefix + suffix, ["404"])
+
+
+@pytest.mark.parametrize("sizes", [(1,), (7,), (1024,)])
+def test_preceding_heading_like_prose_keeps_inline_code_context(sizes):
+    tick = chr(96)
+    text = "Example: " + tick + "\n#not a heading\n" + BARE + "\n" + tick + "\n"
+    test_orphan_chat_boundaries(sizes, text, text, [])
+
+
+@pytest.mark.parametrize("sizes", [(1,), (7,), (1024,), (3, 11, 1, 36)])
+@pytest.mark.parametrize("rule", ["***", "  * * * ", "---", "___", "- \t- -"])
+@pytest.mark.parametrize("before", [False, True])
+def test_thematic_break_stops_inline_delimiter_pairing(sizes, rule, before):
+    tick = chr(96)
+    prefix = "Example: " + tick + "\n"
+    suffix = "\n" + tick + "\n"
+    if before:
+        prefix += rule + "\n"
+    else:
+        suffix = "\n" + rule + suffix
+    test_orphan_chat_boundaries(sizes, prefix + BARE + suffix, prefix + suffix, ["404"])
+
+
+@pytest.mark.parametrize("sizes", [(1,), (7,), (1024,)])
+@pytest.mark.parametrize("line", ["**", "*- *", "*** examples", "    ***"])
+def test_thematic_like_prose_keeps_inline_code_span(sizes, line):
+    tick = chr(96)
+    text = "Example: " + tick + "\n" + BARE + "\n" + line + "\n" + tick + "\n"
+    test_orphan_chat_boundaries(sizes, text, text, [])
+
+
+@pytest.mark.parametrize("sizes", [(1,), (7,), (1024,), (3, 11, 1, 36)])
+@pytest.mark.parametrize("fence", [chr(96) * 3, "~~~"])
+@pytest.mark.parametrize("separator", ["\n", "\r\n"])
+def test_inline_delimiter_does_not_pair_inside_later_fence(sizes, fence, separator):
+    tick = chr(96)
+    prefix = "Example: " + tick + separator
+    suffix = separator.join(("", " " + fence + "text", tick, BARE, fence, ""))
+    test_orphan_chat_boundaries(sizes, prefix + BARE + suffix, prefix + suffix, ["404"])
+
+
+@pytest.mark.parametrize("sizes", [(1,), (7,), (1024,)])
+def test_invalid_backtick_fence_info_does_not_end_inline_span(sizes):
+    tick = chr(96)
+    text = "Example: " + tick + "\n" + BARE + "\n" + tick * 3 + "bad" + tick + "\n"
+    test_orphan_chat_boundaries(sizes, text, text, [])
+
+
+@pytest.mark.parametrize("sizes", [(1,), (7,), (1024,), (3, 11, 1, 36)])
+@pytest.mark.parametrize("marker", ["- ", "1. ", "- + "])
+@pytest.mark.parametrize("fence", ["~~~", chr(96) * 3])
+def test_inline_delimiter_does_not_pair_inside_later_list_fence(sizes, marker, fence):
+    tick = chr(96)
+    indent = " " * len(marker)
+    prefix = "Example: " + tick + "\n"
+    suffix = "\n".join(
+        ("", marker + fence + "text", indent + tick, indent + BARE, indent + fence, "")
+    )
+    test_orphan_chat_boundaries(sizes, prefix + BARE + suffix, prefix + suffix, ["404"])
+
+
+@pytest.mark.parametrize("sizes", [(1,), (7,), (1024,)])
+def test_later_ordered_list_marker_other_than_one_does_not_interrupt_span(sizes):
+    tick = chr(96)
+    text = "Example: " + tick + "\n" + BARE + "\n2. ~~~text\n   " + tick + "\n"
+    test_orphan_chat_boundaries(sizes, text, text, [])
+
+
+@pytest.mark.parametrize("sizes", [(1,), (7,), (1024,), (3, 11, 1, 36)])
+@pytest.mark.parametrize(
+    "items", [("- outer", "  - inner"), ("1. outer", "   - inner")]
+)
+@pytest.mark.parametrize("fence", ["~~~", chr(96) * 3])
+def test_inline_delimiter_does_not_reach_separate_nested_list_fence(
+    sizes, items, fence
+):
+    tick = chr(96)
+    indent = " " * (len(items[1]) - len(items[1].lstrip()) + 2)
+    prefix = "Example: " + tick + "\n"
+    suffix = "\n".join(
+        (
+            "",
+            *items,
+            indent + fence + "text",
+            indent + tick,
+            indent + BARE,
+            indent + fence,
+            "",
+        )
+    )
+    test_orphan_chat_boundaries(sizes, prefix + BARE + suffix, prefix + suffix, ["404"])
+
+
+@pytest.mark.parametrize("sizes", [(1,), (7,), (1024,)])
+@pytest.mark.parametrize("marker", ["-", "1. ", "2. text"])
+def test_noninterrupting_list_line_does_not_break_inline_span(sizes, marker):
+    tick = chr(96)
+    text = "Example: " + tick + "\n" + BARE + "\n" + marker + "\n" + tick + "\n"
+    test_orphan_chat_boundaries(sizes, text, text, [])
+
+
+@pytest.mark.parametrize("sizes", [(1,), (7,), (1024,), (3, 11, 1, 36)])
+@pytest.mark.parametrize("marker", ["- ", "1. ", "- + "])
+@pytest.mark.parametrize("own_inline", [True, False])
+def test_entering_list_starts_new_inline_code_context(sizes, marker, own_inline):
+    tick = chr(96)
+    indent = " " * len(marker)
+    prefix = "Example: " + tick + "\n" + marker + "item"
+    prefix += (" " + tick if own_inline else "") + "\n" + indent
+    suffix = "\n" + indent + tick + "\n"
+    text = prefix + BARE + suffix
+    test_orphan_chat_boundaries(
+        sizes,
+        text,
+        text if own_inline else prefix + suffix,
+        [] if own_inline else ["404"],
+    )
+
+
+@pytest.mark.parametrize("sizes", [(1,), (7,), (1024,), (3, 11, 1, 36)])
+@pytest.mark.parametrize("delimiter", [".", ")"])
+@pytest.mark.parametrize("before", [True, False])
+def test_ordered_list_siblings_have_separate_inline_context(sizes, delimiter, before):
+    tick = chr(96)
+    first = f"1{delimiter} item " + tick + "\n"
+    second = f"2{delimiter} item\n"
+    prefix = first + (second if before else "") + "   "
+    suffix = "\n" + ("" if before else second) + "   " + tick + "\n"
+    test_orphan_chat_boundaries(sizes, prefix + BARE + suffix, prefix + suffix, ["404"])
