@@ -223,6 +223,19 @@ _MULTIMODAL_PREFLIGHT_DIAGNOSTIC_CODES = frozenset(
 _ENGINE_ERROR_TYPE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]{0,127}$")
 
 
+def _check_image_response_format(response_format: Optional[str]) -> None:
+    """Reject an image response_format before the model is asked to generate.
+
+    Every image backend returns its result through ``handle_image_result``,
+    which accepts only these two values. Checked there, a bad value is found
+    after a full generation and answered with 500.
+    """
+    if response_format not in ("url", "b64_json"):
+        raise HTTPException(
+            status_code=400, detail="response_format must be 'url' or 'b64_json'"
+        )
+
+
 def _parse_kwargs(kwargs: Optional[str]) -> Dict[str, Any]:
     if kwargs is None:
         return {}
@@ -5242,6 +5255,7 @@ class RESTfulAPI(CancelMixin):
         self._set_trace_model(model_uid)
         self._set_trace_model_type("image")
         self._check_model_access(request, model_uid, "image")
+        _check_image_response_format(body.response_format)
         kwargs = _parse_kwargs(body.kwargs or None)
         model = await require_model(
             self._get_supervisor_ref, model_uid, self._report_error_event
@@ -5439,6 +5453,7 @@ class RESTfulAPI(CancelMixin):
         self._set_trace_model(model_uid)
         self._set_trace_model_type("image")
         self._check_model_access(request, model_uid, "image")
+        _check_image_response_format(response_format)
         parsed_kwargs = _parse_kwargs(kwargs)
         model_ref = await require_model(
             self._get_supervisor_ref, model_uid, self._report_error_event
@@ -5502,6 +5517,7 @@ class RESTfulAPI(CancelMixin):
         self._set_trace_model(model_uid)
         self._set_trace_model_type("image")
         self._check_model_access(request, model_uid, "image")
+        _check_image_response_format(response_format)
         parsed_kwargs = _parse_kwargs(kwargs)
         model_ref = await require_model(
             self._get_supervisor_ref, model_uid, self._report_error_event
@@ -5767,10 +5783,7 @@ class RESTfulAPI(CancelMixin):
                 status_code=400, detail="At least one image file is required"
             )
 
-        if response_format not in ("url", "b64_json"):
-            raise HTTPException(
-                status_code=400, detail="response_format must be 'url' or 'b64_json'"
-            )
+        _check_image_response_format(response_format)
         parsed_kwargs = _parse_kwargs(kwargs)
 
         # Resolve model when the caller didn't specify one.

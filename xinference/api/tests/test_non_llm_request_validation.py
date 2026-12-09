@@ -1164,6 +1164,33 @@ async def test_minimax_sglang_rejects_output_format_before_generation(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path,files,response_format",
+    [
+        ("/v1/images/generations", (), "png"),
+        ("/v1/images/generations", (), None),
+        ("/v1/images/variations", ("image",), "png"),
+        ("/v1/images/inpainting", ("image", "mask_image"), "png"),
+    ],
+)
+async def test_unsupported_image_response_format_is_rejected_before_generation(
+    api_client, path, files, response_format
+):
+    # Every image backend formats its result with handle_image_result, which
+    # accepts only url and b64_json; checked there, a full generation ran
+    # first and the request then failed with 500.
+    body = {"model": "test", "prompt": "a fox", "response_format": response_format}
+    async with api_client.client as client:
+        if files:
+            response = await client.post(path, data=body, files=_uploads(files))
+        else:
+            response = await client.post(path, json=body)
+    _assert_client_error(response, api_client)
+    assert response.json() == {"detail": "response_format must be 'url' or 'b64_json'"}
+    api_client.require_model.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stream", ("false", "true"))
 async def test_minimax_sglang_rejects_masked_edits_before_generation(
     api_client, minimax_sglang_generator, stream
