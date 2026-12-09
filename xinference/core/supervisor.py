@@ -317,6 +317,10 @@ class InitialModelLaunch:
 # poll; a ``drained`` replica must be deleted within the second lease.
 MANUAL_DRAIN_POLL_LEASE = 30.0
 MANUAL_DRAIN_DELETE_LEASE = 300.0
+# Each drain check renews the target's KV lease fence. It must outlast the
+# delete lease, so that peers cannot lease the target between drained and
+# its termination.
+MANUAL_DRAIN_CACHE_FENCE = MANUAL_DRAIN_DELETE_LEASE + MANUAL_DRAIN_POLL_LEASE
 
 
 @dataclass
@@ -7551,7 +7555,34 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         self._set_manual_drain_lease(drain, None)
         if drain.status not in ("cancelled", "succeeded"):
             drain.status = status
+            if status == "cancelled":
+                self._lift_manual_drain_cache_fence(drain)
         self._release_manual_drain_hold(drain)
+
+    def _lift_manual_drain_cache_fence(self, drain: ManualReplicaDrain) -> None:
+        """Let peers lease the target's KV cache again; the fence also expires."""
+        target = drain.replicas.get(drain.replica_id)
+        if target is None:
+            return
+
+        async def lift() -> None:
+            try:
+                await target.fence_peer_cache_leases(0)
+            except Exception:
+                logger.debug(
+                    "Could not lift the KV lease fence of replica %s",
+                    drain.replica_id,
+                    exc_info=True,
+                )
+
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        tasks = self.__dict__.setdefault("_manual_drain_fence_tasks", set())
+        task = loop.create_task(lift())
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
 
     def _release_manual_drain_hold(self, drain: ManualReplicaDrain) -> None:
         if drain.holds_maintenance and not drain.reserves_uid:
@@ -7797,13 +7828,26 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 raise ValueError(
                     "A replica changed during manual drain; the drain was cancelled"
                 )
-        load = await drain.replicas[drain.replica_id].get_chat_routing_load()
+        target = drain.replicas[drain.replica_id]
+        # Survivor requests may still read KV blocks leased from the target.
+        # Stop new leases first, then wait for the held ones to be released:
+        # releasing a lease on a terminated target fails.
+        peer_leases = await target.fence_peer_cache_leases(MANUAL_DRAIN_CACHE_FENCE)
+        load = await target.get_chat_routing_load()
         if self._model_uid_to_replica_info.get(model_uid) is not info:
             self._finish_manual_replica_drain(drain, "cancelled")
             raise ValueError(
                 "The model topology changed during manual drain; "
                 "the drain was cancelled"
             )
+        if type(peer_leases) is int and peer_leases > 0:
+            logger.debug(
+                "Manual drain %s waits for %d KV leases on replica %s",
+                drain.request_id,
+                peer_leases,
+                drain.replica_id,
+            )
+            return False
         return type(load) is int and load == 0
 
     async def renew_manual_replica_drain(

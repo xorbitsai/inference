@@ -16,8 +16,18 @@ from functools import lru_cache
 from typing import List, Optional, Tuple
 
 import xxhash
+from xoscar.errors import ActorNotExist, ServerClosed
 
 from ....cache_isolation import cache_scope
+
+# Raised when the peer that owns a remote KV lease has been stopped, for
+# example after its replica was drained and removed.
+PEER_GONE_ERRORS = (ActorNotExist, ServerClosed, ConnectionError)
+
+
+def is_peer_gone(error: BaseException) -> bool:
+    """Whether ``error`` means the remote Xavier rank no longer exists."""
+    return isinstance(error, PEER_GONE_ERRORS)
 
 
 def hash_block_tokens(

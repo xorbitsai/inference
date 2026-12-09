@@ -11,6 +11,7 @@ import torch
 import xoscar as xo
 from packaging.version import Version
 
+from ...utils import is_peer_gone
 from .request_transfer import (
     MAX_REQUEST_BLOCKS,
     MAX_REQUEST_BYTES,
@@ -561,10 +562,22 @@ class GPUTransferMixin:
         return not invalid
 
     async def release_remote_direct_gpu_v1(self, rank, ticket):
-        ref = await xo.actor_ref(
-            address=self._world_addresses[rank], uid=f"{self.default_uid()}-{rank}"
-        )
-        await ref.release_direct_gpu_v1(ticket)
+        try:
+            ref = await xo.actor_ref(
+                address=self._world_addresses[rank],
+                uid=f"{self.default_uid()}-{rank}",
+            )
+            await ref.release_direct_gpu_v1(ticket)
+        except Exception as error:
+            if not is_peer_gone(error):
+                raise
+            # The owner's blocks went away together with the owner.
+            logger.info(
+                "Xavier direct lease %s on rank %s is gone with its owner: %r",
+                ticket,
+                rank,
+                error,
+            )
 
     def reserve_direct_history_v1(self, lease, keys):
         runtime = getattr(self, "_gpu_transfer", None)

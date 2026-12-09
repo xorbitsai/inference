@@ -26,7 +26,7 @@ from xoscar.backends.router import Router
 from ..exceptions import ModelNotReadyError
 from ..progress_tracker import ProgressTrackerActor
 from ..replica_config import DeviceConfig, ReplicaConfig
-from ..supervisor import ReplicaInfo, SupervisorActor
+from ..supervisor import MANUAL_DRAIN_CACHE_FENCE, ReplicaInfo, SupervisorActor
 from ..supervisor_upgrade import SupervisorMaintenance
 from ..utils import build_replica_model_uid
 from ..worker import ModelStatus, WorkerActor
@@ -57,7 +57,10 @@ async def test_manual_drain_excludes_fixed_replica_then_deletes(target_id, survi
         return_value={"model_type": "LLM", "model_engine": "vLLM"}
     )
     survivor = SimpleNamespace(reserve_chat_request=AsyncMock(return_value=True))
-    target = SimpleNamespace(get_chat_routing_load=AsyncMock(side_effect=[2, 0, 0]))
+    target = SimpleNamespace(
+        fence_peer_cache_leases=AsyncMock(return_value=0),
+        get_chat_routing_load=AsyncMock(side_effect=[2, 0, 0]),
+    )
     replicas = {target_id: target, survivor_id: survivor}
     supervisor._get_replica_model = AsyncMock(
         side_effect=lambda _uid, replica, **_: replicas[replica]
@@ -94,6 +97,93 @@ async def test_manual_drain_excludes_fixed_replica_then_deletes(target_id, survi
     supervisor._terminate_model_replica.assert_awaited_once_with(
         "demo", target_id, drain=supervisor._manual_replica_drains["demo"]
     )
+    assert supervisor._upgrade_state.maintenance.idle()
+
+
+def _two_replica_drain_supervisor(target):
+    supervisor = SupervisorActor.__new__(SupervisorActor)
+    supervisor._model_uid_to_replica_info = {"demo": supervisor._build_replica_info(2)}
+    info = supervisor._model_uid_to_replica_info["demo"]
+    info.active_replica_ids = [0, 1]
+    supervisor._refresh_replica_scheduler(info)
+    supervisor._pd_model_mapping = {}
+    supervisor._initial_model_launches = {}
+    supervisor._model_replica_locks = {}
+    supervisor._model_reload_tasks = {}
+    supervisor._manual_replica_drains = {}
+    supervisor._upgrade_state = SimpleNamespace(maintenance=SupervisorMaintenance())
+    worker = object()
+    supervisor._replica_model_uid_to_worker = {
+        build_replica_model_uid("demo", replica_id): worker for replica_id in (0, 1)
+    }
+    supervisor.describe_model = AsyncMock(
+        return_value={"model_type": "LLM", "model_engine": "vLLM"}
+    )
+    replicas = {0: SimpleNamespace(), 1: target}
+    supervisor._get_replica_model = AsyncMock(
+        side_effect=lambda _uid, replica, **_: replicas[replica]
+    )
+
+    def terminate(model_uid, replica_id, **_):
+        info.active_replica_ids.remove(replica_id)
+        return 1
+
+    supervisor._terminate_model_replica = AsyncMock(side_effect=terminate)
+    return supervisor
+
+
+@pytest.mark.asyncio
+async def test_manual_drain_waits_for_survivor_kv_leases_on_target():
+    # The survivor still reads KV blocks that it leased from the idle target.
+    target = SimpleNamespace(
+        fence_peer_cache_leases=AsyncMock(side_effect=[2, 1, 0, 0]),
+        get_chat_routing_load=AsyncMock(return_value=0),
+    )
+    supervisor = _two_replica_drain_supervisor(target)
+
+    await supervisor.begin_manual_replica_drain("demo", 1, "r1")
+    assert not await supervisor.confirm_manual_replica_drain("demo", 1, "r1")
+    assert not await supervisor.confirm_manual_replica_drain("demo", 1, "r1")
+    assert await supervisor.confirm_manual_replica_drain("demo", 1, "r1")
+    assert await supervisor.terminate_drained_model_replica("demo", 1, "r1") == 1
+
+    # Every check renews the fence, so no new lease can reach the target
+    # before it is terminated.
+    assert (
+        target.fence_peer_cache_leases.await_args_list
+        == [((MANUAL_DRAIN_CACHE_FENCE,),)] * 4
+    )
+    supervisor._terminate_model_replica.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_manual_drain_does_not_delete_target_with_new_kv_leases():
+    target = SimpleNamespace(
+        fence_peer_cache_leases=AsyncMock(side_effect=[0, 1]),
+        get_chat_routing_load=AsyncMock(return_value=0),
+    )
+    supervisor = _two_replica_drain_supervisor(target)
+
+    await supervisor.begin_manual_replica_drain("demo", 1, "r1")
+    assert await supervisor.confirm_manual_replica_drain("demo", 1, "r1")
+    with pytest.raises(ValueError, match="no longer idle"):
+        await supervisor.terminate_drained_model_replica("demo", 1, "r1")
+    supervisor._terminate_model_replica.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_manual_drain_lifts_the_kv_lease_fence():
+    target = SimpleNamespace(
+        fence_peer_cache_leases=AsyncMock(return_value=1),
+        get_chat_routing_load=AsyncMock(return_value=0),
+    )
+    supervisor = _two_replica_drain_supervisor(target)
+
+    await supervisor.begin_manual_replica_drain("demo", 1, "r1")
+    assert not await supervisor.confirm_manual_replica_drain("demo", 1, "r1")
+    await supervisor.cancel_manual_replica_drain("demo", 1, "r1")
+    await asyncio.gather(*supervisor._manual_drain_fence_tasks)
+    assert target.fence_peer_cache_leases.await_args_list[-1] == ((0,),)
     assert supervisor._upgrade_state.maintenance.idle()
 
 
@@ -1516,7 +1606,10 @@ async def test_retry_interrupted_drained_replica_deletion(failure, monkeypatch):
     supervisor = _make_supervisor([worker], worker.launch_args)
     await supervisor.add_model_replica("demo")
     survivor = object()
-    target = SimpleNamespace(get_chat_routing_load=AsyncMock(return_value=0))
+    target = SimpleNamespace(
+        fence_peer_cache_leases=AsyncMock(return_value=0),
+        get_chat_routing_load=AsyncMock(return_value=0),
+    )
     replicas = {"demo-rep0": survivor, "demo-rep1": target}
     worker.get_model = AsyncMock(side_effect=lambda model_uid: replicas[model_uid])
     worker.get_model_launch_status = AsyncMock(
@@ -1641,7 +1734,10 @@ async def test_worker_eviction_cancels_drain_without_touching_redeployment(reply
     worker = _FakeScaleWorker("worker-0:9978", {"n_gpu": None})
     supervisor = _make_supervisor([worker], worker.launch_args)
     await supervisor.add_model_replica("demo")
-    original = SimpleNamespace(get_chat_routing_load=AsyncMock(return_value=0))
+    original = SimpleNamespace(
+        fence_peer_cache_leases=AsyncMock(return_value=0),
+        get_chat_routing_load=AsyncMock(return_value=0),
+    )
     worker.get_model = AsyncMock(return_value=original)
     worker.get_model_launch_status = AsyncMock(
         side_effect=ConnectionError("Worker exited")
@@ -1727,7 +1823,10 @@ async def test_worker_eviction_cancels_drain_without_touching_redeployment(reply
 
 def _make_drain_pair(supervisor, worker, target_load=0):
     survivor = object()
-    target = SimpleNamespace(get_chat_routing_load=AsyncMock(return_value=target_load))
+    target = SimpleNamespace(
+        fence_peer_cache_leases=AsyncMock(return_value=0),
+        get_chat_routing_load=AsyncMock(return_value=target_load),
+    )
     replicas = {"demo-rep0": survivor, "demo-rep1": target}
     worker.get_model = AsyncMock(side_effect=lambda model_uid: replicas[model_uid])
     worker.get_model_launch_status = AsyncMock(
@@ -2348,7 +2447,10 @@ async def test_online_worker_replica_change_releases_interrupted_drain(change):
     supervisor = _make_supervisor([worker], worker.launch_args)
     await supervisor.add_model_replica("demo")
     survivor = object()
-    target = SimpleNamespace(get_chat_routing_load=AsyncMock(return_value=0))
+    target = SimpleNamespace(
+        fence_peer_cache_leases=AsyncMock(return_value=0),
+        get_chat_routing_load=AsyncMock(return_value=0),
+    )
     replicas = {"demo-rep0": survivor, "demo-rep1": target}
     worker.get_model = AsyncMock(side_effect=lambda model_uid: replicas[model_uid])
     worker.get_model_launch_status = AsyncMock(
@@ -2382,7 +2484,8 @@ async def test_online_worker_replica_change_releases_interrupted_drain(change):
         # The Worker recovered the target's subpool as a new actor and kept
         # its route; the Supervisor learns of it only on retry.
         replicas["demo-rep1"] = recreated = SimpleNamespace(
-            get_chat_routing_load=AsyncMock(return_value=0)
+            fence_peer_cache_leases=AsyncMock(return_value=0),
+            get_chat_routing_load=AsyncMock(return_value=0),
         )
         with pytest.raises(ValueError, match="replica changed"):
             await supervisor.terminate_drained_model_replica("demo", 1, "r1")
@@ -2470,7 +2573,10 @@ async def test_worker_registration_reconciles_interrupted_drain(
     supervisor = _make_supervisor([worker], worker.launch_args)
     await supervisor.add_model_replica("demo")
     survivor = object()
-    target = SimpleNamespace(get_chat_routing_load=AsyncMock(return_value=0))
+    target = SimpleNamespace(
+        fence_peer_cache_leases=AsyncMock(return_value=0),
+        get_chat_routing_load=AsyncMock(return_value=0),
+    )
     models = {"demo-rep0": survivor, "demo-rep1": target}
     worker.get_model = AsyncMock(side_effect=lambda model_uid: models[model_uid])
     worker.get_model_launch_status = AsyncMock(

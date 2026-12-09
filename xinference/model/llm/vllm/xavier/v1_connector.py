@@ -1213,7 +1213,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         self._requests_need_load.pop(request.request_id, None)
         previous = self._leased_requests.pop(request.request_id, None)
         if previous is not None:
-            self._call(self._release_load_request(previous))
+            self._release_lease_quietly(previous)
         if not self._is_consumer:
             return 0, False
 
@@ -1591,7 +1591,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         self._requests_need_load.pop(request.request_id, None)
         load = self._leased_requests.pop(request.request_id, None)
         if load is not None:
-            self._call(self._release_load_request(load))
+            self._release_lease_quietly(load)
         return False, None
 
     def request_finished_all_groups(
@@ -1901,6 +1901,20 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 request.lease, request.transfers
             )
         return await transfer.reserve_remote_blocks_v1(request.lease, request.transfers)
+
+    def _release_lease_quietly(self, request) -> None:
+        # The scheduler calls this from vLLM's scheduling loop, where an
+        # exception kills the whole EngineCore. A lease that cannot be released
+        # is a leak on its owner at worst; the request itself is done.
+        try:
+            self._call(self._release_load_request(request))
+        except Exception:
+            logger.warning(
+                "Failed to release Xavier lease %s of request %s",
+                request.lease,
+                request.request_id,
+                exc_info=True,
+            )
 
     async def _release_load_request(self, request):
         transfer = await self._get_transfer_ref()
@@ -3964,16 +3978,17 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                     self._leased_requests.pop(req_id, None)
             if self._gpu_budget is not None:
                 return
-        for new_req in scheduler_output.scheduled_new_reqs:
-            load_request = self._requests_need_load.pop(new_req.req_id, None)
-            if load_request is not None:
-                meta.load_requests.append(load_request)
-
-        cached_reqs = scheduler_output.scheduled_cached_reqs
-        for req_id in cached_reqs.req_ids:
+        # Workers release a scheduled load's lease once it has been read, so
+        # the scheduler gives up its claim here. Releasing it again when the
+        # request finishes would call the owner long after the read, possibly
+        # after a drained owner has been removed.
+        req_ids = [new_req.req_id for new_req in scheduler_output.scheduled_new_reqs]
+        req_ids.extend(scheduler_output.scheduled_cached_reqs.req_ids)
+        for req_id in req_ids:
             load_request = self._requests_need_load.pop(req_id, None)
             if load_request is not None:
                 meta.load_requests.append(load_request)
+                self._leased_requests.pop(req_id, None)
 
     def _add_store_request(
         self,
