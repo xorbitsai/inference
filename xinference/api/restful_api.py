@@ -4813,6 +4813,9 @@ class RESTfulAPI(CancelMixin):
             "_batch_queue_budget",
         }
         kwargs = {key: value for key, value in payload.items() if key not in exclude}
+        if "truncate_prompt_tokens" in kwargs:
+            # Forward the integer the schema validated, not the raw JSON value.
+            kwargs["truncate_prompt_tokens"] = body.truncate_prompt_tokens
 
         from ..extensions import resolve_replica_policy_provider
 
