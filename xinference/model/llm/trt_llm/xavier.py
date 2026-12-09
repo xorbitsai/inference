@@ -69,10 +69,6 @@ def configure_xavier(
     for name in ("pipeline_parallel_size", "context_parallel_size"):
         if config.get(name, 1) != 1:
             raise ValueError("TRT-LLM Xavier currently requires PP=CP=1")
-    if tensor_parallel > 1 and cache_config.get("read_timeout") is not None:
-        # Ranks read their own KV shards after the scheduler pins them. Only
-        # the native store can pin pages against eviction.
-        raise ValueError("TRT-LLM Xavier with TP>1 requires the native cache backend")
     if set(config) - EXECUTION_OPTIONS or config.get("trust_remote_code"):
         raise ValueError("TRT-LLM Xavier does not allow model or execution overrides")
     if config.get("dtype", "bfloat16") not in ("auto", "bfloat16"):

@@ -10,6 +10,7 @@ import torch
 
 class SnapshotBackend(Protocol):
     capacity: int
+    leases: Dict[str, Set[int]]
 
     def stage(self, layer, keys, tensors, logical_dtype=None): ...
 
@@ -77,6 +78,7 @@ def create_snapshot_backend(
     *,
     namespace: str = "",
     schema: Optional[Dict[str, Tuple[tuple, torch.dtype]]] = None,
+    retain_prefetched_pages: bool = True,
 ) -> SnapshotBackend:
     from ..config import normalize_cache_backend
     from .snapshot import KVSnapshotStore
@@ -86,4 +88,6 @@ def create_snapshot_backend(
         return KVSnapshotStore(capacity)
     from ..lmcache import LMCacheSnapshotBackend
 
+    if not retain_prefetched_pages:
+        options["_retain_prefetched_pages"] = False
     return LMCacheSnapshotBackend(capacity, options, namespace, schema)

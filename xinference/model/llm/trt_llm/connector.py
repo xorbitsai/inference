@@ -21,6 +21,7 @@ import time
 import uuid
 import weakref
 from dataclasses import dataclass, field
+from itertools import groupby
 
 import torch
 import xoscar as xo
@@ -340,6 +341,19 @@ class XavierClient:
                             ticket,
                             self.owner,
                         )
+                    elif self.config.get("read_timeout") is not None:
+                        pinned = self.rpc(
+                            "reserve_backend_prefix",
+                            self.namespace,
+                            sharded[: pages * tp],
+                            ticket,
+                            self.owner,
+                            tp,
+                        )
+                        if pinned is not None:
+                            return pinned, ticket, None
+                        self._pins.discard(ticket)
+                        break
                     else:
                         pinned = self.rpc(
                             "reserve_handoff",
@@ -362,7 +376,10 @@ class XavierClient:
                         [slots[i * tp : (i + 1) * tp] for i in range(pages)],
                     )
                 self._pins.discard(ticket)  # The store refused: nothing held.
-                pages = self.stored_prefix(sharded[: pages * tp]) // tp
+                remaining = self.stored_prefix(sharded[: pages * tp]) // tp
+                if remaining >= pages:
+                    break
+                pages = remaining
         except Exception:
             # Nothing has been admitted yet: remote loss can safely be a miss.
             logger.warning(
@@ -384,12 +401,19 @@ class XavierClient:
         for ticket in list(self._pins - set(active)):
             self.release(ticket)
 
-    def read_pinned(self, keys):
+    def read_pinned(self, keys, ticket=None):
         """Read pages that the scheduler pinned for this step."""
         pages = []
         expected = self.contract.layer_nbytes * self.contract.num_layers
         for offset in range(0, len(keys), _KEY_BATCH):
-            batch = self.rpc("get", self.namespace, keys[offset : offset + _KEY_BATCH])
+            batch_keys = keys[offset : offset + _KEY_BATCH]
+            batch = (
+                self.rpc("get_pinned", self.namespace, batch_keys, ticket)
+                if ticket is not None
+                else self.rpc("get", self.namespace, batch_keys)
+            )
+            if len(batch) != len(batch_keys):
+                raise RuntimeError("A pinned TRT-LLM Xavier page is unavailable")
             for page in batch:
                 if (
                     page is None
@@ -737,7 +761,7 @@ class XavierMetadata:
     saves: list = field(default_factory=list)
     pd_loads: list = field(default_factory=list)
     pd_saves: list = field(default_factory=list)
-    # (slot, page key, shared-memory slot per rank or None): every rank
+    # (slot, page key, shared-memory slots or None, pin ticket): every rank
     # copies its own share of each pinned page.
     shard_loads: list = field(default_factory=list)
 
@@ -919,8 +943,12 @@ class XavierConnectorScheduler(KvCacheConnectorScheduler):
                 targets = blocks[start : start + len(pages)]
                 if len(pending) == 4:
                     slots = pending[3] or [None] * len(pages)
-                    metadata.shard_loads.extend(zip(targets, pages, slots))
-                    self._loading_pins[request_id] = pending[2]
+                    ticket = pending[2]
+                    metadata.shard_loads.extend(
+                        (slot, key, shared, ticket)
+                        for slot, key, shared in zip(targets, pages, slots)
+                    )
+                    self._loading_pins[request_id] = ticket
                 else:
                     metadata.loads.extend(zip(targets, pages))
                 imported = len(pages) * self.contract.block_size
@@ -1029,23 +1057,33 @@ class XavierConnectorWorker(KvCacheConnectorWorker):
             return
         self._validate_slots(
             [slot for slot, _ in metadata.loads]
-            + [slot for slot, _, _ in metadata.shard_loads]
+            + [slot for slot, _, _, _ in metadata.shard_loads]
             + [slot for _, slots in metadata.pd_loads for slot in slots]
         )
         if metadata.shard_loads:
             tp = self.client.tensor_parallel_size
-            keys = [shard_key(key, self.rank, tp) for _, key, _ in metadata.shard_loads]
+            keys = [
+                shard_key(key, self.rank, tp) for _, key, _, _ in metadata.shard_loads
+            ]
             shared = self.client.pages()
             if shared is not None and all(
-                slots is not None for _, _, slots in metadata.shard_loads
+                slots is not None for _, _, slots, _ in metadata.shard_loads
             ):
                 # Pinned pages: copy each rank's slot straight into the pool.
                 pages = [
-                    shared[slots[self.rank]] for _, _, slots in metadata.shard_loads
+                    shared[slots[self.rank]] for _, _, slots, _ in metadata.shard_loads
                 ]
+            elif self.client.config.get("read_timeout") is not None:
+                pages = []
+                for ticket, requests in groupby(
+                    zip(keys, metadata.shard_loads), key=lambda pair: pair[1][3]
+                ):
+                    pages.extend(
+                        self.client.read_pinned([key for key, _ in requests], ticket)
+                    )
             else:
                 pages = self.client.read_pinned(keys)
-            for (slot, _, _), page in zip(metadata.shard_loads, pages):
+            for (slot, _, _, _), page in zip(metadata.shard_loads, pages):
                 self.pool[slot].copy_(
                     page.view(self.pool.dtype).reshape(self.pool.shape[1:]),
                     non_blocking=self.pool.is_cuda,

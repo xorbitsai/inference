@@ -34,6 +34,22 @@ msgstr "ネイティブ CPU スナップショットの予約期限は 5 秒で�
 msgid "For SGLang host pools, set ``xavier_cache_backend=\"lmcache\"`` to use LMCache with tensor parallelism. All pools and TP ranks share the deployment's LMCache memory and L2 budgets. Xavier preserves each pool's page size and SGLang prefetches the pages through HiCache."
 msgstr "SGLang のホストプールでテンソル並列と LMCache を併用するには、``xavier_cache_backend=\"lmcache\"`` を設定します。すべてのプールと TP ランクが、デプロイメントの LMCache メモリと L2 の容量を共有します。Xavier は各プールのページサイズを維持し、SGLang は HiCache 経由でページを先読みします。"
 
+#: ../../source/user_guide/vllm_enhancement.rst:158
+msgid ""
+"With ``tensorrt-llm>=1.4.0rc3,<1.5``, ordinary replicas can use tensor "
+"parallelism. Give every replica the same ``n_gpu``; ``tensor_parallel_size`` "
+"defaults to it. Each rank stores and loads its own share of the KV heads, and"
+" a page is reused only once every rank has stored its share. "
+"``num_key_value_heads`` must be divisible by TP. P/D roles still require "
+"TP=1. Because chunked prefill is disabled, prompts must fit in "
+"``max_num_tokens``; raise it for long prompts."
+msgstr ""
+"``tensorrt-llm>=1.4.0rc3,<1.5`` では、通常のレプリカでテンソル並列を使用できます。すべてのレプリカに同じ "
+"``n_gpu`` を指定してください。``tensor_parallel_size`` の既定値はこの値です。各ランクは KV "
+"ヘッドのうち自分の担当分だけを保存・読み込みし、ページはすべてのランクが担当分を保存した後にのみ再利用されます。``num_key_value_heads``"
+" は TP で割り切れる必要があります。P/D ロールは引き続き TP=1 が必要です。チャンク化プリフィルが無効なため、プロンプトは "
+"``max_num_tokens`` に収まる必要があります。長いプロンプトでは値を大きくしてください。"
+
 #: user_guide/vllm_enhancement.rst:268
 msgid "Ordinary deployments support one or more replicas of the same engine and retain existing Xavier model, dtype and parallelism limits. MLX requires a Linux supervisor for LMCache storage; Metal model workers remain separate. Hybrid vLLM uses ``xavier_gpu_cache_bytes=0`` and backend ``cpu_bytes`` for its offload tier. Legacy vLLM V0 and mixed-engine ordinary LMCache groups remain unsupported. For P/D history, see :ref:`xavier-pd-lmcache`. Namespaces are deployment-scoped; entries are not recovered after relaunch and graceful shutdown removes the owned directory. A single vLLM replica with TP=PP=1 requires a recurrent-hybrid model and vLLM >= 0.32."
 msgstr "通常のデプロイは同一エンジンの 1 個以上のレプリカに対応し、既存の Xavier モデル、dtype、並列度の制限を維持します。MLX の LMCache ストレージには Linux スーパーバイザーが必要で、Metal モデルワーカーは別に配置します。ハイブリッド vLLM はオフロード階層に ``xavier_gpu_cache_bytes=0`` とバックエンドの ``cpu_bytes`` を使用します。旧 vLLM V0 と通常の混在エンジン LMCache グループは未対応です。P/D 履歴は :ref:`xavier-pd-lmcache` を参照してください。名前空間はデプロイ単位で、再起動後の復元は行わず、正常終了時に専用ディレクトリを削除します。TP=PP=1 の単一 vLLM レプリカには、再帰型ハイブリッドモデルと vLLM >= 0.32 が必要です。"
@@ -44,3 +60,7 @@ msgstr "テンソル並列を使い、``xavier_gpu_cache_bytes`` を設定して
 
 msgid "With vLLM >= ``0.34.0``, ordinary TP replicas with PP=1 on NVIDIA GPUs use NIXL to load completed KV blocks still resident in a peer's engine cache. Omit ``xavier_gpu_cache_bytes``. CPU snapshots or LMCache serve blocks that are absent from GPU or when NIXL is unavailable. NIXL requires Linux and ``xoscar[nixl]>=0.11.1`` in the worker and model environments. Allow room for two transfer buffers of up to 256 MiB divided by ``tensor_parallel_size`` per GPU, plus the transfer actor's CUDA context. On multi-interface hosts, set ``UCX_NET_DEVICES`` to the worker interface."
 msgstr "vLLM >= ``0.34.0`` では、NVIDIA GPU 上の PP=1 の通常の TP レプリカは、他のレプリカのエンジンに残っている計算済み KV ブロックを NIXL で読み込みます。``xavier_gpu_cache_bytes`` は省略してください。GPU 上にブロックがない場合や NIXL が利用できない場合は、CPU スナップショットまたは LMCache を使います。NIXL には Linux と、ワーカー環境およびモデル環境の ``xoscar[nixl]>=0.11.1`` が必要です。各 GPU では、最大 256 MiB を ``tensor_parallel_size`` で割った大きさの転送バッファ 2 個分と転送アクターの CUDA コンテキスト分のメモリを確保してください。ネットワークインターフェースが複数ある場合は、``UCX_NET_DEVICES`` にワーカーが使うインターフェースを指定してください。"
+
+#: ../user_guide/vllm_enhancement.rst:274
+msgid "Ordinary tensor-parallel TRT-LLM replicas require ``tensorrt-llm>=1.4.0rc3,<1.5``. With LMCache, Xavier reuses the longest leading sequence of pages it can stage in CPU memory with the shards from every TP rank. TRT-LLM recomputes the remaining suffix."
+msgstr "テンソル並列を使う通常の TRT-LLM レプリカには ``tensorrt-llm>=1.4.0rc3,<1.5`` が必要です。 LMCache を使う場合、Xavier は全 TP ランクのシャードを CPU メモリに読み込める最長の連続したプレフィックスを再利用します。残りのサフィックスは TRT-LLM が再計算します。"

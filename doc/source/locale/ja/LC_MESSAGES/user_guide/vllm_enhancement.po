@@ -363,20 +363,18 @@ msgstr ""
 #: ../../source/user_guide/vllm_enhancement.rst:146
 msgid ""
 "With ``tensorrt-llm>=1.4.0rc3,<1.5``, ordinary replicas can use tensor "
-"parallelism. Give every replica the same ``n_gpu``; "
-"``tensor_parallel_size`` defaults to it. Each rank stores and loads its "
-"own share of the KV heads, and a page is reused only once every rank has "
-"stored its share. ``num_key_value_heads`` must be divisible by TP, and "
-"TP>1 requires the native cache backend. P/D roles still require TP=1. "
-"Because chunked prefill is disabled, prompts must fit in "
+"parallelism. Give every replica the same ``n_gpu``; ``tensor_parallel_size`` "
+"defaults to it. Each rank stores and loads its own share of the KV heads, and"
+" a page is reused only once every rank has stored its share. "
+"``num_key_value_heads`` must be divisible by TP. P/D roles still require "
+"TP=1. Because chunked prefill is disabled, prompts must fit in "
 "``max_num_tokens``; raise it for long prompts."
 msgstr ""
 "``tensorrt-llm>=1.4.0rc3,<1.5`` では、通常のレプリカでテンソル並列を使用できます。すべてのレプリカに同じ "
 "``n_gpu`` を指定してください。``tensor_parallel_size`` の既定値はこの値です。各ランクは KV "
 "ヘッドのうち自分の担当分だけを保存・読み込みし、ページはすべてのランクが担当分を保存した後にのみ再利用されます。``num_key_value_heads``"
-" は TP で割り切れる必要があり、TP>1 ではネイティブキャッシュバックエンドが必要です。P/D ロールは引き続き TP=1 "
-"が必要です。チャンク化プリフィルが無効なため、プロンプトは ``max_num_tokens`` "
-"に収まる必要があります。長いプロンプトでは値を大きくしてください。"
+" は TP で割り切れる必要があります。P/D ロールは引き続き TP=1 が必要です。チャンク化プリフィルが無効なため、プロンプトは "
+"``max_num_tokens`` に収まる必要があります。長いプロンプトでは値を大きくしてください。"
 
 #: ../../source/user_guide/vllm_enhancement.rst:148
 msgid ""
@@ -544,6 +542,10 @@ msgstr "受信側エンジンのローカル prefill と比較して、繰り返
 #: user_guide/vllm_enhancement.rst
 msgid "Requests must use options supported by every engine in the deployment. TRT-LLM rejects tools, ``response_format``, log probabilities, ``echo`` and ``n>1``. MLX Xavier rejects structured ``response_format``, forced tool choice and thinking budgets. Otherwise, success can depend on which replica receives the request."
 msgstr "リクエストには、デプロイ内のすべてのエンジンが対応するオプションを使用してください。TRT-LLM はツール、``response_format``、対数確率、``echo``、``n>1`` を拒否します。MLX Xavier は構造化された ``response_format``、ツール選択の強制、思考予算を拒否します。これらを使用すると、リクエストの成否が処理するレプリカに依存する場合があります。"
+
+#: ../user_guide/vllm_enhancement.rst:270
+msgid "Ordinary tensor-parallel TRT-LLM replicas require ``tensorrt-llm>=1.4.0rc3,<1.5``. With LMCache, Xavier reuses the longest leading sequence of pages it can stage in CPU memory with the shards from every TP rank. TRT-LLM recomputes the remaining suffix."
+msgstr "テンソル並列を使う通常の TRT-LLM レプリカには ``tensorrt-llm>=1.4.0rc3,<1.5`` が必要です。 LMCache を使う場合、Xavier は全 TP ランクのシャードを CPU メモリに読み込める最長の連続したプレフィックスを再利用します。残りのサフィックスは TRT-LLM が再計算します。"
 
 #: source/user_guide/vllm_enhancement.rst
 msgid "LMCache history for P/D"

@@ -348,19 +348,17 @@ msgstr ""
 #: ../../source/user_guide/vllm_enhancement.rst:146
 msgid ""
 "With ``tensorrt-llm>=1.4.0rc3,<1.5``, ordinary replicas can use tensor "
-"parallelism. Give every replica the same ``n_gpu``; "
-"``tensor_parallel_size`` defaults to it. Each rank stores and loads its "
-"own share of the KV heads, and a page is reused only once every rank has "
-"stored its share. ``num_key_value_heads`` must be divisible by TP, and "
-"TP>1 requires the native cache backend. P/D roles still require TP=1. "
-"Because chunked prefill is disabled, prompts must fit in "
+"parallelism. Give every replica the same ``n_gpu``; ``tensor_parallel_size`` "
+"defaults to it. Each rank stores and loads its own share of the KV heads, and"
+" a page is reused only once every rank has stored its share. "
+"``num_key_value_heads`` must be divisible by TP. P/D roles still require "
+"TP=1. Because chunked prefill is disabled, prompts must fit in "
 "``max_num_tokens``; raise it for long prompts."
 msgstr ""
 "使用 ``tensorrt-llm>=1.4.0rc3,<1.5`` 時，一般副本可以使用張量平行。請為每個副本設定相同的 "
-"``n_gpu``；``tensor_parallel_size`` 預設取該值。每個 rank 只存取自己負責的那部分 KV head，只有所有"
-" rank 都存入各自的分片後，該頁才會被重用。``num_key_value_heads`` 必須能被 TP 整除，TP>1 時需要使用 "
-"native 快取後端。P/D 角色仍要求 TP=1。由於分塊預填充已停用，提示詞長度不能超過 "
-"``max_num_tokens``；處理長提示詞時請調大該值。"
+"``n_gpu``；``tensor_parallel_size`` 預設取該值。每個 rank 只存取自己負責的那部分 KV head，只有所有 "
+"rank 都存入各自的分片後，該頁才會被重用。``num_key_value_heads`` 必須能被 TP 整除。P/D 角色仍要求 "
+"TP=1。由於分塊預填充已停用，提示詞長度不能超過 ``max_num_tokens``；處理長提示詞時請調大該值。"
 
 #: ../../source/user_guide/vllm_enhancement.rst:148
 msgid ""
@@ -523,6 +521,10 @@ msgstr "針對重複前綴，將 TTFT 與接收引擎的本機 prefill 比較。
 #: user_guide/vllm_enhancement.rst
 msgid "Requests must use options supported by every engine in the deployment. TRT-LLM rejects tools, ``response_format``, log probabilities, ``echo`` and ``n>1``. MLX Xavier rejects structured ``response_format``, forced tool choice and thinking budgets. Otherwise, success can depend on which replica receives the request."
 msgstr "請求必須使用部署中所有引擎皆支援的選項。TRT-LLM 不支援工具、``response_format``、對數機率、``echo`` 和 ``n>1``。MLX Xavier 不支援結構化 ``response_format``、強制工具選擇和思考預算。否則，請求能否成功可能取決於被路由到的副本。"
+
+#: ../user_guide/vllm_enhancement.rst:270
+msgid "Ordinary tensor-parallel TRT-LLM replicas require ``tensorrt-llm>=1.4.0rc3,<1.5``. With LMCache, Xavier reuses the longest leading sequence of pages it can stage in CPU memory with the shards from every TP rank. TRT-LLM recomputes the remaining suffix."
+msgstr "啟用張量平行的普通 TRT-LLM 副本需要 ``tensorrt-llm>=1.4.0rc3,<1.5``。使用 LMCache 時，Xavier 從開頭重用 CPU 記憶體能暫存所有 TP rank 分片的最長連續前綴。其餘部分由 TRT-LLM 重新計算。"
 
 #: source/user_guide/vllm_enhancement.rst
 msgid "LMCache history for P/D"
