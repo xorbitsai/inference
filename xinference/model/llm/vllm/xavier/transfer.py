@@ -436,11 +436,6 @@ class TransferActor(
             else:
                 store.stage(layer, staged, torch.stack(rows), torch.uint8)
             keys.extend(staged)
-            shard_gpu = getattr(self, "_shard_gpu_transfer", None)
-            if shard_gpu is not None:
-                # Peers read recent rows from the GPU; the CPU copy stays
-                # authoritative and serves whatever the GPU copy lacks.
-                shard_gpu.admit_in_background(shard, staged, rows)
         # Published blocks count as present even if a backend moved them out
         # of the resident set; asking also refreshes their recency.
         ready = set(store.ready_keys(keys))

@@ -288,23 +288,8 @@ msgstr ""
 "且僅支援文字提示。"
 
 #: ../../source/user_guide/vllm_enhancement.rst:82
-msgid ""
-"A positive ``xavier_gpu_cache_bytes`` also keeps recent snapshot rows on "
-"each TP rank's GPU, up to that many bytes per GPU. A replica reads them "
-"over NIXL from the matching ranks of the replica that stored them and reads "
-"the remaining rows from CPU snapshots. This requires NVIDIA GPUs and "
-"``xoscar[nixl]>=0.11.1``. Each GPU also holds two transfer buffers of 256 "
-"MiB divided by ``tensor_parallel_size`` and a CUDA context of the transfer "
-"actor; leave room for them when setting ``gpu_memory_utilization``. On "
-"hosts with several network interfaces, set ``UCX_NET_DEVICES`` to the "
-"interface that the workers use; loopback addresses use ``lo``."
-msgstr ""
-"``xavier_gpu_cache_bytes`` 為正數時，還會在每個 TP rank 的 GPU 上保留最近的快照列，每張 GPU "
-"最多保留該位元組數。副本透過 NIXL 從儲存這些列的副本的對應 rank 讀取它們，其餘列從 CPU 快照讀取。此功能需要 NVIDIA GPU 和 "
-"``xoscar[nixl]>=0.11.1``。每張 GPU 還會佔用兩個傳輸緩衝區（每個大小為 256 MiB 除以 "
-"``tensor_parallel_size``）以及傳輸 actor 的 CUDA 上下文；設定 "
-"``gpu_memory_utilization`` 時請為它們預留空間。在有多個網路介面的主機上，請將 ``UCX_NET_DEVICES`` 設為 "
-"worker 使用的網路介面；迴環位址使用 ``lo``。"
+msgid "With vLLM >= ``0.34.0``, ordinary TP replicas with PP=1 on NVIDIA GPUs use NIXL to load completed KV blocks still resident in a peer's engine cache. Omit ``xavier_gpu_cache_bytes``. CPU snapshots or LMCache serve blocks that are absent from GPU or when NIXL is unavailable. NIXL requires Linux and ``xoscar[nixl]>=0.11.1`` in the worker and model environments. Allow room for two transfer buffers of up to 256 MiB divided by ``tensor_parallel_size`` per GPU, plus the transfer actor's CUDA context. On multi-interface hosts, set ``UCX_NET_DEVICES`` to the worker interface."
+msgstr "在 vLLM >= ``0.34.0`` 上，NVIDIA GPU 上 PP=1 的一般 TP 複本透過 NIXL 載入仍存於對端引擎快取中且已完成運算的 KV 區塊。省略 ``xavier_gpu_cache_bytes``。GPU 區塊遭回收或 NIXL 無法使用時，使用 CPU 快照或 LMCache。NIXL 需要 Linux，且 Worker 與模型環境皆須安裝 ``xoscar[nixl]>=0.11.1``。每張 GPU 須為兩個傳輸緩衝區各預留最多 256 MiB 除以 ``tensor_parallel_size`` 的空間，另需傳輸 Actor 的 CUDA 內容空間。多網路介面的主機請將 ``UCX_NET_DEVICES`` 設為 Worker 使用的介面。"
 
 #: ../../source/user_guide/vllm_enhancement.rst:84
 msgid ""
@@ -615,12 +600,12 @@ msgid "With vLLM >= ``0.34.0``, multiple replicas using direct GPU sharing can a
 msgstr "使用 vLLM >= ``0.34.0`` 時，如果多個複本直接共用 GPU 快取，即使所有執行槽位都已佔用，也可自動為等待中的請求預先載入遠端前綴。vLLM 根據可用的 KV 區塊和現有的保留量決定是否開始預先載入。對於經常跨副本命中前綴的工作負載，這可以縮短首個 token 的延遲。傳輸與正在解碼的請求共用 GPU 頻寬，可能拖慢解碼。啟用 CPU 後援的部署預設會在執行槽位空閒時開始載入。"
 
 #: ../../source/user_guide/vllm_enhancement.rst:86
-msgid "With vLLM >= ``0.34.0``, Xavier prefetches asynchronously for ordinary LMCache replicas with TP>1 or PP>1, and for TP>1 multi-replica deployments using native CPU or GPU snapshots. vLLM admits loads using available KV blocks. LMCache defaults to one in-flight load. A request at the head of the queue can delay later requests if it cannot allocate blocks. A request uses the restored prefix after every tensor rank in every pipeline stage finishes loading. Set ``max_num_inflight_kv_loads=0`` at launch to disable asynchronous prefetch."
-msgstr "在 vLLM >= ``0.34.0`` 上，Xavier 為使用 LMCache 的一般 TP>1 或 PP>1 副本，以及使用原生 CPU 或 GPU 快照的 TP>1 多副本部署啟用非同步預取。vLLM 按可用 KV 區塊接納載入。LMCache 預設同時載入一個請求。佇列首個請求無法配置 KV 區塊時，後續請求可能等待。所有流水線階段的張量並行 rank 均完成載入後，請求才能重用前綴。 啟動時設定 ``max_num_inflight_kv_loads=0`` 可停用 TP 非同步預取。"
+msgid "With vLLM >= ``0.34.0``, Xavier prefetches asynchronously for ordinary LMCache replicas with TP>1 or PP>1, and for TP>1 multi-replica deployments using native CPU snapshots or live GPU blocks. vLLM admits loads using available KV blocks. LMCache defaults to one in-flight load. A request at the head of the queue can delay later requests if it cannot allocate blocks. A request uses the restored prefix after every tensor rank in every pipeline stage finishes loading. Set ``max_num_inflight_kv_loads=0`` at launch to disable asynchronous prefetch."
+msgstr "在 vLLM >= ``0.34.0`` 上，Xavier 為使用 LMCache 的一般 TP>1 或 PP>1 副本，以及使用原生 CPU 快照或 GPU 常駐區塊的 TP>1 多副本部署啟用非同步預取。vLLM 按可用 KV 區塊接納載入。LMCache 預設同時載入一個請求。佇列首個請求無法配置 KV 區塊時，後續請求可能等待。所有流水線階段的張量並行 rank 均完成載入後，請求才能重用前綴。 啟動時設定 ``max_num_inflight_kv_loads=0`` 可停用 TP 非同步預取。"
 
 #: user_guide/vllm_enhancement.rst:88
-msgid "Without a positive GPU snapshot budget, native CPU reservations have a five-second deadline. LMCache reserves up to its ``read_timeout`` per source plus five seconds for RPCs. Once the worker starts transferring, five seconds without a completed batch or thirty seconds total triggers local prefill."
-msgstr "未設定正數 GPU 快照預算時，原生 CPU 快照預留限時五秒，LMCache 預留為每個來源的 ``read_timeout`` 加五秒 RPC 緩衝時間。工作程序開始傳輸後，連續五秒沒有完成批次或累計達三十秒時改用本機 prefill。"
+msgid "Native CPU snapshot reservations have a five-second deadline. LMCache reserves up to its ``read_timeout`` per source plus five seconds for RPCs. Once the worker starts a host transfer, five seconds without a completed batch or thirty seconds total triggers local prefill."
+msgstr "原生 CPU 快照預留限時五秒，LMCache 預留為每個來源的 ``read_timeout`` 加五秒 RPC 緩衝時間。工作程序開始從主機記憶體傳輸後，連續五秒沒有完成批次或累計達三十秒時改用本機 prefill。"
 
 #: user_guide/vllm_enhancement.rst:270
 msgid "A single non-recurrent vLLM replica with tensor parallelism and ``xavier_gpu_cache_bytes`` unset can restore its own LMCache snapshots. With vLLM >= ``0.34.0``, these replicas also support pipeline parallelism with DP=PCP=DCP=1. A prefix becomes reusable when every TP rank in every pipeline stage has stored its shard."

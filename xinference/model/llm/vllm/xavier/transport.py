@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import os
+import subprocess
 from typing import Any, Dict, Optional
 
 from packaging.version import Version
@@ -68,3 +70,26 @@ def uses_direct_handoff(config: Optional[Dict[str, Any]]) -> bool:
         and config.get("gpu_cache_bytes") is not None
         and config.get("role") in {"prefill", "decode"}
     )
+
+
+def model_supports_live_shards(python: str, env: Dict[str, str]) -> bool:
+    """Check the model interpreter before requesting a NIXL actor pool."""
+    check = (
+        "from importlib.metadata import version; "
+        "from importlib.util import find_spec; "
+        "from packaging.version import Version; "
+        "raise SystemExit(not (find_spec('nixl') is not None "
+        "and Version(version('xoscar')) >= Version('0.11.1') "
+        "and Version(version('vllm')) >= Version('0.34.0')))"
+    )
+    try:
+        result = subprocess.run(
+            [python, "-c", check],
+            env={**os.environ, **env},
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0

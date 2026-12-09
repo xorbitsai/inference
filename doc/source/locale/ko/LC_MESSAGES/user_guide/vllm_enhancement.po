@@ -297,23 +297,8 @@ msgstr ""
 "``xavier_cache_bytes`` 및 순환 모델은 여전히 TP=1과 텍스트 전용 프롬프트를 요구합니다."
 
 #: ../../source/user_guide/vllm_enhancement.rst:82
-msgid ""
-"A positive ``xavier_gpu_cache_bytes`` also keeps recent snapshot rows on "
-"each TP rank's GPU, up to that many bytes per GPU. A replica reads them "
-"over NIXL from the matching ranks of the replica that stored them and reads "
-"the remaining rows from CPU snapshots. This requires NVIDIA GPUs and "
-"``xoscar[nixl]>=0.11.1``. Each GPU also holds two transfer buffers of 256 "
-"MiB divided by ``tensor_parallel_size`` and a CUDA context of the transfer "
-"actor; leave room for them when setting ``gpu_memory_utilization``. On "
-"hosts with several network interfaces, set ``UCX_NET_DEVICES`` to the "
-"interface that the workers use; loopback addresses use ``lo``."
-msgstr ""
-"``xavier_gpu_cache_bytes`` 에 양수를 지정하면 최근 스냅샷 행을 각 TP 랭크의 GPU에도 GPU당 해당 바이트 "
-"수까지 보관합니다. 복제본은 이를 저장한 복제본의 대응하는 랭크에서 NIXL로 읽고, 나머지 행은 CPU 스냅샷에서 읽습니다. "
-"NVIDIA GPU와 ``xoscar[nixl]>=0.11.1`` 이 필요합니다. 각 GPU에는 256 MiB를 "
-"``tensor_parallel_size`` 로 나눈 크기의 전송 버퍼 두 개와 전송 액터의 CUDA 컨텍스트도 할당되므로, "
-"``gpu_memory_utilization`` 을 설정할 때 그만큼 여유를 남기세요. 네트워크 인터페이스가 여러 개인 호스트에서는 "
-"워커가 사용하는 인터페이스를 ``UCX_NET_DEVICES`` 에 지정하세요. 루프백 주소는 ``lo`` 를 사용합니다."
+msgid "With vLLM >= ``0.34.0``, ordinary TP replicas with PP=1 on NVIDIA GPUs use NIXL to load completed KV blocks still resident in a peer's engine cache. Omit ``xavier_gpu_cache_bytes``. CPU snapshots or LMCache serve blocks that are absent from GPU or when NIXL is unavailable. NIXL requires Linux and ``xoscar[nixl]>=0.11.1`` in the worker and model environments. Allow room for two transfer buffers of up to 256 MiB divided by ``tensor_parallel_size`` per GPU, plus the transfer actor's CUDA context. On multi-interface hosts, set ``UCX_NET_DEVICES`` to the worker interface."
+msgstr "vLLM >= ``0.34.0`` 에서 NVIDIA GPU에서 PP=1인 일반 TP 복제본은 상대 엔진에 남아 있는 계산 완료 KV 블록을 NIXL로 불러옵니다. ``xavier_gpu_cache_bytes`` 는 생략합니다. GPU에서 블록이 회수되거나 NIXL을 사용할 수 없으면 CPU 스냅샷 또는 LMCache를 사용합니다. NIXL에는 Linux가 필요하며 워커와 모델 환경에 ``xoscar[nixl]>=0.11.1`` 이 설치되어 있어야 합니다. GPU당 최대 256 MiB를 ``tensor_parallel_size`` 로 나눈 크기의 전송 버퍼 두 개와 전송 액터의 CUDA 컨텍스트에 필요한 공간을 확보합니다. 네트워크 인터페이스가 여러 개라면 ``UCX_NET_DEVICES`` 를 워커의 인터페이스로 설정합니다."
 
 #: ../../source/user_guide/vllm_enhancement.rst:84
 msgid ""
@@ -635,12 +620,12 @@ msgid "With vLLM >= ``0.34.0``, multiple replicas using direct GPU sharing can a
 msgstr "vLLM >= ``0.34.0`` 환경에서는 GPU 간 직접 공유를 사용하는 여러 복제본이 모든 실행 슬롯이 사용 중이어도 대기 중인 요청의 원격 접두사를 자동으로 미리 가져올 수 있습니다. vLLM은 사용 가능한 KV 블록과 기존 예약에 따라 이 로드를 허용합니다. 복제본 간 프리픽스 적중이 잦은 워크로드에서 첫 토큰까지 걸리는 시간을 줄일 수 있습니다. 전송은 진행 중인 디코딩과 GPU 대역폭을 공유하므로 디코딩이 느려질 수도 있습니다. CPU 폴백을 사용하는 배포에서는 기본적으로 실행 슬롯이 비었을 때 불러오기를 시작합니다."
 
 #: ../../source/user_guide/vllm_enhancement.rst:86
-msgid "With vLLM >= ``0.34.0``, Xavier prefetches asynchronously for ordinary LMCache replicas with TP>1 or PP>1, and for TP>1 multi-replica deployments using native CPU or GPU snapshots. vLLM admits loads using available KV blocks. LMCache defaults to one in-flight load. A request at the head of the queue can delay later requests if it cannot allocate blocks. A request uses the restored prefix after every tensor rank in every pipeline stage finishes loading. Set ``max_num_inflight_kv_loads=0`` at launch to disable asynchronous prefetch."
-msgstr "vLLM >= ``0.34.0`` 환경에서 Xavier는 LMCache를 사용하는 일반 TP>1 또는 PP>1 복제본과 네이티브 CPU 또는 GPU 스냅샷을 사용하는 TP>1 다중 복제본에서 비동기 프리페치를 사용합니다. vLLM은 가용 KV 블록을 기준으로 로드를 허용합니다. LMCache의 기본 동시 로드는 한 건입니다. 큐 선두에서 블록을 할당할 수 없으면 후속 요청이 지연될 수 있습니다. 모든 파이프라인 단계의 TP 랭크가 로드를 마친 후 복원된 접두사를 사용합니다. 시작 시 ``max_num_inflight_kv_loads=0`` 으로 설정하면 비동기 프리페치를 끕니다."
+msgid "With vLLM >= ``0.34.0``, Xavier prefetches asynchronously for ordinary LMCache replicas with TP>1 or PP>1, and for TP>1 multi-replica deployments using native CPU snapshots or live GPU blocks. vLLM admits loads using available KV blocks. LMCache defaults to one in-flight load. A request at the head of the queue can delay later requests if it cannot allocate blocks. A request uses the restored prefix after every tensor rank in every pipeline stage finishes loading. Set ``max_num_inflight_kv_loads=0`` at launch to disable asynchronous prefetch."
+msgstr "vLLM >= ``0.34.0`` 환경에서 Xavier는 LMCache를 사용하는 일반 TP>1 또는 PP>1 복제본과 네이티브 CPU 스냅샷이나 GPU에 남아 있는 블록을 사용하는 TP>1 다중 복제본에서 비동기 프리페치를 사용합니다. vLLM은 가용 KV 블록을 기준으로 로드를 허용합니다. LMCache의 기본 동시 로드는 한 건입니다. 큐 선두에서 블록을 할당할 수 없으면 후속 요청이 지연될 수 있습니다. 모든 파이프라인 단계의 TP 랭크가 로드를 마친 후 복원된 접두사를 사용합니다. 시작 시 ``max_num_inflight_kv_loads=0`` 으로 설정하면 비동기 프리페치를 끕니다."
 
 #: user_guide/vllm_enhancement.rst:88
-msgid "Without a positive GPU snapshot budget, native CPU reservations have a five-second deadline. LMCache reserves up to its ``read_timeout`` per source plus five seconds for RPCs. Once the worker starts transferring, five seconds without a completed batch or thirty seconds total triggers local prefill."
-msgstr "양의 GPU 스냅샷 예산이 없으면 네이티브 CPU 스냅샷 예약은 5초로 제한됩니다. LMCache는 소스별 ``read_timeout`` 에 RPC 여유 5초를 더해 예약합니다. 워커가 전송을 시작한 후 5초 동안 완료된 배치가 없거나 총 30초가 지나면 로컬 prefill로 전환합니다."
+msgid "Native CPU snapshot reservations have a five-second deadline. LMCache reserves up to its ``read_timeout`` per source plus five seconds for RPCs. Once the worker starts a host transfer, five seconds without a completed batch or thirty seconds total triggers local prefill."
+msgstr "네이티브 CPU 스냅샷 예약은 5초로 제한됩니다. LMCache는 소스별 ``read_timeout`` 에 RPC 여유 5초를 더해 예약합니다. 워커가 호스트 메모리에서 전송을 시작한 후 5초 동안 완료된 배치가 없거나 총 30초가 지나면 로컬 prefill로 전환합니다."
 
 #: user_guide/vllm_enhancement.rst:270
 msgid "A single non-recurrent vLLM replica with tensor parallelism and ``xavier_gpu_cache_bytes`` unset can restore its own LMCache snapshots. With vLLM >= ``0.34.0``, these replicas also support pipeline parallelism with DP=PCP=DCP=1. A prefix becomes reusable when every TP rank in every pipeline stage has stored its shard."

@@ -310,6 +310,7 @@ def test_xavier_pipeline_parallelism_rejects_unsupported_paths(
     [
         ({"role": "decode"}, False),
         ({"role": "hybrid", "gpu_cache_bytes": 0}, False),
+        ({"role": "hybrid", "gpu_cache_bytes": 1024}, False),
         ({"role": "hybrid", "cpu_prefix_cache": {"capacity_bytes": 1}}, False),
         ({"role": "hybrid", "shared_prefix": True}, False),
         ({"role": "hybrid", "heterogeneous": True}, False),
@@ -333,15 +334,25 @@ def test_tensor_parallel_requires_shared_cpu_snapshots(
 @pytest.mark.parametrize(
     ("scheduler_args", "world_size", "cache_options", "expected"),
     [
-        ({}, 3, {"gpu_cache_bytes": 1024}, None),
+        ({}, 3, {"rank_address": "nixl://localhost:1"}, None),
         (
             {"max_num_inflight_kv_loads": None},
             3,
-            {"gpu_cache_bytes": 1024},
+            {"rank_address": "nixl://localhost:1"},
             sys.maxsize,
         ),
-        ({"max_num_inflight_kv_loads": 4}, 3, {"gpu_cache_bytes": 1024}, 4),
-        ({"max_num_inflight_kv_loads": None}, 2, {"gpu_cache_bytes": 1024}, None),
+        (
+            {"max_num_inflight_kv_loads": 4},
+            3,
+            {"rank_address": "nixl://localhost:1"},
+            4,
+        ),
+        (
+            {"max_num_inflight_kv_loads": None},
+            2,
+            {"rank_address": "nixl://localhost:1"},
+            None,
+        ),
         ({"max_num_inflight_kv_loads": None}, 3, {}, sys.maxsize),
         ({"max_num_inflight_kv_loads": 0}, 3, {}, None),
         (
@@ -364,7 +375,7 @@ def test_tensor_parallel_requires_shared_cpu_snapshots(
         ),
     ],
 )
-def test_tensor_parallel_accepts_per_rank_gpu_budget(
+def test_tensor_parallel_prefetch_default(
     engine, scheduler_args, world_size, cache_options, expected
 ):
     module, factory = engine

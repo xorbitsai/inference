@@ -212,6 +212,11 @@ class XavierEngine:
                 "Xavier V1 requires PP=1 outside ordinary LMCache replicas "
                 "with vLLM >= 0.34.0 and DP=PCP=DCP=1"
             )
+        if tensor_parallel and (xavier_config.get("gpu_cache_bytes") or 0) > 0:
+            raise ValueError(
+                "Remove xavier_gpu_cache_bytes for Xavier TP>1 replicas. "
+                "They share resident KV automatically when NIXL is available."
+            )
         if tensor_parallel and (
             role in {"prefill", "decode"}
             or xavier_config.get("gpu_cache_bytes") == 0
@@ -219,9 +224,7 @@ class XavierEngine:
             or xavier_config.get("shared_prefix")
             or xavier_config.get("heterogeneous")
         ):
-            # Snapshots are sharded by TP rank; a positive GPU budget only adds
-            # per-rank GPU copies of them. Handoff tickets and resident GPU
-            # prefixes still address a single worker's cache.
+            # P/D and the hybrid checkpoint connector still address a single worker.
             raise ValueError(
                 "Xavier V1 supports TP>1 only for replicas sharing snapshots; "
                 "P/D roles, xavier_gpu_cache_bytes=0 and xavier_cache_bytes "

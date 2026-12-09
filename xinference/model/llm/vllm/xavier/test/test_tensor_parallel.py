@@ -66,30 +66,19 @@ def test_tensor_parallel_requires_shared_snapshots(
         connector_module.XavierConnector(shared_config, None, _groups())
 
 
-def test_tensor_parallel_gpu_budget_is_per_rank(connector_module, shared_config):
-    shared_config.parallel_config.tensor_parallel_size = 2
-    shared_config.kv_transfer_config.get_from_extra_config = lambda *a: {
-        "rank": 1,
-        "role": "hybrid",
-        "gpu_cache_bytes": 1024,
-    }
-    instance = connector_module.XavierConnector(shared_config, None, _groups())
-    try:
-        # The TP=1 engine-mapped GPU store stays off; ranks keep CPU snapshots
-        # and add their own GPU copies.
-        assert instance._gpu_budget is None
-        assert instance._shard_gpu_budget == 1024
-    finally:
-        instance.shutdown()
-
-
-@pytest.fixture(params=["native", "native-gpu", "lmcache"])
-def prefetch_config(shared_config, request):
+@pytest.fixture(params=["native", "nixl", "lmcache"])
+def prefetch_config(connector_module, shared_config, request, monkeypatch):
+    monkeypatch.setattr(
+        connector_module.KVConnectorBase_V1,
+        "bind_kv_cache_manager",
+        None,
+        raising=False,
+    )
     shared_config.parallel_config.tensor_parallel_size = 2
     shared_config.scheduler_config = SimpleNamespace(max_num_inflight_kv_loads=1)
     options = {
         "native": {},
-        "native-gpu": {"gpu_cache_bytes": 1024},
+        "nixl": {"rank_address": "nixl://localhost:123"},
         "lmcache": {"cache_backend": {"name": "lmcache"}},
     }[request.param]
     shared_config.kv_transfer_config.get_from_extra_config = lambda *a: {
@@ -109,7 +98,7 @@ def test_shard_prefetch_metadata_follows_scheduler_allocation(
     )
     release_lookup = asyncio.Event()
 
-    async def delayed_lookup(*args):
+    async def delayed_lookup(*args, **kwargs):
         await release_lookup.wait()
         return {1: {(1, 3, 0)}}
 
@@ -127,11 +116,10 @@ def test_shard_prefetch_metadata_follows_scheduler_allocation(
         assert not scheduler.may_load_async(request)
         assert scheduler.get_num_new_matched_tokens(request, 0) == (0, False)
         request.skip_reading_external_kv = False
-        if not scheduler._shard_gpu_budget:
-            request.resumable = True
-            assert scheduler.get_num_new_matched_tokens(request, 0) == (0, False)
-            scheduler._query_remote_blocks.assert_not_awaited()
-            request.resumable = False
+        request.resumable = True
+        assert scheduler.get_num_new_matched_tokens(request, 0) == (0, False)
+        scheduler._query_remote_blocks.assert_not_awaited()
+        request.resumable = False
         assert scheduler.may_load_async(request)
         # The scheduler can keep stepping while discovery waits for the tracker.
         for _ in range(3):
@@ -269,7 +257,7 @@ def test_shard_lookup_is_replaced_refreshed_and_cancelled(
     monkeypatch.setattr(connector_module, "time", SimpleNamespace(monotonic=clock))
     hold = asyncio.Event()
 
-    async def query(request_id, hashes):
+    async def query(request_id, hashes, **kwargs):
         if hashes[0][1] == 0:
             await hold.wait()
         return {1: {(key, 100 + position, position) for key, position in hashes}}
@@ -373,8 +361,9 @@ def test_shard_prefetch_reports_completion_after_its_lease_is_released(
 
 @pytest.mark.parametrize("backend", ["native", "lmcache"])
 @pytest.mark.parametrize("stalled", ["reserve", "read", "release"])
+@pytest.mark.parametrize("live_miss", [False, True], ids=["host", "live-fallback"])
 def test_host_shard_timeout_reports_failure_without_reusing_live_resources(
-    connector_module, shared_config, monkeypatch, caplog, backend, stalled
+    connector_module, shared_config, monkeypatch, caplog, backend, stalled, live_miss
 ):
     shared_config.parallel_config.tensor_parallel_size = 2
     shared_config.scheduler_config = SimpleNamespace(max_num_inflight_kv_loads=2)
@@ -396,8 +385,16 @@ def test_host_shard_timeout_reports_failure_without_reusing_live_resources(
     )
     worker._is_producer = False
     load = connector_module.XavierLoadRequest(
-        "slow", {1: {3: 0}}, "lease", {0: {1: {3: 0}}}, prefetch_shards=True
+        "slow",
+        {1: {3: 0}},
+        "lease",
+        {0: {1: {3: 0}}},
+        prefetch_shards=True,
+        live_fallback_sources={3: 1} if live_miss else {},
     )
+    worker._live_shards = live_miss
+    worker._ensure_shard_gpu = AsyncMock(return_value=True)
+    worker._load_shard_rows_gpu = AsyncMock(return_value=set())
     worker._get_connector_metadata = lambda: connector_module.XavierConnectorMetadata(
         load_requests=[load]
     )
@@ -438,6 +435,7 @@ def test_host_shard_timeout_reports_failure_without_reusing_live_resources(
         worker._call(asyncio.wait(tuple(worker._gpu_load_jobs), timeout=1))
         result = worker.get_transfer_results(set())
         assert result.finished_recving == result.failed_recving == {"slow"}
+        assert worker._load_shard_rows_gpu.await_count == int(live_miss)
         assert worker._late_shard_loads
         assert "request=slow" in caplog.text
         reason = (
@@ -645,11 +643,19 @@ def test_pipeline_stages_register_distinct_snapshot_shards(
 ):
     shared_config.parallel_config.tensor_parallel_size = 2
     shared_config.parallel_config.pipeline_parallel_size = 2
+    shared_config.scheduler_config = SimpleNamespace(max_num_inflight_kv_loads=1)
+    monkeypatch.setattr(
+        connector_module.KVConnectorBase_V1,
+        "bind_kv_cache_manager",
+        None,
+        raising=False,
+    )
     shared_config.kv_transfer_config.get_from_extra_config = lambda *a: {
         "rank": 1,
         "role": "hybrid",
         "world_size": 2,
         "cache_backend": {"name": "lmcache"},
+        "rank_address": "nixl://localhost:123",
     }
     caches = _groups((["stage0", "stage1"], _spec()))
     scheduler = connector_module.XavierConnector(shared_config, None, caches)
@@ -673,6 +679,7 @@ def test_pipeline_stages_register_distinct_snapshot_shards(
             scheduler.set_xfer_handshake_metadata_pp_aware({(0, 0): schemas[0, 0]})
         scheduler.set_xfer_handshake_metadata_pp_aware(schemas)
         assert scheduler._reuse_own_snapshots
+        assert scheduler._prefetch_shards and not scheduler._live_shards
         assert len(scheduler._kv_schema.layers) == 4
     finally:
         for instance in (*workers, scheduler):
@@ -1290,23 +1297,39 @@ def test_rank_reads_from_cpu_only_rows_the_gpu_did_not_load(
             return None
 
         rows = consumer._shard_rows
-        consumer._shard_gpu_budget = 1024
+        consumer._live_shards = True
         consumer._shard_gpu_state = True  # Registered with the actor.
         consumer._read_shard_rows = read
         consumer._attach_local_read = attach
         consumer._get_transfer_ref = transfer_ref
-        consumer._load_request_blocks(
-            connector_module.XavierLoadRequest(
-                "r",
-                {2: {66: 0, 44: 1}},
-                lease="lease-1",
-                local_transfers_by_group={0: {2: {66: 1, 44: 3}}},
+
+        async def reserve(request):
+            assert gpu_calls
+            expected = {3: {44: 1}} if gpu_result == [66] else {3: {44: 1}, 2: {66: 0}}
+            assert request.transfers == expected
+            return True
+
+        async def release(request):
+            pass
+
+        consumer._reserve_load_request = reserve
+        consumer._release_load_request = release
+        consumer._call(
+            consumer._prefetch_shard(
+                connector_module.XavierLoadRequest(
+                    "r",
+                    {2: {66: 0, 44: 1}},
+                    lease="lease-1",
+                    local_transfers_by_group={0: {2: {66: 1, 44: 3}}},
+                    prefetch_shards=True,
+                    live_fallback_sources={44: 3, 66: 2},
+                )
             )
         )
         # One mapping per cache group, not per cache.
         assert gpu_calls == [(1, "lease-1", 2, [66, 44], {0: {66: 1, 44: 3}})]
-        expected = [44] if gpu_result == [66] else [66, 44]
-        assert reads == [expected]
+        expected = [[44]] if gpu_result == [66] else [[66], [44]]
+        assert reads == expected
         loaded = consumer._registered_kv_caches["a@tp1"]
         assert torch.equal(loaded[3], values["a"][4])
     finally:
@@ -2089,3 +2112,58 @@ def test_actor_skips_staging_without_a_store():
     entries = [("layer@tp0", [44], torch.zeros(8, dtype=torch.uint8))]
     TransferActor.stage_layer_batches_v1(actor, entries, [((2,), torch.float32)])
     assert TransferActor.publish_blocks_v1(actor, [44], {"layer@tp0"}) == ([], [])
+
+
+def test_source_gpu_offer_is_fenced_before_block_reuse(connector_module, shared_config):
+    shared_config.parallel_config.tensor_parallel_size = 2
+    connector = connector_module.XavierConnector(
+        shared_config, None, _groups((["a"], _spec()), (["b"], _spec()))
+    )
+    source = AsyncMock()
+    connector._get_transfer_ref = AsyncMock(return_value=source)
+    connector._xavier_config.update(
+        block_tracker_address="tracker", block_tracker_uid="blocks"
+    )
+    blocks = [SimpleNamespace(block_id=i, is_null=i == 0) for i in range(6)]
+    pool = SimpleNamespace(blocks=blocks, touch=Mock(), unpin_blocks=Mock())
+    connector._kv_cache_manager = SimpleNamespace(block_pool=pool)
+    connector._store_hashes = {"r": [11, 22, 33]}
+    request = SimpleNamespace(
+        request_id="r", num_computed_tokens=48, num_in_flight_tokens=16
+    )
+    try:
+        connector._publish_live_shard_prefix(request, ([1, 2, 3], [4, 0, 5]))
+        ticket, keys, groups, address, uid = (
+            source.publish_live_shard_rows_v1.await_args.args
+        )
+        # The second row has a null group and the third is still in flight.
+        assert keys == [11]
+        assert groups == {0: [1], 1: [4]}
+        assert {b.block_id for b in pool.touch.call_args.args[0]} == {1, 4}
+        assert pool.touch.call_args.args[0] == pool.unpin_blocks.call_args.args[0]
+        assert (address, uid) == ("tracker", "blocks")
+        watch = pool.unpin_blocks.call_args.args[1]
+        watch(blocks[4])
+        source.revoke_live_shard_rows_v1.assert_awaited_once_with((ticket,))
+        assert not connector._live_shard_keys
+        watch(blocks[1])
+        source.revoke_live_shard_rows_v1.assert_awaited_once()
+    finally:
+        connector.shutdown()
+
+
+def test_live_gpu_offer_prefers_gpu_and_preserves_alternate_host_source():
+    from ....xavier.block_tracker import BlockTracker
+
+    tracker = BlockTracker()
+    keys = [(11, 0), (22, 1)]
+    tracker.register_snapshot_blocks(0, [11, 22], 3)
+    tracker.publish_live_shard_rows(1, "offer", [11])
+    remote, fallback = tracker.query_live_shard_blocks(2, keys)
+    assert remote == {1: {(11, 11, 0)}, 3: {(22, 22, 1)}}
+    assert fallback == {11: 3}
+    tracker.revoke_live_shard_offers(1, ["offer"])
+    assert tracker.query_live_shard_blocks(2, keys) == (
+        {3: {(11, 11, 0), (22, 22, 1)}},
+        {},
+    )
