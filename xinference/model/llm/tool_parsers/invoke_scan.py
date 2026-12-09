@@ -467,7 +467,13 @@ def _partial_wrapped_invoke(text: str, start: int, call_start: str) -> bool:
 
 
 def scan_bare_invoke(
-    text, head, checkpoint=None, final=False, at_wrapper_boundary=False
+    text,
+    head,
+    checkpoint=None,
+    final=False,
+    at_wrapper_boundary=False,
+    *,
+    is_string_parameter,
 ):
     """Return (end, parameters, checkpoint); end is -1 while incomplete.
 
@@ -497,9 +503,15 @@ def scan_bare_invoke(
         start = parameter.end()
         # Only containers and quoted strings can hide a closing tag inside
         # JSON quotes. Scalars and legacy unquoted text use the raw boundary.
-        if parameter[2] != "true" and (
-            json_state is not None
-            or (not search_from and _BARE_JSON_PREFIX.match(text, start))
+        if (
+            parameter[2] != "true"
+            and not (
+                parameter[2] is None and is_string_parameter(head[1], parameter[1])
+            )
+            and (
+                json_state is not None
+                or (not search_from and _BARE_JSON_PREFIX.match(text, start))
+            )
         ):
             end, offset, next_json_state = _bare_json_end(
                 text, search_from or start, json_state

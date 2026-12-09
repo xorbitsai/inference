@@ -16,6 +16,7 @@ from .invoke_scan import (
     BARE_HEAD,
     BARE_WRAPPER_OPEN,
     InvokeHeadProbe,
+    _partial_wrapped_invoke,
     detect_dsml,
     invoke_close_tag,
     invoke_end,
@@ -69,36 +70,6 @@ class DeepseekV4ToolParser(ToolParser):
             f"{self._DSML}tool_calls>",
             "<tool_calls>",
         ]
-
-        # One instance serves every request to the model, so nothing on it
-        # may change per request. Compile the patterns of both formats once,
-        # keyed by whether the text uses DSML tags.
-        self._regexes = {dsml: self._build_regexes(dsml) for dsml in (True, False)}
-
-    def _build_regexes(self, dsml: bool) -> Tuple[re.Pattern, re.Pattern, re.Pattern]:
-        """Compile the tool call, invoke and parameter patterns of a format."""
-        # For DSML mode, open_tag = "<｜DSML｜", close_body = "｜DSML｜"
-        # For plain mode,  open_tag = "<",        close_body = ""
-        if dsml:
-            open_tag = re.escape(self._DSML)  # <｜DSML｜
-            close_body = open_tag[1:]  # ｜DSML｜
-        else:
-            open_tag = "<"
-            close_body = ""
-
-        tool_call_regex = re.compile(
-            rf"{open_tag}tool_calls>(.*?)</{close_body}tool_calls>", re.DOTALL
-        )
-        invoke_regex = re.compile(
-            rf"{open_tag}invoke\s+name=\"([^\"]+)\"\s*>(.*?)</{close_body}invoke>",
-            re.DOTALL,
-        )
-        parameter_regex = re.compile(
-            rf'{open_tag}parameter\s+name="([^"]+)"\s+string="(true|false)"\s*>'
-            rf"(.*?)</{close_body}parameter>",
-            re.DOTALL,
-        )
-        return tool_call_regex, invoke_regex, parameter_regex
 
     def _parse_invoke_params(self, invoke_str: str, dsml: bool) -> dict:
         """
@@ -326,8 +297,10 @@ class DeepseekV4ToolParser(ToolParser):
                 break
             prose(text[pos : start.start()])
             pos = start.start()
-            if state.get("line", "") == "":
-                list_base(state.get("indent", 0))
+            indent = state.get("indent", 0)
+            indented_code = (
+                state.get("line", "") == "" and indent - list_base(indent) >= 4
+            )
             if start[0].endswith("tool_calls>") and not state.get("fence"):
                 following = text[start.end() :].lstrip()
                 if any(
@@ -344,13 +317,15 @@ class DeepseekV4ToolParser(ToolParser):
                 prose(start[0])
                 pos = start.end()
                 continue
-            if state.get("fence") or state.get("line", "") != "":
+            if state.get("fence") or indented_code or state.get("line", "") != "":
                 prose(text[pos : start.end()])
                 pos = start.end()
                 continue
             head = BARE_HEAD.match(text, pos)
             if head is None:
-                if not final and not re.search(r"[<>]", text[start.end() :]):
+                if not final and _partial_wrapped_invoke(
+                    text, pos, self._call_start(start[0].startswith(self._DSML))
+                ):
                     break
                 prose(text[pos : start.end()])
                 pos = start.end()
@@ -360,7 +335,12 @@ class DeepseekV4ToolParser(ToolParser):
                 pos = head.end()
                 continue
             end, parameters, resume = scan_bare_invoke(
-                text, head, checkpoint, final, at_wrapper_boundary
+                text,
+                head,
+                checkpoint,
+                final,
+                at_wrapper_boundary,
+                is_string_parameter=self._is_string_parameter,
             )
             checkpoint = None
             if resume is not None:
@@ -707,7 +687,11 @@ class DeepseekV4ToolParser(ToolParser):
 
     def locate_argument_start(self, text: str) -> Optional[ArgumentStart]:
         request = request_tool_state_var.get()
-        if request is not None and not request.get("v4-has-wrapper"):
+        if request is not None and (
+            not request.get("v4-has-wrapper")
+            or request.get(self._BARE_CONTENT_PROGRESS, {}).get("bare_checkpoint")
+        ):
+            # A wrapped reader must not take the index of a pending bare call.
             return None
         decision: Dict[str, Optional[int]] = {}
         text = self._wrapper_view(text, decision=decision)

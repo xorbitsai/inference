@@ -16,7 +16,12 @@ TOOLS = [
             "parameters": {
                 "type": "object",
                 "required": ["code"],
-                "properties": {"code": {"type": "string"}},
+                "properties": {
+                    "code": {"type": "string"},
+                    "flag": {"type": "boolean"},
+                    "object": {"type": "object"},
+                    "array": {"type": "array"},
+                },
             },
         },
     }
@@ -78,11 +83,14 @@ def chunks(text, sizes):
 )
 def test_orphan_chat_boundaries(sizes, text, expected_content, values):
     expected = [("write", {"code": value}) for value in values]
+    reasons = []
     content, calls = _stream_through_chat(
-        "deepseek-v4", chunks(text, sizes), tools=TOOLS
+        "deepseek-v4", chunks(text, sizes), tools=TOOLS, finish_reasons=reasons
     )
     assert content == expected_content
-    assert _valid_calls(calls) == expected
+    assert len(calls) == len(expected)
+    assert [(name, json.loads(args)) for name, args in calls] == expected
+    assert reasons == ["tool_calls" if expected else "stop"]
     token = request_tools_var.set(TOOLS)
     try:
         parsed = DeepseekV4ToolParser().extract_tool_calls(text)
@@ -140,7 +148,7 @@ def test_bare_missing_string_decodes_json_and_preserves_non_json(sizes):
         "deepseek-v4", chunks(text, sizes), tools=TOOLS
     )
     assert content == ""
-    assert _valid_calls(calls) == [
+    expected = [
         (
             "write",
             {
@@ -152,6 +160,14 @@ def test_bare_missing_string_decodes_json_and_preserves_non_json(sizes):
             },
         )
     ]
+    assert [(name, json.loads(args)) for name, args in calls] == expected
+    token = request_tools_var.set(TOOLS)
+    try:
+        assert DeepseekV4ToolParser().extract_tool_calls(text) == [
+            (None, name, args) for name, args in expected
+        ]
+    finally:
+        request_tools_var.reset(token)
 
 
 @pytest.mark.parametrize("sizes", [(1,), (256,), (3, 11, 1, 36)])
@@ -843,7 +859,8 @@ def test_direct_wrapper_view_offsets_are_isolated_by_tools():
     ['{"v":"a</parameter></invoke>b', '["a</｜DSML｜parameter></｜DSML｜invoke>b'],
 )
 def test_incomplete_json_prefix_stays_text_at_finish(sizes, finish, attribute, value):
-    text = f'<invoke name="write"><parameter name="code"{attribute}>' + value
+    name = "code" if attribute else "object"
+    text = f'<invoke name="write"><parameter name="{name}"{attribute}>' + value
     reasons = []
     content, calls = _stream_through_chat(
         "deepseek-v4",
@@ -1045,3 +1062,34 @@ def test_partial_head_inside_raw_string_does_not_rescan_prefix(monkeypatch):
     )
     test_orphan_chat_boundaries((8,), text, "", [value])
     assert scanned <= 4 * len(value)
+
+
+@pytest.mark.parametrize("sizes", [(1,), (7,), (1024,)])
+@pytest.mark.parametrize("value", ['"hello', '{"unfinished', '["hello'])
+def test_omitted_string_uses_declared_type_for_boundaries(sizes, value):
+    text = (
+        '<invoke name="write"><parameter name="code">' + value + "</parameter></invoke>"
+    )
+    test_orphan_chat_boundaries(sizes, text, "", [value])
+
+
+@pytest.mark.parametrize("sizes", [(1,), (7,), (1024,)])
+@pytest.mark.parametrize(
+    "prefix,indent", [("", "    "), ("", "\t"), ("- example\n\n", "      ")]
+)
+def test_indented_code_does_not_admit_bare_example(sizes, prefix, indent):
+    text = prefix + indent + BARE
+    test_orphan_chat_boundaries(sizes, text, text, [])
+
+
+def test_impossible_bare_header_streams_before_flush():
+    parser = DeepseekV4ToolParser()
+    token = request_tools_var.set(TOOLS)
+    try:
+        text = "<invoke is the XML tag used here."
+        result = parser.extract_tool_calls_streaming([], text, text)
+        events = result if isinstance(result, list) else [result]
+        assert all(event is not None and event[1] is None for event in events)
+        assert "".join(event[0] or "" for event in events) == text
+    finally:
+        request_tools_var.reset(token)
