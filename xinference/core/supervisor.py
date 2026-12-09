@@ -7559,6 +7559,31 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 self._lift_manual_drain_cache_fence(drain)
         self._release_manual_drain_hold(drain)
 
+    async def _unregister_drained_xavier_rank(
+        self, model_uid: str, drain: ManualReplicaDrain
+    ) -> None:
+        """Stop peers from reading KV blocks of a replica that is being deleted.
+
+        Otherwise the block tracker keeps listing its snapshots, and survivors
+        keep trying to load them from a rank that no longer exists.
+        """
+        managers = getattr(self, "_collective_manager_mapping", {})
+        collective_manager = managers.get(model_uid)
+        if collective_manager is None:
+            return
+        # Rank 0 is the tracker; replica ``i`` is Xavier rank ``i + 1``.
+        rank = drain.replica_id + 1
+        try:
+            await collective_manager.unregister_rank(rank)
+        except Exception:
+            # Peers then fall back to local compute after a failed lookup.
+            logger.warning(
+                "Could not unregister Xavier rank %s of %s before deletion",
+                rank,
+                model_uid,
+                exc_info=True,
+            )
+
     def _lift_manual_drain_cache_fence(self, drain: ManualReplicaDrain) -> None:
         """Let peers lease the target's KV cache again; the fence also expires."""
         target = drain.replicas.get(drain.replica_id)
@@ -7939,6 +7964,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 raise ValueError("A confirmed replica drain is required")
             self._set_manual_drain_lease(drain, None)
             drain.status = "deleting"
+            await self._unregister_drained_xavier_rank(model_uid, drain)
             try:
                 if worker_deleted:
                     remaining = await self._finalize_replica_termination(

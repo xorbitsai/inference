@@ -172,6 +172,39 @@ async def test_manual_drain_does_not_delete_target_with_new_kv_leases():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fails", [False, True])
+async def test_drained_xavier_rank_leaves_the_tracker_before_deletion(fails):
+    target = SimpleNamespace(
+        fence_peer_cache_leases=AsyncMock(return_value=0),
+        get_chat_routing_load=AsyncMock(return_value=0),
+    )
+    supervisor = _two_replica_drain_supervisor(target)
+    calls = []
+
+    async def unregister_rank(rank):
+        calls.append(("unregister", rank))
+        if fails:
+            raise ConnectionError("collective manager is unreachable")
+
+    manager = SimpleNamespace(unregister_rank=unregister_rank)
+    supervisor._collective_manager_mapping = {"demo": manager}
+    terminate = supervisor._terminate_model_replica.side_effect
+
+    def record_terminate(model_uid, replica_id, **kwargs):
+        calls.append(("terminate", replica_id))
+        return terminate(model_uid, replica_id, **kwargs)
+
+    supervisor._terminate_model_replica.side_effect = record_terminate
+
+    await supervisor.begin_manual_replica_drain("demo", 1, "r1")
+    assert await supervisor.confirm_manual_replica_drain("demo", 1, "r1")
+    # A failed unregistration only costs peers a failed lookup.
+    assert await supervisor.terminate_drained_model_replica("demo", 1, "r1") == 1
+    # Replica 1 is Xavier rank 2; the tracker drops it before the replica goes.
+    assert calls == [("unregister", 2), ("terminate", 1)]
+
+
+@pytest.mark.asyncio
 async def test_cancelled_manual_drain_lifts_the_kv_lease_fence():
     target = SimpleNamespace(
         fence_peer_cache_leases=AsyncMock(return_value=1),
