@@ -398,6 +398,18 @@ def _wrapped_parameter_boundary(text, start, boundary, dsml, probe):
     return False, 0, completed_invoke
 
 
+def wrapped_opener_inside_parameter(
+    text: str, body: int, opener: int, dsml: bool
+) -> bool:
+    """Keep wrapper-like text opaque inside an already complete frame."""
+    invoke_open = _TAGS[dsml][0]
+    first = invoke_open.search(text, body, opener)
+    if first is None:
+        return False
+    inside, _, _ = _wrapped_parameter_boundary(text, first.start(), opener, dsml, 0)
+    return inside
+
+
 def _partial_bare_body_tag(text):
     if any(tag.startswith(text) for tag in _BARE_BODY_TAGS):
         return True

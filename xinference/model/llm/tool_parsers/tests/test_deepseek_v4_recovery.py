@@ -42,16 +42,7 @@ def test_orphan_and_mixed_tags(tools_context, opening, closing, size):
     parser = DeepseekV4ToolParser()
     expected = [(None, "read_file", {"path": "404", "start_line": 160})]
     assert parser.extract_tool_calls(text) == expected
-    current = ""
-    calls = []
-    for offset in range(0, len(text), size):
-        delta = text[offset : offset + size]
-        current += delta
-        result = parser.extract_tool_calls_streaming([], current, delta)
-        for event in result if isinstance(result, list) else [result] if result else []:
-            if event[1]:
-                calls.append(event)
-    assert calls == expected
+    assert _review_stream(parser, text, size) == (expected, "")
 
 
 @pytest.mark.parametrize(
@@ -145,6 +136,11 @@ def test_invoke_markup_in_parameter_value_is_opaque(tools_context):
         + "</parameter></invoke>"
     )
     assert parser.extract_tool_calls(text) == [(None, "read_file", {"path": value})]
+    for size in (1, 7, len(text)):
+        assert _review_stream(DeepseekV4ToolParser(), text, size) == (
+            [(None, "read_file", {"path": value})],
+            "",
+        )
 
 
 @pytest.mark.parametrize("prefix", ["", "｜DSML｜"])

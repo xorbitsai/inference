@@ -193,7 +193,10 @@ class _StreamProgress:
     def drop(
         self, text: str, *, keep: Optional[Callable[[Hashable], bool]] = None
     ) -> None:
-        """Drop finished progress, optionally retaining kinds used by other streams."""
+        """Drop saved progress for this text unless its kind matches keep.
+
+        Recently used entries remain available to streams with the same text.
+        """
         key = _Prefix(text, len(text)).key()
         self._last = None
         with self._lock:
@@ -284,6 +287,13 @@ class ToolParser:
     def flush_streaming_content(self, text: str) -> Optional[str]:
         """Release any plain text withheld at the end of a stream."""
         return None
+
+    @staticmethod
+    def _advance_content_released(offset: int) -> None:
+        """Record the text already handled by a parser's plain-content path."""
+        state = request_tool_state_var.get()
+        if state is not None:
+            state["content_released"] = offset
 
     def _finish_stream(
         self, current_text: str, *, keep: Optional[Callable[[Hashable], bool]] = None

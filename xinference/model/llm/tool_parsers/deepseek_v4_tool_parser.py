@@ -1,5 +1,6 @@
 import json
 import logging
+import math
 import re
 from typing import Any, Dict, Hashable, List, Optional, Tuple, Union
 
@@ -24,6 +25,7 @@ from .invoke_scan import (
     iter_parameters,
     scan_bare_invoke,
     scan_wrapped_invoke_head,
+    wrapped_opener_inside_parameter,
 )
 
 logger = logging.getLogger(__name__)
@@ -113,6 +115,38 @@ class DeepseekV4ToolParser(ToolParser):
         for name in ("parameter", "invoke", "tool_calls")
     )
 
+    @staticmethod
+    def _schema_includes_string(schema):
+        if not isinstance(schema, dict):
+            return False
+        kind = schema.get("type")
+        return (
+            kind == "string"
+            or (isinstance(kind, list) and "string" in kind)
+            or any(
+                DeepseekV4ToolParser._schema_includes_string(option)
+                for key in ("anyOf", "oneOf")
+                for option in (schema.get(key) or ())
+            )
+        )
+
+    def _is_string_parameter(self, function_name, parameter_name):
+        for tool in request_tools_var.get() or ():
+            function = tool.get("function", tool)
+            if isinstance(function, dict) and function.get("name") == function_name:
+                schema = function.get("parameters") or {}
+                return self._schema_includes_string(
+                    (schema.get("properties") or {}).get(parameter_name)
+                )
+        return False
+
+    @staticmethod
+    def _finite_number(value):
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError("Non-finite JSON number")
+        return number
+
     def _bare_arguments(self, name, parameters):
         arguments = {}
         for key, kind, value in parameters:
@@ -120,7 +154,11 @@ class DeepseekV4ToolParser(ToolParser):
                 kind is None and self._is_string_parameter(name, key)
             ):
                 try:
-                    value = json.loads(value)
+                    value = json.loads(
+                        value,
+                        parse_constant=self._finite_number,
+                        parse_float=self._finite_number,
+                    )
                 except ValueError:
                     pass
             arguments[key] = value
@@ -374,6 +412,7 @@ class DeepseekV4ToolParser(ToolParser):
         self, text: str, view: str, offset: int, boundary: Dict[str, Any]
     ) -> Union[bool, InvokeHeadProbe]:
         """Classify a wrapper opener, or defer it until its invoke head arrives."""
+        boundary.pop("bare_value", None)
         cursor = boundary.get("offset", 0)
         if cursor == 0 and not any(
             0 <= text.find(marker, 0, offset) for marker in self._bare_markers
@@ -408,15 +447,18 @@ class DeepseekV4ToolParser(ToolParser):
         if not checkpoint or not checkpoint[2]:
             return False
         json_state = checkpoint[3]
-        if json_state is None:
-            return True
-        if not json_state[1]:
+        if json_state is not None and not json_state[1]:
             # A wrapper outside a JSON string cannot belong to that value.
             return False
         opener = BARE_WRAPPER_OPEN.match(text, offset)
         assert opener is not None
         call_start = self._call_start(opener[0].startswith(self._DSML))
         head = scan_wrapped_invoke_head(text, opener.end(), call_start)
+        if json_state is None:
+            boundary["bare_value"] = state
+            if head is True:
+                return InvokeHeadProbe(offset, "bare_value")
+            return True if head is False else head._replace(stage="raw_" + head.stage)
         # A strict invoke head has unescaped quotes, which cannot belong to
         # the open JSON string. Defer the decision for a partial head.
         return not head if isinstance(head, bool) else head
@@ -494,13 +536,99 @@ class DeepseekV4ToolParser(ToolParser):
                 continue
             offset = match.start()
             if offset == previous_pending and head_probe is not None:
-                call_start = self._call_start(match[0].startswith(self._DSML))
-                head = scan_wrapped_invoke_head(
-                    text, match.end(), call_start, head_probe
-                )
-                literal = not head if isinstance(head, bool) else head
+                if head_probe.stage in ("bare_value", "bare_value_closed"):
+                    literal = head_probe
+                else:
+                    call_start = self._call_start(match[0].startswith(self._DSML))
+                    raw = head_probe.stage.startswith("raw_")
+                    probe = (
+                        head_probe._replace(stage=head_probe.stage[4:])
+                        if raw
+                        else head_probe
+                    )
+                    head = scan_wrapped_invoke_head(
+                        text, match.end(), call_start, probe
+                    )
+                    if raw and head is True:
+                        literal = InvokeHeadProbe(offset, "bare_value")
+                    elif raw and isinstance(head, InvokeHeadProbe):
+                        literal = head._replace(stage="raw_" + head.stage)
+                    else:
+                        literal = not head if isinstance(head, bool) else head
             else:
                 literal = self._wrapper_inside_bare_value(text, view, offset, boundary)
+            if isinstance(literal, InvokeHeadProbe) and literal.stage in (
+                "bare_value",
+                "bare_value_closed",
+            ):
+                dsml = match[0].startswith(self._DSML)
+                _, closer = self._wrapper_tags(dsml)
+                probe = max(match.end(), literal.offset - len(closer) + 1)
+                closer_at = text.find(closer, probe)
+                saw_closer = literal.stage == "bare_value_closed" or closer_at != -1
+                check_outer = saw_closer and (
+                    text.find("</invoke>", probe) != -1
+                    or text.find("</｜DSML｜invoke>", probe) != -1
+                )
+                finished = final or previous_length is None
+                if finished or check_outer:
+                    state = boundary["bare_value"]
+                    candidate = state["pending"] + text[offset:]
+                    bare_head = BARE_HEAD.match(candidate)
+                    assert bare_head is not None
+                    _, parameters, _ = scan_bare_invoke(
+                        candidate,
+                        bare_head,
+                        state["bare_checkpoint"],
+                        final=finished,
+                        is_string_parameter=self._is_string_parameter,
+                    )
+                    if parameters is not None:
+                        literal = True
+                    elif finished:
+                        call_start = self._call_start(dsml)
+
+                        def close_wrapper(body: int) -> int:
+                            return self.block_end(
+                                text,
+                                body,
+                                closer,
+                                call_start,
+                                lambda value, index: invoke_end(
+                                    value, index, dsml, True
+                                ),
+                            )
+
+                        closing = close_wrapper(match.end())
+                        literal = closing == -1
+                        if closing != -1:
+                            for following in BARE_WRAPPER_OPEN.finditer(
+                                text, match.end(), closing
+                            ):
+                                if following[0] != match[0]:
+                                    continue
+                                if (
+                                    scan_wrapped_invoke_head(
+                                        text, following.end(), call_start
+                                    )
+                                    is not True
+                                ):
+                                    continue
+                                # The later frame owns this closer. Keep the
+                                # unfinished earlier frame in the original text.
+                                if close_wrapper(
+                                    following.end()
+                                ) == closing and not wrapped_opener_inside_parameter(
+                                    text,
+                                    match.end(),
+                                    following.start(),
+                                    dsml,
+                                ):
+                                    literal = True
+                                    break
+                if isinstance(literal, InvokeHeadProbe):
+                    stage = "bare_value_closed" if saw_closer else "bare_value"
+                    literal = InvokeHeadProbe(len(text), stage)
             if (
                 isinstance(literal, InvokeHeadProbe)
                 and not final
@@ -511,6 +639,8 @@ class DeepseekV4ToolParser(ToolParser):
                 if deferred is None:
                     deferred = previous_length
                 break
+            if literal is True and "bare_value" in boundary:
+                boundary.update(offset=offset, prose=boundary.pop("bare_value"))
             if literal is not False:
                 view = view[:offset] + " " + view[offset + 1 :]
                 if cache_key is not None:
@@ -769,7 +899,7 @@ class DeepseekV4ToolParser(ToolParser):
                 )
                 if request is not None:
                     request["v4-plain-offset"] = end
-                    request["content_released"] = end
+                    self._advance_content_released(end)
                 results = self._recover_stream_content(
                     current_text, previous_length, [(floor, end)], []
                 )

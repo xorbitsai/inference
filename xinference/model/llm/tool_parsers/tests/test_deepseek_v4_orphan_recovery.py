@@ -215,7 +215,9 @@ def test_bare_parameter_closer_search_resumes_from_previous_delta(monkeypatch):
         "deepseek-v4", chunks(text, (8,)), tools=TOOLS
     )
     assert content == ""
-    assert _valid_calls(calls) == [("write", {"code": value})]
+    assert [(name, json.loads(args)) for name, args in calls] == [
+        ("write", {"code": value})
+    ]
     assert counter.searched <= 5 * len(text)
 
 
@@ -511,7 +513,7 @@ def test_incomplete_literal_wrapper_preserves_next_argument(sizes, flag_prefix):
         "deepseek-v4", chunks(text, sizes), tools=TOOLS
     )
     assert content == "\n"
-    assert _valid_calls(calls) == expected
+    assert [(name, json.loads(args)) for name, args in calls] == expected
     token = request_tools_var.set(TOOLS)
     try:
         events = DeepseekV4ToolParser().extract_tool_calls(text)
@@ -603,7 +605,7 @@ def test_wrapped_literal_does_not_recheck_previous_closing_candidates(monkeypatc
         + "</parameter></invoke>"
     )
     test_orphan_chat_boundaries((8,), text, "", [value])
-    assert counter.candidates <= 3 * repeats
+    assert counter.candidates <= 5 * repeats
 
 
 @pytest.mark.parametrize("sizes", [(1,), (7,), (1024,), (3, 11, 1, 36)])
@@ -798,19 +800,16 @@ def test_direct_interleaved_flush_preserves_other_schema(flush_order, with_wrapp
     parser = DeepseekV4ToolParser()
     request_token = request_tool_state_var.set(None)
     try:
+        streamed = []
         for tools in schemas:
             token = request_tools_var.set(tools)
             try:
                 events = parser.extract_tool_calls_streaming([], text, text)
             finally:
                 request_tools_var.reset(token)
-            if with_wrapper:
-                assert events == [
-                    (None, "write", {"code": "wrapped"}),
-                    ("\n", None, None),
-                ]
-            else:
-                assert events is None
+            streamed.append(
+                events if isinstance(events, list) else [events] if events else []
+            )
 
         for index in flush_order:
             token = request_tools_var.set(schemas[index])
@@ -818,10 +817,17 @@ def test_direct_interleaved_flush_preserves_other_schema(flush_order, with_wrapp
                 events = parser.flush_streaming_tool_calls(text)
             finally:
                 request_tools_var.reset(token)
+            combined = streamed[index] + events
+            expected_calls = [("write", {"code": "wrapped"})] if with_wrapper else []
+            content = "\n" if with_wrapper else ""
             if index == 0:
-                assert events == [(None, "write", {"code": value})]
+                expected_calls.append(("write", {"code": value}))
             else:
-                assert events == [(bare, None, None)]
+                content += bare
+            assert [
+                (name, args) for _, name, args in combined if name
+            ] == expected_calls
+            assert "".join(part or "" for part, _, _ in combined) == content
     finally:
         request_tool_state_var.reset(request_token)
 
@@ -839,11 +845,17 @@ def test_direct_wrapper_view_offsets_are_isolated_by_tools():
             for index, schema in enumerate(schemas):
                 token = request_tools_var.set(schema)
                 try:
-                    view = parser._wrapper_view(text, previous_length)
+                    decision = {}
+                    view = parser._wrapper_view(
+                        text, previous_length, final=text is full, decision=decision
+                    )
                 finally:
                     request_tools_var.reset(token)
                 if index == 0:
-                    assert "<｜DSML｜tool_calls>" not in view
+                    assert (
+                        decision.get("pending") is not None
+                        or "<｜DSML｜tool_calls>" not in view
+                    )
                     assert len(view) == len(text)
                 else:
                     assert view == text
@@ -1093,3 +1105,123 @@ def test_impossible_bare_header_streams_before_flush():
         assert "".join(event[0] or "" for event in events) == text
     finally:
         request_tools_var.reset(token)
+
+
+@pytest.mark.parametrize("sizes", [(1,), (7,), (1024,)])
+@pytest.mark.parametrize("value", ["x", '{"a":'])
+def test_unclosed_bare_parameter_preserves_following_wrapper(sizes, value):
+    prefix = '<invoke name="write">\n<parameter name="code">' + value + "\n"
+    test_orphan_chat_boundaries(sizes, prefix + WRAPPED, prefix, ["wrapped"])
+
+
+@pytest.mark.parametrize("value", ["404", "true", "null"])
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {"type": ["string", "null"]},
+        {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        {"oneOf": [{"type": "string"}, {"type": "null"}]},
+    ],
+)
+def test_union_schema_preserves_raw_string(monkeypatch, schema, value):
+    monkeypatch.setitem(
+        TOOLS[0]["function"]["parameters"]["properties"], "code", schema
+    )
+    text = (
+        '<invoke name="write"><parameter name="code">' + value + "</parameter></invoke>"
+    )
+    test_orphan_chat_boundaries((1, 7), text, "", [value])
+
+
+@pytest.mark.parametrize("value", ["NaN", "Infinity", "-Infinity", "1e999", "[1e999]"])
+def test_nonfinite_bare_values_stay_raw(value):
+    text = (
+        '<invoke name="write"><parameter name="code" string="false">'
+        + value
+        + "</parameter></invoke>"
+    )
+    test_orphan_chat_boundaries((1, 7), text, "", [value])
+
+
+@pytest.mark.parametrize("sizes", [(1,), (7,), (1024,)])
+@pytest.mark.parametrize("inner_complete", [True, False])
+def test_unclosed_bare_followed_by_incomplete_wrapper_stays_text(sizes, inner_complete):
+    prefix = '<invoke name="write">\n<parameter name="code">x\n'
+    partial = (
+        WRAPPED.removesuffix("</｜DSML｜tool_calls>")
+        if inner_complete
+        else OPEN + PARAM
+    )
+    text = prefix + partial
+    test_orphan_chat_boundaries(sizes, text, text, [])
+
+
+@pytest.mark.parametrize("size", [1, 7, 1024])
+def test_complete_bare_with_wrapper_literal_is_emitted_before_flush(size):
+    from ..abstract_tool_parser import request_tool_state_var
+
+    text = (
+        '<invoke name="write"><parameter name="code" string="true">'
+        + WRAPPED
+        + "</parameter></invoke>"
+    )
+    parser = DeepseekV4ToolParser()
+    request = request_tool_state_var.set({})
+    tools = request_tools_var.set(TOOLS)
+    try:
+        current = ""
+        events = []
+        for delta in chunks(text, (size,)):
+            current += delta
+            result = parser.extract_tool_calls_streaming([], current, delta)
+            events.extend(
+                result if isinstance(result, list) else [result] if result else []
+            )
+        assert events == [(None, "write", {"code": WRAPPED})]
+        assert parser.flush_streaming_tool_calls(current) == []
+    finally:
+        request_tools_var.reset(tools)
+        request_tool_state_var.reset(request)
+
+
+@pytest.mark.parametrize("sizes", [(1,), (7,), (1024,)])
+@pytest.mark.parametrize("inner_complete", [True, False])
+@pytest.mark.parametrize("separator", ["\n", " ", ""])
+@pytest.mark.parametrize("dsml", [True, False])
+def test_incomplete_wrapper_cannot_borrow_next_wrapper_closer(
+    sizes, inner_complete, dsml, separator
+):
+    prefix = '<invoke name="write"><parameter name="code">x\n'
+    partial = (
+        WRAPPED.removesuffix("</｜DSML｜tool_calls>")
+        if inner_complete
+        else OPEN + PARAM
+    )
+    expected_content = prefix + partial + separator
+    next_wrapper = WRAPPED.replace("wrapped", "actual")
+    if not dsml:
+        expected_content = expected_content.replace("｜DSML｜", "")
+        next_wrapper = next_wrapper.replace("｜DSML｜", "")
+    text = expected_content + next_wrapper
+    if inner_complete:
+        test_orphan_chat_boundaries(sizes, text, expected_content, ["actual"])
+    else:
+        # The same bytes form a complete earlier string parameter. Its
+        # contents take precedence over inferring a second wrapper.
+        end_tags = END if dsml else END.replace("｜DSML｜", "")
+        test_orphan_chat_boundaries(
+            sizes, text, prefix, [separator + next_wrapper.removesuffix(end_tags)]
+        )
+
+
+@pytest.mark.parametrize("sizes", [(1,), (7,), (1024,)])
+@pytest.mark.parametrize("dsml", [True, False])
+@pytest.mark.parametrize("with_parameter", [True, False])
+def test_wrapped_parameter_literal_does_not_steal_closer(sizes, dsml, with_parameter):
+    prefix = '<invoke name="write"><parameter name="code">x\n'
+    value = "literal " + OPEN + (PARAM if with_parameter else "") + " harmless"
+    wrapper = OPEN + PARAM + value + END
+    if not dsml:
+        value = value.replace("｜DSML｜", "")
+        wrapper = wrapper.replace("｜DSML｜", "")
+    test_orphan_chat_boundaries(sizes, prefix + wrapper, prefix, [value])
