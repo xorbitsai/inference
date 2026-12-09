@@ -5261,6 +5261,64 @@ def test_resolve_image_download_repositories_includes_auxiliary_models(monkeypat
     }
 
 
+@pytest.mark.parametrize(
+    "overrides, error",
+    [
+        (
+            {"model_format": "ggufv2"},
+            r"no matching spec.*model_format='ggufv2'.*download_hub='modelscope'",
+        ),
+        (
+            {"download_hub": "huggingface"},
+            r"no matching spec.*model_format='mlx'.*download_hub='huggingface'",
+        ),
+        (
+            {"model_name": "unknown-cache-model"},
+            "Model unknown-cache-model is no longer registered",
+        ),
+    ],
+    ids=["unsupported-format", "unsupported-hub", "unregistered-model"],
+)
+def test_resolve_llm_download_repositories_reports_spec_mismatch(
+    monkeypatch, tmp_path, overrides, error
+):
+    from xinference.model.llm import custom, llm_family
+    from xinference.model.llm.cache_manager import LLMCacheManager
+
+    family = llm_family.LLMFamilyV2(
+        version=2,
+        model_name="cache-test-mlx-model",
+        model_lang=["en"],
+        model_ability=["chat"],
+        model_specs=[
+            llm_family.MLXLLMSpecV2(
+                model_format="mlx",
+                model_size_in_billions=1,
+                model_id="org/cache-test-mlx-model",
+                model_hub="modelscope",
+                quantization="4bit",
+            )
+        ],
+    )
+    monkeypatch.setattr(llm_family, "BUILTIN_LLM_FAMILIES", [family])
+    monkeypatch.setattr(custom, "get_user_defined_llm_families", lambda: [])
+    monkeypatch.setattr(
+        LLMCacheManager, "get_cache_dir_for_spec", lambda *_args: tmp_path / "uncached"
+    )
+
+    with pytest.raises(ValueError, match=error):
+        WorkerActor._resolve_model_download_repositories(
+            {
+                "model_name": family.model_name,
+                "model_format": "mlx",
+                "model_size_in_billions": 1,
+                "quantization": "4bit",
+                "download_hub": "modelscope",
+                **overrides,
+            }
+        )
+
+
 def test_resolve_llm_download_repositories_includes_drafter(monkeypatch):
     from xinference.model.llm import llm_family
 
