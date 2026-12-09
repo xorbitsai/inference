@@ -852,6 +852,11 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
                 model.vae.enable_slicing()
 
     @staticmethod
+    def _normalize_scheduler_name(scheduler: Optional[str]) -> str:
+        """Normalize a request scheduler name exactly like the serial path."""
+        return (scheduler or "automatic").lower()
+
+    @staticmethod
     def _get_scheduler(model: Any, sampler_name: str, scheduler="automatic"):
         if not sampler_name or sampler_name == "default":
             return
@@ -1110,7 +1115,7 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
             kwargs["generator"] = generator = torch.Generator(device=get_available_device())  # type: ignore
             kwargs["generator"] = generator.manual_seed(seed)
         gen_prompt_embeds = kwargs.pop("gen_prompt_embeds", None)
-        scheduler = (kwargs.pop("scheduler", None) or "automatic").lower()
+        scheduler = self._normalize_scheduler_name(kwargs.pop("scheduler", None))
         sampler_name = kwargs.pop("sampler_name", None)
         progressor = kwargs.pop("progressor", None)
         if self._is_ideogram4_model() and kwargs.get("guidance_scale") is not None:

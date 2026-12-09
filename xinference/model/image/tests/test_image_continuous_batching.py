@@ -1034,3 +1034,229 @@ def test_fuse_split_roundtrip_for_model_output_like_dataclass():
     parts = split_tree(fused, [1, 1])
     assert torch.equal(parts[0].tensor, first.tensor)
     assert torch.equal(parts[1].tensor, second.tensor)
+
+
+# ---------------------------------------------------------------------------
+# Review regressions: fusion contract, ControlNet routing, admission counts,
+# scheduler normalization and shutdown/retry races
+# ---------------------------------------------------------------------------
+def test_coordinator_keeps_per_sample_list_calls_solo():
+    seen_channels = []
+
+    def forward(latents, **kwargs):
+        # Z-Image passes a list of per-sample latents whose first dimension is
+        # the channel count, not a batch row.
+        seen_channels.append(int(latents[0].shape[0]))
+        return [latents[0] * 2]
+
+    coordinator = BatchCoordinator(forward, window_ms=50.0, max_batch=8, max_rows=32)
+    results = {}
+    threads = [
+        threading.Thread(
+            target=lambda index: results.__setitem__(
+                index, coordinator.submit(([torch.randn(16, 4)],), {})
+            ),
+            args=(index,),
+        )
+        for index in range(2)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+    coordinator.close()
+
+    assert seen_channels == [16, 16]
+    assert coordinator.stats["fused_calls"] == 0
+    assert all(result[0].shape == (16, 4) for result in results.values())
+
+
+def test_request_eligibility_rejects_resolved_pipeline_override():
+    model = _fake_model(type("StableDiffusionPipeline", (), {})())
+    reason = request_ineligibility_reason(model, {"model": object()}, 1)
+    assert reason is not None and "pipeline" in reason
+
+
+def test_text_to_image_routes_controlnet_to_serial_pipeline():
+    model = _diffusion_model(enable_image_batching=True)
+    selected_pipeline = object()
+    model._get_model = Mock(return_value=selected_pipeline)
+    model._get_controlnet_param = Mock(return_value=())
+    model._get_latents = Mock(return_value=None)
+    model._call_model = Mock(return_value={"data": ["serial"]})
+    model._batch_text_to_image = Mock(
+        side_effect=AssertionError("batching path used for ControlNet")
+    )
+    scheduler = Mock()
+    scheduler.started = True
+    model._batching_scheduler = scheduler
+
+    result = asyncio.run(
+        model.text_to_image("a cat", n=1, size="512*512", controlnet=("canny",))
+    )
+    assert result == {"data": ["serial"]}
+    model._call_model.assert_called_once()
+    assert model._call_model.call_args.kwargs["model"] is selected_pipeline
+    model._batch_text_to_image.assert_not_called()
+
+
+def test_build_call_kwargs_normalizes_count_and_scheduler_name():
+    captured = {}
+
+    class _Model:
+        @staticmethod
+        def _normalize_scheduler_name(scheduler):
+            return DiffusionModel._normalize_scheduler_name(scheduler)
+
+        def _get_scheduler(self, pipeline, sampler_name, scheduler):
+            captured["scheduler"] = scheduler
+            return None
+
+        def _need_set_scheduler(self, scheduler):
+            return False
+
+        def _filter_kwargs(self, pipeline, kwargs):
+            pass
+
+    pipeline = SimpleNamespace(scheduler=object(), num_timesteps=10)
+    backend = DiffusersBatchBackend.__new__(DiffusersBatchBackend)
+    backend._model = _Model()
+    backend._pipeline = pipeline
+    request = SimpleNamespace(
+        prompt="p",
+        n=2,
+        generate_kwargs={
+            "scheduler": "Karras",
+            "sampler_name": "DPM++ 2M",
+            "num_images_per_prompt": 4,
+            "seed": [11],
+        },
+        cancel_event=threading.Event(),
+        progressor=None,
+        steps_done=0,
+    )
+
+    kwargs = backend._build_call_kwargs(pipeline, request)
+    assert captured["scheduler"] == "karras"
+    # request.n is authoritative: admission and generation use the same count.
+    assert kwargs["num_images_per_prompt"] == 2
+    assert len(kwargs["generator"]) == 2
+
+
+def test_shutdown_stops_admission_and_settles_requests():
+    class _BlockingBackend(ImageBatchBackend):
+        max_rows = 16
+
+        def __init__(self):
+            self.entered = threading.Event()
+            self.release = threading.Event()
+            self.calls = []
+            self.prepared = False
+            self.closed = False
+
+        def prepare(self):
+            self.prepared = True
+
+        def close(self):
+            self.closed = True
+
+        def run(self, request):
+            self.calls.append(request.request_id)
+            self.entered.set()
+            assert self.release.wait(5.0)
+            return [f"image-{request.request_id}"]
+
+        def format(self, request, images):
+            return {"data": images}
+
+    backend = _BlockingBackend()
+    scheduler = _make_scheduler(
+        backend,
+        _config(max_num_seqs=1, delay_ms=0.0),
+        execution_gate=threading.RLock(),
+    )
+    shutdown_errors = []
+
+    async def main():
+        scheduler.start()
+        first = asyncio.create_task(
+            scheduler.submit(
+                prompt="p",
+                n=1,
+                size="512*512",
+                response_format="b64_json",
+                generate_kwargs={"request_id": "active"},
+            )
+        )
+        await asyncio.to_thread(backend.entered.wait, 5)
+        second = asyncio.create_task(
+            scheduler.submit(
+                prompt="p",
+                n=1,
+                size="512*512",
+                response_format="b64_json",
+                generate_kwargs={"request_id": "waiting"},
+            )
+        )
+        await asyncio.sleep(0.1)
+
+        def do_shutdown():
+            try:
+                scheduler.shutdown(timeout=5)
+            except BaseException as exc:  # noqa: BLE001 - asserted below
+                shutdown_errors.append(exc)
+
+        thread = threading.Thread(target=do_shutdown)
+        thread.start()
+        await asyncio.sleep(0.2)
+        backend.release.set()
+        results = await asyncio.wait_for(
+            asyncio.gather(first, second, return_exceptions=True), timeout=10
+        )
+        await asyncio.to_thread(thread.join, 5)
+        return results
+
+    results = asyncio.run(main())
+    assert shutdown_errors == []
+    assert len(results) == 2
+    # The queued request must not be dispatched after shutdown started.
+    assert backend.calls == ["active"]
+    assert backend.closed is True
+    assert not scheduler._control_thread.is_alive()
+    assert all(not thread.is_alive() for thread in scheduler._worker_threads)
+
+
+def test_finalize_keeps_same_id_retry_registered():
+    scheduler = _make_scheduler(_FakeBackend())
+
+    async def main():
+        loop = asyncio.get_running_loop()
+
+        def make_request():
+            return BatchingRequest(
+                request_id="retry",
+                prompt="p",
+                n=1,
+                size="512*512",
+                response_format="b64_json",
+                generate_kwargs={},
+                progressor=None,
+                future=loop.create_future(),
+                loop=loop,
+                submitted_at=time.monotonic(),
+                width=512,
+                height=512,
+            )
+
+        cancelled = make_request()
+        retry = make_request()
+        scheduler._ids["retry"] = retry
+        scheduler._waiting = [retry]
+        scheduler._waiting_ids = {"retry"}
+        scheduler._finished.append((cancelled, None, None, True))
+
+        scheduler._finalize_locked()
+        assert scheduler._ids["retry"] is retry
+        assert scheduler.cancel("retry") == "DONE"
+
+    asyncio.run(main())

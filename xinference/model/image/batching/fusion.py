@@ -69,6 +69,26 @@ def first_tensor(obj: Any) -> Optional[torch.Tensor]:
     return next(iter_tensors(obj), None)
 
 
+def contains_tensor_sequence(obj: Any) -> bool:
+    """True when ``obj`` is a list/tuple carrying per-sample tensors.
+
+    Some pipelines (e.g. Z-Image) pass latents as ``[Tensor[C, ...], ...]``.
+    The first dimension of each element is the channel count, not a batch row,
+    so fusing these calls along that axis would corrupt them.  Such calls are
+    kept out of tensor-axis fusion and executed as separate forwards.
+    """
+    if isinstance(obj, (list, tuple)):
+        return any(is_tensor(item) or contains_tensor_sequence(item) for item in obj)
+    if isinstance(obj, dict):
+        return any(contains_tensor_sequence(value) for value in obj.values())
+    if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+        return any(
+            contains_tensor_sequence(getattr(obj, field.name))
+            for field in dataclasses.fields(obj)
+        )
+    return False
+
+
 def rows_of(obj: Any) -> int:
     tensor = first_tensor(obj)
     if tensor is None or tensor.dim() == 0:
@@ -234,7 +254,16 @@ def split_tree(obj: Any, sizes: List[int]) -> List[Any]:
 
 
 class _PendingCall:
-    __slots__ = ("spec", "args", "kwargs", "rows", "event", "result", "error")
+    __slots__ = (
+        "spec",
+        "args",
+        "kwargs",
+        "rows",
+        "fusible",
+        "event",
+        "result",
+        "error",
+    )
 
     def __init__(self, args: Tuple[Any, ...], kwargs: Dict[str, Any]):
         self.spec = (spec_of(args), spec_of(kwargs))
@@ -249,6 +278,9 @@ class _PendingCall:
             self.rows = 1
         else:
             self.rows = int(tensor.shape[0])
+        self.fusible = not any(
+            contains_tensor_sequence(arg) for arg in args
+        ) and not any(contains_tensor_sequence(value) for value in kwargs.values())
         self.event = threading.Event()
         self.result: Any = None
         self.error: Optional[BaseException] = None
@@ -312,6 +344,11 @@ class BatchCoordinator:
                 self._cv.wait(timeout=1.0)
             if not self._pending:
                 return []
+            if not self._pending[0].fusible:
+                # Per-sample list contracts (e.g. Z-Image latents) cannot be
+                # concatenated along the first dimension; run each call solo
+                # instead of spending the fusion window on it.
+                return [self._pending.pop(0)]
             window_s = self._window_s
             target_calls = self._max_batch
             if self._active_provider is not None:
@@ -339,7 +376,9 @@ class BatchCoordinator:
             rest: List[_PendingCall] = []
             rows = first.rows
             for call in self._pending:
-                if (
+                if not call.fusible:
+                    rest.append(call)
+                elif (
                     call.spec == first.spec
                     and len(group) < self._max_batch
                     and rows + call.rows <= self._max_rows

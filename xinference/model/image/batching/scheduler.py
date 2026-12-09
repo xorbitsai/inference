@@ -187,24 +187,36 @@ class DiffusionBatchScheduler:
             if self._closed:
                 return
             self._closed = True
+            # Stop admission and settle queued requests; the control thread
+            # finalizes them before it exits.
+            while self._waiting:
+                request = self._pop_waiting_locked(0)
+                self._finished.append((request, None, None, True))
             self._cv.notify_all()
-        for _ in self._worker_threads:
-            self._tasks.put(None)
+        # The control thread owns the execution-gate RLock and releases it in
+        # its own thread.  It must also stop dispatching before the workers
+        # receive the sentinel, otherwise a request could be enqueued after the
+        # only worker already exited.
         if self._control_thread is not None:
             self._control_thread.join(timeout=timeout)
+        for _ in self._worker_threads:
+            self._tasks.put(None)
         for thread in self._worker_threads:
             thread.join(timeout=timeout)
         workers_alive = any(thread.is_alive() for thread in self._worker_threads)
         with self._cv:
-            pending = list(self._waiting) + list(self._active.values())
-            self._waiting = []
-            self._waiting_ids = set()
+            finished = list(self._finished)
+            self._finished = []
+            pending = list(self._active.values())
             self._active = {}
             self._ids = {}
-            self._finished = []
+            self._waiting = []
+            self._waiting_ids = set()
             self._active_images = 0
             self._active_pixels = 0
             self._active_rows = 0
+        for request, images, error, cancelled in finished:
+            self._resolve(request, result=images, error=error, cancelled=cancelled)
         for request in pending:
             self._resolve(request, cancelled=True)
         self._update_backend_activity()
@@ -224,9 +236,13 @@ class DiffusionBatchScheduler:
                 self._backend.close()
             except Exception:  # noqa: BLE001
                 logger.exception("Failed to close image batching backend")
-        if self._gate_held and self._execution_gate is not None:
-            self._execution_gate.release()
-            self._gate_held = False
+        if self._gate_held:
+            # The RLock must be released by the thread that acquired it (the
+            # control thread); releasing it here would raise and mask the real
+            # shutdown result.
+            logger.warning(
+                "Image batching execution gate was still held after shutdown"
+            )
 
     # ------------------------------------------------------------------
     # Submission / cancellation (event-loop thread)
@@ -351,7 +367,8 @@ class DiffusionBatchScheduler:
                 self._active_images = max(0, self._active_images - request.n)
                 self._active_pixels = max(0, self._active_pixels - request.pixels)
                 self._active_rows = max(0, self._active_rows - request.rows)
-            self._ids.pop(request.request_id, None)
+            if self._ids.get(request.request_id) is request:
+                self._ids.pop(request.request_id, None)
             request.finished_at = time.monotonic()
             if request.started_at:
                 self.stats["total_queue_ms"] += (
@@ -412,8 +429,20 @@ class DiffusionBatchScheduler:
             with self._cv:
                 to_resolve = self._finalize_locked()
                 self._update_backend_activity()
-                if self._closed and not self._waiting and not self._active:
-                    break
+                if self._closed:
+                    # Shutdown must stop admission.  Settle anything that raced
+                    # in after the shutdown snapshot, then drain active work
+                    # and let the control thread own gate release.
+                    if self._waiting:
+                        while self._waiting:
+                            request = self._pop_waiting_locked(0)
+                            self._finished.append((request, None, None, True))
+                        to_resolve.extend(self._finalize_locked())
+                    if not self._active:
+                        break
+                    self._resolve_all(to_resolve)
+                    self._cv.wait(timeout=0.05)
+                    continue
                 if self._waiting:
                     serial_waiting = self._serial_waiting()
                     now = time.monotonic()

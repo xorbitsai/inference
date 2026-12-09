@@ -431,14 +431,19 @@ class DiffusersBatchBackend(ImageBatchBackend):
         ):
             kwargs.pop(key, None)
         sampler_name = kwargs.pop("sampler_name", None)
-        scheduler_name = kwargs.pop("scheduler", None)
-        n = int(kwargs.get("num_images_per_prompt") or request.n)
+        scheduler_name = self._model._normalize_scheduler_name(
+            kwargs.pop("scheduler", None)
+        )
+        # The public request.n is authoritative for admission; do not let a
+        # conflicting num_images_per_prompt expand the generated batch beyond
+        # the image/pixel budget accounted for by the scheduler.
+        n = int(request.n)
 
         base_scheduler = pipeline.scheduler
         pipeline.scheduler = copy.deepcopy(self._pipeline.scheduler)
         if sampler_name:
             scheduler_obj = self._model._get_scheduler(
-                pipeline, sampler_name, scheduler_name or "automatic"
+                pipeline, sampler_name, scheduler_name
             )
             if scheduler_obj is not None and self._model._need_set_scheduler(
                 scheduler_obj

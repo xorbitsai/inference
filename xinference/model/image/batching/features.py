@@ -155,6 +155,10 @@ def request_ineligibility_reason(
         return "per-request LoRA adapters are not supported by image batching"
     if generate_kwargs.get("controlnet") is not None:
         return "per-request ControlNet is not supported by image batching"
+    if generate_kwargs.get("model") is not None:
+        # A per-request ControlNet/LoRA selects a resolved pipeline early; the
+        # original controlnet option has already been popped by this point.
+        return "per-request pipeline overrides are not supported by image batching"
     if generate_kwargs.get("use_lightning"):
         return "lightning requests are not supported by image batching"
     if generate_kwargs.get("callback_on_step_end") is not None:
