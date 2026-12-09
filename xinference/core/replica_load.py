@@ -135,6 +135,22 @@ class SerializedReplicaAdmission:
         self.running = False
 
 
+class BacklogTimer:
+    """Measure the current uninterrupted period with queued work."""
+
+    def __init__(self) -> None:
+        self._since: Optional[float] = None
+
+    def update(self, waiting: int, now: float) -> None:
+        if not waiting:
+            self._since = None
+        elif self._since is None:
+            self._since = now
+
+    def age(self, now: float) -> float:
+        return 0.0 if self._since is None else max(0.0, now - self._since)
+
+
 class EngineLoad(NamedTuple):
     """Backend work counts in engine units, such as sequences or decode jobs."""
 
@@ -158,6 +174,8 @@ class EngineLoadReporter(Protocol):
         Keep sampling cheap and non-blocking. Return None when unavailable.
         Provide a sample at startup once initialized, including when idle.
         Report work until the engine releases it, including after cancellation.
+        When an engine cannot distinguish waiting work from running work,
+        include both in running so they still prevent scale-in.
         """
         ...
 

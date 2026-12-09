@@ -50,7 +50,21 @@ class TRTLLMModel(LLM, ChatModelMixin):
         for request_id, request in tuple(retiring.items()):
             if request.finished:
                 retiring.pop(request_id, None)
+        # Request handles own both queued and executing work. The handle API
+        # does not expose a stable scheduler waiting/running split.
         return EngineLoad(running=len(self._requests) + len(retiring))
+
+    def _has_native_request(self, request_id: str) -> bool:
+        if request_id in self._requests:
+            return True
+        retiring = self.__dict__.get("_retiring_requests", {})
+        request = retiring.get(request_id)
+        if request is None:
+            return False
+        if not request.finished:
+            return True
+        retiring.pop(request_id)
+        return False
 
     def supports_chat_priority(self) -> bool:
         return (
@@ -291,6 +305,7 @@ class TRTLLMModel(LLM, ChatModelMixin):
                     self._pd.engine_stopped()
         finally:
             self._requests.clear()
+            self.__dict__.get("_retiring_requests", {}).clear()
             self._engine = None
             if self._cache_enabled:
                 connector = sys.modules.get("xinference.model.llm.trt_llm.connector")
@@ -434,9 +449,7 @@ class TRTLLMModel(LLM, ChatModelMixin):
             raise ValueError("TRT-LLM remote prefill requires explicit P/D roles")
 
         def start():
-            if request_id in self._requests or request_id in getattr(
-                self, "_retiring_requests", {}
-            ):
+            if self._has_native_request(request_id):
                 raise ValueError("A TRT-LLM request with this ID is already active")
             request = (
                 self._pd.submit(

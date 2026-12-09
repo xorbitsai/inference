@@ -40,7 +40,7 @@ from xoscar.utils import get_next_port
 
 from ....cache_isolation import redact_cache_salt, validate_cache_salt
 from ....constants import XINFERENCE_MAX_TOKENS, XINFERENCE_TRUST_REMOTE_CODE
-from ....core.replica_load import EngineLoad
+from ....core.replica_load import BacklogTimer, EngineLoad
 from ....request_priority import SGLANG_PRIORITY_DISABLED, validate_request_priority
 from ....types import (
     ChatCompletion,
@@ -370,7 +370,8 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
             raise ValueError(
                 "SGLang replica autoscaling requires ordinary replicas with DP=PP=1"
             )
-        self._autoscaling_backlog_since: Optional[float] = None
+        self._replica_load_backlog = BacklogTimer()
+        self._replica_load_session: Optional[Any] = None
 
     async def get_engine_load(self) -> Optional[EngineLoad]:
         import aiohttp
@@ -384,28 +385,34 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
             "sglang:num_grammar_queue_reqs",
         )
         counts: Dict[str, int] = {}
-        async with aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=0.2)
-        ) as session:
-            async with session.get(self._engine.url + "/metrics") as response:
-                response.raise_for_status()
-                for family in text_string_to_metric_families(await response.text()):
-                    for sample in family.samples:
-                        if sample.name in names:
-                            counts[sample.name] = counts.get(sample.name, 0) + int(
-                                sample.value
-                            )
+        if "_replica_load_session" not in self.__dict__:
+            return None
+        session = self._replica_load_session
+        if session is None:
+            session = self._replica_load_session = aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=0.2)
+            )
+        async with session.get(self._engine.url + "/metrics") as response:
+            response.raise_for_status()
+            for family in text_string_to_metric_families(await response.text()):
+                for sample in family.samples:
+                    if sample.name in names:
+                        counts[sample.name] = counts.get(sample.name, 0) + int(
+                            sample.value
+                        )
         if names[0] not in counts or names[1] not in counts:
             return None
         waiting = counts[names[0]] + counts.get(names[2], 0)
-        running = counts[names[1]]
         now = time.monotonic()
-        if not waiting:
-            self._autoscaling_backlog_since = None
-        elif self._autoscaling_backlog_since is None:
-            self._autoscaling_backlog_since = now
-        age = now - self._autoscaling_backlog_since if waiting else 0.0
-        return EngineLoad(waiting, age, running)
+        self._replica_load_backlog.update(waiting, now)
+        return EngineLoad(
+            waiting, self._replica_load_backlog.age(now), counts[names[1]]
+        )
+
+    async def close_engine_load_reporting(self) -> None:
+        session = self.__dict__.pop("_replica_load_session", None)
+        if session is not None:
+            await session.close()
 
     def load(self):
         if self._model_config.get("enable_lmcache") and (
@@ -437,7 +444,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         cache_config = self._model_config.pop("_xavier_cache_config", None)  # type: ignore[typeddict-item]
         nixl_config = self._model_config.pop("_nixl_config", None)  # type: ignore[typeddict-item]
         self._model_config = self._sanitize_model_config(self._model_config)
-        if hasattr(self, "_autoscaling_backlog_since"):
+        if hasattr(self, "_replica_load_backlog"):
             self._model_config["enable_metrics"] = True
         if nixl_config is not None:
             from .pd import configure_nixl

@@ -17,7 +17,7 @@ import time
 from contextlib import contextmanager
 from typing import Any, Iterator, Optional, Tuple
 
-from ..core.replica_load import EngineLoad
+from ..core.replica_load import BacklogTimer, EngineLoad
 
 
 class LlamaCppSchedulerLoad:
@@ -29,11 +29,11 @@ class LlamaCppSchedulerLoad:
         self._call_id = 0
         self._metrics_task: Optional[asyncio.Task[Optional[Tuple[int, int]]]] = None
         self._metrics_call_id = 0
-        self._backlog_since: Optional[float] = None
+        self._backlog = BacklogTimer()
 
     @contextmanager
     def request(self) -> Iterator[None]:
-        self._backlog_since = None
+        self._backlog.update(0, time.monotonic())
         self._call_id += 1
         self._active = True
         try:
@@ -45,7 +45,7 @@ class LlamaCppSchedulerLoad:
         if server is None:
             return None
         if not self._active:
-            self._backlog_since = None
+            self._backlog.update(0, time.monotonic())
             if self._metrics_verified:
                 return EngineLoad()
         if self._metrics_task is None:
@@ -68,13 +68,9 @@ class LlamaCppSchedulerLoad:
         waiting, running = metrics
         if call_id != self._call_id or not self._active:
             return EngineLoad(waiting, running=running)
-        if not waiting:
-            self._backlog_since = None
-            return EngineLoad(running=running)
         now = time.monotonic()
-        if self._backlog_since is None:
-            self._backlog_since = now
-        return EngineLoad(waiting, now - self._backlog_since, running)
+        self._backlog.update(waiting, now)
+        return EngineLoad(waiting, self._backlog.age(now), running)
 
     @staticmethod
     def _read_scheduler_metrics(server: Any) -> Optional[Tuple[int, int]]:

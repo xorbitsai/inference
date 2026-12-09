@@ -7,6 +7,7 @@ import threading
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiohttp import web
@@ -22,6 +23,7 @@ from ...model.llm.trt_llm.core import TRTLLMModel
 from ...model.llm.vllm import core as vllm_core
 from ...model.scheduler.batch import BatchScheduler
 from ...model.utils import _clean_engine_param
+from ..model import ModelActor
 from ..replica_load import EngineLoad
 from ..worker import WorkerActor
 
@@ -62,11 +64,11 @@ async def test_vllm_abort_requires_new_scheduler_sample(monkeypatch):
     (logger_factory,) = loggers
     load = logger_factory(None)
     model._engine = SimpleNamespace(abort=lambda request_id: None)
-    assert model.get_engine_load() == EngineLoad(running=1)
+    assert await model.get_engine_load() == EngineLoad(running=1)
     assert await model.abort_request("request") == "DONE"
-    assert model.get_engine_load() is None
+    assert await model.get_engine_load() is None
     load.update(0, 0)
-    assert model.get_engine_load() == EngineLoad()
+    assert await model.get_engine_load() == EngineLoad()
 
 
 @pytest.mark.asyncio
@@ -75,17 +77,30 @@ async def test_llama_cpp_owns_work_until_callback_returns():
     model._llm = object()
     model.enable_engine_load_reporting()
     finish = threading.Event()
+    started = asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    def generate():
+        loop.call_soon_threadsafe(started.set)
+        return finish.wait(10)
+
     with ThreadPoolExecutor(max_workers=1) as model._executor:
-        task = model._submit_generation(lambda: finish.wait(10))
+        task = model._submit_generation(generate)
         try:
+            await asyncio.wait_for(started.wait(), 5)
             assert model.get_engine_load() == EngineLoad(running=1)
+            queued = model._submit_generation(lambda: None)
+            load = model.get_engine_load()
+            assert load is not None and (load.waiting, load.running) == (1, 1)
         finally:
             finish.set()
         assert await asyncio.wrap_future(task)
+        await asyncio.wrap_future(queued)
     assert model.get_engine_load() == EngineLoad()
 
 
-def test_trt_reports_pending_native_retirement():
+@pytest.mark.parametrize("check_load", [True, False])
+def test_trt_reports_pending_native_retirement(check_load):
     model = TRTLLMModel.__new__(TRTLLMModel)
     model._model_config = {}
     model._engine = object()
@@ -94,8 +109,12 @@ def test_trt_reports_pending_native_retirement():
     native = SimpleNamespace(finished=False)
     model._retiring_requests["cancelled"] = native
     assert model.get_engine_load() == EngineLoad(running=1)
+    assert model._has_native_request("cancelled")
     native.finished = True
-    assert model.get_engine_load() == EngineLoad()
+    if check_load:
+        assert model.get_engine_load() == EngineLoad()
+    else:
+        assert not model._has_native_request("cancelled")
     assert not model._retiring_requests
 
 
@@ -166,7 +185,12 @@ async def test_sglang_requires_both_native_counters():
         model._engine = SimpleNamespace(url=str(server.make_url("/")).rstrip("/"))
         snapshot = await model.get_engine_load()
         assert snapshot is not None and snapshot.waiting == 2 and snapshot.running == 1
+        session = model._replica_load_session
         samples.pop()
+        assert await model.get_engine_load() is None
+        assert model._replica_load_session is session
+        await model.close_engine_load_reporting()
+        assert session.closed
         assert await model.get_engine_load() is None
 
 
@@ -201,3 +225,146 @@ async def test_budgeted_placement_reserves_bytes_before_replica_load(monkeypatch
     (winner,) = worker._pending_replica_memory
     worker.release_devices(winner)
     assert (await place("retry"))[1] == ["0", "1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("terminal", [True, False])
+async def test_vllm_can_drain_after_the_last_client_disconnects(terminal):
+    model = vllm_core.VLLMModel.__new__(vllm_core.VLLMModel)
+    model._xavier_config = model._nixl_config = None
+    model._active_request_ids = set()
+    model.enable_engine_load_reporting()
+    load = model._scheduler_stat_logger(None)
+    load.update(0, int(not terminal))
+    calls = []
+
+    async def abort(request_id):
+        calls.append(("abort", request_id))
+
+    async def barrier():
+        calls.append(("barrier", None))
+        if calls.count(("barrier", None)) == 1:
+            raise TimeoutError
+        return False
+
+    async def results():
+        yield SimpleNamespace(finished=terminal)
+
+    model._engine = SimpleNamespace(abort=abort, is_sleeping=barrier)
+    stream = model._track_engine_request("request", results())
+    await anext(stream)
+    await stream.aclose()
+    if not terminal:
+        assert await model.get_engine_load() is None
+    assert await model.get_engine_load() == EngineLoad()
+    assert calls == (
+        [] if terminal else [("abort", "request"), ("barrier", None), ("barrier", None)]
+    )
+
+
+def test_actor_injects_xavier_before_checking_reporter_compatibility(monkeypatch):
+    class Engine:
+        replica_autoscaling = "native"
+        model_family = SimpleNamespace(to_description=lambda: {"model_type": "LLM"})
+
+        def set_xavier_config(self, config):
+            self.config = config
+
+        def enable_engine_load_reporting(self):
+            if self.config is not None:
+                raise ValueError("ordinary replicas only")
+
+        def get_engine_load(self):
+            return EngineLoad()
+
+    monkeypatch.setattr(ModelActor, "is_vllm_backend", lambda _: True)
+    with pytest.raises(ValueError, match="ordinary replicas only"):
+        ModelActor(
+            "supervisor",
+            "worker",
+            Engine(),
+            "test-rep0",
+            xavier_config={"role": "prefill"},
+            replica_admission={
+                "concurrency_per_replica": 2,
+                "queue_capacity": 4,
+                "queue_timeout_ms": 1000,
+            },
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream_state", ["_request_streams", "_native_stream_next"])
+async def test_actor_cannot_drain_before_stream_ownership_is_released(stream_state):
+    actor = ModelActor.__new__(ModelActor)
+    actor._model = SimpleNamespace()
+    actor._replica_model_uid = "test-rep0"
+    actor._model_state = "ready"
+    actor._replica_concurrency = 2
+    actor._serve_count = 0
+    actor._replica_idle_since = 0
+    actor.__dict__[stream_state] = {"stream": object()}
+    assert not await actor.begin_replica_drain(0)
+    actor.__dict__[stream_state].clear()
+    assert await actor.begin_replica_drain(0)
+
+
+@pytest.mark.asyncio
+async def test_automatic_placement_reserves_an_idle_group_and_restores_it_after_handoff():
+    worker = WorkerActor("supervisor", None, SimpleNamespace(), [0, 1, 2])
+    worker._allow_multi_replica_per_gpu = True
+    worker.allocate_devices("busy", 1)
+    _, allocated = await worker._allocate_subpool_devices(
+        "test", "LLM", n_gpu=2, require_exclusive_gpu=True
+    )
+    assert allocated == ["1", "2"]
+    assert worker.allocate_devices("other", 1) == [0]
+
+    # Handoff transfers allocation and launch records, not the in-process map.
+    worker._exclusive_gpu_to_model_uid.clear()
+    worker._model_uid_to_launch_args["test"] = {
+        "model_type": "LLM",
+        "_replica_autoscaling": {"allow_gpu_sharing": False},
+    }
+    with pytest.raises(RuntimeError, match="reserved exclusively"):
+        await worker.allocate_devices_with_gpu_idx("intruder", "LLM", [1])
+    worker.release_devices("test")
+    assert await worker.allocate_devices_with_gpu_idx("next", "LLM", [1, 2]) == [1, 2]
+
+
+@pytest.mark.asyncio
+async def test_worker_drops_pending_memory_budget_when_replica_becomes_ready():
+    worker = WorkerActor("supervisor", None, SimpleNamespace(), [0, 1])
+    uid = "test-rep0"
+    worker._model_uid_to_model[uid] = SimpleNamespace(wait_for_load=AsyncMock())
+    worker._pending_replica_memory[uid] = ([0, 1], 1234)
+    worker._update_model_state = AsyncMock()
+    await worker.wait_for_load(uid)
+    assert uid not in worker._pending_replica_memory
+    worker._update_model_state.assert_awaited_once_with(uid, "ready")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("load_failed", [True, False])
+async def test_worker_drops_pending_memory_budget_on_replica_teardown(load_failed):
+    pool = SimpleNamespace(remove_sub_pool=AsyncMock(), sub_processes={})
+    worker = WorkerActor("supervisor", None, pool, [0, 1])
+    worker.address = "worker"
+    worker.get_supervisor_ref = AsyncMock()
+    worker._update_model_state = AsyncMock()
+    worker._remove_persisted_launch_args = MagicMock()
+    uid = "test-rep0"
+    worker._model_uid_to_model[uid] = SimpleNamespace(
+        wait_for_load=AsyncMock(side_effect=RuntimeError("load failed")),
+        get_pool_addresses=AsyncMock(return_value=[]),
+        stop=AsyncMock(),
+    )
+    worker._model_uid_to_addr[uid] = "model-pool"
+    worker._pending_replica_memory[uid] = ([0, 1], 1234)
+    if load_failed:
+        with pytest.raises(RuntimeError, match="load failed"):
+            await worker.wait_for_load(uid)
+    else:
+        await worker.terminate_model(uid)
+    assert uid not in worker._pending_replica_memory
+    assert uid not in worker._model_uid_to_model

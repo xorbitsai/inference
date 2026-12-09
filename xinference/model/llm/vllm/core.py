@@ -1324,15 +1324,31 @@ class VLLMModel(WeightCachedModel, LLM):
         if self._xavier_config is not None or self._nixl_config is not None:
             raise ValueError("vLLM replica autoscaling requires ordinary replicas")
         self._autoscaling_abort_at = 0.0
+        self._autoscaling_abort_confirmed_at = 0.0
+        self._autoscaling_pending_aborts = 0
+        self._autoscaling_abort_failed = False
 
-    def get_engine_load(self) -> Optional[EngineLoad]:
+    async def get_engine_load(self) -> Optional[EngineLoad]:
+        engine = self._engine
         stats = self.__dict__.get("_scheduler_stats", {})
-        if self._engine is None or len(stats) != 1:
+        if engine is None or len(stats) != 1 or self._autoscaling_pending_aborts:
             return None
         load = next(iter(stats.values()))
+        if (
+            self._autoscaling_abort_at > self._autoscaling_abort_confirmed_at
+            and not self._active_request_ids
+            and (
+                load.updated_at < self._autoscaling_abort_at
+                or load.waiting
+                or load.running
+            )
+        ):
+            await self._confirm_aborted_engine_idle()
+        if self._engine is not engine or self._autoscaling_pending_aborts:
+            return None
         active = len(self._active_request_ids)
-        # Submitting an abort only notifies the engine core. Wait for a new
-        # scheduler snapshot before considering this replica idle again.
+        if load.updated_at < self._autoscaling_abort_confirmed_at:
+            return EngineLoad(running=active)
         if load.updated_at < self._autoscaling_abort_at:
             return None
         return EngineLoad(
@@ -3617,10 +3633,16 @@ class VLLMModel(WeightCachedModel, LLM):
 
         async def tracked_results():
             completed = False
+            terminal = False
             context_error: Optional[ContextLengthExceeded] = None
             try:
                 try:
                     async for request_output in results_iterator:
+                        if hasattr(self, "_autoscaling_abort_at") and getattr(
+                            request_output, "finished", False
+                        ):
+                            terminal = True
+                            self._active_request_ids.discard(request_id)
                         # vLLM V1 reports failed KV loads as terminal outputs, not
                         # exceptions. Raise before either completion conversion path.
                         if any(
@@ -3648,7 +3670,7 @@ class VLLMModel(WeightCachedModel, LLM):
                     raise context_error
             finally:
                 try:
-                    if not completed:
+                    if not completed and not terminal:
                         await self.abort_request(request_id)
                 except Exception:
                     logger.exception(
@@ -3688,18 +3710,48 @@ class VLLMModel(WeightCachedModel, LLM):
         # engine twice. Restore it if the engine rejects the abort, allowing the
         # stream cleanup path (or a later explicit abort) to retry.
         self._active_request_ids.discard(request_id)
-        if hasattr(self, "_autoscaling_abort_at"):
+        reporting = hasattr(self, "_autoscaling_abort_at")
+        if reporting:
             self._autoscaling_abort_at = time.monotonic()
+            self._autoscaling_pending_aborts += 1
         try:
             result = abort(request_id)
             if inspect.isawaitable(result):
                 await result
         except BaseException:
             self._active_request_ids.add(request_id)
+            if reporting:
+                self._autoscaling_abort_failed = True
             raise
+        finally:
+            if reporting:
+                self._autoscaling_pending_aborts -= 1
 
         logger.info("Aborted vLLM request: %s", request_id)
         return AbortRequestMessage.DONE.name
+
+    async def _confirm_aborted_engine_idle(self) -> None:
+        if self._active_request_ids or self._autoscaling_abort_failed:
+            return
+        engine = self._engine
+        barrier = getattr(engine, "is_sleeping", None)
+        if not inspect.iscoroutinefunction(barrier):
+            return
+        aborted_at = self._autoscaling_abort_at
+        try:
+            # The utility RPC shares the ordered V1 EngineCore input channel
+            # with abort. It gets a reply even when the scheduler emits no stats.
+            await asyncio.wait_for(barrier(), timeout=0.2)
+        except Exception:
+            logger.debug("Could not confirm vLLM abort at EngineCore", exc_info=True)
+            return
+        if (
+            self._engine is engine
+            and not self._active_request_ids
+            and self._autoscaling_abort_at == aborted_at
+            and not self._autoscaling_pending_aborts
+        ):
+            self._autoscaling_abort_confirmed_at = time.monotonic()
 
 
 class VLLMChatModel(VLLMModel, ChatModelMixin):

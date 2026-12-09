@@ -493,6 +493,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         for cache in self.__dict__.get("_generation_caches", {}).values():
             await asyncio.to_thread(cache.stop)
         await ModelActor._close_gpu_caches(self)
+        await ModelActor._close_engine_load_reporting(self)
 
         if hasattr(self._model, "stop") and callable(self._model.stop):
             await asyncio.to_thread(self._model.stop)
@@ -625,7 +626,6 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                         f"{self._replica_autoscaling_error}: incomplete engine load reporting"
                     )
                 self._engine_load_reporter = cast(EngineLoadReporter, model)
-                self._engine_load_reporter.enable_engine_load_reporting()
             elif mode == "serialized" and not isinstance(model, BatchMixin):
                 validate = getattr(model, "validate_serialized_replica_admission", None)
                 if validate is not None:
@@ -694,6 +694,9 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             self._xavier_config = xavier_config
             cast("VLLMBackend", self._model).set_xavier_config(xavier_config)
             self._transfer_ref = None
+
+        if "_engine_load_reporter" in self.__dict__:
+            self._engine_load_reporter.enable_engine_load_reporting()
 
     async def __post_create__(self):
         self._loop = asyncio.get_running_loop()
@@ -1365,6 +1368,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         self._model_state = "stopping"
         await self.close_model_generations()
         await ModelActor._close_gpu_caches(self)
+        await ModelActor._close_engine_load_reporting(self)
         if hasattr(self._model, "stop"):
             await asyncio.to_thread(self._model.stop)
         elif hasattr(self._model, "close"):
@@ -3164,6 +3168,12 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
     def _mark_replica_activity(self) -> None:
         self._replica_idle_since = time.monotonic()
 
+    async def _close_engine_load_reporting(self) -> None:
+        reporter = self.__dict__.get("_engine_load_reporter")
+        close = getattr(reporter, "close_engine_load_reporting", None)
+        if close is not None:
+            await close()
+
     async def _read_engine_load(self) -> Optional[EngineLoad]:
         reporter = self.__dict__.get("_engine_load_reporter")
         if reporter is None:
@@ -3268,6 +3278,15 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
 
     async def begin_replica_drain(self, idle_seconds: float) -> bool:
         if not self._replica_is_idle(idle_seconds):
+            streams = self.__dict__.get("_request_streams", {})
+            native_next = self.__dict__.get("_native_stream_next", {})
+            if streams or native_next:
+                logger.debug(
+                    "Replica %s cannot drain while it owns request streams %s and native stream reads %s",
+                    self._replica_model_uid,
+                    tuple(streams),
+                    tuple(native_next),
+                )
             return False
         engine = await self._read_engine_load()
         if engine is None or engine.waiting or engine.running:

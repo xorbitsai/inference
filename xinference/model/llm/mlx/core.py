@@ -1047,6 +1047,8 @@ class MLXModel(LLM, ChatModelMixin):
 
     def get_engine_load(self) -> EngineLoad:
         batch_model = self._batch_model
+        # MLX tracks live batch UIDs without a version-independent waiting
+        # split. Count them as owned work and let admission pressure drive scale-up.
         active = 0
         if batch_model is not None:
             active = sum(

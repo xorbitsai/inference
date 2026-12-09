@@ -24,7 +24,7 @@ from urllib.parse import urlsplit, urlunsplit
 from packaging import version
 
 from ....constants import XINFERENCE_MAX_TOKENS
-from ....core.replica_load import EngineLoad
+from ....core.replica_load import BacklogTimer, EngineLoad
 from ....types import (
     ChatCompletion,
     ChatCompletionChunk,
@@ -261,6 +261,7 @@ class XllamaCppModel(LLM, ChatModelMixin):
 
     def enable_engine_load_reporting(self) -> None:
         self._native_jobs: set[concurrent.futures.Future] = set()
+        self._executor_backlog = BacklogTimer()
 
     def _submit_generation(self, fn) -> concurrent.futures.Future:
         assert self._executor is not None
@@ -274,8 +275,17 @@ class XllamaCppModel(LLM, ChatModelMixin):
     def get_engine_load(self) -> Optional[EngineLoad]:
         if self._llm is None:
             return None
-        # The future stays owned until the callback worker returns.
-        return EngineLoad(running=len(self._native_jobs))
+        # Executor-queued requests have not reached llama.cpp. Running
+        # callbacks can still be queued in the server's native scheduler.
+        waiting = running = 0
+        for job in self._native_jobs.copy():
+            if job.running():
+                running += 1
+            elif not job.done():
+                waiting += 1
+        now = time.monotonic()
+        self._executor_backlog.update(waiting, now)
+        return EngineLoad(waiting, self._executor_backlog.age(now), running)
 
     def get_request_priority_capacity(
         self, generate_config: Optional[Dict] = None

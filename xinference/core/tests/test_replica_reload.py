@@ -49,6 +49,17 @@ def make_replicas(count=2):
 
 
 @pytest.mark.asyncio
+async def test_reload_refuses_llm_with_replica_autoscaling():
+    owner, workers, _, _ = make_replicas()
+    owner._replica_autoscalers = {"test": SimpleNamespace(model_type="LLM")}
+    workers[0].validate_model_reload = AsyncMock()
+    with pytest.raises(ValueError, match="fixed-replica LLM deployment"):
+        await owner.reload_model("test", {"max_num_seqs": 32})
+    workers[0].validate_model_reload.assert_not_awaited()
+    assert not owner._model_reload_tasks
+
+
+@pytest.mark.asyncio
 async def test_all_replicas_preflight_before_any_engine_changes():
     owner, workers, actors, _ = make_replicas()
     workers[1].validate_model_reload = AsyncMock(
