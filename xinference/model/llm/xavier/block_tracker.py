@@ -63,6 +63,8 @@ class BlockTracker(xo.StatelessActor):
         # entries are offers; the transfer actor authorizes each actual read.
         self._gpu_prefixes: Dict[int, dict] = {}
         self._routing_prefixes: Dict[int, dict] = {}
+        self._live_shard_locations: Dict[int, Dict[int, str]] = {}
+        self._live_shard_offers: Dict[int, Dict[str, List[int]]] = {}
         from .cache_lifecycle import CacheSessionRegistry
 
         self._cache_sessions = CacheSessionRegistry()
@@ -136,6 +138,58 @@ class BlockTracker(xo.StatelessActor):
             return best, self.get_cache_sessions(session_ids)
         return best
 
+    def publish_live_shard_rows(self, rank, ticket, keys):
+        self._live_shard_offers.setdefault(rank, {})[ticket] = keys
+        directory = self._snapshot_directories.get(0)
+        snapshots = self._snapshot_ranks.get(0, {})
+        with directory.update() if directory is not None else nullcontext():
+            for key in keys:
+                locations = self._live_shard_locations.setdefault(key, {})
+                if not locations and key not in snapshots and directory is not None:
+                    directory.add(key)
+                locations[rank] = ticket
+
+    def revoke_live_shard_rows(self, rank, ticket):
+        keys = self._live_shard_offers.get(rank, {}).pop(ticket, ())
+        directory = self._snapshot_directories.get(0)
+        snapshots = self._snapshot_ranks.get(0, {})
+        with directory.update() if directory is not None else nullcontext():
+            for key in keys:
+                locations = self._live_shard_locations.get(key)
+                if locations is not None and locations.get(rank) == ticket:
+                    del locations[rank]
+                    if not locations:
+                        del self._live_shard_locations[key]
+                        if key not in snapshots and directory is not None:
+                            directory.remove(key)
+
+    def revoke_live_shard_offers(self, rank, tickets):
+        for ticket in tickets:
+            self.revoke_live_shard_rows(rank, ticket)
+
+    def query_live_shard_blocks(self, rank, hashes):
+        """Return preferred sources and the CPU fallback for each live hit."""
+        remote = self.query_blocks(0, hashes, exclude_rank=rank)
+        host_sources = {
+            key: source for source, matches in remote.items() for key, _, _ in matches
+        }
+        live_fallbacks = {}
+        for key, index in hashes:
+            ranks = [
+                peer
+                for peer in self._live_shard_locations.get(key, ())
+                if peer != rank and peer not in self._unavailable_ranks
+            ]
+            if ranks:
+                host = host_sources.get(key)
+                peer = host if host in ranks else random.choice(ranks)
+                match = (key, key, index)
+                live_fallbacks[key] = host if host is not None else peer
+                if host is not None and host != peer:
+                    remote[host].discard(match)
+                remote.setdefault(peer, set()).add(match)
+        return remote, live_fallbacks
+
     def get_snapshot_directory(self, virtual_engine: int):
         if (
             sys.platform != "linux"
@@ -151,6 +205,12 @@ class BlockTracker(xo.StatelessActor):
                 with directory.update():
                     for key in self._snapshot_ranks.get(virtual_engine, {}):
                         directory.add(key)
+                    if virtual_engine == 0:
+                        for key in (
+                            self._live_shard_locations.keys()
+                            - self._snapshot_ranks.get(0, {}).keys()
+                        ):
+                            directory.add(key)
                 self._snapshot_directories[virtual_engine] = directory
             except OSError:
                 return None
@@ -173,7 +233,9 @@ class BlockTracker(xo.StatelessActor):
         with directory.update() if directory is not None else nullcontext():
             for key in keys:
                 if key not in locations:
-                    if directory is not None:
+                    if directory is not None and (
+                        virtual_engine != 0 or key not in self._live_shard_locations
+                    ):
                         directory.add(key)
                     locations[key] = {}
                 locations[key][rank] = None
@@ -193,7 +255,9 @@ class BlockTracker(xo.StatelessActor):
                     del ranks[rank]
                     if not ranks:
                         del locations[key]
-                        if directory is not None:
+                        if directory is not None and (
+                            virtual_engine != 0 or key not in self._live_shard_locations
+                        ):
                             directory.remove(key)
 
     def register_blocks(
@@ -316,6 +380,9 @@ class BlockTracker(xo.StatelessActor):
     def unregister_rank(self, rank: int):
         self._gpu_prefixes.pop(rank, None)
         self._routing_prefixes.pop(rank, None)
+        for ticket in list(self._live_shard_offers.get(rank, ())):
+            self.revoke_live_shard_rows(rank, ticket)
+        self._live_shard_offers.pop(rank, None)
         """
         This rank is in the recovery process, and its query results will be excluded.
         """

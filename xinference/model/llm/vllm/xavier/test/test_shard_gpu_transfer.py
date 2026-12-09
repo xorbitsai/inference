@@ -48,7 +48,7 @@ class Network:
             def __init__(self, rank):
                 self.rank = rank
 
-            async def send_gpu_shards_v1(self, keys, refs, slab_class):
+            async def send_gpu_shards_v1(self, keys, refs, slab_class, expected_schema):
                 network.peer_calls.append((self.rank, keys, slab_class))
                 if network.block_send is not None:
                     await network.block_send.wait()
@@ -73,10 +73,11 @@ class Network:
         monkeypatch.setattr(module.xo, "buffer_ref", lambda address, buffer: buffer)
         monkeypatch.setattr(module, "PREWARM_ATTEMPTS", 0)
 
-    def replica(self, rank, num_shards=2, budget=4 * ROW_BYTES, register=True):
+    def replica(self, rank, num_shards=2, register=True):
         actor = SimpleNamespace(
             address=f"nixl://replica-{rank}",
             _rank=rank,
+            _kv_schema_v1=(16, {}, "auto"),
             _world_addresses=["0", "1", "2"],
             default_uid=lambda: "vllm-transfer-actor",
         )
@@ -84,16 +85,25 @@ class Network:
         self.runtimes[rank] = runtime
         if register:
             for shard in range(num_shards):
-                runtime.register(shard, _caches(), LAYOUT, ROW_BYTES, budget)
+                runtime.register(shard, _caches(), LAYOUT, ROW_BYTES, {"a": 0, "b": 1})
         return runtime
 
 
-async def _admit(runtime, shard, keys):
-    await runtime.admit(shard, keys, [_row(key, shard) for key in keys])
+async def _publish(runtime, keys):
+    # The groups use different slots. Keep the matching shard's data in its
+    # own engine cache and tell the actor only the indices, never the payload.
+    group_a = list(range(len(keys)))
+    group_b = group_a[::-1]
+    for shard, entry in runtime.shards.items():
+        for key, a, b in zip(keys, group_a, group_b):
+            row = _row(key, shard)
+            entry.caches["a"][a].copy_(row[:4].view(torch.bfloat16))
+            entry.caches["b"][b].copy_(row[4:].view(torch.float32))
+    assert await runtime.publish("offer", keys, {0: group_a, 1: group_b})
 
 
 def _mapping(destinations):
-    return {"a": dict(destinations), "b": dict(destinations)}
+    return {0: dict(destinations), 1: dict(destinations)}
 
 
 def _assert_rows(runtime, shard, destinations):
@@ -112,8 +122,7 @@ def _assert_rows(runtime, shard, destinations):
 async def test_matching_ranks_load_cached_rows_and_report_misses(monkeypatch):
     network = Network(monkeypatch)
     source, consumer = network.replica(1), network.replica(2)
-    await _admit(source, 0, [11, 22, 33])
-    await _admit(source, 1, [11, 22])  # Rank 1 evicted or never cached 33.
+    await _publish(source, [11, 22])
     keys = [11, 22, 33]
     destinations = {11: 5, 22: 0, 33: 7}
     loaded = await asyncio.gather(
@@ -122,24 +131,23 @@ async def test_matching_ranks_load_cached_rows_and_report_misses(monkeypatch):
             for shard in range(2)
         )
     )
-    assert loaded == [[11, 22, 33], [11, 22]]
-    _assert_rows(consumer, 0, destinations)
+    assert loaded == [[11, 22], [11, 22]]
+    _assert_rows(consumer, 0, {11: 5, 22: 0})
     _assert_rows(consumer, 1, {11: 5, 22: 0})
     assert not consumer.shards[1].caches["b"][7].any()
     # One copy carried both shards' slabs.
     assert len(network.copies) == 1 and len(network.copies[0]) == 2
-    assert consumer.metrics["loaded_rows"] == 5
-    assert consumer.metrics["missed_rows"] == 1
+    assert consumer.metrics["loaded_rows"] == 4
+    assert consumer.metrics["missed_rows"] == 2
 
 
 @pytest.mark.asyncio
 async def test_each_rank_scatters_only_its_own_cache_groups(monkeypatch):
     network = Network(monkeypatch)
     source, consumer = network.replica(1), network.replica(2)
-    await _admit(source, 0, [11])
-    await _admit(source, 1, [11])
+    await _publish(source, [11])
     # Cache "b" belongs to a group that did not accept the block.
-    mappings = {"a": {11: 3}, "b": {}}
+    mappings = {0: {11: 3}, 1: {}}
     loaded = await asyncio.gather(
         *(consumer.load(shard, "lease", 1, [11], mappings) for shard in range(2))
     )
@@ -158,10 +166,8 @@ async def test_registered_groups_share_one_mapping_per_load(monkeypatch):
     source = network.replica(1)
     consumer = network.replica(2, register=False)
     for shard in range(2):
-        consumer.register(
-            shard, _caches(), LAYOUT, ROW_BYTES, 4 * ROW_BYTES, {"a": 0, "b": 0}
-        )
-        await _admit(source, shard, [11, 22])
+        consumer.register(shard, _caches(), LAYOUT, ROW_BYTES, {"a": 0, "b": 0})
+    await _publish(source, [11, 22])
     destinations = {11: 6, 22: 1}
     loaded = await asyncio.gather(
         *(consumer.load(s, "lease", 1, [11, 22], {0: destinations}) for s in range(2))
@@ -175,11 +181,10 @@ async def test_registered_groups_share_one_mapping_per_load(monkeypatch):
 async def test_large_loads_take_several_rounds(monkeypatch):
     monkeypatch.setattr(module, "MAX_SLAB_ROWS", 2)
     network = Network(monkeypatch)
-    source = network.replica(1, budget=8 * ROW_BYTES)
-    consumer = network.replica(2, budget=8 * ROW_BYTES)
+    source = network.replica(1)
+    consumer = network.replica(2)
     keys = [1, 2, 3, 4, 5]
-    for shard in range(2):
-        await _admit(source, shard, keys)
+    await _publish(source, keys)
     destinations = {key: key + 1 for key in keys}
     loaded = await asyncio.gather(
         *(consumer.load(s, "lease", 1, keys, _mapping(destinations)) for s in range(2))
@@ -199,11 +204,10 @@ async def test_repeated_small_loads_switch_to_a_persistent_small_view(monkeypatc
     monkeypatch.setattr(module, "SMALL_SLAB_BYTES", 2 * ROW_BYTES)
     monkeypatch.setattr(module, "MAX_SLAB_ROWS", 8)
     network = Network(monkeypatch)
-    source = network.replica(1, budget=8 * ROW_BYTES)
-    consumer = network.replica(2, budget=8 * ROW_BYTES)
+    source = network.replica(1)
+    consumer = network.replica(2)
     assert consumer.class_rows == [[8, 8], [2, 2]]
-    for shard in range(2):
-        await _admit(source, shard, [1, 2])
+    await _publish(source, [1, 2])
     for lease in ("first", "second", "third"):
         await asyncio.gather(
             *(consumer.load(s, lease, 1, [1], _mapping({1: 0})) for s in range(2))
@@ -218,17 +222,45 @@ async def test_repeated_small_loads_switch_to_a_persistent_small_view(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_gpu_copy_keeps_recent_rows_within_its_budget(monkeypatch):
+async def test_revoke_waits_for_the_gather_but_not_for_the_network(monkeypatch):
     network = Network(monkeypatch)
-    source = network.replica(1, budget=2 * ROW_BYTES)
-    await _admit(source, 0, [1, 2])
-    await source._gather(source.shards[0], [1], source.shards[0].send[0])
-    await _admit(source, 0, [3])
-    assert list(source.shards[0].slots) == [1, 3]
-    assert source.metrics["evicted_rows"] == 1
-    # A batch larger than the budget keeps only what fits.
-    await _admit(source, 0, [4, 5, 6])
-    assert len(source.shards[0].slots) == 2
+    source, dest = network.replica(1), network.replica(2)
+    await _publish(source, [1, 2])
+
+    gathering, allow_gather = asyncio.Event(), asyncio.Event()
+    copying, allow_copy = asyncio.Event(), asyncio.Event()
+    original_gather, original_copy = source._gather, module.xo.copy_to
+
+    async def gather(*args):
+        gathering.set()
+        await allow_gather.wait()
+        await original_gather(*args)
+
+    async def copy(*args):
+        copying.set()
+        await allow_copy.wait()
+        await original_copy(*args)
+
+    monkeypatch.setattr(source, "_gather", gather)
+    monkeypatch.setattr(module.xo, "copy_to", copy)
+    send = asyncio.create_task(source.send([[1], [1]], dest.recv_refs[0], 0))
+    await gathering.wait()
+    revoke = asyncio.create_task(source.revoke(["offer"]))
+    await asyncio.sleep(0)
+    assert not revoke.done()
+    allow_gather.set()
+    await copying.wait()
+    await revoke
+    for shard in source.shards.values():
+        shard.caches["a"].zero_()
+        shard.caches["b"].zero_()
+    assert not send.done()
+    allow_copy.set()
+    assert await send == [[1], [1]]
+    for shard, slab in enumerate(dest.recv_refs[0]):
+        assert torch.equal(slab[:ROW_BYTES], _row(1, shard))
+    assert await source.send([[1], [1]], dest.recv_refs[0], 0) == [[], []]
+    assert source.stats()["live_rows"] == 0
 
 
 @pytest.mark.asyncio
@@ -236,7 +268,7 @@ async def test_a_missing_rank_times_out_and_the_lease_reads_from_cpu(monkeypatch
     monkeypatch.setattr(module, "RENDEZVOUS_SECONDS", 0.01)
     network = Network(monkeypatch)
     source, consumer = network.replica(1), network.replica(2)
-    await _admit(source, 0, [1])
+    await _publish(source, [1])
     assert await consumer.load(0, "lease", 1, [1], _mapping({1: 0})) == []
     # A rank arriving after the timeout does not start a partial transfer.
     assert await consumer.load(1, "lease", 1, [1], _mapping({1: 0})) == []
@@ -249,7 +281,7 @@ async def test_a_missing_rank_times_out_and_the_lease_reads_from_cpu(monkeypatch
 async def test_unregistered_ranks_disable_the_gpu_path(monkeypatch):
     network = Network(monkeypatch)
     consumer = network.replica(2, register=False)
-    consumer.register(0, _caches(), LAYOUT, ROW_BYTES, ROW_BYTES)
+    consumer.register(0, _caches(), LAYOUT, ROW_BYTES)
     assert not consumer.ready
     assert await consumer.load(0, "lease", 1, [1], _mapping({1: 0})) == []
     assert network.peer_calls == []
@@ -260,8 +292,7 @@ async def test_a_failed_round_reports_only_completed_rows(monkeypatch):
     monkeypatch.setattr(module, "MAX_SLAB_ROWS", 1)
     network = Network(monkeypatch)
     source, consumer = network.replica(1), network.replica(2)
-    for shard in range(2):
-        await _admit(source, shard, [1, 2])
+    await _publish(source, [1, 2])
     network.fail_send = lambda keys: keys[0] == [2]
     loaded = await asyncio.gather(
         *(
@@ -278,8 +309,7 @@ async def test_a_failed_round_reports_only_completed_rows(monkeypatch):
 async def test_a_failed_scatter_waits_for_the_other_ranks_writes(monkeypatch):
     network = Network(monkeypatch)
     source, consumer = network.replica(1), network.replica(2)
-    for shard in range(2):
-        await _admit(source, shard, [1])
+    await _publish(source, [1])
     scatter, resume = consumer._scatter, asyncio.Event()
 
     async def failing_scatter(shard, keys, mappings, slab_class):
@@ -307,7 +337,7 @@ async def test_a_failed_scatter_waits_for_the_other_ranks_writes(monkeypatch):
 
 def test_device_work_is_synchronized_when_it_fails(monkeypatch):
     synchronized = []
-    shard = module._Shard(_caches(), LAYOUT, ROW_BYTES, 0)
+    shard = module._Shard(_caches(), LAYOUT, ROW_BYTES)
     try:
         monkeypatch.setattr(module.torch.cuda, "device", lambda device: _Noop())
         monkeypatch.setattr(module.torch.cuda, "stream", lambda stream: _Noop())
@@ -338,8 +368,7 @@ class _Noop:
 async def test_cancelled_rank_waits_until_its_caches_are_written(monkeypatch):
     network = Network(monkeypatch)
     source, consumer = network.replica(1), network.replica(2)
-    for shard in range(2):
-        await _admit(source, shard, [1])
+    await _publish(source, [1])
     network.block_send = asyncio.Event()
     tasks = [
         asyncio.create_task(consumer.load(s, "lease", 1, [1], _mapping({1: 4})))
@@ -403,7 +432,7 @@ async def test_registration_is_idempotent_and_rejects_changes(monkeypatch):
     network = Network(monkeypatch)
     runtime = network.replica(1)
     shard = runtime.shards[0]
-    assert runtime.register(0, _caches(), LAYOUT, ROW_BYTES, ROW_BYTES)
+    assert runtime.register(0, _caches(), LAYOUT, ROW_BYTES)
     assert runtime.shards[0] is shard
     with pytest.raises(ValueError, match="changed"):
         runtime.register(
@@ -429,7 +458,7 @@ async def test_prewarm_copies_from_every_peer_replica(monkeypatch):
     source = network.replica(1)
     consumer = network.replica(2, register=False)
     for shard in range(2):
-        consumer.register(shard, _caches(), LAYOUT, ROW_BYTES, ROW_BYTES)
+        consumer.register(shard, _caches(), LAYOUT, ROW_BYTES)
     await asyncio.gather(*list(consumer.tasks), *list(source.tasks))
     # Rank 0 is the collective manager and is never a source.
     assert consumer.prewarmed == {1: True}
@@ -458,13 +487,43 @@ async def test_actor_endpoints_map_caches_and_close(monkeypatch):
     )
     descriptors = {name: (name,) for name in caches}
     assert actor.get_gpu_shard_stats_v1() == {}
-    assert not actor.register_gpu_shard_v1(0, 2, descriptors, LAYOUT, ROW_BYTES, 8)
-    assert actor.register_gpu_shard_v1(1, 2, descriptors, LAYOUT, ROW_BYTES, 8)
+    assert not actor.register_gpu_shard_v1(0, 2, descriptors, LAYOUT, ROW_BYTES)
+    assert actor.register_gpu_shard_v1(1, 2, descriptors, LAYOUT, ROW_BYTES)
     assert actor.get_gpu_shard_stats_v1()["ready"]
+    actor._kv_schema_v1 = (16, {"a": ((8,), torch.uint8)}, "auto")
+    assert await actor.send_gpu_shards_v1(
+        [[1], [1]], [None, None], 0, (32, {}, "auto")
+    ) == [[], []]
     with pytest.raises(ValueError, match="shard count"):
-        actor.register_gpu_shard_v1(0, 4, descriptors, LAYOUT, ROW_BYTES, 8)
+        actor.register_gpu_shard_v1(0, 4, descriptors, LAYOUT, ROW_BYTES)
     network.runtimes[1] = actor._shard_gpu_transfer
     await actor.close_gpu_shards_v1()
     assert not actor.get_gpu_shard_stats_v1()["ready"]
     with pytest.raises(module.ShardGPUUnavailable):
-        await actor.send_gpu_shards_v1([[], []], [None, None], 0)
+        await actor.send_gpu_shards_v1([[], []], [None, None], 0, None)
+
+
+@pytest.mark.asyncio
+async def test_shutdown_keeps_engine_mappings_until_active_send_finishes(monkeypatch):
+    network = Network(monkeypatch)
+    source, dest = network.replica(1), network.replica(2)
+    await _publish(source, [1])
+    copying, allow_copy = asyncio.Event(), asyncio.Event()
+    original_copy = module.xo.copy_to
+
+    async def copy(*args):
+        copying.set()
+        await allow_copy.wait()
+        await original_copy(*args)
+
+    monkeypatch.setattr(module.xo, "copy_to", copy)
+    send = asyncio.create_task(source.send([[1], [1]], dest.recv_refs[0], 0))
+    await copying.wait()
+    close = asyncio.create_task(source.close())
+    await asyncio.sleep(0)
+    assert not close.done()
+    assert source.shards[0].caches
+    allow_copy.set()
+    assert await send == [[1], [1]]
+    await close
+    assert not source.shards[0].caches

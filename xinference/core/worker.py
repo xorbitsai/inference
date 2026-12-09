@@ -6020,19 +6020,26 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             default_projector = getattr(family, "multimodal_projector", None)
             if projector is not None:
                 family.multimodal_projector = projector
-            version_info = family.to_version_info()
-            if model_type == "LLM":
-                # A model-only download or local projector shares the weight cache
-                # of the variants already declared by the selected spec.
-                spec = family.model_specs[0]
-                projectors = getattr(spec, "multimodal_projectors", None) or (
-                    default_projector,
-                )
-                if projector not in projectors:
+            if model_type == "LLM" and getattr(
+                family.model_specs[0], "multimodal_projectors", None
+            ):
+                from ..model.llm.core import generate_llm_version_info
+
+                # Match startup inventory. An external projector or model path
+                # does not complete a missing file in the managed cache.
+                version_info = [
+                    row
+                    for row in generate_llm_version_info(family)[family.model_name]
+                    if row["cache_status"]
+                ]
+            else:
+                selected_version = family.to_version_info()
+                if model_type == "LLM" and projector != default_projector:
                     version_info = [
-                        {**version_info, "multimodal_projector": name}
-                        for name in projectors
+                        {**selected_version, "multimodal_projector": default_projector}
                     ]
+                else:
+                    version_info = selected_version
             await self.update_cache_status(
                 model_name, version_info, model_type=model_type
             )
@@ -6922,17 +6929,59 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                             # the subprocess now that the virtualenv (if any)
                             # is installed.
                             pool_kwargs = {}
-                            if (
-                                xavier_config is not None
-                                and xavier_config.get("gpu_cache_bytes") is not None
-                            ):
-                                from ..model.llm.vllm.xavier.transport import (
-                                    gpu_pool_options,
+                            if xavier_config is not None:
+                                gpu_budget = xavier_config.get("gpu_cache_bytes")
+                                use_live_shards = (
+                                    gpu_budget is None
+                                    and (model_engine or "").lower() == "vllm"
+                                    and sys.platform == "linux"
+                                    and bool(
+                                        subpool_alloc_env.get("CUDA_VISIBLE_DEVICES")
+                                    )
+                                    and len(devices) > 1
+                                    and int(
+                                        model_kwargs.get("pipeline_parallel_size") or 1
+                                    )
+                                    == 1
+                                    and int(
+                                        model_kwargs.get("tensor_parallel_size")
+                                        or len(devices)
+                                    )
+                                    > 1
+                                    and (xavier_config.get("world_size") or 0) > 2
+                                    and xavier_config.get("role")
+                                    not in ("prefill", "decode")
+                                    and not xavier_config.get("cpu_prefix_cache")
                                 )
+                                if gpu_budget is not None or use_live_shards:
+                                    from ..model.llm.vllm.xavier.transport import (
+                                        gpu_pool_options,
+                                        model_supports_live_shards,
+                                    )
 
-                                pool_kwargs = gpu_pool_options(
-                                    self.address, subpool_alloc_env
-                                )
+                                    try:
+                                        if (
+                                            use_live_shards
+                                            and not await asyncio.to_thread(
+                                                model_supports_live_shards,
+                                                subpool_python_path or sys.executable,
+                                                subpool_alloc_env,
+                                            )
+                                        ):
+                                            raise RuntimeError(
+                                                "The model environment needs "
+                                                "vLLM >= 0.34.0 and xoscar[nixl] >= 0.11.1"
+                                            )
+                                        pool_kwargs = gpu_pool_options(
+                                            self.address, subpool_alloc_env
+                                        )
+                                    except (RuntimeError, ValueError) as error:
+                                        if not use_live_shards:
+                                            raise
+                                        logger.info(
+                                            "Xavier TP GPU transport unavailable: %s",
+                                            error,
+                                        )
                             subpool_address = await self._spawn_subpool(
                                 model_uid,
                                 subpool_alloc_env,
@@ -8553,6 +8602,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             self.address, model_name
         )
         cached_models = []
+        llm_locations = set()
         engine_metadata: Dict[Tuple[str, str], Optional[Dict[str, Any]]] = {}
         discover_engines = (
             get_engine_params_by_name_with_virtual_env
@@ -8562,6 +8612,13 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         for item in lists:
             model_name = item.get("model_name")
             model_type = item.get("model_type")
+            path = item.get("model_file_location")
+            if model_type == "LLM":
+                # The cache API lists directories shared by text and projector rows.
+                location = (model_name, item["model_version"], path)
+                if location in llm_locations:
+                    continue
+                llm_locations.add(location)
             model_engine = None
             if model_name and model_type in (
                 "LLM",
@@ -8600,7 +8657,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     if model_type == "decision":
                         model_engine = await asyncio.to_thread(
                             get_cached_model_engines,
-                            *match_args,
+                            model_name,
+                            model_type,
+                            item["model_version"],
+                            engine_metadata[key],
                             enable_virtual_env=XINFERENCE_ENABLE_VIRTUAL_ENV,
                         )
                     else:
@@ -8624,7 +8684,6 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 cached_model["model_hub"] = item["model_hub"]
             if "model_revision" in item:
                 cached_model["model_revision"] = item["model_revision"]
-            path = item.get("model_file_location")
             cached_model["path"] = path
             real_path = get_real_path(path)
             if real_path:

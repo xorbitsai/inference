@@ -583,26 +583,36 @@ chat_context_var: ContextVar[dict] = ContextVar("chat_context_var", default={})
 
 def generate_llm_version_info(llm_family: "LLMFamilyV2") -> Dict[str, List[Dict]]:
     res = defaultdict(list)
-    # Prefer model_specs from huggingface, as HuggingFace is the most comprehensive.
-    # A variant that only another hub hosts still needs an entry: the cache tracker
-    # only updates existing entries, so its downloads would stay untracked otherwise.
+    # Projector variants share a directory across hubs, but the filenames
+    # inside it can differ. Keep one row per projector and check each layout.
+    projector_rows: Dict[Tuple, Dict[Optional[str], Dict]] = {
+        (spec.model_format, spec.model_size_in_billions, spec.quantization): {}
+        for spec in llm_family.model_specs
+        if getattr(spec, "multimodal_projectors", None)
+    }
     seen = set()
     for spec in sorted(
         llm_family.model_specs, key=lambda spec: spec.model_hub != "huggingface"
     ):
         variant = (spec.model_format, spec.model_size_in_billions, spec.quantization)
-        if spec.model_hub != "huggingface" and variant in seen:
+        rows = projector_rows.get(variant)
+        if rows is None and spec.model_hub != "huggingface" and variant in seen:
             continue
         seen.add(variant)
         _llm_family = llm_family.copy()
         _llm_family.model_specs = [spec]
-        multimodal_projectors = getattr(spec, "multimodal_projectors", None)
-        if multimodal_projectors:
-            for mmproj in multimodal_projectors:
-                _llm_family.multimodal_projector = mmproj
-                res[_llm_family.model_name].append(_llm_family.to_version_info())
-        else:
+        if rows is None:
             res[_llm_family.model_name].append(_llm_family.to_version_info())
+            continue
+        projectors = getattr(spec, "multimodal_projectors", None) or ()
+        for projector in (*projectors, None):
+            row = rows.get(projector)
+            if row is None:
+                row = rows[projector] = {}
+                res[_llm_family.model_name].append(row)
+            if not row.get("cache_status"):
+                _llm_family.multimodal_projector = projector
+                row.update(_llm_family.to_version_info())
     return res
 
 

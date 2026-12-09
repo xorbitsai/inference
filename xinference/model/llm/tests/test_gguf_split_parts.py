@@ -154,6 +154,16 @@ def test_llama_cpp_still_downloads_split_gguf(
     assert model.path == "/cached"
 
 
+def _cached_projectors(family):
+    from ..core import generate_llm_version_info
+
+    return {
+        row["multimodal_projector"]
+        for row in generate_llm_version_info(family)[family.model_name]
+        if row["cache_status"]
+    }
+
+
 @pytest.mark.parametrize("hub", ["huggingface", "modelscope"])
 def test_interrupted_split_download_is_resumed(hub, tmp_path, monkeypatch):
     import huggingface_hub
@@ -197,6 +207,7 @@ def test_interrupted_split_download_is_resumed(hub, tmp_path, monkeypatch):
     with pytest.raises(OSError):
         LLMCacheManager(family).cache()
     assert not LLMCacheManager(family).get_cache_status()
+    assert _cached_projectors(family) == set()
 
     broken[0] = False
     manager = LLMCacheManager(family)
@@ -204,6 +215,7 @@ def test_interrupted_split_download_is_resumed(hub, tmp_path, monkeypatch):
 
     assert shards[1] in fetched
     assert manager.get_cache_status()
+    assert _cached_projectors(family) == {None}
 
 
 @pytest.mark.parametrize("hub", ["huggingface", "modelscope"])
@@ -252,6 +264,7 @@ def test_cached_gguf_downloads_requested_projector(hub, tmp_path, monkeypatch):
     projector_name = "mmproj-BF16.gguf"
     assert model.is_file() and text_only.get_cache_status()
     assert not (cache / projector_name).exists()
+    assert _cached_projectors(family) == {None}
 
     vision = LLMCacheManager(family, multimodal_projector=projector_name)
     assert not vision.get_cache_status()
@@ -259,6 +272,7 @@ def test_cached_gguf_downloads_requested_projector(hub, tmp_path, monkeypatch):
     assert projector_name in requests
     assert (cache / projector_name).is_file()
     assert vision.get_cache_status()
+    assert _cached_projectors(family) == {None, projector_name}
 
     requests.clear()
     assert Path(vision.cache()) == cache
