@@ -21,7 +21,6 @@ import queue
 import sys
 import threading
 import time
-import types
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
@@ -64,6 +63,24 @@ if TYPE_CHECKING:
 import logging
 
 logger = logging.getLogger(__name__)
+
+# Chunked-runner stream handles are not native generators but ModelActor must
+# route them through the same streaming path (instead of JSON serialization).
+_SYNC_STREAM_MARKER = "_xinference_sync_stream"
+_ASYNC_STREAM_MARKER = "_xinference_async_stream"
+
+
+def _is_sync_stream(value: Any) -> bool:
+    return inspect.isgenerator(value) or bool(
+        getattr(value, _SYNC_STREAM_MARKER, False)
+    )
+
+
+def _is_async_stream(value: Any) -> bool:
+    return inspect.isasyncgen(value) or bool(
+        getattr(value, _ASYNC_STREAM_MARKER, False)
+    )
+
 
 # Seconds between vLLM scheduler queue gauge updates (ModelActor).
 SCHEDULER_METRICS_INTERVAL = 5.0
@@ -143,14 +160,14 @@ async def _await_owned_task(
             result = task.result()
             # A cancelled call can still return a primed native stream. Close
             # it while its admission slot is owned, off the event-loop thread.
-            if inspect.isgenerator(result):
+            if _is_sync_stream(result):
                 close_task = (
                     close_sync(result.close)
                     if close_sync is not None
                     else asyncio.create_task(asyncio.to_thread(result.close))
                 )
                 await _await_owned_task(close_task)
-            elif inspect.isasyncgen(result):
+            elif _is_async_stream(result):
                 await _await_owned_task(asyncio.create_task(result.aclose()))
         except BaseException:
             pass  # Consume native errors without replacing client cancellation.
@@ -352,8 +369,8 @@ def request_limit(fn=None, *, keep_chat_reservation=False):
             finally:
                 duration = time.time() - start_time
                 _is_stream = ret is not None and (
-                    inspect.isasyncgen(ret)
-                    or inspect.isgenerator(ret)
+                    _is_async_stream(ret)
+                    or _is_sync_stream(ret)
                     or isinstance(ret, IteratorWrapper)
                 )
                 if not _is_stream:
@@ -404,9 +421,9 @@ def request_limit(fn=None, *, keep_chat_reservation=False):
                                 self.__xoscar_destroy_generator__(ret._uid)
                             )
                         )
-                    elif inspect.isasyncgen(ret):
+                    elif _is_async_stream(ret):
                         await _await_owned_task(asyncio.create_task(ret.aclose()))
-                    elif inspect.isgenerator(ret):
+                    elif _is_sync_stream(ret):
                         await _await_owned_task(
                             asyncio.create_task(asyncio.to_thread(ret.close))
                         )
@@ -1433,9 +1450,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         )
         os._exit(1)
 
-    def _to_generator(
-        self, output_type: str, gen: types.GeneratorType, close_on_exit: bool = False
-    ):
+    def _to_generator(self, output_type: str, gen: Any, close_on_exit: bool = False):
         start_time = time.time()
         time_to_first_token = None
         final_usage = None
@@ -1484,7 +1499,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
     async def _to_async_gen(
         self,
         output_type: str,
-        gen: types.AsyncGeneratorType,
+        gen: Any,
         close_on_exit: bool = False,
     ):
         start_time = time.time()
@@ -1649,7 +1664,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         lease = _RealtimeFileStream(raw, request_id)
         stop = object()
         stream_out: Union[queue.Queue, asyncio.Queue]
-        if inspect.isgenerator(raw):
+        if _is_sync_stream(raw):
             gen = self._to_generator(output_type, raw)
             stream_out = queue.Queue()
 
@@ -1764,7 +1779,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             result = await self._call_wrapper_inner(
                 output_type, fn, *args, _priority_managed=True, **kwargs
             )
-            if inspect.isgenerator(result) or inspect.isasyncgen(result):
+            if _is_sync_stream(result) or _is_async_stream(result):
                 stream = self._priority_stream(result, scheduler, request_id, capacity)
                 # Enter the finally block before handing ownership to xoscar,
                 # including streams closed before their first client read.
@@ -1779,7 +1794,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
     async def _track_stream(self, iterator, request_id: Optional[str]):
         if (
             request_id is None
-            or not (inspect.isgenerator(iterator) or inspect.isasyncgen(iterator))
+            or not (_is_sync_stream(iterator) or _is_async_stream(iterator))
             or any(
                 lease.request_id == request_id
                 for lease in self.__dict__.get("_realtime_file_streams", ())
@@ -1840,7 +1855,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                     state.done.set()
                     release()
 
-        if inspect.isasyncgen(iterator):
+        if _is_async_stream(iterator):
             state.stream = async_stream()
             await state.stream.__anext__()
         else:
@@ -1854,7 +1869,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         completed = False
         try:
             yield None  # Ownership handshake, consumed by _call_wrapper.
-            if inspect.isasyncgen(iterator):
+            if _is_async_stream(iterator):
                 async for item in iterator:
                     yield item
             else:
@@ -1945,7 +1960,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             try:
                 self._require_ready()
                 ret = await _invoke()
-                if inspect.isgenerator(ret) or inspect.isasyncgen(ret):
+                if _is_sync_stream(ret) or _is_async_stream(ret):
                     result = self._queue_realtime_file_stream(
                         output_type, ret, kwargs.get("request_id")
                     )
@@ -1960,12 +1975,12 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 priority_managed or autoscaled or kwargs.get("request_id") is not None
             )
 
-            if inspect.isgenerator(ret):
+            if _is_sync_stream(ret):
                 gen = self._to_generator(output_type, ret, close_on_exit=close_on_exit)
                 if close_on_exit:
                     next(gen)
                 return gen
-            if inspect.isasyncgen(ret):
+            if _is_async_stream(ret):
                 gen = self._to_async_gen(output_type, ret, close_on_exit=close_on_exit)
                 if close_on_exit:
                     await gen.__anext__()
@@ -1976,7 +1991,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
 
                 stream_out: Union[queue.Queue, asyncio.Queue]
 
-                if inspect.isgenerator(ret):
+                if _is_sync_stream(ret):
                     gen = self._to_generator(output_type, ret)
                     stream_out = queue.Queue()
                     stop = object()
@@ -2003,7 +2018,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                     next(out)
                     return out
 
-                if inspect.isasyncgen(ret):
+                if _is_async_stream(ret):
                     gen = self._to_async_gen(output_type, ret)
                     stream_out = asyncio.Queue()
                     stop = object()

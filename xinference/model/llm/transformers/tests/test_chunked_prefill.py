@@ -2125,3 +2125,249 @@ async def test_late_stream_registration_keeps_actor_loop_responsive(
     await asyncio.wait_for(stop_future, timeout=10)
     assert closed_event.wait(5.0), "late generator was not closed on the runner loop"
     assert not runner._stream_generators, "generator stayed registered"
+
+
+# ---------------------------------------------------------------------------
+# Fifth review round (ModelActor stream contract + read/close ownership)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_model_actor_preserves_chunked_streaming(monkeypatch, tmp_path):
+    """The stream wrappers must reach ModelActor's streaming dispatch instead of
+    falling through to JSON serialization (TypeError)."""
+    from unittest.mock import AsyncMock
+
+    from xinference.core.model import ModelActor
+
+    torch.manual_seed(95)
+    model = _make_multimodal_model(monkeypatch, tmp_path)
+    _slow_multimodal_model(model, monkeypatch, delay=0.005)
+    family = model.model_family
+    model.model_family = types.SimpleNamespace(
+        to_description=lambda: {
+            "model_type": getattr(family, "model_type", "LLM"),
+            "model_name": "chunked-actor",
+        },
+        **vars(family),
+    )
+    actor = ModelActor("test:123", "test:345", model, "chunked-actor")  # type: ignore[arg-type]
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
+    try:
+        messages = [{"role": "user", "content": "actor stream"}]
+        # Exercise ModelActor's own stream dispatch (the @xo.generator methods
+        # need a live actor runtime; this is the exact inspect-based path they
+        # use).  Before the fix this fell through to JSON serialization.
+        chat_stream = await actor._call_wrapper_json(
+            model.chat,
+            messages,
+            {
+                "stream": True,
+                "max_tokens": 4,
+                "stream_interval": 1,
+                "request_id": "actor-chat",
+            },
+        )
+        assert not hasattr(chat_stream, "__aiter__")
+        chat_chunks = list(chat_stream)
+        assert chat_chunks, "actor chat returned no SSE chunks"
+        payload = b"".join(
+            chunk if isinstance(chunk, bytes) else str(chunk).encode()
+            for chunk in chat_chunks
+        )
+        assert b"content" in payload
+
+        generate_stream = await actor._call_wrapper_json(
+            model.generate,
+            "actor stream",
+            {
+                "stream": True,
+                "max_tokens": 4,
+                "stream_interval": 1,
+                "request_id": "actor-generate",
+            },
+        )
+        generate_chunks = [chunk async for chunk in generate_stream]
+        assert generate_chunks, "actor generate returned no SSE chunks"
+        payload = b"".join(
+            chunk if isinstance(chunk, bytes) else str(chunk).encode()
+            for chunk in generate_chunks
+        )
+        assert b"choices" in payload
+    finally:
+        model.stop()
+
+
+def test_sync_close_with_pending_read_finalizes_generator(monkeypatch, tmp_path):
+    """Closing a sync stream while a read is in flight must wait for the read,
+    then close the inner generator on the runner loop (no already-running error,
+    no ownership loss)."""
+    import threading
+    import time
+
+    torch.manual_seed(96)
+    model = _make_multimodal_model(monkeypatch, tmp_path)
+    scheduler = model._batch_scheduler
+    runner = model._get_chunked_runner()
+    _slow_multimodal_model(model, monkeypatch, delay=0.02)
+    stream = model.chat(
+        [{"role": "user", "content": "close with pending read"}],
+        {
+            "stream": True,
+            "max_tokens": 20,
+            "stream_interval": 1000,
+            "request_id": "pending-sync",
+        },
+    )
+    assert _wait_pending(lambda: not runner_pending(runner))
+    agen = stream._agen
+    outcome = {}
+
+    def read():
+        try:
+            outcome["item"] = next(stream)
+        except BaseException as exc:  # noqa: BLE001 - termination contract
+            outcome["error"] = exc
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    assert _wait_pending(lambda: runner_pending(runner)), "read was not accepted"
+
+    closer = threading.Thread(target=stream.close, daemon=True)
+    closer.start()
+    closer.join(timeout=10)
+    assert not closer.is_alive(), "close blocked on the in-flight read"
+    reader.join(timeout=10)
+    assert not reader.is_alive(), "read blocked after close"
+    assert "item" in outcome or "error" in outcome
+    assert agen.ag_frame is None, "generator kept a live frame after close"
+    assert not runner._stream_generators, "generator stayed registered"
+
+    deadline = time.time() + 5
+    while time.time() < deadline and scheduler._id_to_req:
+        time.sleep(0.01)
+    model.stop()
+    assert agen.ag_frame is None
+
+
+@pytest.mark.asyncio
+async def test_async_close_with_pending_read_finalizes_generator(monkeypatch, tmp_path):
+    """Async variant: aclose while anext is in flight must not hit the
+    already-running aclose error and must keep ownership until cleanup runs."""
+    import time
+
+    torch.manual_seed(97)
+    model = _make_multimodal_model(monkeypatch, tmp_path)
+    scheduler = model._batch_scheduler
+    runner = model._get_chunked_runner()
+    _slow_multimodal_model(model, monkeypatch, delay=0.02)
+    stream = await model.generate(
+        "close with pending read",
+        {
+            "stream": True,
+            "max_tokens": 20,
+            "stream_interval": 1000,
+            "request_id": "pending-async",
+        },
+    )
+    assert _wait_pending(lambda: not runner_pending(runner))
+    agen = stream._agen
+    read_task = asyncio.create_task(anext(stream))
+    deadline = time.time() + 5
+    while time.time() < deadline and not runner_pending(runner):
+        await asyncio.sleep(0.005)
+    assert runner_pending(runner), "read was not accepted"
+
+    await asyncio.wait_for(stream.aclose(), timeout=5)
+    result = await asyncio.wait_for(
+        asyncio.gather(read_task, return_exceptions=True), timeout=10
+    )
+    # The pending read may complete with one chunk or be settled; either way the
+    # close must win afterwards without an already-running aclose error.
+    assert result[0] is not None
+    deadline = time.time() + 5
+    while time.time() < deadline and (
+        runner._stream_generators or agen.ag_frame is not None
+    ):
+        await asyncio.sleep(0.01)
+    assert agen.ag_frame is None, "generator kept a live frame after close"
+    assert not runner._stream_generators, "generator stayed registered"
+    while time.time() < deadline and scheduler._id_to_req:
+        await asyncio.sleep(0.01)
+    model.stop()
+
+
+def test_sync_dropped_started_stream_is_released(monkeypatch, tmp_path):
+    """Dropping a started sync iterator (no explicit close) must release the
+    inner generator and buffered output without stopping the model."""
+    import gc
+    import time
+
+    torch.manual_seed(98)
+    model = _make_multimodal_model(monkeypatch, tmp_path)
+    scheduler = model._batch_scheduler
+    runner = model._get_chunked_runner()
+    _slow_multimodal_model(model, monkeypatch, delay=0.005)
+    stream = model.chat(
+        [{"role": "user", "content": "dropped stream"}],
+        {
+            "stream": True,
+            "max_tokens": 20,
+            "stream_interval": 1,
+            "request_id": "dropped-sync",
+        },
+    )
+    next(stream)
+    agen = stream._agen
+    del stream
+    gc.collect()
+    deadline = time.time() + 5
+    while time.time() < deadline and (
+        runner._stream_generators or agen.ag_frame is not None
+    ):
+        gc.collect()
+        time.sleep(0.01)
+    assert agen.ag_frame is None, "dropped generator kept a live frame"
+    assert not runner._stream_generators, "dropped generator stayed registered"
+    while time.time() < deadline and scheduler._id_to_req:
+        time.sleep(0.01)
+    model.stop()
+
+
+@pytest.mark.asyncio
+async def test_async_dropped_started_stream_is_released(monkeypatch, tmp_path):
+    """Dropping a started async iterator (no explicit aclose) must release the
+    inner generator and buffered output without stopping the model."""
+    import gc
+    import time
+
+    torch.manual_seed(99)
+    model = _make_multimodal_model(monkeypatch, tmp_path)
+    scheduler = model._batch_scheduler
+    runner = model._get_chunked_runner()
+    _slow_multimodal_model(model, monkeypatch, delay=0.005)
+    stream = await model.generate(
+        "dropped stream",
+        {
+            "stream": True,
+            "max_tokens": 20,
+            "stream_interval": 1,
+            "request_id": "dropped-async",
+        },
+    )
+    await anext(stream)
+    agen = stream._agen
+    del stream
+    gc.collect()
+    deadline = time.time() + 5
+    while time.time() < deadline and (
+        runner._stream_generators or agen.ag_frame is not None
+    ):
+        gc.collect()
+        await asyncio.sleep(0.01)
+    assert agen.ag_frame is None, "dropped generator kept a live frame"
+    assert not runner._stream_generators, "dropped generator stayed registered"
+    while time.time() < deadline and scheduler._id_to_req:
+        await asyncio.sleep(0.01)
+    model.stop()
