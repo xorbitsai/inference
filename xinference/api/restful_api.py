@@ -7110,14 +7110,11 @@ class RESTfulAPI(CancelMixin):
             raise HTTPException(status_code=500, detail=str(e))
 
     async def register_model(self, model_type: str, request: Request) -> JSONResponse:
-        body = RegisterModelRequest.parse_obj(await request.json())
-        model = body.model
-        worker_ip = body.worker_ip
-        persist = body.persist
-
         try:
+            # A malformed body is a ValueError (bad JSON or schema), so 400.
+            body = RegisterModelRequest.parse_obj(await request.json())
             await (await self._get_supervisor_ref()).register_model(
-                model_type, model, persist, worker_ip
+                model_type, body.model, body.persist, body.worker_ip
             )
         except ValueError as re:
             logger.error(re, exc_info=True)
