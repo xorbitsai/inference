@@ -122,12 +122,20 @@ class DeepseekV4ToolParser(ToolParser):
         if not isinstance(schema, dict):
             return False
         kind = schema.get("type")
+        enum = schema.get("enum")
         return (
-            kind == "string"
+            (kind is None and isinstance(schema.get("const"), str))
+            or (
+                kind is None
+                and isinstance(enum, list)
+                and bool(enum)
+                and all(isinstance(value, str) for value in enum)
+            )
+            or kind == "string"
             or (isinstance(kind, list) and "string" in kind)
             or any(
                 DeepseekV4ToolParser._schema_includes_string(option)
-                for key in ("anyOf", "oneOf")
+                for key in ("anyOf", "oneOf", "allOf")
                 for option in (schema.get(key) or ())
             )
         )
@@ -156,7 +164,13 @@ class DeepseekV4ToolParser(ToolParser):
 
     def _bare_arguments(self, schema, parameters):
         arguments = {}
+        properties = schema.get("properties")
         for key, kind, value in parameters:
+            if key in arguments or (
+                schema.get("additionalProperties") is False
+                and (not isinstance(properties, dict) or key not in properties)
+            ):
+                return None
             if kind != "true" and not (
                 kind is None and self._schema_parameter_is_string(schema, key)
             ):
@@ -237,11 +251,52 @@ class DeepseekV4ToolParser(ToolParser):
             else:
                 state["thematic_prefix"] = None
 
+        def scan_prose_context(value):
+            prefix = state.pop("comment_tail", "")
+            text = prefix + value
+            inside = state.get("html_comment", False)
+            position = 0
+            fragments = []
+            while True:
+                marker = "-->" if inside else "<!--"
+                found = text.find(marker, position)
+                if found == -1:
+                    rest = text[position:]
+                    tail = self._partial_marker_length(rest, (marker,))
+                    if not inside:
+                        scan_inline_code(rest[:-tail] if tail else rest)
+                        if tail and state.get("backtick_run"):
+                            scan_inline_code("<")
+                        if tail and state.get("inline_code"):
+                            tail = 0
+                    if tail:
+                        state["comment_tail"] = rest[-tail:]
+                    state["html_comment"] = inside
+                    fragments.append(" " * len(rest) if inside else rest)
+                    return "".join(fragments)[len(prefix) :]
+                end = found + len(marker)
+                if inside:
+                    fragments.append(" " * (end - position))
+                    inside = False
+                else:
+                    preceding = text[position:found]
+                    scan_inline_code(preceding)
+                    escaped = state.get("inline_escape", False)
+                    scan_inline_code("<")
+                    fragments.append(preceding)
+                    if state.get("inline_code") or escaped:
+                        fragments.append(marker)
+                    else:
+                        fragments.append(" " * len(marker))
+                        inside = True
+                position = end
+
         def prose(value):
             if not value:
                 return
             for index, line in enumerate(value.split("\n")):
                 if index:
+                    state.pop("comment_tail", None)
                     thematic = state.pop("thematic_prefix", None)
                     previous_lists = state.pop("thematic_lists", ())
                     thematic_line = (
@@ -269,6 +324,7 @@ class DeepseekV4ToolParser(ToolParser):
                         fence = state.get("fence")
                         if fence is None and count >= 3 and valid_info:
                             state["fence"] = (marker, count, base)
+                            state.pop("html_comment", None)
                             state.update(
                                 backtick_run=0, inline_code=0, inline_escape=False
                             )
@@ -293,10 +349,24 @@ class DeepseekV4ToolParser(ToolParser):
                     state["line"] = ""
                     state["indent"] = 0
 
+                # Resolve a possible list marker before interpreting its
+                # body as inline code or an HTML comment.
+                trimmed_start = line.lstrip(" \t\r")
+                list_prefix_pending = (
+                    not state.get("html_comment")
+                    and not state.get("fence")
+                    and (
+                        bool(state.get("list_prefix"))
+                        or (
+                            state.get("line", "") == ""
+                            and bool(trimmed_start)
+                            and trimmed_start[0] in "-+*0123456789"
+                        )
+                    )
+                )
                 if not state.get("fence"):
-                    scan_thematic_line(line)
                     heading_prefix = state.get("heading_prefix", "")
-                    if heading_prefix is not None:
+                    if heading_prefix is not None and not state.get("html_comment"):
                         # The longest valid heading prefix is three spaces,
                         # six hashes and a separator. No heading text is held.
                         prefix = (heading_prefix + line[:10])[:10]
@@ -310,8 +380,16 @@ class DeepseekV4ToolParser(ToolParser):
                             state["heading_prefix"] = prefix
                         else:
                             state["heading_prefix"] = None
-                    if not state.get("heading_line"):
-                        scan_inline_code(line)
+                    if not state.get("heading_line") and not list_prefix_pending:
+                        if (
+                            "<" in line
+                            or state.get("html_comment")
+                            or state.get("comment_tail")
+                        ):
+                            line = scan_prose_context(line)
+                        else:
+                            scan_inline_code(line)
+                    scan_thematic_line(line)
                 candidate = state.get("fence_candidate")
                 if candidate is None:
                     pending_list = state.pop("list_prefix", "")
@@ -390,7 +468,11 @@ class DeepseekV4ToolParser(ToolParser):
                     state["ordered_lists"] = ordered_lists
                     if new_list_paragraph:
                         state.update(backtick_run=0, inline_code=0, inline_escape=False)
-                        scan_inline_code(line)
+                    if list_prefix_pending and line:
+                        if "<" in line or state.get("comment_tail"):
+                            line = scan_prose_context(line)
+                        else:
+                            scan_inline_code(line)
                     if not line or indent - base > 3 or line[0] not in ("`", "~"):
                         continue
                     candidate = (line[0], 0, None, True, base)
@@ -455,8 +537,17 @@ class DeepseekV4ToolParser(ToolParser):
             indented_code = (
                 state.get("line", "") == "" and indent - list_base(indent) >= 4
             )
+            if state.get("html_comment"):
+                prose(start[0])
+                pos = start.end()
+                continue
             inline_code = state.get("inline_code", 0)
-            if inline_code and not state.get("fence") and not indented_code:
+            if (
+                inline_code
+                and not state.get("fence")
+                and not indented_code
+                and state.get("line", "") == ""
+            ):
                 # An unmatched delimiter is ordinary prose. Wait until a
                 # complete matching run is visible before suppressing a call.
                 scanned = state.pop("inline_probe", 0)
@@ -564,8 +655,17 @@ class DeepseekV4ToolParser(ToolParser):
                 continue
             head = BARE_HEAD.match(text, pos)
             if head is None:
-                if not final and _partial_wrapped_invoke(
-                    text, pos, self._call_start(start[0].startswith(self._DSML))
+                name_quote = text.find('"', start.end())
+                name_tail = (
+                    text[name_quote + 1 : name_quote + 258] if name_quote != -1 else ""
+                )
+                if (
+                    not final
+                    and len(text) - pos <= 256
+                    and not re.search(r"[\r\n<>]", name_tail.split('"', 1)[0])
+                    and _partial_wrapped_invoke(
+                        text, pos, self._call_start(start[0].startswith(self._DSML))
+                    )
                 ):
                     break
                 prose(text[pos : start.end()])
@@ -584,7 +684,7 @@ class DeepseekV4ToolParser(ToolParser):
                 checkpoint,
                 final,
                 at_wrapper_boundary,
-                is_string_parameter=lambda _, key: self._schema_parameter_is_string(
+                is_string_parameter=lambda key: self._schema_parameter_is_string(
                     schema, key
                 ),
             )
@@ -791,7 +891,7 @@ class DeepseekV4ToolParser(ToolParser):
                         bare_head,
                         state["bare_checkpoint"],
                         final=finished,
-                        is_string_parameter=lambda _, key: self._schema_parameter_is_string(
+                        is_string_parameter=lambda key: self._schema_parameter_is_string(
                             bare_schema, key
                         ),
                     )
@@ -1031,7 +1131,7 @@ class DeepseekV4ToolParser(ToolParser):
         request = request_tool_state_var.get()
         if request is not None and (
             not request.get("v4-has-wrapper")
-            or request.get(self._BARE_CONTENT_PROGRESS, {}).get("bare_checkpoint")
+            or request.get(self._BARE_CONTENT_PROGRESS, {}).get("pending")
         ):
             # A wrapped reader must not take the index of a pending bare call.
             return None

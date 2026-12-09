@@ -519,9 +519,7 @@ def scan_bare_invoke(
         # JSON quotes. Scalars and legacy unquoted text use the raw boundary.
         if (
             parameter[2] != "true"
-            and not (
-                parameter[2] is None and is_string_parameter(head[1], parameter[1])
-            )
+            and not (parameter[2] is None and is_string_parameter(parameter[1]))
             and (
                 json_state is not None
                 or (not search_from and _BARE_JSON_PREFIX.match(text, start))

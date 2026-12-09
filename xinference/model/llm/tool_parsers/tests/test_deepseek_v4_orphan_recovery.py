@@ -1411,3 +1411,110 @@ def test_ordered_list_siblings_have_separate_inline_context(sizes, delimiter, be
     prefix = first + (second if before else "") + "   "
     suffix = "\n" + ("" if before else second) + "   " + tick + "\n"
     test_orphan_chat_boundaries(sizes, prefix + BARE + suffix, prefix + suffix, ["404"])
+
+
+@pytest.mark.parametrize("sizes", [(1,), (7,), (3, 11, 1, 36)])
+def test_inline_pending_bare_call_keeps_wrapped_wire_index_order(sizes):
+    prefix = "Example: " + chr(96) + "\n"
+    test_orphan_chat_boundaries(
+        sizes, prefix + BARE + "\n" + WRAPPED, prefix + "\n", ["404", "wrapped"]
+    )
+
+
+@pytest.mark.parametrize("sizes", [(1,), (7,), (1024,)])
+def test_html_comment_keeps_bare_example_opaque(sizes):
+    content = "<!-- example\n" + chr(96) * 3 + "\n" + BARE + "\n-->\n"
+    test_orphan_chat_boundaries(sizes, content + BARE, content, ["404"])
+
+
+@pytest.mark.parametrize(
+    "schema", [{"enum": ["404"]}, {"const": "404"}, {"allOf": [{"type": "string"}]}]
+)
+def test_omitted_string_with_flat_tool_schema(monkeypatch, schema):
+    monkeypatch.setitem(
+        TOOLS[0]["function"]["parameters"]["properties"], "code", schema
+    )
+    monkeypatch.setattr(
+        __import__(__name__, fromlist=["TOOLS"]), "TOOLS", [TOOLS[0]["function"]]
+    )
+    test_orphan_chat_boundaries((1, 7), BARE, "", ["404"])
+
+
+@pytest.mark.parametrize(
+    "parameter",
+    [
+        '<parameter name="code">again</parameter>',
+        '<parameter name="unknown">extra</parameter>',
+    ],
+)
+def test_duplicate_and_closed_schema_parameters_stay_text(monkeypatch, parameter):
+    monkeypatch.setitem(
+        TOOLS[0]["function"]["parameters"], "additionalProperties", False
+    )
+    text = BARE.removesuffix("</invoke>") + parameter + "</invoke>"
+    test_orphan_chat_boundaries((1, 7), text, text, [])
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '<invoke name="broken\nmore text',
+        "Example: " + chr(96) + ' <invoke name="write">',
+    ],
+)
+def test_non_candidate_invoke_prose_is_released_before_flush(text):
+    token = request_tools_var.set(TOOLS)
+    try:
+        result = DeepseekV4ToolParser().extract_tool_calls_streaming([], text, text)
+        events = result if isinstance(result, list) else [result] if result else []
+        assert "".join(content or "" for content, _, _ in events) == text
+        assert not any(name for _, name, _ in events)
+    finally:
+        request_tools_var.reset(token)
+
+
+def test_no_tools_keeps_bare_stream_as_content():
+    reasons = []
+    content, calls = _stream_through_chat(
+        "deepseek-v4", chunks(BARE, (1, 7)), tools=None, finish_reasons=reasons
+    )
+    assert (content, calls, reasons) == (BARE, [], ["stop"])
+
+
+@pytest.mark.parametrize("sizes", [(1,), (7,), (1024,), (3, 11, 1, 36)])
+@pytest.mark.parametrize("width", [1, 2])
+def test_inline_comment_marker_does_not_hide_next_call(sizes, width):
+    delimiter = chr(96) * width
+    prefix = "Example: " + delimiter + "<!--" + delimiter + "\n"
+    test_orphan_chat_boundaries(sizes, prefix + BARE, prefix, ["404"])
+
+
+@pytest.mark.parametrize("sizes", [(1,), (7,), (1024,)])
+def test_comment_marker_in_fence_info_does_not_hide_next_call(sizes):
+    prefix = "~~~<!--\n" + BARE + "\n~~~\n"
+    test_orphan_chat_boundaries(sizes, prefix + BARE, prefix, ["404"])
+
+
+@pytest.mark.parametrize("sizes", [(1,), (7,), (1024,)])
+def test_real_comment_after_inline_code_stays_opaque(sizes):
+    tick = chr(96)
+    prefix = "Example: " + tick + "code" + tick + " <!--\n" + BARE + "\n-->\n"
+    test_orphan_chat_boundaries(sizes, prefix + BARE, prefix, ["404"])
+
+
+@pytest.mark.parametrize("sizes", [(1,), (7,), (1024,)])
+def test_heading_inside_html_comment_does_not_delay_comment_close(sizes):
+    prefix = "<!--\n" + BARE + "\n# still comment -->\n"
+    test_orphan_chat_boundaries(sizes, prefix + BARE, prefix, ["404"])
+
+
+@pytest.mark.parametrize("sizes", [(1,), (7,), (1024,), (3, 11, 1, 36)])
+@pytest.mark.parametrize("marker", ["- ", "1. ", "- + "])
+@pytest.mark.parametrize("previous_inline", [True, False])
+def test_list_body_opens_html_comment_in_its_own_context(
+    sizes, marker, previous_inline
+):
+    indent = " " * len(marker)
+    prefix = "Example: " + chr(96) + "\n" if previous_inline else ""
+    content = prefix + marker + "<!--\n" + indent + BARE + "\n" + indent + "-->\n"
+    test_orphan_chat_boundaries(sizes, content + BARE, content, ["404"])
