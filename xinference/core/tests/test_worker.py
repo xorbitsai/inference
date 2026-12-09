@@ -1408,7 +1408,7 @@ def test_prepare_virtual_env_vllm_request_find_links_are_isolated(
     "engine,package",
     [
         ("Transformers", "transformers>=5.25.0"),
-        ("vLLM", "vllm==0.35.0rc1.dev304"),
+        ("vLLM", "vllm==0.35.0"),
         (
             "SGLang",
             "sglang @ https://github.com/sgl-project/sglang/archive/"
@@ -1480,10 +1480,6 @@ def test_prepare_minicpm5_virtual_env_engine_sources(
         expected_find_links = [str(source_dir.resolve())]
         if index_url:
             expected_find_links.append(str(inherited_wheels))
-        if engine == "vLLM":
-            expected_find_links.append(
-                "https://wheels.vllm.ai/f065fb601f2c29f7e8257b85334f11a819f4cbb4/cu132/vllm/"
-            )
         assert sorted(kwargs["find_links"]) == sorted(expected_find_links)
 
     assert settings.dict() == original_settings
@@ -1542,7 +1538,7 @@ def test_prepare_minicpm5_virtual_env_offline_named_wheel(
 
     [(packages, kwargs)] = manager.calls
     assert replacement in packages
-    assert "vllm==0.35.0rc1.dev304" not in packages
+    assert "vllm==0.35.0" not in packages
     assert all("github.com/sgl-project" not in spec for spec in packages)
     assert kwargs["index_url"] == private_index
     assert kwargs["find_links"] == [str(wheel_dir.resolve())]
