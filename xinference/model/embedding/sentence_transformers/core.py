@@ -1500,22 +1500,24 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
         min_pixels = min(processor.size["shortest_edge"], max_pixels)
         factor = processor.patch_size * processor.merge_size
 
-        # The processor's size options are shared by the whole batch, so apply
-        # each frame list's budget before handing it to ST.
+        # Choose one size from the first sampled frame so ST can stack the clip.
+        target_size = None
         resized_frames = []
         for frame in frames:
             image = load_image(local_path(frame))
-            height, width = smart_resize(
-                num_frames=frame_count,
-                height=image.height,
-                width=image.width,
-                factor=factor,
-                temporal_factor=temporal_patch_size,
-                min_pixels=min_pixels,
-                max_pixels=max_pixels,
-            )
-            if image.size != (width, height):
-                image = image.resize((width, height), resample=processor.resample)
+            if target_size is None:
+                height, width = smart_resize(
+                    num_frames=frame_count,
+                    height=image.height,
+                    width=image.width,
+                    factor=factor,
+                    temporal_factor=temporal_patch_size,
+                    min_pixels=min_pixels,
+                    max_pixels=max_pixels,
+                )
+                target_size = (width, height)
+            if image.size != target_size:
+                image = image.resize(target_size, resample=processor.resample)
             resized_frames.append(image)
         return resized_frames + [resized_frames[-1]] * padding
 

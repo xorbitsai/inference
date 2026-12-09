@@ -339,13 +339,12 @@ def test_qwen3_vl_st_native_encode_preserves_request_order():
 
 
 @pytest.mark.parametrize(
-    "launch_kwargs,image_size,video_size,frame_count,expected_image,expected_video",
+    "launch_kwargs,image_size,video_sizes,expected_image,expected_video",
     [
         (
             {"max_pixels": 4096, "num_frames": 8, "max_frames": 2},
             192,
-            192,
-            10,
+            [192] * 10,
             [1, 4, 4],
             [1, 12, 12],
         ),
@@ -357,30 +356,28 @@ def test_qwen3_vl_st_native_encode_preserves_request_order():
                 "max_frames": 2,
             },
             64,
-            768,
-            2,
+            [768, 768],
             [1, 16, 16],
             [1, 32, 32],
         ),
         (
             {"total_pixels": 262144, "num_frames": 5, "max_frames": 3},
             64,
-            768,
-            5,
+            [768] * 5,
             [1, 4, 4],
             [2, 22, 22],
         ),
-        ({}, 64, 64, 1, [1, 4, 4], [1, 4, 4]),
-        ({"max_frames": 1}, 64, 64, 3, [1, 4, 4], [1, 4, 4]),
-        ({"num_frames": 2, "max_frames": 2}, 64, 1536, 2, [1, 4, 4], [1, 54, 54]),
+        ({}, 64, [64], [1, 4, 4], [1, 4, 4]),
+        ({"max_frames": 1}, 64, [64] * 3, [1, 4, 4], [1, 4, 4]),
+        ({"num_frames": 2, "max_frames": 2}, 64, [1536, 1536], [1, 4, 4], [1, 54, 54]),
         (
             {"num_frames": 2, "max_frames": 2, "total_pixels": 3145728},
             64,
-            1024,
-            2,
+            [1024, 1024],
             [1, 4, 4],
             [1, 54, 54],
         ),
+        ({"num_frames": 2, "max_frames": 2}, 64, [500, 530], [1, 4, 4], [1, 32, 32]),
     ],
     ids=[
         "image-and-frame-caps",
@@ -390,14 +387,14 @@ def test_qwen3_vl_st_native_encode_preserves_request_order():
         "sampled-to-one-frame",
         "default-per-frame-ceiling",
         "large-budget-per-frame-ceiling",
+        "mixed-frame-sizes",
     ],
 )
 def test_qwen3_vl_st_preserves_launch_media_limits(
     tmp_path,
     launch_kwargs,
     image_size,
-    video_size,
-    frame_count,
+    video_sizes,
     expected_image,
     expected_video,
 ):
@@ -501,7 +498,7 @@ def test_qwen3_vl_st_preserves_launch_media_limits(
         result = model._create_embedding(
             [
                 {"image": image_uri(image_size)},
-                {"video": [image_uri(video_size)] * frame_count},
+                {"video": [image_uri(size) for size in video_sizes]},
             ]
         )
     finally:
