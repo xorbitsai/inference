@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import collections.abc
 import logging
+import os
 from collections import defaultdict
 from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Tuple, Union, cast
 
@@ -613,12 +614,21 @@ def create_image_model_instance(
         cache_manager.check_gguf(gguf_quantization)
 
     controlnet = kwargs.get("controlnet")
-    # Handle controlnet
+    local_controlnets = None
+    if isinstance(controlnet, collections.abc.Mapping):
+        local_controlnets = controlnet
+        controlnet = list(local_controlnets)
+        if not controlnet:
+            kwargs.pop("controlnet")
+            controlnet = None
     if controlnet is not None:
         if isinstance(controlnet, str):
             controlnet = [controlnet]
         elif not isinstance(controlnet, collections.abc.Sequence):
-            raise ValueError("controlnet should be a str or a list of str.")
+            raise ValueError(
+                "controlnet should be a str, a list of str, or a mapping of names "
+                "to local paths."
+            )
         elif len(set(controlnet)) != len(controlnet):
             raise ValueError("controlnet should be a list of unique str.")
         elif not model_spec.controlnet:
@@ -629,8 +639,20 @@ def create_image_model_instance(
         for name in controlnet:
             for cn_model_spec in model_spec.controlnet:
                 if cn_model_spec.model_name == name:
-                    cn_cache_manager = ImageCacheManager(cn_model_spec)
-                    controlnet_model_path = cn_cache_manager.cache()
+                    if local_controlnets is None:
+                        cn_cache_manager = ImageCacheManager(cn_model_spec)
+                        controlnet_model_path = (
+                            cn_cache_manager.cache_for_controlnet_launch()
+                        )
+                    else:
+                        controlnet_model_path = local_controlnets[name]
+                        if not isinstance(
+                            controlnet_model_path, str
+                        ) or not os.path.isdir(controlnet_model_path):
+                            raise ValueError(
+                                f"Local ControlNet path for {name!r} must be an "
+                                f"existing directory: {controlnet_model_path!r}."
+                            )
                     controlnet_model_paths.append(controlnet_model_path)
                     break
             else:

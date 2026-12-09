@@ -1,9 +1,22 @@
 import hashlib
 import json
+import logging
 import os
 from typing import Any, Dict, Optional
 
 from ..cache_manager import CacheManager
+
+logger = logging.getLogger(__name__)
+
+
+def _is_builtin_canny(model_family: Any) -> bool:
+    from .core import ImageModelFamilyV2
+
+    return (
+        type(model_family) is ImageModelFamilyV2
+        and model_family.model_family == "controlnet"
+        and model_family.model_name == "canny"
+    )
 
 
 class ImageCacheManager(CacheManager):
@@ -24,14 +37,8 @@ class ImageCacheManager(CacheManager):
 
     @staticmethod
     def get_cache_dir_for_family(model_family) -> str:
-        from .core import ImageModelFamilyV2
-
         cache_dir = CacheManager.get_cache_dir_for_family(model_family)
-        if (
-            type(model_family) is ImageModelFamilyV2
-            and model_family.model_family == "controlnet"
-            and model_family.model_name == "canny"
-        ):
+        if _is_builtin_canny(model_family):
             # The old v2/canny may contain either checkpoint. Use checkpoint
             # identity and a separator that is invalid in custom model names.
             checkpoint = json.dumps(
@@ -69,6 +76,18 @@ class ImageCacheManager(CacheManager):
                 for filename in self._ocr_gguf_filenames()
             )
         return super().get_cache_status()
+
+    def cache_for_controlnet_launch(self) -> str:
+        if _is_builtin_canny(self._model_family) and not self.get_cache_status():
+            legacy_dir = CacheManager.get_cache_dir_for_family(self._model_family)
+            if os.path.isdir(legacy_dir):
+                logger.warning(
+                    "Ignoring legacy ControlNet cache %s shared by SD 1.5 and SDXL. "
+                    'To use a compatible checkpoint, set controlnet to {"canny": '
+                    '"/path/to/checkpoint"} at launch.',
+                    legacy_dir,
+                )
+        return self.cache()
 
     def cache(self) -> str:
         from .minimax_h3 import parse_native_cache_version
