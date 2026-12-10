@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import collections
 import copy
+import inspect
 import itertools
 import logging
 import queue
@@ -498,47 +499,70 @@ class DiffusersBatchBackend(ImageBatchBackend):
                 random.SystemRandom().randrange(MAX_IMAGE_SEED + 1)
             )
         kwargs["num_images_per_prompt"] = n
-        kwargs["callback_on_step_end"] = self._make_step_callback(pipeline, request)
+        try:
+            call_parameters = dict(inspect.signature(pipeline.__call__).parameters)
+        except (AttributeError, TypeError, ValueError):
+            call_parameters = {}
+        if "callback_on_step_end" in call_parameters:
+            kwargs["callback_on_step_end"] = self._make_step_callback(pipeline, request)
+        elif "callback" in call_parameters:
+            # PixArt Alpha/Sigma only declare the legacy callback API and
+            # silently ignore callback_on_step_end through **kwargs.
+            kwargs["callback"] = self._make_legacy_step_callback(pipeline, request)
+            kwargs["callback_steps"] = 1
+        else:
+            kwargs["callback_on_step_end"] = self._make_step_callback(pipeline, request)
         self._model._filter_kwargs(pipeline, kwargs)
         return kwargs
 
-    def _make_step_callback(self, pipeline: Any, request: BatchingRequest):
+    def _report_step(self, pipeline: Any, request: BatchingRequest, step: int) -> None:
+        request.steps_done = max(request.steps_done, step + 1)
+        # Mirror the serial path's progress contract: report local progress up
+        # to 1.0 so StageProgressors that wrap this call advance exactly like
+        # the serial path.  Do not cap below 1.0; the outer Progressor context
+        # handles the final transition.
+        num_steps = getattr(pipeline, "num_timesteps", None)
+        try:
+            num_steps = int(num_steps) if num_steps is not None else 0
+        except (TypeError, ValueError):
+            num_steps = 0
+        if num_steps <= 0:
+            timesteps = getattr(pipeline.scheduler, "timesteps", None)
+            try:
+                num_steps = len(timesteps) if timesteps is not None else 0
+            except TypeError:
+                num_steps = 0
+        if num_steps <= 0:
+            num_steps = int(request.generate_kwargs.get("num_inference_steps") or 1)
+        local_progress = min((step + 1) / max(num_steps, 1), 1.0)
         progressor = request.progressor
+        if progressor is not None:
+            try:
+                progressor.set_progress(local_progress, info="image batching")
+            except Exception:  # noqa: BLE001 - progress must never fail a request
+                pass
+        if request.cancel_event.is_set():
+            raise RequestCancelled()
 
+    def _make_step_callback(self, pipeline: Any, request: BatchingRequest):
         def on_step_end(*callback_args):
             callback_kwargs = callback_args[-1]
             try:
                 step = int(callback_args[-3])
             except (IndexError, TypeError, ValueError):
                 step = 0
-            request.steps_done = max(request.steps_done, step + 1)
-            # Mirror the serial path's progress contract: report local
-            # progress up to 1.0 so StageProgressors that wrap this call
-            # (e.g. the external progressor split-stages in tests and the
-            # REST progress API) advance exactly like the serial path.  Do
-            # not cap below 1.0 here; the outer Progressor context handles
-            # the final transition.
-            num_steps = getattr(pipeline, "num_timesteps", None)
-            try:
-                num_steps = int(num_steps) if num_steps is not None else 0
-            except (TypeError, ValueError):
-                num_steps = 0
-            if num_steps <= 0:
-                timesteps = getattr(pipeline.scheduler, "timesteps", None)
-                try:
-                    num_steps = len(timesteps) if timesteps is not None else 0
-                except TypeError:
-                    num_steps = 0
-            if num_steps <= 0:
-                num_steps = int(request.generate_kwargs.get("num_inference_steps") or 1)
-            local_progress = min((step + 1) / max(num_steps, 1), 1.0)
-            if progressor is not None:
-                try:
-                    progressor.set_progress(local_progress, info="image batching")
-                except Exception:  # noqa: BLE001 - progress must never fail a request
-                    pass
-            if request.cancel_event.is_set():
-                raise RequestCancelled()
+            self._report_step(pipeline, request, step)
             return callback_kwargs
 
         return on_step_end
+
+    def _make_legacy_step_callback(self, pipeline: Any, request: BatchingRequest):
+        def on_step(step: int, timestep: Any = None, latents: Any = None):
+            try:
+                step = int(step)
+            except (TypeError, ValueError):
+                step = 0
+            self._report_step(pipeline, request, step)
+            return None
+
+        return on_step

@@ -72,6 +72,21 @@ VAE_UPCAST_PIPELINES = frozenset(
     }
 )
 
+# Pipelines whose default ``use_resolution_binning=True`` remaps the requested
+# size before creating latents.  Admission charges the requested size, so the
+# effective denoising resolution can be several times larger than the budget;
+# route the default (binning-enabled) request through the serial path.  An
+# explicit ``use_resolution_binning=False`` keeps the requested size and may
+# use batching.
+RESOLUTION_BINNING_PIPELINES = frozenset(
+    {
+        "PixArtAlphaPipeline",
+        "PixArtSigmaPipeline",
+        "SanaPipeline",
+        "HunyuanDiTPipeline",
+    }
+)
+
 # Launch options / instance state that make transparent forward coalescing
 # unsafe.  These all fall back to the serial path.
 _UNSUPPORTED_LAUNCH_FLAGS = ("cpu_offload", "sequential_cpu_offload", "device_map")
@@ -151,6 +166,16 @@ def request_ineligibility_reason(
         return "multi-prompt requests are not supported by image batching"
     if n < 1:
         return "n must be greater than 0"
+    pipeline = getattr(model, "_model", None)
+    if (
+        pipeline is not None
+        and type(pipeline).__name__ in RESOLUTION_BINNING_PIPELINES
+        and generate_kwargs.get("use_resolution_binning", True) is not False
+    ):
+        return (
+            "resolution binning changes the effective denoising size; "
+            "falling back to the serial path"
+        )
     if n > config.max_num_images:
         return (
             f"n={n} exceeds batching_max_images={config.max_num_images}; "

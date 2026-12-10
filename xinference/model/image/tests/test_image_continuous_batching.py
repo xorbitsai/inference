@@ -36,6 +36,7 @@ from ..batching.scheduler import (
     BatchingUnavailableError,
     DiffusionBatchScheduler,
     ImageBatchBackend,
+    RequestCancelled,
 )
 from ..stable_diffusion.core import DiffusionModel
 
@@ -1442,3 +1443,164 @@ def test_cancelled_submit_does_not_cancel_same_id_retry():
         scheduler._started = False
 
     asyncio.run(main())
+
+
+# ---------------------------------------------------------------------------
+# Third review round: resolution binning and legacy step callbacks
+# ---------------------------------------------------------------------------
+def test_request_eligibility_rejects_default_resolution_binning():
+    for name in (
+        "PixArtAlphaPipeline",
+        "PixArtSigmaPipeline",
+        "SanaPipeline",
+        "HunyuanDiTPipeline",
+    ):
+        pipeline = type(name, (), {})()
+        model = _fake_model(pipeline)
+        reason = request_ineligibility_reason(model, {}, 1)
+        assert reason is not None and "resolution binning" in reason
+        # Explicitly disabling binning keeps the requested size and is safe.
+        assert (
+            request_ineligibility_reason(model, {"use_resolution_binning": False}, 1)
+            is None
+        )
+
+
+def test_text_to_image_routes_resolution_binned_pipeline_to_serial():
+    model = _diffusion_model(enable_image_batching=True)
+    model._model = type("PixArtAlphaPipeline", (), {})()
+    model._call_model = Mock(return_value={"data": ["serial"]})
+    model._batch_text_to_image = Mock(
+        side_effect=AssertionError("resolution-binned request used batching")
+    )
+    scheduler = Mock()
+    scheduler.started = True
+    model._batching_scheduler = scheduler
+
+    result = asyncio.run(model.text_to_image("p", n=1, size="128*128"))
+    assert result == {"data": ["serial"]}
+    model._call_model.assert_called_once()
+    model._batch_text_to_image.assert_not_called()
+
+
+def test_build_call_kwargs_uses_legacy_callback_when_only_callback_declared():
+    class _LegacyPipeline:
+        num_timesteps = 10
+
+        def __init__(self):
+            self.scheduler = SimpleNamespace(timesteps=list(range(10)))
+
+        def __call__(
+            self,
+            callback=None,
+            callback_steps=1,
+            use_resolution_binning=True,
+            **kwargs,
+        ):
+            return None
+
+    class _Model:
+        @staticmethod
+        def _normalize_scheduler_name(scheduler):
+            return DiffusionModel._normalize_scheduler_name(scheduler)
+
+        def _filter_kwargs(self, pipeline, kwargs):
+            pass
+
+    events = []
+
+    class _Progressor:
+        def set_progress(self, progress, info=None):
+            events.append(progress)
+
+    pipeline = _LegacyPipeline()
+    backend = DiffusersBatchBackend.__new__(DiffusersBatchBackend)
+    backend._model = _Model()
+    backend._pipeline = pipeline
+    request = SimpleNamespace(
+        prompt="p",
+        n=1,
+        generate_kwargs={},
+        cancel_event=threading.Event(),
+        progressor=_Progressor(),
+        steps_done=0,
+    )
+    kwargs = backend._build_call_kwargs(pipeline, request)
+
+    assert "callback" in kwargs
+    assert "callback_on_step_end" not in kwargs
+    assert kwargs["callback_steps"] == 1
+    callback = kwargs["callback"]
+    callback(0, 0, None)
+    callback(4, 0, None)
+    assert events == [0.1, 0.5]
+    request.cancel_event.set()
+    with pytest.raises(RequestCancelled):
+        callback(5, 0, None)
+
+
+def test_scheduler_releases_slot_when_running_request_cancels():
+    class _CancelAwareBackend(ImageBatchBackend):
+        max_rows = 16
+
+        def __init__(self):
+            self.started = threading.Event()
+            self.prepared = False
+            self.closed = False
+
+        def prepare(self):
+            self.prepared = True
+
+        def close(self):
+            self.closed = True
+
+        def run(self, request):
+            self.started.set()
+            for _ in range(20):
+                if request.cancel_event.is_set():
+                    raise RequestCancelled()
+                time.sleep(0.01)
+            return [f"image-{request.request_id}"]
+
+        def format(self, request, images):
+            return {"data": images}
+
+    backend = _CancelAwareBackend()
+    scheduler = _make_scheduler(backend, _config(max_num_seqs=1))
+
+    async def main():
+        scheduler.start()
+        try:
+            first = asyncio.create_task(
+                scheduler.submit(
+                    prompt="p",
+                    n=1,
+                    size="512*512",
+                    response_format="b64_json",
+                    generate_kwargs={"request_id": "first"},
+                )
+            )
+            await asyncio.to_thread(backend.started.wait, 5)
+            second = asyncio.create_task(
+                scheduler.submit(
+                    prompt="p",
+                    n=1,
+                    size="512*512",
+                    response_format="b64_json",
+                    generate_kwargs={"request_id": "second"},
+                )
+            )
+            await asyncio.sleep(0.02)
+            assert scheduler.cancel("first") == "DONE"
+            results = await asyncio.wait_for(
+                asyncio.gather(first, second, return_exceptions=True), timeout=10
+            )
+            return results
+        finally:
+            scheduler.shutdown()
+
+    results = asyncio.run(main())
+    assert scheduler.stats["cancelled"] == 1
+    assert scheduler.stats["completed"] == 1
+    assert isinstance(results[0], asyncio.CancelledError)
+    assert results[1] == {"data": ["image-second"]}
