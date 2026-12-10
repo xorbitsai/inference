@@ -10,6 +10,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from .....core.replica_load import EngineLoad
 from ...core import chat_context_var
 from ..core import TRTLLMModel
 
@@ -195,7 +196,48 @@ async def test_close_stream_aborts_and_releases_request(model):
     request = model._engine.requests[-1]
     await stream.aclose()
     assert request.aborted and not model._requests
+    assert "_retiring_requests" not in vars(model)
     assert await model.abort_request("close") == "NO_OP"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shutdown", [False, True])
+async def test_closed_stream_consumes_native_retirement(model, monkeypatch, shutdown):
+    model.enable_engine_load_reporting()
+    consuming = asyncio.Event()
+    terminal = asyncio.Event()
+    released = asyncio.Event()
+
+    class RetiringRequest(Request):
+        async def __anext__(self):
+            if self.aborted and not self.finished:
+                consuming.set()
+                try:
+                    await terminal.wait()
+                    return await super().__anext__()
+                finally:
+                    released.set()
+            return await super().__anext__()
+
+    request = RetiringRequest()
+    monkeypatch.setattr(model._engine, "generate_async", lambda *a, **kw: request)
+    stream = await model.async_generate("hi", {"stream": True}, "cancelled")
+    await anext(stream)
+    await stream.aclose()
+    assert request.aborted and not request.finished
+    assert model.get_engine_load() == EngineLoad(running=1)
+    await asyncio.wait_for(consuming.wait(), 1)
+    assert model.get_engine_load() == EngineLoad(running=1)
+    if shutdown:
+        await model.close_engine_load_reporting()
+        assert released.is_set() and not request.finished
+        model.stop()
+        assert model.get_engine_load() is None
+    else:
+        terminal.set()
+        await asyncio.wait_for(released.wait(), 1)
+        assert request.finished and "cancelled" not in model._retiring_requests
+        assert model.get_engine_load() == EngineLoad()
 
 
 @pytest.mark.asyncio

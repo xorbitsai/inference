@@ -107,6 +107,7 @@ dev = [
     "pytest-forked>=1.0",
     "pytest-asyncio>=0.14.0",
     "pytest-mock>=3.11.1",
+    "prometheus_client",  # Engine metrics tests without GPU engine dependencies
     "ipython>=6.5.0",
     "sphinx>=3.0.0",
     "pydata-sphinx-theme>=0.3.0",

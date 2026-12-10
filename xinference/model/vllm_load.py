@@ -19,7 +19,7 @@ import time
 from contextlib import contextmanager
 from typing import Any, Dict, Iterator, Optional, Tuple
 
-from ..core.replica_load import EngineLoad
+from ..core.replica_load import BacklogTimer, EngineLoad
 
 logger = logging.getLogger(__name__)
 
@@ -30,8 +30,9 @@ class VLLMSchedulerLoad:
     def __init__(self):
         self.waiting = 0
         self.running = 0
-        self.waiting_since = 0.0
+        self._backlog = BacklogTimer()
         self.updated_at = 0.0
+        self.last_idle_at = 0.0
         # Raw scheduler fields for the queue gauges (VLLMModel.scheduler_metrics).
         self.skipped_waiting = 0
         self.kv_cache_usage: Optional[float] = None
@@ -57,13 +58,14 @@ class VLLMSchedulerLoad:
 
     def update(self, waiting: int, running: int):
         self.updated_at = time.monotonic()
-        if waiting and not self.waiting:
-            self.waiting_since = self.updated_at
+        self._backlog.update(waiting, self.updated_at)
         self.waiting = waiting
         self.running = running
+        if not waiting and not running:
+            self.last_idle_at = self.updated_at
 
     def backlog_age(self, now: float):
-        return max(0.0, now - self.waiting_since) if self.waiting else 0.0
+        return self._backlog.age(now)
 
     def log(self):
         pass
@@ -121,7 +123,7 @@ class VLLMPoolingLoad:
     def native_request(self) -> Iterator[None]:
         if not self._native_requests:
             for load in self._schedulers.values():
-                load.waiting = load.running = 0
+                load.update(0, 0)
         self._native_requests += 1
         try:
             yield

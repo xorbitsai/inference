@@ -22,6 +22,7 @@ from typing import Any, Dict, Iterable, Iterator, List, Optional, Set, Tuple, Un
 import torch
 
 from ....constants import XINFERENCE_MAX_TOKENS, XINFERENCE_TRUST_REMOTE_CODE
+from ....core.replica_load import EngineLoad
 from ....device_utils import (
     get_device_preferred_dtype,
     gpu_count,
@@ -93,6 +94,7 @@ def register_non_default_model(*architectures: str):
 
 
 class PytorchModel(LLM):
+    replica_autoscaling = "native"
     allow_batch = True
 
     def __init__(
@@ -414,6 +416,15 @@ class PytorchModel(LLM):
 
             self._batch_scheduler = BatchScheduler(self)
             # Note: scheduler will be started when first request comes in
+
+    def enable_engine_load_reporting(self) -> None:
+        # The scheduler runs on the same event loop as the model actor. Direct
+        # execution is owned by the actor through native stream cleanup.
+        pass
+
+    def get_engine_load(self) -> EngineLoad:
+        scheduler = self._batch_scheduler
+        return EngineLoad() if scheduler is None else scheduler.get_engine_load()
 
     def _should_use_batching(self) -> bool:
         """Check if this model should use batch scheduling"""
@@ -1028,6 +1039,8 @@ class PytorchModel(LLM):
 
 
 class PytorchChatModel(PytorchModel, ChatModelMixin):
+    replica_autoscaling = "native"
+
     def __init__(
         self,
         model_uid: str,

@@ -1880,6 +1880,7 @@ def _clean_engine_param(param: Dict[str, Any], class_field: str) -> Dict[str, An
             "rerank_class",
             "ocr_class",
             "decision_class",
+            "llm_class",
         )
         and model_class
         and _adapter_supports_replica_autoscaling(model_class)

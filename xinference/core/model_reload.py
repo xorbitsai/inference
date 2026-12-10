@@ -333,6 +333,9 @@ class ModelReloadMixin:
     ) -> Dict[str, Any]:
         self._check_model_reload_idle(model_uid)
         async with self._get_model_replica_lock(model_uid):
+            state = getattr(self, "_replica_autoscalers", {}).get(model_uid)
+            if state is not None and state.model_type.lower() == "llm":
+                raise ValueError("Model reload requires a fixed-replica LLM deployment")
             self._check_model_reload_idle(model_uid)
             check_replica_drain = getattr(
                 self, "_check_manual_replica_drain_idle", None
