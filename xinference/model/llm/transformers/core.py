@@ -1114,6 +1114,15 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
         generate_config: Optional[PytorchGenerateConfig] = None,
     ) -> Union[ChatCompletion, Iterator[ChatCompletionChunk]]:
         """Chat method that handles both batching and non-batching"""
+        if generate_config and generate_config.get("tool_choice") == "none":
+            generate_config = generate_config.copy()
+            generate_config.pop("tools", None)
+            context = self._get_chat_template_kwargs_from_generate_config(
+                generate_config
+            )
+            if context and "tools" in context:
+                del context["tools"]
+                generate_config["chat_template_kwargs"] = context
         if self._batch_scheduler:
             await self._ensure_scheduler_started()
             # Use batching path
@@ -1184,10 +1193,9 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
         for r in req_list:
             try:
                 if not r.stopped and r.is_prefill:
-                    tools = r.generate_config.get("tools", None)
-                    r.full_prompt = self._get_full_prompt(
-                        r.prompt, tools, r.generate_config
-                    )
+                    config = r.generate_config
+                    tools = config.get("tools")
+                    r.full_prompt = self._get_full_prompt(r.prompt, tools, config)
                     if tools:
                         r.tools = tools
             except Exception as e:

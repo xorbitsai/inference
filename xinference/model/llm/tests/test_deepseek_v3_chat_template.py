@@ -15,12 +15,14 @@
 # CI: linux
 import json
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Awaitable, Callable
+from unittest.mock import AsyncMock
 
 import pytest
 
+from ...scheduler.request import InferenceRequest
 from ..llm_family import BUILTIN_LLM_FAMILIES
-from ..utils import ChatModelMixin
+from ..utils import ChatModelMixin, generate_completion
 
 if TYPE_CHECKING:
     from ..transformers.core import PytorchChatModel
@@ -288,3 +290,151 @@ def test_deepseek_v32_exp_tool_history(exp_model: "PytorchChatModel") -> None:
     assert prompt.startswith(f"{_EXP_BOS}## Tools\n")
     assert "### clock\nDescription: \n\nParameters: {}\n\n### date\n" in prompt
     assert prompt.endswith(history)
+
+
+_EXP_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "get_weather",
+        "description": "Look up the weather",
+        "parameters": {"type": "object", "properties": {"city": {"type": "string"}}},
+    },
+}
+_EXP_CALL = (
+    "<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>get_weather<｜tool▁sep｜>"
+    '{"city": "Paris"}<｜tool▁call▁end｜><｜tool▁calls▁end｜>'
+)
+
+
+@pytest.fixture
+def exp_chat(
+    exp_model: "PytorchChatModel", monkeypatch: pytest.MonkeyPatch
+) -> Callable[..., Awaitable[tuple[InferenceRequest, dict]]]:
+    from fastapi import Request
+
+    from ....api import restful_api
+
+    exp_model.prepare_parse_tool_calls()
+    exp_model._context_length = exp_model.model_family.context_length
+    api = object.__new__(restful_api.RESTfulAPI)
+    api._advanced_auth_service = None
+    monkeypatch.setattr(api, "_report_error_event", AsyncMock())
+    monkeypatch.setattr(restful_api, "XINFERENCE_TOKEN_ROUTER_ENABLED", False)
+
+    async def complete(
+        messages: list[dict], **options
+    ) -> tuple[InferenceRequest, dict]:
+        request: InferenceRequest | None = None
+
+        async def add_request(messages, future, ability, config):
+            nonlocal request
+            req = InferenceRequest(messages, future, True, ability, config)
+            exp_model.prepare_batch_inference([req])
+            assert req.error_msg is None
+            request = req
+            req.completion.append(generate_completion(exp_model.model_uid, _EXP_CALL))
+            exp_model.handle_batch_inference_results([req])
+            future.set_result(req.completion[0])
+
+        monkeypatch.setattr(
+            exp_model,
+            "_batch_scheduler",
+            SimpleNamespace(_running=True, add_request=add_request),
+            raising=False,
+        )
+
+        async def chat(messages, config, **_kwargs) -> str:
+            return json.dumps(await exp_model.chat(messages, config))
+
+        model = SimpleNamespace(
+            uid=b"deepseek-exp-test-0",
+            is_vllm_backend=AsyncMock(return_value=False),
+            chat=chat,
+        )
+        supervisor = SimpleNamespace(
+            get_model=AsyncMock(return_value=model),
+            describe_model=AsyncMock(
+                return_value={"model_family": exp_model.model_family.model_name}
+            ),
+        )
+        monkeypatch.setattr(
+            api, "_get_supervisor_ref", AsyncMock(return_value=supervisor)
+        )
+
+        async def receive() -> dict:
+            body = {
+                "model": exp_model.model_uid,
+                "messages": messages,
+                "tools": [_EXP_TOOL],
+                **options,
+            }
+            return {"type": "http.request", "body": json.dumps(body).encode()}
+
+        response = await api.create_chat_completion(
+            Request({"type": "http", "headers": []}, receive)
+        )
+        assert request is not None
+        assert response.status_code == 200, response.body
+        return request, json.loads(response.body)["choices"][0]
+
+    return complete
+
+
+@pytest.mark.asyncio
+async def test_deepseek_v32_exp_tool_call_round_trip(exp_chat: Callable) -> None:
+    req, choice = await exp_chat([{"role": "user", "content": "Weather in Paris?"}])
+
+    assert "### get_weather\nDescription: Look up the weather" in req.full_prompt
+    assert "tool_call_name<｜tool▁sep｜>tool_call_arguments" in req.full_prompt
+    message = choice["message"]
+    assert len(message["tool_calls"]) == 1, choice
+    function = message["tool_calls"][0]["function"]
+    assert function["name"] == "get_weather"
+    assert json.loads(function["arguments"]) == {"city": "Paris"}
+    assert choice["finish_reason"] == "tool_calls"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "options", [{}, {"tool_choice": "none"}], ids=["default", "none"]
+)
+async def test_deepseek_v32_exp_tool_choice_prompt(
+    exp_chat: Callable, options: dict
+) -> None:
+    req, _ = await exp_chat(
+        [
+            {"role": "user", "content": "Q"},
+            {"role": "assistant", "content": None, "tool_calls": [_call(1)]},
+            {"role": "tool", "tool_call_id": "call_1", "content": "RESULT_1"},
+            {"role": "user", "content": "Again?"},
+        ],
+        **options,
+    )
+    prompt = req.full_prompt
+    assert "<｜tool▁call▁begin｜>tool_1<｜tool▁sep｜>" in prompt
+    assert "<｜tool▁output▁begin｜>RESULT_1<｜tool▁output▁end｜>" in prompt
+    if options:
+        assert "## Tools" not in prompt
+        assert "get_weather" not in prompt
+        assert "tool_call_name<｜tool▁sep｜>tool_call_arguments" not in prompt
+    else:
+        assert "### get_weather" in prompt
+        assert "tool_call_name<｜tool▁sep｜>tool_call_arguments" in prompt
+
+
+@pytest.mark.asyncio
+async def test_deepseek_v32_exp_tool_choice_none_skips_parsing(
+    exp_chat: Callable,
+) -> None:
+    req, choice = await exp_chat(
+        [{"role": "user", "content": "Weather in Paris?"}],
+        tool_choice="none",
+        chat_template_kwargs={"tools": [_EXP_TOOL]},
+    )
+
+    assert req.tools is None
+    assert not req.generate_config.get("tools")
+    assert not req.generate_config["chat_template_kwargs"].get("tools")
+    assert not choice["message"].get("tool_calls")
+    assert choice["message"]["content"] == _EXP_CALL
+    assert choice["finish_reason"] == "stop"
