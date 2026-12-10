@@ -266,10 +266,54 @@ class Qwen2VLChatModel(PytorchMultiModalModel):
         """
         from transformers import GenerationConfig
 
-        gen_config = GenerationConfig.from_pretrained(self.model_path).to_dict()
+        try:
+            gen_config = GenerationConfig.from_pretrained(self.model_path).to_dict()
+        except (OSError, ValueError):
+            # Some mirrors ship without generation_config.json.
+            gen_config = {}
         raw_config = req.inference_kwargs.get("raw_params", {})
         gen_config.update(raw_config)
+        # The batching API passes the request parameters positionally, so they
+        # are not part of `raw_params`.  Merge them explicitly, otherwise the
+        # chunked batching path would silently ignore max_tokens/temperature.
+        for key, value in (req.generate_config or {}).items():
+            if value is not None:
+                gen_config[key] = value
         return gen_config
+
+    def build_prompt_token_ids(self, prompts: List, req_list: List[InferenceRequest]):
+        """Token ids for the text-only chunked prefill path."""
+        if not all(isinstance(prompt, str) for prompt in prompts):
+            token_ids = []
+            for prompt, req in zip(prompts, req_list):
+                # Mirror ``build_inputs_from_messages``: per-request template
+                # options (e.g. ``enable_thinking``) must reach the processor,
+                # otherwise chunked batching renders a different prompt than
+                # direct chat.
+                chat_template_kwargs = (
+                    self._get_chat_template_kwargs_from_generate_config(
+                        req.generate_config, self.reasoning_parser
+                    )
+                    or {}
+                )
+                text = self._processor.apply_chat_template(
+                    prompt,
+                    tokenize=False,
+                    add_generation_prompt=True,
+                    **chat_template_kwargs,
+                )
+                inputs = self._processor(
+                    text=[text],
+                    images=None,
+                    videos=None,
+                    padding=False,
+                    return_tensors="pt",
+                )
+                token_ids.append(inputs["input_ids"][0].tolist())
+            return token_ids
+        return [
+            list(ids) for ids in self._tokenizer(list(prompts), padding=False).input_ids
+        ]
 
     def _get_full_prompt(self, messages: List[Dict], tools, generate_config: dict):
         return self._transform_messages(messages)
