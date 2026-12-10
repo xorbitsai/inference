@@ -253,6 +253,59 @@ def split_tree(obj: Any, sizes: List[int]) -> List[Any]:
     return [obj for _ in sizes]
 
 
+_SHARED_POSITION_KEY_HINTS = ("ids", "position", "pos_embed")
+
+
+def _is_shared_position_kwarg(name: str) -> bool:
+    """Whether a forward kwarg is a shared position/ID tensor.
+
+    FLUX-style transformers take shared ``txt_ids``/``img_ids`` tensors whose
+    leading dimension can equal the per-call row count even though they are not
+    batch rows.  These must not be concatenated along the batch axis.
+    """
+    lowered = name.lower()
+    return any(hint in lowered for hint in _SHARED_POSITION_KEY_HINTS)
+
+
+def _shared_values_equal(lhs: Any, rhs: Any) -> bool:
+    if is_tensor(lhs) or is_tensor(rhs):
+        if not (is_tensor(lhs) and is_tensor(rhs)):
+            return False
+        return (
+            lhs.shape == rhs.shape
+            and lhs.dtype == rhs.dtype
+            and lhs.device == rhs.device
+            and bool(torch.equal(lhs, rhs))
+        )
+    try:
+        return bool(lhs == rhs)
+    except (TypeError, ValueError):
+        return False
+
+
+def _split_shared_kwargs(
+    kwargs_list: List[Dict[str, Any]],
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """Extract shared position/ID kwargs before batch-axis tensor fusion."""
+    shared: Dict[str, Any] = {}
+    stripped: List[Dict[str, Any]] = []
+    for kwargs in kwargs_list:
+        call_kwargs = dict(kwargs)
+        for key, value in kwargs.items():
+            if not _is_shared_position_kwarg(key):
+                continue
+            if key in shared:
+                if not _shared_values_equal(shared[key], value):
+                    raise FusionError(
+                        f"shared position tensor {key!r} differs between calls"
+                    )
+            else:
+                shared[key] = value
+            call_kwargs.pop(key, None)
+        stripped.append(call_kwargs)
+    return stripped, shared
+
+
 class _PendingCall:
     __slots__ = (
         "spec",
@@ -403,9 +456,12 @@ class BatchCoordinator:
                 fused_args = fuse_tree(
                     [call.args for call in group], [call.rows for call in group]
                 )
-                fused_kwargs = fuse_tree(
-                    [call.kwargs for call in group], [call.rows for call in group]
+                stripped_kwargs, shared_kwargs = _split_shared_kwargs(
+                    [call.kwargs for call in group]
                 )
+                fused_kwargs = fuse_tree(stripped_kwargs, [call.rows for call in group])
+                if shared_kwargs:
+                    fused_kwargs.update(shared_kwargs)
                 with torch.inference_mode():
                     fused_output = self._orig_forward(*fused_args, **fused_kwargs)
                 parts = split_tree(fused_output, [call.rows for call in group])

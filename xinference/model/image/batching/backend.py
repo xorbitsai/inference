@@ -97,6 +97,39 @@ def _cacheable_output(obj: Any) -> bool:
     return False
 
 
+def _pipeline_device(pipeline: Any) -> torch.device:
+    """Device the pipeline executes on, not the host's default accelerator.
+
+    A pipeline can deliberately run on CPU while the host has MPS/CUDA (for
+    example after ``DiffusionPipeline(..., device="cpu")``); generators must
+    live on the pipeline's device or diffusers rejects them.
+    """
+    try:
+        device = getattr(pipeline, "_execution_device", None)
+    except Exception:  # noqa: BLE001 - optional diffusers property
+        device = None
+    if device is not None:
+        try:
+            return torch.device(device)
+        except (TypeError, RuntimeError):
+            pass
+    for attr in (
+        "unet",
+        "transformer",
+        "vae",
+        "text_encoder",
+        "text_encoder_2",
+        "text_encoder_3",
+    ):
+        module = getattr(pipeline, attr, None)
+        if isinstance(module, torch.nn.Module):
+            try:
+                return next(module.parameters()).device
+            except (AttributeError, StopIteration, TypeError):
+                continue
+    return torch.device(get_available_device())
+
+
 class _EmbeddingCache:
     """Small thread-safe LRU cache for prompt embeddings."""
 
@@ -452,7 +485,7 @@ class DiffusersBatchBackend(ImageBatchBackend):
         del base_scheduler
 
         seed = kwargs.pop("seed", None)
-        device = get_available_device()
+        device = _pipeline_device(pipeline)
         seeds = resolve_image_seed_list(seed, n)
         if seeds is not None:
             kwargs["generator"] = [

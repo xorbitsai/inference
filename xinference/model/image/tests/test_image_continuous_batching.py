@@ -1260,3 +1260,185 @@ def test_finalize_keeps_same_id_retry_registered():
         assert scheduler.cancel("retry") == "DONE"
 
     asyncio.run(main())
+
+
+# ---------------------------------------------------------------------------
+# Second review round: device, FLUX shared IDs, prompt-list budgets and
+# cancelled-submit retry ownership
+# ---------------------------------------------------------------------------
+def test_build_call_kwargs_uses_pipeline_device_for_generator(monkeypatch):
+    monkeypatch.setattr(
+        "xinference.model.image.batching.backend.get_available_device",
+        lambda: "mps",
+    )
+
+    class _Model:
+        @staticmethod
+        def _normalize_scheduler_name(scheduler):
+            return DiffusionModel._normalize_scheduler_name(scheduler)
+
+        def _get_scheduler(self, pipeline, sampler_name, scheduler):
+            return None
+
+        def _need_set_scheduler(self, scheduler):
+            return False
+
+        def _filter_kwargs(self, pipeline, kwargs):
+            pass
+
+    pipeline = SimpleNamespace(
+        scheduler=object(), num_timesteps=10, _execution_device="cpu"
+    )
+    backend = DiffusersBatchBackend.__new__(DiffusersBatchBackend)
+    backend._model = _Model()
+    backend._pipeline = pipeline
+
+    for seed in (None, 7, [11]):
+        request = SimpleNamespace(
+            prompt="p",
+            n=2,
+            generate_kwargs={"seed": seed} if seed is not None else {},
+            cancel_event=threading.Event(),
+            progressor=None,
+            steps_done=0,
+        )
+        kwargs = backend._build_call_kwargs(pipeline, request)
+        generators = kwargs["generator"]
+        if not isinstance(generators, list):
+            generators = [generators]
+        assert generators
+        assert all(generator.device.type == "cpu" for generator in generators)
+
+
+def test_coordinator_keeps_flux_shared_position_ids_out_of_fusion():
+    seen_txt_ids = []
+    shared_ids = torch.arange(3).unsqueeze(0)
+
+    def forward(hidden_states, txt_ids=None, **kwargs):
+        assert txt_ids is not None
+        seen_txt_ids.append(tuple(txt_ids.shape))
+        return hidden_states * 2 + txt_ids.float().mean()
+
+    coordinator = BatchCoordinator(forward, window_ms=50.0, max_batch=8, max_rows=32)
+    results = {}
+    threads = [
+        threading.Thread(
+            target=lambda index: results.__setitem__(
+                index,
+                coordinator.submit((torch.ones(1, 4),), {"txt_ids": shared_ids}),
+            ),
+            args=(index,),
+        )
+        for index in range(2)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+    coordinator.close()
+
+    # Both calls were fused into one forward, but the shared [1, 3] txt_ids
+    # must not become [2, 3].
+    assert seen_txt_ids == [(1, 3)]
+    expected = torch.ones(1, 4) * 2 + shared_ids.float().mean()
+    assert all(torch.equal(result, expected) for result in results.values())
+
+
+def test_coordinator_keeps_differing_flux_position_ids_solo():
+    seen = []
+
+    def forward(hidden_states, txt_ids=None, **kwargs):
+        seen.append(txt_ids.clone())
+        return hidden_states * 2 + txt_ids.float().mean()
+
+    coordinator = BatchCoordinator(forward, window_ms=50.0, max_batch=8, max_rows=32)
+    results = {}
+    ids = [torch.zeros(1, 3), torch.ones(1, 3)]
+    threads = [
+        threading.Thread(
+            target=lambda index: results.__setitem__(
+                index,
+                coordinator.submit((torch.ones(1, 4),), {"txt_ids": ids[index]}),
+            ),
+            args=(index,),
+        )
+        for index in range(2)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+    coordinator.close()
+
+    assert len(seen) == 2
+    assert all(tuple(value.shape) == (1, 3) for value in seen)
+    for index, result in results.items():
+        expected = torch.ones(1, 4) * 2 + ids[index].float().mean()
+        assert torch.equal(result, expected)
+
+
+def test_request_eligibility_rejects_prompt_list():
+    model = _fake_model(type("StableDiffusionPipeline", (), {})())
+    reason = request_ineligibility_reason(model, {}, 1, prompt=["a cat", "a dog"])
+    assert reason is not None and "multi-prompt" in reason
+
+
+def test_text_to_image_routes_prompt_list_to_serial():
+    model = _diffusion_model(enable_image_batching=True)
+    model._call_model = Mock(return_value={"data": ["serial"]})
+    model._batch_text_to_image = Mock(
+        side_effect=AssertionError("prompt-list request used batching")
+    )
+    scheduler = Mock()
+    scheduler.started = True
+    model._batching_scheduler = scheduler
+
+    result = asyncio.run(model.text_to_image(["a cat", "a dog"], n=1, size="512*512"))
+    assert result == {"data": ["serial"]}
+    model._call_model.assert_called_once()
+    model._batch_text_to_image.assert_not_called()
+
+
+def test_cancelled_submit_does_not_cancel_same_id_retry():
+    scheduler = _make_scheduler(_FakeBackend())
+
+    async def main():
+        scheduler._started = True
+        old_task = asyncio.create_task(
+            scheduler.submit(
+                prompt="p",
+                n=1,
+                size="512*512",
+                response_format="b64_json",
+                generate_kwargs={"request_id": "retry"},
+            )
+        )
+        await asyncio.sleep(0)
+        old_request = scheduler._ids["retry"]
+        assert scheduler.cancel("retry") == "DONE"
+
+        retry_task = asyncio.create_task(
+            scheduler.submit(
+                prompt="p",
+                n=1,
+                size="512*512",
+                response_format="b64_json",
+                generate_kwargs={"request_id": "retry"},
+            )
+        )
+        await asyncio.sleep(0)
+        retry_request = scheduler._ids["retry"]
+        assert retry_request is not old_request
+
+        # Let the old submit observe its cancelled future, which runs its
+        # ownership-aware cleanup without touching the retry.
+        scheduler._resolve_all(scheduler._finalize_locked())
+        await asyncio.sleep(0)
+        assert scheduler._ids.get("retry") is retry_request
+        assert scheduler.cancel("retry") == "DONE"
+        scheduler._resolve_all(scheduler._finalize_locked())
+        await asyncio.sleep(0)
+        await asyncio.gather(old_task, retry_task, return_exceptions=True)
+        scheduler._started = False
+
+    asyncio.run(main())

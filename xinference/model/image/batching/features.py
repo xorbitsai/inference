@@ -138,12 +138,17 @@ def request_ineligibility_reason(
     model: Any,
     generate_kwargs: Dict[str, Any],
     n: int,
+    prompt: Any = None,
 ) -> Optional[str]:
     """Return a reason when this request must use the serial path."""
 
     config = getattr(model, "_batching_config", None)
     if config is None or not config.enabled:
         return "image batching disabled"
+    if isinstance(prompt, (list, tuple)):
+        # Diffusers generates ``len(prompt) * n`` images for a prompt list,
+        # while admission currently budgets the request as ``n`` images.
+        return "multi-prompt requests are not supported by image batching"
     if n < 1:
         return "n must be greater than 0"
     if n > config.max_num_images:

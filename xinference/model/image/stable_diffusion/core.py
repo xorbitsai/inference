@@ -1219,7 +1219,9 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
         if (latents := self._get_latents(generate_kwargs)) is not None:
             generate_kwargs["latents"] = latents
         if self._batching_scheduler is not None:
-            reason = request_ineligibility_reason(self, generate_kwargs, n)
+            reason = request_ineligibility_reason(
+                self, generate_kwargs, n, prompt=prompt
+            )
             if reason is None:
                 try:
                     return await self._batch_text_to_image(

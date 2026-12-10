@@ -296,15 +296,19 @@ class DiffusionBatchScheduler:
         try:
             return await request.future
         except asyncio.CancelledError:
-            self.cancel(request_id)
+            # The await may resume after the ID has already been reused by a
+            # retry; only cancel the request this submit actually created.
+            self.cancel(request_id, owner=request)
             raise
 
-    def cancel(self, request_id: str) -> str:
+    def cancel(
+        self, request_id: str, *, owner: Optional[BatchingRequest] = None
+    ) -> str:
         from ....model.scheduler.core import AbortRequestMessage
 
         with self._cv:
             request = self._ids.get(request_id)
-            if request is None:
+            if request is None or (owner is not None and request is not owner):
                 return AbortRequestMessage.NOT_FOUND.name
             request.cancel_event.set()
             if request_id in self._waiting_ids:
