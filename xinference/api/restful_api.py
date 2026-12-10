@@ -660,8 +660,50 @@ async def _cleanup_model_stream(
     request_id: str,
     kind: str,
 ) -> None:
-    """Finish all stream cleanup even under AnyIO task-group cancellation."""
+    """Finish all stream cleanup even when the calling task is cancelled.
 
+    An AnyIO shield does not stop ``Task.cancel()``. The SSE disconnect handler
+    cancels the response task natively, including after a completed stream has
+    sent ``[DONE]`` and entered this cleanup. Run the cleanup in its own task so
+    that cancellation cannot interrupt RPCs that are already in flight, such as
+    releasing the serve count, and re-raise it once the cleanup has finished.
+    """
+
+    cleanup_task = asyncio.create_task(
+        _cleanup_model_stream_unshielded(
+            abort_controller=abort_controller,
+            interrupted=interrupted,
+            observed_iterator=observed_iterator,
+            model_iterator=model_iterator,
+            model=model,
+            request_id=request_id,
+            kind=kind,
+        )
+    )
+    cancellation = None
+    with anyio.CancelScope(shield=True):
+        while True:
+            try:
+                await asyncio.shield(cleanup_task)
+                break
+            except asyncio.CancelledError as exc:
+                cancellation = exc
+                if cleanup_task.cancelled():
+                    break
+    if cancellation is not None:
+        raise cancellation
+
+
+async def _cleanup_model_stream_unshielded(
+    *,
+    abort_controller: _SSERequestAbortController,
+    interrupted: bool,
+    observed_iterator: Any,
+    model_iterator: Any,
+    model: Any,
+    request_id: str,
+    kind: str,
+) -> None:
     from xoscar.api import IteratorWrapper
 
     with anyio.CancelScope(shield=True):
