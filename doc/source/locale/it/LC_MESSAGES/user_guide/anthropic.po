@@ -216,6 +216,9 @@ msgstr ""
 "strumento per risposta. Gli argomenti forzati vengono memorizzati fino al "
 "completamento."
 
+msgid "A forced tool call constrains only the function name and requires the arguments to be a JSON object. The parameter schema reaches the model through the prompt, as with ``tool_choice=\"auto\"``, but does not constrain decoding, so arguments keep their declared names in any order."
+msgstr "Una chiamata forzata a uno strumento vincola solo il nome della funzione e richiede che gli argomenti siano un oggetto JSON. Lo schema dei parametri raggiunge il modello tramite il prompt, come con ``tool_choice=\"auto\"``, ma non vincola la decodifica, quindi gli argomenti mantengono i nomi dichiarati in qualsiasi ordine."
+
 #: user_guide/anthropic.rst:157
 msgid ""
 "Xinference automatically connects its existing reasoning parser to vLLM and "

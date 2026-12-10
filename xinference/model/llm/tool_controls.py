@@ -70,38 +70,25 @@ def prepare_forced_tools(
     parallel = config.pop("parallel_tool_calls", True)
     selected = _select_forced_tools(tools, choice)
 
-    definitions = {}
     variants = []
-    for index, tool in enumerate(selected):
+    for tool in selected:
         function = tool["function"]
         # ``parameters`` is optional; omitting it means no arguments.
-        schema = copy.deepcopy(
-            function.get("parameters") or {"type": "object", "properties": {}}
-        )
+        schema = function.get("parameters") or {"type": "object"}
         if schema.get("type", "object") != "object":
             raise ValueError("Tool parameter schemas must describe objects")
-        schema["type"] = "object"
-        key = f"tool_{index}"
-
-        def relocate_refs(value):
-            if isinstance(value, dict):
-                for k, v in value.items():
-                    if k == "$ref" and isinstance(v, str) and v.startswith("#"):
-                        value[k] = f"#/$defs/{key}" + v[1:]
-                    else:
-                        relocate_refs(v)
-            elif isinstance(value, list):
-                for v in value:
-                    relocate_refs(v)
-
-        relocate_refs(schema)
-        definitions[key] = schema
+        # Constrain only the call envelope. Grammar backends such as llguidance
+        # emit object properties in declaration order and reject an extra key
+        # that equals a declared name, so a parameter schema here corrupts or
+        # drops optional arguments the model writes in another order. The
+        # arguments therefore follow the tool definitions in the prompt, as
+        # with ``tool_choice="auto"``.
         variants.append(
             {
                 "type": "object",
                 "properties": {
                     "name": {"const": function["name"]},
-                    "arguments": {"$ref": f"#/$defs/{key}"},
+                    "arguments": {"type": "object"},
                 },
                 "required": ["name", "arguments"],
                 "additionalProperties": False,
@@ -111,7 +98,6 @@ def prepare_forced_tools(
         "type": "array",
         "items": {"oneOf": variants},
         "minItems": 1,
-        "$defs": definitions,
     }
     if parallel is False:
         constraint["maxItems"] = 1

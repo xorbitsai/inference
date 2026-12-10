@@ -179,6 +179,9 @@ msgstr ""
 "vLLM、SGLang 與 MLX 引擎透過約束 JSON 解碼支援結構化 "
 "JSON、指定工具與必選工具。停用平行工具後，每個回應最多傳回一個工具呼叫。強制工具參數會緩衝至完整後再輸出。"
 
+msgid "A forced tool call constrains only the function name and requires the arguments to be a JSON object. The parameter schema reaches the model through the prompt, as with ``tool_choice=\"auto\"``, but does not constrain decoding, so arguments keep their declared names in any order."
+msgstr "強制呼叫工具時，只限制函式名稱，並要求引數為 JSON 物件。參數 schema 與 ``tool_choice=\"auto\"`` 一樣透過提示詞提供給模型，但不限制解碼，因此無論引數順序為何，引數名稱都與宣告一致。"
+
 #: user_guide/anthropic.rst:157
 msgid ""
 "Xinference automatically connects its existing reasoning parser to vLLM and "

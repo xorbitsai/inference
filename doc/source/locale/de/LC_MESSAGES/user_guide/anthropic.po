@@ -213,6 +213,9 @@ msgstr ""
 " zurückgegeben. Erzwungene Tool-Argumente werden bis zur Vollständigkeit "
 "gepuffert."
 
+msgid "A forced tool call constrains only the function name and requires the arguments to be a JSON object. The parameter schema reaches the model through the prompt, as with ``tool_choice=\"auto\"``, but does not constrain decoding, so arguments keep their declared names in any order."
+msgstr "Ein erzwungener Werkzeugaufruf schränkt nur den Funktionsnamen ein und verlangt, dass die Argumente ein JSON-Objekt sind. Das Parameterschema erreicht das Modell wie bei ``tool_choice=\"auto\"`` über den Prompt, schränkt aber das Decoding nicht ein. Daher behalten die Argumente ihre deklarierten Namen in beliebiger Reihenfolge."
+
 #: user_guide/anthropic.rst:157
 msgid ""
 "Xinference automatically connects its existing reasoning parser to vLLM and "

@@ -230,7 +230,8 @@ def test_forced_named_tool_schema_restricts_name_arguments_and_count():
     jsonschema.validate(valid, schema)
     for bad in (
         [{"name": "Delete", "arguments": {"file_path": "/tmp/a"}}],
-        [{"name": "Read", "arguments": {"file_path": 7}}],
+        [{"name": "Read", "arguments": '{"file_path": "/tmp/a"}'}],
+        [{"name": "Read"}],
         valid * 2,
         [],
     ):
@@ -302,6 +303,42 @@ def test_required_choice_preserves_alternatives_and_rejects_unknown_names():
         prepare_forced_tools(
             [], {"tools": tools(), "tool_choice": {"function": {"name": "missing"}}}
         )
+
+
+@pytest.mark.parametrize("additional", [None, False])
+def test_forced_tool_arguments_keep_names_in_any_order(additional):
+    # Grammar backends emit object properties in schema order. Embedding the
+    # parameter schema renamed (confirm -> confirm_true) or dropped optional
+    # arguments that the model wrote after a later required one.
+    parameters = {
+        "type": "object",
+        "properties": {
+            "confirm": {"type": "boolean"},
+            "note": {"type": "string"},
+            "title": {"type": "string"},
+        },
+        "required": ["title"],
+    }
+    if additional is not None:
+        parameters["additionalProperties"] = additional
+    declared = [
+        {
+            "type": "function",
+            "function": {"name": "create_item", "parameters": parameters},
+        }
+    ]
+    prepared, generated = prepare_forced_tools(
+        [], {"tools": declared, "tool_choice": "required"}
+    )
+    schema = generated["response_format"]["json_schema"]["schema"]
+    (variant,) = schema["items"]["oneOf"]
+    assert variant["properties"]["arguments"] == {"type": "object"}
+    assert "$defs" not in schema
+    arguments = {"title": "Weekly report", "note": "draft", "confirm": True}
+    jsonschema.validate([{"name": "create_item", "arguments": arguments}], schema)
+    # The model still sees the full parameter schema in the instruction.
+    assert prepared[0]["content"].endswith(json.dumps(declared, ensure_ascii=False))
+    assert declared[0]["function"]["parameters"] == parameters
 
 
 @pytest.mark.parametrize(

@@ -187,6 +187,9 @@ msgstr ""
 "vLLM、SGLang、MLX は制約付き JSON デコードにより、構造化 "
 "JSON、名前指定および必須のツール選択に対応します。並列ツールを無効にすると、応答ごとのツール呼び出しは最大一つです。強制ツールの引数は完成するまでバッファーされます。"
 
+msgid "A forced tool call constrains only the function name and requires the arguments to be a JSON object. The parameter schema reaches the model through the prompt, as with ``tool_choice=\"auto\"``, but does not constrain decoding, so arguments keep their declared names in any order."
+msgstr "ツール呼び出しを強制した場合に制約されるのは関数名だけで、引数は JSON オブジェクトである必要があります。パラメータースキーマは ``tool_choice=\"auto\"`` と同様にプロンプトを通じてモデルに渡されますが、デコードは制約しません。そのため、引数は順序にかかわらず宣言どおりの名前になります。"
+
 #: user_guide/anthropic.rst:157
 msgid ""
 "Xinference automatically connects its existing reasoning parser to vLLM and "

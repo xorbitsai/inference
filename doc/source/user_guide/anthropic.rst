@@ -185,6 +185,11 @@ named and required tool choice through constrained JSON decoding. Disabled
 parallel tool use returns at most one tool per response. Forced tool arguments
 are buffered until complete.
 
+A forced tool call constrains only the function name and requires the
+arguments to be a JSON object. The parameter schema reaches the model
+through the prompt, as with ``tool_choice="auto"``, but does not constrain
+decoding, so arguments keep their declared names in any order.
+
 Xinference automatically connects its existing reasoning parser to
 vLLM and SGLang structured decoding for supported reasoning markers and engines with parser
 plugin support. Qwen3.5 needs no extra parser configuration. Explicit engine
