@@ -18,7 +18,7 @@ import time
 from collections import deque
 from typing import Dict, List, Optional, Set, Union
 
-from ...core.replica_load import EngineLoad
+from ...core.replica_load import BacklogTimer, EngineLoad
 from .core import (
     XINFERENCE_NON_STREAMING_ABORT_FLAG,
     XINFERENCE_STREAMING_ABORT_FLAG,
@@ -41,7 +41,7 @@ class BatchScheduler:
         self._running = False
         self._task = None
         self._in_flight = 0
-        self._backlog_since: Optional[float] = None
+        self._backlog = BacklogTimer()
 
     async def start(self):
         """Start the scheduler background task"""
@@ -152,11 +152,10 @@ class BatchScheduler:
 
     async def step(self):
         req_list = self._handle_request()
+        self._backlog.update(len(self._waiting_queue), time.monotonic())
         if not req_list:
             return
         self._in_flight = len(req_list)
-        if not self._waiting_queue:
-            self._backlog_since = None
         try:
             await self._step_requests(req_list)
         finally:
@@ -164,10 +163,9 @@ class BatchScheduler:
 
     def get_engine_load(self) -> EngineLoad:
         waiting = len(self._waiting_queue)
-        backlog = time.monotonic() - self._backlog_since if self._backlog_since else 0.0
         return EngineLoad(
             waiting,
-            backlog if waiting else 0.0,
+            self._backlog.age(time.monotonic()),
             max(self._in_flight, len(self._running_queue)),
         )
 
@@ -282,9 +280,8 @@ class BatchScheduler:
             if rid in self._id_to_req:
                 raise KeyError(f"Request id: {rid} has already existed!")
             self._id_to_req[rid] = req
-        if not self._waiting_queue:
-            self._backlog_since = time.monotonic()
         self._waiting_queue.append(req)
+        self._backlog.update(len(self._waiting_queue), time.monotonic())
 
     async def abort_request(self, req_id: str) -> str:
         """

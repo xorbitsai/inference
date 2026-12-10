@@ -52,6 +52,7 @@ from xoscar.utils import get_next_port
 
 from ....cache_isolation import redact_cache_salt, validate_cache_salt
 from ....constants import XINFERENCE_MAX_TOKENS, XINFERENCE_TRUST_REMOTE_CODE
+from ....core.lifecycle import finish_before_cancelling
 from ....core.replica_load import EngineLoad
 from ....device_utils import is_npu_available, is_vacc_available
 from ....request_priority import (
@@ -1326,7 +1327,7 @@ class VLLMModel(WeightCachedModel, LLM):
         self._autoscaling_abort_at = 0.0
         self._autoscaling_abort_confirmed_at = 0.0
         self._autoscaling_pending_aborts = 0
-        self._autoscaling_abort_failed = False
+        self._autoscaling_abort_failed_at = 0.0
 
     async def get_engine_load(self) -> Optional[EngineLoad]:
         engine = self._engine
@@ -1334,8 +1335,10 @@ class VLLMModel(WeightCachedModel, LLM):
         if engine is None or len(stats) != 1 or self._autoscaling_pending_aborts:
             return None
         load = next(iter(stats.values()))
+        # An abort submission error requires a later scheduler idle sample.
         if (
             self._autoscaling_abort_at > self._autoscaling_abort_confirmed_at
+            and load.last_idle_at >= self._autoscaling_abort_failed_at
             and not self._active_request_ids
             and (
                 load.updated_at < self._autoscaling_abort_at
@@ -1346,11 +1349,19 @@ class VLLMModel(WeightCachedModel, LLM):
             await self._confirm_aborted_engine_idle()
         if self._engine is not engine or self._autoscaling_pending_aborts:
             return None
+        if load.updated_at < self._autoscaling_abort_at and (
+            self._autoscaling_abort_confirmed_at < self._autoscaling_abort_at
+        ):
+            return None
+        if (
+            load.last_idle_at < self._autoscaling_abort_failed_at
+            and not load.waiting
+            and not load.running
+        ):
+            return None
         active = len(self._active_request_ids)
         if load.updated_at < self._autoscaling_abort_confirmed_at:
             return EngineLoad(running=active)
-        if load.updated_at < self._autoscaling_abort_at:
-            return None
         return EngineLoad(
             load.waiting,
             load.backlog_age(time.monotonic()),
@@ -3714,25 +3725,30 @@ class VLLMModel(WeightCachedModel, LLM):
         if reporting:
             self._autoscaling_abort_at = time.monotonic()
             self._autoscaling_pending_aborts += 1
-        try:
-            result = abort(request_id)
-            if inspect.isawaitable(result):
-                await result
-        except BaseException:
-            self._active_request_ids.add(request_id)
-            if reporting:
-                self._autoscaling_abort_failed = True
-            raise
-        finally:
-            if reporting:
-                self._autoscaling_pending_aborts -= 1
+
+        async def submit_abort() -> None:
+            try:
+                result = abort(request_id)
+                if inspect.isawaitable(result):
+                    await result
+            except BaseException:
+                self._active_request_ids.add(request_id)
+                if reporting:
+                    self._autoscaling_abort_failed_at = time.monotonic()
+                raise
+            finally:
+                if reporting:
+                    self._autoscaling_pending_aborts -= 1
+
+        if reporting:
+            await finish_before_cancelling(submit_abort())
+        else:
+            await submit_abort()
 
         logger.info("Aborted vLLM request: %s", request_id)
         return AbortRequestMessage.DONE.name
 
     async def _confirm_aborted_engine_idle(self) -> None:
-        if self._active_request_ids or self._autoscaling_abort_failed:
-            return
         engine = self._engine
         barrier = getattr(engine, "is_sleeping", None)
         if not inspect.iscoroutinefunction(barrier):

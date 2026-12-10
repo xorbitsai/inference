@@ -3,6 +3,7 @@
 # CI: linux
 
 import asyncio
+import sys
 import threading
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -71,6 +72,120 @@ async def test_vllm_abort_requires_new_scheduler_sample(monkeypatch):
     assert await model.get_engine_load() == EngineLoad()
 
 
+@pytest.mark.parametrize(
+    "dp, disable_stats, error",
+    [(2, False, "data_parallel_size=1"), (1, True, "scheduler statistics")],
+)
+def test_vllm_load_reporting_rejects_unavailable_scheduler_stats(
+    dp, disable_stats, error
+):
+    model = vllm_core.VLLMModel.__new__(vllm_core.VLLMModel)
+    model._xavier_config = model._nixl_config = None
+    model.enable_engine_load_reporting()
+    with pytest.raises(ValueError, match=error):
+        model._scheduler_stat_logger_options(
+            SimpleNamespace(data_parallel_size=dp, disable_log_stats=disable_stats)
+        )
+
+
+def test_vllm_load_reporting_requires_version_0_12(monkeypatch):
+    model = vllm_core.VLLMModel.__new__(vllm_core.VLLMModel)
+    model._xavier_config = model._nixl_config = None
+    model.enable_engine_load_reporting()
+    for name, contents in {
+        "vllm": {"__version__": "0.11.0"},
+        "vllm.engine.arg_utils": {"AsyncEngineArgs": object},
+        "vllm.engine.async_llm_engine": {"AsyncLLMEngine": object},
+        "vllm.lora.request": {"LoRARequest": object},
+    }.items():
+        monkeypatch.setitem(sys.modules, name, SimpleNamespace(**contents))
+    monkeypatch.setattr(vllm_core, "VLLM_VERSION", None)
+    monkeypatch.setattr(vllm_core, "VLLM_INSTALLED", False)
+    with pytest.raises(ValueError, match=r"vLLM V1 >= 0\.12"):
+        model.load()
+
+
+@pytest.mark.asyncio
+async def test_vllm_stream_cleanup_keeps_legacy_abort_with_reporting_disabled():
+    model = vllm_core.VLLMModel.__new__(vllm_core.VLLMModel)
+    model._active_request_ids = set()
+    abort = AsyncMock()
+    model._engine = SimpleNamespace(abort=abort)
+
+    async def results():
+        yield SimpleNamespace(finished=True)
+
+    stream = model._track_engine_request("request", results())
+    await anext(stream)
+    await stream.aclose()
+    abort.assert_awaited_once_with("request")
+    assert not model._active_request_ids
+    assert "_autoscaling_abort_at" not in vars(model)
+
+
+@pytest.mark.asyncio
+async def test_vllm_abort_failure_recovers_after_a_scheduler_idle_sample():
+    model = vllm_core.VLLMModel.__new__(vllm_core.VLLMModel)
+    model._xavier_config = model._nixl_config = None
+    model._active_request_ids = set()
+    model.enable_engine_load_reporting()
+    scheduler = model._scheduler_stat_logger(None)
+    abort = AsyncMock(side_effect=[None, RuntimeError("abort failed"), None])
+    barrier = AsyncMock(return_value=False)
+    model._engine = SimpleNamespace(abort=abort, is_sleeping=barrier)
+
+    async def close_stream(request_id):
+        async def results():
+            yield SimpleNamespace(finished=False)
+
+        stream = model._track_engine_request(request_id, results())
+        await anext(stream)
+        await stream.aclose()
+
+    scheduler.update(0, 1)
+    await close_stream("success")
+    assert await model.get_engine_load() == EngineLoad()
+    await close_stream("failure")
+    assert await model.get_engine_load() is None
+    assert barrier.await_count == 1
+
+    scheduler.update(0, 0)
+    scheduler.update(0, 1)
+    await close_stream("later-success")
+    assert await model.get_engine_load() == EngineLoad()
+    assert barrier.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_vllm_caller_cancellation_does_not_interrupt_engine_abort():
+    model = vllm_core.VLLMModel.__new__(vllm_core.VLLMModel)
+    model._xavier_config = model._nixl_config = None
+    model._active_request_ids = {"request"}
+    model.enable_engine_load_reporting()
+    model._scheduler_stat_logger(None).update(0, 1)
+    started = asyncio.Event()
+    finish = asyncio.Event()
+    sent = asyncio.Event()
+
+    async def abort(request_id):
+        started.set()
+        await finish.wait()
+        sent.set()
+
+    model._engine = SimpleNamespace(
+        abort=abort, is_sleeping=AsyncMock(return_value=False)
+    )
+    task = asyncio.create_task(model.abort_request("request"))
+    await asyncio.wait_for(started.wait(), 1)
+    task.cancel()
+    assert await model.get_engine_load() is None
+    finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert sent.is_set()
+    assert await model.get_engine_load() == EngineLoad()
+
+
 @pytest.mark.asyncio
 async def test_llama_cpp_owns_work_until_callback_returns():
     model = XllamaCppModel.__new__(XllamaCppModel)
@@ -97,6 +212,13 @@ async def test_llama_cpp_owns_work_until_callback_returns():
         assert await asyncio.wrap_future(task)
         await asyncio.wrap_future(queued)
     assert model.get_engine_load() == EngineLoad()
+
+
+def test_llama_cpp_does_not_track_native_jobs_with_reporting_disabled():
+    model = XllamaCppModel.__new__(XllamaCppModel)
+    with ThreadPoolExecutor(max_workers=1) as model._executor:
+        assert model._submit_generation(lambda: "done").result(1) == "done"
+        assert getattr(model, "_native_jobs", None) is None
 
 
 @pytest.mark.parametrize("check_load", [True, False])
@@ -139,6 +261,27 @@ async def test_transformers_keeps_count_during_batch_step(monkeypatch):
     monkeypatch.setattr(scheduler, "_handle_request", lambda: [object(), object()])
     await scheduler.step()
     assert model.get_engine_load() == EngineLoad()
+
+
+@pytest.mark.asyncio
+async def test_transformers_backlog_age_resets_when_batch_consumes_queue(monkeypatch):
+    now = 10.0
+    monkeypatch.setattr(
+        "xinference.model.scheduler.batch.time",
+        SimpleNamespace(monotonic=lambda: now),
+    )
+    scheduler = BatchScheduler(SimpleNamespace(get_max_num_seqs=lambda: 1))
+    monkeypatch.setattr(scheduler, "_step_requests", AsyncMock())
+    await scheduler.add_request("first", None, "generate", {})
+    now += 2
+    await scheduler.add_request("second", None, "generate", {})
+    await scheduler.step()
+    assert scheduler.get_engine_load() == EngineLoad(waiting=1, backlog_seconds=2)
+    await scheduler.step()
+    assert scheduler.get_engine_load() == EngineLoad()
+    now += 3
+    await scheduler.add_request("third", None, "generate", {})
+    assert scheduler.get_engine_load() == EngineLoad(waiting=1)
 
 
 @pytest.mark.asyncio
@@ -194,6 +337,26 @@ async def test_sglang_requires_both_native_counters():
         assert await model.get_engine_load() is None
 
 
+@pytest.mark.parametrize("reporting", [False, True])
+def test_sglang_scheduler_metrics_are_opt_in(monkeypatch, reporting):
+    model = SGLANGModel.__new__(SGLANGModel)
+    model._n_worker = 1
+    model._model_config = {"reasoning_content": False}
+    model.model_family = SimpleNamespace(has_architecture=lambda _: False)
+    monkeypatch.setitem(sys.modules, "sglang", SimpleNamespace())
+    monkeypatch.setattr(model, "_sanitize_model_config", dict)
+    monkeypatch.setattr(
+        model,
+        "prepare_parse_reasoning_content",
+        MagicMock(side_effect=RuntimeError("configured")),
+    )
+    if reporting:
+        model.enable_engine_load_reporting()
+    with pytest.raises(RuntimeError, match="configured"):
+        model.load()
+    assert model._model_config.get("enable_metrics") is (True if reporting else None)
+
+
 @pytest.mark.asyncio
 async def test_budgeted_placement_reserves_bytes_before_replica_load(monkeypatch):
     from .. import model_recommendation
@@ -225,6 +388,42 @@ async def test_budgeted_placement_reserves_bytes_before_replica_load(monkeypatch
     (winner,) = worker._pending_replica_memory
     worker.release_devices(winner)
     assert (await place("retry"))[1] == ["0", "1"]
+
+
+@pytest.mark.asyncio
+async def test_budgeted_cpu_placement_updates_opt_in_worker_memory_snapshot(
+    monkeypatch,
+):
+    from ... import device_utils
+    from .. import model_recommendation
+
+    worker = WorkerActor("supervisor", None, SimpleNamespace(), [0])
+    worker._get_allowed_gpu_devices = AsyncMock(return_value=None)
+    monkeypatch.setattr(device_utils, "get_available_device", lambda: "cpu")
+    monkeypatch.setattr(
+        model_recommendation,
+        "recommendation_memory_snapshot",
+        lambda: {"gpu_available_mib": {"gpu-0": 10000}, "host_available_mib": 5000},
+    )
+    assert "memory" not in await worker.get_gpu_allocation_status()
+    with pytest.raises(ValueError, match="resolved replica placement"):
+        await worker._allocate_replica_with_memory(
+            "unresolved", "LLM", 1, None, {}, False, 3000
+        )
+    _, devices = await worker._allocate_replica_with_memory(
+        "cpu", "LLM", None, None, {}, False, 3000
+    )
+    assert devices == []
+    with pytest.raises(RuntimeError, match="Insufficient available memory"):
+        await worker._allocate_replica_with_memory(
+            "second", "LLM", None, None, {}, False, 3000
+        )
+    snapshot = await worker.get_gpu_allocation_status(include_memory=True)
+    assert snapshot["device"] == "cpu"
+    assert snapshot["memory"] == {
+        "gpu_available_mib": {"gpu-0": 10000},
+        "host_available_mib": 2000,
+    }
 
 
 @pytest.mark.asyncio

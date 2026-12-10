@@ -32,6 +32,7 @@ class VLLMSchedulerLoad:
         self.running = 0
         self._backlog = BacklogTimer()
         self.updated_at = 0.0
+        self.last_idle_at = 0.0
         # Raw scheduler fields for the queue gauges (VLLMModel.scheduler_metrics).
         self.skipped_waiting = 0
         self.kv_cache_usage: Optional[float] = None
@@ -60,6 +61,8 @@ class VLLMSchedulerLoad:
         self._backlog.update(waiting, self.updated_at)
         self.waiting = waiting
         self.running = running
+        if not waiting and not running:
+            self.last_idle_at = self.updated_at
 
     def backlog_age(self, now: float):
         return self._backlog.age(now)

@@ -196,6 +196,7 @@ async def test_close_stream_aborts_and_releases_request(model):
     request = model._engine.requests[-1]
     await stream.aclose()
     assert request.aborted and not model._requests
+    assert "_retiring_requests" not in vars(model)
     assert await model.abort_request("close") == "NO_OP"
 
 
