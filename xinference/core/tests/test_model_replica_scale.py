@@ -1343,6 +1343,35 @@ async def test_scale_up_auto_selection_skips_worker_without_gpu_capacity():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("strategy", ["idlefirst", "load-first"])
+async def test_scale_up_skips_worker_with_exclusive_gpu_group(monkeypatch, strategy):
+    monkeypatch.setattr(
+        "xinference.core.supervisor.XINFERENCE_LAUNCH_STRATEGY", strategy
+    )
+    launch_args = {"n_gpu": 2, "gpu_idx": None, "n_worker": 1}
+    reserved = _FakeScaleWorker("worker-0:9978", launch_args, total=(0, 1))
+    allocation = await reserved.get_gpu_allocation_status()
+    allocation.update(models={0: ["owner"], 1: ["owner"]}, exclusive=[0, 1])
+    reserved.get_gpu_allocation_status = AsyncMock(return_value=allocation)
+    available = _FakeScaleWorker(
+        "worker-1:9978",
+        launch_args,
+        total=(0, 1),
+        model_count=5,
+        models={0: ["m1", "m2"], 1: ["m3", "m4"]},
+    )
+    supervisor = _make_supervisor([reserved, available], launch_args)
+
+    result = await supervisor.add_model_replica("demo")
+
+    assert result["worker_address"] == available.address
+    assert not reserved.launches
+    assert available.launches[0]["gpu_idx"] == (
+        [0, 1] if strategy == "idlefirst" else None
+    )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("pin_worker", [False, True])
 async def test_ocria_nano_scale_up_uses_cpu_with_legacy_auto_placement(pin_worker):
     launch_args = {

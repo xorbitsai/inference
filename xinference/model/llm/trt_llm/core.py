@@ -2,6 +2,7 @@
 # Licensed under the Apache License, Version 2.0.
 """TensorRT-LLM's Python LLM API, owned by a Xinference model process."""
 
+import asyncio
 import importlib.metadata
 import inspect
 import json
@@ -42,11 +43,12 @@ class TRTLLMModel(LLM, ChatModelMixin):
         ):
             raise ValueError("TRT-LLM replica autoscaling requires ordinary replicas")
         self._retiring_requests: Dict[str, Any] = {}
+        self._retirement_tasks: set[asyncio.Task[None]] = set()
 
     def get_engine_load(self) -> Optional[EngineLoad]:
-        if self._engine is None:
+        retiring = self.__dict__.get("_retiring_requests")
+        if self._engine is None or retiring is None:
             return None
-        retiring = self._retiring_requests
         for request_id, request in tuple(retiring.items()):
             if request.finished:
                 retiring.pop(request_id, None)
@@ -65,6 +67,35 @@ class TRTLLMModel(LLM, ChatModelMixin):
             return True
         retiring.pop(request_id)
         return False
+
+    async def _consume_retiring_request(self, request_id: str, request: Any) -> None:
+        try:
+            # TRT sets finished only when its terminal response is consumed.
+            await request
+        except Exception:
+            logger.warning(
+                "Could not consume TRT-LLM terminal response for %s",
+                request_id,
+                exc_info=True,
+            )
+        finally:
+            retiring = self.__dict__.get("_retiring_requests", {})
+            if request.finished and retiring.get(request_id) is request:
+                retiring.pop(request_id)
+
+    def _cancel_retirement_tasks(self) -> tuple[asyncio.Task[None], ...]:
+        self.__dict__.pop("_retiring_requests", None)
+        tasks = tuple(self.__dict__.get("_retirement_tasks", ()))
+        for task in tasks:
+            loop = task.get_loop()
+            if not task.done() and not loop.is_closed():
+                loop.call_soon_threadsafe(task.cancel)
+        return tasks
+
+    async def close_engine_load_reporting(self) -> None:
+        tasks = self._cancel_retirement_tasks()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     def supports_chat_priority(self) -> bool:
         return (
@@ -273,6 +304,7 @@ class TRTLLMModel(LLM, ChatModelMixin):
             config.setdefault("disable_overlap_scheduler", True)
 
     def stop(self):
+        self._cancel_retirement_tasks()
         if self._pd is not None:
             try:
                 self._pd.close()
@@ -305,7 +337,6 @@ class TRTLLMModel(LLM, ChatModelMixin):
                     self._pd.engine_stopped()
         finally:
             self._requests.clear()
-            self.__dict__.get("_retiring_requests", {}).clear()
             self._engine = None
             if self._cache_enabled:
                 connector = sys.modules.get("xinference.model.llm.trt_llm.connector")
@@ -472,9 +503,18 @@ class TRTLLMModel(LLM, ChatModelMixin):
                     "Could not abort TRT-LLM request during cleanup", exc_info=True
                 )
             finally:
-                retiring = getattr(self, "_retiring_requests", None)
-                if retiring is not None and not request.finished:
+                retiring = self.__dict__.get("_retiring_requests")
+                if (
+                    self._engine is not None
+                    and retiring is not None
+                    and not request.finished
+                ):
                     retiring[request_id] = request
+                    task = asyncio.create_task(
+                        self._consume_retiring_request(request_id, request)
+                    )
+                    self._retirement_tasks.add(task)
+                    task.add_done_callback(self._retirement_tasks.discard)
                 self._requests.pop(request_id, None)
                 if self._pd is not None and self._pd.backend == "xavier":
                     from .pd import forget_request

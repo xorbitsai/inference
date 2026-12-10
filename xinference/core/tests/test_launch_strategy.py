@@ -424,6 +424,24 @@ def test_idle_first_prefers_empty_gpu(monkeypatch):
     assert gpu_idx == [1]  # pick the empty gpu1
 
 
+def test_idle_first_excludes_reserved_gpu_from_multi_gpu_group():
+    strategy = IdleFirstLaunchStrategy(worker_status={})
+    worker = DummyRef("w1:1000")
+    candidates = [
+        {
+            "ref": worker,
+            "count": 0,
+            "alloc": {
+                "total": [0, 1, 2],
+                "models": {0: ["owner"], 1: ["m1", "m2"], 2: ["m3", "m4"]},
+                "exclusive": [0],
+                "allow_multi_replica_per_gpu": True,
+            },
+        }
+    ]
+    assert strategy.select_worker(candidates, n_gpu=2) == (worker, [1, 2])
+
+
 def test_idle_first_balances_with_reserve(monkeypatch):
     random.seed(0)
     strategy = IdleFirstLaunchStrategy(worker_status={})
@@ -564,6 +582,49 @@ def test_idle_first_multi_gpu_two_workers():
     ]
     ref, gpu_idx = strategy.select_worker(candidates, n_gpu=2)
     assert ref is w2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("strategy", ["idlefirst", "load-first"])
+async def test_initial_launch_skips_worker_with_exclusive_gpu_group(
+    monkeypatch, strategy
+):
+    monkeypatch.setattr(
+        "xinference.core.supervisor.XINFERENCE_LAUNCH_STRATEGY", strategy
+    )
+    reserved = DummyWorkerRef("w0:1000", model_count=1, launched=[])
+    reserved.get_gpu_allocation_status = AsyncMock(
+        return_value={
+            "total": [0, 1],
+            "models": {0: ["owner"], 1: ["owner"]},
+            "exclusive": [0, 1],
+            "allow_multi_replica_per_gpu": True,
+        }
+    )
+    available = DummyWorkerRef("w1:1000", model_count=4, launched=[])
+    available.get_gpu_allocation_status = AsyncMock(
+        return_value={
+            "total": [0, 1],
+            "models": {0: ["m1", "m2"], 1: ["m3", "m4"]},
+            "allow_multi_replica_per_gpu": True,
+        }
+    )
+    supervisor = DummySupervisor({w.address: w for w in (reserved, available)})
+    await supervisor.launch_builtin_model(
+        model_uid="demo-model",
+        model_name="demo",
+        model_size_in_billions=None,
+        model_format="pytorch",
+        quantization=None,
+        model_type="LLM",
+        model_engine="vLLM",
+        n_gpu=2,
+        wait_ready=True,
+    )
+    assert not reserved.launch_kwargs
+    assert available.launch_kwargs[0]["gpu_idx"] == (
+        [0, 1] if strategy == "idlefirst" else None
+    )
 
 
 @pytest.mark.asyncio
