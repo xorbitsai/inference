@@ -77,15 +77,12 @@
     "virtualenv": {
       "packages": [
         "transformers>=5.25.0 ; #engine# == \"Transformers\"",
-        "vllm==0.35.0rc1.dev304 ; #engine# == \"vllm\"",
+        "vllm==0.35.0 ; #engine# == \"vllm\"",
         "sglang @ https://github.com/sgl-project/sglang/archive/2b71d22d6a0acd96b045d87c8e71de2c1cc9a4a7.zip#subdirectory=python ; #engine# == \"sglang\""
       ],
       "online_only_engines": {
         "vllm": {
-          "reason": "The pinned vLLM nightly needs the CUDA 13.2 wheel page, which is outside the bundled CUDA 13.0 mirror.",
-          "find_links": [
-            "https://wheels.vllm.ai/f065fb601f2c29f7e8257b85334f11a819f4cbb4/cu132/vllm/"
-          ]
+          "reason": "The vLLM 0.35.0 wheels target CUDA 13.2, which is outside the bundled CUDA 13.0 mirror."
         },
         "sglang": {
           "reason": "The pinned SGLang recipe installs a remote GitHub source ZIP."
