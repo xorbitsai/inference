@@ -15,7 +15,6 @@ import asyncio
 import logging
 import math
 import sys
-import time
 from contextlib import nullcontext
 from functools import lru_cache
 from queue import Queue
@@ -29,8 +28,14 @@ from ...sglang.gc_lifecycle import InitializationGCFreeze
 from ...xavier.backends.torch.backend import SnapshotBackend
 from ...xavier.collective import CollectiveRank
 from ...xavier.constants import DEFAULT_TRANSFER_ACTOR_UID
+from ...xavier.peer_fence import (
+    active_peer_reads,
+    is_peer_lease,
+    peer_lease_fenced,
+    set_peer_fence,
+)
 from ...xavier.profiling import profile_stage
-from ...xavier.utils import is_peer_gone
+from ...xavier.utils import release_on_peer
 
 try:
     from vllm.utils import TORCH_DTYPE_TO_NUMPY_DTYPE, Device
@@ -157,17 +162,6 @@ def _local_read_owners(actor) -> list:
     owner = getattr(actor, "_local_read_buffer_v1", None)
     shards = getattr(actor, "_local_read_shard_buffers_v1", None) or {}
     return ([] if owner is None else [owner]) + list(shards.values())
-
-
-def _is_peer_lease(actor, lease: str) -> bool:
-    # Consumers name their leases "<consumer rank>:<id>".
-    consumer, sep, _ = lease.partition(":")
-    return bool(sep) and consumer.isdigit() and int(consumer) != actor._rank
-
-
-def _peer_lease_fenced(actor, lease: str) -> bool:
-    fence = getattr(actor, "_peer_lease_fence_until_v1", 0.0)
-    return time.monotonic() < fence and _is_peer_lease(actor, lease)
 
 
 class TransferActor(
@@ -643,22 +637,24 @@ class TransferActor(
         return results
 
     def fence_peer_leases_v1(self, seconds: float) -> int:
-        """Refuse peer reservations for ``seconds`` and count those still held.
+        """Refuse peer reads for ``seconds`` and count those still in progress.
 
-        A replica that is about to be removed fences its snapshot so that
-        peers recompute instead of taking new leases on it. ``seconds <= 0``
-        lifts the fence.
+        A replica that is about to be removed fences its KV cache so that
+        peers recompute instead of reading from it. The count covers snapshot
+        leases that peers hold and GPU sends that are still copying.
+        ``seconds <= 0`` lifts the fence.
         """
-        self._peer_lease_fence_until_v1 = (
-            time.monotonic() + seconds if seconds > 0 else 0.0
-        )
+        set_peer_fence(self, seconds)
         store = self._snapshot_store
-        if store is None:
-            return 0
-        return sum(1 for lease in store.leases if _is_peer_lease(self, lease))
+        leases = (
+            0
+            if store is None
+            else sum(1 for lease in store.leases if is_peer_lease(self, lease))
+        )
+        return leases + active_peer_reads(self)
 
     def reserve_blocks_v1(self, lease, keys, expected_schema):
-        if _peer_lease_fenced(self, lease):
+        if peer_lease_fenced(self, lease):
             return False
         schema = self._kv_schema_v1
         if not schema or not schema[1]:
@@ -697,7 +693,7 @@ class TransferActor(
         if (
             self._kv_schema_v1 != expected_schema
             or self._snapshot_store is None
-            or _peer_lease_fenced(self, lease)
+            or peer_lease_fenced(self, lease)
         ):
             return False
         prefetched = await self._snapshot_store.prefetch(keys)
@@ -793,31 +789,34 @@ class TransferActor(
         if task is not None:
             await asyncio.gather(task, return_exceptions=True)
 
-        async def release(rank):
+        async def release(rank) -> bool:
             if rank == local_rank:
                 self.release_blocks_v1(lease)
-                return
-            ref = await xo.actor_ref(
-                address=self._world_addresses[rank],
-                uid=f"{TransferActor.default_uid()}-{rank}",
-            )
-            await ref.release_blocks_v1(lease)
+                return True
+
+            async def release_once():
+                ref = await xo.actor_ref(
+                    address=self._world_addresses[rank],
+                    uid=f"{TransferActor.default_uid()}-{rank}",
+                )
+                await ref.release_blocks_v1(lease)
+
+            return await release_on_peer(release_once)
 
         results = await asyncio.gather(
             *(release(rank) for rank in transfers), return_exceptions=True
         )
         error = None
         for rank, result in zip(transfers, results):
-            if not isinstance(result, BaseException):
-                continue
-            if is_peer_gone(result):
+            if result is False:
                 # The owner's blocks went away together with the owner.
                 logger.info(
-                    "Xavier snapshot lease %s on rank %s is gone with its owner: %r",
+                    "Xavier snapshot lease %s on rank %s is gone with its owner",
                     lease,
                     rank,
-                    result,
                 )
+                continue
+            if not isinstance(result, BaseException):
                 continue
             logger.warning(
                 "Failed to release Xavier snapshot lease %s on rank %s",

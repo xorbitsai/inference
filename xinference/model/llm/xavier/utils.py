@@ -11,23 +11,53 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import asyncio
 import struct
 from functools import lru_cache
-from typing import List, Optional, Tuple
+from typing import Awaitable, Callable, List, Optional, Tuple
 
 import xxhash
 from xoscar.errors import ActorNotExist, ServerClosed
 
 from ....cache_isolation import cache_scope
 
-# Raised when the peer that owns a remote KV lease has been stopped, for
-# example after its replica was drained and removed.
-PEER_GONE_ERRORS = (ActorNotExist, ServerClosed, ConnectionError)
+# The peer that owns a remote KV lease is confirmed gone, for example after
+# its replica was drained and removed: its actor, or anything listening at
+# its address, no longer exists. Its blocks went away together with it.
+PEER_GONE_ERRORS = (ActorNotExist, ConnectionRefusedError)
+# The request may not have reached a live peer. Releases are idempotent, so
+# they are sent again.
+PEER_TRANSIENT_ERRORS = (ServerClosed, ConnectionError, TimeoutError)
+PEER_RELEASE_ATTEMPTS = 3
+PEER_RELEASE_RETRY_DELAY = 0.05
 
 
 def is_peer_gone(error: BaseException) -> bool:
-    """Whether ``error`` means the remote Xavier rank no longer exists."""
+    """Whether ``error`` confirms that the remote Xavier rank no longer exists."""
     return isinstance(error, PEER_GONE_ERRORS)
+
+
+async def release_on_peer(release: Callable[[], Awaitable[object]]) -> bool:
+    """Run an idempotent release RPC on a peer rank.
+
+    Returns False when the peer is confirmed gone. Ambiguous transport errors
+    are retried a bounded number of times, so that a live owner does not keep
+    a pin that a drain would wait for; the last one is raised.
+    """
+    for attempt in range(PEER_RELEASE_ATTEMPTS):
+        try:
+            await release()
+            return True
+        except Exception as error:
+            if is_peer_gone(error):
+                return False
+            if (
+                not isinstance(error, PEER_TRANSIENT_ERRORS)
+                or attempt + 1 == PEER_RELEASE_ATTEMPTS
+            ):
+                raise
+        await asyncio.sleep(PEER_RELEASE_RETRY_DELAY * 2**attempt)
+    return True
 
 
 def hash_block_tokens(

@@ -1,6 +1,7 @@
 # Copyright 2022-2026 Xinference Holdings Pte. Ltd
 # Licensed under the Apache License, Version 2.0.
 # CI: linux
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -10,8 +11,15 @@ import xoscar as xo
 from xoscar.errors import ActorNotExist, ServerClosed
 
 from ......core.model import ModelActor
+from ....xavier import utils as xavier_utils
 from ....xavier.backends.torch.gpu_transfer import GPUTransferMixin
+from ....xavier.backends.torch.shard_gpu_transfer import ShardGPUTransferMixin
 from ..transfer import TransferActor
+
+
+@pytest.fixture(autouse=True)
+def _no_retry_delay(monkeypatch):
+    monkeypatch.setattr(xavier_utils, "PEER_RELEASE_RETRY_DELAY", 0)
 
 
 def _owner_gone(error):
@@ -25,7 +33,6 @@ def _owner_gone(error):
     "error",
     [
         ActorNotExist("Actor b'vllm-transfer-actor-2' does not exist"),
-        ServerClosed("closed"),
         ConnectionRefusedError("refused"),
     ],
 )
@@ -46,6 +53,33 @@ async def test_snapshot_lease_of_removed_replica_is_skipped(monkeypatch, error):
     live.release_blocks_v1.assert_awaited_once_with("lease")
 
 
+@pytest.mark.parametrize(
+    "error", [ConnectionResetError("reset"), ServerClosed("closed"), TimeoutError()]
+)
+@pytest.mark.asyncio
+async def test_ambiguous_release_error_is_retried(monkeypatch, error):
+    # The first release may never have reached the live owner.
+    remote = SimpleNamespace(release_blocks_v1=AsyncMock(side_effect=[error, None]))
+    monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=remote))
+    actor = SimpleNamespace(_world_addresses=["a", "b", "c"])
+
+    await TransferActor.release_remote_blocks_v1(actor, "lease", {2: {1: 0}})
+    assert remote.release_blocks_v1.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_persistent_ambiguous_release_error_is_reported(monkeypatch):
+    remote = SimpleNamespace(
+        release_blocks_v1=AsyncMock(side_effect=ConnectionResetError("reset"))
+    )
+    monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=remote))
+    actor = SimpleNamespace(_world_addresses=["a", "b", "c"])
+
+    with pytest.raises(ConnectionResetError):
+        await TransferActor.release_remote_blocks_v1(actor, "lease", {2: {1: 0}})
+    assert remote.release_blocks_v1.await_count == xavier_utils.PEER_RELEASE_ATTEMPTS
+
+
 @pytest.mark.asyncio
 async def test_snapshot_lease_release_reports_other_errors(monkeypatch):
     remote = SimpleNamespace(release_blocks_v1=AsyncMock(side_effect=ValueError("x")))
@@ -63,6 +97,13 @@ async def test_direct_lease_of_removed_replica_is_skipped(monkeypatch):
     )
     monkeypatch.setattr(xo, "actor_ref", _owner_gone(ActorNotExist("gone")))
     await GPUTransferMixin.release_remote_direct_gpu_v1(actor, 2, "ticket")
+
+    remote = SimpleNamespace(
+        release_direct_gpu_v1=AsyncMock(side_effect=[ConnectionResetError(), None])
+    )
+    monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=remote))
+    await GPUTransferMixin.release_remote_direct_gpu_v1(actor, 2, "ticket")
+    assert remote.release_direct_gpu_v1.await_count == 2
 
     monkeypatch.setattr(xo, "actor_ref", _owner_gone(ValueError("x")))
     with pytest.raises(ValueError):
@@ -82,13 +123,23 @@ def test_failed_lease_release_does_not_reach_the_scheduler(connector, connector_
     assert not connector._leased_requests
 
 
+def test_failed_direct_release_does_not_reach_the_scheduler(connector):
+    transfer = SimpleNamespace(
+        release_remote_direct_gpu_v1=AsyncMock(side_effect=ConnectionResetError())
+    )
+    connector._get_transfer_ref = AsyncMock(return_value=transfer)
+
+    connector._release_direct_quietly(2, "ticket")
+    transfer.release_remote_direct_gpu_v1.assert_awaited_once_with(2, "ticket")
+
+
 SCHEMA = (16, {"row": ((2,), torch.uint8)}, "auto")
 
 
 def _owner(monkeypatch):
     clock = [100.0]
     monkeypatch.setattr(
-        "xinference.model.llm.vllm.xavier.transfer.time.monotonic", lambda: clock[0]
+        "xinference.model.llm.xavier.peer_fence.time.monotonic", lambda: clock[0]
     )
     actor = TransferActor.__new__(TransferActor)
     actor._rank = 2
@@ -128,6 +179,70 @@ async def test_fenced_replica_refuses_new_peer_leases(monkeypatch):
     actor.fence_peer_leases_v1(30)
     actor.fence_peer_leases_v1(0)  # A cancelled drain lifts it at once.
     assert await actor.prefetch_and_reserve_blocks_v1("3:later", [5], SCHEMA)
+
+
+class _BlockedCopy:
+    """A GPU runtime whose copy blocks in transport until released."""
+
+    def __init__(self, result):
+        self.result = result
+        self.started = asyncio.Event()
+        self.finish = asyncio.Event()
+        self.calls = 0
+        self.ready = True
+        self.num_shards = 2
+
+    async def copy(self, *args):
+        self.calls += 1
+        self.started.set()
+        await self.finish.wait()
+        return self.result
+
+    async def run(self, fn, *args):
+        return await fn(*args)
+
+    send_direct = send = copy
+
+
+@pytest.mark.asyncio
+async def test_fence_waits_for_a_resident_prefix_send(monkeypatch):
+    actor, _ = _owner(monkeypatch)
+    actor._gpu_transfer = runtime = _BlockedCopy(True)
+
+    send = asyncio.create_task(
+        actor.send_direct_gpu_v1("1:ticket", [], "remote", 1 << 20)
+    )
+    await asyncio.wait_for(runtime.started.wait(), 5)
+    # A copy that started before the fence keeps the target busy.
+    assert actor.fence_peer_leases_v1(30) == 1
+    # No new copy starts while fenced; the receiver recomputes.
+    assert await actor.send_direct_gpu_v1("1:other", [], "remote", 1 << 20) is False
+    assert runtime.calls == 1
+
+    runtime.finish.set()
+    assert await send is True
+    assert actor.fence_peer_leases_v1(30) == 0
+
+
+@pytest.mark.asyncio
+async def test_fence_waits_for_a_tp_live_shard_send(monkeypatch):
+    actor, _ = _owner(monkeypatch)
+    actor._shard_gpu_transfer = runtime = _BlockedCopy([[1], [1]])
+
+    send = asyncio.create_task(actor.send_gpu_shards_v1([[1], [1]], {}, 0, SCHEMA))
+    await asyncio.wait_for(runtime.started.wait(), 5)
+    assert actor.fence_peer_leases_v1(30) == 1
+    # Fenced: no rows, so the peer loads them from elsewhere.
+    assert await actor.send_gpu_shards_v1([[1], [1]], {}, 0, SCHEMA) == [[], []]
+    assert runtime.calls == 1
+
+    runtime.finish.set()
+    assert await send == [[1], [1]]
+    assert actor.fence_peer_leases_v1(30) == 0
+    actor.fence_peer_leases_v1(0)
+    runtime.finish.set()
+    assert await actor.send_gpu_shards_v1([[1], [1]], {}, 0, SCHEMA) == [[1], [1]]
+    assert issubclass(TransferActor, ShardGPUTransferMixin)
 
 
 @pytest.mark.asyncio

@@ -339,6 +339,8 @@ class ManualReplicaDrain:
     delete_confirmed: bool = False
     worker_updates: int = 0
     holds_maintenance: bool = True
+    # Xavier replicas share KV caches; peers may read from the target.
+    peer_cache: bool = False
 
     @property
     def cleanup_pending(self) -> bool:
@@ -3718,10 +3720,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 if replica_config and not self.is_local_deployment()
                 else None
             )
-            parse_results, worker_addresses = (
-                await self._resolve_decision_version_workers(
-                    model_version, pinned=pinned
-                )
+            (
+                parse_results,
+                worker_addresses,
+            ) = await self._resolve_decision_version_workers(
+                model_version, pinned=pinned
             )
             if replica_config is None:
                 kwargs["worker_ip"] = ",".join(worker_addresses)
@@ -7559,26 +7562,43 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 self._lift_manual_drain_cache_fence(drain)
         self._release_manual_drain_hold(drain)
 
-    async def _unregister_drained_xavier_rank(
+    async def _check_manual_drain_cache_fence(self, target) -> None:
+        """Refuse a drain the target replica cannot fence for its peers.
+
+        A Supervisor or Worker relaunch can retain model actors running an
+        earlier release, which cannot stop peers from reading their KV cache.
+        Check before any traffic is diverted. No fence is in place yet, so
+        lifting it changes nothing.
+        """
+        try:
+            await target.fence_peer_cache_leases(0)
+        except AttributeError as error:
+            raise ValueError(
+                "The target replica runs a version that cannot fence its Xavier "
+                "KV cache; relaunch the model before draining one of its replicas"
+            ) from error
+
+    async def _exclude_drained_xavier_rank(
         self, model_uid: str, drain: ManualReplicaDrain
     ) -> None:
         """Stop peers from reading KV blocks of a replica that is being deleted.
 
         Otherwise the block tracker keeps listing its snapshots, and survivors
-        keep trying to load them from a rank that no longer exists.
+        keep trying to load them from a rank that no longer exists. Only the
+        tracker excludes the rank: the collective world keeps its membership
+        and rank addressing, which Gloo contexts were created with.
         """
-        managers = getattr(self, "_collective_manager_mapping", {})
-        collective_manager = managers.get(model_uid)
-        if collective_manager is None:
+        tracker = getattr(self, "_block_tracker_mapping", {}).get(model_uid)
+        if tracker is None or not drain.peer_cache:
             return
         # Rank 0 is the tracker; replica ``i`` is Xavier rank ``i + 1``.
         rank = drain.replica_id + 1
         try:
-            await collective_manager.unregister_rank(rank)
+            await tracker.unregister_rank(rank)
         except Exception:
             # Peers then fall back to local compute after a failed lookup.
             logger.warning(
-                "Could not unregister Xavier rank %s of %s before deletion",
+                "Could not exclude Xavier rank %s of %s before deletion",
                 rank,
                 model_uid,
                 exc_info=True,
@@ -7587,7 +7607,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     def _lift_manual_drain_cache_fence(self, drain: ManualReplicaDrain) -> None:
         """Let peers lease the target's KV cache again; the fence also expires."""
         target = drain.replicas.get(drain.replica_id)
-        if target is None:
+        if target is None or not drain.peer_cache:
             return
 
         async def lift() -> None:
@@ -7798,6 +7818,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 i: await self._get_replica_model(model_uid, i)
                 for i in active_replica_ids
             }
+            peer_cache = model_uid in getattr(self, "_block_tracker_mapping", {})
+            if peer_cache:
+                await self._check_manual_drain_cache_fence(replicas[replica_id])
             if (
                 self._model_uid_to_replica_info.get(model_uid) is not info
                 or tuple(info.active_replica_ids) != active_replica_ids
@@ -7811,7 +7834,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 or not self._upgrade_state.maintenance.begin()
             ):
                 raise ValueError("The model topology or Supervisor changed")
-            drain = ManualReplicaDrain(request_id, replica_id, info, replicas, first)
+            drain = ManualReplicaDrain(
+                request_id, replica_id, info, replicas, first, peer_cache=peer_cache
+            )
             self._manual_replica_drains[model_uid] = drain
             self._set_manual_drain_lease(drain, MANUAL_DRAIN_POLL_LEASE)
             return drain.public()
@@ -7857,7 +7882,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         # Survivor requests may still read KV blocks leased from the target.
         # Stop new leases first, then wait for the held ones to be released:
         # releasing a lease on a terminated target fails.
-        peer_leases = await target.fence_peer_cache_leases(MANUAL_DRAIN_CACHE_FENCE)
+        peer_leases = (
+            await target.fence_peer_cache_leases(MANUAL_DRAIN_CACHE_FENCE)
+            if drain.peer_cache
+            else 0
+        )
         load = await target.get_chat_routing_load()
         if self._model_uid_to_replica_info.get(model_uid) is not info:
             self._finish_manual_replica_drain(drain, "cancelled")
@@ -7964,8 +7993,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 raise ValueError("A confirmed replica drain is required")
             self._set_manual_drain_lease(drain, None)
             drain.status = "deleting"
-            await self._unregister_drained_xavier_rank(model_uid, drain)
             try:
+                # Inside the guard: an interrupted deletion becomes "unknown"
+                # and the same drain ID can retry it.
+                await self._exclude_drained_xavier_rank(model_uid, drain)
                 if worker_deleted:
                     remaining = await self._finalize_replica_termination(
                         model_uid, replica_id, drain=drain

@@ -53,7 +53,7 @@ from ...xavier.backends.torch.snapshot import block_major_view
 from ...xavier.block_tracker import VLLMBlockTracker
 from ...xavier.pd_contract import validate_handoff_scope
 from ...xavier.profiling import profile_stage
-from ...xavier.utils import hash_block_tokens
+from ...xavier.utils import PEER_TRANSIENT_ERRORS, hash_block_tokens
 from .transfer import XAVIER_BF16_TRANSPORT_DTYPE, TransferActor
 from .transport import uses_direct_handoff
 
@@ -637,10 +637,14 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                     try:
                         self._call(self._release_load_request(request))
                     except Exception as error:
-                        release_error = release_error or error
                         logger.warning(
                             "Failed to release Xavier snapshot lease", exc_info=True
                         )
+                        # The release was already retried. Its owner may still
+                        # be reachable later; the read itself completed, so do
+                        # not stop the engine for it.
+                        if not isinstance(error, PEER_TRANSIENT_ERRORS):
+                            release_error = release_error or error
             if release_error is not None and not load_failed:
                 raise release_error
 
@@ -1122,12 +1126,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             rank, ticket = handoff["rank"], handoff["ticket"]
             if tokens <= num_computed_tokens:
                 if ticket:
-
-                    async def release():
-                        ref = await self._get_transfer_ref()
-                        await ref.release_remote_direct_gpu_v1(rank, ticket)
-
-                    self._call(release())
+                    self._release_direct_quietly(rank, ticket)
                 params["do_remote_prefill"] = False
                 return 0, False
 
@@ -1563,14 +1562,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             self._requests_need_load.pop(request.request_id, None)
             handoff = params.get("xavier_direct")
             if handoff and params.get("do_remote_prefill") is not False:
-
-                async def release():
-                    ref = await self._get_transfer_ref()
-                    await ref.release_remote_direct_gpu_v1(
-                        handoff["rank"], handoff["ticket"]
-                    )
-
-                self._call(release())
+                self._release_direct_quietly(handoff["rank"], handoff["ticket"])
                 params["do_remote_prefill"] = False
             return False, None
         self._chunked_prefill.pop(request.request_id, None)
@@ -1913,6 +1905,22 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 "Failed to release Xavier lease %s of request %s",
                 request.lease,
                 request.request_id,
+                exc_info=True,
+            )
+
+    def _release_direct_quietly(self, rank, ticket) -> None:
+        # Called from vLLM's scheduling loop, like _release_lease_quietly.
+        async def release():
+            ref = await self._get_transfer_ref()
+            await ref.release_remote_direct_gpu_v1(rank, ticket)
+
+        try:
+            self._call(release())
+        except Exception:
+            logger.warning(
+                "Failed to release Xavier direct lease %s on rank %s",
+                ticket,
+                rank,
                 exc_info=True,
             )
 
