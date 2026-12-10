@@ -77,9 +77,9 @@ def test_ovis_vl_vllm_loads_official_model_subfolder_and_uses_last_pooling(
         "max_model_len": 8192,
         "skip_mm_profiling": skip_mm_profiling is None,
     }
-    assert model._chat_template == template
-    assert model._prompts == {"document": prompt}
-    assert model._default_prompt_name == "document"
+    assert model._adapter._chat_template == template
+    assert model._adapter._prompts == {"document": prompt}
+    assert model._adapter._default_prompt_name == "document"
     assert model._prepare_embedding(
         "sentence", dimensions=dimensions, normalize_embedding=False
     )[1] == SimpleNamespace(dimensions=None, use_activation=True)
@@ -96,8 +96,8 @@ def test_ovis_vl_vllm_renders_official_instruction_and_keeps_modalities(monkeypa
     monkeypatch.setitem(sys.modules, "vllm.multimodal.utils", fake_utils)
     model = VLLMEmbeddingModel.__new__(VLLMEmbeddingModel)
     model.model_family = SimpleNamespace(model_name="Ovis-VL-Embedding-2B")
-    model._prompts = {"document": "Represent the user's input."}
-    model._default_prompt_name = "document"
+    model._adapter._prompts = {"document": "Represent the user's input."}
+    model._adapter._default_prompt_name = "document"
     model._model = MagicMock()
     model._tokenizer = MagicMock()
     model._tokenizer.apply_chat_template.side_effect = [
@@ -106,12 +106,12 @@ def test_ovis_vl_vllm_renders_official_instruction_and_keeps_modalities(monkeypa
         "mixed",
         "video",
     ]
-    model._chat_template = "embedding template"
+    model._adapter._chat_template = "embedding template"
     pool_params = object()
     video_url = "data:video/mp4;base64,dmlkZW8="
     image_url = "data:image/png;base64,aW1hZ2U="
 
-    model._embed_ovis_vl(
+    model._adapter.encode(
         [
             "sentence",
             {"image": image_url},
@@ -161,5 +161,5 @@ def test_ovis_vl_vllm_renders_official_instruction_and_keeps_modalities(monkeypa
     with pytest.raises(
         InvalidModelRequestError, match="Local file media urls are rejected"
     ):
-        model._embed_ovis_vl({"image": "file:///tmp/image.png"}, pool_params)
+        model._adapter.encode({"image": "file:///tmp/image.png"}, pool_params)
     assert model._model.embed.call_count == 1

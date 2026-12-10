@@ -433,7 +433,7 @@ def test_vllm_load_sets_safe_dtype_and_matryoshka(monkeypatch, tmp_path):
     assert kwargs["hf_overrides"]["vision_config"] is None
     assert kwargs["hf_overrides"]["matryoshka_dimensions"] == [128, 256, 512, 768]
     assert "dimensions" not in kwargs
-    assert model._dimensions == 256
+    assert model._adapter._dimensions == 256
 
 
 def test_vllm_preserves_all_modalities_and_pooling_options(monkeypatch):
@@ -442,9 +442,9 @@ def test_vllm_preserves_all_modalities_and_pooling_options(monkeypatch):
     model._model = MagicMock()
     model._tokenizer = MagicMock()
     model._tokenizer.apply_chat_template.return_value = "rendered"
-    model._chat_template = "template"
+    model._adapter._chat_template = "template"
     params = object()
-    model._embed_embeddinggemma2(
+    model._adapter.encode(
         {
             "text": "caption",
             "image": ["a.png", "b.png"],
@@ -464,7 +464,7 @@ def test_vllm_preserves_all_modalities_and_pooling_options(monkeypatch):
     }
     assert model._model.embed.call_args.kwargs["pooling_params"] is params
     model._context_length = 8192
-    model._dimensions = 128
+    model._adapter._dimensions = 128
     _, pool, _ = model._prepare_embedding(
         {"audio": "x.wav"}, normalize_embeddings=False
     )

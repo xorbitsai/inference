@@ -1645,7 +1645,7 @@ def _openembed_batch_stub(monkeypatch, engine_name):
         monkeypatch.setitem(sys.modules, "vllm", vllm)
         limits = SimpleNamespace(get_limit_per_prompt=lambda modality: 1)
         engine = VLLMEmbeddingModel("test-rep0", "unused", family, batch_interval=0.02)
-        engine._chat_template = "test chat template"
+        engine._adapter._chat_template = "test chat template"
 
         def render(messages, **kwargs):
             (message,) = messages
@@ -1765,7 +1765,7 @@ async def test_wemm_bad_input_does_not_fail_concurrent_request(
         to_description=lambda: {},
     )
     engine = VLLMEmbeddingModel("test-rep0", "unused", family, batch_interval=0.02)
-    engine._chat_template = "test chat template"
+    engine._adapter._chat_template = "test chat template"
     engine._tokenizer = Mock()
     engine._tokenizer.apply_chat_template.return_value = "prompt"
     engine._model = SimpleNamespace(

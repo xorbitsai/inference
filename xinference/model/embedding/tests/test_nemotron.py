@@ -41,12 +41,13 @@ from xinference.model.utils import virtualenv_discovery_var
 from .. import _install, generate_engine_config_by_model_name, nemotron
 from ..embed_family import SENTENCE_TRANSFORMER_CLASSES, VLLM_CLASSES, match_embedding
 from ..sentence_transformers.core import SentenceTransformerEmbeddingModel
+from ..vllm.adapters.nemotron import VLLMNemotronEmbeddingModel
 from ..vllm.core import VLLMEmbeddingModel
 
 CLASSES = (
     nemotron.TransformersNemotronEmbeddingModel,
     SentenceTransformerEmbeddingModel,
-    nemotron.VLLMNemotronEmbeddingModel,
+    VLLMNemotronEmbeddingModel,
 )
 
 
@@ -95,6 +96,7 @@ def test_catalog_and_engine_discovery(name):
         family = match_embedding(name, "pytorch", "none")
         generate_engine_config_by_model_name(family, engines)
         assert set(engines[name]) == expected
+        assert engines[name]["vllm"][0]["embedding_class"] is VLLMNemotronEmbeddingModel
         if "sentence_transformers" in expected:
             assert (
                 engines[name]["sentence_transformers"][0]["embedding_class"]
@@ -126,6 +128,7 @@ def test_registration_is_idempotent():
     _install()
     assert SENTENCE_TRANSFORMER_CLASSES.count(CLASSES[1]) == 1
     assert VLLM_CLASSES.count(CLASSES[2]) == 1
+    assert vars(CLASSES[2])["replica_autoscaling"] == "batch"
 
 
 @pytest.mark.parametrize("engine", ["transformers", "sentence_transformers", "vllm"])
@@ -182,7 +185,10 @@ def test_nvfp4_vllm_version(monkeypatch, name, vllm_version, supported):
     versions = {"vllm": vllm_version, "transformers": "5.19.0"}
     monkeypatch.setattr(nemotron, "version", versions.__getitem__)
     monkeypatch.setattr(nemotron, "check_dependency_available", lambda *_: True)
-    monkeypatch.setattr(nemotron, "virtual_env_allows_missing_engine", lambda: False)
+    monkeypatch.setattr(
+        "xinference.model.embedding.vllm.adapters.nemotron.virtual_env_allows_missing_engine",
+        lambda: False,
+    )
     family = match_embedding(name, "pytorch", "none")
     result = CLASSES[2].match_json(family, family.model_specs[0], "none")
     if supported:
@@ -502,7 +508,7 @@ def test_image_loading_obeys_local_file_policy(tmp_path, monkeypatch, cls):
     image_path = tmp_path / "image with spaces.png"
     Image.new("RGBA", (2, 3)).save(image_path)
     model = make_model(cls)
-    encoder = model._adapter if cls is CLASSES[1] else model
+    encoder = model if cls is CLASSES[0] else model._adapter
     encoder._encode_samples = MagicMock(return_value=([torch.ones(3)], [1]))
     monkeypatch.delenv("XINFERENCE_MEDIA_ALLOW_LOCAL_PATH", raising=False)
     for source in (str(image_path), image_path.as_uri()):
@@ -567,7 +573,7 @@ async def test_batch_image_failure_is_request_local(monkeypatch, cls):
     load = MagicMock(side_effect=[png.getvalue(), OSError("download failed")])
     monkeypatch.setattr(nemotron, "load_media_bytes", load)
     model = make_model(cls, batch_size=4, batch_interval=0.05)
-    encoder = model._adapter if cls is CLASSES[1] else model
+    encoder = model if cls is CLASSES[0] else model._adapter
     encoder._encode_samples = MagicMock(
         return_value=([torch.tensor([1.0, 0.0]), torch.tensor([0.0, 1.0])], [2, 3])
     )
@@ -698,19 +704,19 @@ def mock_vllm_pooling_with_pixtral(monkeypatch):
     monkeypatch.setitem(sys.modules, context.__name__, context)
 
     def load(model):
-        model._processor = AutoProcessor.from_pretrained(model._model_path)
+        model._adapter._processor = AutoProcessor.from_pretrained(model._model_path)
         model_config = SimpleNamespace(
             mm_processor_kwargs=model._kwargs.get("mm_processor_kwargs", {})
         )
         processing_context = InputProcessingContext(
-            model_config, model._processor.tokenizer
+            model_config, model._adapter._processor.tokenizer
         )
 
         def embed(prompts, **kwargs):
             outputs = []
             for prompt in prompts:
                 features = processing_context.call_hf_processor(
-                    model._processor,
+                    model._adapter._processor,
                     {
                         "text": prompt["prompt"],
                         "images": prompt.get("multi_modal_data", {}).get("image"),
@@ -737,8 +743,8 @@ def mock_vllm_pooling_with_pixtral(monkeypatch):
 def test_vllm_prompts_preserve_template_tokens_and_multimodal_data(monkeypatch):
     model = make_model(CLASSES[2])
     mock_vllm_pooling(monkeypatch)
-    model._processor = MagicMock()
-    model._processor.apply_chat_template.side_effect = [
+    model._adapter._processor = MagicMock()
+    model._adapter._processor.apply_chat_template.side_effect = [
         "<bos>text",
         "<bos>[IMG]caption",
     ]
@@ -769,8 +775,8 @@ def test_vllm_prompts_preserve_template_tokens_and_multimodal_data(monkeypatch):
 async def test_vllm_context_error_is_request_local(monkeypatch):
     error_class = mock_vllm_pooling(monkeypatch)
     model = make_model(CLASSES[2], batch_size=2, batch_interval=0.05)
-    model._processor = MagicMock()
-    model._processor.apply_chat_template.side_effect = (
+    model._adapter._processor = MagicMock()
+    model._adapter._processor.apply_chat_template.side_effect = (
         lambda messages, **kwargs: messages[-1]["content"][-1]["text"]
     )
     model._model = MagicMock()
@@ -1189,8 +1195,9 @@ def test_image_normalization_routing_before_batching(
 
     model = make_model(model_cls, model_path=str(tiny_nemotron_checkpoint))
     processor = AutoProcessor.from_pretrained(tiny_nemotron_checkpoint)
-    model._processor = processor
-    if model_cls is CLASSES[1]:
+    if model_cls is CLASSES[0]:
+        model._processor = processor
+    elif model_cls is CLASSES[1]:
         model._model = [SimpleNamespace(processor=processor, processing_kwargs={})]
     elif model_cls is CLASSES[2]:
         mock_vllm_pooling_with_pixtral(monkeypatch)
@@ -1403,7 +1410,9 @@ def test_vllm_processor_errors_preserve_server_failures(
     else:
         message = "Failed to apply the Pixtral processor"
         if failure == "processor-runtime":
-            model._processor = MagicMock(side_effect=RuntimeError("Processor failed"))
+            model._adapter._processor = MagicMock(
+                side_effect=RuntimeError("Processor failed")
+            )
         else:
             model._model.llm_engine.has_unfinished_requests = lambda: True
 

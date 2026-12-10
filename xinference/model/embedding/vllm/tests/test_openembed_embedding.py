@@ -72,7 +72,7 @@ def test_openembed_vllm_load_configures_last_token_pooling(model):
         limit_mm_per_prompt={"image": 1, "video": 0},
     )
     assert not model._native_pooling
-    assert model._chat_template == "{{ messages }}<embedding>"
+    assert model._adapter._chat_template == "{{ messages }}<embedding>"
 
 
 def test_openembed_vllm_batches_modalities_and_keeps_result_order(model):
@@ -125,7 +125,7 @@ def test_openembed_vllm_batches_modalities_and_keeps_result_order(model):
             [{"role": "user", "content": content}],
             tokenize=False,
             add_generation_prompt=False,
-            chat_template=model._chat_template,
+            chat_template=model._adapter._chat_template,
         )
         for content in expected_contents
     ]

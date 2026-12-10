@@ -12,9 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import os
 import sys
-from abc import abstractmethod
 from importlib.metadata import PackageNotFoundError, requires, version
 from inspect import signature
 from io import BytesIO
@@ -33,7 +31,6 @@ from ..batch import BatchMixin
 from ..llm.media import load_media_bytes
 from ..utils import check_dependency_available, virtual_env_allows_missing_engine
 from .core import EmbeddingModel, EmbeddingModelFamilyV2, EmbeddingSpecV1
-from .vllm.core import VLLMEmbeddingModel
 
 MODEL_NAMES = {
     "Nemotron-3.5-Embed-1B-BF16",
@@ -463,19 +460,35 @@ def prepare_batch_images(
     return samples
 
 
-class _NemotronEmbeddingMixin(EmbeddingModel):
-    engine: str
-    model_family: EmbeddingModelFamilyV2
+def finalize_embeddings(
+    vectors: List[torch.Tensor], dimensions: Optional[int], /, **kwargs: Any
+) -> List[List[float]]:
+    normalize = kwargs.get(
+        "normalize_embeddings", kwargs.get("normalize_embedding", True)
+    )
+    embeddings = []
+    for vector in vectors:
+        vector = vector.float()[:dimensions]
+        if normalize:
+            vector = torch.nn.functional.normalize(vector, p=2, dim=0)
+        embeddings.append(vector.tolist())
+    return embeddings
+
+
+class TransformersNemotronEmbeddingModel(EmbeddingModel, BatchMixin):
+    replica_autoscaling = "batch"
+    engine = "transformers"
+
+    _decodes_token_arrays = True
     _model: Any
     _device: Optional[str]
-    # _create_embedding decodes token arrays with _fix_langchain_openai_inputs.
-    _decodes_token_arrays = True
 
-    @abstractmethod
-    def _encode_samples(
-        self, samples: List[Dict[str, Any]], prefix: str, **kwargs: Any
-    ) -> Tuple[List[torch.Tensor], List[int]]:
-        pass
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        EmbeddingModel.__init__(self, *args, **kwargs)
+        BatchMixin.__init__(self, self.create_embedding, **kwargs)  # type: ignore
+        validate_dimensions(
+            self._kwargs.get("dimensions"), self.model_family.dimensions
+        )
 
     @classmethod
     def check_lib(
@@ -495,7 +508,7 @@ class _NemotronEmbeddingMixin(EmbeddingModel):
             or model_spec.model_format != "pytorch"
         ):
             return False
-        if model_family.model_name.endswith("NVFP4") and cls.engine != "vllm":
+        if model_family.model_name.endswith("NVFP4"):
             return (
                 False,
                 "Nemotron 3.5 Embed NVFP4 requires vLLM and NVFP4-capable GPUs.",
@@ -511,7 +524,7 @@ class _NemotronEmbeddingMixin(EmbeddingModel):
             kwargs, self._kwargs.get("dimensions"), self.model_family.dimensions
         )
         processing_kwargs = kwargs.get("processing_kwargs")
-        if self.engine == "transformers" and processing_kwargs:
+        if processing_kwargs:
             reserved = _TRANSFORMERS_CHAT_TEMPLATE_RESERVED.intersection(
                 processing_kwargs
             )
@@ -532,10 +545,6 @@ class _NemotronEmbeddingMixin(EmbeddingModel):
                 ("processing_kwargs.processor_kwargs", processor_kwargs or {}),
             ):
                 _validate_transformers_processor_options(options, path)
-        elif self.engine == "vllm" and processing_kwargs:
-            _validate_transformers_processor_options(
-                processing_kwargs, "processing_kwargs"
-            )
         return dimensions
 
     def _validate_image_normalization(
@@ -544,24 +553,9 @@ class _NemotronEmbeddingMixin(EmbeddingModel):
         if not options or not any("image" in sample for sample in samples):
             return
         processor = getattr(self, "_processor", None)
-        if self.engine == "vllm":
-            from vllm.multimodal.processing.context import InputProcessingContext
-
-            context = InputProcessingContext(
-                model_config=self._model.model_config, tokenizer=self._tokenizer
-            )
-            image_options = _transformers_image_options(
-                context.get_merged_mm_kwargs(
-                    options,
-                    supported_mm_processor_kwargs={
-                        "images_kwargs": set(_IMAGE_NORMALIZATION_KEYS)
-                    },
-                )
-            )
-        else:
-            image_options = _chat_template_image_options(
-                processor, options, options.get("processor_kwargs") or {}
-            )
+        image_options = _chat_template_image_options(
+            processor, options, options.get("processor_kwargs") or {}
+        )
         enabled = getattr(
             getattr(processor, "image_processor", None), "do_normalize", True
         )
@@ -583,19 +577,12 @@ class _NemotronEmbeddingMixin(EmbeddingModel):
         vectors, counts = (
             self._encode_samples(samples, prefix, **kwargs) if samples else ([], [])
         )
-        normalize = kwargs.get(
-            "normalize_embeddings", kwargs.get("normalize_embedding", True)
-        )
-        data = []
-        for index, vector in enumerate(vectors):
-            vector = vector.float()[:dimensions]
-            if normalize:
-                vector = torch.nn.functional.normalize(vector, p=2, dim=0)
-            data.append(
-                EmbeddingData(
-                    index=index, object="embedding", embedding=vector.tolist()
-                )
+        data = [
+            EmbeddingData(index=index, object="embedding", embedding=embedding)
+            for index, embedding in enumerate(
+                finalize_embeddings(vectors, dimensions, **kwargs)
             )
+        ]
         tokens = sum(counts)
         self._clean_cache_if_needed(tokens)
         return self._with_token_counts(
@@ -607,18 +594,6 @@ class _NemotronEmbeddingMixin(EmbeddingModel):
                 usage=EmbeddingUsage(prompt_tokens=tokens, total_tokens=tokens),
             ),
             counts,
-        )
-
-
-class TransformersNemotronEmbeddingModel(_NemotronEmbeddingMixin, BatchMixin):
-    replica_autoscaling = "batch"
-    engine = "transformers"
-
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        EmbeddingModel.__init__(self, *args, **kwargs)
-        BatchMixin.__init__(self, self.create_embedding, **kwargs)  # type: ignore
-        validate_dimensions(
-            self._kwargs.get("dimensions"), self.model_family.dimensions
         )
 
     def load(self) -> None:
@@ -679,84 +654,3 @@ class TransformersNemotronEmbeddingModel(_NemotronEmbeddingMixin, BatchMixin):
             vectors.append(pooled[0])
             counts.append(int(features["attention_mask"].sum().item()))
         return vectors, counts
-
-
-class VLLMNemotronEmbeddingModel(_NemotronEmbeddingMixin, VLLMEmbeddingModel):
-    replica_autoscaling = "batch"
-    engine = "vllm"
-
-    def load(self) -> None:
-        dependencies = self.check_lib(self.model_family.model_name)
-        if dependencies != True:
-            raise ImportError(dependencies[1])  # type: ignore[index]
-        # Xinference loads models in a thread pool. Forking that thread can
-        # inherit locked PyTorch/OpenMP state and hang while cloning weights.
-        os.environ.setdefault("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
-        from transformers import AutoProcessor
-        from vllm import LLM
-        from vllm.config import PoolerConfig
-
-        validate_dimensions(
-            self._kwargs.get("dimensions"), self.model_family.dimensions
-        )
-        options = dict(self._kwargs)
-        for key in ("batch_size", "batch_interval", "dimensions"):
-            options.pop(key, None)
-        options.setdefault("runner", "pooling")
-        options.setdefault("max_model_len", self.model_family.max_tokens)
-        options.setdefault(
-            "pooler_config",
-            PoolerConfig(task="embed", pooling_type="MEAN", use_activation=True),
-        )
-        if self.model_family.model_name.endswith("NVFP4"):
-            options.setdefault("compilation_config", {"compile_mm_encoder": True})
-        self._processor = AutoProcessor.from_pretrained(self._model_path)
-        self._model = LLM(model=self._model_path, **options)
-        self._tokenizer = self._model.get_tokenizer()
-        if self._pooling_load is not None:
-            self._pooling_load.configure_sync(self._model)
-
-    def _encode_samples(
-        self, samples: List[Dict[str, Any]], prefix: str, **kwargs: Any
-    ):
-        from vllm import PoolingParams
-        from vllm.exceptions import VLLMValidationError
-
-        processing_kwargs = kwargs.get("processing_kwargs")
-        prompts = []
-        for sample in samples:
-            prompt = {
-                "prompt": self._processor.apply_chat_template(
-                    make_messages(sample, prefix), tokenize=False
-                )
-            }
-            if "image" in sample:
-                prompt["multi_modal_data"] = {"image": sample["image"]}
-            if processing_kwargs:
-                prompt["mm_processor_kwargs"] = processing_kwargs
-            prompts.append(prompt)
-        try:
-            outputs = self._embed_sync(
-                prompts,
-                pooling_params=PoolingParams(use_activation=False),
-                tokenization_kwargs={"add_special_tokens": False},
-            )
-        except VLLMValidationError as exc:
-            raise InvalidModelRequestError(str(exc)) from exc
-        except ValueError as exc:
-            processor_error = (
-                _unwrap_vllm_processor_error(exc) if processing_kwargs else None
-            )
-            if processor_error is not None:
-                error = _request_processing_error(processor_error, None)
-                # The caller can only retry if the failed batch left no queued work.
-                if (
-                    error is not None
-                    and not self._model.llm_engine.has_unfinished_requests()
-                ):
-                    raise error from exc
-            raise
-        return (
-            [torch.tensor(output.outputs.embedding) for output in outputs],
-            [len(output.prompt_token_ids) for output in outputs],
-        )
