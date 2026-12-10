@@ -192,6 +192,41 @@ async def test_launch_model_by_version_clears_negative_cache():
     assert (await require_model(get_supervisor_ref, "my-model")).uid == "my-model"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_version", [None, 7], ids=["missing", "not-a-string"])
+async def test_launch_model_by_version_requires_model_version(model_version):
+    from unittest.mock import AsyncMock
+
+    import httpx
+    from fastapi import APIRouter, FastAPI
+
+    from ...core.supervisor import SupervisorActor
+    from ..restful_api import RESTfulAPI
+    from ..routers import models
+
+    supervisor = SupervisorActor.__new__(SupervisorActor)
+    supervisor.launch_builtin_model = AsyncMock(return_value="my-model")
+    api = RESTfulAPI.__new__(RESTfulAPI)
+    api._supervisor_ref = supervisor
+    api._advanced_auth_service = api._auth_service = None
+    api._router = APIRouter()
+    models.register_routes(api)
+    app = FastAPI()
+    app.include_router(api._router)
+
+    body = {"model_type": "LLM"}
+    if model_version is not None:
+        body["model_version"] = model_version
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post("/v1/models/instance", json=body)
+
+    assert response.status_code == 400, response.text
+    assert "model_version" in response.json()["detail"]
+    supervisor.launch_builtin_model.assert_not_awaited()
+
+
 @pytest.mark.parametrize(
     "model_name,model_engine,version_suffix,checkpoint",
     [

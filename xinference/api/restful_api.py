@@ -3008,6 +3008,15 @@ class RESTfulAPI(CancelMixin):
         model_engine = payload.get("model_engine")
         model_type = payload.get("model_type")
         model_version = payload.get("model_version")
+        if not model_version or not isinstance(model_version, str):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Please specify a Decision model version."
+                    if model_type == "decision"
+                    else "Invalid input. Please specify the `model_version` field."
+                ),
+            )
         replica = _validate_replica(payload.get("replica", 1))
         n_gpu = payload.get("n_gpu", "auto")
         replica_config = _parse_replica_config(payload)
