@@ -113,7 +113,9 @@ def _two_replica_drain_supervisor(target, peer_cache=True):
     supervisor._manual_replica_drains = {}
     supervisor._upgrade_state = SimpleNamespace(maintenance=SupervisorMaintenance())
     supervisor._collective_manager_mapping = {
-        "demo": SimpleNamespace(retire_rank=AsyncMock())
+        "demo": SimpleNamespace(
+            retire_rank=AsyncMock(), get_retired_ranks=AsyncMock(return_value=set())
+        )
     }
     supervisor._block_tracker_mapping = (
         {"demo": SimpleNamespace(unregister_rank=AsyncMock())} if peer_cache else {}
@@ -211,21 +213,38 @@ async def test_drained_xavier_rank_is_retired_before_deletion(fails):
     assert calls == [("retire", 2), ("terminate", 1)]
 
 
-@pytest.mark.asyncio
-async def test_retained_collective_manager_still_excludes_the_rank():
-    target = SimpleNamespace(
-        fence_peer_cache_leases=AsyncMock(return_value=0),
-        get_chat_routing_load=AsyncMock(return_value=0),
-    )
-    supervisor = _two_replica_drain_supervisor(target)
-    # A manager from an earlier release has no retire_rank.
-    supervisor._collective_manager_mapping["demo"] = SimpleNamespace()
+class _RetainedCollectiveManager(xo.StatelessActor):
+    """A collective manager from a release that cannot retire ranks."""
 
-    await supervisor.begin_manual_replica_drain("demo", 1, "r1")
-    assert await supervisor.confirm_manual_replica_drain("demo", 1, "r1")
-    assert await supervisor.terminate_drained_model_replica("demo", 1, "r1") == 1
-    tracker = supervisor._block_tracker_mapping["demo"]
-    tracker.unregister_rank.assert_awaited_once_with(2)
+    async def unregister_rank(self, rank):
+        pass
+
+    async def register_rank(self, rank, address, update=False):
+        pass
+
+
+@pytest.mark.asyncio
+async def test_drain_refuses_a_retained_manager_that_cannot_retire_ranks():
+    pool = await xo.create_actor_pool("127.0.0.1", n_process=0)
+    async with pool:
+        target = SimpleNamespace(
+            fence_peer_cache_leases=AsyncMock(return_value=0),
+            get_chat_routing_load=AsyncMock(return_value=0),
+        )
+        supervisor = _two_replica_drain_supervisor(target)
+        supervisor._collective_manager_mapping["demo"] = await xo.create_actor(
+            _RetainedCollectiveManager, address=pool.external_address, uid="old"
+        )
+
+        with pytest.raises(ValueError, match="relaunch the model"):
+            await supervisor.begin_manual_replica_drain("demo", 1, "r1")
+        # Refused before any traffic moved off the fence-capable target.
+        assert "demo" not in supervisor._manual_replica_drains
+        assert supervisor._upgrade_state.maintenance.idle()
+        assert supervisor._model_uid_to_replica_info["demo"].active_replica_ids == [
+            0,
+            1,
+        ]
 
 
 @pytest.mark.asyncio

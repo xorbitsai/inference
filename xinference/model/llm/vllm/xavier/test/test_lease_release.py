@@ -100,6 +100,46 @@ async def test_release_is_retained_until_the_peer_recovers(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_rollback_of_a_lost_reservation_reply_is_retained(monkeypatch):
+    owner, _ = _owner(monkeypatch)
+    owner._snapshot_store.release = owner._snapshot_store.leases.pop
+    owner.fence_peer_leases_v1(30, "drain")
+    owner.fence_peer_leases_v1(0, "drain")
+    # Every immediate rollback attempt and the first background one are
+    # reset before they reach the live owner.
+    failures = xavier_utils.PEER_RELEASE_ATTEMPTS + 1
+
+    async def reserve_blocks_v1(lease, keys, schema):
+        assert owner.reserve_blocks_v1(lease, keys, schema)
+        raise ConnectionResetError("reply lost")
+
+    async def release_blocks_v1(lease):
+        nonlocal failures
+        if failures:
+            failures -= 1
+            raise ConnectionResetError("reset")
+        owner.release_blocks_v1(lease)
+
+    remote = SimpleNamespace(
+        reserve_blocks_v1=reserve_blocks_v1, release_blocks_v1=release_blocks_v1
+    )
+    monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=remote))
+    consumer = TransferActor.__new__(TransferActor)
+    consumer._rank = 1
+    consumer._world_addresses = ["a", "b", "c"]
+    consumer._kv_schema_v1 = SCHEMA
+    consumer._snapshot_store = None
+
+    # The consumer recomputes locally, but the owner accepted the lease.
+    assert not await consumer.reserve_remote_blocks_v1("1:lease", {2: {5: 0}})
+    assert owner.fence_peer_leases_v1(30, "drain") == 1
+    await asyncio.wait_for(
+        asyncio.gather(*consumer._retained_peer_releases_v1.values()), 5
+    )
+    assert owner.fence_peer_leases_v1(30, "drain") == 0
+
+
+@pytest.mark.asyncio
 async def test_retained_release_gives_up_on_a_removed_peer(monkeypatch):
     calls = []
 

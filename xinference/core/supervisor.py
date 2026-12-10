@@ -7565,22 +7565,28 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 self._lift_manual_drain_cache_fence(drain)
         self._release_manual_drain_hold(drain)
 
-    async def _check_manual_drain_cache_fence(self, target) -> None:
-        """Refuse a drain the target replica cannot fence for its peers.
+    async def _check_manual_drain_cache_fence(self, model_uid: str, target) -> None:
+        """Refuse a Xavier drain that the running actors cannot complete safely.
 
-        A Supervisor or Worker relaunch can retain model actors running an
-        earlier release, which cannot stop peers from reading their KV cache.
-        Check before any traffic is diverted. No fence is in place yet, so
-        lifting it changes nothing.
+        A Supervisor or Worker relaunch can retain model actors and model
+        services running an earlier release. Such a target replica cannot stop
+        peers from reading its KV cache, and such a collective manager cannot
+        retire the target's rank, so recovering the survivor later would fail.
+        Check both before any traffic is diverted.
         """
+        manager = getattr(self, "_collective_manager_mapping", {}).get(model_uid)
         try:
+            if manager is None:
+                raise AttributeError("retire_rank")
+            await manager.get_retired_ranks()
             # Without an owner, this only counts: it never lifts a fence that
             # another drain owns.
             await target.fence_peer_cache_leases(0)
         except AttributeError as error:
             raise ValueError(
-                "The target replica runs a version that cannot fence its Xavier "
-                "KV cache; relaunch the model before draining one of its replicas"
+                "The model runs Xavier actors from a version that cannot drain a "
+                "replica safely; relaunch the model before draining one of its "
+                "replicas"
             ) from error
 
     async def _exclude_drained_xavier_rank(
@@ -7597,16 +7603,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             return
         # Rank 0 is the tracker; replica ``i`` is Xavier rank ``i + 1``.
         rank = drain.replica_id + 1
-        manager = getattr(self, "_collective_manager_mapping", {}).get(model_uid)
+        # Starting the drain checked that the manager can retire ranks.
+        manager = self._collective_manager_mapping[model_uid]
         try:
-            try:
-                if manager is None:
-                    raise AttributeError("retire_rank")
-                await manager.retire_rank(rank)
-            except AttributeError:
-                # A retained manager from an earlier release: at least stop
-                # peers from finding the rank's blocks.
-                await tracker.unregister_rank(rank)
+            await manager.retire_rank(rank)
         except Exception:
             # Peers then fall back to local compute after a failed lookup.
             logger.warning(
@@ -7832,7 +7832,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             }
             peer_cache = model_uid in getattr(self, "_block_tracker_mapping", {})
             if peer_cache:
-                await self._check_manual_drain_cache_fence(replicas[replica_id])
+                await self._check_manual_drain_cache_fence(
+                    model_uid, replicas[replica_id]
+                )
             if (
                 self._model_uid_to_replica_info.get(model_uid) is not info
                 or tuple(info.active_replica_ids) != active_replica_ids

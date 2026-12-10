@@ -164,6 +164,28 @@ def _local_read_owners(actor) -> list:
     return ([] if owner is None else [owner]) + list(shards.values())
 
 
+async def _release_lease_on_rank(actor, lease: str, rank: int, ref=None) -> bool:
+    """Release ``lease`` on a peer rank; False if the peer is confirmed gone.
+
+    The release is idempotent. Ambiguous transport errors are retried, and
+    then retried in the background, so a reachable owner does not keep a pin.
+    ``ref`` reuses an already resolved reference to the peer's actor.
+    """
+
+    async def release_once():
+        peer = ref
+        if peer is None:
+            peer = await xo.actor_ref(
+                address=actor._world_addresses[rank],
+                uid=f"{TransferActor.default_uid()}-{rank}",
+            )
+        await peer.release_blocks_v1(lease)
+
+    return await release_on_peer_or_retain(
+        actor, ("snapshot", lease, rank), release_once
+    )
+
+
 class TransferActor(
     xo.StatelessActor,
     BufferTransferMixin,
@@ -725,7 +747,9 @@ class TransferActor(
                 "Xavier consumer KV schema is not registered; recomputing locally"
             )
             return False
-        refs = []
+        # Ranks whose reservation may have reached the owner, even if its
+        # reply was lost.
+        attempted = []
         success = False
         try:
             for rank, mapping in transfers.items():
@@ -739,7 +763,7 @@ class TransferActor(
                     address=self._world_addresses[rank],
                     uid=f"{TransferActor.default_uid()}-{rank}",
                 )
-                refs.append(ref)
+                attempted.append((rank, ref))
                 if getattr(self, "_cache_backend", {}).get("name") == "lmcache":
                     reserved = await ref.prefetch_and_reserve_blocks_v1(
                         lease, list(mapping), schema
@@ -759,10 +783,21 @@ class TransferActor(
             if not success:
                 if local_rank in transfers:
                     self.release_blocks_v1(lease)
-                await asyncio.gather(
-                    *(ref.release_blocks_v1(lease) for ref in refs),
+                results = await asyncio.gather(
+                    *(
+                        _release_lease_on_rank(self, lease, rank, ref)
+                        for rank, ref in attempted
+                    ),
                     return_exceptions=True,
                 )
+                for (rank, _), result in zip(attempted, results):
+                    if isinstance(result, BaseException):
+                        logger.warning(
+                            "Failed to roll back Xavier snapshot lease %s on rank %s",
+                            lease,
+                            rank,
+                            exc_info=(type(result), result, result.__traceback__),
+                        )
 
     async def reserve_remote_shards_v1(self, lease, transfers) -> bool:
         # Every destination rank needs this reservation, but LMCache should
@@ -793,17 +828,7 @@ class TransferActor(
             if rank == local_rank:
                 self.release_blocks_v1(lease)
                 return True
-
-            async def release_once():
-                ref = await xo.actor_ref(
-                    address=self._world_addresses[rank],
-                    uid=f"{TransferActor.default_uid()}-{rank}",
-                )
-                await ref.release_blocks_v1(lease)
-
-            return await release_on_peer_or_retain(
-                self, ("snapshot", lease, rank), release_once
-            )
+            return await _release_lease_on_rank(self, lease, rank)
 
         results = await asyncio.gather(
             *(release(rank) for rank in transfers), return_exceptions=True
