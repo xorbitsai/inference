@@ -88,6 +88,7 @@ from .autostart import ASSISTANT_AUTOSTART_HOLD_ENV, assistant_autostart_owner
 from .cache_metadata import (
     cache_operation_lock,
     call_typed_cache_tracker,
+    get_custom_registration,
     get_model_version_infos,
     publish_registered_cache,
     unregister_registered_cache,
@@ -3577,9 +3578,41 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         return f"{model_name}-{gen_random_string(8)}"
 
     async def get_model_versions(self, model_type: str, model_name: str) -> List[Dict]:
-        return await call_typed_cache_tracker(
+        versions = await call_typed_cache_tracker(
             self._cache_tracker_ref.get_model_versions, model_name, model_type
         )
+        if model_type.lower() != "image" or not any(
+            "controlnet" in version for version in versions
+        ):
+            return versions
+
+        from ..model.image import BUILTIN_IMAGE_MODELS
+        from ..model.image.utils import get_model_version
+
+        families = BUILTIN_IMAGE_MODELS.get(model_name)
+        if not families:
+            family = get_custom_registration("image", model_name)
+            families = [family] if family is not None else []
+
+        controlnet_versions = {
+            (get_model_version(family, cn), cn.model_name)
+            for family in families
+            for cn in family.controlnet or ()
+        }
+        normalized = []
+        for version in versions:
+            key = (version["model_version"], version.get("controlnet"))
+            # A worker-only custom registration has no local spec. Its old
+            # fallback is recognizable by the bare version ID and literal value.
+            if (
+                "controlnet" in version
+                and key not in controlnet_versions
+                and (families or key == (model_name, "zoe-depth"))
+            ):
+                version = version.copy()
+                del version["controlnet"]
+            normalized.append(version)
+        return normalized
 
     async def get_model_version_count(
         self, model_name: str, model_type: Optional[str] = None

@@ -7,7 +7,7 @@ import time
 from concurrent.futures import Future
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 import xoscar as xo
@@ -439,6 +439,95 @@ async def restored_supervisor(supervisor_snapshot):
         yield target, worker
     finally:
         await target.__pre_destroy__()
+
+
+@pytest.mark.asyncio
+async def test_image_versions_after_supervisor_activation(
+    restored_supervisor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+    from fastapi import FastAPI
+
+    from ...api.restful_api import RESTfulAPI
+    from ...api.routers import models
+    from ...model.image import IMAGE_MODEL_DESCRIPTIONS
+    from ..cache_tracker import CacheTrackerActor
+    from ..worker import WorkerActor
+
+    target, worker = restored_supervisor
+    tracker = CacheTrackerActor()
+    ref = target._cache_tracker_ref
+    ref.record_model_version.side_effect = tracker.record_model_version
+    ref.get_model_versions.side_effect = tracker.get_model_versions
+    sdxl = "stable-diffusion-xl-base-1.0"
+    expected = {}
+    for name, version_id in (("DeepDoc", "DeepDoc"), (sdxl, f"{sdxl}--zoe-depth")):
+        [current] = [
+            row
+            for row in IMAGE_MODEL_DESCRIPTIONS[name]
+            if row["model_version"] == version_id
+        ]
+        monkeypatch.setitem(
+            IMAGE_MODEL_DESCRIPTIONS, name, [{**current, "cache_status": False}]
+        )
+        path = f"/cache/{name}"
+        old = {
+            "model_version": version_id,
+            "model_type": "image",
+            "cache_status": True,
+            "model_file_location": path,
+            "model_revision": "retained-revision",
+            "controlnet": "zoe-depth",
+        }
+        tracker.record_model_version({name: [old]}, worker.address)
+        expected[name] = {**old, "model_file_location": {worker.address: path}}
+    del expected["DeepDoc"]["controlnet"]
+
+    await target.activate_supervisor()
+    await WorkerActor._record_model_versions_best_effort(
+        SimpleNamespace(address=worker.address), ref  # type: ignore[arg-type]
+    )
+    ref.record_model_version.assert_awaited_with(ANY, worker.address)
+
+    app = FastAPI()
+    api = RESTfulAPI.__new__(RESTfulAPI)
+    monkeypatch.setattr(api, "_supervisor_ref", target, raising=False)
+    api._advanced_auth_service = api._auth_service = None
+    api._router = app.router
+    models.register_routes(api)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        for name, row in expected.items():
+            response = await client.get(f"/v1/models/image/{name}/versions")
+            assert response.raise_for_status().json() == [row]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("in_catalog", [False, True])
+async def test_image_versions_with_plain_and_controlnet_rows(
+    monkeypatch: pytest.MonkeyPatch, in_catalog: bool
+) -> None:
+    from ...model.image import BUILTIN_IMAGE_MODELS
+
+    name = "worker-image"
+    if in_catalog:
+        specs = [
+            BUILTIN_IMAGE_MODELS[source][0].copy(update={"model_name": name})
+            for source in ("DeepDoc", "stable-diffusion-xl-base-1.0")
+        ]
+        monkeypatch.setitem(BUILTIN_IMAGE_MODELS, name, specs)
+    genuine = {"model_version": f"{name}--zoe-depth", "controlnet": "zoe-depth"}
+    plain = {"model_version": name, "controlnet": "zoe-depth"}
+    supervisor = SupervisorActor.__new__(SupervisorActor)
+    supervisor._cache_tracker_ref = SimpleNamespace(
+        get_model_versions=AsyncMock(return_value=[plain, genuine])
+    )
+    assert await supervisor.get_model_versions("image", name) == [
+        {"model_version": name},
+        genuine,
+    ]
+    assert plain["controlnet"] == "zoe-depth"
 
 
 @pytest.mark.asyncio
