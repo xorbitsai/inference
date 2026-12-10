@@ -16,7 +16,11 @@
 
 import json
 import os
-from typing import List, Optional, Type, Union
+import sys
+from functools import partial
+from pathlib import Path
+from types import SimpleNamespace
+from typing import List, Literal, Optional, Type, Union
 from unittest.mock import Mock
 
 import pytest
@@ -198,6 +202,18 @@ def test_create_image_model_instance_accepts_controlnet(
     assert cached_names == expected_names + [model_name]
 
 
+def test_empty_local_controlnet_map_omits_pipeline_argument(tmp_path: Path) -> None:
+    model = create_image_model_instance(
+        "empty-controlnet",
+        "stable-diffusion-v1.5",
+        model_path=str(tmp_path),
+        controlnet={},
+        enable_virtual_env=False,
+    )
+    assert isinstance(model, DiffusersImageModel)
+    assert "controlnet" not in model._kwargs
+
+
 @pytest.mark.parametrize(
     "controlnet,message",
     [
@@ -237,6 +253,201 @@ def test_create_image_model_instance_rejects_invalid_controlnet(
         )
     assert str(exc_info.value) == message
     cache.assert_not_called()
+
+
+_CANNY_REPOS = {
+    "stable-diffusion-v1.5": "lllyasviel/sd-controlnet-canny",
+    "stable-diffusion-xl-base-1.0": "diffusers/controlnet-canny-sdxl-1.0",
+}
+
+
+@pytest.fixture
+def controlnet_cache_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    from .... import constants
+    from ...cache_manager import CacheManager
+
+    cache_root = tmp_path / "cache"
+    monkeypatch.setattr(constants, "XINFERENCE_CACHE_DIR", str(cache_root))
+    monkeypatch.setattr(constants, "XINFERENCE_MODEL_DIR", str(tmp_path / "models"))
+    monkeypatch.setattr(CacheManager, "is_initialized", False)
+    return cache_root
+
+
+@pytest.fixture(params=[False, True], ids=["local-dir", "shared-snapshot"])
+def fake_controlnet_cache(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    controlnet_cache_root: Path,
+) -> Path:
+    import huggingface_hub
+
+    from ... import utils as model_utils
+
+    monkeypatch.setattr(model_utils, "IS_NEW_HUGGINGFACE_HUB", request.param)
+
+    def snapshot_download(
+        repo_id: str, *, revision: str, local_dir: Optional[str] = None, **kwargs
+    ) -> str:
+        path = Path(local_dir) if local_dir else tmp_path / "hub" / repo_id / revision
+        path.mkdir(parents=True, exist_ok=True)
+        (path / "config.json").write_text(
+            json.dumps({"snapshot_of": repo_id, "revision": revision}), encoding="utf-8"
+        )
+        return str(path)
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", snapshot_download)
+    return controlnet_cache_root
+
+
+def _launch_canny(
+    model_name: str,
+    model_path: Path,
+    *,
+    download_hub: Literal["huggingface", "modelscope"] = "huggingface",
+) -> Path:
+    model = create_image_model_instance(
+        model_name,
+        model_name,
+        model_path=str(model_path),
+        download_hub=download_hub,
+        controlnet="canny",
+        enable_virtual_env=False,
+    )
+    assert isinstance(model, DiffusersImageModel)
+    assert model._model_spec is not None
+    assert model._model_spec.model_hub == download_hub
+    public_name, controlnet_path = model._kwargs["controlnet"]
+    assert public_name == "canny"
+    return Path(controlnet_path)
+
+
+@pytest.mark.parametrize(
+    "order",
+    [
+        pytest.param(tuple(_CANNY_REPOS), id="sd15-then-sdxl"),
+        pytest.param(tuple(reversed(_CANNY_REPOS)), id="sdxl-then-sd15"),
+    ],
+)
+def test_create_image_model_instance_caches_the_selected_canny(
+    fake_controlnet_cache: Path, tmp_path: Path, order: tuple[str, str]
+) -> None:
+    paths = {name: _launch_canny(name, tmp_path) for name in order}
+    for model_name, path in paths.items():
+        config = json.loads((path / "config.json").read_text(encoding="utf-8"))
+        assert config["snapshot_of"] == _CANNY_REPOS[model_name]
+        assert _launch_canny(model_name, tmp_path, download_hub="modelscope") == path
+
+
+@pytest.mark.parametrize("model_name", _CANNY_REPOS, ids=["sd15", "sdxl"])
+def test_create_image_model_instance_ignores_the_legacy_canny_cache(
+    fake_controlnet_cache: Path, tmp_path: Path, model_name: str
+) -> None:
+    repo_id = _CANNY_REPOS[model_name]
+    other_repo = next(repo for repo in _CANNY_REPOS.values() if repo != repo_id)
+    legacy_config = fake_controlnet_cache / "v2" / "canny" / "config.json"
+    legacy_config.parent.mkdir(parents=True)
+    legacy_contents = json.dumps({"snapshot_of": other_repo})
+    legacy_config.write_text(legacy_contents, encoding="utf-8")
+
+    path = _launch_canny(model_name, tmp_path)
+    config = json.loads((path / "config.json").read_text(encoding="utf-8"))
+    assert config["snapshot_of"] == repo_id
+    assert legacy_config.read_text(encoding="utf-8") == legacy_contents
+
+
+@pytest.fixture
+def offline_legacy_canny(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, controlnet_cache_root: Path
+) -> Path:
+    from huggingface_hub import constants as hub_constants
+
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.setattr(hub_constants, "HF_HUB_OFFLINE", True)
+    monkeypatch.setattr(hub_constants, "HF_HUB_CACHE", str(tmp_path / "empty-hub"))
+    legacy_dir = controlnet_cache_root / "v2" / "canny"
+    legacy_dir.mkdir(parents=True)
+    (legacy_dir / "diffusion_pytorch_model.safetensors").write_bytes(b"stub")
+    return legacy_dir
+
+
+def test_create_image_model_instance_loads_local_canny_offline(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    offline_legacy_canny: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import huggingface_hub
+
+    (offline_legacy_canny / "config.json").write_text(
+        '{"cross_attention_dim": 768}', encoding="utf-8"
+    )
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / "model_index.json").write_text("{}", encoding="utf-8")
+
+    snapshot_download = Mock(side_effect=AssertionError("Unexpected Hub download"))
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", snapshot_download)
+    load_controlnet = Mock()
+    monkeypatch.setitem(
+        sys.modules,
+        "diffusers",
+        SimpleNamespace(
+            ControlNetModel=SimpleNamespace(from_pretrained=load_controlnet),
+            AutoPipelineForText2Image=SimpleNamespace(from_pretrained=Mock()),
+        ),
+    )
+    model = create_image_model_instance(
+        "offline-canny",
+        "stable-diffusion-v1.5",
+        model_path=str(base),
+        download_hub="huggingface",
+        device="cpu",
+        enable_virtual_env=False,
+        controlnet={"canny": str(offline_legacy_canny)},
+    )
+    assert isinstance(model, DiffusersImageModel)
+    model.load()
+
+    load_controlnet.assert_called_once_with(
+        str(offline_legacy_canny), torch_dtype=model._torch_dtype
+    )
+    snapshot_download.assert_not_called()
+    assert "Ignoring legacy ControlNet cache" not in caplog.text
+
+
+def test_create_image_model_instance_skips_legacy_canny_offline(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+    offline_legacy_canny: Path,
+) -> None:
+    import huggingface_hub
+    from huggingface_hub.utils import LocalEntryNotFoundError
+
+    config = offline_legacy_canny / "config.json"
+    contents = '{"cross_attention_dim": 2048}'
+    config.write_text(contents, encoding="utf-8")
+    snapshot_download = Mock(
+        wraps=partial(
+            huggingface_hub.snapshot_download,
+            local_files_only=True,
+            cache_dir=str(tmp_path / "empty-hub"),
+        )
+    )
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", snapshot_download)
+
+    with pytest.raises(RuntimeError, match="Failed to download model 'canny'") as exc:
+        _launch_canny("stable-diffusion-v1.5", tmp_path)
+
+    assert isinstance(exc.value.__cause__, LocalEntryNotFoundError)
+    assert snapshot_download.call_args.args == (_CANNY_REPOS["stable-diffusion-v1.5"],)
+    family = match_diffusion("stable-diffusion-v1.5", "huggingface")
+    canny = next(cn for cn in family.controlnet or [] if cn.model_name == "canny")
+    assert snapshot_download.call_args.kwargs["revision"] == canny.model_revision
+    assert config.read_text(encoding="utf-8") == contents
+    warning = f"Ignoring legacy ControlNet cache {offline_legacy_canny}"
+    assert sum(warning in message for message in caplog.messages) == 1
 
 
 @pytest.mark.parametrize("enable_virtual_env", [False, True])
