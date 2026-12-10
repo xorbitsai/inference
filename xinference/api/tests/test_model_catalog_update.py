@@ -379,8 +379,17 @@ async def test_errors_are_classified_without_echoing_actor_exceptions(
         {"json": [TOKEN]},
         {"json": {"model": {"model_name": "custom-llm"}, "persist": True}},
         {"json": {"model": "{}"}},
+        {"json": [["model", "{}"], ["persist", True]]},
+        {"json": {"model": 7, "persist": False}},
     ],
-    ids=["bad-json", "not-an-object", "model-not-a-string", "missing-persist"],
+    ids=[
+        "bad-json",
+        "not-an-object",
+        "model-not-a-string",
+        "missing-persist",
+        "list-of-pairs",
+        "model-is-a-number",
+    ],
 )
 async def test_register_invalid_body_is_400_before_rpc(request_kwargs):
     api = RESTfulAPI.__new__(RESTfulAPI)

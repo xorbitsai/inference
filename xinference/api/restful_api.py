@@ -7112,7 +7112,17 @@ class RESTfulAPI(CancelMixin):
     async def register_model(self, model_type: str, request: Request) -> JSONResponse:
         try:
             # A malformed body is a ValueError (bad JSON or schema), so 400.
-            body = RegisterModelRequest.parse_obj(await request.json())
+            payload = await request.json()
+            # Pydantic v1 would coerce a list of pairs into a dict and a number
+            # into a string, so check both before parse_obj.
+            if not isinstance(payload, dict) or not isinstance(
+                payload.get("model"), str
+            ):
+                raise ValueError(
+                    "Invalid input. The body must be a JSON object "
+                    "with a string `model` field."
+                )
+            body = RegisterModelRequest.parse_obj(payload)
             await (await self._get_supervisor_ref()).register_model(
                 model_type, body.model, body.persist, body.worker_ip
             )
