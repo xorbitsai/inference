@@ -20,8 +20,9 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
+from .... import utils as xinference_utils
 from ...cache_manager import CacheManager
-from .. import _install, cohere_transcribe
+from .. import _install, cohere_transcribe, core
 from ..cohere_transcribe import TransformersCohereTranscribeModel
 from ..core import (
     create_audio_model_instance,
@@ -30,15 +31,15 @@ from ..core import (
 )
 from ..engine_family import AUDIO_ENGINES
 
+COHERE_MODELS = ("cohere-transcribe-2.0", "cohere-transcribe-2.0-nano")
+
 
 @pytest.fixture(scope="module", autouse=True)
 def install_audio_models():
     _install(restore_custom=False)
 
 
-@pytest.mark.parametrize(
-    "model_name", ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"]
-)
+@pytest.mark.parametrize("model_name", COHERE_MODELS)
 def test_registration_and_weight_variants(model_name):
     assert list(AUDIO_ENGINES[model_name]) == ["transformers"]
     cache_paths = set()
@@ -66,6 +67,9 @@ def test_registration_and_weight_variants(model_name):
 
 
 def test_default_launch_uses_transformers_weights(monkeypatch):
+    monkeypatch.setattr(
+        xinference_utils, "sys", SimpleNamespace(version_info=(3, 11, 0))
+    )
     cache = Mock(return_value="/path/to/weights")
     monkeypatch.setattr(CacheManager, "cache", cache)
     model = create_audio_model_instance(
@@ -73,6 +77,70 @@ def test_default_launch_uses_transformers_weights(monkeypatch):
     )
     assert isinstance(model, TransformersCohereTranscribeModel)
     assert model.model_family.model_id == "CohereLabs/cohere-transcribe-2.0"
+    cache.assert_called_once()
+
+
+@pytest.mark.parametrize("model_name", COHERE_MODELS)
+@pytest.mark.parametrize("python_executable", [None, "/model-env/bin/python"])
+def test_requires_python_311_before_caching(monkeypatch, model_name, python_executable):
+    worker_version = (3, 10, 20) if python_executable is None else (3, 12, 0)
+    monkeypatch.setattr(
+        xinference_utils, "sys", SimpleNamespace(version_info=worker_version)
+    )
+    probe = Mock(return_value=SimpleNamespace(stdout="3 10"))
+    monkeypatch.setattr(xinference_utils.subprocess, "run", probe)
+    cache = Mock(return_value="/path/to/weights")
+    monkeypatch.setattr(CacheManager, "cache", cache)
+
+    with pytest.raises(ValueError, match=r"Cohere Transcribe 2 requires Python 3\.11"):
+        create_audio_model_instance(
+            "uid",
+            model_name,
+            enable_virtual_env=python_executable is None,
+            _xinference_model_python_executable=python_executable,
+        )
+
+    cache.assert_not_called()
+    if python_executable is None:
+        probe.assert_not_called()
+    else:
+        assert probe.call_args.args[0][0] == python_executable
+
+
+@pytest.mark.parametrize("model_name", COHERE_MODELS)
+def test_accepts_selected_python_311_on_older_worker(monkeypatch, model_name):
+    target = "/model-env/bin/python"
+    monkeypatch.setattr(
+        xinference_utils, "sys", SimpleNamespace(version_info=(3, 10, 20))
+    )
+    probe = Mock(return_value=SimpleNamespace(stdout="3 11"))
+    monkeypatch.setattr(xinference_utils.subprocess, "run", probe)
+    cache = Mock(return_value="/path/to/weights")
+    monkeypatch.setattr(CacheManager, "cache", cache)
+
+    model = create_audio_model_instance(
+        "uid",
+        model_name,
+        enable_virtual_env=False,
+        _xinference_model_python_executable=target,
+    )
+
+    assert isinstance(model, TransformersCohereTranscribeModel)
+    assert probe.call_args.args[0][0] == target
+    cache.assert_called_once()
+
+
+@pytest.mark.parametrize("model_name", COHERE_MODELS)
+def test_cache_only_skips_python_preflight(monkeypatch, model_name):
+    probe = Mock(return_value=(3, 10))
+    monkeypatch.setattr(core, "get_model_python_version", probe)
+    cache = Mock(return_value="/path/to/weights")
+    monkeypatch.setattr(CacheManager, "cache", cache)
+
+    model = create_audio_model_instance("uid", model_name, _xinference_cache_only=True)
+
+    assert isinstance(model, TransformersCohereTranscribeModel)
+    probe.assert_not_called()
     cache.assert_called_once()
 
 
