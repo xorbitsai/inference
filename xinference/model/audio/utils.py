@@ -14,6 +14,7 @@
 
 import io
 import logging
+import subprocess
 import typing
 import wave
 from collections.abc import Callable
@@ -23,6 +24,7 @@ import numpy as np
 import torch
 from packaging import version
 
+from ...core.exceptions import InvalidAudioInputError
 from ...utils import dependency_import_guard
 
 logger = logging.getLogger(__name__)
@@ -77,6 +79,45 @@ def _extract_pcm_from_wav_bytes(wav_bytes):
         with wave.open(wav_io, "rb") as wav_file:
             num_frames = wav_file.getnframes()
             return wav_file.readframes(num_frames)
+
+
+def decode_audio(audio: bytes, sampling_rate: int) -> np.ndarray:
+
+    # Containers with trailing metadata need to seek back to their audio packets.
+    # FFmpeg manages the temporary cache and only reads from the upload pipe.
+    command = [
+        "ffmpeg",
+        "-nostdin",
+        "-loglevel",
+        "error",
+        "-protocol_whitelist",
+        "cache,pipe",
+        "-read_ahead_limit",
+        "-1",
+        "-i",
+        "cache:pipe:0",
+        "-ac",
+        "1",
+        "-ar",
+        str(sampling_rate),
+        "-f",
+        "f32le",
+        "pipe:1",
+    ]
+    try:
+        pcm = subprocess.run(
+            command, input=audio, capture_output=True, check=True
+        ).stdout
+        if not pcm:
+            raise ValueError("FFmpeg returned no audio samples.")
+        samples = np.frombuffer(pcm, dtype="<f4")
+    except (OSError, subprocess.CalledProcessError, ValueError) as exc:
+        raise InvalidAudioInputError(
+            "Invalid audio file: cannot decode audio."
+        ) from exc
+    if not np.isfinite(samples).all():
+        raise InvalidAudioInputError("Invalid audio file: non-finite samples.")
+    return samples
 
 
 def ensure_sample_rate(

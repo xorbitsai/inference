@@ -299,6 +299,7 @@ def create_audio_model_instance(
     from .auk import AukModel
     from .breeze_tts import BreezeTTS2Model
     from .chattts import ChatTTSModel
+    from .cohere_transcribe import FAMILY as COHERE_TRANSCRIBE_FAMILY
     from .confucius4_tts import Confucius4TTSModel
     from .cosyvoice import CosyVoiceModel
     from .dots_tts import DotsTTSEditModel, is_dots_tts_python_supported
@@ -342,6 +343,20 @@ def create_audio_model_instance(
     if model_spec.model_family == "dots_tts_edit" and not cache_only:
         if not is_dots_tts_python_supported(model_python_executable):
             raise ValueError("dots.tts.edit requires Python 3.10 through 3.12.")
+
+    if (
+        model_spec.model_family == COHERE_TRANSCRIBE_FAMILY
+        and (model_spec.engine or "").lower() == "transformers"
+        and not cache_only
+    ):
+        version = get_model_python_version(
+            model_python_executable, model_name=model_spec.model_name
+        )
+        if version < (3, 11):
+            raise ValueError(
+                "Cohere Transcribe 2 requires Python 3.11 or newer "
+                f"(found {version[0]}.{version[1]})."
+            )
 
     if (
         model_spec.model_family == "fireredasr2"
