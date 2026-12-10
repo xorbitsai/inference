@@ -18,13 +18,14 @@
         "model_src": {
           "huggingface": {
             "model_id": "Qwen/Qwen3-VL-Embedding-8B",
-            "model_revision": "a12d6118f720ceb6d95f7d1cad4e8aeccddd9340",
+            "model_revision": "2c4565515e0f265c6511776e7193b22c0968ddc7",
             "quantizations": [
               "none"
             ]
           },
           "modelscope": {
             "model_id": "Qwen/Qwen3-VL-Embedding-8B",
+            "model_revision": "master",
             "quantizations": [
               "none"
             ]
@@ -34,14 +35,20 @@
     ],
     "virtualenv": {
       "packages": [
-        "transformers==4.57.1 ; #engine# == \"sentence_transformers\"",
-        "qwen-vl-utils==0.0.11",
+        "sentence-transformers[image,video]>=6.3.0,<7 ; #engine# == \"sentence_transformers\"",
+        "transformers>=5.13.1,<6 ; #engine# == \"sentence_transformers\"",
+        "av ; #engine# == \"sentence_transformers\"",
+        "accelerate ; #engine# == \"sentence_transformers\"",
+        "#system_torch# ; #engine# == \"sentence_transformers\"",
+        "#system_torchvision# ; #engine# == \"sentence_transformers\"",
+        "#system_torchcodec# ; #engine# == \"sentence_transformers\"",
+        "qwen-vl-utils==0.0.11 ; #engine# == \"vllm\"",
         "Pillow",
         "vllm>=0.14.0 ; #engine# == \"vllm\"",
         "#system_numpy# ; #engine# == \"vllm\""
       ]
     },
     "featured": false,
-    "updated_at": 1784276332
+    "updated_at": 1796688000
   }
 ]

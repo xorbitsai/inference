@@ -56,6 +56,11 @@ For models that support ``dimensions`` with the ``sentence_transformers``
 engine, send a positive integer up to the model's native embedding dimension.
 Invalid values return HTTP 400 for that request.
 
+Qwen3-VL-Embedding uses the official Sentence Transformers modules. Use
+Sentence Transformers 6.3 and Transformers 5.13.1 or compatible newer
+versions. A local model directory must contain the updated snapshot's
+``modules.json``.
+
 Truncating input
 -------------------
 
