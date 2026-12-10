@@ -1,4 +1,6 @@
 # CI: linux
+import json
+
 import pytest
 
 from ..abstract_tool_parser import request_tools_var
@@ -247,3 +249,52 @@ def test_stream_flush_preserves_incomplete_whitespace_header(tools_context, text
     calls, content = _review_stream(DeepseekV4ToolParser(), text, 1)
     assert calls == []
     assert content == text
+
+
+@pytest.mark.parametrize("with_tools", [True, False])
+def test_unknown_bare_value_releases_text_before_flush(tools_context, with_tools):
+    token = request_tools_var.set(request_tools_var.get() if with_tools else None)
+    try:
+        parser = DeepseekV4ToolParser()
+        prefix = '<invoke name="unknown">\n<parameter name="payload">'
+        nested = '\n<invoke name="read_file"></invoke>\n'
+        text = prefix + nested + "literal text " * 200
+        current = ""
+        content = []
+        for offset in range(0, len(text), 11):
+            delta = text[offset : offset + 11]
+            current += delta
+            result = parser.extract_tool_calls_streaming([], current, delta)
+            for event in (
+                result if isinstance(result, list) else [result] if result else []
+            ):
+                assert event[1] is None
+                content.append(event[0] or "")
+        assert len("".join(content)) > len(text) - 100
+        for event in parser.flush_streaming_tool_calls(current):
+            assert event[1] is None
+            content.append(event[0] or "")
+        assert "".join(content) == text
+    finally:
+        request_tools_var.reset(token)
+
+
+def test_bare_deep_json_does_not_abort_parser(tools_context, monkeypatch):
+    value = "[" * 2000 + "0" + "]" * 2000
+    text = (
+        '<invoke name="read_file"><parameter name="start_line" string="false">'
+        + value
+        + "</parameter></invoke>"
+    )
+    loads = json.loads
+
+    def decode(data, *args, **kwargs):
+        if data == value:
+            raise RecursionError("JSON nesting exceeds decoder limit")
+        return loads(data, *args, **kwargs)
+
+    monkeypatch.setattr(json, "loads", decode)
+    parser = DeepseekV4ToolParser()
+    expected = [(None, "read_file", {"start_line": value})]
+    assert parser.extract_tool_calls(text) == expected
+    assert _review_stream(parser, text, 37) == (expected, "")

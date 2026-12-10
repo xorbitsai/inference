@@ -115,8 +115,8 @@ class _StreamProgress:
     stream". It saves it under the text it was reached on, and a later call
     finds it by the text before its delta.
 
-    The text itself is not kept: a finished or abandoned stream would hold it
-    for as long as the model is loaded. Progress is saved under the length of
+    The cache does not use full response text as a key. Some scanners keep
+    pending text in their progress until a frame boundary is resolved. Progress is saved under the length of
     the text and its SHA-256 digest, so a call finds the progress of exactly
     the text that its delta extends. Equal digests of texts of one length mean
     equal texts (a collision would take 2**128 work, so another stream, or text
@@ -130,8 +130,7 @@ class _StreamProgress:
     A stream keeps one entry, which it replaces on each delta. The entry it
     used is kept a little longer, for a stream whose text is the same (two
     requests with the same prompt and sampling), and entries of streams that
-    went away are dropped oldest first. An entry holds a number or two, and a
-    stream that finishes drops its entry (see ``drop``).
+    went away are dropped oldest first. A stream that finishes drops its entry (see ``drop``).
     """
 
     # Entries kept, one for each stream that is being read

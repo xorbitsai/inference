@@ -64,7 +64,7 @@ def invoke_close_tag(dsml: bool) -> str:
 def _is_json(text: str) -> bool:
     try:
         json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         return False
     return True
 

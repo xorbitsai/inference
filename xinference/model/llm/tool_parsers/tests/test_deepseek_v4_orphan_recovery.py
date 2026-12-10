@@ -100,7 +100,8 @@ def test_orphan_chat_boundaries(sizes, text, expected_content, values):
     assert [(name, args) for _, name, args in parsed if name] == expected
 
 
-def test_wrapped_quoted_markup_keeps_incremental_arguments():
+@pytest.mark.parametrize("bare_prefix", ["", BARE + "\n"])
+def test_wrapped_quoted_markup_keeps_incremental_arguments(bare_prefix):
     model = ChatModelMixin()
     model.tool_parser = DeepseekV4ToolParser()
     history, state = [""], {}
@@ -126,6 +127,8 @@ def test_wrapped_quoted_markup_keeps_incremental_arguments():
             for item in choice["delta"].get("tool_calls") or []
         ]
 
+    if bare_prefix:
+        assert [json.loads(args) for args in feed(bare_prefix)] == [{"code": "404"}]
     first = feed(OPEN + PARAM + '<parameter name="quoted">')
     second = feed("a</parameter>b")
     assert first and second

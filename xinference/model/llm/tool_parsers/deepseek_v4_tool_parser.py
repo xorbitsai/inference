@@ -163,6 +163,8 @@ class DeepseekV4ToolParser(ToolParser):
         return number
 
     def _bare_arguments(self, schema, parameters):
+        if schema is None:
+            return None
         arguments = {}
         properties = schema.get("properties")
         for key, kind, value in parameters:
@@ -180,7 +182,7 @@ class DeepseekV4ToolParser(ToolParser):
                         parse_constant=self._finite_number,
                         parse_float=self._finite_number,
                     )
-                except ValueError:
+                except (ValueError, RecursionError):
                     pass
             arguments[key] = value
         if not self._has_required_arguments(schema, arguments):
@@ -203,7 +205,10 @@ class DeepseekV4ToolParser(ToolParser):
         )
 
     def _bare_content(self, state, delta, final=False, at_wrapper_boundary=False):
+        if not request_tools_var.get():
+            return [(delta, None, None)] if delta else []
         text = state.pop("pending", "") + delta
+        released = state.pop("bare_released", 0)
         checkpoint = state.pop("bare_checkpoint", None)
         saved_schema = state.pop("bare_schema", None)
         events = []
@@ -734,18 +739,33 @@ class DeepseekV4ToolParser(ToolParser):
                     json_state,
                     wrapper_probe,
                 )
+                if schema is None and search_from and json_state is None:
+                    # The tool cannot dispatch. Release bytes the scanner has
+                    # passed, while keeping its frame opaque to nested invokes.
+                    safe = search_from - pos
+                    if safe > released:
+                        events.append((text[pos + released : pos + safe], None, None))
+                        released = safe
+                if released:
+                    state["bare_released"] = released
                 break
             if parameters is None:
-                prose(text[pos:end])
+                if released:
+                    if pos + released < end:
+                        events.append((text[pos + released : end], None, None))
+                    state.update(line=None, heading_prefix=None, thematic_prefix=None)
+                    released = 0
+                else:
+                    prose(text[pos:end])
                 pos = end
                 continue
-            args = (
-                self._bare_arguments(schema, parameters) if schema is not None else None
-            )
+            args = self._bare_arguments(schema, parameters)
             if args is None:
                 # The frame is complete even though it cannot dispatch.
                 # Preserve its bytes without interpreting its arguments as prose.
-                events.append((text[pos:end], None, None))
+                if pos + released < end:
+                    events.append((text[pos + released : end], None, None))
+                released = 0
                 state.update(line=None, heading_prefix=None, thematic_prefix=None)
             else:
                 events.append((None, head[1], args))
@@ -766,15 +786,17 @@ class DeepseekV4ToolParser(ToolParser):
         ):
             return False
         state = dict(boundary.get("prose", {}))
-        for match in BARE_WRAPPER_OPEN.finditer(view, cursor, offset):
-            if match.start() < cursor:
-                continue
+        checked = boundary.get("checked_wrapper_offset", 0)
+        for match in BARE_WRAPPER_OPEN.finditer(view, max(cursor, checked), offset):
             dsml = match[0].startswith(self._DSML)
             call_start = self._call_start(dsml)
-            if (
-                find_block_start(view, match[0], match.start(), call_start)
-                != match.start()
-            ):
+            following = match.end()
+            while following < offset and view[following].isspace():
+                following += 1
+            if not view.startswith(call_start, following):
+                # A later opener is already visible, so this tag cannot
+                # still acquire a valid invoke prefix in a subsequent delta.
+                boundary["checked_wrapper_offset"] = match.end()
                 continue
             closer = self._wrapper_tags(dsml)[1]
             close = self.block_end(
@@ -792,6 +814,8 @@ class DeepseekV4ToolParser(ToolParser):
         self._bare_content(state, text[cursor:offset], at_wrapper_boundary=True)
         checkpoint = state.get("bare_checkpoint")
         if not checkpoint or not checkpoint[2]:
+            if not state.get("pending"):
+                boundary.update(offset=offset, prose=state)
             return False
         json_state = checkpoint[3]
         if json_state is not None and not json_state[1]:
@@ -1169,7 +1193,7 @@ class DeepseekV4ToolParser(ToolParser):
         request = request_tool_state_var.get()
         if request is not None and (
             not request.get("v4-has-wrapper")
-            or request.get(self._BARE_CONTENT_PROGRESS, {}).get("pending")
+            or request.get(self._BARE_CONTENT_PROGRESS, {}).get("pending", "").strip()
         ):
             # A wrapped reader must not take the index of a pending bare call.
             return None
@@ -1260,7 +1284,6 @@ class DeepseekV4ToolParser(ToolParser):
             # Inside tool-call region: return the invokes whose closing tag
             # arrived in this delta
             dsml = self._detect_format(view)
-            previous_length = len(current_text) - len(delta_text)
             # The end of an invoke is read once per delta, for the block scan
             # and for the count of complete invokes
             ends: Dict[int, int] = {}
@@ -1367,6 +1390,8 @@ class DeepseekV4ToolParser(ToolParser):
                 final=True,
             )
             self._finish_stream(current_text, keep=keep_other_tool_streams)
+            if view != current_text:
+                self._finish_stream(view, keep=keep_other_tool_streams)
             return replayed + events
         dsml = self._detect_format(view)
         wrapper_start, wrapper_end = self._wrapper_tags(dsml)
@@ -1395,4 +1420,6 @@ class DeepseekV4ToolParser(ToolParser):
             current_text, len(current_text), spans, calls, final=True
         )
         self._finish_stream(current_text, keep=keep_other_tool_streams)
+        if view != current_text:
+            self._finish_stream(view, keep=keep_other_tool_streams)
         return replayed + events
