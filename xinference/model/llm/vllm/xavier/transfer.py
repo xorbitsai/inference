@@ -35,7 +35,7 @@ from ...xavier.peer_fence import (
     set_peer_fence,
 )
 from ...xavier.profiling import profile_stage
-from ...xavier.utils import release_on_peer
+from ...xavier.utils import release_on_peer_or_retain
 
 try:
     from vllm.utils import TORCH_DTYPE_TO_NUMPY_DTYPE, Device
@@ -636,15 +636,15 @@ class TransferActor(
                     results[ticket] = (None, repr(error))
         return results
 
-    def fence_peer_leases_v1(self, seconds: float) -> int:
+    def fence_peer_leases_v1(self, seconds: float, owner: Optional[str] = None) -> int:
         """Refuse peer reads for ``seconds`` and count those still in progress.
 
         A replica that is about to be removed fences its KV cache so that
         peers recompute instead of reading from it. The count covers snapshot
         leases that peers hold and GPU sends that are still copying.
-        ``seconds <= 0`` lifts the fence.
+        ``seconds <= 0`` lifts the fence if ``owner`` still owns it.
         """
-        set_peer_fence(self, seconds)
+        set_peer_fence(self, seconds, owner)
         store = self._snapshot_store
         leases = (
             0
@@ -801,7 +801,9 @@ class TransferActor(
                 )
                 await ref.release_blocks_v1(lease)
 
-            return await release_on_peer(release_once)
+            return await release_on_peer_or_retain(
+                self, ("snapshot", lease, rank), release_once
+            )
 
         results = await asyncio.gather(
             *(release(rank) for rank in transfers), return_exceptions=True

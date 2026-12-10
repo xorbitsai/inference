@@ -12,7 +12,7 @@ import xoscar as xo
 from packaging.version import Version
 
 from ...peer_fence import peer_read, peer_reads_fenced
-from ...utils import release_on_peer
+from ...utils import release_on_peer_or_retain
 from .request_transfer import (
     MAX_REQUEST_BLOCKS,
     MAX_REQUEST_BYTES,
@@ -574,7 +574,9 @@ class GPUTransferMixin:
             )
             await ref.release_direct_gpu_v1(ticket)
 
-        if not await release_on_peer(release_once):
+        if not await release_on_peer_or_retain(
+            self, ("direct", ticket, rank), release_once
+        ):
             # The owner's blocks went away together with the owner.
             logger.info(
                 "Xavier direct lease %s on rank %s is gone with its owner",

@@ -20,14 +20,24 @@ The supervisor waits until reads that started before the fence are done.
 
 import time
 from contextlib import contextmanager
-from typing import Iterator
+from typing import Iterator, Optional
 
 
-def set_peer_fence(actor, seconds: float) -> None:
-    """Fence ``actor`` for ``seconds``; ``seconds <= 0`` lifts the fence."""
-    actor._peer_lease_fence_until_v1 = (
-        time.monotonic() + seconds if seconds > 0 else 0.0
-    )
+def set_peer_fence(actor, seconds: float, owner: Optional[str] = None) -> None:
+    """Fence ``actor`` for ``seconds`` on behalf of ``owner``.
+
+    A fence belongs to the drain that installed it. ``seconds <= 0`` lifts it
+    only when ``owner`` still owns it, so a late unlock from an earlier drain
+    cannot open a later drain's fence. Without an owner nothing changes.
+    """
+    if seconds > 0:
+        actor._peer_lease_fence_until_v1 = time.monotonic() + seconds
+        actor._peer_lease_fence_owner_v1 = owner
+    elif owner is not None and owner == getattr(
+        actor, "_peer_lease_fence_owner_v1", None
+    ):
+        actor._peer_lease_fence_until_v1 = 0.0
+        actor._peer_lease_fence_owner_v1 = None
 
 
 def peer_reads_fenced(actor) -> bool:

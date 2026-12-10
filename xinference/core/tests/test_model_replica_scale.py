@@ -112,11 +112,8 @@ def _two_replica_drain_supervisor(target, peer_cache=True):
     supervisor._model_reload_tasks = {}
     supervisor._manual_replica_drains = {}
     supervisor._upgrade_state = SimpleNamespace(maintenance=SupervisorMaintenance())
-    # Membership of the collective world must not change during a drain.
     supervisor._collective_manager_mapping = {
-        "demo": SimpleNamespace(
-            unregister_rank=AsyncMock(side_effect=AssertionError("membership"))
-        )
+        "demo": SimpleNamespace(retire_rank=AsyncMock())
     }
     supervisor._block_tracker_mapping = (
         {"demo": SimpleNamespace(unregister_rank=AsyncMock())} if peer_cache else {}
@@ -159,9 +156,10 @@ async def test_manual_drain_waits_for_survivor_kv_leases_on_target():
     # Starting the drain only checks that the target can fence. Every check
     # renews the fence, so no new lease can reach the target before it is
     # terminated.
+    owner = supervisor._manual_replica_drains["demo"].fence_owner
     assert (
         target.fence_peer_cache_leases.await_args_list
-        == [((0,),)] + [((MANUAL_DRAIN_CACHE_FENCE,),)] * 4
+        == [((0,),)] + [((MANUAL_DRAIN_CACHE_FENCE, owner),)] * 4
     )
     supervisor._terminate_model_replica.assert_awaited_once()
 
@@ -183,7 +181,7 @@ async def test_manual_drain_does_not_delete_target_with_new_kv_leases():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fails", [False, True])
-async def test_drained_xavier_rank_leaves_the_tracker_before_deletion(fails):
+async def test_drained_xavier_rank_is_retired_before_deletion(fails):
     target = SimpleNamespace(
         fence_peer_cache_leases=AsyncMock(return_value=0),
         get_chat_routing_load=AsyncMock(return_value=0),
@@ -191,12 +189,12 @@ async def test_drained_xavier_rank_leaves_the_tracker_before_deletion(fails):
     supervisor = _two_replica_drain_supervisor(target)
     calls = []
 
-    async def unregister_rank(rank):
-        calls.append(("exclude", rank))
+    async def retire_rank(rank):
+        calls.append(("retire", rank))
         if fails:
-            raise ConnectionError("block tracker is unreachable")
+            raise ConnectionError("collective manager is unreachable")
 
-    supervisor._block_tracker_mapping["demo"].unregister_rank = unregister_rank
+    supervisor._collective_manager_mapping["demo"].retire_rank = retire_rank
     terminate = supervisor._terminate_model_replica.side_effect
 
     def record_terminate(model_uid, replica_id, **kwargs):
@@ -207,11 +205,27 @@ async def test_drained_xavier_rank_leaves_the_tracker_before_deletion(fails):
 
     await supervisor.begin_manual_replica_drain("demo", 1, "r1")
     assert await supervisor.confirm_manual_replica_drain("demo", 1, "r1")
-    # A failed exclusion only costs peers a failed lookup.
+    # A failed retirement only costs peers a failed lookup.
     assert await supervisor.terminate_drained_model_replica("demo", 1, "r1") == 1
-    # Replica 1 is Xavier rank 2; the tracker drops it before the replica goes.
-    assert calls == [("exclude", 2), ("terminate", 1)]
-    supervisor._collective_manager_mapping["demo"].unregister_rank.assert_not_awaited()
+    # Replica 1 is Xavier rank 2; it is retired before the replica goes.
+    assert calls == [("retire", 2), ("terminate", 1)]
+
+
+@pytest.mark.asyncio
+async def test_retained_collective_manager_still_excludes_the_rank():
+    target = SimpleNamespace(
+        fence_peer_cache_leases=AsyncMock(return_value=0),
+        get_chat_routing_load=AsyncMock(return_value=0),
+    )
+    supervisor = _two_replica_drain_supervisor(target)
+    # A manager from an earlier release has no retire_rank.
+    supervisor._collective_manager_mapping["demo"] = SimpleNamespace()
+
+    await supervisor.begin_manual_replica_drain("demo", 1, "r1")
+    assert await supervisor.confirm_manual_replica_drain("demo", 1, "r1")
+    assert await supervisor.terminate_drained_model_replica("demo", 1, "r1") == 1
+    tracker = supervisor._block_tracker_mapping["demo"]
+    tracker.unregister_rank.assert_awaited_once_with(2)
 
 
 @pytest.mark.asyncio
@@ -223,11 +237,11 @@ async def test_interrupted_rank_exclusion_keeps_the_deletion_retryable():
     supervisor = _two_replica_drain_supervisor(target)
     paused, resume = asyncio.Event(), asyncio.Event()
 
-    async def unregister_rank(rank):
+    async def retire_rank(rank):
         paused.set()
         await resume.wait()
 
-    supervisor._block_tracker_mapping["demo"].unregister_rank = unregister_rank
+    supervisor._collective_manager_mapping["demo"].retire_rank = retire_rank
     supervisor._manual_drain_survivor_intact = AsyncMock(return_value=True)
     supervisor._manual_drain_target_removed = AsyncMock(return_value=False)
 
@@ -251,36 +265,166 @@ async def test_interrupted_rank_exclusion_keeps_the_deletion_retryable():
     assert supervisor._upgrade_state.maintenance.idle()
 
 
+class _FencedTarget:
+    """A target replica that applies the transfer actor's fence rules."""
+
+    def __init__(self):
+        self._rank = 2
+        self.leases = 0
+        self.stale_unlock = None  # (owner, released) of a delayed lift RPC
+
+    async def fence_peer_cache_leases(self, seconds, owner=None):
+        from ...model.llm.xavier.peer_fence import set_peer_fence
+
+        if seconds <= 0 and self.stale_unlock and owner == self.stale_unlock[0]:
+            await self.stale_unlock[1].wait()
+        set_peer_fence(self, seconds, owner)
+        return self.leases
+
+    async def get_chat_routing_load(self):
+        return 0
+
+    def accepts_peer_lease(self):
+        from ...model.llm.xavier.peer_fence import peer_lease_fenced
+
+        return not peer_lease_fenced(self, "1:new")
+
+
+@pytest.mark.asyncio
+async def test_a_stale_unlock_cannot_open_a_later_drain_fence():
+    target = _FencedTarget()
+    supervisor = _two_replica_drain_supervisor(target)
+    released = asyncio.Event()
+
+    # The first drain is cancelled, and its unlock RPC is delayed.
+    await supervisor.begin_manual_replica_drain("demo", 1, "r1")
+    target.stale_unlock = (
+        supervisor._manual_replica_drains["demo"].fence_owner,
+        released,
+    )
+    target.leases = 1
+    assert not await supervisor.confirm_manual_replica_drain("demo", 1, "r1")
+    await supervisor.cancel_manual_replica_drain("demo", 1, "r1")
+
+    # A new drain of the same target fences it again and passes its checks.
+    target.leases = 0
+    await supervisor.begin_manual_replica_drain("demo", 1, "r2")
+    assert await supervisor.confirm_manual_replica_drain("demo", 1, "r2")
+    paused, resume = asyncio.Event(), asyncio.Event()
+
+    async def retire_rank(rank):
+        paused.set()
+        await resume.wait()
+
+    supervisor._collective_manager_mapping["demo"].retire_rank = retire_rank
+    delete = asyncio.create_task(
+        supervisor.terminate_drained_model_replica("demo", 1, "r2")
+    )
+    await asyncio.wait_for(paused.wait(), timeout=5)
+    # The old unlock arrives while DELETE runs.
+    released.set()
+    await asyncio.gather(*supervisor._manual_drain_fence_tasks)
+    assert not target.accepts_peer_lease()
+
+    resume.set()
+    assert await delete == 1
+
+
+class _FakeTransferActor(xo.StatelessActor):
+    def __init__(self):
+        super().__init__()
+        self.meshes = []
+        self.released_consumers = []
+
+    def connect_full_mesh(self, prefix, world_addresses):
+        self.meshes.append(world_addresses)
+
+    def release_consumer_leases_v1(self, rank):
+        self.released_consumers.append(rank)
+
+    def get_state(self):
+        return self.meshes, self.released_consumers
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("deleted", [0, 1])
-async def test_survivor_recovery_after_a_drain_keeps_the_removed_rank_out(deleted):
+async def test_survivor_recovers_after_either_replica_is_drained(deleted):
     from ...model.llm.xavier.block_tracker import BlockTracker
+    from ...model.llm.xavier.collective_manager import CollectiveManager
+    from ...model.llm.xavier.constants import DEFAULT_TRANSFER_ACTOR_UID
+    from ..worker import WorkerActor
 
     survivor = 1 - deleted
-    tracker = BlockTracker()
-    target = SimpleNamespace(
-        fence_peer_cache_leases=AsyncMock(return_value=0),
-        get_chat_routing_load=AsyncMock(return_value=0),
-    )
-    supervisor = _two_replica_drain_supervisor(target)
-    supervisor._block_tracker_mapping["demo"].unregister_rank = AsyncMock(
-        side_effect=tracker.unregister_rank
-    )
-    replicas = {deleted: target, survivor: SimpleNamespace()}
-    supervisor._get_replica_model.side_effect = lambda _uid, replica, **_: replicas[
-        replica
-    ]
+    pool = await xo.create_actor_pool("127.0.0.1", n_process=0)
+    async with pool:
+        address = pool.external_address
+        tracker = await xo.create_actor(
+            BlockTracker, address=address, uid=f"{BlockTracker.default_uid()}-demo"
+        )
+        manager = await xo.create_actor(
+            CollectiveManager,
+            "demo",
+            address=address,
+            uid=f"{CollectiveManager.default_uid()}-demo",
+        )
+        transfers = {}
+        for rank in range(3):
+            transfers[rank] = await xo.create_actor(
+                _FakeTransferActor,
+                address=address,
+                uid=f"{DEFAULT_TRANSFER_ACTOR_UID}-{rank}",
+            )
+            await manager.register_rank(rank, address, update=False)
 
-    await supervisor.begin_manual_replica_drain("demo", deleted, "r1")
-    assert await supervisor.confirm_manual_replica_drain("demo", deleted, "r1")
-    assert await supervisor.terminate_drained_model_replica("demo", deleted, "r1") == 1
-    # Worker recovery of the survivor: the tracker drops and re-adds its rank.
-    tracker.unregister_rank(survivor + 1)
-    tracker.register_rank(survivor + 1)
+        target = SimpleNamespace(
+            fence_peer_cache_leases=AsyncMock(return_value=0),
+            get_chat_routing_load=AsyncMock(return_value=0),
+        )
+        supervisor = _two_replica_drain_supervisor(target)
+        supervisor._block_tracker_mapping = {"demo": tracker}
+        supervisor._collective_manager_mapping = {"demo": manager}
+        supervisor._pd_roles = {}
+        replicas = {deleted: target, survivor: SimpleNamespace()}
+        supervisor._get_replica_model.side_effect = lambda _uid, replica, **_: replicas[
+            replica
+        ]
+        terminate = supervisor._terminate_model_replica.side_effect
 
-    assert tracker._unavailable_ranks == {deleted + 1}
-    # The collective world keeps the ranks and size its Gloo contexts use.
-    supervisor._collective_manager_mapping["demo"].unregister_rank.assert_not_awaited()
+        async def destroy_target(model_uid, replica_id, **kwargs):
+            await xo.destroy_actor(transfers.pop(replica_id + 1))
+            return terminate(model_uid, replica_id, **kwargs)
+
+        supervisor._terminate_model_replica.side_effect = destroy_target
+
+        await supervisor.begin_manual_replica_drain("demo", deleted, "r1")
+        assert await supervisor.confirm_manual_replica_drain("demo", deleted, "r1")
+        assert await supervisor.terminate_drained_model_replica("demo", deleted, "r1")
+
+        # The survivor's worker recovers it through the real recovery path.
+        replica_uid = build_replica_model_uid("demo", survivor)
+        model = SimpleNamespace(start_transfer_for_vllm=AsyncMock())
+        worker = SimpleNamespace(
+            _model_uid_to_model={replica_uid: model},
+            get_supervisor_ref=AsyncMock(return_value=supervisor),
+            launch_builtin_model=AsyncMock(return_value=address),
+            wait_for_load=AsyncMock(),
+        )
+        await WorkerActor.recover_model(
+            worker,
+            {
+                "model_uid": replica_uid,
+                "model_name": "demo",
+                "xavier_config": {"rank": survivor + 1},
+            },
+        )
+
+        worker.wait_for_load.assert_awaited_once_with(replica_uid)
+        meshes, released = await transfers[survivor + 1].get_state()
+        # The survivor serves locally instead of reconnecting the old mesh.
+        assert meshes == []
+        # Leases the removed replica held on the survivor were released.
+        assert deleted + 1 in released
+        assert await manager.get_retired_ranks() == {deleted + 1}
 
 
 class _DrainLegacyReplica(xo.Actor):
@@ -321,10 +465,11 @@ async def test_cancelled_manual_drain_lifts_the_kv_lease_fence():
     supervisor = _two_replica_drain_supervisor(target)
 
     await supervisor.begin_manual_replica_drain("demo", 1, "r1")
+    owner = supervisor._manual_replica_drains["demo"].fence_owner
     assert not await supervisor.confirm_manual_replica_drain("demo", 1, "r1")
     await supervisor.cancel_manual_replica_drain("demo", 1, "r1")
     await asyncio.gather(*supervisor._manual_drain_fence_tasks)
-    assert target.fence_peer_cache_leases.await_args_list[-1] == ((0,),)
+    assert target.fence_peer_cache_leases.await_args_list[-1] == ((0, owner),)
     assert supervisor._upgrade_state.maintenance.idle()
 
 

@@ -853,17 +853,20 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             f"Init transfer actor: {self._transfer_ref.address}, rank: {rank} done for vllm."  # type: ignore
         )
 
-    async def fence_peer_cache_leases(self, seconds: float) -> int:
+    async def fence_peer_cache_leases(
+        self, seconds: float, owner: Optional[str] = None
+    ) -> int:
         """Stop peer replicas from leasing this replica's KV cache.
 
-        Returns how many leases peers still hold on it. The fence expires after
-        ``seconds``; ``seconds <= 0`` lifts it. Replicas without a shared KV
-        cache hold no peer leases.
+        Returns how many leases peers still hold on it. A fence installed by
+        ``owner`` expires after ``seconds``; ``seconds <= 0`` lifts it only if
+        ``owner`` still owns it. Replicas without a shared KV cache hold no
+        peer leases.
         """
         transfer = getattr(self, "_transfer_ref", None)
         if transfer is None:
             return 0
-        return await transfer.fence_peer_leases_v1(seconds)
+        return await transfer.fence_peer_leases_v1(seconds, owner)
 
     async def _record_completion_metrics(
         self, duration, completion_tokens, prompt_tokens

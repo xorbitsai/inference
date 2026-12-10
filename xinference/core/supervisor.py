@@ -341,6 +341,9 @@ class ManualReplicaDrain:
     holds_maintenance: bool = True
     # Xavier replicas share KV caches; peers may read from the target.
     peer_cache: bool = False
+    # Owns the target's KV fence. A later drain of the same target installs
+    # its own, which an unlock from this drain must not lift.
+    fence_owner: str = field(default_factory=lambda: uuid.uuid4().hex, repr=False)
 
     @property
     def cleanup_pending(self) -> bool:
@@ -7571,6 +7574,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         lifting it changes nothing.
         """
         try:
+            # Without an owner, this only counts: it never lifts a fence that
+            # another drain owns.
             await target.fence_peer_cache_leases(0)
         except AttributeError as error:
             raise ValueError(
@@ -7581,24 +7586,31 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     async def _exclude_drained_xavier_rank(
         self, model_uid: str, drain: ManualReplicaDrain
     ) -> None:
-        """Stop peers from reading KV blocks of a replica that is being deleted.
+        """Retire the Xavier rank of a replica that is being deleted.
 
-        Otherwise the block tracker keeps listing its snapshots, and survivors
-        keep trying to load them from a rank that no longer exists. Only the
-        tracker excludes the rank: the collective world keeps its membership
-        and rank addressing, which Gloo contexts were created with.
+        Otherwise the block tracker keeps listing its snapshots, survivors keep
+        trying to load them from a rank that no longer exists, and recovering
+        the survivor later contacts the destroyed transfer actor.
         """
         tracker = getattr(self, "_block_tracker_mapping", {}).get(model_uid)
         if tracker is None or not drain.peer_cache:
             return
         # Rank 0 is the tracker; replica ``i`` is Xavier rank ``i + 1``.
         rank = drain.replica_id + 1
+        manager = getattr(self, "_collective_manager_mapping", {}).get(model_uid)
         try:
-            await tracker.unregister_rank(rank)
+            try:
+                if manager is None:
+                    raise AttributeError("retire_rank")
+                await manager.retire_rank(rank)
+            except AttributeError:
+                # A retained manager from an earlier release: at least stop
+                # peers from finding the rank's blocks.
+                await tracker.unregister_rank(rank)
         except Exception:
             # Peers then fall back to local compute after a failed lookup.
             logger.warning(
-                "Could not exclude Xavier rank %s of %s before deletion",
+                "Could not retire Xavier rank %s of %s before deletion",
                 rank,
                 model_uid,
                 exc_info=True,
@@ -7612,7 +7624,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
         async def lift() -> None:
             try:
-                await target.fence_peer_cache_leases(0)
+                await target.fence_peer_cache_leases(0, drain.fence_owner)
             except Exception:
                 logger.debug(
                     "Could not lift the KV lease fence of replica %s",
@@ -7883,7 +7895,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         # Stop new leases first, then wait for the held ones to be released:
         # releasing a lease on a terminated target fails.
         peer_leases = (
-            await target.fence_peer_cache_leases(MANUAL_DRAIN_CACHE_FENCE)
+            await target.fence_peer_cache_leases(
+                MANUAL_DRAIN_CACHE_FENCE, drain.fence_owner
+            )
             if drain.peer_cache
             else 0
         )

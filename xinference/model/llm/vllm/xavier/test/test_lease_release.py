@@ -20,6 +20,7 @@ from ..transfer import TransferActor
 @pytest.fixture(autouse=True)
 def _no_retry_delay(monkeypatch):
     monkeypatch.setattr(xavier_utils, "PEER_RELEASE_RETRY_DELAY", 0)
+    monkeypatch.setattr(xavier_utils, "PEER_RELEASE_RETAIN_DELAY", 0)
 
 
 def _owner_gone(error):
@@ -68,16 +69,48 @@ async def test_ambiguous_release_error_is_retried(monkeypatch, error):
 
 
 @pytest.mark.asyncio
-async def test_persistent_ambiguous_release_error_is_reported(monkeypatch):
-    remote = SimpleNamespace(
-        release_blocks_v1=AsyncMock(side_effect=ConnectionResetError("reset"))
-    )
-    monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=remote))
-    actor = SimpleNamespace(_world_addresses=["a", "b", "c"])
+async def test_release_is_retained_until_the_peer_recovers(monkeypatch):
+    owner, _ = _owner(monkeypatch)
+    owner._snapshot_store.release = owner._snapshot_store.leases.pop
+    assert owner.reserve_blocks_v1("1:lease", [5], SCHEMA)
+    owner.fence_peer_leases_v1(30, "drain")
+    # Every immediate attempt and the first background one are reset before
+    # they reach the live owner.
+    failures = xavier_utils.PEER_RELEASE_ATTEMPTS + 1
 
-    with pytest.raises(ConnectionResetError):
-        await TransferActor.release_remote_blocks_v1(actor, "lease", {2: {1: 0}})
-    assert remote.release_blocks_v1.await_count == xavier_utils.PEER_RELEASE_ATTEMPTS
+    async def release_blocks_v1(lease):
+        nonlocal failures
+        if failures:
+            failures -= 1
+            raise ConnectionResetError("reset")
+        owner.release_blocks_v1(lease)
+
+    remote = SimpleNamespace(release_blocks_v1=release_blocks_v1)
+    monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=remote))
+    consumer = SimpleNamespace(_rank=1, _world_addresses=["a", "b", "c"])
+
+    # The request path is not failed; the release continues in the background.
+    await TransferActor.release_remote_blocks_v1(consumer, "1:lease", {2: {5: 0}})
+    assert owner.fence_peer_leases_v1(30, "drain") == 1
+    await asyncio.wait_for(
+        asyncio.gather(*consumer._retained_peer_releases_v1.values()), 5
+    )
+    assert owner.fence_peer_leases_v1(30, "drain") == 0
+    assert not consumer._retained_peer_releases_v1
+
+
+@pytest.mark.asyncio
+async def test_retained_release_gives_up_on_a_removed_peer(monkeypatch):
+    calls = []
+
+    async def release():
+        calls.append(len(calls))
+        raise ConnectionResetError() if len(calls) == 1 else ActorNotExist("gone")
+
+    actor = SimpleNamespace()
+    xavier_utils.retain_peer_release(actor, "key", release)
+    await asyncio.wait_for(actor._retained_peer_releases_v1["key"], 5)
+    assert calls == [0, 1]
 
 
 @pytest.mark.asyncio
@@ -164,7 +197,7 @@ async def test_fenced_replica_refuses_new_peer_leases(monkeypatch):
     assert actor.reserve_blocks_v1("1:held", [5], SCHEMA)
     actor._snapshot_store.leases["_prefetch:1"] = {6}  # Not a peer lease.
 
-    assert actor.fence_peer_leases_v1(30) == 1
+    assert actor.fence_peer_leases_v1(30, "drain") == 1
     assert not actor.reserve_blocks_v1("1:new", [5], SCHEMA)
     assert not await actor.prefetch_and_reserve_blocks_v1("3:new", [5], SCHEMA)
     # The replica's own requests are not peer leases.
@@ -176,9 +209,22 @@ async def test_fenced_replica_refuses_new_peer_leases(monkeypatch):
 
     clock[0] += 31  # An unrenewed fence expires.
     assert actor.reserve_blocks_v1("1:later", [5], SCHEMA)
-    actor.fence_peer_leases_v1(30)
-    actor.fence_peer_leases_v1(0)  # A cancelled drain lifts it at once.
+    actor.fence_peer_leases_v1(30, "drain")
+    actor.fence_peer_leases_v1(0, "drain")  # A cancelled drain lifts it at once.
     assert await actor.prefetch_and_reserve_blocks_v1("3:later", [5], SCHEMA)
+
+
+def test_only_the_owning_drain_lifts_a_fence(monkeypatch):
+    actor, _ = _owner(monkeypatch)
+    actor.fence_peer_leases_v1(30, "old")
+    actor.fence_peer_leases_v1(30, "new")  # A later drain takes the fence over.
+
+    actor.fence_peer_leases_v1(0, "old")  # A late unlock of the earlier drain.
+    actor.fence_peer_leases_v1(0)  # A capability probe.
+    assert not actor.reserve_blocks_v1("1:new", [5], SCHEMA)
+
+    actor.fence_peer_leases_v1(0, "new")
+    assert actor.reserve_blocks_v1("1:new", [5], SCHEMA)
 
 
 class _BlockedCopy:
@@ -214,14 +260,14 @@ async def test_fence_waits_for_a_resident_prefix_send(monkeypatch):
     )
     await asyncio.wait_for(runtime.started.wait(), 5)
     # A copy that started before the fence keeps the target busy.
-    assert actor.fence_peer_leases_v1(30) == 1
+    assert actor.fence_peer_leases_v1(30, "drain") == 1
     # No new copy starts while fenced; the receiver recomputes.
     assert await actor.send_direct_gpu_v1("1:other", [], "remote", 1 << 20) is False
     assert runtime.calls == 1
 
     runtime.finish.set()
     assert await send is True
-    assert actor.fence_peer_leases_v1(30) == 0
+    assert actor.fence_peer_leases_v1(30, "drain") == 0
 
 
 @pytest.mark.asyncio
@@ -231,15 +277,15 @@ async def test_fence_waits_for_a_tp_live_shard_send(monkeypatch):
 
     send = asyncio.create_task(actor.send_gpu_shards_v1([[1], [1]], {}, 0, SCHEMA))
     await asyncio.wait_for(runtime.started.wait(), 5)
-    assert actor.fence_peer_leases_v1(30) == 1
+    assert actor.fence_peer_leases_v1(30, "drain") == 1
     # Fenced: no rows, so the peer loads them from elsewhere.
     assert await actor.send_gpu_shards_v1([[1], [1]], {}, 0, SCHEMA) == [[], []]
     assert runtime.calls == 1
 
     runtime.finish.set()
     assert await send == [[1], [1]]
-    assert actor.fence_peer_leases_v1(30) == 0
-    actor.fence_peer_leases_v1(0)
+    assert actor.fence_peer_leases_v1(30, "drain") == 0
+    actor.fence_peer_leases_v1(0, "drain")
     runtime.finish.set()
     assert await actor.send_gpu_shards_v1([[1], [1]], {}, 0, SCHEMA) == [[1], [1]]
     assert issubclass(TransferActor, ShardGPUTransferMixin)
@@ -251,7 +297,7 @@ async def test_replica_without_transfer_actor_has_no_peer_leases():
     transfer = SimpleNamespace(fence_peer_leases_v1=AsyncMock(return_value=3))
     actor = SimpleNamespace(_transfer_ref=transfer)
     assert await ModelActor.fence_peer_cache_leases(actor, 30) == 3
-    transfer.fence_peer_leases_v1.assert_awaited_once_with(30)
+    transfer.fence_peer_leases_v1.assert_awaited_once_with(30, None)
 
 
 def test_scheduled_load_lease_is_released_only_by_the_worker(

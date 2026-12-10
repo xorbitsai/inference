@@ -12,9 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import asyncio
+import logging
 import struct
+import time
 from functools import lru_cache
-from typing import Awaitable, Callable, List, Optional, Tuple
+from typing import Awaitable, Callable, Hashable, List, Optional, Tuple
 
 import xxhash
 from xoscar.errors import ActorNotExist, ServerClosed
@@ -30,6 +32,13 @@ PEER_GONE_ERRORS = (ActorNotExist, ConnectionRefusedError)
 PEER_TRANSIENT_ERRORS = (ServerClosed, ConnectionError, TimeoutError)
 PEER_RELEASE_ATTEMPTS = 3
 PEER_RELEASE_RETRY_DELAY = 0.05
+# After the immediate attempts, keep retrying in the background: an owner that
+# stays reachable must not keep a pin that a manual drain waits for.
+PEER_RELEASE_RETAIN_DELAY = 1.0
+PEER_RELEASE_RETAIN_MAX_DELAY = 30.0
+PEER_RELEASE_RETAIN_SECONDS = 600.0
+
+logger = logging.getLogger(__name__)
 
 
 def is_peer_gone(error: BaseException) -> bool:
@@ -58,6 +67,61 @@ async def release_on_peer(release: Callable[[], Awaitable[object]]) -> bool:
                 raise
         await asyncio.sleep(PEER_RELEASE_RETRY_DELAY * 2**attempt)
     return True
+
+
+async def release_on_peer_or_retain(
+    actor, key: Hashable, release: Callable[[], Awaitable[object]]
+) -> bool:
+    """Like :func:`release_on_peer`, but never fails on transport errors.
+
+    When the immediate attempts end in an ambiguous transport error, the
+    release is retained on ``actor`` and retried in the background, outside
+    the caller's request path. Returns False when the peer is confirmed gone.
+    """
+    try:
+        return await release_on_peer(release)
+    except PEER_TRANSIENT_ERRORS as error:
+        logger.warning(
+            "Release %s did not reach its peer (%r); retrying in the background",
+            key,
+            error,
+        )
+        retain_peer_release(actor, key, release)
+        return True
+
+
+def retain_peer_release(
+    actor, key: Hashable, release: Callable[[], Awaitable[object]]
+) -> None:
+    """Retry an idempotent peer release in the background until it lands."""
+    tasks = getattr(actor, "_retained_peer_releases_v1", None)
+    if tasks is None:
+        tasks = {}
+        setattr(actor, "_retained_peer_releases_v1", tasks)
+    if key in tasks:
+        return
+
+    async def retry() -> None:
+        deadline = time.monotonic() + PEER_RELEASE_RETAIN_SECONDS
+        delay = PEER_RELEASE_RETAIN_DELAY
+        try:
+            while True:
+                await asyncio.sleep(delay)
+                try:
+                    await release_on_peer(release)
+                    return
+                except PEER_TRANSIENT_ERRORS:
+                    if time.monotonic() >= deadline:
+                        raise
+                delay = min(delay * 2, PEER_RELEASE_RETAIN_MAX_DELAY)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("Gave up retrying release %s", key, exc_info=True)
+        finally:
+            tasks.pop(key, None)
+
+    tasks[key] = asyncio.get_running_loop().create_task(retry())
 
 
 def hash_block_tokens(

@@ -4,7 +4,7 @@
 import asyncio
 import logging
 import traceback
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Set
 
 import xoscar as xo
 
@@ -35,6 +35,10 @@ class CollectiveManager(xo.StatelessActor):
         self._transfer_actor_uid = transfer_actor_uid
         self._tracker_ref: Optional[xo.ActorRefType["BlockTracker"]] = None
         self._rank_to_ref: Dict[int, xo.ActorRefType[Any]] = {}
+        # Ranks of replicas that a manual drain removed for good. Gloo contexts
+        # keep the original world size, so the full mesh cannot be rebuilt
+        # without them.
+        self._retired_ranks: Set[int] = set()
         self._lock = asyncio.Lock()
 
     async def __post_create__(self):
@@ -56,10 +60,24 @@ class CollectiveManager(xo.StatelessActor):
         )
         logger.debug(f"Unregister rank: {rank}")
 
+    async def retire_rank(self, rank: int):
+        """Remove the rank of a replica that is being deleted for good.
+
+        Peers stop finding its blocks, release the leases it held on them, and
+        recovery no longer contacts its transfer actor.
+        """
+        self._retired_ranks.add(rank)
+        await self.unregister_rank(rank)
+        logger.debug(f"Retire rank: {rank}")
+
+    def get_retired_ranks(self) -> Set[int]:
+        return set(self._retired_ranks)
+
     async def register_rank(self, rank: int, address: str, update: bool = False):
         rank_ref = await xo.actor_ref(
             address=address, uid=f"{self._transfer_actor_uid}-{rank}"
         )
+        self._retired_ranks.discard(rank)
         self._rank_to_ref[rank] = rank_ref
         logger.debug(f"Register rank: {rank}, address: {address}")
         if update:
@@ -73,6 +91,18 @@ class CollectiveManager(xo.StatelessActor):
         """
         from ....core.utils import gen_random_string
 
+        if self._retired_ranks:
+            # A manual drain only shrinks a model to one replica, which has no
+            # peers to share KV with. Its Gloo context still expects the
+            # original world size, so connecting a smaller mesh would only
+            # hang until it times out. The recovered replica serves locally.
+            logger.info(
+                "Skip rebuilding the Xavier collective world of %s: ranks %s "
+                "were removed by a manual drain",
+                self._model_uid,
+                sorted(self._retired_ranks),
+            )
+            return
         prefix = gen_random_string(6)
         tasks = []
         rank_to_ref = self._rank_to_ref.copy()
