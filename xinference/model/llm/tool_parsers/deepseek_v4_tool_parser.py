@@ -183,12 +183,24 @@ class DeepseekV4ToolParser(ToolParser):
                 except ValueError:
                     pass
             arguments[key] = value
+        if not self._has_required_arguments(schema, arguments):
+            return None
+        return arguments
+
+    @staticmethod
+    def _has_required_arguments(schema, arguments):
+        if not isinstance(schema, dict):
+            return True
         required = schema.get("required", ())
         if isinstance(required, list) and any(
             not isinstance(key, str) or key not in arguments for key in required
         ):
-            return None
-        return arguments
+            return False
+        composed = schema.get("allOf")
+        return not isinstance(composed, list) or all(
+            DeepseekV4ToolParser._has_required_arguments(branch, arguments)
+            for branch in composed
+        )
 
     def _bare_content(self, state, delta, final=False, at_wrapper_boundary=False):
         text = state.pop("pending", "") + delta
@@ -348,10 +360,31 @@ class DeepseekV4ToolParser(ToolParser):
                         )
                     state["line"] = ""
                     state["indent"] = 0
+                    state.pop("indented_prose", None)
 
                 # Resolve a possible list marker before interpreting its
                 # body as inline code or an HTML comment.
                 trimmed_start = line.lstrip(" \t\r")
+                if (
+                    trimmed_start
+                    and state.get("line", "") == ""
+                    and not state.get("html_comment")
+                ):
+                    indent = state.get("indent", 0)
+                    leading = line[: len(line) - len(trimmed_start)]
+                    column = indent % 4
+                    indent += len((" " * column + leading).expandtabs(4)) - column
+                    levels = (
+                        *state.get("list_indents", ()),
+                        state.get("pending_list_indent") or 0,
+                    )
+                    base = max(
+                        (level for level in levels if level <= indent), default=0
+                    )
+                    if indent - base >= 4:
+                        state["indented_prose"] = True
+                        state.pop("comment_tail", None)
+
                 list_prefix_pending = (
                     not state.get("html_comment")
                     and not state.get("fence")
@@ -380,7 +413,11 @@ class DeepseekV4ToolParser(ToolParser):
                             state["heading_prefix"] = prefix
                         else:
                             state["heading_prefix"] = None
-                    if not state.get("heading_line") and not list_prefix_pending:
+                    if (
+                        not state.get("heading_line")
+                        and not list_prefix_pending
+                        and not state.get("indented_prose")
+                    ):
                         if (
                             "<" in line
                             or state.get("html_comment")
@@ -468,7 +505,7 @@ class DeepseekV4ToolParser(ToolParser):
                     state["ordered_lists"] = ordered_lists
                     if new_list_paragraph:
                         state.update(backtick_run=0, inline_code=0, inline_escape=False)
-                    if list_prefix_pending and line:
+                    if list_prefix_pending and line and indent - base <= 3:
                         if "<" in line or state.get("comment_tail"):
                             line = scan_prose_context(line)
                         else:
@@ -674,10 +711,6 @@ class DeepseekV4ToolParser(ToolParser):
             schema = (
                 saved_schema if checkpoint is not None else self._tool_schema(head[1])
             )
-            if schema is None:
-                prose(text[pos : head.end()])
-                pos = head.end()
-                continue
             end, parameters, resume = scan_bare_invoke(
                 text,
                 head,
@@ -685,7 +718,7 @@ class DeepseekV4ToolParser(ToolParser):
                 final,
                 at_wrapper_boundary,
                 is_string_parameter=lambda key: self._schema_parameter_is_string(
-                    schema, key
+                    schema or {}, key
                 ),
             )
             checkpoint = None
@@ -706,9 +739,14 @@ class DeepseekV4ToolParser(ToolParser):
                 prose(text[pos:end])
                 pos = end
                 continue
-            args = self._bare_arguments(schema, parameters)
+            args = (
+                self._bare_arguments(schema, parameters) if schema is not None else None
+            )
             if args is None:
-                prose(text[pos:end])
+                # The frame is complete even though it cannot dispatch.
+                # Preserve its bytes without interpreting its arguments as prose.
+                events.append((text[pos:end], None, None))
+                state.update(line=None, heading_prefix=None, thematic_prefix=None)
             else:
                 events.append((None, head[1], args))
                 state["after_call"] = True
@@ -885,7 +923,7 @@ class DeepseekV4ToolParser(ToolParser):
                     candidate = state["pending"] + text[offset:]
                     bare_head = BARE_HEAD.match(candidate)
                     assert bare_head is not None
-                    bare_schema = state["bare_schema"]
+                    bare_schema = state["bare_schema"] or {}
                     _, parameters, _ = scan_bare_invoke(
                         candidate,
                         bare_head,

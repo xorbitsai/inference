@@ -835,7 +835,7 @@ def test_direct_interleaved_flush_preserves_other_schema(flush_order, with_wrapp
         request_tool_state_var.reset(request_token)
 
 
-def test_direct_wrapper_view_offsets_are_isolated_by_tools():
+def test_direct_wrapper_view_keeps_rejected_frame_value_opaque():
     from ..abstract_tool_parser import request_tool_state_var
 
     parser = DeepseekV4ToolParser()
@@ -845,7 +845,7 @@ def test_direct_wrapper_view_offsets_are_isolated_by_tools():
     request = request_tool_state_var.set(None)
     try:
         for text, previous_length in ((prefix, 0), (full, len(prefix))):
-            for index, schema in enumerate(schemas):
+            for schema in schemas:
                 token = request_tools_var.set(schema)
                 try:
                     decision = {}
@@ -854,14 +854,11 @@ def test_direct_wrapper_view_offsets_are_isolated_by_tools():
                     )
                 finally:
                     request_tools_var.reset(token)
-                if index == 0:
-                    assert (
-                        decision.get("pending") is not None
-                        or "<｜DSML｜tool_calls>" not in view
-                    )
-                    assert len(view) == len(text)
-                else:
-                    assert view == text
+                assert (
+                    decision.get("pending") is not None
+                    or "<｜DSML｜tool_calls>" not in view
+                )
+                assert len(view) == len(text)
     finally:
         request_tool_state_var.reset(request)
 
@@ -1518,3 +1515,52 @@ def test_list_body_opens_html_comment_in_its_own_context(
     prefix = "Example: " + chr(96) + "\n" if previous_inline else ""
     content = prefix + marker + "<!--\n" + indent + BARE + "\n" + indent + "-->\n"
     test_orphan_chat_boundaries(sizes, content + BARE, content, ["404"])
+
+
+@pytest.mark.parametrize("sizes", [(1,), (7,), (1024,)])
+@pytest.mark.parametrize("indent", ["    ", "\t"])
+def test_indented_comment_marker_does_not_hide_real_call(sizes, indent):
+    prefix = indent + "<!--\n\n"
+    test_orphan_chat_boundaries(sizes, prefix + BARE, prefix, ["404"])
+
+
+@pytest.mark.parametrize("sizes", [(1,), (7,), (1024,)])
+@pytest.mark.parametrize("with_call", [False, True])
+def test_rejected_frame_keeps_nested_invoke_opaque(sizes, with_call):
+    rejected = (
+        '<invoke name="unknown">\n<parameter name="example" string="true">\n'
+        + BARE
+        + "\n</parameter>\n</invoke>\n"
+    )
+    test_orphan_chat_boundaries(
+        sizes,
+        rejected + (BARE if with_call else ""),
+        rejected,
+        ["404"] if with_call else [],
+    )
+
+
+@pytest.mark.parametrize("sizes", [(1,), (7,), (1024,)])
+def test_bare_call_checks_required_under_allof(monkeypatch, sizes):
+    schema = TOOLS[0]["function"]["parameters"]
+    monkeypatch.delitem(schema, "required")
+    monkeypatch.setitem(schema, "allOf", [{"allOf": [{"required": ["code"]}]}])
+    monkeypatch.setitem(
+        schema, "anyOf", [{"required": ["flag"]}, {"required": ["code"]}]
+    )
+    missing = '<invoke name="write"></invoke>'
+    test_orphan_chat_boundaries(sizes, missing, missing, [])
+    test_orphan_chat_boundaries(sizes, BARE, "", ["404"])
+
+
+@pytest.mark.parametrize("sizes", [(1,), (7,), (1024,), (3, 11, 1, 36)])
+@pytest.mark.parametrize("name", ["unknown", "write"])
+@pytest.mark.parametrize("value", ["<!--", "~~~", chr(96) * 3, chr(96), "# heading"])
+def test_rejected_frame_parameter_does_not_change_prose_context(sizes, name, value):
+    # The known tool is rejected because its required code field is missing.
+    rejected = (
+        f'<invoke name="{name}">\n<parameter name="example" string="true">\n'
+        + value
+        + "\n</parameter>\n</invoke>\n"
+    )
+    test_orphan_chat_boundaries(sizes, rejected + BARE, rejected, ["404"])
