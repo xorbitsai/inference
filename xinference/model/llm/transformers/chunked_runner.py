@@ -326,17 +326,20 @@ class ChunkedBatchRunner:
             with self._lifecycle_lock:
                 self._shutdown_generators.append(generator)
             return
+        # Attach the completion callback before the optional wait: a timeout
+        # must not lose the late successful cleanup, or the entry would stay in
+        # ``_stream_generators`` until model shutdown.  Failed/cancelled cleanup
+        # stays tracked by ``_on_stream_closed``.
+        future.add_done_callback(lambda done: self._on_stream_closed(generator, done))
         if wait:
             try:
                 future.result(timeout=_STOP_TIMEOUT)
             except Exception as e:
-                logger.warning("Stream generator cleanup failed: %s", e)
-                return  # keep ownership; shutdown retries
-            self._forget_generator(generator)
-        else:
-            future.add_done_callback(
-                lambda done: self._on_stream_closed(generator, done)
-            )
+                logger.warning(
+                    "Stream generator cleanup did not finish within %ss: %s",
+                    _STOP_TIMEOUT,
+                    e,
+                )
 
     async def _aclose_generators(self, generators) -> None:
         for generator in generators:

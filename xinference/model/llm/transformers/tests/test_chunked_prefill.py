@@ -2371,3 +2371,76 @@ async def test_async_dropped_started_stream_is_released(monkeypatch, tmp_path):
     while time.time() < deadline and scheduler._id_to_req:
         await asyncio.sleep(0.01)
     model.stop()
+
+
+# ---------------------------------------------------------------------------
+# Sixth review round (late cleanup after sync wait timeout)
+# ---------------------------------------------------------------------------
+
+
+def test_sync_cleanup_late_success_after_timeout_removes_entry(monkeypatch, tmp_path):
+    """A sync close whose wait times out must still remove the generator when
+    the cleanup future finishes successfully later, without model shutdown."""
+    import threading
+    import time
+
+    from .. import chunked_runner as chunked_runner_mod
+
+    torch.manual_seed(100)
+    model = _make_multimodal_model(monkeypatch, tmp_path)
+    runner = model._get_chunked_runner()
+    _slow_multimodal_model(model, monkeypatch, delay=0.25)
+    monkeypatch.setattr(chunked_runner_mod, "_STOP_TIMEOUT", 0.05)
+    stream = None
+    try:
+        stream = model.chat(
+            [{"role": "user", "content": "late cleanup"}],
+            {
+                "stream": True,
+                "max_tokens": 20,
+                "stream_interval": 1000,
+                "request_id": "late-cleanup",
+            },
+        )
+        assert _wait_pending(lambda: not runner_pending(runner))
+        agen = stream._agen
+        outcome = {}
+
+        def read():
+            try:
+                outcome["item"] = next(stream)
+            except BaseException as exc:  # noqa: BLE001 - termination contract
+                outcome["error"] = exc
+
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        assert _wait_pending(lambda: runner_pending(runner)), "read not accepted"
+
+        closer = threading.Thread(target=stream.close, daemon=True)
+        closer.start()
+        closer.join(timeout=10)
+        assert not closer.is_alive(), "close stayed blocked past its timeout"
+        # The wait timed out: cleanup is still owned by the completion callback.
+        entry = runner._stream_generators.get(agen)
+        assert entry is not None and entry.get("state") == "closing", entry
+        assert agen.ag_frame is not None
+
+        reader.join(timeout=10)
+        assert not reader.is_alive(), "read stayed blocked"
+        assert "item" in outcome or "error" in outcome
+        deadline = time.time() + 5
+        while time.time() < deadline and agen in runner._stream_generators:
+            time.sleep(0.01)
+        assert (
+            agen not in runner._stream_generators
+        ), "late successful cleanup did not remove the generator entry"
+        assert agen.ag_frame is None
+        assert not runner._stream_generators
+    finally:
+        monkeypatch.setattr(chunked_runner_mod, "_STOP_TIMEOUT", 30.0)
+        if stream is not None:
+            try:
+                stream.close()
+            except Exception:  # pragma: no cover - defensive
+                pass
+        model.stop()
