@@ -140,6 +140,54 @@ async def test_rollback_of_a_lost_reservation_reply_is_retained(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_rollback_during_prefetch_cancels_the_pending_pin(monkeypatch):
+    owner, _ = _owner(monkeypatch)
+    owner._snapshot_store.release = lambda lease: owner._snapshot_store.leases.pop(
+        lease, None
+    )
+    owner._snapshot_tracker_v1 = None
+    prefetching, resume = asyncio.Event(), asyncio.Event()
+
+    async def prefetch(keys):
+        prefetching.set()
+        await resume.wait()
+        return True
+
+    owner._snapshot_store.prefetch = prefetch
+
+    async def prefetch_and_reserve_blocks_v1(lease, keys, schema):
+        owner_call = asyncio.ensure_future(
+            owner.prefetch_and_reserve_blocks_v1(lease, keys, schema)
+        )
+        pending_calls.append(owner_call)
+        await prefetching.wait()
+        # The caller's channel closes while the owner is still prefetching.
+        raise ServerClosed("closed")
+
+    pending_calls = []
+    remote = SimpleNamespace(
+        prefetch_and_reserve_blocks_v1=prefetch_and_reserve_blocks_v1,
+        release_blocks_v1=AsyncMock(side_effect=owner.release_blocks_v1),
+    )
+    monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=remote))
+    consumer = TransferActor.__new__(TransferActor)
+    consumer._rank = 1
+    consumer._world_addresses = ["a", "b", "c"]
+    consumer._kv_schema_v1 = SCHEMA
+    consumer._snapshot_store = None
+    consumer._cache_backend = {"name": "lmcache"}
+
+    # The rollback returns before the owner's prefetch finishes.
+    assert not await consumer.reserve_remote_blocks_v1("1:lease", {2: {5: 0}})
+    remote.release_blocks_v1.assert_awaited_once_with("1:lease")
+
+    resume.set()
+    assert await pending_calls[0] is False
+    assert owner.fence_peer_leases_v1(30, "drain") == 0
+    assert not owner._pending_reservations_v1
+
+
+@pytest.mark.asyncio
 async def test_retained_release_gives_up_on_a_removed_peer(monkeypatch):
     calls = []
 

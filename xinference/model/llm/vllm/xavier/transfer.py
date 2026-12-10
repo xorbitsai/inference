@@ -718,11 +718,28 @@ class TransferActor(
             or peer_lease_fenced(self, lease)
         ):
             return False
-        prefetched = await self._snapshot_store.prefetch(keys)
+        # A release can arrive while the prefetch is in progress, for example
+        # when the consumer lost this call's reply and rolled back. It must
+        # also cancel the pin that the prefetch would install afterwards.
+        pending = self.__dict__.setdefault("_pending_reservations_v1", {})
+        cancelled = self.__dict__.setdefault("_cancelled_reservations_v1", set())
+        pending[lease] = pending.get(lease, 0) + 1
+        try:
+            prefetched = await self._snapshot_store.prefetch(keys)
+        finally:
+            released = lease in cancelled
+            pending[lease] -= 1
+            if not pending[lease]:
+                del pending[lease]
+                cancelled.discard(lease)
         # Pin immediately after prefetch, before any directory RPC can yield to
         # another export or reader. Disk candidates that disappeared must also
         # leave the tracker, even if this replica receives no more writes.
-        reserved = prefetched and self.reserve_blocks_v1(lease, keys, expected_schema)
+        reserved = (
+            prefetched
+            and not released
+            and self.reserve_blocks_v1(lease, keys, expected_schema)
+        )
         tracker = getattr(self, "_snapshot_tracker_v1", None)
         if tracker is not None:
             async with self._snapshot_export_lock_v1:
@@ -732,6 +749,8 @@ class TransferActor(
         return reserved
 
     def release_blocks_v1(self, lease):
+        if lease in self.__dict__.get("_pending_reservations_v1", {}):
+            self._cancelled_reservations_v1.add(lease)
         if self._snapshot_store is not None:
             self._snapshot_store.release(lease)
 

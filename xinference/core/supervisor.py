@@ -7603,18 +7603,13 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             return
         # Rank 0 is the tracker; replica ``i`` is Xavier rank ``i + 1``.
         rank = drain.replica_id + 1
-        # Starting the drain checked that the manager can retire ranks.
+        # Starting the drain checked that the manager can retire ranks. A
+        # failure stops the deletion before the worker terminates the replica:
+        # the drain becomes "unknown", and its ID retries the idempotent
+        # retirement. Otherwise recovering the survivor would later reach the
+        # destroyed transfer actor.
         manager = self._collective_manager_mapping[model_uid]
-        try:
-            await manager.retire_rank(rank)
-        except Exception:
-            # Peers then fall back to local compute after a failed lookup.
-            logger.warning(
-                "Could not retire Xavier rank %s of %s before deletion",
-                rank,
-                model_uid,
-                exc_info=True,
-            )
+        await manager.retire_rank(rank)
 
     def _lift_manual_drain_cache_fence(self, drain: ManualReplicaDrain) -> None:
         """Let peers lease the target's KV cache again; the fence also expires."""

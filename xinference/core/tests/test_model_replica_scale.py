@@ -182,8 +182,7 @@ async def test_manual_drain_does_not_delete_target_with_new_kv_leases():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fails", [False, True])
-async def test_drained_xavier_rank_is_retired_before_deletion(fails):
+async def test_drained_xavier_rank_is_retired_before_deletion():
     target = SimpleNamespace(
         fence_peer_cache_leases=AsyncMock(return_value=0),
         get_chat_routing_load=AsyncMock(return_value=0),
@@ -193,8 +192,6 @@ async def test_drained_xavier_rank_is_retired_before_deletion(fails):
 
     async def retire_rank(rank):
         calls.append(("retire", rank))
-        if fails:
-            raise ConnectionError("collective manager is unreachable")
 
     supervisor._collective_manager_mapping["demo"].retire_rank = retire_rank
     terminate = supervisor._terminate_model_replica.side_effect
@@ -207,7 +204,6 @@ async def test_drained_xavier_rank_is_retired_before_deletion(fails):
 
     await supervisor.begin_manual_replica_drain("demo", 1, "r1")
     assert await supervisor.confirm_manual_replica_drain("demo", 1, "r1")
-    # A failed retirement only costs peers a failed lookup.
     assert await supervisor.terminate_drained_model_replica("demo", 1, "r1") == 1
     # Replica 1 is Xavier rank 2; it is retired before the replica goes.
     assert calls == [("retire", 2), ("terminate", 1)]
@@ -366,8 +362,9 @@ class _FakeTransferActor(xo.StatelessActor):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reset_first", [False, True])
 @pytest.mark.parametrize("deleted", [0, 1])
-async def test_survivor_recovers_after_either_replica_is_drained(deleted):
+async def test_survivor_recovers_after_either_replica_is_drained(deleted, reset_first):
     from ...model.llm.xavier.block_tracker import BlockTracker
     from ...model.llm.xavier.collective_manager import CollectiveManager
     from ...model.llm.xavier.constants import DEFAULT_TRANSFER_ACTOR_UID
@@ -401,7 +398,23 @@ async def test_survivor_recovers_after_either_replica_is_drained(deleted):
         )
         supervisor = _two_replica_drain_supervisor(target)
         supervisor._block_tracker_mapping = {"demo": tracker}
-        supervisor._collective_manager_mapping = {"demo": manager}
+        retire_attempts = []
+
+        async def retire_rank(rank):
+            retire_attempts.append(rank)
+            if reset_first and len(retire_attempts) == 1:
+                # Reset before the request reaches the manager.
+                raise ConnectionResetError("reset")
+            await manager.retire_rank(rank)
+
+        supervisor._collective_manager_mapping = {
+            "demo": SimpleNamespace(
+                retire_rank=retire_rank,
+                get_retired_ranks=manager.get_retired_ranks,
+                unregister_rank=manager.unregister_rank,
+                register_rank=manager.register_rank,
+            )
+        }
         supervisor._pd_roles = {}
         replicas = {deleted: target, survivor: SimpleNamespace()}
         supervisor._get_replica_model.side_effect = lambda _uid, replica, **_: replicas[
@@ -417,6 +430,15 @@ async def test_survivor_recovers_after_either_replica_is_drained(deleted):
 
         await supervisor.begin_manual_replica_drain("demo", deleted, "r1")
         assert await supervisor.confirm_manual_replica_drain("demo", deleted, "r1")
+        if reset_first:
+            with pytest.raises(ConnectionResetError):
+                await supervisor.terminate_drained_model_replica("demo", deleted, "r1")
+            # The target stays alive and the same drain ID can retry.
+            assert deleted + 1 in transfers
+            supervisor._terminate_model_replica.assert_not_awaited()
+            drain = supervisor.get_manual_replica_drain("demo", deleted, "r1")
+            assert drain["status"] == "unknown"
+            supervisor._manual_drain_target_removed = AsyncMock(return_value=False)
         assert await supervisor.terminate_drained_model_replica("demo", deleted, "r1")
 
         # The survivor's worker recovers it through the real recovery path.
