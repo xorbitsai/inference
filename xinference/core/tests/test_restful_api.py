@@ -2025,9 +2025,18 @@ async def test_chat_completion_preflight_with_required_tool_choice(monkeypatch):
 @pytest.mark.parametrize(
     "choice", ["required", {"type": "function", "function": {"name": "time"}}]
 )
-@pytest.mark.parametrize("thinking", [False, True])
+@pytest.mark.parametrize(
+    "thinking, arguments, valid",
+    [
+        pytest.param(True, None, False, id="thinking-enabled"),
+        pytest.param(False, {"city": "Paris", "units": "C"}, True, id="reordered"),
+        pytest.param(False, {}, False, id="missing-required"),
+        pytest.param(False, {"city": 7}, False, id="wrong-type"),
+        pytest.param(False, {"city": "Paris", "extra": True}, False, id="extra"),
+    ],
+)
 async def test_deepseek_v41_openai_forces_tool_choice(
-    monkeypatch, stream, choice, thinking
+    monkeypatch, stream, choice, thinking, arguments, valid
 ):
     from jsonschema import Draft202012Validator
 
@@ -2066,7 +2075,6 @@ async def test_deepseek_v41_openai_forces_tool_choice(
         assert not tools
         schema = config["response_format"]["json_schema"]["schema"]
         validator = Draft202012Validator(schema)
-        arguments = {"city": "Paris"}
         calls = [{"name": name, "arguments": arguments}]
         assert not validator.is_valid([])
         assert not validator.is_valid([{"name": "undeclared", "arguments": arguments}])
@@ -2113,10 +2121,15 @@ async def test_deepseek_v41_openai_forces_tool_choice(
                     "type": "function",
                     "function": {
                         "name": tool_name,
+                        "strict": True,
                         "parameters": {
                             "type": "object",
-                            "properties": {"city": {"type": "string"}},
+                            "properties": {
+                                "units": {"type": "string"},
+                                "city": {"type": "string"},
+                            },
                             "required": ["city"],
+                            "additionalProperties": False,
                         },
                     },
                 }
@@ -2132,10 +2145,24 @@ async def test_deepseek_v41_openai_forces_tool_choice(
         model.chat.assert_not_awaited()
         return
 
+    error = "Generated tool arguments failed strict schema validation."
+    if not stream and not valid:
+        with pytest.raises(HTTPException) as exc:
+            await api.create_chat_completion(request)
+        assert exc.value.status_code == 500
+        assert exc.value.detail == error
+        backend.async_generate.assert_awaited_once()
+        return
+
     response = await api.create_chat_completion(request)
     assert response.status_code == 200
     if stream:
         frames = [item async for item in response.body_iterator]
+        if not valid:
+            assert len(frames) == 1
+            assert json.loads(frames[0]["data"]) == {"error": error}
+            backend.async_generate.assert_awaited_once()
+            return
         assert frames[-1] == "[DONE]"
         result = json.loads(frames[0])
         assert json.loads(frames[1])["usage"]["total_tokens"] == 22
@@ -2146,9 +2173,8 @@ async def test_deepseek_v41_openai_forces_tool_choice(
     message = answer["delta" if stream else "message"]
     assert not message["content"]
     assert message["tool_calls"][0]["function"]["name"] == name
-    assert json.loads(message["tool_calls"][0]["function"]["arguments"]) == {
-        "city": "Paris"
-    }
+    returned_arguments = json.loads(message["tool_calls"][0]["function"]["arguments"])
+    assert list(returned_arguments.items()) == list(arguments.items())
     backend.async_generate.assert_awaited_once()
 
 

@@ -558,3 +558,7 @@ msgstr ""
 "éléments par modalité prise en charge ; les limites explicites sont "
 "combinées en retenant le minimum par modalité signalé par les réplicas de "
 "décodage."
+
+#: user_guide/anthropic.rst:193
+msgid "For forced tools declared with ``strict: true``, Xinference validates the complete arguments against the tool's parameter schema before returning them. If validation fails, the request returns an error."
+msgstr "Pour les appels forcés à des outils déclarés avec ``strict: true``, Xinference valide les arguments complets selon le schéma de paramètres de l’outil avant de les renvoyer. Si la validation échoue, la requête renvoie une erreur."

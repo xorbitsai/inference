@@ -190,6 +190,10 @@ arguments to be a JSON object. The parameter schema reaches the model
 through the prompt, as with ``tool_choice="auto"``, but does not constrain
 decoding, so arguments keep their declared names in any order.
 
+For forced tools declared with ``strict: true``, Xinference validates the
+complete arguments against the tool's parameter schema before returning
+them. If validation fails, the request returns an error.
+
 Xinference automatically connects its existing reasoning parser to
 vLLM and SGLang structured decoding for supported reasoning markers and engines with parser
 plugin support. Qwen3.5 needs no extra parser configuration. Explicit engine

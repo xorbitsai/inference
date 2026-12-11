@@ -479,3 +479,7 @@ msgstr ""
 "のプリフライト検査では引き続き代表のデコードレプリカでリクエストを検証しますが、その動的トークン予算は破棄します。明示的な上限がない場合、P/D "
 "デプロイメントではサポートされるモダリティごとに最大 2 "
 "項目という保守的な制限を維持します。明示的な上限は、デコードレプリカが報告した値のモダリティごとの最小値を採用して統合します。"
+
+#: user_guide/anthropic.rst:193
+msgid "For forced tools declared with ``strict: true``, Xinference validates the complete arguments against the tool's parameter schema before returning them. If validation fails, the request returns an error."
+msgstr "``strict: true`` を指定したツールを強制的に呼び出す場合、Xinference は引数が揃った時点でツールのパラメータースキーマに照らして検証し、その後に返します。検証に失敗すると、リクエストはエラーを返します。"

@@ -1901,8 +1901,12 @@ class RESTfulAPI(CancelMixin):
             )
 
     @staticmethod
-    def _chat_completion_error_detail() -> str:
+    def _chat_completion_error_detail(exc: Optional[Exception] = None) -> str:
         """Return a client-safe error while preserving the original in logs/events."""
+        from ..model.llm.tool_controls import StrictToolArgumentsError
+
+        if isinstance(exc, StrictToolArgumentsError):
+            return exc.client_message
         return "The chat completion request failed. Check the server logs for details."
 
     @staticmethod
@@ -6979,7 +6983,7 @@ class RESTfulAPI(CancelMixin):
                     except HTTPException as safe_error:
                         detail = safe_error.detail
                     else:
-                        detail = self._chat_completion_error_detail()
+                        detail = self._chat_completion_error_detail(ex)
                     # https://github.com/openai/openai-python/blob/e0aafc6c1a45334ac889fe3e54957d309c3af93f/src/openai/_streaming.py#L107
                     yield dict(data=json.dumps({"error": detail}))
                     return
@@ -7041,7 +7045,7 @@ class RESTfulAPI(CancelMixin):
                 await self._report_error_event(model_uid, str(e))
                 self.handle_request_limit_error(e, sanitize=True)
                 raise HTTPException(
-                    status_code=500, detail=self._chat_completion_error_detail()
+                    status_code=500, detail=self._chat_completion_error_detail(e)
                 )
 
     @staticmethod

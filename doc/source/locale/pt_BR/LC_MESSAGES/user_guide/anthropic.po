@@ -543,3 +543,7 @@ msgstr ""
 "mantêm o limite conservador de dois itens por modalidade compatível; os "
 "limites explícitos são combinados usando o mínimo por modalidade informado "
 "pelas réplicas de decodificação."
+
+#: user_guide/anthropic.rst:193
+msgid "For forced tools declared with ``strict: true``, Xinference validates the complete arguments against the tool's parameter schema before returning them. If validation fails, the request returns an error."
+msgstr "Em chamadas forçadas de ferramentas declaradas com ``strict: true``, o Xinference valida os argumentos completos de acordo com o esquema de parâmetros da ferramenta antes de retorná-los. Se a validação falhar, a solicitação retorna um erro."

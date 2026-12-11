@@ -236,3 +236,7 @@ msgstr "Para forzar una llamada a una herramienta en DeepSeek V4.1 Flash y Flash
 
 msgid "A forced tool call constrains only the function name and requires the arguments to be a JSON object. The parameter schema reaches the model through the prompt, as with ``tool_choice=\"auto\"``, but does not constrain decoding, so arguments keep their declared names in any order."
 msgstr "Una llamada forzada a una herramienta solo restringe el nombre de la función y exige que los argumentos sean un objeto JSON. El esquema de parámetros llega al modelo a través del prompt, como con ``tool_choice=\"auto\"``, pero no restringe la decodificación, por lo que los argumentos conservan sus nombres declarados en cualquier orden."
+
+#: models/model_abilities/tools.rst:70
+msgid "For forced tools declared with ``strict: true``, Xinference validates the complete arguments against the tool's parameter schema before returning them. If validation fails, the request returns an error."
+msgstr "En las llamadas forzadas a herramientas declaradas con ``strict: true``, Xinference valida los argumentos completos con el esquema de parámetros de la herramienta antes de devolverlos. Si la validación falla, la solicitud devuelve un error."

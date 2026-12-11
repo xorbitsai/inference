@@ -549,3 +549,7 @@ msgstr ""
 "P/D-Bereitstellungen das konservative Limit von zwei Elementen pro "
 "unterstützter Modalität bei. Explizite Limits werden anhand des von den "
 "Decode-Replikaten gemeldeten Minimums pro Modalität zusammengeführt."
+
+#: user_guide/anthropic.rst:193
+msgid "For forced tools declared with ``strict: true``, Xinference validates the complete arguments against the tool's parameter schema before returning them. If validation fails, the request returns an error."
+msgstr "Bei erzwungenen Tool-Aufrufen mit ``strict: true`` prüft Xinference die vollständigen Argumente vor der Rückgabe anhand des Parameterschemas des Tools. Schlägt die Prüfung fehl, gibt die Anfrage einen Fehler zurück."

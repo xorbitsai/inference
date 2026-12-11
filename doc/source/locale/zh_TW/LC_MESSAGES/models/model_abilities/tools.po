@@ -214,3 +214,7 @@ msgstr "在 vLLM 上使用 DeepSeek V4.1 Flash 和 Flash 1017 時，可設定 ``
 
 msgid "A forced tool call constrains only the function name and requires the arguments to be a JSON object. The parameter schema reaches the model through the prompt, as with ``tool_choice=\"auto\"``, but does not constrain decoding, so arguments keep their declared names in any order."
 msgstr "強制呼叫工具時，只限制函式名稱，並要求引數為 JSON 物件。參數 schema 與 ``tool_choice=\"auto\"`` 一樣透過提示詞提供給模型，但不限制解碼，因此無論引數順序為何，引數名稱都與宣告一致。"
+
+#: models/model_abilities/tools.rst:70
+msgid "For forced tools declared with ``strict: true``, Xinference validates the complete arguments against the tool's parameter schema before returning them. If validation fails, the request returns an error."
+msgstr "強制呼叫宣告了 ``strict: true`` 的工具時，Xinference 會在傳回引數之前，依照工具的參數結構描述驗證完整引數。驗證失敗時，請求會傳回錯誤。"

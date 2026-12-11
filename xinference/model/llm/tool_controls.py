@@ -5,21 +5,35 @@ import copy
 import json
 import uuid
 from typing import (
+    TYPE_CHECKING,
     Any,
     AsyncGenerator,
     Dict,
     Iterator,
     List,
     Mapping,
+    Optional,
     Tuple,
     TypeVar,
     cast,
 )
 
+from referencing.exceptions import Unresolvable
+
 from ...types import ChatCompletionChunk
+
+if TYPE_CHECKING:
+    from jsonschema.protocols import Validator
 
 _CompletionT = TypeVar("_CompletionT", bound=Mapping[str, Any])
 _DEEPSEEK_V41_FAMILIES = frozenset({"deepseek-v4.1-flash", "deepseek-v4.1-flash-1017"})
+_ToolValidators = Dict[str, Optional["Validator"]]
+
+
+class StrictToolArgumentsError(RuntimeError):
+    """The model did not produce arguments conforming to a strict tool schema."""
+
+    client_message = "Generated tool arguments failed strict schema validation."
 
 
 def is_forced_tool_choice(config: Mapping[str, Any]) -> bool:
@@ -61,7 +75,7 @@ def validate_forced_tool_choice(config: Dict[str, Any]) -> None:
 
 def prepare_forced_tools(
     messages: List[Dict[str, Any]], config: Dict[str, Any]
-) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any], _ToolValidators]:
     config = copy.deepcopy(dict(config))
     # Callers may pass any iterable (e.g. the one-shot iterator pydantic yields
     # for OpenAI ``Iterable[...]`` fields); it is enumerated and serialized below.
@@ -71,12 +85,23 @@ def prepare_forced_tools(
     selected = _select_forced_tools(tools, choice)
 
     variants = []
+    validators: _ToolValidators = {}
     for tool in selected:
         function = tool["function"]
-        # ``parameters`` is optional; omitting it means no arguments.
-        schema = function.get("parameters") or {"type": "object"}
-        if schema.get("type", "object") != "object":
+        name = function["name"]
+        if name in validators:
+            raise ValueError(f"Forced tool names must be unique: {name!r}")
+        schema = function.get("parameters")
+        # Omitting the parameter schema declares a function with no arguments.
+        if schema is None:
+            schema = {"type": "object", "additionalProperties": False}
+        if not isinstance(schema, dict) or schema.get("type", "object") != "object":
             raise ValueError("Tool parameter schemas must describe objects")
+        validators[name] = (
+            _strict_tool_validator(name, schema)
+            if function.get("strict") is True
+            else None
+        )
         # Constrain only the call envelope. Grammar backends such as llguidance
         # emit object properties in declaration order and reject an extra key
         # that equals a declared name, so a parameter schema here corrupts or
@@ -87,7 +112,7 @@ def prepare_forced_tools(
             {
                 "type": "object",
                 "properties": {
-                    "name": {"const": function["name"]},
+                    "name": {"const": name},
                     "arguments": {"type": "object"},
                 },
                 "required": ["name", "arguments"],
@@ -119,10 +144,33 @@ def prepare_forced_tools(
             messages[0]["content"] += "\n" + instruction
     else:
         messages.insert(0, {"role": "system", "content": instruction})
-    return messages, config
+    return messages, config, validators
 
 
-def convert_forced_completion(completion: _CompletionT) -> _CompletionT:
+def _strict_tool_validator(name: str, schema: Dict[str, Any]) -> "Validator":
+    from jsonschema import Draft202012Validator
+    from jsonschema.exceptions import SchemaError
+    from jsonschema.validators import validator_for
+    from referencing import Registry
+
+    validator_cls = (
+        validator_for(schema, default=None)
+        if "$schema" in schema
+        else Draft202012Validator
+    )
+    if validator_cls is None:
+        raise ValueError(f"Unsupported strict tool schema dialect for {name!r}")
+    try:
+        validator_cls.check_schema(schema)
+    except SchemaError:
+        raise ValueError(f"Invalid strict tool parameter schema for {name!r}") from None
+    # Resolve local references without retrieving external schemas.
+    return validator_cls(schema, registry=Registry())
+
+
+def convert_forced_completion(
+    completion: _CompletionT, validators: _ToolValidators
+) -> _CompletionT:
     for choice in completion["choices"]:
         if choice.get("finish_reason") == "length":
             # Truncated arguments cannot be executed as a tool call.
@@ -146,13 +194,31 @@ def convert_forced_completion(completion: _CompletionT) -> _CompletionT:
                 raise RuntimeError(
                     "Constrained tool generation returned invalid arguments"
                 )
+            name = call["name"]
+            arguments = call["arguments"]
+            if name not in validators:
+                raise RuntimeError(
+                    "Constrained tool generation returned an undeclared tool"
+                )
+            validator = validators[name]
+            if validator is not None:
+                try:
+                    valid = validator.is_valid(arguments)
+                except Unresolvable:
+                    raise StrictToolArgumentsError(
+                        f"Could not resolve a reference in the strict schema for {name!r}"
+                    ) from None
+                if not valid:
+                    raise StrictToolArgumentsError(
+                        StrictToolArgumentsError.client_message
+                    )
             converted.append(
                 {
                     "id": f"call_{uuid.uuid4().hex}",
                     "type": "function",
                     "function": {
-                        "name": call["name"],
-                        "arguments": json.dumps(call["arguments"], ensure_ascii=False),
+                        "name": name,
+                        "arguments": json.dumps(arguments, ensure_ascii=False),
                     },
                 }
             )

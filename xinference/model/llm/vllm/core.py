@@ -954,10 +954,10 @@ class VLLMModel(WeightCachedModel, LLM):
         anthropic = config.pop("_anthropic_request", False)
         if is_forced_tool_choice(config):
             if anthropic:
-                messages, config = prepare_forced_tools(messages, config)
+                messages, config, _ = prepare_forced_tools(messages, config)
             elif self._deepseek_v41_forces_tools(config):
                 config = self._prepare_openai_forced_tool_config(config)
-                messages, config = prepare_forced_tools(messages, config)
+                messages, config, _ = prepare_forced_tools(messages, config)
             else:
                 validate_forced_tool_choice(config)
         config = config or {}
@@ -1258,12 +1258,12 @@ class VLLMModel(WeightCachedModel, LLM):
             **config,
             "chat_template_kwargs": {**context, "reasoning_content": True},
         }
-        messages, config = prepare_forced_tools(messages, config)
+        messages, config, validators = prepare_forced_tools(messages, config)
         if anthropic:
             config["_anthropic_request"] = True
         config["stream"] = False
         completion = await self.async_chat(messages, config, request_id=request_id)  # type: ignore[attr-defined]
-        completion = convert_forced_completion(completion)
+        completion = convert_forced_completion(completion, validators)
         if self.reasoning_parser and not expose_reasoning:
             for choice in completion["choices"]:
                 choice["message"].pop("reasoning_content", None)

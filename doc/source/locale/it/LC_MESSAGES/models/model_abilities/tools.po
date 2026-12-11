@@ -234,3 +234,7 @@ msgstr "Con DeepSeek V4.1 Flash e Flash 1017 su vLLM, usa ``tool_choice=\"requir
 
 msgid "A forced tool call constrains only the function name and requires the arguments to be a JSON object. The parameter schema reaches the model through the prompt, as with ``tool_choice=\"auto\"``, but does not constrain decoding, so arguments keep their declared names in any order."
 msgstr "Una chiamata forzata a uno strumento vincola solo il nome della funzione e richiede che gli argomenti siano un oggetto JSON. Lo schema dei parametri raggiunge il modello tramite il prompt, come con ``tool_choice=\"auto\"``, ma non vincola la decodifica, quindi gli argomenti mantengono i nomi dichiarati in qualsiasi ordine."
+
+#: models/model_abilities/tools.rst:70
+msgid "For forced tools declared with ``strict: true``, Xinference validates the complete arguments against the tool's parameter schema before returning them. If validation fails, the request returns an error."
+msgstr "Per le chiamate forzate a strumenti dichiarati con ``strict: true``, Xinference convalida gli argomenti completi rispetto allo schema dei parametri dello strumento prima di restituirli. Se la convalida non riesce, la richiesta restituisce un errore."

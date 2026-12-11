@@ -553,3 +553,7 @@ msgstr ""
 "límite explícito, los despliegues P/D conservan el límite prudente de dos "
 "elementos por modalidad admitida; los límites explícitos se combinan usando "
 "el mínimo por modalidad comunicado por las réplicas de decodificación."
+
+#: user_guide/anthropic.rst:193
+msgid "For forced tools declared with ``strict: true``, Xinference validates the complete arguments against the tool's parameter schema before returning them. If validation fails, the request returns an error."
+msgstr "En las llamadas forzadas a herramientas declaradas con ``strict: true``, Xinference valida los argumentos completos con el esquema de parámetros de la herramienta antes de devolverlos. Si la validación falla, la solicitud devuelve un error."

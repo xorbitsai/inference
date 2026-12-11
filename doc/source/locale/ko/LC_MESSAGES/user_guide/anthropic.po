@@ -474,3 +474,7 @@ msgstr ""
 "않습니다. P/D 사전 검사는 대표 디코드 복제본에서 요청을 계속 검증하지만 해당 복제본의 동적 토큰 예산은 사용하지 않습니다. 명시적인"
 " 제한이 없으면 P/D 배포는 지원되는 모달리티별로 최대 2개 항목이라는 보수적인 제한을 유지합니다. 명시적인 제한은 디코드 복제본이 "
 "보고한 모달리티별 최솟값을 사용하여 통합합니다."
+
+#: user_guide/anthropic.rst:193
+msgid "For forced tools declared with ``strict: true``, Xinference validates the complete arguments against the tool's parameter schema before returning them. If validation fails, the request returns an error."
+msgstr "강제로 호출하는 도구의 정의에 ``strict: true`` 설정이 있으면, Xinference는 반환하기 전에 완성된 인수를 도구의 매개변수 스키마에 따라 검증합니다. 검증에 실패하면 요청은 오류를 반환합니다."

@@ -1359,7 +1359,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         config = copy.deepcopy(config or {})
         messages = copy.deepcopy(messages)
         if is_forced_tool_choice(config):
-            messages, config = prepare_forced_tools(messages, config)
+            messages, config, _ = prepare_forced_tools(messages, config)
         prepare = getattr(self, "_prepare_chat_inputs", None)
         tokenizer = self._get_tokenizer()
         if prepare is None or tokenizer is None:
@@ -1441,11 +1441,11 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
             **config,
             "chat_template_kwargs": {**context, "reasoning_content": True},
         }
-        messages, config = prepare_forced_tools(messages, config)
+        messages, config, validators = prepare_forced_tools(messages, config)
         config["_anthropic_request"] = True
         config["stream"] = False
         completion = await self.async_chat(messages, config, request_id=request_id)
-        completion = convert_forced_completion(completion)
+        completion = convert_forced_completion(completion, validators)
         if self.reasoning_parser and not expose_reasoning:
             for choice in completion["choices"]:
                 choice["message"].pop("reasoning_content", None)

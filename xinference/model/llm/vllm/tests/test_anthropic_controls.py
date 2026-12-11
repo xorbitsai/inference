@@ -10,6 +10,7 @@ import jsonschema
 import pytest
 
 from ...tool_controls import (
+    StrictToolArgumentsError,
     convert_forced_completion,
     prepare_forced_tools,
     single_tool_stream,
@@ -224,7 +225,7 @@ def test_forced_named_tool_schema_restricts_name_arguments_and_count():
     }
     original = copy.deepcopy(config)
     messages = [{"role": "user", "content": "Delete the file"}]
-    prepared, generated = prepare_forced_tools(messages, config)
+    prepared, generated, _ = prepare_forced_tools(messages, config)
     schema = generated["response_format"]["json_schema"]["schema"]
     valid = [{"name": "Read", "arguments": {"file_path": "/tmp/a"}}]
     jsonschema.validate(valid, schema)
@@ -249,7 +250,7 @@ def test_forced_named_tool_schema_restricts_name_arguments_and_count():
 def test_forced_tools_accept_one_shot_tool_iterables(choice):
     # pydantic yields OpenAI ``Iterable[...]`` tools as a list_iterator; it used
     # to be exhausted by enumerate() before json.dumps() raised TypeError.
-    prepared, generated = prepare_forced_tools(
+    prepared, generated, _ = prepare_forced_tools(
         [], {"tools": iter(tools()), "tool_choice": choice}
     )
     expected = tools() if choice == "required" else tools()[:1]
@@ -288,7 +289,7 @@ def test_native_forced_choice_validation_keeps_tools_for_rendering(choice):
 
 
 def test_required_choice_preserves_alternatives_and_rejects_unknown_names():
-    _, generated = prepare_forced_tools(
+    _, generated, _ = prepare_forced_tools(
         [], {"tools": tools(), "tool_choice": "required"}
     )
     schema = generated["response_format"]["json_schema"]["schema"]
@@ -327,7 +328,7 @@ def test_forced_tool_arguments_keep_names_in_any_order(additional):
             "function": {"name": "create_item", "parameters": parameters},
         }
     ]
-    prepared, generated = prepare_forced_tools(
+    prepared, generated, _ = prepare_forced_tools(
         [], {"tools": declared, "tool_choice": "required"}
     )
     schema = generated["response_format"]["json_schema"]["schema"]
@@ -346,7 +347,7 @@ def test_forced_tool_arguments_keep_names_in_any_order(additional):
 )
 def test_forced_tool_without_parameters_takes_empty_arguments(function):
     # OpenAI allows omitting ``parameters`` for a function with no arguments.
-    _, generated = prepare_forced_tools(
+    _, generated, _ = prepare_forced_tools(
         [],
         {
             "tools": [{"type": "function", "function": function}],
@@ -358,12 +359,47 @@ def test_forced_tool_without_parameters_takes_empty_arguments(function):
 
 
 def test_truncated_arguments_never_become_executable_calls():
-    result = convert_forced_completion(completion('[{"name":', "length"))
+    result = convert_forced_completion(completion('[{"name":', "length"), {})
     assert result["choices"][0]["finish_reason"] == "length"
     assert not result["choices"][0]["message"].get("tool_calls")
     assert result["choices"][0]["message"]["content"] is None
     with pytest.raises(RuntimeError, match="invalid JSON"):
-        convert_forced_completion(completion("not JSON"))
+        convert_forced_completion(completion("not JSON"), {})
+
+
+def test_required_tool_calls_use_each_tools_strict_setting():
+    declared = tools()
+    declared[0]["function"]["strict"] = True
+    _, _, validators = prepare_forced_tools(
+        [], {"tools": declared, "tool_choice": "required"}
+    )
+    calls = [
+        {"name": "Delete", "arguments": {"file_path": 1}},
+        {"name": "Read", "arguments": {"file_path": "/tmp/a"}},
+    ]
+    result = convert_forced_completion(completion(json.dumps(calls)), validators)
+    returned = result["choices"][0]["message"]["tool_calls"]
+    assert [json.loads(call["function"]["arguments"]) for call in returned] == [
+        call["arguments"] for call in calls
+    ]
+    calls[1]["arguments"]["file_path"] = 1
+    with pytest.raises(StrictToolArgumentsError):
+        convert_forced_completion(completion(json.dumps(calls)), validators)
+
+
+def test_strict_tool_schema_does_not_retrieve_external_references():
+    declared = tools()[:1]
+    function = declared[0]["function"]
+    function["strict"] = True
+    function["parameters"]["properties"]["file_path"] = {
+        "$ref": "https://example.invalid/schema"
+    }
+    _, _, validators = prepare_forced_tools(
+        [], {"tools": declared, "tool_choice": "required"}
+    )
+    generated = completion('[{"name":"Read","arguments":{"file_path":"/tmp/a"}}]')
+    with pytest.raises(StrictToolArgumentsError, match="Could not resolve"):
+        convert_forced_completion(generated, validators)
 
 
 @pytest.mark.asyncio

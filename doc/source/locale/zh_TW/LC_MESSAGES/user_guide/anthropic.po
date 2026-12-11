@@ -456,3 +456,7 @@ msgstr ""
 "自適應 token 預算目前不適用於 vLLM 預填充/解碼（P/D）部署，因為預先檢查和生成可能使用不同的副本。P/D "
 "預先檢查仍會在一個具代表性的解碼副本上驗證請求，但會捨棄其動態 token 預算。未明確設定上限時，P/D "
 "部署仍採用每種支援的模態最多兩個媒體項目的保守限制；明確設定的上限則依各解碼副本回報的每種模態最小值合併。"
+
+#: user_guide/anthropic.rst:193
+msgid "For forced tools declared with ``strict: true``, Xinference validates the complete arguments against the tool's parameter schema before returning them. If validation fails, the request returns an error."
+msgstr "強制呼叫宣告了 ``strict: true`` 的工具時，Xinference 會在傳回引數之前，依照工具的參數結構描述驗證完整引數。驗證失敗時，請求會傳回錯誤。"

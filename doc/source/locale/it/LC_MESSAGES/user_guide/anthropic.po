@@ -554,3 +554,7 @@ msgstr ""
 "esplicito, le distribuzioni P/D mantengono il limite prudenziale di due "
 "elementi per modalità supportata; i limiti espliciti vengono combinati "
 "utilizzando il minimo per modalità riportato dalle repliche di decodifica."
+
+#: user_guide/anthropic.rst:193
+msgid "For forced tools declared with ``strict: true``, Xinference validates the complete arguments against the tool's parameter schema before returning them. If validation fails, the request returns an error."
+msgstr "Per le chiamate forzate a strumenti dichiarati con ``strict: true``, Xinference convalida gli argomenti completi rispetto allo schema dei parametri dello strumento prima di restituirli. Se la convalida non riesce, la richiesta restituisce un errore."
