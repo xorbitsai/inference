@@ -91,6 +91,7 @@ def _resolve_sentence_transformer_device(model: Any, device: Any) -> Any:
 class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
     replica_autoscaling = "batch"
     _decodes_token_arrays = True
+    _model: Optional["SentenceTransformer"]
 
     def __init__(self, *args, **kwargs) -> None:
         EmbeddingModel.__init__(self, *args, **kwargs)
@@ -142,8 +143,9 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
                 )
 
         self._adapter.load(SentenceTransformer)
-        if hasattr(self._model, "tokenizer"):
-            self._tokenizer = self._model.tokenizer
+        model = self._model
+        if model is not None and hasattr(model, "tokenizer"):
+            self._tokenizer = model.tokenizer
 
     def _prepare_batch_inputs(self, sentences: List[Any], **kwargs: Any) -> List[Any]:
         return self._adapter.prepare_batch_inputs(sentences, **kwargs)

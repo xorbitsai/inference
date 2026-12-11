@@ -100,30 +100,29 @@ class SentenceTransformerAdapter:
             f"but got {type(dimensions)}: {dimensions}"
         )
 
-        self.engine._model = self.load_model(model_cls, torch_dtype, dimensions)
+        model = self.load_model(model_cls, torch_dtype, dimensions)
+        self.engine._model = model
 
         # Our encoding loop needs one padded row per input for token usage,
         # token embeddings and output ordering. Newer sentence-transformers
         # automatically packs FA2 inputs without an attention_mask. Keep its
         # padded layout while preserving the selected attention implementation.
-        for module in self.engine._model.modules():
+        for module in model.modules():
             if hasattr(module, "unpad_inputs"):
                 module.unpad_inputs = False
 
         # The dimension getter includes the configured truncation. Query the
         # untruncated width once, before the model starts serving requests.
-        get_dimension = getattr(self.engine._model, "get_embedding_dimension", None)
+        get_dimension = getattr(model, "get_embedding_dimension", None)
         if get_dimension is None:
-            get_dimension = getattr(
-                self.engine._model, "get_sentence_embedding_dimension", None
-            )
+            get_dimension = getattr(model, "get_sentence_embedding_dimension", None)
         if get_dimension is not None:
-            truncate_dim = self.engine._model.truncate_dim
+            truncate_dim = model.truncate_dim
             try:
-                self.engine._model.truncate_dim = None
+                model.truncate_dim = None
                 native_dimensions = get_dimension()
             finally:
-                self.engine._model.truncate_dim = truncate_dim
+                model.truncate_dim = truncate_dim
             self.engine._native_embedding_dimensions = (
                 native_dimensions or self.engine.model_family.dimensions
             )

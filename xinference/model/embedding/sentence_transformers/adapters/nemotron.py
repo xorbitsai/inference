@@ -75,14 +75,15 @@ class NemotronAdapter(SentenceTransformerAdapter):
         engine._device = engine._device or get_available_device()
         model_kwargs = dict(engine._kwargs.get("model_kwargs", {}))
         model_kwargs.setdefault("dtype", engine._kwargs.get("torch_dtype", "auto"))
-        engine._model = model_cls(
+        model = model_cls(
             engine._model_path, device=engine._device, model_kwargs=model_kwargs
         )
+        engine._model = model
         # Leave pooled vectors raw so the adapter can truncate dimensions
         # and then apply the caller's normalization option.
-        if isinstance(engine._model[-1], Normalize):
-            del engine._model[-1]
-        engine._model.max_seq_length = engine.model_family.max_tokens
+        if isinstance(model[-1], Normalize):
+            del model[-1]
+        model.max_seq_length = engine.model_family.max_tokens
 
     def prepare_encode_kwargs(self, kwargs: Dict[str, Any]) -> None:
         """Keep native request options for validation and normalization in encode."""
@@ -116,7 +117,9 @@ class NemotronAdapter(SentenceTransformerAdapter):
     ) -> None:
         if not options or not any("image" in sample for sample in samples):
             return
-        module = self.engine._model[0]
+        model = self.engine._model
+        assert model is not None
+        module = model[0]
         processor = module.processor
         defaults = module.processing_kwargs or {}
         common = nemotron._normalization_options(
@@ -177,8 +180,9 @@ class NemotronAdapter(SentenceTransformerAdapter):
     def _encode_samples(
         self, samples: List[Dict[str, Any]], prefix: str, **kwargs: Any
     ):
-        model = self.engine._model
-        assert model is not None
+        loaded_model = self.engine._model
+        assert loaded_model is not None
+        model = loaded_model
         vectors: List[torch.Tensor] = []
         counts: List[int] = []
         processing_kwargs = kwargs.get("processing_kwargs")
