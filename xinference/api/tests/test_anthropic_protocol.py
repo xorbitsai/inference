@@ -364,6 +364,7 @@ def test_parse_request_maps_system_stop_tools_and_thinking():
                 {
                     "name": "weather",
                     "description": "Get weather",
+                    "strict": True,
                     "input_schema": {
                         "type": "object",
                         "properties": {"city": {"type": "string"}},
@@ -399,6 +400,7 @@ def test_parse_request_maps_system_stop_tools_and_thinking():
     ]
     assert body["stop"] == ["END"]
     assert body["tools"][0]["function"]["parameters"]["type"] == "object"
+    assert body["tools"][0]["function"]["strict"] is True
     assert body["tool_choice"] == {
         "type": "function",
         "function": {"name": "weather"},

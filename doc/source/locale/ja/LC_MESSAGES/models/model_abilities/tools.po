@@ -208,3 +208,10 @@ msgstr "完全な例を学び、関数呼び出しのプロセスを実演しま
 
 msgid "For DeepSeek V4.1 Flash and Flash 1017 on vLLM, use ``tool_choice=\"required\"`` or select a named function to force a tool call. Xinference turns off thinking for that request when no thinking controls are supplied. A forced tool call with thinking explicitly enabled returns HTTP 400. Streaming returns tool arguments once they are complete. Forced tool choice is unavailable with prefill/decode disaggregation."
 msgstr "vLLM 上の DeepSeek V4.1 Flash および Flash 1017 では、``tool_choice=\"required\"`` を指定するか、関数名を選択するとツール呼び出しを強制できます。思考モードの設定が指定されていない場合、Xinference はそのリクエストで思考モードを無効にします。思考モードを明示的に有効にしてツール呼び出しを強制すると、HTTP 400 が返されます。ストリーミングでは、ツールの引数がそろった時点で返されます。プリフィルとデコードを分離した構成では、ツール呼び出しを強制できません。"
+
+msgid "A forced tool call constrains only the function name and requires the arguments to be a JSON object. The parameter schema reaches the model through the prompt, as with ``tool_choice=\"auto\"``, but does not constrain decoding, so arguments keep their declared names in any order."
+msgstr "ツール呼び出しを強制した場合に制約されるのは関数名だけで、引数は JSON オブジェクトである必要があります。パラメータースキーマは ``tool_choice=\"auto\"`` と同様にプロンプトを通じてモデルに渡されますが、デコードは制約しません。そのため、引数は順序にかかわらず宣言どおりの名前になります。"
+
+#: models/model_abilities/tools.rst:70
+msgid "For forced tools declared with ``strict: true``, Xinference validates the complete arguments against the tool's parameter schema before returning them. If validation fails, the request returns an error."
+msgstr "``strict: true`` を指定したツールを強制的に呼び出す場合、Xinference は引数が揃った時点でツールのパラメータースキーマに照らして検証し、その後に返します。検証に失敗すると、リクエストはエラーを返します。"

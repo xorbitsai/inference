@@ -187,6 +187,9 @@ msgstr ""
 "vLLM、SGLang、MLX は制約付き JSON デコードにより、構造化 "
 "JSON、名前指定および必須のツール選択に対応します。並列ツールを無効にすると、応答ごとのツール呼び出しは最大一つです。強制ツールの引数は完成するまでバッファーされます。"
 
+msgid "A forced tool call constrains only the function name and requires the arguments to be a JSON object. The parameter schema reaches the model through the prompt, as with ``tool_choice=\"auto\"``, but does not constrain decoding, so arguments keep their declared names in any order."
+msgstr "ツール呼び出しを強制した場合に制約されるのは関数名だけで、引数は JSON オブジェクトである必要があります。パラメータースキーマは ``tool_choice=\"auto\"`` と同様にプロンプトを通じてモデルに渡されますが、デコードは制約しません。そのため、引数は順序にかかわらず宣言どおりの名前になります。"
+
 #: user_guide/anthropic.rst:157
 msgid ""
 "Xinference automatically connects its existing reasoning parser to vLLM and "
@@ -476,3 +479,7 @@ msgstr ""
 "のプリフライト検査では引き続き代表のデコードレプリカでリクエストを検証しますが、その動的トークン予算は破棄します。明示的な上限がない場合、P/D "
 "デプロイメントではサポートされるモダリティごとに最大 2 "
 "項目という保守的な制限を維持します。明示的な上限は、デコードレプリカが報告した値のモダリティごとの最小値を採用して統合します。"
+
+#: user_guide/anthropic.rst:193
+msgid "For forced tools declared with ``strict: true``, Xinference validates the complete arguments against the tool's parameter schema before returning them. If validation fails, the request returns an error."
+msgstr "``strict: true`` を指定したツールを強制的に呼び出す場合、Xinference は引数が揃った時点でツールのパラメータースキーマに照らして検証し、その後に返します。検証に失敗すると、リクエストはエラーを返します。"

@@ -62,6 +62,15 @@ with thinking explicitly enabled returns HTTP 400.
 Streaming returns tool arguments once they are complete. Forced tool choice
 is unavailable with prefill/decode disaggregation.
 
+A forced tool call constrains only the function name and requires the
+arguments to be a JSON object. The parameter schema reaches the model
+through the prompt, as with ``tool_choice="auto"``, but does not constrain
+decoding, so arguments keep their declared names in any order.
+
+For forced tools declared with ``strict: true``, Xinference validates the
+complete arguments against the tool's parameter schema before returning
+them. If validation fails, the request returns an error.
+
 Example using OpenAI Client
 ------------------------------
 

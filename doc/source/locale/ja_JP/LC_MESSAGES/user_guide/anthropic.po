@@ -40,3 +40,7 @@ msgstr ""
 "の推論パーサーから取得した境界とネイティブの ``thinking_token_budget`` を使用します。未対応のバージョンや境界の競合では "
 "HTTP 501 を返します。MLX はリクエスト単位のトークン制約で予算を適用します。3つのエンジンはいずれも予算に達すると思考を終了し、全体の "
 "``max_tokens`` 上限内で回答の生成を続けます。"
+
+#: user_guide/anthropic.rst:193
+msgid "For forced tools declared with ``strict: true``, Xinference validates the complete arguments against the tool's parameter schema before returning them. If validation fails, the request returns an error."
+msgstr "``strict: true`` を指定したツールを強制的に呼び出す場合、Xinference は引数が揃った時点でツールのパラメータースキーマに照らして検証し、その後に返します。検証に失敗すると、リクエストはエラーを返します。"

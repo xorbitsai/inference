@@ -179,6 +179,9 @@ msgstr ""
 "vLLM、SGLang 和 MLX 引擎通过约束 JSON 解码支持结构化 "
 "JSON、指定工具和必选工具。禁用并行工具后，每个响应最多返回一个工具调用。强制工具参数会缓冲至完整后再输出。"
 
+msgid "A forced tool call constrains only the function name and requires the arguments to be a JSON object. The parameter schema reaches the model through the prompt, as with ``tool_choice=\"auto\"``, but does not constrain decoding, so arguments keep their declared names in any order."
+msgstr "强制调用工具时，只约束函数名，并要求参数为 JSON 对象。参数 schema 与 ``tool_choice=\"auto\"`` 一样通过提示词提供给模型，但不约束解码，因此无论参数顺序如何，参数名都与声明一致。"
+
 #: user_guide/anthropic.rst:157
 msgid ""
 "Xinference automatically connects its existing reasoning parser to vLLM and "
@@ -453,3 +456,7 @@ msgstr ""
 "自适应 token 预算目前不适用于 vLLM 预填充/解码（P/D）部署，因为预检和生成可能使用不同的副本。P/D "
 "预检仍会在一个有代表性的解码副本上验证请求，但会丢弃其动态 token 预算。未显式设置上限时，P/D "
 "部署仍采用每种受支持的模态最多两个媒体项的保守限制；显式上限则按各解码副本报告的每种模态的最小值合并。"
+
+#: user_guide/anthropic.rst:193
+msgid "For forced tools declared with ``strict: true``, Xinference validates the complete arguments against the tool's parameter schema before returning them. If validation fails, the request returns an error."
+msgstr "强制调用声明了 ``strict: true`` 的工具时，Xinference 会在返回参数之前，按工具的参数 schema 校验完整参数。校验失败时，请求会返回错误。"

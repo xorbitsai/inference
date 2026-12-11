@@ -1122,7 +1122,7 @@ class MLXModel(LLM, ChatModelMixin):
 
             checked = config
             if is_forced_tool_choice(config):
-                _, checked = prepare_forced_tools(messages, config)
+                _, checked, _ = prepare_forced_tools(messages, config)
             if checked.get("response_format"):
                 JSONLogitsProcessor(
                     self._tokenizer, json_schema(checked["response_format"])
@@ -1291,7 +1291,7 @@ class MLXModel(LLM, ChatModelMixin):
         _, controls = self._prepare_chat_controls(generate_config)
         config = copy.deepcopy(dict(controls))
         if is_forced_tool_choice(config):
-            messages, config = prepare_forced_tools(messages, config)
+            messages, config, _ = prepare_forced_tools(messages, config)
         return super().count_tokens(messages, config)
 
     def _set_explicit_cache_boundaries(
@@ -2494,7 +2494,7 @@ class MLXChatModel(MLXModel, ChatModelMixin):
         )
         parallel, generate_config = self._prepare_chat_controls(generate_config)
         if is_forced_tool_choice(generate_config):
-            messages, config = prepare_forced_tools(
+            messages, config, validators = prepare_forced_tools(
                 messages, cast(Dict[str, Any], generate_config)
             )
             config["stream"] = False
@@ -2502,7 +2502,7 @@ class MLXChatModel(MLXModel, ChatModelMixin):
                 messages, cast(MLXGenerateConfig, config), request_id
             )
             assert isinstance(completion, dict)
-            result = convert_forced_completion(completion)
+            result = convert_forced_completion(completion, validators)
             if generate_config.get("stream"):
                 return stream_forced_completion(
                     result,
@@ -3478,7 +3478,7 @@ class MLXVisionModel(MLXModel, ChatModelMixin):
         _, controls = self._prepare_chat_controls(generate_config)
         generate_config = dict(controls)
         if is_forced_tool_choice(generate_config):
-            messages, generate_config = prepare_forced_tools(
+            messages, generate_config, _ = prepare_forced_tools(
                 messages, dict(generate_config)
             )
         inputs, _tools, _context, _config = self._prepare_chat_inputs(
@@ -3498,13 +3498,13 @@ class MLXVisionModel(MLXModel, ChatModelMixin):
         )
         parallel, generate_config = self._prepare_chat_controls(generate_config)
         if is_forced_tool_choice(generate_config):
-            messages, config = prepare_forced_tools(
+            messages, config, validators = prepare_forced_tools(
                 messages, cast(Dict[str, Any], generate_config)
             )
             config["stream"] = False
             completion = self.chat(messages, cast(MLXGenerateConfig, config))
             assert isinstance(completion, dict)
-            result = convert_forced_completion(completion)
+            result = convert_forced_completion(completion, validators)
             if generate_config.get("stream"):
                 return iter_forced_completion(
                     result,
