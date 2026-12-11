@@ -38,6 +38,7 @@ User Guide
 
    benchmarks
    continuous_batching
+   wemm_embedding_omni
    speculative_decoding
    distributed_inference
    Xavier <vllm_enhancement>

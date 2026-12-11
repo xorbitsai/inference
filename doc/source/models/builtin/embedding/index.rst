@@ -124,3 +124,13 @@ The following is a list of built-in embedding models in Xinference:
    wemm-embedding-4b
 
    wemm-embedding-9b
+
+   wemm-embedding-omni-0.9b
+
+   wemm-embedding-omni-35b-a3b
+
+   wemm-embedding-omni-3b
+
+   wemm-embedding-omni-5b
+
+   wemm-embedding-omni-9b

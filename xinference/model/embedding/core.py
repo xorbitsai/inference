@@ -100,13 +100,20 @@ def get_embedding_model_descriptions():
     return copy.deepcopy(EMBEDDING_MODEL_DESCRIPTIONS)
 
 
-class TransformersEmbeddingSpecV1(BaseModel):
-    model_format: Literal["pytorch"]
+class _TransformersEmbeddingSpec(BaseModel):
     model_hub: str = "huggingface"
     model_id: Optional[str]
     model_uri: Optional[str]
     model_revision: Optional[str]
     quantization: str
+
+
+class TransformersEmbeddingSpecV1(_TransformersEmbeddingSpec):
+    model_format: Literal["pytorch"]
+
+
+class FP8EmbeddingSpecV1(_TransformersEmbeddingSpec):
+    model_format: Literal["fp8"]
 
 
 class LlamaCppEmbeddingSpecV1(BaseModel):
@@ -120,10 +127,11 @@ class LlamaCppEmbeddingSpecV1(BaseModel):
     model_file_name_split_template: Optional[str]
     quantization_parts: Optional[Dict[str, List[str]]]
     multimodal_projector: Optional[str] = None
+    auxiliary_files: Optional[List[str]] = None
 
 
 EmbeddingSpecV1 = Annotated[
-    Union[TransformersEmbeddingSpecV1, LlamaCppEmbeddingSpecV1],
+    Union[TransformersEmbeddingSpecV1, FP8EmbeddingSpecV1, LlamaCppEmbeddingSpecV1],
     Field(discriminator="model_format"),
 ]
 
@@ -784,13 +792,20 @@ def create_embedding_model_instance(
     **kwargs,
 ) -> EmbeddingModel:
     from .cache_manager import EmbeddingCacheManager
+    from .wemm_omni import is_wemm_omni_model
 
     enable_virtual_env = kwargs.pop("enable_virtual_env", None)
     model_family = match_embedding(model_name, model_format, quantization, download_hub)
 
+    spec = model_family.model_specs[0]
+    is_wemm_omni = is_wemm_omni_model(model_name)
+    if is_wemm_omni:
+        model_format = spec.model_format
+        quantization = spec.quantization
+
     if model_engine is None:
-        if model_family.model_specs[0].model_format == "ggufv2":
-            model_engine = "llama.cpp"
+        if spec.model_format == "ggufv2":
+            model_engine = "wemm_gguf" if is_wemm_omni else "llama.cpp"
         elif model_name == "Ovis-Omni-Embedding-3B":
             model_engine = "transformers"
         else:
@@ -820,6 +835,13 @@ def create_embedding_model_instance(
             model_name,
             model_format,
             quantization,
+        )
+    if (
+        is_wemm_omni
+        and embedding_cls.match_json(model_family, spec, spec.quantization) is not True
+    ):
+        raise ValueError(
+            f"Model {model_name} cannot be run on engine {model_engine} with format {spec.model_format}."
         )
     # Cache only after the engine is accepted: an invalid engine must not
     # download the model before it is rejected.

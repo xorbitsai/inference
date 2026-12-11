@@ -1,0 +1,74 @@
+# Copyright (C) 2026, XINFERENCE HOLDINGS PTE. LTD.
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference \n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-11 17:17+0800\n"
+"PO-Revision-Date: 2026-12-11 17:17+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language: fr\n"
+"Language-Team: fr\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.18.0\n"
+
+#: ../source/models/builtin/embedding/wemm-embedding-omni-3b.rst:5
+msgid "WeMM-Embedding-Omni-3B"
+msgstr "WeMM-Embedding-Omni-3B"
+
+#: ../source/models/builtin/embedding/wemm-embedding-omni-3b.rst:7
+msgid "**Model Name:** WeMM-Embedding-Omni-3B"
+msgstr "**Nom du modèle:** WeMM-Embedding-Omni-3B"
+
+#: ../source/models/builtin/embedding/wemm-embedding-omni-3b.rst:8
+msgid "**Languages:** multilingual"
+msgstr "**Langues:** multilingue"
+
+#: ../source/models/builtin/embedding/wemm-embedding-omni-3b.rst:9
+msgid "**Abilities:** embed"
+msgstr "**Fonctionnalités:** embed"
+
+#: ../source/models/builtin/embedding/wemm-embedding-omni-3b.rst:12
+msgid "Specifications"
+msgstr "Spécifications"
+
+#: ../source/models/builtin/embedding/wemm-embedding-omni-3b.rst:14
+msgid "**Dimensions:** 2048"
+msgstr "**Dimensions:** 2048"
+
+#: ../source/models/builtin/embedding/wemm-embedding-omni-3b.rst:15
+msgid "**Max Tokens:** 32768"
+msgstr "**Nombre maximal de jetons:** 32768"
+
+#: ../source/models/builtin/embedding/wemm-embedding-omni-3b.rst:16
+msgid "**Model ID:** tencent/WeMM-Embedding-Omni-3B"
+msgstr "**Identifiant du modèle:** tencent/WeMM-Embedding-Omni-3B"
+
+#: ../source/models/builtin/embedding/wemm-embedding-omni-3b.rst:17
+msgid "**Model Hubs**: `Hugging Face <https://huggingface.co/tencent/WeMM-Embedding-Omni-3B>`__"
+msgstr ""
+"**Dépôts du modèle**: `Hugging Face <https://huggingface.co/tencent/WeMM-Embedding-"
+"Omni-3B>`__"
+
+#: ../source/models/builtin/embedding/wemm-embedding-omni-3b.rst:19
+msgid "Execute the following command to launch the model::"
+msgstr "Exécutez la commande suivante pour lancer le modèle ::"
+
+#: ../source/models/builtin/embedding/wemm-embedding-omni-3b.rst:23
+msgid "**FP8:** `Hugging Face <https://huggingface.co/tencent/WeMM-Embedding-Omni-3B-FP8>`__"
+msgstr "**FP8:** `Hugging Face <https://huggingface.co/tencent/WeMM-Embedding-Omni-3B-FP8>`__"
+
+#: ../source/models/builtin/embedding/wemm-embedding-omni-3b.rst:24
+msgid "**GGUF:** `Hugging Face <https://huggingface.co/tencent/WeMM-Embedding-Omni-3B-GGUF>`__"
+msgstr "**GGUF:** `Hugging Face <https://huggingface.co/tencent/WeMM-Embedding-Omni-3B-GGUF>`__"
+
+#: ../source/models/builtin/embedding/wemm-embedding-omni-3b.rst:26
+msgid ""
+"See :ref:`wemm_embedding_omni` for FP8 and GGUF setup, audio and video inputs, and "
+"Matryoshka dimensions."
+msgstr ""
+"Consultez :ref:`wemm_embedding_omni` pour la configuration de FP8 et de GGUF, les "
+"entrées audio et vidéo et les dimensions Matryoshka."

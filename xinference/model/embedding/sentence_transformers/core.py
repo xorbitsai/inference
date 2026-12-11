@@ -147,6 +147,9 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
         if model is not None and hasattr(model, "tokenizer"):
             self._tokenizer = model.tokenizer
 
+    def stop(self) -> None:
+        self._adapter.stop()
+
     def _prepare_batch_inputs(self, sentences: List[Any], **kwargs: Any) -> List[Any]:
         return self._adapter.prepare_batch_inputs(sentences, **kwargs)
 

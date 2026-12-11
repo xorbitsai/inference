@@ -67,7 +67,13 @@ The Transformers and Sentence Transformers engines require Transformers 5.20.0
 or later and a matching PyTorch and torchvision pair (PyTorch 2.8 and
 torchvision 0.23 or later). The vLLM environment uses
 vLLM 0.32.0 or later with ``transformers>=5.17.0,<5.20.0``; use a separate
-environment from the Transformers and Sentence Transformers engines.{% endif %}{% elif model_name.startswith('OpenEmbed-') %} --model-engine sentence_transformers
+environment from the Transformers and Sentence Transformers engines.{% endif %}{% elif model_name.startswith('WeMM-Embedding-Omni-') %} --model-engine sentence_transformers --model-format pytorch --quantization none
+
+- **FP8:** `Hugging Face <https://huggingface.co/tencent/{{ model_name }}-FP8>`__
+- **GGUF:** `Hugging Face <https://huggingface.co/tencent/{{ model_name }}-GGUF>`__
+
+See :ref:`wemm_embedding_omni` for FP8 and GGUF setup, audio and video inputs, and Matryoshka dimensions.
+{% elif model_name.startswith('OpenEmbed-') %} --model-engine sentence_transformers
 
 Multimodal embeddings
 ^^^^^^^^^^^^^^^^^^^^^

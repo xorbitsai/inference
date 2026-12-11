@@ -1,0 +1,87 @@
+[
+  {
+    "version": 2,
+    "model_name": "WeMM-Embedding-Omni-3B",
+    "dimensions": 2048,
+    "max_tokens": 32768,
+    "model_ability": [
+      "embed_vision",
+      "embed_video",
+      "embed_audio"
+    ],
+    "language": [
+      "multilingual"
+    ],
+    "model_specs": [
+      {
+        "model_format": "pytorch",
+        "model_src": {
+          "huggingface": {
+            "model_id": "tencent/WeMM-Embedding-Omni-3B",
+            "model_revision": "main",
+            "quantizations": [
+              "none"
+            ]
+          }
+        }
+      },
+      {
+        "model_format": "fp8",
+        "model_src": {
+          "huggingface": {
+            "model_id": "tencent/WeMM-Embedding-Omni-3B-FP8",
+            "model_revision": "main",
+            "quantizations": [
+              "fp8"
+            ]
+          }
+        }
+      },
+      {
+        "model_format": "ggufv2",
+        "model_src": {
+          "huggingface": {
+            "model_id": "tencent/WeMM-Embedding-Omni-3B-GGUF",
+            "model_revision": "main",
+            "quantizations": [
+              "Q6_K",
+              "Q4_K_M",
+              "Q8_0"
+            ],
+            "model_file_name_template": "language-{quantization}.gguf",
+            "auxiliary_files": [
+              "chat_template.jinja",
+              "config.json",
+              "configuration_qwen3_5.py",
+              "frontend.safetensors",
+              "h5_modeling_bert.py",
+              "h5_modeling_whisper.py",
+              "modeling_qwen3_5.py",
+              "preprocessor_config.json",
+              "processor_config.json",
+              "tokenizer.json",
+              "tokenizer_config.json",
+              "video_preprocessor_config.json"
+            ]
+          }
+        }
+      }
+    ],
+    "virtualenv": {
+      "packages": [
+        "transformers==5.11.0",
+        "accelerate>=1.13,<2",
+        "qwen-vl-utils==0.0.14",
+        "soundfile==0.13.1",
+        "av==13.1.0",
+        "#system_torch#",
+        "#system_torchvision#",
+        "#system_torchaudio#",
+        "sentence-transformers==5.7.0 ; #engine# == \"sentence_transformers\"",
+        "gguf==0.19.0 ; #engine# == \"wemm_gguf\""
+      ]
+    },
+    "featured": false,
+    "updated_at": 1796688000
+  }
+]

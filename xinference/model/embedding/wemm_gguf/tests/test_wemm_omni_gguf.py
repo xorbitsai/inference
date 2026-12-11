@@ -1,0 +1,205 @@
+# Copyright 2022-2026 Xinference Holdings Pte. Ltd
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# CI: linux
+
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+import torch
+
+from .....core.exceptions import InvalidModelRequestError
+from ...core import EmbeddingModelFamilyV2
+from .. import core
+
+
+@pytest.fixture
+def setup_model(tmp_path, monkeypatch):
+    model_path = tmp_path / "model"
+    model_path.mkdir()
+    (model_path / "config.json").write_text(
+        '{"embedding_dimension": 2560, "model_type": "qwen3_5"}', encoding="utf-8"
+    )
+    language = model_path / "language-Q8_0.gguf"
+    language.touch()
+    runner = tmp_path / "wemm-gguf-embed"
+    runner.touch()
+    runner.chmod(0o755)
+    profile = SimpleNamespace(output_dimension=2560, mrl_dimensions=(64, 1024, 2560))
+
+    runtime = Mock()
+    runtime.return_value.profile = profile
+    monkeypatch.setenv("XINFERENCE_WEMM_GGUF_SOURCE", str(tmp_path))
+    monkeypatch.setenv("XINFERENCE_WEMM_GGUF_RUNNER", str(runner))
+    monkeypatch.setattr(core.WeMMOmniGGUFEmbeddingModel, "check_lib", lambda _: True)
+    monkeypatch.setattr(core, "select_device", lambda device: device)
+    monkeypatch.setattr(
+        core,
+        "_load_runtime",
+        lambda source: (runtime, SimpleNamespace(from_config=lambda config: profile)),
+    )
+
+    family = EmbeddingModelFamilyV2(
+        version=2,
+        model_name="WeMM-Embedding-Omni-5B",
+        dimensions=2560,
+        max_tokens=8192,
+        language=["en", "zh"],
+        is_builtin=True,
+        model_specs=[
+            {
+                "model_format": "ggufv2",
+                "quantization": "Q8_0",
+                "model_file_name_template": "language-{quantization}.gguf",
+            }
+        ],
+    )
+    model = core.WeMMOmniGGUFEmbeddingModel(
+        "replica-0", str(model_path), family, device="cuda", gpu_layers=999
+    )
+    return SimpleNamespace(
+        model=model,
+        model_path=model_path,
+        runner=runner,
+        language=language,
+        runtime=runtime,
+    )
+
+
+def test_load_selects_registered_language_and_releases_worker(setup_model):
+    model = setup_model.model
+    model.load()
+    setup_model.runtime.assert_called_once_with(
+        setup_model.model_path,
+        setup_model.runner,
+        device="cuda",
+        weight_format="Q8_0",
+        gpu_layers=999,
+    )
+    assert model._tokenizer is setup_model.runtime.return_value.processor.tokenizer
+    model.stop()
+    model.stop()
+    setup_model.runtime.return_value.close.assert_called_once()
+
+
+def test_load_requires_exact_quantization_file(setup_model):
+    setup_model.language.rename(setup_model.model_path / "language-Q6_K.gguf")
+    with pytest.raises(FileNotFoundError, match="language-Q8_0.gguf"):
+        setup_model.model.load()
+    setup_model.runtime.assert_not_called()
+
+
+def test_load_rejects_mismatched_checkpoint_family(setup_model):
+    (setup_model.model_path / "config.json").write_text(
+        '{"embedding_dimension": 2560, "model_type": "qwen3_5_moe"}',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="requires checkpoint model_type"):
+        setup_model.model.load()
+    setup_model.runtime.assert_not_called()
+
+
+@pytest.mark.parametrize("launch_fails", [False, True])
+def test_staged_checkpoint_lifetime(setup_model, tmp_path, launch_fails):
+    code = tmp_path / "blob"
+    code.write_text("# checkpoint code", encoding="utf-8")
+    (setup_model.model_path / "modeling.py").symlink_to(code)
+    model = setup_model.model
+    runtime = setup_model.runtime
+    if launch_fails:
+        runtime.side_effect = RuntimeError("worker failed")
+        with pytest.raises(RuntimeError, match="worker failed"):
+            model.load()
+        (checkpoint_path, _) = runtime.call_args.args
+        assert not checkpoint_path.exists()
+    else:
+        model.load()
+        (checkpoint_path, _) = runtime.call_args.args
+        assert not (checkpoint_path / "modeling.py").is_symlink()
+        assert (checkpoint_path / "modeling.py").read_text() == "# checkpoint code"
+        assert (checkpoint_path / setup_model.language.name).is_symlink()
+        model.stop()
+        assert not checkpoint_path.exists()
+
+
+def test_native_pooling_dimension_and_token_counts_keep_input_order(setup_model):
+    model = setup_model.model
+    model.load()
+    runtime_model = setup_model.runtime.return_value
+    inputs = [
+        {"input_ids": SimpleNamespace(shape=(1, 5))},
+        {"input_ids": SimpleNamespace(shape=(1, 3))},
+    ]
+    runtime_model.processor.prepare.side_effect = inputs
+    vectors = [[1.0] + [0.0] * 63, [0.0, 1.0] + [0.0] * 62]
+    runtime_model.encode_prepared.side_effect = [
+        torch.tensor([[value * 0.99609375 for value in vector]], dtype=torch.bfloat16)
+        for vector in vectors
+    ]
+
+    result = model._create_embedding(["first", "next"], dimensions=64, model_uid="omni")
+
+    assert result["model"] == "omni"
+    assert result["model_replica"] == "replica-0"
+    assert [item["index"] for item in result["data"]] == [0, 1]
+    assert [item["embedding"] for item in result["data"]] == vectors
+    assert result["usage"] == {"prompt_tokens": 8, "total_tokens": 8}
+    assert [
+        call.args[0]["conversations"][0]["value"]
+        for call in runtime_model.processor.prepare.call_args_list
+    ] == ["first", "next"]
+    assert [
+        (call.args[0], call.kwargs["dim"])
+        for call in runtime_model.encode_prepared.call_args_list
+    ] == [(inputs[0], 64), (inputs[1], 64)]
+    with pytest.raises(InvalidModelRequestError, match="supports dimensions"):
+        model._create_embedding("first", dimensions=32)
+    assert runtime_model.encode_prepared.call_count == 2
+
+
+def test_preserves_explicit_frames_and_original_video_audio(setup_model):
+    model = setup_model.model
+    model.load()
+    runtime_model = setup_model.runtime.return_value
+    prepared = []
+
+    def prepare(sample):
+        (media,) = sample["media"]
+        files = media.get("frames") or [media["path"]]
+        prepared.append(
+            (
+                sample["conversations"][0]["value"],
+                media["type"],
+                [Path(file).read_bytes() for file in files],
+            )
+        )
+        return {"input_ids": SimpleNamespace(shape=(1, 4))}
+
+    runtime_model.processor.prepare.side_effect = prepare
+    runtime_model.encode_prepared.return_value = torch.tensor([[1.0] + [0.0] * 63])
+    result = model._create_embedding(
+        [
+            {"video": ["data:image/png;base64,YQ==", "data:image/png;base64,Yg=="]},
+            {"video": "data:video/mp4;base64,Yw==", "use_audio_in_video": True},
+        ],
+        dimensions=64,
+    )
+
+    assert prepared == [
+        ("<video>", "video", [b"a", b"b"]),
+        ("<video_audio>", "video_audio", [b"c"]),
+    ]
+    assert [item["index"] for item in result["data"]] == [0, 1]

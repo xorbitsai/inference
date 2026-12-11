@@ -19,6 +19,7 @@ from ...embeddinggemma2 import MODEL_NAME as EMBEDDING_GEMMA2_NAME
 from ...openembed import is_openembed_model
 from ...ovis_vl import is_ovis_vl_model
 from ...wemm import is_wemm_model
+from ...wemm_omni import is_wemm_omni_model
 from .base import EngineMatch, SentenceTransformerAdapter
 from .clip import ClipAdapter, JinaClipAdapter
 from .gemma import EmbeddingGemma2Adapter
@@ -29,6 +30,7 @@ from .ovis import OvisVLAdapter
 from .qwen import GTEQwen2Adapter, Qwen3Adapter
 from .qwen3_vl import Qwen3VLAdapter
 from .wemm import WeMMAdapter
+from .wemm_omni import WeMMOmniAdapter
 
 # Keep model selection here so discovery and the loaded engine use the same adapter.
 _ADAPTERS: Tuple[
@@ -43,6 +45,7 @@ _ADAPTERS: Tuple[
     (is_openembed_model, OpenEmbedAdapter),
     (lambda name: name.startswith("Qwen3-VL-Embedding"), Qwen3VLAdapter),
     (is_ovis_vl_model, OvisVLAdapter),
+    (is_wemm_omni_model, WeMMOmniAdapter),
     (is_wemm_model, WeMMAdapter),
     (lambda name: "jina-embeddings-v5-omni" in name.lower(), JinaOmniAdapter),
     (

@@ -1,0 +1,191 @@
+# Copyright 2022-2026 Xinference Holdings Pte. Ltd
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# CI: linux
+
+import base64
+import copy
+from pathlib import Path
+
+import pytest
+
+from ....core.exceptions import InvalidModelRequestError
+from ...llm.media import media_workspace
+from ...utils import generate_model_file_names_with_quantization_parts
+from .. import generate_engine_config_by_model_name
+from ..cache_manager import EmbeddingCacheManager
+from ..core import create_embedding_model_instance
+from ..embed_family import BUILTIN_EMBEDDING_MODELS, match_embedding
+from ..wemm_omni import normalize_wemm_omni_inputs
+
+
+@pytest.mark.parametrize(
+    "size,dimensions",
+    [
+        (size, dim)
+        for size, dim in (
+            ("0.9B", 1024),
+            ("3B", 2048),
+            ("5B", 2560),
+            ("9B", 4096),
+            ("35B-A3B", 2048),
+        )
+    ],
+)
+def test_official_checkpoint_registration(size, dimensions, monkeypatch):
+    monkeypatch.setattr("xinference.constants.XINFERENCE_ENABLE_VIRTUAL_ENV", True)
+    name = f"WeMM-Embedding-Omni-{size}"
+    family = BUILTIN_EMBEDDING_MODELS[name][0]
+    assert family.dimensions == dimensions
+    assert family.max_tokens == 32768
+    assert family.model_ability == ["embed_vision", "embed_video", "embed_audio"]
+    engines = {}
+    generate_engine_config_by_model_name(family, engines)
+    assert {
+        key: {(spec["model_format"], spec["quantization"]) for spec in specs}
+        for key, specs in engines[name].items()
+    } == {
+        "sentence_transformers": {("pytorch", "none"), ("fp8", "fp8")},
+        "wemm_gguf": {("ggufv2", "Q6_K"), ("ggufv2", "Q4_K_M"), ("ggufv2", "Q8_0")},
+    }
+    for model_format, quantization, suffix in (
+        ("pytorch", "none", ""),
+        ("fp8", "fp8", "-FP8"),
+        ("ggufv2", "Q6_K", "-GGUF"),
+    ):
+        matched = match_embedding(name, model_format, quantization, "modelscope")
+        spec = matched.model_specs[0]
+        assert (spec.model_id, spec.model_hub, spec.model_revision) == (
+            f"tencent/{name}{suffix}",
+            "huggingface",
+            "main",
+        )
+
+
+def test_gguf_cache_needs_selected_weights_and_all_companions(tmp_path, monkeypatch):
+    name = "WeMM-Embedding-Omni-5B"
+    family = match_embedding(name, "ggufv2", "q8_0")
+    spec = family.model_specs[0]
+    files, language, split = generate_model_file_names_with_quantization_parts(spec)
+    assert not split
+    assert language == "language-Q8_0.gguf"
+    assert {"frontend.safetensors", "config.json", "h5_modeling_whisper.py"} <= set(
+        files
+    )
+    assert "language-Q6_K.gguf" not in files
+
+    monkeypatch.setattr(
+        EmbeddingCacheManager,
+        "get_cache_dir_for_spec",
+        staticmethod(lambda *_: str(tmp_path)),
+    )
+    manager = EmbeddingCacheManager(family)
+    for name in files[:-1]:
+        (tmp_path / name).touch()
+    assert not manager.get_cache_status()
+    (tmp_path / files[-1]).touch()
+    assert manager.get_cache_status()
+
+
+def test_default_gguf_engine_and_quantization():
+    name = "WeMM-Embedding-Omni-5B"
+    from ..wemm_gguf import WeMMOmniGGUFEmbeddingModel
+
+    model = create_embedding_model_instance(
+        "wemm", name, None, "ggufv2", model_path="/tmp/wemm", enable_virtual_env=True
+    )
+    assert isinstance(model, WeMMOmniGGUFEmbeddingModel)
+    assert model.model_family.model_specs[0].quantization == "Q6_K"
+
+
+def test_virtualenv_rejects_wrong_engine_for_format():
+    with pytest.raises(ValueError, match="cannot be run on engine"):
+        create_embedding_model_instance(
+            "wemm",
+            "WeMM-Embedding-Omni-5B",
+            "sentence_transformers",
+            "ggufv2",
+            model_path="/tmp/wemm",
+            enable_virtual_env=True,
+        )
+
+
+def _data(mime, value):
+    return f"data:{mime};base64,{base64.b64encode(value).decode()}"
+
+
+def test_ordered_multimodal_inputs_and_request_scoped_paths():
+    image = _data("image/jpeg", b"image")
+    audio = _data("audio/wav", b"audio")
+    video = _data("video/mp4", b"video")
+    samples = [
+        "plain text",
+        {"image": image},
+        {
+            "content": [
+                {"type": "text", "text": "caption"},
+                {"image_url": {"url": image}},
+            ]
+        },
+        {"audio_url": {"url": audio}},
+        {"video": [image, image]},
+        {"video": video, "use_audio_in_video": True},
+    ]
+    original = copy.deepcopy(samples)
+    with media_workspace() as workspace:
+        parsed = normalize_wemm_omni_inputs(samples, workspace)
+        assert [item["conversations"][0]["value"] for item in parsed] == [
+            "plain text",
+            "<image>",
+            "caption<image>",
+            "<audio>",
+            "<video>",
+            "<video_audio>",
+        ]
+        assert Path(parsed[2]["media"][0]["path"]).read_bytes() == b"image"
+        assert Path(parsed[3]["media"][0]["path"]).read_bytes() == b"audio"
+        assert [Path(x).read_bytes() for x in parsed[4]["media"][0]["frames"]] == [
+            b"image",
+            b"image",
+        ]
+        video_path = Path(parsed[5]["media"][0]["path"])
+        assert video_path.read_bytes() == b"video"
+        assert video_path.parent == Path(workspace)
+    assert not video_path.exists()
+    assert samples == original
+
+
+def test_audio_in_video_rejects_frame_lists():
+    with (
+        media_workspace() as workspace,
+        pytest.raises(
+            InvalidModelRequestError, match="requires the original video file"
+        ),
+    ):
+        normalize_wemm_omni_inputs(
+            {"video": [_data("image/jpeg", b"image")], "use_audio_in_video": True},
+            workspace,
+        )
+
+
+def test_multimodal_inputs_obey_local_media_policy(tmp_path, monkeypatch):
+    sample = {"audio": str(tmp_path / "sound.wav")}
+    monkeypatch.delenv("XINFERENCE_MEDIA_ALLOW_LOCAL_PATH", raising=False)
+    with (
+        media_workspace() as workspace,
+        pytest.raises(
+            InvalidModelRequestError, match="Local file media urls are rejected"
+        ),
+    ):
+        normalize_wemm_omni_inputs(sample, workspace)

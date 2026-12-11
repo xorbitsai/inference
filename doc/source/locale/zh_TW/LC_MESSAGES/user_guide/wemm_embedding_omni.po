@@ -1,0 +1,80 @@
+# Copyright (C) 2026, XINFERENCE HOLDINGS PTE. LTD.
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference \n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-11 17:17+0800\n"
+"PO-Revision-Date: 2026-12-11 17:17+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language: zh_TW\n"
+"Language-Team: zh_TW\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.18.0\n"
+
+#: ../source/user_guide/wemm_embedding_omni.rst:5
+msgid "WeMM-Embedding-Omni"
+msgstr "WeMM-Embedding-Omni"
+
+#: ../source/user_guide/wemm_embedding_omni.rst:7
+msgid ""
+"BF16 and FP8 use Sentence Transformers with ``transformers==5.11.0`` and ``sentence-"
+"transformers==5.7.0``. The dense FP8 checkpoints require a CUDA GPU with FP8 matrix "
+"multiplication. The 35B-A3B FP8 checkpoint stores FP8 weights and uses BF16 "
+"computation. Both 35B-A3B Sentence Transformers formats require CUDA builds of ``flash-"
+"linear-attention==0.5.2`` and ``causal-conv1d==1.7.0``."
+msgstr ""
+"BF16 和 FP8 使用 Sentence Transformers，並依賴 ``transformers==5.11.0`` 和 ``sentence-"
+"transformers==5.7.0``。稠密 FP8 檢查點需要支援 FP8 矩陣乘法的 CUDA GPU。35B-A3B FP8 檢查點以 FP8 儲存權重，以 "
+"BF16 進行運算。35B-A3B 的兩種 Sentence Transformers 格式均需要 CUDA 版 ``flash-linear-"
+"attention==0.5.2`` 和 ``causal-conv1d==1.7.0``。"
+
+#: ../source/user_guide/wemm_embedding_omni.rst:20
+msgid ""
+"GGUF uses Tencent's Python media frontend and its persistent llama.cpp worker. Install "
+"FFmpeg and build the official worker on the Xinference worker host. Set "
+"``XINFERENCE_WEMM_GGUF_SOURCE`` to the trusted source checkout and "
+"``XINFERENCE_WEMM_GGUF_RUNNER`` to the built executable before starting Xinference. The"
+" build below enables CUDA. Omit ``-DGGML_CUDA=ON`` for a CPU build."
+msgstr ""
+"GGUF 使用騰訊的 Python 媒體前端和常駐 llama.cpp 工作程序。在 Xinference Worker 主機安裝 FFmpeg 並編譯官方工作程序。啟動 "
+"Xinference 前，將 ``XINFERENCE_WEMM_GGUF_SOURCE`` 指向可信任的原始碼目錄，並將 "
+"``XINFERENCE_WEMM_GGUF_RUNNER`` 指向編譯後的執行檔。下列命令啟用 CUDA。編譯 CPU 版本時省略 ``-DGGML_CUDA=ON``。"
+
+#: ../source/user_guide/wemm_embedding_omni.rst:38
+msgid ""
+"GGUF supports ``Q6_K`` (default), ``Q4_K_M``, and ``Q8_0``. Xinference downloads the "
+"selected language GGUF and the shared BF16 vision and audio weights."
+msgstr ""
+"GGUF 支援 ``Q6_K``\\ （預設）、``Q4_K_M`` 和 ``Q8_0``。Xinference 下載所選量化的語言 GGUF 與共用的 BF16 "
+"視覺和音訊權重。"
+
+#: ../source/user_guide/wemm_embedding_omni.rst:46
+msgid ""
+"Send inputs to ``POST /v1/embeddings``. Use a list for a batch. The response preserves "
+"input order. Set ``use_audio_in_video`` to ``true`` and pass the original video "
+"container to encode frames and soundtrack together."
+msgstr ""
+"將輸入傳送至 ``POST /v1/embeddings``。使用清單提交批次，回應會保留輸入順序。將 ``use_audio_in_video`` 設為 ``true`` "
+"並傳入原始影片容器，即可一併編碼影格與音軌。"
+
+#: ../source/user_guide/wemm_embedding_omni.rst:65
+msgid ""
+"Media inputs accept HTTP(S) URLs and base64 data URLs. Server-local paths require "
+"``XINFERENCE_MEDIA_ALLOW_LOCAL_PATH=true``."
+msgstr ""
+"媒體輸入支援 HTTP(S) URL 和 Base64 資料 URL。若要使用伺服器本機路徑，請設定 "
+"``XINFERENCE_MEDIA_ALLOW_LOCAL_PATH=true``。"
+
+#: ../source/user_guide/wemm_embedding_omni.rst:68
+msgid ""
+"All engines pool the final ``<embedding>`` token and L2-normalize the output. Leave "
+"``dimensions`` unset for the native size. All models support 64, 128, 256, 512, and "
+"1024 dimensions. The 3B and 35B-A3B also support 2048, the 5B supports 2560, and the 9B"
+" supports 2048 and 4096."
+msgstr ""
+"所有引擎均使用最後的 ``<embedding>`` token 進行池化，並對輸出執行 L2 正規化。省略 ``dimensions`` 時使用原生維度。所有模型均支援 "
+"64、128、256、512 和 1024 維。3B 和 35B-A3B 也支援 2048 維，5B 支援 2560 維，9B 支援 2048 和 4096 維。"
