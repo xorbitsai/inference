@@ -140,8 +140,6 @@ class ImageModelFamilyV2(CacheableModelSpec, ModelInstanceInfoMixin):
                     model_format=getattr(self, "model_format", None),
                     quantization=quantization,
                 )
-            else:
-                version_info["controlnet"] = "zoe-depth"
             return [version_info]
         else:
             res = []

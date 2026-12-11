@@ -3577,9 +3577,30 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         return f"{model_name}-{gen_random_string(8)}"
 
     async def get_model_versions(self, model_type: str, model_name: str) -> List[Dict]:
-        return await call_typed_cache_tracker(
+        versions = await call_typed_cache_tracker(
             self._cache_tracker_ref.get_model_versions, model_name, model_type
         )
+        if model_type.lower() != "image":
+            return versions
+
+        from ..model.image.minimax_h3 import MINIMAX_H3_IMAGE_NAME
+        from ..model.image.utils import OCRIA_MODEL_NAMES
+
+        # MiniMax plain and ControlNet rows can have identical cache IDs.
+        # The old serializer never put the fallback on OCRia rows.
+        if model_name == MINIMAX_H3_IMAGE_NAME or model_name in OCRIA_MODEL_NAMES:
+            return versions
+
+        normalized = []
+        for version in versions:
+            if (
+                version.get("controlnet") == "zoe-depth"
+                and version["model_version"] == model_name
+            ):
+                version = version.copy()
+                del version["controlnet"]
+            normalized.append(version)
+        return normalized
 
     async def get_model_version_count(
         self, model_name: str, model_type: Optional[str] = None
