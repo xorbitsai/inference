@@ -98,7 +98,7 @@ from .download_task_store import (
     RESUMABLE_DOWNLOAD_STATUSES,
     DownloadTaskStore,
 )
-from .exceptions import ModelNotReadyError
+from .exceptions import DrainReplicaChanged, ModelNotReadyError
 from .launch_strategy import IdleFirstLaunchStrategy
 from .lifecycle import finish_before_cancelling
 from .metrics import record_metrics
@@ -342,6 +342,7 @@ class ManualReplicaDrain:
     holds_maintenance: bool = True
     # Xavier replicas share KV caches; peers may read from the target.
     peer_cache: bool = False
+    worker_replica_tokens: Optional[Dict[str, str]] = field(default=None, repr=False)
     # Set before the retirement RPC, whose reply may be lost. An abandoned
     # deletion reconciles only the collective manager of this deployment.
     retirement_manager: Optional[xo.ActorRefType] = field(default=None, repr=False)
@@ -7569,14 +7570,21 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 self._lift_manual_drain_cache_fence(drain)
         self._release_manual_drain_hold(drain)
 
-    async def _check_manual_drain_cache_fence(self, model_uid: str, target) -> None:
+    async def _check_manual_drain_cache_fence(
+        self,
+        model_uid: str,
+        replica_id: int,
+        worker,
+        replicas: Dict[int, xo.ActorRefType],
+    ) -> Dict[str, str]:
         """Refuse a Xavier drain that the running actors cannot complete safely.
 
         A Supervisor or Worker relaunch can retain model actors and model
         services running an earlier release. Such a target replica cannot stop
         peers from reading its KV cache, and such a collective manager cannot
         retire the target's rank, so recovering the survivor later would fail.
-        Check both before any traffic is diverted.
+        The Worker must also support deleting only the confirmed instance.
+        Check these capabilities before diverting traffic.
         """
         manager = getattr(self, "_collective_manager_mapping", {}).get(model_uid)
         try:
@@ -7585,12 +7593,23 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             await manager.get_retired_ranks()
             # Without an owner, this only counts: it never lifts a fence that
             # another drain owns.
-            await target.fence_peer_cache_leases(0)
+            await replicas[replica_id].fence_peer_cache_leases(0)
         except AttributeError as error:
             raise ValueError(
                 "The model runs Xavier actors from a version that cannot drain a "
                 "replica safely; relaunch the model before draining one of its "
                 "replicas"
+            ) from error
+        try:
+            return await worker.get_drain_replica_tokens(
+                {
+                    build_replica_model_uid(model_uid, i): ref
+                    for i, ref in replicas.items()
+                }
+            )
+        except AttributeError as error:
+            raise ValueError(
+                "Upgrade the Worker before draining a replica of this Xavier model"
             ) from error
 
     async def _exclude_drained_xavier_rank(
@@ -7602,8 +7621,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         trying to load them from a rank that no longer exists, and recovering
         the survivor later contacts the destroyed transfer actor.
         """
-        tracker = getattr(self, "_block_tracker_mapping", {}).get(model_uid)
-        if tracker is None or not drain.peer_cache:
+        if not drain.peer_cache:
             return
         # Rank 0 is the tracker; replica ``i`` is Xavier rank ``i + 1``.
         rank = drain.replica_id + 1
@@ -7745,6 +7763,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     self._evict_replica_route(model_uid, replica_id)
                     drain.cleanup_replica_ids.append(replica_id)
             self._invalidate_list_models_debounce_cache()
+        if drain.retirement_manager is not None:
+            # A retained target may still be retired in the collective. Its
+            # new Worker can confirm that it is live after the commit returns.
+            drain.cancel_cleanup_pending = True
         self._finish_manual_replica_drain(drain, "cancelled")
 
     def _set_manual_drain_lease(
@@ -7832,10 +7854,13 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 for i in active_replica_ids
             }
             peer_cache = model_uid in getattr(self, "_block_tracker_mapping", {})
-            if peer_cache:
+            worker_replica_tokens = (
                 await self._check_manual_drain_cache_fence(
-                    model_uid, replicas[replica_id]
+                    model_uid, replica_id, first, replicas
                 )
+                if peer_cache
+                else None
+            )
             if (
                 self._model_uid_to_replica_info.get(model_uid) is not info
                 or tuple(info.active_replica_ids) != active_replica_ids
@@ -7850,7 +7875,13 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             ):
                 raise ValueError("The model topology or Supervisor changed")
             drain = ManualReplicaDrain(
-                request_id, replica_id, info, replicas, first, peer_cache=peer_cache
+                request_id,
+                replica_id,
+                info,
+                replicas,
+                first,
+                peer_cache=peer_cache,
+                worker_replica_tokens=worker_replica_tokens,
             )
             self._manual_replica_drains[model_uid] = drain
             self._set_manual_drain_lease(drain, MANUAL_DRAIN_POLL_LEASE)
@@ -7946,6 +7977,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             # Reconcile before releasing routing and maintenance. A failed
             # cleanup stays retryable with the original drain ID.
             drain.cancel_cleanup_pending = True
+        if drain.cleanup_pending:
             await self._finish_manual_drain_cleanup(model_uid, drain)
         self._finish_manual_replica_drain(drain, "cancelled")
 
@@ -8037,6 +8069,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 # Inside the guard: an interrupted deletion becomes "unknown"
                 # and the same drain ID can retry it.
                 await self._exclude_drained_xavier_rank(model_uid, drain)
+                if drain.status == "cancelled":
+                    await self._cancel_changed_manual_drain(model_uid, drain)
+                    raise ValueError(
+                        "The deployment changed during manual replica deletion"
+                    )
                 if worker_deleted:
                     if (
                         drain.retirement_manager is not None
@@ -8066,6 +8103,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     )
                 if remaining != 1:
                     raise ValueError("The surviving replica could not be confirmed")
+            except DrainReplicaChanged:
+                await self._cancel_changed_manual_drain(model_uid, drain)
+                raise
             except BaseException:
                 if drain.status == "deleting":
                     drain.status = "unknown"
@@ -8135,7 +8175,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
         def stale_target_routed() -> bool:
             return (
-                drain.status == "unknown"
+                (
+                    drain.status == "unknown"
+                    or (drain.status == "cancelled" and drain.cancel_cleanup_pending)
+                )
                 and drain.worker is owner
                 and self._model_uid_to_replica_info.get(model_uid) is topology
                 and drain.replica_id in topology.active_replica_ids
@@ -8243,7 +8286,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         topology = drain.topology if drain is not None else None
         try:
             for worker_ref in worker_refs:
-                await worker_ref.terminate_model(model_uid=replica_model_uid)
+                if drain is not None and drain.worker_replica_tokens is not None:
+                    await worker_ref.terminate_drained_model(
+                        model_uid=replica_model_uid, tokens=drain.worker_replica_tokens
+                    )
+                else:
+                    await worker_ref.terminate_model(model_uid=replica_model_uid)
         except Exception:
             if not suppress_exception:
                 raise
@@ -8260,7 +8308,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     "The deployment changed during manual replica deletion"
                 )
             if target_status is not None:
-                self._finish_manual_replica_drain(drain, "cancelled")
+                await self._cancel_changed_manual_drain(model_uid, drain)
                 raise ValueError(
                     "The deployment changed during manual replica deletion"
                 )

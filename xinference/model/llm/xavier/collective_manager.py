@@ -89,7 +89,9 @@ class CollectiveManager(xo.StatelessActor):
         if missing_peer_rank is not None:
             # Release the lost peer's leases on the restored target too.
             await self.retire_rank(missing_peer_rank)
-        elif restored:
+        elif restored and len(self._rank_to_ref) == 3:
+            # A drain covers two replicas plus rank zero. If the other
+            # replica is still recovering, its registration rebuilds the mesh.
             await self._update_world()
 
     def get_retired_ranks(self) -> Set[int]:

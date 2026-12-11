@@ -1278,7 +1278,7 @@ def counter_launch_args(uid="counter-rep0"):
     )
 
 
-@pytest.mark.parametrize("pause", ["status", "stop"])
+@pytest.mark.parametrize("pause", ["status", "stop", "guarded_stop"])
 @pytest.mark.asyncio
 async def test_admitted_termination_finishes_cleanup_during_handoff(
     tmp_path, monkeypatch, pause
@@ -1289,7 +1289,7 @@ async def test_admitted_termination_finishes_cleanup_during_handoff(
     release = asyncio.Event()
     try:
         worker, authority = make_launch_worker(
-            pool, tmp_path, monkeypatch, cleanup=pause == "stop"
+            pool, tmp_path, monkeypatch, cleanup=pause != "status"
         )
         old, new = authority.owner, session(2)
         await worker.install_controller_session(old.to_dict())
@@ -1306,9 +1306,21 @@ async def test_admitted_termination_finishes_cleanup_during_handoff(
 
         if pause == "status":
             worker._status_guard_ref.update_instance_info = status
-        terminating = asyncio.create_task(
-            worker.terminate_model(uid, **{CONTROL_CONTEXT_KEY: command(old).to_dict()})
-        )
+        context = {CONTROL_CONTEXT_KEY: command(old).to_dict()}
+        if pause == "guarded_stop":
+            worker._model_uid_to_model_status[uid].model_state = "ready"
+            survivor_uid = "counter-rep1"
+            survivor = worker._model_uid_to_model[survivor_uid] = object()
+            worker._model_uid_to_model_status[survivor_uid] = ModelStatus(
+                model_state="ready"
+            )
+            pair = {uid: worker._model_uid_to_model[uid], survivor_uid: survivor}
+            tokens = worker.get_drain_replica_tokens(pair)
+            terminating = asyncio.create_task(
+                worker.terminate_drained_model(uid, tokens, **context)
+            )
+        else:
+            terminating = asyncio.create_task(worker.terminate_model(uid, **context))
         if pause == "status":
             await asyncio.wait_for(entered.wait(), 10)
         else:
