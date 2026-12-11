@@ -14,8 +14,9 @@
 
 """Generic continuous batching for diffusers text-to-image pipelines.
 
-The feature is opt-in per model launch and falls back to the existing serial
-path for anything it cannot safely handle.  See :mod:`.fusion` for the
+The feature is enabled by default for supported pipelines and can be disabled
+with ``enable_image_batching=0``.  It falls back to the existing serial path
+for anything it cannot safely handle.  See :mod:`.fusion` for the
 forward-coalescing mechanism and :mod:`.scheduler` for admission control.
 """
 

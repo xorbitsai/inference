@@ -209,7 +209,8 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
         self._abilities = model_spec.model_ability or []  # type: ignore
         self._kwargs = kwargs
         self._has_bnb_quantization = False
-        # Image continuous batching (opt-in).  The batching keys are popped
+        # Image continuous batching (enabled by default; opt out with
+        # enable_image_batching=0).  The batching keys are popped
         # from ``self._kwargs`` so they never reach ``from_pretrained``.
         self._batching_config = ImageBatchingConfig.from_launch_kwargs(self._kwargs)
         self._batching_scheduler: Optional[Any] = None

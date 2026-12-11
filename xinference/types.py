@@ -67,8 +67,9 @@ class ImageModelBatchingConfig(TypedDict, total=False):
     """Launch-time options for diffusers image continuous batching.
 
     Pass these to ``launch_model`` (they are engine kwargs, not request
-    fields).  Batching is opt-in and disabled by default; requests that cannot
-    be batched safely keep using the serial path.
+    fields).  Batching is enabled by default for supported pipelines; pass
+    ``enable_image_batching=0`` to disable it.  Requests that cannot be
+    batched safely keep using the serial path.
     """
 
     enable_image_batching: bool
