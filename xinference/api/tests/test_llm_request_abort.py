@@ -15,6 +15,7 @@
 
 import asyncio
 import json
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -1367,6 +1368,116 @@ async def test_disconnect_after_stream_completion_does_not_abort(
     model.abort_request.assert_not_awaited()
     model.decrease_serve_count.assert_awaited_once()
     assert closed.is_set() and decrease_completed.is_set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["completion", "chat"])
+async def test_disconnect_during_completed_stream_cleanup_keeps_release(
+    monkeypatch, caplog, kind
+):
+    source, closed, _ = _tracked_stream(wait_after_first=False)
+    response, model, _ = await _create_streaming_response(monkeypatch, kind, source)
+    entered, release, released = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def decrease():
+        entered.set()
+        await release.wait()
+        released.set()
+
+    model.decrease_serve_count.side_effect = decrease
+
+    async def receive():
+        # The client disconnects while the completed stream's release RPC is
+        # still in flight. The disconnect handler cancels the stream task.
+        await entered.wait()
+        asyncio.get_running_loop().call_later(0.05, release.set)
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        pass
+
+    with caplog.at_level(logging.ERROR, logger=restful_api.logger.name):
+        await asyncio.wait_for(
+            response(
+                {"type": "http", "method": "POST", "asgi": {"version": "3.0"}},
+                receive,
+                send,
+            ),
+            timeout=5,
+        )
+
+    model.abort_request.assert_not_awaited()
+    model.decrease_serve_count.assert_awaited_once()
+    assert closed.is_set() and released.is_set()
+    assert "Failed to release serve count" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kind, disconnect_during_send",
+    [
+        ("completion", False),
+        ("chat", False),
+        ("chat", True),
+        ("responses", False),
+    ],
+    ids=["completion", "chat", "chat-during-done-send", "responses"],
+)
+async def test_disconnect_allows_pending_stream_release_to_finish_in_background(
+    monkeypatch, kind, disconnect_during_send
+):
+    monkeypatch.setattr(restful_api, "_STREAM_CLEANUP_WAIT_TIMEOUT", 0.05)
+    source, closed, _ = _tracked_stream(wait_after_first=False)
+    response, model, _ = await _create_streaming_response(monkeypatch, kind, source)
+    sending_done = asyncio.Event()
+    entered, release, released = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    release_task = None
+
+    async def decrease():
+        nonlocal release_task
+        release_task = asyncio.current_task()
+        entered.set()
+        await release.wait()
+        released.set()
+
+    model.decrease_serve_count.side_effect = decrease
+
+    async def receive():
+        await (sending_done if disconnect_during_send else entered).wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        if disconnect_during_send and b"[DONE]" in message.get("body", b""):
+            sending_done.set()
+            await asyncio.Event().wait()
+
+    response_task = asyncio.create_task(
+        response(
+            {"type": "http", "method": "POST", "asgi": {"version": "3.0"}},
+            receive,
+            send,
+        )
+    )
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=3)
+        done, _ = await asyncio.wait([response_task], timeout=1)
+        assert response_task in done, "Disconnected response still waits for release"
+        response_task.result()
+        assert release_task is not None and not release_task.done()
+        assert release_task in restful_api._pending_stream_cleanups
+        assert closed.is_set()
+        assert not released.is_set()
+        model.abort_request.assert_not_awaited()
+        model.decrease_serve_count.assert_awaited_once()
+    finally:
+        release.set()
+        await asyncio.gather(response_task, return_exceptions=True)
+        if release_task is not None:
+            await release_task
+
+    assert released.is_set()
+    assert release_task not in restful_api._pending_stream_cleanups
+    model.decrease_serve_count.assert_awaited_once()
 
 
 @pytest.mark.asyncio
