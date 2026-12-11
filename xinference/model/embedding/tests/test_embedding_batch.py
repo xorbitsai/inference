@@ -466,9 +466,9 @@ def test_mixed_unknown_and_known_input_counts_stay_unknown(counting_model):
 async def test_native_multimodal_item_count_usage_is_request_local(
     counting_model, monkeypatch, model_name
 ):
-    from ..sentence_transformers import core as st_core
+    from ..sentence_transformers.adapters import wemm as wemm_adapter
 
-    monkeypatch.setattr(st_core, "ensure_wemm_video_reader", lambda: None)
+    monkeypatch.setattr(wemm_adapter, "ensure_wemm_video_reader", lambda: None)
     model = _select_model("sentence_transformers", model_name)
 
     def encode(inputs, **kwargs):

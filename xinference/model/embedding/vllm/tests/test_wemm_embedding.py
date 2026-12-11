@@ -83,7 +83,8 @@ def test_wemm_vllm_builds_prompt_and_multimodal_data(monkeypatch, tmp_path):
     model._model = MagicMock()
     model._tokenizer = MagicMock()
     model._tokenizer.apply_chat_template.return_value = "rendered"
-    model._chat_template = "template"
+    model.model_family = SimpleNamespace(model_name="WeMM-Embedding-2B")
+    model._adapter._chat_template = "template"
     pool_params = object()
     input_value = {
         "role": "user",
@@ -95,7 +96,7 @@ def test_wemm_vllm_builds_prompt_and_multimodal_data(monkeypatch, tmp_path):
         ],
     }
 
-    model._embed_wemm(input_value, pool_params)
+    model._adapter.encode(input_value, pool_params)
 
     model._tokenizer.apply_chat_template.assert_called_once_with(
         [input_value],

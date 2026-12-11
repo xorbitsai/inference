@@ -27,7 +27,7 @@ from PIL import Image
 
 from .....core.exceptions import InvalidModelRequestError
 from ....batch import BatchMixin
-from .. import core as core_module
+from ..adapters import openembed as openembed_adapter
 from ..core import SentenceTransformerEmbeddingModel
 
 
@@ -57,7 +57,7 @@ def test_load_uses_official_st_configuration(openembed, monkeypatch):
 
     from .... import utils as model_utils
 
-    monkeypatch.setattr(core_module, "_openembed_version_error", lambda: None)
+    monkeypatch.setattr(openembed_adapter, "_openembed_version_error", lambda: None)
     monkeypatch.setattr(model_utils, "neutralize_broken_torchcodec", lambda: None)
     openembed._model.get_embedding_dimension.return_value = 1024
     openembed.load()

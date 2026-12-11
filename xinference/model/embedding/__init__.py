@@ -201,32 +201,19 @@ def _install(*, restore_custom: bool = True):
                     generate_embedding_description(model_spec)
                 )
 
-    from .embeddinggemma2 import (
-        SentenceTransformerEmbeddingGemma2Model,
-        TransformersEmbeddingGemma2Model,
-    )
+    from .embeddinggemma2 import TransformersEmbeddingGemma2Model
     from .flag.core import FlagEmbeddingModel
     from .llama_cpp.core import XllamaCppEmbeddingModel
     from .llama_cpp.embeddinggemma2 import XllamaCppEmbeddingGemma2Model
-    from .nemotron import (
-        SentenceTransformerNemotronEmbeddingModel,
-        TransformersNemotronEmbeddingModel,
-        VLLMNemotronEmbeddingModel,
-    )
+    from .nemotron import TransformersNemotronEmbeddingModel
     from .sentence_transformers.core import SentenceTransformerEmbeddingModel
     from .transformers.ovis_omni import OvisOmniEmbeddingModel
+    from .vllm.adapters.nemotron import VLLMNemotronEmbeddingModel
     from .vllm.core import VLLMEmbeddingModel
 
     extend_classes_once(
         SENTENCE_TRANSFORMER_CLASSES, [SentenceTransformerEmbeddingModel]
     )
-    # Specific modality-aware adapters take precedence over the generic text path.
-    if SentenceTransformerEmbeddingGemma2Model not in SENTENCE_TRANSFORMER_CLASSES:
-        SENTENCE_TRANSFORMER_CLASSES.insert(0, SentenceTransformerEmbeddingGemma2Model)
-    if SentenceTransformerNemotronEmbeddingModel not in SENTENCE_TRANSFORMER_CLASSES:
-        SENTENCE_TRANSFORMER_CLASSES.insert(
-            0, SentenceTransformerNemotronEmbeddingModel
-        )
     extend_classes_once(FLAG_EMBEDDER_CLASSES, [FlagEmbeddingModel])
     extend_classes_once(VLLM_CLASSES, [VLLMEmbeddingModel])
     if VLLMNemotronEmbeddingModel not in VLLM_CLASSES:

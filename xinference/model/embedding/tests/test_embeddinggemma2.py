@@ -12,6 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# CI: linux
+
+import asyncio
 import copy
 import json
 import sys
@@ -31,11 +34,15 @@ from ..sentence_transformers.core import SentenceTransformerEmbeddingModel
 from ..vllm.core import VLLMEmbeddingModel
 
 
-def _make_model(cls=gemma.SentenceTransformerEmbeddingGemma2Model, **kwargs):
+def _make_model(cls=SentenceTransformerEmbeddingModel, **kwargs):
     family = match_embedding("embeddinggemma-2", "pytorch", "none")
     model = cls("gemma", "/unused", family, **kwargs)
     model._model = MagicMock()
-    model._prompts = {"SearchQuery": "task: search result | query: "}
+    prompts = {"SearchQuery": "task: search result | query: "}
+    if cls is SentenceTransformerEmbeddingModel:
+        model._model.prompts = prompts
+    else:
+        model._prompts = prompts
     model._clean_cache_if_needed = lambda *args: None
     return model
 
@@ -61,13 +68,13 @@ def test_catalog_hubs_and_engine_discovery():
         }
         assert (
             engines["embeddinggemma-2"]["sentence_transformers"][0]["embedding_class"]
-            is gemma.SentenceTransformerEmbeddingGemma2Model
+            is SentenceTransformerEmbeddingModel
         )
         assert (
             SentenceTransformerEmbeddingModel.match_json(
                 family, family.model_specs[0], "none"
             )
-            is not True
+            is True
         )
         unsupported = SimpleNamespace(model_format="ggufv2")
         assert (
@@ -199,6 +206,26 @@ def test_single_and_empty_inputs_have_correct_cardinality():
     model._model.encode.assert_not_called()
 
 
+@pytest.mark.asyncio
+async def test_sentence_transformers_keeps_aggregate_usage_request_local():
+    model = _make_model(batch_interval=0.05, batch_size=2)
+
+    def encode(messages, **kwargs):
+        callback = model._model.register_forward_pre_hook.call_args.args[0]
+        callback(None, ({"attention_mask": torch.ones(len(messages), 5)},))
+        return torch.ones(len(messages), 768)
+
+    model._model.encode.side_effect = encode
+    first, second = await asyncio.gather(
+        model.create_embedding("hello"),
+        model.create_embedding({"image": "image.png"}),
+    )
+    model._model.encode.assert_called_once()
+    assert [item["usage"]["total_tokens"] for item in (first, second)] == [-1, -1]
+    single = await model.create_embedding("hello")
+    assert single["usage"]["total_tokens"] == 5
+
+
 def test_sentence_transformers_removes_token_hook_after_failure():
     model = _make_model()
     model._model.encode.side_effect = RuntimeError("encode failed")
@@ -309,7 +336,7 @@ def test_native_transformers_and_sentence_transformers_agree_on_mixed_batch(tmp_
     results = []
     for cls in (
         gemma.TransformersEmbeddingGemma2Model,
-        gemma.SentenceTransformerEmbeddingGemma2Model,
+        SentenceTransformerEmbeddingModel,
     ):
         model = cls(
             "native", str(tmp_path), match_embedding("embeddinggemma-2"), device="cpu"
@@ -406,7 +433,7 @@ def test_vllm_load_sets_safe_dtype_and_matryoshka(monkeypatch, tmp_path):
     assert kwargs["hf_overrides"]["vision_config"] is None
     assert kwargs["hf_overrides"]["matryoshka_dimensions"] == [128, 256, 512, 768]
     assert "dimensions" not in kwargs
-    assert model._dimensions == 256
+    assert model._adapter._dimensions == 256
 
 
 def test_vllm_preserves_all_modalities_and_pooling_options(monkeypatch):
@@ -415,9 +442,9 @@ def test_vllm_preserves_all_modalities_and_pooling_options(monkeypatch):
     model._model = MagicMock()
     model._tokenizer = MagicMock()
     model._tokenizer.apply_chat_template.return_value = "rendered"
-    model._chat_template = "template"
+    model._adapter._chat_template = "template"
     params = object()
-    model._embed_embeddinggemma2(
+    model._adapter.encode(
         {
             "text": "caption",
             "image": ["a.png", "b.png"],
@@ -437,7 +464,7 @@ def test_vllm_preserves_all_modalities_and_pooling_options(monkeypatch):
     }
     assert model._model.embed.call_args.kwargs["pooling_params"] is params
     model._context_length = 8192
-    model._dimensions = 128
+    model._adapter._dimensions = 128
     _, pool, _ = model._prepare_embedding(
         {"audio": "x.wav"}, normalize_embeddings=False
     )
