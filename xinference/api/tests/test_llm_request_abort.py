@@ -1413,6 +1413,74 @@ async def test_disconnect_during_completed_stream_cleanup_keeps_release(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kind, disconnect_during_send",
+    [
+        ("completion", False),
+        ("chat", False),
+        ("chat", True),
+        ("responses", False),
+    ],
+    ids=["completion", "chat", "chat-during-done-send", "responses"],
+)
+async def test_disconnect_allows_pending_stream_release_to_finish_in_background(
+    monkeypatch, kind, disconnect_during_send
+):
+    monkeypatch.setattr(restful_api, "_STREAM_CLEANUP_WAIT_TIMEOUT", 0.05)
+    source, closed, _ = _tracked_stream(wait_after_first=False)
+    response, model, _ = await _create_streaming_response(monkeypatch, kind, source)
+    sending_done = asyncio.Event()
+    entered, release, released = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    release_task = None
+
+    async def decrease():
+        nonlocal release_task
+        release_task = asyncio.current_task()
+        entered.set()
+        await release.wait()
+        released.set()
+
+    model.decrease_serve_count.side_effect = decrease
+
+    async def receive():
+        await (sending_done if disconnect_during_send else entered).wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        if disconnect_during_send and b"[DONE]" in message.get("body", b""):
+            sending_done.set()
+            await asyncio.Event().wait()
+
+    response_task = asyncio.create_task(
+        response(
+            {"type": "http", "method": "POST", "asgi": {"version": "3.0"}},
+            receive,
+            send,
+        )
+    )
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=3)
+        done, _ = await asyncio.wait([response_task], timeout=1)
+        assert response_task in done, "Disconnected response still waits for release"
+        response_task.result()
+        assert release_task is not None and not release_task.done()
+        assert release_task in restful_api._pending_stream_cleanups
+        assert closed.is_set()
+        assert not released.is_set()
+        model.abort_request.assert_not_awaited()
+        model.decrease_serve_count.assert_awaited_once()
+    finally:
+        release.set()
+        await asyncio.gather(response_task, return_exceptions=True)
+        if release_task is not None:
+            await release_task
+
+    assert released.is_set()
+    assert release_task not in restful_api._pending_stream_cleanups
+    model.decrease_serve_count.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["completion", "chat", "responses"])
 async def test_iterator_close_failure_still_releases_serve_count(monkeypatch, kind):
     close_attempted = asyncio.Event()

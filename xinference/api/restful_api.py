@@ -332,6 +332,10 @@ def _parse_llm_request(schema, raw_body: dict):
         ) from exc
 
 
+_STREAM_CLEANUP_WAIT_TIMEOUT = 1.0
+_pending_stream_cleanups: set[asyncio.Task[None]] = set()
+
+
 class _SSERequestAbortController:
     """Abort and close an interrupted model stream exactly once."""
 
@@ -355,6 +359,9 @@ class _SSERequestAbortController:
         self._stream_task: Optional[asyncio.Task] = None
         self._completed = False
         self._model_iterator: Any = None
+        self.disconnect_cleanup_deadline: asyncio.Future[float] = (
+            asyncio.get_running_loop().create_future()
+        )
 
     def bind_model_iterator(self, iterator: Any) -> None:
         # Only ModelActor's tracked streams advertise this marker. Other
@@ -448,6 +455,10 @@ class _SSERequestAbortController:
             )
 
     async def handle_disconnect(self, _message: Dict[str, Any]) -> None:
+        if not self.disconnect_cleanup_deadline.done():
+            self.disconnect_cleanup_deadline.set_result(
+                asyncio.get_running_loop().time() + _STREAM_CLEANUP_WAIT_TIMEOUT
+            )
         with anyio.CancelScope(shield=True):
             if not self._completed:
                 report_client_disconnect(self._request)
@@ -660,17 +671,15 @@ async def _cleanup_model_stream(
     request_id: str,
     kind: str,
 ) -> None:
-    """Finish all stream cleanup even when the calling task is cancelled.
+    """Finish stream cleanup while bounding the wait after disconnect.
 
-    An AnyIO shield does not stop ``Task.cancel()``. The SSE disconnect handler
-    cancels the response task natively, including after a completed stream has
-    sent ``[DONE]`` and entered this cleanup. Run the cleanup in its own task so
-    that cancellation cannot interrupt RPCs that are already in flight, such as
-    releasing the serve count, and re-raise it once the cleanup has finished.
+    An AnyIO shield does not stop ``Task.cancel()``. Run the cleanup in its own
+    task to protect in-flight RPCs. The disconnect deadline also applies when
+    the disconnect handler closes a generator suspended in an ASGI send.
     """
 
     cleanup_task = asyncio.create_task(
-        _cleanup_model_stream_unshielded(
+        _finish_model_stream_cleanup(
             abort_controller=abort_controller,
             interrupted=interrupted,
             observed_iterator=observed_iterator,
@@ -680,21 +689,58 @@ async def _cleanup_model_stream(
             kind=kind,
         )
     )
+    disconnect_deadline = abort_controller.disconnect_cleanup_deadline
     cancellation = None
     with anyio.CancelScope(shield=True):
-        while True:
-            try:
-                await asyncio.shield(cleanup_task)
-                break
-            except asyncio.CancelledError as exc:
-                cancellation = exc
-                if cleanup_task.cancelled():
+        try:
+            await asyncio.wait(
+                (cleanup_task, disconnect_deadline),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+        except asyncio.CancelledError as exc:
+            cancellation = exc
+
+        if not cleanup_task.done():
+            loop = asyncio.get_running_loop()
+            deadline = (
+                disconnect_deadline.result()
+                if disconnect_deadline.done()
+                else loop.time() + _STREAM_CLEANUP_WAIT_TIMEOUT
+            )
+            # asyncio.wait leaves the cleanup running when the wait times out.
+            while not cleanup_task.done():
+                remaining = deadline - loop.time()
+                if remaining <= 0:
                     break
+                try:
+                    await asyncio.wait((cleanup_task,), timeout=remaining)
+                    break
+                except asyncio.CancelledError as exc:
+                    if cancellation is None:
+                        cancellation = exc
+
+    if cleanup_task.done():
+        cleanup_task.result()
+    else:
+        # The response can exit now. Retain the task and observe failures until
+        # the original cleanup completes.
+        _pending_stream_cleanups.add(cleanup_task)
+
+        def cleanup_finished(task: asyncio.Task[None]) -> None:
+            _pending_stream_cleanups.discard(task)
+            try:
+                task.result()
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                logger.exception("Failed to clean up %s stream %s", kind, request_id)
+
+        cleanup_task.add_done_callback(cleanup_finished)
     if cancellation is not None:
         raise cancellation
 
 
-async def _cleanup_model_stream_unshielded(
+async def _finish_model_stream_cleanup(
     *,
     abort_controller: _SSERequestAbortController,
     interrupted: bool,
