@@ -70,6 +70,28 @@ class CollectiveManager(xo.StatelessActor):
         await self.unregister_rank(rank)
         logger.debug(f"Retire rank: {rank}")
 
+    async def restore_retired_rank(
+        self, rank: int, address: str, missing_peer_rank: Optional[int] = None
+    ) -> None:
+        """Restore the live target of an abandoned replica deletion."""
+        restored = False
+        if rank in self._retired_ranks:
+            ref = await xo.actor_ref(
+                address=address, uid=f"{self._transfer_actor_uid}-{rank}"
+            )
+            # Worker recovery may have already registered a replacement.
+            if rank in self._retired_ranks:
+                await self._tracker_ref.register_rank(rank)  # type: ignore
+                if rank in self._retired_ranks:
+                    self._rank_to_ref[rank] = ref
+                    self._retired_ranks.discard(rank)
+                    restored = True
+        if missing_peer_rank is not None:
+            # Release the lost peer's leases on the restored target too.
+            await self.retire_rank(missing_peer_rank)
+        elif restored:
+            await self._update_world()
+
     def get_retired_ranks(self) -> Set[int]:
         return set(self._retired_ranks)
 

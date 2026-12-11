@@ -14,6 +14,7 @@ from ......core.model import ModelActor
 from ....xavier import utils as xavier_utils
 from ....xavier.backends.torch.gpu_transfer import GPUTransferMixin
 from ....xavier.backends.torch.shard_gpu_transfer import ShardGPUTransferMixin
+from ....xavier.backends.torch.snapshot import KVSnapshotStore
 from ..transfer import TransferActor
 
 
@@ -185,6 +186,44 @@ async def test_rollback_during_prefetch_cancels_the_pending_pin(monkeypatch):
     assert await pending_calls[0] is False
     assert owner.fence_peer_leases_v1(30, "drain") == 0
     assert not owner._pending_reservations_v1
+
+
+@pytest.mark.asyncio
+async def test_consumer_rank_cleanup_cancels_only_its_pending_reservations(monkeypatch):
+    owner, _ = _owner(monkeypatch)
+    store = owner._snapshot_store = KVSnapshotStore(4)
+    store.stage("row", [5], torch.ones(1, 2, dtype=torch.uint8))
+    assert store.publish([5], {"row"}) == [5]
+    prefetching = [asyncio.Event(), asyncio.Event()]
+    resume = asyncio.Event()
+
+    async def prefetch(keys):
+        next(event for event in prefetching if not event.is_set()).set()
+        await resume.wait()
+        return await KVSnapshotStore.prefetch(store, keys)
+
+    monkeypatch.setattr(store, "prefetch", prefetch)
+    assert owner.reserve_blocks_v1("1:held", [5], SCHEMA)
+    abandoned = asyncio.create_task(
+        owner.prefetch_and_reserve_blocks_v1("1:pending", [5], SCHEMA)
+    )
+    other = asyncio.create_task(
+        owner.prefetch_and_reserve_blocks_v1("3:pending", [5], SCHEMA)
+    )
+    try:
+        await asyncio.wait_for(
+            asyncio.gather(*(event.wait() for event in prefetching)), 5
+        )
+        owner.release_consumer_leases_v1(1)
+        assert not store.leases
+    finally:
+        resume.set()
+        results = await asyncio.gather(abandoned, other)
+
+    assert results == [False, True]
+    assert set(store.leases) == {"3:pending"}
+    owner.release_consumer_leases_v1(3)
+    assert owner.fence_peer_leases_v1(30, "drain") == 0
 
 
 @pytest.mark.asyncio

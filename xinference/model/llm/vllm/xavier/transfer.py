@@ -755,6 +755,11 @@ class TransferActor(
             self._snapshot_store.release(lease)
 
     def release_consumer_leases_v1(self, rank):
+        pending = self.__dict__.get("_pending_reservations_v1")
+        if pending:
+            self._cancelled_reservations_v1.update(
+                lease for lease in pending if lease.startswith(f"{rank}:")
+            )
         if self._snapshot_store is not None:
             self._snapshot_store.release_consumer(rank)
 
