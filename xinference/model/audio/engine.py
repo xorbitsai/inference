@@ -55,6 +55,7 @@ from .moss_transcribe_diarize_sglang import (
 from .moss_transcribe_diarize_vllm import VLLMMossTranscribeDiarizeModel
 from .qwen3_asr import Qwen3ASRModel
 from .qwen3_tts import Qwen3TTSModel
+from .vibevoice_asr_streaming import VibeVoiceASRStreamingModel
 from .vllm import VLLMQwen3ASRAudioModel
 from .vllm_omni import VLLMQwen3TTSAudioModel
 from .voxcpm import VoxCPMModel
@@ -555,6 +556,19 @@ class PyTorchFunASRAudioModel(FunASRModel, AudioEngineModel):
         )
 
 
+class PyTorchVibeVoiceASRStreamingAudioModel(
+    VibeVoiceASRStreamingModel, AudioEngineModel
+):
+    required_libs = ("torch", "transformers", "accelerate", "soxr")
+
+    @classmethod
+    def match(cls, model_family: "AudioModelFamilyV2") -> bool:
+        return (
+            model_family.model_family == "vibevoice_asr_streaming"
+            and _is_engine_or_unspecified(model_family, "PyTorch")
+        )
+
+
 class PyTorchFireRedASR2AudioModel(FireRedASR2Model, AudioEngineModel):
     required_libs = (
         "kaldiio",
@@ -864,6 +878,7 @@ def register_builtin_audio_engines() -> None:
         PyTorchMingTTSAudioModel,
         PyTorchIrodoriAudioModel,
         PyTorchFunASRAudioModel,
+        PyTorchVibeVoiceASRStreamingAudioModel,
         PyTorchFireRedASR2AudioModel,
         PyTorchQwen3TTSAudioModel,
         PyTorchMeloTTSAudioModel,

@@ -37,7 +37,7 @@ Send the configuration below, wait for ``session.started``, then send binary mon
 
 Only connection initialization uses Actor routing. Media and results use an authenticated persistent connection to the model process. Configure ``XINFERENCE_REALTIME_BIND_HOST`` and ``XINFERENCE_REALTIME_ADVERTISE_HOST`` when the Worker address is unsuitable. Keep internal ports on a trusted private network or encrypted tunnel; this endpoint does not provide TLS itself. Browser origins are rejected unless listed in ``XINFERENCE_REALTIME_ALLOWED_ORIGINS``; browser-native ticket authentication is not implemented.
 
-For the Nano adapter, the limits and locking below apply. The Qwen3 engines use the separate defaults described later.
+The limits and locking below apply to Nano and VibeVoice. The Qwen3 engines use the separate defaults described later.
 
 Defaults are one realtime session per replica, 64 KiB input frames, 2 MiB output messages, eight-element input and output queues, 60 seconds of media inactivity, and 30 minutes per session. File requests and realtime sessions share request-limit accounting and inference locking. Cancellation retains capacity until an already running native operation finishes; safe unloading can therefore exceed the drain timeout. Real-GPU latency, accuracy and capacity still require deployment validation.
 
@@ -54,6 +54,55 @@ Run the repository probe with a mono PCM16 WAV, using ``XINFERENCE_API_KEY`` fro
      --audio ./samples/zh_60s.wav \
      --chunk-ms 100 --require-interim \
      --report ./reports/nano_realtime.json
+
+VibeVoice streaming ASR
+-----------------------
+
+Launch ``VibeVoice-ASR-Streaming-1.5B`` or ``VibeVoice-ASR-Streaming-7B`` with
+``PyTorch``. Both models use the WebSocket protocol above and enable streaming
+at launch. File uploads to ``/v1/audio/transcriptions`` are unsupported.
+Xinference bundles the PyTorch inference code for Microsoft's
+`VibeVoice streaming ASR <https://github.com/microsoft/VibeVoice/blob/main/docs/vibevoice-asr-streaming.md>`_.
+The model virtual environment installs Transformers 4.57.6, Accelerate and SoXR.
+For offline use, cache the model weights and prepare the dependency wheels in advance.
+
+.. code-block:: python
+
+   uid = client.launch_model(
+       model_name="VibeVoice-ASR-Streaming-1.5B",
+       model_type="audio",
+       model_engine="PyTorch",
+       download_hub="modelscope",
+       enable_virtual_env=True,
+   )
+
+When ``xinference-local`` listens on ``0.0.0.0`` in a single container, add the
+following ``envs`` argument to ``launch_model`` so the gateway can reach the
+replica. For a separate worker, use an internal address reachable from the
+gateway.
+
+.. code-block:: python
+
+   envs={
+       "XINFERENCE_REALTIME_BIND_HOST": "127.0.0.1",
+       "XINFERENCE_REALTIME_ADVERTISE_HOST": "127.0.0.1",
+   }
+
+Use ``"parameters": {"language": "auto", "hotwords": ["Microsoft", "VibeVoice"]}``
+in ``session.start``. The model detects the language automatically even when
+``language`` contains a language code. The adapter passes the hotwords to the
+model as comma-separated ``context_info``.
+
+Each session continuously resamples the 16 kHz input to 24 kHz. The first
+decode requires a full chunk plus lookahead as defined in
+``preprocessor_config.json``. The current checkpoints need about 3.47 seconds
+of audio for that window. Shorter recordings may only return text after
+``input.end``.
+
+Display the ``sentences`` texts followed by ``partial`` without inserting spaces.
+The time ranges describe audio chunks, so they can split words or speaker
+turns. After ``input.end``, use the final ``text`` for the complete transcript,
+including the model's speaker labels.
 
 Nano launch options
 -------------------

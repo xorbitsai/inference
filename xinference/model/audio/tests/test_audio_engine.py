@@ -58,6 +58,7 @@ from ..engine import (
     PyTorchKokoroAudioModel,
     PyTorchMeloTTSAudioModel,
     PyTorchQwen3TTSAudioModel,
+    PyTorchVibeVoiceASRStreamingAudioModel,
     PyTorchVoxCPMAudioModel,
     PyTorchYuE2AudioModel,
     TransformersQwen3ASRAudioModel,
@@ -563,6 +564,50 @@ def test_create_consolidated_audio_engines(apple_mlx_engines):
         )
         assert isinstance(model, expected_class)
         assert model.model_family.model_id == expected_model_id
+
+
+@pytest.mark.parametrize("size", ["1.5B", "7B"])
+@pytest.mark.parametrize(
+    "hub,revision", [("huggingface", "main"), ("modelscope", "master")]
+)
+def test_vibevoice_asr_streaming_engine_sources(size, hub, revision):
+    from ....core.utils import filter_virtualenv_packages_by_markers
+
+    name = f"VibeVoice-ASR-Streaming-{size}"
+    assert list(AUDIO_ENGINES[name]) == ["PyTorch"]
+    model = create_audio_model_instance(
+        "uid", name, model_path="/fake/path", download_hub=hub
+    )
+    assert isinstance(model, PyTorchVibeVoiceASRStreamingAudioModel)
+    assert model.model_ability == ["audio2text"]
+    spec = model.model_family
+    assert spec.model_hub == hub
+    assert spec.model_id == f"microsoft/{name}"
+    assert spec.model_revision == revision
+    assert not spec.virtualenv.online_only_engines
+    packages = filter_virtualenv_packages_by_markers(
+        spec.virtualenv.packages, model_engine="PyTorch", cuda_version=None
+    )
+    assert set(packages) == {
+        "transformers==4.57.6",
+        "accelerate>=0.28.0",
+        "soxr>=0.5.0",
+        "#system_torch#",
+        "#system_numpy#",
+    }
+    assert set(model.required_libs) == {"torch", "transformers", "accelerate", "soxr"}
+
+
+def test_vibevoice_asr_streaming_virtualenv_discovery():
+    with patch.object(
+        PyTorchVibeVoiceASRStreamingAudioModel,
+        "check_lib",
+        return_value=(False, "Library 'soxr' is not installed"),
+    ):
+        params = get_engine_params_by_name_with_virtual_env(
+            "audio", "VibeVoice-ASR-Streaming-1.5B", enable_virtual_env=True
+        )
+    assert params["PyTorch"][0]["virtualenv_required"] is True
 
 
 @pytest.mark.parametrize("hub", ["huggingface", "modelscope"])
