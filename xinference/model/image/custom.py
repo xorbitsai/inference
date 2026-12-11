@@ -68,6 +68,13 @@ class ImageModelRegistry(ModelRegistry):
                 )
                 for cache_name in MINIMAX_H3_IMAGE_NATIVE_CACHE_ENGINES
             )
+        if not isinstance(model_family, CustomImageModelFamilyV2):
+            # A built-in model also owns the directories of its ControlNet
+            # checkpoints. Custom models keep sharing theirs with each other.
+            paths.update(
+                ImageCacheManager.get_cache_dir_for_family(checkpoint)
+                for checkpoint in model_family.controlnet or ()
+            )
         return paths
 
 

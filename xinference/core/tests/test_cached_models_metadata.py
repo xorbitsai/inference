@@ -1025,3 +1025,82 @@ async def test_cache_engine_discovery_runs_off_the_actor_loop(monkeypatch):
     await cached_models(monkeypatch, [entry()], discover)
     assert len(threads) == 1
     assert threads[0] != loop_thread
+
+
+def seed_hub_link(link, tmp_path):
+    snapshot = tmp_path / "hub-snapshot"
+    snapshot.mkdir()
+    (snapshot / "config.json").write_text("{}", encoding="utf-8")
+    link.parent.mkdir(parents=True, exist_ok=True)
+    make_cache_link(link, snapshot)
+    return snapshot
+
+
+def image_registration(name):
+    from ...model.image import CustomImageModelFamilyV2
+
+    return CustomImageModelFamilyV2(
+        model_name=name,
+        model_family="stable_diffusion",
+        model_ability=["text2image"],
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("worker_ip", [None, "127.0.0.1"])
+async def test_refused_controlnet_registration(decision_cache_api, tmp_path, worker_ip):
+    from ...model.image import get_user_defined_images, unregister_image
+    from ...model.image.cache_manager import ImageCacheManager
+
+    spec = image_registration("depth")
+    link = Path(ImageCacheManager.get_cache_dir_for_family(spec))
+    snapshot = seed_hub_link(link, tmp_path)
+    try:
+        async with decision_cache_api() as client:
+            response = await client.post(
+                "/v1/model_registrations/image",
+                json={"model": spec.json(), "persist": True, "worker_ip": worker_ip},
+            )
+            assert response.status_code == 400, response.text
+            assert "same cache directory" in response.json()["detail"]
+        assert "depth" not in [m.model_name for m in get_user_defined_images()]
+        assert not (tmp_path / "models" / "v2" / "image" / "depth.json").exists()
+    finally:
+        unregister_image("depth", raise_error=False)
+    assert os.path.lexists(link)
+    assert link.samefile(snapshot)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["depth", "own-cache-image"])
+async def test_unregister_restored_image_with_current_catalog(
+    decision_cache_api, monkeypatch, tmp_path, name
+):
+    from ...model import image
+    from ...model.image.cache_manager import ImageCacheManager
+
+    spec = image_registration(name)
+    link = Path(ImageCacheManager.get_cache_dir_for_family(spec))
+    snapshot = seed_hub_link(link, tmp_path)
+    definition = tmp_path / "models" / "v2" / "image" / f"{name}.json"
+    definition.parent.mkdir(parents=True, exist_ok=True)
+    definition.write_text(spec.json(), encoding="utf-8")
+    try:
+        # Restore from disk before the catalog contains SDXL's depth checkpoint.
+        with monkeypatch.context() as earlier:
+            earlier.delitem(image.BUILTIN_IMAGE_MODELS, "stable-diffusion-xl-base-1.0")
+            image.register_custom_model()
+        assert name in [m.model_name for m in image.get_user_defined_images()]
+        async with decision_cache_api() as client:
+            response = await client.delete(f"/v1/model_registrations/image/{name}")
+            assert response.status_code == 200, response.text
+        assert not definition.exists()
+        if name == "depth":
+            assert os.path.lexists(link)
+            assert link.samefile(snapshot)
+        else:
+            assert not os.path.lexists(link)
+        assert (snapshot / "config.json").is_file()
+    finally:
+        image.unregister_image(name, raise_error=False)
+        image.IMAGE_MODEL_DESCRIPTIONS.pop(name, None)

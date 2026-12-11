@@ -142,6 +142,18 @@ def get_other_custom_cache_paths(
     return paths
 
 
+def get_builtin_image_cache_paths() -> Set[str]:
+    """Cache directories of built-in image models, ControlNet checkpoints included."""
+    from ..model.custom import RegistryManager
+
+    registry = RegistryManager.get_registry("image")
+    return {
+        path
+        for family in registry.get_builtin_model_families()
+        for path in registry.get_cache_dirs(family)
+    }
+
+
 async def unregister_registered_cache(
     tracker: Any,
     address: str,
@@ -210,6 +222,7 @@ async def unregister_registered_cache(
         other_paths.update(
             get_other_custom_cache_paths(registrations, model_name, model_type)
         )
+        other_paths.update(get_builtin_image_cache_paths())
         other_paths.update(
             row["model_file_location"]
             for name, rows in get_model_version_infos().items()
