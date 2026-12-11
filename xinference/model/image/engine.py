@@ -99,6 +99,45 @@ class Ideogram46DiffusersImageModel(Ideogram46ImageModel, ImageEngineModel):
     def match(cls, model_family: "ImageModelFamilyV2") -> bool:
         return model_family.model_family == "ideogram46"
 
+    @classmethod
+    def preflight(
+        cls,
+        *,
+        quantization: Optional[str] = None,
+        python_executable: Optional[str] = None,
+        env: Optional[Dict[str, str]] = None,
+        **kwargs: Any,
+    ) -> None:
+        if quantization not in (None, "BF16"):
+            return
+
+        import os
+        import subprocess
+        import sys
+
+        process = subprocess.run(
+            [
+                python_executable or sys.executable,
+                "-c",
+                "from diffusers import AutoencoderKLFlux2, FlowMatchEulerDiscreteScheduler; "
+                "from transformers import Qwen2Tokenizer, Qwen3VLModel; "
+                "from xinference.thirdparty.ideogram46_diffusers import Ideogram46Pipeline",
+            ],
+            env={**os.environ, **(env or {})},
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if process.returncode:
+            errors = process.stderr.strip().splitlines()
+            detail = (
+                errors[-1] if errors else f"Python exited with {process.returncode}"
+            )
+            raise ValueError(
+                f"Ideogram-4.6-dev BF16 runtime preflight failed: {detail}. "
+                "Install diffusers==0.43.0 and transformers>=5.18.0 in the model environment."
+            )
+
 
 class MiniMaxH3DiffusersImageModel(MiniMaxH3ImageModel, ImageEngineModel):
     replica_autoscaling = "serialized"

@@ -189,7 +189,7 @@ class Ideogram46ImageModel:
 
     def _generate(
         self,
-        prompt: Optional[str],
+        prompt: Optional[Union[str, List[str]]],
         references: List[Image.Image],
         n: int,
         size: Optional[str],
@@ -200,6 +200,13 @@ class Ideogram46ImageModel:
 
         if self._pipeline is None:
             raise RuntimeError("Ideogram-4.6-dev is not loaded")
+        # The multipart variations form can pass a single prompt as a list.
+        if isinstance(prompt, list):
+            if len(prompt) > 1:
+                raise InvalidModelRequestError(
+                    "Ideogram-4.6-dev accepts exactly one prompt"
+                )
+            prompt = prompt[0] if prompt else None
         if not isinstance(prompt, str) or not prompt.strip():
             raise InvalidModelRequestError("Ideogram-4.6-dev requires a prompt")
         if isinstance(n, bool) or not isinstance(n, int) or n < 1:
@@ -282,7 +289,7 @@ class Ideogram46ImageModel:
 
     def text_to_image(
         self,
-        prompt: str,
+        prompt: Union[str, List[str]],
         n: int = 1,
         size: str = "1024*1024",
         response_format: str = "url",
@@ -293,7 +300,7 @@ class Ideogram46ImageModel:
     def image_to_image(
         self,
         image: Union[Image.Image, List[Image.Image]],
-        prompt: Optional[str] = None,
+        prompt: Optional[Union[str, List[str]]] = None,
         n: int = 1,
         size: Optional[str] = None,
         response_format: str = "url",

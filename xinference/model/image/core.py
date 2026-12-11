@@ -613,7 +613,13 @@ def create_image_model_instance(
 
     preflight = getattr(model_cls, "preflight", None)
     if callable(preflight) and not skip_preflight:
-        preflight(**kwargs)
+        preflight(
+            **{
+                **kwargs,
+                "quantization": getattr(model_spec, "quantization", None),
+                "python_executable": python_executable,
+            }
+        )
     cache_manager = ImageCacheManager(model_spec)
     if not lightning_model_path and lightning_version:
         cache_manager.check_lightning(lightning_version)

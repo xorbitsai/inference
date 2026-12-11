@@ -1208,6 +1208,27 @@ async def test_minimax_sglang_rejects_masked_edits_before_generation(
     minimax_sglang_generator.assert_not_called()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", ("false", "true"))
+async def test_ideogram46_rejects_masked_edits_before_generation(api_client, stream):
+    supervisor = api_client.api._get_supervisor_ref.return_value
+    supervisor.describe_model.return_value = {
+        "model_name": "Ideogram-4.6-dev",
+        "model_engine": "diffusers",
+    }
+    api_client.model.inpainting.side_effect = AttributeError("Missing inpainting")
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/images/edits",
+            data={"model": "test", "prompt": "a fox", "stream": stream},
+            files=_uploads(("images", "mask")),
+        )
+    _assert_client_error(response, api_client)
+    assert response.json() == {
+        "detail": "Ideogram-4.6-dev does not support masked editing"
+    }
+
+
 def _stub_diffusers_model(api_client):
     """Route image calls through a real ModelActor and DiffusionModel."""
     import contextlib

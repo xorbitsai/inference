@@ -14,8 +14,10 @@
 
 # CI: linux
 
+import inspect
 import json
 import os
+import subprocess
 import sys
 from functools import partial
 from pathlib import Path
@@ -40,6 +42,7 @@ from ..engine import DiffusersImageModel, Ideogram46DiffusersImageModel
 from ..engine_family import IMAGE_ENGINES
 from ..ocr.ocr_family import OCR_ENGINES
 from ..utils import IDEOGRAM46_MODEL_NAME
+from .test_minimax_h3 import launch_worker as launch_worker
 
 
 @pytest.mark.parametrize(
@@ -48,7 +51,12 @@ from ..utils import IDEOGRAM46_MODEL_NAME
 @pytest.mark.parametrize(
     "quantization,suffix", [("BF16", ""), ("FP8", "-fp8"), ("NF4", "-nf4")]
 )
-def test_ideogram46_selects_checkpoint_and_engine(hub, revision, quantization, suffix):
+def test_ideogram46_selects_checkpoint_and_engine(
+    hub, revision, quantization, suffix, monkeypatch
+):
+    monkeypatch.setattr(
+        subprocess, "run", Mock(return_value=SimpleNamespace(returncode=0))
+    )
     spec = match_diffusion(IDEOGRAM46_MODEL_NAME, hub, quantization=quantization)
     assert spec.model_id == f"ideogram-ai/Ideogram-4.6-dev{suffix}"
     assert spec.model_revision == revision
@@ -77,6 +85,75 @@ def test_ideogram46_selects_checkpoint_and_engine(hub, revision, quantization, s
     assert isinstance(model, Ideogram46DiffusersImageModel)
     assert model.model_family.quantization == quantization
     assert model.model_family.model_id == spec.model_id
+
+
+@pytest.mark.parametrize("quantization", [None, "BF16"])
+def test_ideogram46_bf16_missing_diffusers_fails_before_cache(
+    monkeypatch, quantization
+):
+    cache = Mock()
+    monkeypatch.setattr(ImageCacheManager, "cache", cache)
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        Mock(
+            return_value=SimpleNamespace(
+                returncode=1, stderr="ModuleNotFoundError: No module named 'diffusers'"
+            )
+        ),
+    )
+    with pytest.raises(ValueError, match="BF16.*No module named 'diffusers'"):
+        create_image_model_instance(
+            "ideogram46-test",
+            IDEOGRAM46_MODEL_NAME,
+            quantization=quantization,
+            enable_virtual_env=False,
+        )
+    cache.assert_not_called()
+
+
+@pytest.mark.parametrize("quantization", [None, "BF16", "FP8", "NF4"])
+@pytest.mark.asyncio
+async def test_ideogram46_worker_preflights_only_bf16_in_the_model_environment(
+    monkeypatch, launch_worker, quantization
+):
+    from ....core.worker import WorkerActor
+
+    probe = Mock(
+        return_value=SimpleNamespace(
+            returncode=1, stderr="ImportError: cannot import name 'AutoencoderKLFlux2'"
+        )
+    )
+    monkeypatch.setattr(subprocess, "run", probe)
+    worker = launch_worker
+    worker._download_model_files.side_effect = RuntimeError("download started")
+    is_bf16 = quantization in (None, "BF16")
+    with pytest.raises(
+        ValueError if is_bf16 else RuntimeError,
+        match="BF16.*AutoencoderKLFlux2" if is_bf16 else "download started",
+    ):
+        await inspect.unwrap(WorkerActor.launch_builtin_model)(
+            worker,
+            model_uid="ideogram46-test",
+            model_name=IDEOGRAM46_MODEL_NAME,
+            model_size_in_billions=None,
+            model_format="diffusers",
+            quantization=quantization,
+            model_engine="diffusers",
+            model_type="image",
+            n_gpu=None,
+            download_hub="modelscope",
+            enable_virtual_env=True,
+        )
+    if is_bf16:
+        probe.assert_called_once()
+        assert probe.call_args.args[0][0] == "/model-env/bin/python"
+        assert probe.call_args.kwargs["env"]["CUDA_VISIBLE_DEVICES"] == "3"
+        worker._prepare_virtual_env.assert_called_once()
+        worker._download_model_files.assert_not_called()
+    else:
+        probe.assert_not_called()
+        worker._download_model_files.assert_awaited_once()
 
 
 def test_ideogram46_default_precision_and_cache_identity(tmp_path, monkeypatch):
