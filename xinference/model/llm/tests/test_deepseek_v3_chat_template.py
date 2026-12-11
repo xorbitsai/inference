@@ -313,23 +313,40 @@ _EXP_CALL = "".join(_EXP_CALL_CHUNKS)
 _EXP_USAGE = {"prompt_tokens": 10, "completion_tokens": 7, "total_tokens": 17}
 
 
-def _replay_exp_stream(
-    model: "PytorchChatModel", texts: tuple[str, ...], finish_reason: str = "stop"
+def _replay_exp_chat(
+    model: "PytorchChatModel",
+    texts: tuple[str, ...],
+    finish_reason: str = "stop",
+    *,
+    stream: bool = True,
+    reasoning_content: bool = True,
+    messages: list[dict] | None = None,
+    template_kwargs: dict | None = None,
 ) -> list[dict]:
     model.prepare_parse_tool_calls()
-    model.prepare_parse_reasoning_content(reasoning_content=True)
+    model.prepare_parse_reasoning_content(reasoning_content, enable_thinking=False)
     model._context_length = model.model_family.context_length
     config = {
-        "stream": True,
+        "stream": stream,
         "tools": [_EXP_TOOL],
         "stream_options": {"include_usage": True},
-        "chat_template_kwargs": {"thinking": True},
+        "chat_template_kwargs": (
+            {"thinking": True} if template_kwargs is None else template_kwargs
+        ),
     }
     req = InferenceRequest(
-        [{"role": "user", "content": "Q"}], None, True, "chat", config
+        messages or [{"role": "user", "content": "Q"}], None, True, "chat", config
     )
     model.prepare_batch_inference([req])
     assert req.error_msg is None
+    if not stream:
+        req.completion.append(
+            generate_completion(
+                model.model_uid, "".join(texts), finish_reason=finish_reason
+            )
+        )
+        model.handle_batch_inference_results([req])
+        return req.completion
 
     def chunk(text: str | None, reason: str | None = None, has_choice: bool = True):
         return generate_completion_chunk(
@@ -491,9 +508,88 @@ async def test_deepseek_v32_exp_tool_choice_none_skips_parsing(
     assert choice["finish_reason"] == "stop"
 
 
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "sse"])
+@pytest.mark.parametrize("final_call", [False, True], ids=["final-text", "final-call"])
+@pytest.mark.parametrize("reasoning_content", [False, True], ids=["inline", "separate"])
+def test_tool_calls_after_reasoning(
+    exp_model: "PytorchChatModel",
+    stream: bool,
+    final_call: bool,
+    reasoning_content: bool,
+) -> None:
+    hidden = _EXP_CALL.replace("Paris", "Rome")
+    first = _EXP_CALL_CHUNKS[0]
+    final = _EXP_CALL_CHUNKS if final_call else ("Final. ",)
+    opening = ("<th", "ink>") if final_call else ()
+    texts = ("Consider " + first, hidden[len(first) :] + "</th", "ink>" + final[0])
+    chunks = _replay_exp_chat(
+        exp_model,
+        opening + texts + final[1:],
+        stream=stream,
+        reasoning_content=reasoning_content,
+    )
+    choices = [choice for chunk in chunks for choice in chunk["choices"]]
+    parts = [c["delta" if stream else "message"] for c in choices]
+    functions = [call["function"] for p in parts for call in p.get("tool_calls") or []]
+
+    if final_call:
+        assert [f["name"] for f in functions if "name" in f] == ["get_weather"]
+        assert json.loads("".join(f["arguments"] for f in functions)) == {
+            "city": "Paris"
+        }
+    else:
+        assert not functions
+    assert [c["finish_reason"] for c in choices if c["finish_reason"]] == [
+        "tool_calls" if final_call else "stop"
+    ]
+    reasoning = "Consider " + hidden
+    assert "".join(p.get("reasoning_content") or "" for p in parts) == (
+        reasoning if reasoning_content else ""
+    )
+    prefix = "" if reasoning_content else "".join(opening) + reasoning + "</think>"
+    assert "".join(p.get("content") or "" for p in parts) == prefix + (
+        "" if final_call else "Final. "
+    )
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "sse"])
+@pytest.mark.parametrize("case", ["closed-prompt", "tool-result", "untagged-alias"])
+def test_call_outside_reasoning(
+    exp_model: "PytorchChatModel", stream: bool, case: str
+) -> None:
+    messages: list[dict] = [{"role": "user", "content": "Q"}]
+    kwargs = {"enable_thinking": True}
+    if case == "tool-result":
+        kwargs = {"thinking": True}
+        messages += [
+            {"role": "assistant", "content": None, "tool_calls": [_call(1)]},
+            {"role": "tool", "tool_call_id": "call_1", "content": "Result"},
+        ]
+    elif case == "untagged-alias":
+        exp_model.model_family = exp_model.model_family.copy(
+            update={
+                "model_family": exp_model.model_family.model_name,
+                "model_name": "alias",
+                "chat_template": "{{ messages[-1].content }}",
+                "reasoning_start_tag": None,
+                "reasoning_end_tag": None,
+            }
+        )
+    chunks = _replay_exp_chat(
+        exp_model,
+        _EXP_CALL_CHUNKS,
+        stream=stream,
+        reasoning_content=False,
+        messages=messages,
+        template_kwargs=kwargs,
+    )
+    choices = [choice for chunk in chunks for choice in chunk["choices"]]
+    assert [c["finish_reason"] for c in choices if c["finish_reason"]] == ["tool_calls"]
+
+
 def test_streams_split_tool_call(exp_model: "PytorchChatModel") -> None:
     texts = ("<think>Check", ".</think>Looking up. " + _EXP_CALL_CHUNKS[0])
-    chunks = _replay_exp_stream(exp_model, texts + _EXP_CALL_CHUNKS[1:])
+    chunks = _replay_exp_chat(exp_model, texts + _EXP_CALL_CHUNKS[1:])
     choices = [choice for chunk in chunks for choice in chunk["choices"]]
     deltas = [choice["delta"] for choice in choices]
     functions = [
@@ -512,10 +608,24 @@ def test_stream_flushes_partial_marker_at_length_limit(
     exp_model: "PytorchChatModel",
 ) -> None:
     prefix = _EXP_CALL_CHUNKS[0]
-    chunks = _replay_exp_stream(exp_model, ("<think></think>Text " + prefix,), "length")
+    chunks = _replay_exp_chat(exp_model, ("<think></think>Text " + prefix,), "length")
     choices = [choice for chunk in chunks for choice in chunk["choices"]]
 
     assert "".join(c["delta"].get("content") or "" for c in choices) == "Text " + prefix
     assert not any(c["delta"].get("tool_calls") for c in choices)
+    assert [c["finish_reason"] for c in choices if c["finish_reason"]] == ["length"]
+    assert (chunks[-1]["choices"], chunks[-1]["usage"]) == ([], _EXP_USAGE)
+
+
+def test_stream_flushes_partial_reasoning_end_at_length_limit(
+    exp_model: "PytorchChatModel",
+) -> None:
+    reasoning = "Consider " + _EXP_CALL + "</th"
+    chunks = _replay_exp_chat(exp_model, ("<think>" + reasoning,), "length")
+    choices = [choice for chunk in chunks for choice in chunk["choices"]]
+    deltas = [choice["delta"] for choice in choices]
+
+    assert "".join(d.get("reasoning_content") or "" for d in deltas) == reasoning
+    assert not any(d.get("tool_calls") or d.get("content") for d in deltas)
     assert [c["finish_reason"] for c in choices if c["finish_reason"]] == ["length"]
     assert (chunks[-1]["choices"], chunks[-1]["usage"]) == ([], _EXP_USAGE)
