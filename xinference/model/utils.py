@@ -3162,7 +3162,7 @@ def generate_model_file_names_with_quantization_parts(
                 quantization=model_spec.quantization, part=part
             )
             file_names.append(file_name)
-    if multimodal_projector:
+    if multimodal_projector and not os.path.isabs(multimodal_projector):
         file_names.append(multimodal_projector)
 
     return file_names, final_file_name, need_merge

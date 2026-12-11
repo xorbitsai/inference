@@ -298,16 +298,12 @@ class LLMCacheManager(CacheManager):
                 file_names.append(final_file_name)
         elif not need_merge:
             # Keep the runtime's legacy model.bin fallback.
-            file_names = [
-                os.path.relpath(
-                    resolve_gguf_model_path(
-                        self._cache_dir, self._llm_family.model_specs[0]
-                    ),
-                    self._cache_dir,
-                )
-            ]
-            if self._multimodal_projector:
-                file_names.append(self._multimodal_projector)
+            file_names[0] = os.path.relpath(
+                resolve_gguf_model_path(
+                    self._cache_dir, self._llm_family.model_specs[0]
+                ),
+                self._cache_dir,
+            )
         return list(
             dict.fromkeys(
                 os.path.relpath(
@@ -371,12 +367,16 @@ class LLMCacheManager(CacheManager):
         if os.path.islink(self._cache_dir):
             return  # a link to the user's own model_uri directory
         records = self._read_records()
-        # A failed download may have left entries for files that never arrived.
+        # Failed downloads may leave entries for missing files or, on older
+        # versions, for absolute projectors recorded relative to the cache.
         records = {
             key: source
             for key, source in records.items()
             if key == WHOLE_DIRECTORY
-            or os.path.exists(os.path.join(self._cache_dir, key))
+            or (
+                not key.startswith("../")
+                and os.path.exists(os.path.join(self._cache_dir, key))
+            )
         }
         downloading = not self.get_cache_status()
         files = self._source_files(downloading)
