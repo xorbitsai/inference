@@ -7690,10 +7690,22 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
     @contextmanager
     def _reserve_drain_worker_updates(self, worker_address: str) -> Iterator[None]:
+        # A replay can re-arm a cancelled Xavier drain before its Worker
+        # status updates finish. Track that writer before the hold is renewed.
         drains = [
             drain
-            for drain in getattr(self, "_manual_replica_drains", {}).values()
-            if drain.holds_maintenance and drain.worker.address == worker_address
+            for model_uid, drain in getattr(self, "_manual_replica_drains", {}).items()
+            if (
+                drain.holds_maintenance
+                or (
+                    drain.status == "cancelled"
+                    and not drain.delete_confirmed
+                    and drain.retirement_manager is not None
+                    and self._collective_manager_mapping.get(model_uid)
+                    is drain.retirement_manager
+                )
+            )
+            and drain.worker.address == worker_address
         ]
         for drain in drains:
             drain.worker_updates += 1

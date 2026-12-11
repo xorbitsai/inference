@@ -3494,6 +3494,8 @@ async def test_worker_reregistration_keeps_xavier_rank_cleanup(
         assert (await transfers[1].get_state())[0] == []
 
         checking_old_inventory, resume_cleanup = asyncio.Event(), asyncio.Event()
+        publishing_inventory, resume_publication = asyncio.Event(), asyncio.Event()
+        registration = None
         status = worker.get_replica_drain_status
 
         async def get_replica_drain_status(model_uid):
@@ -3508,6 +3510,16 @@ async def test_worker_reregistration_keeps_xavier_rank_cleanup(
                 "cancelled"
             )
             assert supervisor._upgrade_state.maintenance.idle()
+            publish = supervisor._rebuild_worker_status_guard_state
+
+            async def publish_status(*args):
+                publishing_inventory.set()
+                await resume_publication.wait()
+                await publish(*args)
+
+            monkeypatch.setattr(
+                supervisor, "_rebuild_worker_status_guard_state", publish_status
+            )
         if replay_phase == "cleanup":
             worker.get_replica_drain_status = get_replica_drain_status
             retry = asyncio.create_task(
@@ -3519,10 +3531,15 @@ async def test_worker_reregistration_keeps_xavier_rank_cleanup(
             inventory = [{"replica_model_uid": uid} for uid in replicas]
             with monkeypatch.context() as patch:
                 patch.setattr(xo, "actor_ref", AsyncMock(return_value=worker))
-                for _ in range(2):
-                    await supervisor.add_worker(
+                for _ in range(1 if replay_phase == "after_worker_eviction" else 2):
+                    replay = supervisor.add_worker(
                         worker.address, replica_states=inventory, incarnation="original"
                     )
+                    if replay_phase == "after_worker_eviction":
+                        registration = asyncio.create_task(replay)
+                        await asyncio.wait_for(publishing_inventory.wait(), 5)
+                    else:
+                        await replay
                     drain = supervisor._manual_replica_drains["demo"]
                     assert drain.status == "cancelled"
                     assert drain.cleanup_pending
@@ -3530,13 +3547,18 @@ async def test_worker_reregistration_keeps_xavier_rank_cleanup(
                         drain.topology is supervisor._model_uid_to_replica_info["demo"]
                     )
                     assert not supervisor._upgrade_state.maintenance.idle()
+            resume_cleanup.set()
+            if replay_phase != "cleanup":
+                retry = supervisor.terminate_drained_model_replica("demo", 1, "r1")
+            with pytest.raises(ValueError, match="changed during manual drain"):
+                await asyncio.wait_for(retry, 5)
+            if registration is not None:
+                assert not supervisor._upgrade_state.maintenance.idle()
         finally:
             resume_cleanup.set()
-
-        if replay_phase != "cleanup":
-            retry = supervisor.terminate_drained_model_replica("demo", 1, "r1")
-        with pytest.raises(ValueError, match="changed during manual drain"):
-            await asyncio.wait_for(retry, 5)
+            resume_publication.set()
+            if registration is not None:
+                await asyncio.wait_for(registration, 5)
         assert not drain.cleanup_pending
         assert supervisor._upgrade_state.maintenance.idle()
         assert not worker.terminations
