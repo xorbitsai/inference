@@ -210,6 +210,7 @@ msgstr ""
 "合批還要求語言與參考音訊相同；不支援合批的選項沿用原有單一請求路徑。較長的 MLX Qwen3-TTS "
 "輸入可以對文字分段合批，同時保留分段順序與停頓。串流支援維持不變。"
 
+
 #: ../../source/user_guide/continuous_batching.rst:71
 msgid "Chunked prefills"
 msgstr "分塊預填充"
@@ -265,3 +266,137 @@ msgstr "複製之前請求的最長共同 prompt 前綴，而不是重新計算�
 #: ../../source/user_guide/continuous_batching.rst:104
 msgid "``enable_lpm_scheduling`` (default ``true``): rank waiting requests by cached prefix length and let shared-prefix requests reuse one prefill; ``prefill_schedule_policy`` (``fcfs`` by default, or ``shortest_remaining``) controls which chunked prompt is serviced first. ``enable_overlap_scheduling`` (default ``true``) launches all physical forwards of a step before sampling, overlapping host-side preparation with GPU execution."
 msgstr "依快取前綴長度對等待中的請求排序，並讓共享前綴的請求重用一次預填充；``prefill_schedule_policy``（預設 ``fcfs``，或 ``shortest_remaining``）控制先服務哪個分塊 prompt。``enable_overlap_scheduling``（預設 ``true``）在取樣前啟動一個步驟的所有物理前向，使主機側準備與 GPU 執行重疊。"
+
+#: ../../source/user_guide/continuous_batching.rst:82
+msgid ""
+"For image-model batching, select the ``vLLM`` or ``SGLang`` engine with "
+"``--model-engine``. SGLang supports dynamic request batching via "
+"``batching_max_size`` and ``batching_delay_ms``; new requests wait while "
+"a batch is running. vLLM-Omni supports request batching via "
+"``max_num_seqs`` and, on supported models, experimental step-level "
+"continuous batching with ``step_execution=true`` and ``max_num_seqs>1``. "
+"See :ref:`image` for supported models, required versions, and launch "
+"instructions."
+msgstr ""
+
+#: ../../source/user_guide/continuous_batching.rst:108
+msgid ""
+"Requests keep their own sampling parameters: prompt, negative prompt, "
+"seed, ``num_inference_steps``, guidance scale, sampler and image size. "
+"Concurrent requests that share the same image size and denoising "
+"configuration are advanced together at denoise-step boundaries, and each "
+"request leaves the batch when its own final step is reached. Requests "
+"that arrive later join at their own first step, so they do not wait for a"
+" running batch to finish. The REST and OpenAI-compatible APIs are "
+"unchanged: a request for ``n`` images still returns ``n`` images, and "
+"progress and abort continue to use the ``request_id`` passed in the "
+"request's ``kwargs``."
+msgstr ""
+
+#: ../../source/user_guide/continuous_batching.rst:110
+msgid "The following launch options are available for the ``diffusers`` engine:"
+msgstr ""
+
+#: ../../source/user_guide/continuous_batching.rst:113
+msgid ""
+"``batching_max_size``: maximum number of concurrent requests per model "
+"replica."
+msgstr ""
+
+#: ../../source/user_guide/continuous_batching.rst:114
+msgid ""
+"``batching_max_images``: maximum number of images (the sum of ``n``) in "
+"one denoise batch."
+msgstr ""
+
+#: ../../source/user_guide/continuous_batching.rst:115
+msgid ""
+"``batching_max_pixels``: soft GPU memory budget in pixels, i.e. the sum "
+"of ``n * width * height``."
+msgstr ""
+
+#: ../../source/user_guide/continuous_batching.rst:116
+msgid ""
+"``batching_delay_ms``: how long to wait for more requests before starting"
+" an idle batch."
+msgstr ""
+
+#: ../../source/user_guide/continuous_batching.rst:117
+msgid ""
+"``batching_fusion_window_ms``: how long the engine waits to merge "
+"concurrent denoising steps into one model forward."
+msgstr ""
+
+#: ../../source/user_guide/continuous_batching.rst:122
+msgid ""
+"Single-request behavior is preserved: a request executed with batching "
+"enabled produces the same image as before. Outputs of requests that were "
+"advanced together are not bit-exact compared with running the same "
+"requests separately, because batched floating-point matrix "
+"multiplications use different reduction orders. The model-level API still"
+" guarantees deterministic per-request results for a fixed execution mode."
+msgstr ""
+
+#: ../../source/user_guide/continuous_batching.rst:142
+msgid ""
+"Image models launched with ``enable_image_batching`` support the same "
+"abort mechanism: pass a unique ``request_id`` in the request's ``kwargs``"
+" and call ``client.abort_request`` with the model UID and that ID. "
+"Aborted requests stop at the next denoise step and return the same "
+"cancellation error as other aborted requests."
+msgstr ""
+
+#: ../../source/user_guide/continuous_batching.rst:119
+msgid ""
+"``batching_coalesce_text_encoder``: merge concurrent text-encoder "
+"forwards of different requests (default ``true``)."
+msgstr ""
+
+#: ../../source/user_guide/continuous_batching.rst:118
+msgid ""
+"``batching_embedding_cache_size``: number of prompt-embedding cache "
+"entries per model replica (default ``16``, ``0`` disables the cache). "
+"Cached embeddings are kept in device memory."
+msgstr ""
+
+#: ../../source/user_guide/continuous_batching.rst:120
+msgid ""
+"``batching_text_fusion_window_ms``: how long to wait for concurrent text-"
+"encoder forwards before running them (default ``2``)."
+msgstr ""
+
+#: ../../source/user_guide/continuous_batching.rst:121
+msgid ""
+"``batching_vae_decode_overlap``: run VAE decoding on a side CUDA stream "
+"so it can overlap with other requests' denoising (default ``true``). This"
+" keeps one extra CUDA stream alive and can raise peak VRAM slightly."
+msgstr ""
+
+#: ../../source/user_guide/continuous_batching.rst:84
+msgid ""
+"The ``diffusers`` engine also supports Xinference-managed continuous "
+"batching for text-to-image models. It is enabled by default for supported"
+" pipelines; pass ``--enable_image_batching 0`` to disable it. The example"
+" below shows the optional tuning parameters:"
+msgstr ""
+
+#: ../../source/user_guide/continuous_batching.rst:110
+msgid ""
+"``enable_image_batching``: enable or disable the feature (default "
+"``true``; pass ``0`` to disable)."
+msgstr ""
+
+#: ../../source/user_guide/continuous_batching.rst:122
+msgid ""
+"Batching is enabled by default and covers the standard single-denoiser "
+"text-to-image pipelines of the ``diffusers`` engine, for example Stable "
+"Diffusion 1.x/2.x, SDXL, Stable Diffusion 3.x, FLUX, Qwen-Image, PixArt, "
+"Kolors, HunyuanDiT, CogView4, Sana, Lumina2 and Chroma. Pipelines outside"
+" this set, such as custom or native wrappers and refiner or other multi-"
+"stage pipelines, transparently fall back to the serial path. Requests "
+"that use per-request LoRA adapters, ControlNet, Lightning adapters, "
+"custom step callbacks or a non-``pil`` output type keep using the "
+"existing serial path. Launch configurations that use CPU offloading, "
+"bitsandbytes or GGUF quantization or DeepCache fall back to the serial "
+"path, and replica autoscaling automatically disables batching."
+msgstr ""

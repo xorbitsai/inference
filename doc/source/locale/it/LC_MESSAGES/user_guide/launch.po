@@ -999,3 +999,12 @@ msgstr "Usa un ambiente con vLLM 0.34.x per i checkpoint Clef o Decision 3.0. Re
 #: ../../source/user_guide/launch.rst:293
 msgid "On an upgraded supervisor, cache preview and version-only deletion return HTTP 400 when the selected workers' cached reports or guarded path checks reveal a conflict during preflight. A conflict detected during preflight prevents all removal. If a conflict first appears during a selected worker's final check, that worker returns ``false`` and keeps its files and tracker rows. The upgraded supervisor can then return HTTP 200 with ``{\"result\": false}``, and any earlier removals stay in effect. An older supervisor can return ``{\"result\": false}`` when an upgraded worker refuses deletion."
 msgstr "Con un supervisore aggiornato, l’anteprima della cache e l’eliminazione per sola versione restituiscono HTTP 400 se i rapporti sulla cache dei worker selezionati o i controlli protetti dei percorsi rilevano un conflitto durante la verifica preliminare. Un conflitto rilevato durante la verifica preliminare impedisce qualsiasi eliminazione. Se un conflitto emerge per la prima volta durante il controllo finale di un worker selezionato, quel worker restituisce ``false`` e conserva i propri file e le voci del registro di tracciamento. Il supervisore aggiornato può quindi restituire HTTP 200 con ``{\"result\": false}`` e le eliminazioni precedenti restano in vigore. Un supervisore precedente può restituire ``{\"result\": false}`` se un worker aggiornato rifiuta l’eliminazione."
+
+#: ../../source/user_guide/launch.rst:567
+msgid ""
+"For image models, the ``vLLM`` and ``SGLang`` engines batch requests in "
+"their native schedulers, while the ``diffusers`` engine provides "
+"Xinference-managed continuous batching, enabled by default and disabled "
+"with ``enable_image_batching=0``. For video models, batching depends on "
+"the selected native engine and model. See :ref:`image` and :ref:`video`."
+msgstr ""

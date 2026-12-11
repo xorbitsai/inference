@@ -708,3 +708,15 @@ msgstr "Por padrão, o adaptador usa ``model_size=\"gundam\"`` para uma única i
 #: ../../source/models/model_abilities/image.rst:653
 msgid "``max_new_tokens`` and ``max_tokens`` set the total output budget, which defaults to 8192 tokens per input page. The launch option ``uocr_max_page_tokens`` defaults to 20000 and can be reduced for a request using ``max_page_tokens``. Document inference uses the whole document by default. Launch with ``uocr_doc_split=True`` to enable SGLang's page-window processing for longer page lists. Page-window processing requires a single data-parallel rank. SGLang rejects speculative decoding, pipeline parallelism, and disaggregated prefill/decode for this model."
 msgstr "``max_new_tokens`` e ``max_tokens`` definem o limite total de saída, que por padrão é de 8192 tokens por página de entrada. A opção de inicialização ``uocr_max_page_tokens`` tem valor padrão de 20000. Para reduzir esse limite em uma solicitação, use ``max_page_tokens``. Por padrão, a inferência processa o documento inteiro. Inicie o modelo com ``uocr_doc_split=True`` para habilitar o processamento por janelas de páginas do SGLang com listas de páginas mais longas. Esse processamento requer um único rank para paralelismo de dados. O SGLang rejeita a decodificação especulativa, o paralelismo de pipeline e a separação de prefill e decodificação para este modelo."
+
+#: ../../source/models/model_abilities/image.rst:140
+msgid ""
+"Text-to-image models on the ``diffusers`` engine also support Xinference-"
+"managed continuous batching. It is enabled by default; pass "
+"``--enable_image_batching 0`` to disable it, and optionally tune "
+"``batching_max_size``, ``batching_max_images``, ``batching_max_pixels`` "
+"and ``batching_delay_ms``. The REST and OpenAI-compatible image APIs stay"
+" the same, and requests that cannot be batched safely keep using the "
+"serial path. See :ref:`user_guide_continuous_batching` for the batching "
+"behavior and launch examples."
+msgstr ""

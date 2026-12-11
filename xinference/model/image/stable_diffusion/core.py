@@ -15,6 +15,7 @@
 import asyncio
 import contextlib
 import copy
+import dataclasses
 import gc
 import importlib
 import inspect
@@ -54,6 +55,9 @@ from ....device_utils import (
 from ....types import LoRA
 from ....utils import dependency_import_guard
 from ...lightning import resolve_request_lightning
+from ..batching.config import ImageBatchingConfig
+from ..batching.features import detect_pipeline_capability, request_ineligibility_reason
+from ..batching.scheduler import BatchingUnavailableError
 from ..constants import DOWNSAMPLE_FACTOR, LATENT_CHANNELS
 from ..rng import ImageRNG
 from ..sdapi import SDAPIDiffusionModelMixin
@@ -205,6 +209,21 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
         self._abilities = model_spec.model_ability or []  # type: ignore
         self._kwargs = kwargs
         self._has_bnb_quantization = False
+        # Image continuous batching (enabled by default; opt out with
+        # enable_image_batching=0).  The batching keys are popped
+        # from ``self._kwargs`` so they never reach ``from_pretrained``.
+        self._batching_config = ImageBatchingConfig.from_launch_kwargs(self._kwargs)
+        self._batching_scheduler: Optional[Any] = None
+        self._batching_disabled_reason: Optional[str] = None
+        # Counts serial (fallback) callers waiting for / holding the engine
+        # gate so the batching scheduler can pause admission and let them run.
+        self._serial_waiters = 0
+        # ModelActor skips its per-replica serializing lock when allow_batch is
+        # True.  The engine-level execution gate then keeps the shared pipeline
+        # safe between batched steps and serial fallback calls.  The gate is
+        # created lazily because the model instance is pickled to the worker
+        # subprocess before ``load()`` and RLocks cannot be pickled.
+        self.allow_batch = self._batching_config.enabled
         # gguf
         self._gguf_model_path = gguf_model_path
         # lightning
@@ -236,6 +255,14 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
     @property
     def model_ability(self):
         return self._abilities
+
+    @property
+    def _execution_gate(self) -> threading.RLock:
+        gate = self.__dict__.get("_execution_gate_lock")
+        if gate is None:
+            gate = threading.RLock()
+            self.__dict__["_execution_gate_lock"] = gate
+        return gate
 
     def _is_flux2_model(self) -> bool:
         return bool(
@@ -297,6 +324,28 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
             self._controlnet_models[name] = model
             return model
 
+    @contextlib.contextmanager
+    def _engine_execution_guard(self):
+        """Serialize engine calls only while a batching runtime is active.
+
+        When batching is unavailable (disabled, unsupported pipeline or a
+        failed start) the actor-level lock already serializes requests, so the
+        engine gate is unnecessary.  While a serial fallback waits for the
+        gate, it advertises itself through ``_serial_waiters`` so the batching
+        scheduler stops admitting new work, drains the active batch and hands
+        the gate over instead of starving the fallback.
+        """
+        scheduler = self._batching_scheduler
+        if scheduler is None:
+            yield
+            return
+        self._serial_waiters += 1
+        try:
+            with self._execution_gate:
+                yield
+        finally:
+            self._serial_waiters -= 1
+
     def _get_model(
         self,
         ability: str,
@@ -304,10 +353,11 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
         controlnet_path: Optional[Union[str, Tuple[str, ...]]] = None,
         loras: Optional[List[LoRA]] = None,
     ):
-        with self._lightning_lock or contextlib.nullcontext():
-            return self._get_or_create_pipeline(
-                ability, controlnet_name, controlnet_path
-            )
+        with self._engine_execution_guard():
+            with self._lightning_lock or contextlib.nullcontext():
+                return self._get_or_create_pipeline(
+                    ability, controlnet_name, controlnet_path
+                )
 
     def _get_or_create_pipeline(self, ability, controlnet_name, controlnet_path):
         try:
@@ -549,6 +599,7 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
                 cache_interval=self._kwargs.get("deepcache_cache_interval", 3),
                 cache_branch_id=self._kwargs.get("deepcache_cache_branch_id", 0),
             )
+        self._init_image_batching()
 
     def _get_quantize_config(self, method: str, quantization: str, module: str):
         if method == "bnb":
@@ -802,6 +853,11 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
                 model.vae.enable_slicing()
 
     @staticmethod
+    def _normalize_scheduler_name(scheduler: Optional[str]) -> str:
+        """Normalize a request scheduler name exactly like the serial path."""
+        return (scheduler or "automatic").lower()
+
+    @staticmethod
     def _get_scheduler(model: Any, sampler_name: str, scheduler="automatic"):
         if not sampler_name or sampler_name == "default":
             return
@@ -1012,6 +1068,23 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
         _num_pipeline_calls: int = 1,
         **kwargs,
     ):
+        # Serial (or fallback) execution must not overlap an active batched
+        # session that mutates the same pipeline components.
+        with self._engine_execution_guard():
+            return self._call_model_locked(
+                response_format,
+                model=model,
+                _num_pipeline_calls=_num_pipeline_calls,
+                **kwargs,
+            )
+
+    def _call_model_locked(
+        self,
+        response_format: str,
+        model=None,
+        _num_pipeline_calls: int = 1,
+        **kwargs,
+    ):
         model = model if model is not None else self._model
         use_lightning = resolve_request_lightning(
             kwargs.pop("use_lightning", None), self._lightning_scheduler is not None
@@ -1043,7 +1116,7 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
             kwargs["generator"] = generator = torch.Generator(device=get_available_device())  # type: ignore
             kwargs["generator"] = generator.manual_seed(seed)
         gen_prompt_embeds = kwargs.pop("gen_prompt_embeds", None)
-        scheduler = (kwargs.pop("scheduler", None) or "automatic").lower()
+        scheduler = self._normalize_scheduler_name(kwargs.pop("scheduler", None))
         sampler_name = kwargs.pop("sampler_name", None)
         progressor = kwargs.pop("progressor", None)
         if self._is_ideogram4_model() and kwargs.get("guidance_scale") is not None:
@@ -1146,6 +1219,28 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
             )
         if (latents := self._get_latents(generate_kwargs)) is not None:
             generate_kwargs["latents"] = latents
+        if self._batching_scheduler is not None:
+            reason = request_ineligibility_reason(
+                self, generate_kwargs, n, prompt=prompt
+            )
+            if reason is None:
+                try:
+                    return await self._batch_text_to_image(
+                        prompt,
+                        n,
+                        size,
+                        response_format,
+                        generate_kwargs,
+                        kwargs.get("progressor"),
+                    )
+                except BatchingUnavailableError:
+                    logger.debug(
+                        "Image batching scheduler unavailable, falling back to serial"
+                    )
+            else:
+                logger.debug(
+                    "Image request uses the serial path (%s): %s", reason, prompt
+                )
         return await asyncio.to_thread(
             self._call_model,
             prompt=prompt,  # type: ignore
@@ -1154,9 +1249,35 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
             **generate_kwargs,
         )
 
+    async def _batch_text_to_image(
+        self,
+        prompt: str,
+        n: int,
+        size: str,
+        response_format: str,
+        generate_kwargs: Dict[str, Any],
+        progressor: Any = None,
+    ) -> Any:
+        scheduler = self._batching_scheduler
+        if scheduler is None or not scheduler.started:
+            raise BatchingUnavailableError("image batching scheduler is not running")
+        return await scheduler.submit(
+            prompt=prompt,
+            n=n,
+            size=size,
+            response_format=response_format,
+            generate_kwargs=generate_kwargs,
+            progressor=progressor,
+        )
+
     async def abort_request(self, request_id: str) -> str:
         """Abort a running request."""
         from ....model.scheduler.core import AbortRequestMessage
+
+        if self._batching_scheduler is not None:
+            result = self._batching_scheduler.cancel(request_id)
+            if result == AbortRequestMessage.DONE.name:
+                return result
 
         # Check if we have a cancel callback for this request
         if hasattr(self, "_cancel_callbacks") and request_id in self._cancel_callbacks:
@@ -1165,6 +1286,101 @@ class DiffusionModel(SDAPIDiffusionModelMixin):
             return AbortRequestMessage.DONE.name
 
         return AbortRequestMessage.NO_OP.name
+
+    def _init_image_batching(self) -> None:
+        """Start the continuous batching runtime after the pipeline is loaded."""
+        if not self._batching_config.enabled:
+            return
+        self._shutdown_image_batching()
+        reason = detect_pipeline_capability(self)
+        if reason is not None:
+            self._batching_disabled_reason = reason
+            self.allow_batch = False
+            logger.warning(
+                "Image continuous batching disabled for model %s: %s",
+                self._model_uid,
+                reason,
+            )
+            return
+        from ..batching.backend import DiffusersBatchBackend
+        from ..batching.scheduler import DiffusionBatchScheduler
+
+        backend = None
+        scheduler = None
+        try:
+            backend = DiffusersBatchBackend(self, self._batching_config)
+            scheduler = DiffusionBatchScheduler(
+                self._batching_config,
+                backend,
+                execution_gate=self._execution_gate,
+                serial_waiting_provider=lambda: self._serial_waiters,
+            )
+            scheduler.start()
+        except Exception:  # noqa: BLE001 - batching must never break loading
+            logger.exception(
+                "Failed to start image continuous batching for model %s",
+                self._model_uid,
+            )
+            self._batching_disabled_reason = "failed to start batching runtime"
+            self.allow_batch = False
+            if scheduler is not None:
+                # A partially started scheduler can own coordinator threads and
+                # the backend; shut it down through the normal path.
+                try:
+                    scheduler.shutdown()
+                except Exception:  # noqa: BLE001
+                    logger.debug(
+                        "Failed to clean up image batching scheduler",
+                        exc_info=True,
+                    )
+            elif backend is not None:
+                try:
+                    backend.close()
+                except Exception:  # noqa: BLE001
+                    logger.debug(
+                        "Failed to clean up image batching backend", exc_info=True
+                    )
+            return
+        self._batching_scheduler = scheduler
+        self._batching_disabled_reason = None
+        logger.info(
+            "%s (model %s)",
+            self._batching_config.describe(),
+            self._model_uid,
+        )
+
+    def _shutdown_image_batching(self) -> None:
+        scheduler = self._batching_scheduler
+        self._batching_scheduler = None
+        if scheduler is not None:
+            try:
+                scheduler.shutdown()
+            except Exception:  # noqa: BLE001 - teardown must not raise
+                logger.exception("Failed to stop image batching scheduler")
+            else:
+                logger.info(
+                    "Image continuous batching stats for model %s: %s",
+                    self._model_uid,
+                    scheduler.describe_stats(),
+                )
+
+    def validate_serialized_replica_admission(self) -> None:
+        if self._batching_config.enabled:
+            # Replica autoscaling admits one request per replica at a time, so
+            # batching can never fill a batch.  Keep the launch working and
+            # transparently fall back to the serial path instead of rejecting.
+            self._batching_config = dataclasses.replace(
+                self._batching_config, enabled=False
+            )
+            self.allow_batch = False
+            logger.warning(
+                "Image continuous batching disabled for model %s: replica "
+                "autoscaling serializes request admission",
+                self._model_uid,
+            )
+
+    def stop(self) -> None:
+        self._shutdown_image_batching()
 
     @staticmethod
     def pad_to_multiple(image, multiple=8):

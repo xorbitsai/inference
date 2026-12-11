@@ -137,6 +137,14 @@ continuous batching. Batching is opt-in, requires compatible requests and model
 support, and increases GPU memory usage. Send independent API requests
 concurrently. The ``n`` parameter controls the number of outputs within one request.
 
+Text-to-image models on the ``diffusers`` engine also support Xinference-managed
+continuous batching. It is enabled by default; pass ``--enable_image_batching 0``
+to disable it, and optionally tune ``batching_max_size``, ``batching_max_images``,
+``batching_max_pixels`` and ``batching_delay_ms``. The REST and
+OpenAI-compatible image APIs stay the same, and requests that cannot be batched
+safely keep using the serial path. See :ref:`user_guide_continuous_batching` for
+the batching behavior and launch examples.
+
 :ref:`MiniMax-H3-Image <models_builtin_minimax-h3-image>` supports text-to-image
 generation and editing with up to 16 ordered reference images on ``SGLang``.
 This engine requires ``sglang[diffusion]>=1.0.0,<2``. PyPI provides SGLang 1.0.0

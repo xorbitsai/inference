@@ -710,3 +710,15 @@ msgstr "De forma predeterminada, el adaptador usa ``model_size=\"gundam\"`` para
 #: ../../source/models/model_abilities/image.rst:653
 msgid "``max_new_tokens`` and ``max_tokens`` set the total output budget, which defaults to 8192 tokens per input page. The launch option ``uocr_max_page_tokens`` defaults to 20000 and can be reduced for a request using ``max_page_tokens``. Document inference uses the whole document by default. Launch with ``uocr_doc_split=True`` to enable SGLang's page-window processing for longer page lists. Page-window processing requires a single data-parallel rank. SGLang rejects speculative decoding, pipeline parallelism, and disaggregated prefill/decode for this model."
 msgstr "``max_new_tokens`` y ``max_tokens`` fijan el límite total de salida, que de forma predeterminada es de 8192 tokens por página de entrada. La opción de inicio ``uocr_max_page_tokens`` tiene un valor predeterminado de 20000. Puede reducir este límite para una solicitud con ``max_page_tokens``. La inferencia procesa el documento completo de forma predeterminada. Inicie el modelo con ``uocr_doc_split=True`` para activar el procesamiento por ventanas de páginas de SGLang con listas de páginas más largas. Este procesamiento requiere un único rango de paralelismo de datos. SGLang rechaza la decodificación especulativa, el paralelismo de canalización y la separación de prefill y decodificación para este modelo."
+
+#: ../../source/models/model_abilities/image.rst:140
+msgid ""
+"Text-to-image models on the ``diffusers`` engine also support Xinference-"
+"managed continuous batching. It is enabled by default; pass "
+"``--enable_image_batching 0`` to disable it, and optionally tune "
+"``batching_max_size``, ``batching_max_images``, ``batching_max_pixels`` "
+"and ``batching_delay_ms``. The REST and OpenAI-compatible image APIs stay"
+" the same, and requests that cannot be batched safely keep using the "
+"serial path. See :ref:`user_guide_continuous_batching` for the batching "
+"behavior and launch examples."
+msgstr ""

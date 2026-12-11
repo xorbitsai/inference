@@ -710,3 +710,15 @@ msgstr "Per impostazione predefinita, l’adattatore usa ``model_size=\"gundam\"
 #: ../../source/models/model_abilities/image.rst:653
 msgid "``max_new_tokens`` and ``max_tokens`` set the total output budget, which defaults to 8192 tokens per input page. The launch option ``uocr_max_page_tokens`` defaults to 20000 and can be reduced for a request using ``max_page_tokens``. Document inference uses the whole document by default. Launch with ``uocr_doc_split=True`` to enable SGLang's page-window processing for longer page lists. Page-window processing requires a single data-parallel rank. SGLang rejects speculative decoding, pipeline parallelism, and disaggregated prefill/decode for this model."
 msgstr "``max_new_tokens`` e ``max_tokens`` impostano il budget totale di output, pari per impostazione predefinita a 8192 token per pagina di input. L’opzione di avvio ``uocr_max_page_tokens`` ha come valore predefinito 20000. Per ridurre questo limite per una richiesta, usare ``max_page_tokens``. Per impostazione predefinita, l’inferenza elabora l’intero documento. Avviare il modello con ``uocr_doc_split=True`` per attivare l’elaborazione di SGLang per finestre di pagine sugli elenchi più lunghi. Questa modalità richiede un solo rank per il parallelismo dei dati. Per questo modello, SGLang rifiuta la decodifica speculativa, il parallelismo di pipeline e la separazione di prefill e decodifica."
+
+#: ../../source/models/model_abilities/image.rst:140
+msgid ""
+"Text-to-image models on the ``diffusers`` engine also support Xinference-"
+"managed continuous batching. It is enabled by default; pass "
+"``--enable_image_batching 0`` to disable it, and optionally tune "
+"``batching_max_size``, ``batching_max_images``, ``batching_max_pixels`` "
+"and ``batching_delay_ms``. The REST and OpenAI-compatible image APIs stay"
+" the same, and requests that cannot be batched safely keep using the "
+"serial path. See :ref:`user_guide_continuous_batching` for the batching "
+"behavior and launch examples."
+msgstr ""

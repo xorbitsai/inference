@@ -122,7 +122,49 @@ With vLLM >= 0.19.0, text cross-encoder rerank models also use native asynchrono
 
 Image Model
 -----------
-For image-model batching, select the ``vLLM`` or ``SGLang`` engine with ``--model-engine``. SGLang supports dynamic request batching via ``batching_max_size`` and ``batching_delay_ms``; new requests wait while a batch is running. vLLM-Omni supports request batching via ``max_num_seqs`` and, on supported models, experimental step-level continuous batching with ``step_execution=true`` and ``max_num_seqs>1``. Diffusers supports ordinary image generation and multiple images per request, but does not provide Xinference-managed continuous batching. See :ref:`image` for supported models, required versions, and launch instructions.
+For image-model batching, select the ``vLLM`` or ``SGLang`` engine with ``--model-engine``. SGLang supports dynamic request batching via ``batching_max_size`` and ``batching_delay_ms``; new requests wait while a batch is running. vLLM-Omni supports request batching via ``max_num_seqs`` and, on supported models, experimental step-level continuous batching with ``step_execution=true`` and ``max_num_seqs>1``. See :ref:`image` for supported models, required versions, and launch instructions.
+
+The ``diffusers`` engine also supports Xinference-managed continuous batching for text-to-image models. It is enabled by default for supported pipelines; pass ``--enable_image_batching 0`` to disable it. The example below shows the optional tuning parameters:
+
+.. code-block:: bash
+
+    xinference launch --model-name sd-turbo --model-type image \
+      --batching_max_size 4 --batching_max_images 8 \
+      --batching_max_pixels 4194304 --batching_delay_ms 5
+
+.. code-block:: python
+
+    from xinference.client import Client
+
+    client = Client("http://127.0.0.1:9997")
+    model_uid = client.launch_model(
+        model_name="sd-turbo",
+        model_type="image",
+        batching_max_size=4,
+        batching_max_images=8,
+        batching_max_pixels=4194304,
+        batching_delay_ms=5,
+    )
+
+Requests keep their own sampling parameters: prompt, negative prompt, seed, ``num_inference_steps``, guidance scale, sampler and image size. Concurrent requests that share the same image size and denoising configuration are advanced together at denoise-step boundaries, and each request leaves the batch when its own final step is reached. Requests that arrive later join at their own first step, so they do not wait for a running batch to finish. The REST and OpenAI-compatible APIs are unchanged: a request for ``n`` images still returns ``n`` images, and progress and abort continue to use the ``request_id`` passed in the request's ``kwargs``.
+
+The following launch options are available for the ``diffusers`` engine:
+
+* ``enable_image_batching``: enable or disable the feature (default ``true``; pass ``0`` to disable).
+* ``batching_max_size``: maximum number of concurrent requests per model replica.
+* ``batching_max_images``: maximum number of images (the sum of ``n``) in one denoise batch.
+* ``batching_max_pixels``: soft GPU memory budget in pixels, i.e. the sum of ``n * width * height``.
+* ``batching_delay_ms``: how long to wait for more requests before starting an idle batch.
+* ``batching_fusion_window_ms``: how long the engine waits to merge concurrent denoising steps into one model forward.
+* ``batching_embedding_cache_size``: number of prompt-embedding cache entries per model replica (default ``16``, ``0`` disables the cache). Cached embeddings are kept in device memory.
+* ``batching_coalesce_text_encoder``: merge concurrent text-encoder forwards of different requests (default ``true``).
+* ``batching_text_fusion_window_ms``: how long to wait for concurrent text-encoder forwards before running them (default ``2``).
+* ``batching_vae_decode_overlap``: run VAE decoding on a side CUDA stream so it can overlap with other requests' denoising (default ``true``). This keeps one extra CUDA stream alive and can raise peak VRAM slightly.
+
+.. note::
+   Batching is enabled by default and covers the standard single-denoiser text-to-image pipelines of the ``diffusers`` engine, for example Stable Diffusion 1.x/2.x, SDXL, Stable Diffusion 3.x, FLUX, Qwen-Image, PixArt, Kolors, HunyuanDiT, CogView4, Sana, Lumina2 and Chroma. Pipelines outside this set, such as custom or native wrappers and refiner or other multi-stage pipelines, transparently fall back to the serial path. Requests that use per-request LoRA adapters, ControlNet, Lightning adapters, custom step callbacks or a non-``pil`` output type keep using the existing serial path. Launch configurations that use CPU offloading, bitsandbytes or GGUF quantization or DeepCache fall back to the serial path, and replica autoscaling automatically disables batching.
+
+   Single-request behavior is preserved: a request executed with batching enabled produces the same image as before. Outputs of requests that were advanced together are not bit-exact compared with running the same requests separately, because batched floating-point matrix multiplications use different reduction orders. The model-level API still guarantees deterministic per-request results for a fixed execution mode.
 
 Audio request batching
 ----------------------
@@ -141,6 +183,8 @@ Only requests with compatible inference settings are merged. Qwen3-TTS requests 
 Abort your request
 ==================
 For LLMs using Xinference's continuous batching, you can abort requests that are in the process of inference.
+
+Image models launched with ``enable_image_batching`` support the same abort mechanism: pass a unique ``request_id`` in the request's ``kwargs`` and call ``client.abort_request`` with the model UID and that ID. Aborted requests stop at the next denoise step and return the same cancellation error as other aborted requests.
 
 #. First, add ``request_id`` option in ``generate_config``. For example:
 
