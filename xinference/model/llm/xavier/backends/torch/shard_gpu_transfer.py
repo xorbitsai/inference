@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import torch
 import xoscar as xo
 
+from ...peer_fence import peer_read, peer_reads_fenced
 from .gpu_transfer import finish_before_cancel
 
 logger = logging.getLogger(__name__)
@@ -749,9 +750,15 @@ class ShardGPUTransferMixin:
 
     async def send_gpu_shards_v1(self, keys, refs, slab_class, expected_schema):
         runtime = self._ready_shard_gpu_transfer()
-        if expected_schema is None or self._kv_schema_v1 != expected_schema:
+        if (
+            expected_schema is None
+            or self._kv_schema_v1 != expected_schema
+            # A fenced replica sends nothing; the peer loads the rows elsewhere.
+            or peer_reads_fenced(self)
+        ):
             return [[] for _ in range(runtime.num_shards)]
-        return await runtime.send(keys, refs, slab_class)
+        with peer_read(self):
+            return await runtime.send(keys, refs, slab_class)
 
     async def warm_gpu_shards_v1(self, refs, slab_class):
         return await self._ready_shard_gpu_transfer().warm(refs, slab_class)

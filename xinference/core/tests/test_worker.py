@@ -37,6 +37,7 @@ from ...model.core import VirtualEnvSettings
 from .. import supervisor as supervisor_module
 from .. import system_settings_store as system_settings_store_module
 from .. import worker as worker_module
+from ..exceptions import DrainReplicaChanged
 from ..status_guard import InstanceInfo, LaunchStatus, ReplicaStatus
 from ..supervisor import ReplicaInfo, SupervisorActor
 from ..utils import merge_virtual_env_packages
@@ -6152,6 +6153,56 @@ async def test_terminate_missing_model_does_not_destroy_none(setup_pool, monkeyp
     destroy.assert_not_called()
     presence = await worker.get_launch_state_presence_for_test("already-removed-rep0")
     assert not any(presence.values())
+
+
+@pytest.mark.asyncio
+async def test_guarded_drain_delete_finishes_teardown_without_recovering_target(
+    monkeypatch,
+):
+    pool = SimpleNamespace(remove_sub_pool=AsyncMock())
+    worker = WorkerActor("test", None, pool, gpu_devices=[])
+    worker.address = "worker:9978"
+    uid, survivor_uid = "demo-rep1", "demo-rep0"
+    stopping, resume = asyncio.Event(), asyncio.Event()
+
+    async def stop():
+        stopping.set()
+        await resume.wait()
+
+    target = SimpleNamespace(stop=AsyncMock(side_effect=stop))
+    survivor = object()
+    replicas = {uid: target, survivor_uid: survivor}
+    worker._model_uid_to_model = replicas.copy()
+    worker._model_uid_to_model_status = {
+        uid: ModelStatus(model_state="ready") for uid in replicas
+    }
+    worker._model_uid_to_addr[uid] = "target-pool"
+    worker._model_uid_to_subpool_addresses[uid] = {"target-pool"}
+    worker._model_uid_to_launch_args[uid] = {"model_uid": uid}
+    monkeypatch.setattr(worker, "get_supervisor_ref", AsyncMock())
+    recover_model, destroy_actor = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(worker, "recover_model", recover_model)
+    monkeypatch.setattr(worker, "_remove_persisted_launch_args", lambda _: None)
+    monkeypatch.setattr(xo, "destroy_actor", destroy_actor)
+
+    tokens = worker.get_drain_replica_tokens(replicas)
+    delete = asyncio.create_task(worker.terminate_drained_model(uid, tokens))
+    try:
+        await asyncio.wait_for(stopping.wait(), 5)
+        with pytest.raises(DrainReplicaChanged):
+            await worker.terminate_drained_model(uid, tokens)
+        delete.cancel()
+        await worker.recover_sub_pool("target-pool")
+        assert worker._model_uid_to_model[uid] is target
+        recover_model.assert_not_awaited()
+    finally:
+        resume.set()
+    with pytest.raises(asyncio.CancelledError):
+        await delete
+
+    destroy_actor.assert_awaited_once_with(target)
+    assert worker._model_uid_to_model == {survivor_uid: survivor}
+    assert not worker._drained_model_terminations
 
 
 @pytest.mark.asyncio

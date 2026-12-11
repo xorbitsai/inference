@@ -135,7 +135,7 @@ from .control_session import (
     run_worker_control_callback,
 )
 from .event import Event, EventCollectorActor, EventType
-from .exceptions import ModelNotReadyError, ModelReloadInProgress
+from .exceptions import DrainReplicaChanged, ModelNotReadyError, ModelReloadInProgress
 from .lifecycle import (
     WorkerLifecycle,
     WorkerPhase,
@@ -1264,6 +1264,7 @@ async def _kill_gpu_orphans_by_ppid(
 class ModelStatus:
     last_error: str = ""
     model_state: str = ""
+    drain_instance: str = ""
 
 
 @dataclass
@@ -1339,7 +1340,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         ] = None  # type: ignore
         self._pending_cache_inventory_ref = None
         self._pending_control_faults: Dict[str, Dict[str, _ControlFaultModel]] = {}
-        self._recovering_control_faults: Set[str] = set()
+        self._recovering_models_by_pool: Dict[str, Set[str]] = {}
+        # An admitted drain owns its target's teardown instead of recovery.
+        self._drained_model_terminations: Dict[str, Dict[str, str]] = {}
         self._retrying_control_faults = False
         self._progress_tracker_ref: Optional[xo.ActorRefType] = None
         self._launch_progressors: Dict[str, "Progressor"] = {}
@@ -1721,15 +1724,36 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
     @management_operation
     async def recover_sub_pool(self, address):
-        if getattr(self, "_control_fence", None) is None:
-            return await self._recover_sub_pool(address)
-        if address in self._recovering_control_faults:
+        recovering = self.__dict__.setdefault("_recovering_models_by_pool", {})
+        if address in recovering:
             return
-        self._recovering_control_faults.add(address)
+        pending = getattr(self, "_pending_control_faults", {}).get(address, {})
+        # Teardown drops the model and address mappings before relaunch can
+        # install its launch guard. Keep the affected UIDs visible throughout.
+        recovering[address] = (
+            {
+                uid
+                for uid, current in self._model_uid_to_addr.items()
+                if current == address
+            }
+            | {
+                uid
+                for uid, addresses in self._model_uid_to_subpool_addresses.items()
+                if address in addresses
+            }
+            | pending.keys()
+        )
         try:
             return await self._recover_sub_pool(address)
         finally:
-            self._recovering_control_faults.discard(address)
+            recovering.pop(address)
+
+    def _is_model_recovering(self, model_uid: str) -> bool:
+        return any(
+            model_uid in uids for uids in self._recovering_models_by_pool.values()
+        ) or any(
+            model_uid in faults for faults in self._pending_control_faults.values()
+        )
 
     async def _recover_sub_pool(self, address):
         logger.warning("Process %s is down.", address)
@@ -1787,6 +1811,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             models.update({uid: address for uid in pending})
         for model_uid, addr in list(models.items()):
             if addr == address or model_uid in failed_generations:
+                if model_uid in getattr(self, "_drained_model_terminations", ()):
+                    # The admitted DELETE owns teardown of this target.
+                    if pending is not None:
+                        pending.pop(model_uid, None)
+                    continue
                 saved = pending.get(model_uid) if pending is not None else None
                 current_ref = (
                     self._model_uid_to_model.get(model_uid)
@@ -7950,8 +7979,65 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
     async def terminate_model(self, model_uid: str, is_model_die=False):
         return await self._terminate_model(model_uid, is_model_die)
 
+    def _get_ready_drain_replica(self, model_uid: str) -> ModelStatus:
+        status = self._model_uid_to_model_status.get(model_uid)
+        if (
+            model_uid not in self._model_uid_to_model
+            or model_uid in self._model_uid_launching_guard
+            or status is None
+            or status.model_state != "ready"
+            or bool(status.last_error)
+            or self._is_model_recovering(model_uid)
+        ):
+            raise DrainReplicaChanged()
+        return status
+
+    def get_drain_replica_tokens(
+        self, expected_replicas: Dict[str, xo.ActorRefType]
+    ) -> Dict[str, str]:
+        """Identify ready registrations even when actor addresses are reused."""
+        tokens = {}
+        for uid, ref in expected_replicas.items():
+            status = self._get_ready_drain_replica(uid)
+            if self._model_uid_to_model[uid] != ref:
+                raise DrainReplicaChanged()
+            if not status.drain_instance:
+                status.drain_instance = uuid.uuid4().hex
+            tokens[uid] = status.drain_instance
+        return tokens
+
+    def _check_drain_replica_tokens(self, tokens: Dict[str, str]) -> None:
+        for uid, token in tokens.items():
+            if self._get_ready_drain_replica(uid).drain_instance != token:
+                raise DrainReplicaChanged()
+
+    @management_operation
+    async def terminate_drained_model(
+        self, model_uid: str, tokens: Dict[str, str]
+    ) -> None:
+        if len(tokens) != 2 or model_uid not in tokens:
+            raise DrainReplicaChanged()
+        tokens = dict(tokens)
+
+        async def terminate() -> None:
+            # The shielded task must have its own lifecycle admission for
+            # the control-session teardown checkpoints.
+            async with self._lifecycle.operation():
+                await self._terminate_model(model_uid, drain_replica_tokens=tokens)
+
+        try:
+            await finish_before_cancelling(terminate())
+        finally:
+            if self._drained_model_terminations.get(model_uid) is tokens:
+                self._drained_model_terminations.pop(model_uid)
+
     async def _terminate_model(
-        self, model_uid: str, is_model_die=False, *, failed_launch_ref=None
+        self,
+        model_uid: str,
+        is_model_die=False,
+        *,
+        failed_launch_ref=None,
+        drain_replica_tokens: Optional[Dict[str, str]] = None,
     ):
         fence = getattr(self, "_control_fence", None)
         cleanup_ref = failed_launch_ref
@@ -7964,6 +8050,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 # registration. Drain waits for it; new stale calls still fail.
                 fence.check_cleanup()
                 if self._model_uid_to_model.get(model_uid) is not cleanup_ref:
+                    if (
+                        drain_replica_tokens is not None
+                        and self._drained_model_terminations.get(model_uid)
+                        is not drain_replica_tokens
+                    ):
+                        raise DrainReplicaChanged()
                     raise ControlSessionRejected("cleanup_resource_changed")
 
         def can_report():
@@ -7977,12 +8069,14 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             return True
 
         await checkpoint()
+        if drain_replica_tokens is not None:
+            self._check_drain_replica_tokens(drain_replica_tokens)
         # Terminate model while its launching is not allow
         if model_uid in self._model_uid_launching_guard:
             raise ValueError(f"{model_uid} is launching")
         if fence is not None and failed_launch_ref is None:
             cleanup_ref = self._model_uid_to_model.get(model_uid)
-            if not is_model_die:
+            if not is_model_die and drain_replica_tokens is None:
                 # A later explicit delete supersedes a deferred crash recovery.
                 for records in self._pending_control_faults.values():
                     records.pop(model_uid, None)
@@ -7990,7 +8084,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         was_reloading = (
             model_status is not None and model_status.model_state == "reloading"
         ) or model_uid in self.__dict__.get("_model_reload_active", ())
-        if failed_launch_ref is None:
+        if failed_launch_ref is None and drain_replica_tokens is None:
             await self._update_model_state(model_uid, "stopping")
         # In special cases, if the suffix is `-rank0`, this is the Xavier's rank 0 model actor.
         if model_uid.endswith("-rank0"):
@@ -8013,7 +8107,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             # Report callback error can be log and ignore, should not interrupt the Process
             logger.error("report_event error: %s" % (e))
 
-        if can_report() and self._status_guard_ref is not None:
+        if (
+            drain_replica_tokens is None
+            and can_report()
+            and self._status_guard_ref is not None
+        ):
             try:
                 await self._status_guard_ref.update_instance_info(
                     origin_uid, {"status": LaunchStatus.TERMINATING.name}
@@ -8110,6 +8208,14 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
         try:
             await checkpoint()
+            if drain_replica_tokens is not None:
+                # Preparation yields to Worker recovery and control RPCs.
+                # Claim the exact target immediately before stopping it.
+                self._check_drain_replica_tokens(drain_replica_tokens)
+                self._drained_model_terminations[model_uid] = drain_replica_tokens
+                self._model_uid_to_model_status[model_uid].model_state = "stopping"
+                for records in self._pending_control_faults.values():
+                    records.pop(model_uid, None)
             logger.debug("Start to destroy model actor: %s", model_ref)
             if model_ref is not None and not was_reloading:
                 try:
@@ -8130,7 +8236,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 # however the actor pool may be stuck already,
                 # thus the timeout will never be raised
                 await xo.wait_for(coro, timeout=5)
-        except ControlSessionRejected:
+        except (ControlSessionRejected, DrainReplicaChanged):
             raise
         except Exception as e:
             logger.debug(
@@ -8262,6 +8368,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         if model_uid in self._model_uid_to_model:
             return LaunchStatus.READY.name
         return None
+
+    def get_replica_drain_status(self, model_uid: str) -> Optional[str]:
+        """Report launch status across the entire replica recovery."""
+        if self._is_model_recovering(model_uid):
+            return LaunchStatus.CREATING.name
+        return self.get_model_launch_status(model_uid)
 
     @log_async(logger=logger)
     async def list_models(self) -> Dict[str, Dict[str, Any]]:

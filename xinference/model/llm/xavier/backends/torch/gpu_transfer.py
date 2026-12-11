@@ -11,6 +11,8 @@ import torch
 import xoscar as xo
 from packaging.version import Version
 
+from ...peer_fence import peer_read, peer_reads_fenced
+from ...utils import release_on_peer_or_retain
 from .request_transfer import (
     MAX_REQUEST_BLOCKS,
     MAX_REQUEST_BYTES,
@@ -538,10 +540,14 @@ class GPUTransferMixin:
         return self._gpu_transfer.poll_direct()
 
     async def send_direct_gpu_v1(self, ticket, reads, remote_ref, slab_bytes):
+        if peer_reads_fenced(self):
+            # The receiver treats the request as unavailable and recomputes.
+            return False
         runtime = self._gpu_transfer
-        return await runtime.run(
-            runtime.send_direct, ticket, reads, remote_ref, slab_bytes
-        )
+        with peer_read(self):
+            return await runtime.run(
+                runtime.send_direct, ticket, reads, remote_ref, slab_bytes
+            )
 
     async def load_direct_gpu_v1(self, requests, tickets):
         runtime = self._gpu_transfer
@@ -561,10 +567,22 @@ class GPUTransferMixin:
         return not invalid
 
     async def release_remote_direct_gpu_v1(self, rank, ticket):
-        ref = await xo.actor_ref(
-            address=self._world_addresses[rank], uid=f"{self.default_uid()}-{rank}"
-        )
-        await ref.release_direct_gpu_v1(ticket)
+        async def release_once():
+            ref = await xo.actor_ref(
+                address=self._world_addresses[rank],
+                uid=f"{self.default_uid()}-{rank}",
+            )
+            await ref.release_direct_gpu_v1(ticket)
+
+        if not await release_on_peer_or_retain(
+            self, ("direct", ticket, rank), release_once
+        ):
+            # The owner's blocks went away together with the owner.
+            logger.info(
+                "Xavier direct lease %s on rank %s is gone with its owner",
+                ticket,
+                rank,
+            )
 
     def reserve_direct_history_v1(self, lease, keys):
         runtime = getattr(self, "_gpu_transfer", None)

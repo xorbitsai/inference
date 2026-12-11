@@ -23,10 +23,10 @@ import pytest
 import xoscar as xo
 from xoscar.backends.router import Router
 
-from ..exceptions import ModelNotReadyError
+from ..exceptions import DrainReplicaChanged, ModelNotReadyError
 from ..progress_tracker import ProgressTrackerActor
 from ..replica_config import DeviceConfig, ReplicaConfig
-from ..supervisor import ReplicaInfo, SupervisorActor
+from ..supervisor import MANUAL_DRAIN_CACHE_FENCE, ReplicaInfo, SupervisorActor
 from ..supervisor_upgrade import SupervisorMaintenance
 from ..utils import build_replica_model_uid
 from ..worker import ModelStatus, WorkerActor
@@ -57,7 +57,10 @@ async def test_manual_drain_excludes_fixed_replica_then_deletes(target_id, survi
         return_value={"model_type": "LLM", "model_engine": "vLLM"}
     )
     survivor = SimpleNamespace(reserve_chat_request=AsyncMock(return_value=True))
-    target = SimpleNamespace(get_chat_routing_load=AsyncMock(side_effect=[2, 0, 0]))
+    target = SimpleNamespace(
+        fence_peer_cache_leases=AsyncMock(return_value=0),
+        get_chat_routing_load=AsyncMock(side_effect=[2, 0, 0]),
+    )
     replicas = {target_id: target, survivor_id: survivor}
     supervisor._get_replica_model = AsyncMock(
         side_effect=lambda _uid, replica, **_: replicas[replica]
@@ -94,6 +97,441 @@ async def test_manual_drain_excludes_fixed_replica_then_deletes(target_id, survi
     supervisor._terminate_model_replica.assert_awaited_once_with(
         "demo", target_id, drain=supervisor._manual_replica_drains["demo"]
     )
+    assert supervisor._upgrade_state.maintenance.idle()
+
+
+def _two_replica_drain_supervisor(target, peer_cache=True):
+    supervisor = SupervisorActor.__new__(SupervisorActor)
+    supervisor._model_uid_to_replica_info = {"demo": supervisor._build_replica_info(2)}
+    info = supervisor._model_uid_to_replica_info["demo"]
+    info.active_replica_ids = [0, 1]
+    supervisor._refresh_replica_scheduler(info)
+    supervisor._pd_model_mapping = {}
+    supervisor._initial_model_launches = {}
+    supervisor._model_replica_locks = {}
+    supervisor._model_reload_tasks = {}
+    supervisor._manual_replica_drains = {}
+    supervisor._upgrade_state = SimpleNamespace(maintenance=SupervisorMaintenance())
+    supervisor._collective_manager_mapping = {
+        "demo": SimpleNamespace(
+            retire_rank=AsyncMock(), get_retired_ranks=AsyncMock(return_value=set())
+        )
+    }
+    supervisor._block_tracker_mapping = (
+        {"demo": SimpleNamespace(unregister_rank=AsyncMock())} if peer_cache else {}
+    )
+    worker = SimpleNamespace(
+        get_drain_replica_tokens=AsyncMock(return_value={}),
+        get_replica_drain_status=AsyncMock(return_value="READY"),
+    )
+    supervisor._replica_model_uid_to_worker = {
+        build_replica_model_uid("demo", replica_id): worker for replica_id in (0, 1)
+    }
+    supervisor.describe_model = AsyncMock(
+        return_value={"model_type": "LLM", "model_engine": "vLLM"}
+    )
+    replicas = {0: SimpleNamespace(), 1: target}
+    supervisor._get_replica_model = AsyncMock(
+        side_effect=lambda _uid, replica, **_: replicas[replica]
+    )
+
+    def terminate(model_uid, replica_id, **_):
+        info.active_replica_ids.remove(replica_id)
+        return 1
+
+    supervisor._terminate_model_replica = AsyncMock(side_effect=terminate)
+    return supervisor
+
+
+@pytest.mark.asyncio
+async def test_manual_drain_waits_for_survivor_kv_leases_on_target():
+    # The survivor still reads KV blocks that it leased from the idle target.
+    target = SimpleNamespace(
+        fence_peer_cache_leases=AsyncMock(side_effect=[0, 2, 1, 0, 0, 0]),
+        get_chat_routing_load=AsyncMock(return_value=0),
+    )
+    supervisor = _two_replica_drain_supervisor(target)
+
+    await supervisor.begin_manual_replica_drain("demo", 1, "r1")
+    assert not await supervisor.confirm_manual_replica_drain("demo", 1, "r1")
+    assert not await supervisor.confirm_manual_replica_drain("demo", 1, "r1")
+    assert await supervisor.confirm_manual_replica_drain("demo", 1, "r1")
+    assert await supervisor.terminate_drained_model_replica("demo", 1, "r1") == 1
+
+    # Starting the drain only checks that the target can fence. Every check
+    # renews the fence, so no new lease can reach the target before it is
+    # terminated.
+    owner = supervisor._manual_replica_drains["demo"].fence_owner
+    assert (
+        target.fence_peer_cache_leases.await_args_list
+        == [((0,),)] + [((MANUAL_DRAIN_CACHE_FENCE, owner),)] * 5
+    )
+    supervisor._terminate_model_replica.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_manual_drain_does_not_delete_target_with_new_kv_leases():
+    target = SimpleNamespace(
+        fence_peer_cache_leases=AsyncMock(side_effect=[0, 0, 1]),
+        get_chat_routing_load=AsyncMock(return_value=0),
+    )
+    supervisor = _two_replica_drain_supervisor(target)
+
+    await supervisor.begin_manual_replica_drain("demo", 1, "r1")
+    assert await supervisor.confirm_manual_replica_drain("demo", 1, "r1")
+    with pytest.raises(ValueError, match="no longer idle"):
+        await supervisor.terminate_drained_model_replica("demo", 1, "r1")
+    supervisor._terminate_model_replica.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_drained_xavier_rank_is_retired_before_deletion():
+    target = SimpleNamespace(
+        fence_peer_cache_leases=AsyncMock(return_value=0),
+        get_chat_routing_load=AsyncMock(return_value=0),
+    )
+    supervisor = _two_replica_drain_supervisor(target)
+    calls = []
+
+    async def retire_rank(rank):
+        calls.append(("retire", rank))
+
+    supervisor._collective_manager_mapping["demo"].retire_rank = retire_rank
+    terminate = supervisor._terminate_model_replica.side_effect
+
+    def record_terminate(model_uid, replica_id, **kwargs):
+        calls.append(("terminate", replica_id))
+        return terminate(model_uid, replica_id, **kwargs)
+
+    supervisor._terminate_model_replica.side_effect = record_terminate
+
+    await supervisor.begin_manual_replica_drain("demo", 1, "r1")
+    assert await supervisor.confirm_manual_replica_drain("demo", 1, "r1")
+    assert await supervisor.terminate_drained_model_replica("demo", 1, "r1") == 1
+    # Replica 1 is Xavier rank 2; it is retired before the replica goes.
+    assert calls == [("retire", 2), ("terminate", 1)]
+
+
+class _RetainedCollectiveManager(xo.StatelessActor):
+    """A collective manager from a release that cannot retire ranks."""
+
+    async def unregister_rank(self, rank):
+        pass
+
+    async def register_rank(self, rank, address, update=False):
+        pass
+
+
+@pytest.mark.asyncio
+async def test_drain_refuses_a_retained_manager_that_cannot_retire_ranks():
+    pool = await xo.create_actor_pool("127.0.0.1", n_process=0)
+    async with pool:
+        target = SimpleNamespace(
+            fence_peer_cache_leases=AsyncMock(return_value=0),
+            get_chat_routing_load=AsyncMock(return_value=0),
+        )
+        supervisor = _two_replica_drain_supervisor(target)
+        supervisor._collective_manager_mapping["demo"] = await xo.create_actor(
+            _RetainedCollectiveManager, address=pool.external_address, uid="old"
+        )
+
+        with pytest.raises(ValueError, match="relaunch the model"):
+            await supervisor.begin_manual_replica_drain("demo", 1, "r1")
+        # Refused before any traffic moved off the fence-capable target.
+        assert "demo" not in supervisor._manual_replica_drains
+        assert supervisor._upgrade_state.maintenance.idle()
+        assert supervisor._model_uid_to_replica_info["demo"].active_replica_ids == [
+            0,
+            1,
+        ]
+
+
+@pytest.mark.asyncio
+async def test_xavier_drain_refuses_a_worker_without_guarded_delete():
+    target = SimpleNamespace(fence_peer_cache_leases=AsyncMock(return_value=0))
+    supervisor = _two_replica_drain_supervisor(target)
+    for uid in supervisor._replica_model_uid_to_worker:
+        supervisor._replica_model_uid_to_worker[uid] = supervisor
+    with pytest.raises(ValueError, match="Upgrade the Worker"):
+        await supervisor.begin_manual_replica_drain("demo", 1, "r1")
+    assert "demo" not in supervisor._manual_replica_drains
+    assert supervisor._upgrade_state.maintenance.idle()
+
+
+@pytest.mark.asyncio
+async def test_interrupted_rank_exclusion_keeps_the_deletion_retryable():
+    target = SimpleNamespace(
+        fence_peer_cache_leases=AsyncMock(return_value=0),
+        get_chat_routing_load=AsyncMock(return_value=0),
+    )
+    supervisor = _two_replica_drain_supervisor(target)
+    paused, resume = asyncio.Event(), asyncio.Event()
+
+    async def retire_rank(rank):
+        paused.set()
+        await resume.wait()
+
+    supervisor._collective_manager_mapping["demo"].retire_rank = retire_rank
+    supervisor._manual_drain_survivor_intact = AsyncMock(return_value=True)
+    supervisor._manual_drain_target_removed = AsyncMock(return_value=False)
+
+    await supervisor.begin_manual_replica_drain("demo", 1, "r1")
+    assert await supervisor.confirm_manual_replica_drain("demo", 1, "r1")
+    delete = asyncio.create_task(
+        supervisor.terminate_drained_model_replica("demo", 1, "r1")
+    )
+    await asyncio.wait_for(paused.wait(), timeout=5)
+    delete.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await delete
+    assert supervisor.get_manual_replica_drain("demo", 1, "r1")["status"] == "unknown"
+    supervisor._terminate_model_replica.assert_not_awaited()
+
+    resume.set()
+    assert await supervisor.terminate_drained_model_replica("demo", 1, "r1") == 1
+    assert supervisor.get_manual_replica_drain("demo", 1, "r1")["status"] == (
+        "succeeded"
+    )
+    assert supervisor._upgrade_state.maintenance.idle()
+
+
+class _FencedTarget:
+    """A target replica that applies the transfer actor's fence rules."""
+
+    def __init__(self):
+        self._rank = 2
+        self.leases = 0
+        self.stale_unlock = None  # (owner, released) of a delayed lift RPC
+
+    async def fence_peer_cache_leases(self, seconds, owner=None):
+        from ...model.llm.xavier.peer_fence import set_peer_fence
+
+        if seconds <= 0 and self.stale_unlock and owner == self.stale_unlock[0]:
+            await self.stale_unlock[1].wait()
+        set_peer_fence(self, seconds, owner)
+        return self.leases
+
+    async def get_chat_routing_load(self):
+        return 0
+
+    def accepts_peer_lease(self):
+        from ...model.llm.xavier.peer_fence import peer_lease_fenced
+
+        return not peer_lease_fenced(self, "1:new")
+
+
+@pytest.mark.asyncio
+async def test_a_stale_unlock_cannot_open_a_later_drain_fence():
+    target = _FencedTarget()
+    supervisor = _two_replica_drain_supervisor(target)
+    released = asyncio.Event()
+
+    # The first drain is cancelled, and its unlock RPC is delayed.
+    await supervisor.begin_manual_replica_drain("demo", 1, "r1")
+    target.stale_unlock = (
+        supervisor._manual_replica_drains["demo"].fence_owner,
+        released,
+    )
+    target.leases = 1
+    assert not await supervisor.confirm_manual_replica_drain("demo", 1, "r1")
+    await supervisor.cancel_manual_replica_drain("demo", 1, "r1")
+
+    # A new drain of the same target fences it again and passes its checks.
+    target.leases = 0
+    await supervisor.begin_manual_replica_drain("demo", 1, "r2")
+    assert await supervisor.confirm_manual_replica_drain("demo", 1, "r2")
+    paused, resume = asyncio.Event(), asyncio.Event()
+
+    async def retire_rank(rank):
+        paused.set()
+        await resume.wait()
+
+    supervisor._collective_manager_mapping["demo"].retire_rank = retire_rank
+    delete = asyncio.create_task(
+        supervisor.terminate_drained_model_replica("demo", 1, "r2")
+    )
+    await asyncio.wait_for(paused.wait(), timeout=5)
+    # The old unlock arrives while DELETE runs.
+    released.set()
+    await asyncio.gather(*supervisor._manual_drain_fence_tasks)
+    assert not target.accepts_peer_lease()
+
+    resume.set()
+    assert await delete == 1
+
+
+class _FakeTransferActor(xo.StatelessActor):
+    def __init__(self):
+        super().__init__()
+        self.meshes = []
+        self.released_consumers = []
+
+    def connect_full_mesh(self, prefix, world_addresses):
+        self.meshes.append(world_addresses)
+
+    def release_consumer_leases_v1(self, rank):
+        self.released_consumers.append(rank)
+
+    def get_state(self):
+        return self.meshes, self.released_consumers
+
+
+async def _create_xavier_drain_actors(address):
+    from ...model.llm.xavier.block_tracker import BlockTracker
+    from ...model.llm.xavier.collective_manager import CollectiveManager
+    from ...model.llm.xavier.constants import DEFAULT_TRANSFER_ACTOR_UID
+
+    tracker = await xo.create_actor(
+        BlockTracker, address=address, uid=f"{BlockTracker.default_uid()}-demo"
+    )
+    manager = await xo.create_actor(
+        CollectiveManager,
+        "demo",
+        address=address,
+        uid=f"{CollectiveManager.default_uid()}-demo",
+    )
+    transfers = {}
+    for rank in range(3):
+        transfers[rank] = await xo.create_actor(
+            _FakeTransferActor,
+            address=address,
+            uid=f"{DEFAULT_TRANSFER_ACTOR_UID}-{rank}",
+        )
+        await manager.register_rank(rank, address)
+    return tracker, manager, transfers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reset_first", [False, True])
+@pytest.mark.parametrize("deleted", [0, 1])
+async def test_survivor_recovers_after_either_replica_is_drained(deleted, reset_first):
+    from ..worker import WorkerActor
+
+    survivor = 1 - deleted
+    pool = await xo.create_actor_pool("127.0.0.1", n_process=0)
+    async with pool:
+        address = pool.external_address
+        tracker, manager, transfers = await _create_xavier_drain_actors(address)
+
+        target = SimpleNamespace(
+            fence_peer_cache_leases=AsyncMock(return_value=0),
+            get_chat_routing_load=AsyncMock(return_value=0),
+        )
+        supervisor = _two_replica_drain_supervisor(target)
+        supervisor._block_tracker_mapping = {"demo": tracker}
+        retire_attempts = []
+
+        async def retire_rank(rank):
+            retire_attempts.append(rank)
+            if reset_first and len(retire_attempts) == 1:
+                # Reset before the request reaches the manager.
+                raise ConnectionResetError("reset")
+            await manager.retire_rank(rank)
+
+        supervisor._collective_manager_mapping = {
+            "demo": SimpleNamespace(
+                retire_rank=retire_rank,
+                get_retired_ranks=manager.get_retired_ranks,
+                unregister_rank=manager.unregister_rank,
+                register_rank=manager.register_rank,
+            )
+        }
+        supervisor._pd_roles = {}
+        replicas = {deleted: target, survivor: SimpleNamespace()}
+        supervisor._get_replica_model.side_effect = lambda _uid, replica, **_: replicas[
+            replica
+        ]
+        terminate = supervisor._terminate_model_replica.side_effect
+
+        async def destroy_target(model_uid, replica_id, **kwargs):
+            await xo.destroy_actor(transfers.pop(replica_id + 1))
+            return terminate(model_uid, replica_id, **kwargs)
+
+        supervisor._terminate_model_replica.side_effect = destroy_target
+
+        await supervisor.begin_manual_replica_drain("demo", deleted, "r1")
+        assert await supervisor.confirm_manual_replica_drain("demo", deleted, "r1")
+        if reset_first:
+            with pytest.raises(ConnectionResetError):
+                await supervisor.terminate_drained_model_replica("demo", deleted, "r1")
+            # The target stays alive and the same drain ID can retry.
+            assert deleted + 1 in transfers
+            supervisor._terminate_model_replica.assert_not_awaited()
+            drain = supervisor.get_manual_replica_drain("demo", deleted, "r1")
+            assert drain["status"] == "unknown"
+            supervisor._manual_drain_target_removed = AsyncMock(return_value=False)
+        assert await supervisor.terminate_drained_model_replica("demo", deleted, "r1")
+
+        # The survivor's worker recovers it through the real recovery path.
+        replica_uid = build_replica_model_uid("demo", survivor)
+        model = SimpleNamespace(start_transfer_for_vllm=AsyncMock())
+        worker = SimpleNamespace(
+            _model_uid_to_model={replica_uid: model},
+            get_supervisor_ref=AsyncMock(return_value=supervisor),
+            launch_builtin_model=AsyncMock(return_value=address),
+            wait_for_load=AsyncMock(),
+        )
+        await WorkerActor.recover_model(
+            worker,
+            {
+                "model_uid": replica_uid,
+                "model_name": "demo",
+                "xavier_config": {"rank": survivor + 1},
+            },
+        )
+
+        worker.wait_for_load.assert_awaited_once_with(replica_uid)
+        meshes, released = await transfers[survivor + 1].get_state()
+        # The survivor serves locally instead of reconnecting the old mesh.
+        assert meshes == []
+        # Leases the removed replica held on the survivor were released.
+        assert deleted + 1 in released
+        assert await manager.get_retired_ranks() == {deleted + 1}
+
+
+class _DrainLegacyReplica(xo.Actor):
+    """A retained model actor from a release without the KV fence RPC."""
+
+    async def get_chat_routing_load(self):
+        return 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("xavier", [False, True])
+async def test_manual_drain_with_a_retained_legacy_replica(xavier):
+    pool = await xo.create_actor_pool("127.0.0.1", n_process=0)
+    async with pool:
+        target = await xo.create_actor(
+            _DrainLegacyReplica, address=pool.external_address, uid="legacy"
+        )
+        supervisor = _two_replica_drain_supervisor(target, peer_cache=xavier)
+        if not xavier:
+            # Without peer caches there is nothing to fence.
+            await supervisor.begin_manual_replica_drain("demo", 1, "r1")
+            assert await supervisor.confirm_manual_replica_drain("demo", 1, "r1")
+            assert await supervisor.terminate_drained_model_replica("demo", 1, "r1")
+            return
+        with pytest.raises(ValueError, match="relaunch the model"):
+            await supervisor.begin_manual_replica_drain("demo", 1, "r1")
+        # Refused before any traffic moved off the target.
+        assert "demo" not in supervisor._manual_replica_drains
+        assert supervisor._upgrade_state.maintenance.idle()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_manual_drain_lifts_the_kv_lease_fence():
+    target = SimpleNamespace(
+        fence_peer_cache_leases=AsyncMock(return_value=1),
+        get_chat_routing_load=AsyncMock(return_value=0),
+    )
+    supervisor = _two_replica_drain_supervisor(target)
+
+    await supervisor.begin_manual_replica_drain("demo", 1, "r1")
+    owner = supervisor._manual_replica_drains["demo"].fence_owner
+    assert not await supervisor.confirm_manual_replica_drain("demo", 1, "r1")
+    await supervisor.cancel_manual_replica_drain("demo", 1, "r1")
+    await asyncio.gather(*supervisor._manual_drain_fence_tasks)
+    assert target.fence_peer_cache_leases.await_args_list[-1] == ((0, owner),)
     assert supervisor._upgrade_state.maintenance.idle()
 
 
@@ -551,6 +989,15 @@ class _FakeScaleWorker:
 
     async def terminate_model(self, model_uid: str, **kwargs):
         self.terminations.append(model_uid)
+
+    async def get_drain_replica_tokens(self, expected_replicas):
+        return dict.fromkeys(expected_replicas, "expected")
+
+    async def get_replica_drain_status(self, model_uid):
+        return await self.get_model_launch_status(model_uid)
+
+    async def terminate_drained_model(self, model_uid, tokens):
+        await self.terminate_model(model_uid)
 
 
 def _make_supervisor(workers, launch_args, replica_uid="demo-0"):
@@ -1545,7 +1992,10 @@ async def test_retry_interrupted_drained_replica_deletion(failure, monkeypatch):
     supervisor = _make_supervisor([worker], worker.launch_args)
     await supervisor.add_model_replica("demo")
     survivor = object()
-    target = SimpleNamespace(get_chat_routing_load=AsyncMock(return_value=0))
+    target = SimpleNamespace(
+        fence_peer_cache_leases=AsyncMock(return_value=0),
+        get_chat_routing_load=AsyncMock(return_value=0),
+    )
     replicas = {"demo-rep0": survivor, "demo-rep1": target}
     worker.get_model = AsyncMock(side_effect=lambda model_uid: replicas[model_uid])
     worker.get_model_launch_status = AsyncMock(
@@ -1670,7 +2120,10 @@ async def test_worker_eviction_cancels_drain_without_touching_redeployment(reply
     worker = _FakeScaleWorker("worker-0:9978", {"n_gpu": None})
     supervisor = _make_supervisor([worker], worker.launch_args)
     await supervisor.add_model_replica("demo")
-    original = SimpleNamespace(get_chat_routing_load=AsyncMock(return_value=0))
+    original = SimpleNamespace(
+        fence_peer_cache_leases=AsyncMock(return_value=0),
+        get_chat_routing_load=AsyncMock(return_value=0),
+    )
     worker.get_model = AsyncMock(return_value=original)
     worker.get_model_launch_status = AsyncMock(
         side_effect=ConnectionError("Worker exited")
@@ -1756,7 +2209,10 @@ async def test_worker_eviction_cancels_drain_without_touching_redeployment(reply
 
 def _make_drain_pair(supervisor, worker, target_load=0):
     survivor = object()
-    target = SimpleNamespace(get_chat_routing_load=AsyncMock(return_value=target_load))
+    target = SimpleNamespace(
+        fence_peer_cache_leases=AsyncMock(return_value=0),
+        get_chat_routing_load=AsyncMock(return_value=target_load),
+    )
     replicas = {"demo-rep0": survivor, "demo-rep1": target}
     worker.get_model = AsyncMock(side_effect=lambda model_uid: replicas[model_uid])
     worker.get_model_launch_status = AsyncMock(
@@ -1766,6 +2222,387 @@ def _make_drain_pair(supervisor, worker, target_load=0):
         return_value={"model_type": "LLM", "model_engine": "vLLM"}
     )
     return survivor, target, replicas
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed_replica", [0, 1])
+@pytest.mark.parametrize("phase", ["load_reply", "worker_preparation"])
+async def test_worker_rejects_xavier_delete_when_replica_changes_after_verification(
+    changed_replica, phase, monkeypatch
+):
+    worker = _FakeScaleWorker("worker-0:9978", {"n_gpu": None})
+    supervisor = _make_supervisor([worker], worker.launch_args)
+    await supervisor.add_model_replica("demo")
+    _, target, replicas = _make_drain_pair(supervisor, worker)
+    local = WorkerActor("test", None, SimpleNamespace(), gpu_devices=[])
+    local._model_uid_to_model = replicas
+    local._model_uid_to_model_status = {
+        uid: ModelStatus(model_state="ready") for uid in replicas
+    }
+    monkeypatch.setattr(local, "get_supervisor_ref", AsyncMock())
+    worker.get_drain_replica_tokens = AsyncMock(
+        side_effect=local.get_drain_replica_tokens
+    )
+    worker.terminate_drained_model = local.terminate_drained_model
+    target.stop = AsyncMock()
+    paused, resume = asyncio.Event(), asyncio.Event()
+
+    async def pause():
+        paused.set()
+        await resume.wait()
+
+    async def get_pool_addresses():
+        if phase == "worker_preparation":
+            await pause()
+        return []
+
+    async def get_chat_routing_load():
+        if phase == "load_reply" and target.get_chat_routing_load.await_count == 3:
+            await pause()
+        return 0
+
+    target.get_chat_routing_load.side_effect = get_chat_routing_load
+    target.get_pool_addresses = get_pool_addresses
+    pool = await xo.create_actor_pool("127.0.0.1", n_process=0)
+    async with pool:
+        address = target.address = pool.external_address
+        tracker, manager, _ = await _create_xavier_drain_actors(address)
+        supervisor._block_tracker_mapping["demo"] = tracker
+        supervisor._collective_manager_mapping["demo"] = manager
+        await supervisor.begin_manual_replica_drain("demo", 1, "r1")
+        assert await supervisor.confirm_manual_replica_drain("demo", 1, "r1")
+        deleted = asyncio.create_task(
+            supervisor.terminate_drained_model_replica("demo", 1, "r1")
+        )
+        try:
+            await asyncio.wait_for(paused.wait(), 5)
+            assert await manager.get_retired_ranks() == {2}
+            rank = changed_replica + 1
+            await manager.unregister_rank(rank)
+            await manager.register_rank(rank, address, update=True)
+            # A new launch registration gets a fresh status even if xoscar
+            # reuses the same address and UID for the replacement.
+            local._model_uid_to_model_status[f"demo-rep{changed_replica}"] = (
+                ModelStatus(model_state="ready")
+            )
+        finally:
+            resume.set()
+        with pytest.raises(DrainReplicaChanged):
+            await asyncio.wait_for(deleted, 5)
+        target.stop.assert_not_awaited()
+        assert not local._drained_model_terminations
+        assert all(
+            status.model_state == "ready"
+            for status in local._model_uid_to_model_status.values()
+        )
+        assert (
+            supervisor.get_manual_replica_drain("demo", 1, "r1")["status"]
+            == "cancelled"
+        )
+        assert supervisor._upgrade_state.maintenance.idle()
+        assert not await manager.get_retired_ranks()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interrupted", [False, True])
+async def test_worker_handoff_cancellation_restores_retired_live_target(
+    interrupted, monkeypatch
+):
+    worker = _FakeScaleWorker("worker-0:9978", {"n_gpu": None})
+    supervisor = _make_supervisor([worker], worker.launch_args)
+    await supervisor.add_model_replica("demo")
+    _, target, replicas = _make_drain_pair(supervisor, worker)
+    retired, resume = asyncio.Event(), asyncio.Event()
+    pool = await xo.create_actor_pool("127.0.0.1", n_process=0)
+    async with pool:
+        address = target.address = pool.external_address
+        tracker, manager, transfers = await _create_xavier_drain_actors(address)
+
+        async def retire_rank(rank):
+            await manager.retire_rank(rank)
+            retired.set()
+            await resume.wait()
+
+        supervisor._block_tracker_mapping["demo"] = tracker
+        supervisor._collective_manager_mapping["demo"] = SimpleNamespace(
+            get_retired_ranks=manager.get_retired_ranks,
+            retire_rank=retire_rank,
+            restore_retired_rank=manager.restore_retired_rank,
+        )
+        await supervisor.begin_manual_replica_drain("demo", 1, "r1")
+        assert await supervisor.confirm_manual_replica_drain("demo", 1, "r1")
+        delete = asyncio.create_task(
+            supervisor.terminate_drained_model_replica("demo", 1, "r1")
+        )
+        try:
+            await asyncio.wait_for(retired.wait(), 5)
+            if interrupted:
+                delete.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await delete
+
+            replicas["demo-rep0"] = object()
+            await manager.unregister_rank(1)
+            await manager.register_rank(1, address, update=True)
+            target_worker = SimpleNamespace(
+                address="worker-1:9978",
+                get_extension_resources=AsyncMock(return_value={"extensions": {}}),
+                worker_handoff_ready=AsyncMock(return_value=True),
+                get_model=AsyncMock(side_effect=lambda model_uid: replicas[model_uid]),
+                get_model_launch_status=AsyncMock(return_value="READY"),
+                get_replica_drain_status=AsyncMock(return_value="READY"),
+                terminate_drained_model=AsyncMock(),
+            )
+            # Exercise cancellation in the Supervisor's committed-snapshot
+            # path. Native Worker handoff preflight rejects Xavier models.
+            snapshot = WorkerSnapshot(
+                version=PROTOCOL_VERSION,
+                ticket="replace-worker",
+                source=worker.address,
+                target=target_worker.address,
+                supervisor=supervisor.address,
+                source_incarnation="source-instance",
+                target_incarnation="target-instance",
+                generation=1,
+                devices=[],
+                state={"_model_uid_to_model": dict(replicas)},
+            )
+            with monkeypatch.context() as patch:
+                patch.setattr(xo, "actor_ref", AsyncMock(return_value=target_worker))
+                assert await supervisor.prepare_worker_handoff(snapshot, 10)
+                await supervisor.confirm_worker_handoff(worker.address, snapshot.ticket)
+                assert await supervisor.commit_worker_handoff(snapshot)
+            assert supervisor._manual_replica_drains["demo"].cleanup_pending
+            assert not supervisor._upgrade_state.maintenance.idle()
+        finally:
+            resume.set()
+        if interrupted:
+            delete = supervisor.terminate_drained_model_replica("demo", 1, "r1")
+        with pytest.raises(ValueError, match="changed during manual"):
+            await asyncio.wait_for(delete, 5)
+        target_worker.terminate_drained_model.assert_not_awaited()
+        assert not worker.terminations
+        assert not await manager.get_retired_ranks()
+        meshes, _ = await transfers[1].get_state()
+        assert meshes == [[address] * 3]
+        assert await supervisor._get_replica_model("demo", 1) is target
+        assert supervisor._upgrade_state.maintenance.idle()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lost_retirement_reply", [False, True])
+async def test_xavier_drain_preserves_target_route_during_worker_recovery(
+    lost_retirement_reply, monkeypatch
+):
+    from ...model.llm.xavier.constants import DEFAULT_TRANSFER_ACTOR_UID
+
+    worker = _FakeScaleWorker("worker-0:9978", {"n_gpu": None})
+    supervisor = _make_supervisor([worker], worker.launch_args)
+    await supervisor.add_model_replica("demo")
+    _, target, replicas = _make_drain_pair(supervisor, worker)
+    native_pool = SimpleNamespace(remove_sub_pool=AsyncMock())
+    local = WorkerActor("test", None, native_pool, gpu_devices=[])
+    local._model_uid_to_model = replicas
+    local._model_uid_to_model_status = {
+        uid: ModelStatus(model_state="ready") for uid in replicas
+    }
+    worker.get_drain_replica_tokens = AsyncMock(
+        side_effect=local.get_drain_replica_tokens
+    )
+    worker.get_replica_drain_status = AsyncMock(
+        side_effect=local.get_replica_drain_status
+    )
+    worker.terminate_drained_model = local.terminate_drained_model
+    monkeypatch.setattr(local, "get_supervisor_ref", AsyncMock(return_value=supervisor))
+    uid = "demo-rep1"
+    checking_load, reply_to_delete = asyncio.Event(), asyncio.Event()
+    launching, resume_launch = asyncio.Event(), asyncio.Event()
+
+    async def get_chat_routing_load():
+        if target.get_chat_routing_load.await_count == 3:
+            checking_load.set()
+            await reply_to_delete.wait()
+        return 0
+
+    target.get_chat_routing_load.side_effect = get_chat_routing_load
+    pool = await xo.create_actor_pool("127.0.0.1", n_process=0)
+    async with pool:
+        address = target.address = pool.external_address
+        tracker, manager, transfers = await _create_xavier_drain_actors(address)
+
+        async def retire_rank(rank):
+            await manager.retire_rank(rank)
+            if lost_retirement_reply:
+                raise ConnectionResetError("retirement reply lost")
+
+        supervisor._block_tracker_mapping["demo"] = tracker
+        supervisor._collective_manager_mapping["demo"] = SimpleNamespace(
+            get_retired_ranks=manager.get_retired_ranks,
+            retire_rank=retire_rank,
+            restore_retired_rank=manager.restore_retired_rank,
+            unregister_rank=manager.unregister_rank,
+            register_rank=manager.register_rank,
+        )
+        local._model_uid_to_addr[uid] = address
+        local._model_uid_to_launch_args[uid] = {
+            "model_uid": uid,
+            "xavier_config": {"rank": 2},
+        }
+
+        async def reap_crashed_model(model_uid, is_model_die=False):
+            assert is_model_die and model_uid == uid
+            replicas.pop(uid)
+            local._model_uid_to_addr.pop(uid)
+            local._model_uid_to_model_status[uid].model_state = "error"
+            await xo.destroy_actor(transfers.pop(2))
+
+        async def start_transfer_for_vllm(_):
+            await xo.create_actor(
+                _FakeTransferActor,
+                address=address,
+                uid=f"{DEFAULT_TRANSFER_ACTOR_UID}-2",
+            )
+
+        replacement = SimpleNamespace(
+            address=address, start_transfer_for_vllm=start_transfer_for_vllm
+        )
+
+        async def launch_builtin_model(**kwargs):
+            launching.set()
+            await resume_launch.wait()
+            replicas[uid] = replacement
+            local._model_uid_to_addr[uid] = address
+            local._model_uid_to_model_status[uid] = ModelStatus(model_state="loading")
+            return address
+
+        async def wait_for_load(model_uid):
+            local._model_uid_to_model_status[model_uid].model_state = "ready"
+
+        monkeypatch.setattr(local, "terminate_model", reap_crashed_model)
+        monkeypatch.setattr(local, "launch_builtin_model", launch_builtin_model)
+        monkeypatch.setattr(local, "wait_for_load", wait_for_load)
+        await supervisor.begin_manual_replica_drain("demo", 1, "r1")
+        assert await supervisor.confirm_manual_replica_drain("demo", 1, "r1")
+        delete = asyncio.create_task(
+            supervisor.terminate_drained_model_replica("demo", 1, "r1")
+        )
+        if lost_retirement_reply:
+            with pytest.raises(ConnectionResetError, match="retirement reply lost"):
+                await delete
+        else:
+            await asyncio.wait_for(checking_load.wait(), 5)
+        assert await manager.get_retired_ranks() == {2}
+
+        recovery = asyncio.create_task(local.recover_sub_pool(address))
+        try:
+            await asyncio.wait_for(launching.wait(), 5)
+            assert local.get_model_launch_status(uid) is None
+            assert local.get_replica_drain_status(uid) == "CREATING"
+            if lost_retirement_reply:
+                delete = asyncio.create_task(
+                    supervisor.terminate_drained_model_replica("demo", 1, "r1")
+                )
+            reply_to_delete.set()
+            with pytest.raises(ValueError, match="still recovering"):
+                await asyncio.wait_for(delete, 5)
+
+            drain = supervisor.get_manual_replica_drain("demo", 1, "r1")
+            assert drain["status"] == "unknown"
+            assert uid in supervisor._replica_model_uid_to_worker
+        finally:
+            reply_to_delete.set()
+            resume_launch.set()
+            await asyncio.wait_for(recovery, 5)
+
+        with pytest.raises(ValueError, match="changed during manual drain"):
+            await supervisor.terminate_drained_model_replica("demo", 1, "r1")
+        assert not worker.terminations
+        assert await supervisor._get_replica_model("demo", 1) is replacement
+        assert not await manager.get_retired_ranks()
+        assert supervisor._upgrade_state.maintenance.idle()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("survivor_died", [False, True])
+@pytest.mark.parametrize("reset_restore", [False, True])
+async def test_xavier_delete_preserves_target_if_survivor_changes_during_retirement(
+    survivor_died, reset_restore
+):
+    worker = _FakeScaleWorker("worker-0:9978", {"n_gpu": None})
+    supervisor = _make_supervisor([worker], worker.launch_args)
+    await supervisor.add_model_replica("demo")
+    _, target, replicas = _make_drain_pair(supervisor, worker)
+    retired, resume_delete = asyncio.Event(), asyncio.Event()
+
+    pool = await xo.create_actor_pool("127.0.0.1", n_process=0)
+    async with pool:
+        address = target.address = pool.external_address
+        tracker, manager, transfers = await _create_xavier_drain_actors(address)
+
+        async def retire_rank(rank):
+            await manager.retire_rank(rank)
+            retired.set()
+            await resume_delete.wait()
+
+        restore_attempts = []
+
+        async def restore_retired_rank(*args):
+            restore_attempts.append(args)
+            if reset_restore and len(restore_attempts) == 1:
+                raise ConnectionResetError("restore interrupted")
+            await manager.restore_retired_rank(*args)
+
+        supervisor._block_tracker_mapping["demo"] = tracker
+        supervisor._collective_manager_mapping["demo"] = SimpleNamespace(
+            get_retired_ranks=manager.get_retired_ranks,
+            retire_rank=retire_rank,
+            restore_retired_rank=restore_retired_rank,
+        )
+        await supervisor.begin_manual_replica_drain("demo", 1, "r1")
+        assert await supervisor.confirm_manual_replica_drain("demo", 1, "r1")
+        delete = asyncio.create_task(
+            supervisor.terminate_drained_model_replica("demo", 1, "r1")
+        )
+        try:
+            await asyncio.wait_for(retired.wait(), timeout=5)
+            assert await manager.get_retired_ranks() == {2}
+            if survivor_died:
+                replicas.pop("demo-rep0")
+                await xo.destroy_actor(transfers[1])
+                await supervisor.mark_replica_dead("demo-rep0")
+            else:
+                replicas["demo-rep0"] = object()
+                await manager.unregister_rank(1)
+                await manager.register_rank(1, address, update=True)
+        finally:
+            resume_delete.set()
+        if reset_restore:
+            with pytest.raises(ConnectionResetError, match="restore interrupted"):
+                await delete
+            assert supervisor.get_manual_replica_drain("demo", 1, "r1")["status"] == (
+                "unknown"
+            )
+            delete = supervisor.terminate_drained_model_replica("demo", 1, "r1")
+        with pytest.raises(ValueError, match="changed during manual drain"):
+            await delete
+
+        assert not worker.terminations
+        assert supervisor.get_manual_replica_drain("demo", 1, "r1")["status"] == (
+            "cancelled"
+        )
+        await asyncio.gather(*supervisor._manual_drain_fence_tasks)
+        assert supervisor._upgrade_state.maintenance.idle()
+        assert not supervisor._replica_is_draining("demo", 1)
+        assert await supervisor._get_replica_model("demo", 1) is target
+        assert await manager.get_retired_ranks() == ({1} if survivor_died else set())
+        await tracker.register_snapshot_blocks(0, [5], 2)
+        assert await tracker.query_blocks(0, [(5, 0)]) == {2: {(5, 5, 0)}}
+        meshes, released = await transfers[2].get_state()
+        if survivor_died:
+            assert meshes == []
+            assert 1 in released
+        else:
+            assert meshes == [[address] * 3]
 
 
 @pytest.mark.asyncio
@@ -2377,7 +3214,10 @@ async def test_online_worker_replica_change_releases_interrupted_drain(change):
     supervisor = _make_supervisor([worker], worker.launch_args)
     await supervisor.add_model_replica("demo")
     survivor = object()
-    target = SimpleNamespace(get_chat_routing_load=AsyncMock(return_value=0))
+    target = SimpleNamespace(
+        fence_peer_cache_leases=AsyncMock(return_value=0),
+        get_chat_routing_load=AsyncMock(return_value=0),
+    )
     replicas = {"demo-rep0": survivor, "demo-rep1": target}
     worker.get_model = AsyncMock(side_effect=lambda model_uid: replicas[model_uid])
     worker.get_model_launch_status = AsyncMock(
@@ -2411,7 +3251,8 @@ async def test_online_worker_replica_change_releases_interrupted_drain(change):
         # The Worker recovered the target's subpool as a new actor and kept
         # its route; the Supervisor learns of it only on retry.
         replicas["demo-rep1"] = recreated = SimpleNamespace(
-            get_chat_routing_load=AsyncMock(return_value=0)
+            fence_peer_cache_leases=AsyncMock(return_value=0),
+            get_chat_routing_load=AsyncMock(return_value=0),
         )
         with pytest.raises(ValueError, match="replica changed"):
             await supervisor.terminate_drained_model_replica("demo", 1, "r1")
@@ -2499,7 +3340,10 @@ async def test_worker_registration_reconciles_interrupted_drain(
     supervisor = _make_supervisor([worker], worker.launch_args)
     await supervisor.add_model_replica("demo")
     survivor = object()
-    target = SimpleNamespace(get_chat_routing_load=AsyncMock(return_value=0))
+    target = SimpleNamespace(
+        fence_peer_cache_leases=AsyncMock(return_value=0),
+        get_chat_routing_load=AsyncMock(return_value=0),
+    )
     models = {"demo-rep0": survivor, "demo-rep1": target}
     worker.get_model = AsyncMock(side_effect=lambda model_uid: models[model_uid])
     worker.get_model_launch_status = AsyncMock(
@@ -2590,6 +3434,141 @@ async def test_worker_registration_reconciles_interrupted_drain(
     assert supervisor._upgrade_state.maintenance.idle()
     await asyncio.wait_for(supervisor._upgrade_state.pause(), timeout=1)
     supervisor._upgrade_state.resume()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replay_phase", ["cancel", "cleanup", "after_worker_eviction"])
+async def test_worker_reregistration_keeps_xavier_rank_cleanup(
+    monkeypatch, replay_phase
+):
+    worker = _FakeScaleWorker("worker-0:9978", {"n_gpu": None})
+    supervisor = _make_supervisor([worker], worker.launch_args)
+    await supervisor.add_model_replica("demo")
+    _, target, replicas = _make_drain_pair(supervisor, worker)
+    supervisor._schedule_autostart = lambda: None
+    supervisor._ownership_registry().incarnations[worker.address] = "original"
+    worker.worker_incarnation = AsyncMock(return_value="original")
+    worker.get_extension_resources = AsyncMock(return_value={"extensions": {}})
+    worker.get_node_metadata = AsyncMock(return_value={"software_version": "5.0.1"})
+    worker.update_system_settings = AsyncMock()
+    monkeypatch.delenv("XINFERENCE_API_HOST", raising=False)
+
+    pool = await xo.create_actor_pool("127.0.0.1", n_process=0)
+    async with pool:
+        address = target.address = pool.external_address
+        tracker, manager, transfers = await _create_xavier_drain_actors(address)
+
+        async def retire_rank(rank):
+            await manager.retire_rank(rank)
+            raise ConnectionResetError("retirement reply lost")
+
+        supervisor._block_tracker_mapping["demo"] = tracker
+        supervisor._collective_manager_mapping["demo"] = SimpleNamespace(
+            get_retired_ranks=manager.get_retired_ranks,
+            retire_rank=retire_rank,
+            restore_retired_rank=manager.restore_retired_rank,
+            unregister_rank=manager.unregister_rank,
+            register_rank=manager.register_rank,
+        )
+        await supervisor.begin_manual_replica_drain("demo", 1, "r1")
+        assert await supervisor.confirm_manual_replica_drain("demo", 1, "r1")
+        with pytest.raises(ConnectionResetError, match="retirement reply lost"):
+            await supervisor.terminate_drained_model_replica("demo", 1, "r1")
+        assert await manager.get_retired_ranks() == {2}
+
+        survivor = SimpleNamespace(address=address, start_transfer_for_vllm=AsyncMock())
+
+        async def launch_builtin_model(**kwargs):
+            replicas["demo-rep0"] = survivor
+            return address
+
+        recovery_worker = SimpleNamespace(
+            _model_uid_to_model=replicas,
+            get_supervisor_ref=AsyncMock(return_value=supervisor),
+            launch_builtin_model=launch_builtin_model,
+            wait_for_load=AsyncMock(),
+        )
+        await WorkerActor.recover_model(
+            recovery_worker, {"model_uid": "demo-rep0", "xavier_config": {"rank": 1}}
+        )
+        assert (await transfers[1].get_state())[0] == []
+
+        checking_old_inventory, resume_cleanup = asyncio.Event(), asyncio.Event()
+        publishing_inventory, resume_publication = asyncio.Event(), asyncio.Event()
+        registration = None
+        status = worker.get_replica_drain_status
+
+        async def get_replica_drain_status(model_uid):
+            if not checking_old_inventory.is_set():
+                checking_old_inventory.set()
+                await resume_cleanup.wait()
+            return await status(model_uid)
+
+        if replay_phase == "after_worker_eviction":
+            assert await supervisor._remove_dead_worker(worker.address, worker)
+            assert supervisor.get_manual_replica_drain("demo", 1, "r1")["status"] == (
+                "cancelled"
+            )
+            assert supervisor._upgrade_state.maintenance.idle()
+            publish = supervisor._rebuild_worker_status_guard_state
+
+            async def publish_status(*args):
+                publishing_inventory.set()
+                await resume_publication.wait()
+                await publish(*args)
+
+            monkeypatch.setattr(
+                supervisor, "_rebuild_worker_status_guard_state", publish_status
+            )
+        if replay_phase == "cleanup":
+            worker.get_replica_drain_status = get_replica_drain_status
+            retry = asyncio.create_task(
+                supervisor.terminate_drained_model_replica("demo", 1, "r1")
+            )
+        try:
+            if replay_phase == "cleanup":
+                await asyncio.wait_for(checking_old_inventory.wait(), 5)
+            inventory = [{"replica_model_uid": uid} for uid in replicas]
+            with monkeypatch.context() as patch:
+                patch.setattr(xo, "actor_ref", AsyncMock(return_value=worker))
+                for _ in range(1 if replay_phase == "after_worker_eviction" else 2):
+                    replay = supervisor.add_worker(
+                        worker.address, replica_states=inventory, incarnation="original"
+                    )
+                    if replay_phase == "after_worker_eviction":
+                        registration = asyncio.create_task(replay)
+                        await asyncio.wait_for(publishing_inventory.wait(), 5)
+                    else:
+                        await replay
+                    drain = supervisor._manual_replica_drains["demo"]
+                    assert drain.status == "cancelled"
+                    assert drain.cleanup_pending
+                    assert (
+                        drain.topology is supervisor._model_uid_to_replica_info["demo"]
+                    )
+                    assert not supervisor._upgrade_state.maintenance.idle()
+            resume_cleanup.set()
+            if replay_phase != "cleanup":
+                retry = supervisor.terminate_drained_model_replica("demo", 1, "r1")
+            with pytest.raises(ValueError, match="changed during manual drain"):
+                await asyncio.wait_for(retry, 5)
+            if registration is not None:
+                assert not supervisor._upgrade_state.maintenance.idle()
+        finally:
+            resume_cleanup.set()
+            resume_publication.set()
+            if registration is not None:
+                await asyncio.wait_for(registration, 5)
+        assert not drain.cleanup_pending
+        assert supervisor._upgrade_state.maintenance.idle()
+        assert not worker.terminations
+        assert await supervisor._get_replica_model("demo", 1) is target
+        assert not await manager.get_retired_ranks()
+        assert (await transfers[1].get_state())[0] == [[address] * 3]
+        await tracker.register_snapshot_blocks(0, [7], 2)
+        assert await tracker.query_blocks(0, [(7, 0)], exclude_rank=1) == {
+            2: {(7, 7, 0)}
+        }
 
 
 @pytest.mark.asyncio

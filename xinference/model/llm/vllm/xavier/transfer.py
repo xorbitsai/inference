@@ -28,7 +28,14 @@ from ...sglang.gc_lifecycle import InitializationGCFreeze
 from ...xavier.backends.torch.backend import SnapshotBackend
 from ...xavier.collective import CollectiveRank
 from ...xavier.constants import DEFAULT_TRANSFER_ACTOR_UID
+from ...xavier.peer_fence import (
+    active_peer_reads,
+    is_peer_lease,
+    peer_lease_fenced,
+    set_peer_fence,
+)
 from ...xavier.profiling import profile_stage
+from ...xavier.utils import release_on_peer_or_retain
 
 try:
     from vllm.utils import TORCH_DTYPE_TO_NUMPY_DTYPE, Device
@@ -155,6 +162,28 @@ def _local_read_owners(actor) -> list:
     owner = getattr(actor, "_local_read_buffer_v1", None)
     shards = getattr(actor, "_local_read_shard_buffers_v1", None) or {}
     return ([] if owner is None else [owner]) + list(shards.values())
+
+
+async def _release_lease_on_rank(actor, lease: str, rank: int, ref=None) -> bool:
+    """Release ``lease`` on a peer rank; False if the peer is confirmed gone.
+
+    The release is idempotent. Ambiguous transport errors are retried, and
+    then retried in the background, so a reachable owner does not keep a pin.
+    ``ref`` reuses an already resolved reference to the peer's actor.
+    """
+
+    async def release_once():
+        peer = ref
+        if peer is None:
+            peer = await xo.actor_ref(
+                address=actor._world_addresses[rank],
+                uid=f"{TransferActor.default_uid()}-{rank}",
+            )
+        await peer.release_blocks_v1(lease)
+
+    return await release_on_peer_or_retain(
+        actor, ("snapshot", lease, rank), release_once
+    )
 
 
 class TransferActor(
@@ -629,7 +658,26 @@ class TransferActor(
                     results[ticket] = (None, repr(error))
         return results
 
+    def fence_peer_leases_v1(self, seconds: float, owner: Optional[str] = None) -> int:
+        """Refuse peer reads for ``seconds`` and count those still in progress.
+
+        A replica that is about to be removed fences its KV cache so that
+        peers recompute instead of reading from it. The count covers snapshot
+        leases that peers hold and GPU sends that are still copying.
+        ``seconds <= 0`` lifts the fence if ``owner`` still owns it.
+        """
+        set_peer_fence(self, seconds, owner)
+        store = self._snapshot_store
+        leases = (
+            0
+            if store is None
+            else sum(1 for lease in store.leases if is_peer_lease(self, lease))
+        )
+        return leases + active_peer_reads(self)
+
     def reserve_blocks_v1(self, lease, keys, expected_schema):
+        if peer_lease_fenced(self, lease):
+            return False
         schema = self._kv_schema_v1
         if not schema or not schema[1]:
             logger.debug(
@@ -664,13 +712,34 @@ class TransferActor(
         )
 
     async def prefetch_and_reserve_blocks_v1(self, lease, keys, expected_schema):
-        if self._kv_schema_v1 != expected_schema or self._snapshot_store is None:
+        if (
+            self._kv_schema_v1 != expected_schema
+            or self._snapshot_store is None
+            or peer_lease_fenced(self, lease)
+        ):
             return False
-        prefetched = await self._snapshot_store.prefetch(keys)
+        # A release can arrive while the prefetch is in progress, for example
+        # when the consumer lost this call's reply and rolled back. It must
+        # also cancel the pin that the prefetch would install afterwards.
+        pending = self.__dict__.setdefault("_pending_reservations_v1", {})
+        cancelled = self.__dict__.setdefault("_cancelled_reservations_v1", set())
+        pending[lease] = pending.get(lease, 0) + 1
+        try:
+            prefetched = await self._snapshot_store.prefetch(keys)
+        finally:
+            released = lease in cancelled
+            pending[lease] -= 1
+            if not pending[lease]:
+                del pending[lease]
+                cancelled.discard(lease)
         # Pin immediately after prefetch, before any directory RPC can yield to
         # another export or reader. Disk candidates that disappeared must also
         # leave the tracker, even if this replica receives no more writes.
-        reserved = prefetched and self.reserve_blocks_v1(lease, keys, expected_schema)
+        reserved = (
+            prefetched
+            and not released
+            and self.reserve_blocks_v1(lease, keys, expected_schema)
+        )
         tracker = getattr(self, "_snapshot_tracker_v1", None)
         if tracker is not None:
             async with self._snapshot_export_lock_v1:
@@ -680,10 +749,17 @@ class TransferActor(
         return reserved
 
     def release_blocks_v1(self, lease):
+        if lease in self.__dict__.get("_pending_reservations_v1", {}):
+            self._cancelled_reservations_v1.add(lease)
         if self._snapshot_store is not None:
             self._snapshot_store.release(lease)
 
     def release_consumer_leases_v1(self, rank):
+        pending = self.__dict__.get("_pending_reservations_v1")
+        if pending:
+            self._cancelled_reservations_v1.update(
+                lease for lease in pending if lease.startswith(f"{rank}:")
+            )
         if self._snapshot_store is not None:
             self._snapshot_store.release_consumer(rank)
 
@@ -695,7 +771,9 @@ class TransferActor(
                 "Xavier consumer KV schema is not registered; recomputing locally"
             )
             return False
-        refs = []
+        # Ranks whose reservation may have reached the owner, even if its
+        # reply was lost.
+        attempted = []
         success = False
         try:
             for rank, mapping in transfers.items():
@@ -709,7 +787,7 @@ class TransferActor(
                     address=self._world_addresses[rank],
                     uid=f"{TransferActor.default_uid()}-{rank}",
                 )
-                refs.append(ref)
+                attempted.append((rank, ref))
                 if getattr(self, "_cache_backend", {}).get("name") == "lmcache":
                     reserved = await ref.prefetch_and_reserve_blocks_v1(
                         lease, list(mapping), schema
@@ -729,10 +807,21 @@ class TransferActor(
             if not success:
                 if local_rank in transfers:
                     self.release_blocks_v1(lease)
-                await asyncio.gather(
-                    *(ref.release_blocks_v1(lease) for ref in refs),
+                results = await asyncio.gather(
+                    *(
+                        _release_lease_on_rank(self, lease, rank, ref)
+                        for rank, ref in attempted
+                    ),
                     return_exceptions=True,
                 )
+                for (rank, _), result in zip(attempted, results):
+                    if isinstance(result, BaseException):
+                        logger.warning(
+                            "Failed to roll back Xavier snapshot lease %s on rank %s",
+                            lease,
+                            rank,
+                            exc_info=(type(result), result, result.__traceback__),
+                        )
 
     async def reserve_remote_shards_v1(self, lease, transfers) -> bool:
         # Every destination rank needs this reservation, but LMCache should
@@ -759,30 +848,36 @@ class TransferActor(
         if task is not None:
             await asyncio.gather(task, return_exceptions=True)
 
-        async def release(rank):
+        async def release(rank) -> bool:
             if rank == local_rank:
                 self.release_blocks_v1(lease)
-                return
-            ref = await xo.actor_ref(
-                address=self._world_addresses[rank],
-                uid=f"{TransferActor.default_uid()}-{rank}",
-            )
-            await ref.release_blocks_v1(lease)
+                return True
+            return await _release_lease_on_rank(self, lease, rank)
 
         results = await asyncio.gather(
             *(release(rank) for rank in transfers), return_exceptions=True
         )
+        error = None
         for rank, result in zip(transfers, results):
-            if isinstance(result, BaseException):
-                logger.warning(
-                    "Failed to release Xavier snapshot lease %s on rank %s",
+            if result is False:
+                # The owner's blocks went away together with the owner.
+                logger.info(
+                    "Xavier snapshot lease %s on rank %s is gone with its owner",
                     lease,
                     rank,
-                    exc_info=(type(result), result, result.__traceback__),
                 )
-        for result in results:
-            if isinstance(result, BaseException):
-                raise result
+                continue
+            if not isinstance(result, BaseException):
+                continue
+            logger.warning(
+                "Failed to release Xavier snapshot lease %s on rank %s",
+                lease,
+                rank,
+                exc_info=(type(result), result, result.__traceback__),
+            )
+            error = error or result
+        if error is not None:
+            raise error
 
     def _get_staged_layer_blocks_v1(self, layer_name, remote_block_ids):
         return self._snapshot_store.read(layer_name, remote_block_ids)
