@@ -811,6 +811,11 @@ def create_embedding_model_instance(
         else:
             model_engine = "sentence_transformers"
 
+    if is_wemm_omni:
+        from .wemm_gguf.core import validate_wemm_gguf_launch_host
+
+        validate_wemm_gguf_launch_host(model_name, model_engine)
+
     from .embed_family import (
         check_engine_by_model_name_and_engine,
         check_engine_by_model_name_and_engine_with_virtual_env,

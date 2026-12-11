@@ -4,8 +4,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Xinference \n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-11 17:16+0800\n"
-"PO-Revision-Date: 2026-12-11 17:16+0800\n"
+"POT-Creation-Date: 2026-12-12 00:58+0800\n"
+"PO-Revision-Date: 2026-12-12 00:58+0800\n"
 "Last-Translator: Xinference contributors\n"
 "Language: es\n"
 "Language-Team: es\n"
@@ -39,20 +39,18 @@ msgstr ""
 
 #: ../../source/user_guide/wemm_embedding_omni.rst:20
 msgid ""
-"GGUF uses Tencent's Python media frontend and its persistent llama.cpp "
-"worker. Install FFmpeg and build the official worker on the Xinference "
-"worker host. Set ``XINFERENCE_WEMM_GGUF_SOURCE`` to the trusted source "
-"checkout and ``XINFERENCE_WEMM_GGUF_RUNNER`` to the built executable "
-"before starting Xinference. The build below enables CUDA. Omit "
-"``-DGGML_CUDA=ON`` for a CPU build."
+"GGUF uses Tencent's Python media frontend and its persistent llama.cpp worker. Install "
+"FFmpeg and build the official worker on the Xinference worker host. Set "
+"``XINFERENCE_WEMM_GGUF_SOURCE`` to the trusted source checkout and "
+"``XINFERENCE_WEMM_GGUF_RUNNER`` to the built executable before starting Xinference. The"
+" build below enables CUDA."
 msgstr ""
-"GGUF usa el frontend multimedia de Tencent en Python y su proceso de "
-"trabajo persistente de llama.cpp. Instale FFmpeg y compile el proceso de "
-"trabajo oficial en el host del worker de Xinference. Antes de iniciar "
-"Xinference, configure ``XINFERENCE_WEMM_GGUF_SOURCE`` con la ruta al "
-"código fuente de confianza y ``XINFERENCE_WEMM_GGUF_RUNNER`` con la ruta "
-"al ejecutable compilado. La compilación siguiente activa CUDA. Para "
-"compilar para CPU, omita ``-DGGML_CUDA=ON``."
+"GGUF usa el frontend multimedia de Tencent en Python y su proceso de trabajo "
+"persistente de llama.cpp. Instale FFmpeg y compile el proceso de trabajo oficial en el "
+"host del worker de Xinference. Antes de iniciar Xinference, configure "
+"``XINFERENCE_WEMM_GGUF_SOURCE`` con la ruta al código fuente de confianza y "
+"``XINFERENCE_WEMM_GGUF_RUNNER`` con la ruta al ejecutable compilado. La compilación "
+"siguiente activa CUDA."
 
 #: ../../source/user_guide/wemm_embedding_omni.rst:38
 msgid ""
@@ -64,7 +62,28 @@ msgstr ""
 "descarga el archivo GGUF seleccionado para el modelo de lenguaje y los "
 "pesos BF16 compartidos de visión y audio."
 
-#: ../../source/user_guide/wemm_embedding_omni.rst:46
+#: ../../source/user_guide/wemm_embedding_omni.rst:47
+msgid ""
+"``--device cuda`` places the media frontend on the GPU. ``--gpu_layers`` independently "
+"sets how many language model layers the llama.cpp worker offloads to the GPU. The "
+"default is ``0``, which keeps the language model on the CPU. The example uses ``999`` "
+"to offload all layers."
+msgstr ""
+"``--device cuda`` ejecuta el frontend multimedia en la GPU. ``--gpu_layers`` determina "
+"de forma independiente cuántas capas del modelo de lenguaje traslada a la GPU el "
+"proceso de llama.cpp. El valor predeterminado, ``0``, mantiene el modelo de lenguaje en"
+" la CPU. El ejemplo usa ``999`` para trasladar todas las capas."
+
+#: ../../source/user_guide/wemm_embedding_omni.rst:52
+msgid ""
+"For CPU-only inference, build with ``-DGGML_CUDA=OFF``. Replace ``--n-gpu 1 --device "
+"cuda --gpu_layers 999`` with ``--n-gpu none --device cpu --gpu_layers 0``."
+msgstr ""
+"Para ejecutar la inferencia solo en CPU, compile con ``-DGGML_CUDA=OFF``. Sustituya "
+"``--n-gpu 1 --device cuda --gpu_layers 999`` por ``--n-gpu none --device cpu "
+"--gpu_layers 0``."
+
+#: ../../source/user_guide/wemm_embedding_omni.rst:56
 msgid ""
 "Send inputs to ``POST /v1/embeddings``. Use a list for a batch. The "
 "response preserves input order. Set ``use_audio_in_video`` to ``true`` "
@@ -76,7 +95,7 @@ msgstr ""
 "``use_audio_in_video`` como ``true`` y envíe el contenedor de vídeo "
 "original para codificar juntos los fotogramas y la pista de audio."
 
-#: ../../source/user_guide/wemm_embedding_omni.rst:65
+#: ../../source/user_guide/wemm_embedding_omni.rst:75
 msgid ""
 "Media inputs accept HTTP(S) URLs and base64 data URLs. Server-local paths"
 " require ``XINFERENCE_MEDIA_ALLOW_LOCAL_PATH=true``."
@@ -85,7 +104,15 @@ msgstr ""
 " rutas locales del servidor requieren "
 "``XINFERENCE_MEDIA_ALLOW_LOCAL_PATH=true``."
 
-#: ../../source/user_guide/wemm_embedding_omni.rst:68
+#: ../../source/user_guide/wemm_embedding_omni.rst:78
+msgid ""
+"The WeMM-Embedding-Omni virtual environment installs PyAV 16.0.1, which provides wheels"
+" for CPython 3.10 through 3.14."
+msgstr ""
+"El entorno virtual de WeMM-Embedding-Omni instala PyAV 16.0.1, que ofrece paquetes "
+"wheel para CPython 3.10 a 3.14."
+
+#: ../../source/user_guide/wemm_embedding_omni.rst:81
 msgid ""
 "All engines pool the final ``<embedding>`` token and L2-normalize the "
 "output. Leave ``dimensions`` unset for the native size. All models "

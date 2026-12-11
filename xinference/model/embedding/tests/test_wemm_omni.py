@@ -21,13 +21,24 @@ from pathlib import Path
 import pytest
 
 from ....core.exceptions import InvalidModelRequestError
+from ....core.utils import merge_virtual_env_packages
+from ....core.virtual_env_manager import get_engine_virtualenv_packages
 from ...llm.media import media_workspace
 from ...utils import generate_model_file_names_with_quantization_parts
 from .. import generate_engine_config_by_model_name
 from ..cache_manager import EmbeddingCacheManager
 from ..core import create_embedding_model_instance
-from ..embed_family import BUILTIN_EMBEDDING_MODELS, match_embedding
+from ..embed_family import BUILTIN_EMBEDDING_MODELS, EMBEDDING_ENGINES, match_embedding
+from ..wemm_gguf import WeMMOmniGGUFEmbeddingModel
 from ..wemm_omni import normalize_wemm_omni_inputs
+
+
+@pytest.fixture
+def supported_gguf_host(monkeypatch):
+    monkeypatch.setattr("xinference.constants.XINFERENCE_ENABLE_VIRTUAL_ENV", True)
+    monkeypatch.setattr(
+        WeMMOmniGGUFEmbeddingModel, "check_host", classmethod(lambda cls: True)
+    )
 
 
 @pytest.mark.parametrize(
@@ -43,13 +54,20 @@ from ..wemm_omni import normalize_wemm_omni_inputs
         )
     ],
 )
-def test_official_checkpoint_registration(size, dimensions, monkeypatch):
-    monkeypatch.setattr("xinference.constants.XINFERENCE_ENABLE_VIRTUAL_ENV", True)
+def test_official_checkpoint_registration(size, dimensions, supported_gguf_host):
     name = f"WeMM-Embedding-Omni-{size}"
     family = BUILTIN_EMBEDDING_MODELS[name][0]
     assert family.dimensions == dimensions
     assert family.max_tokens == 32768
     assert family.model_ability == ["embed_vision", "embed_video", "embed_audio"]
+    for engine in ("sentence_transformers", "wemm_gguf"):
+        packages = merge_virtual_env_packages(
+            get_engine_virtualenv_packages(engine) + family.virtualenv.packages,
+            None,
+        )
+        assert [package for package in packages if package.startswith("av==")] == [
+            "av==16.0.1"
+        ]
     engines = {}
     generate_engine_config_by_model_name(family, engines)
     assert {
@@ -98,9 +116,11 @@ def test_gguf_cache_needs_selected_weights_and_all_companions(tmp_path, monkeypa
     assert manager.get_cache_status()
 
 
-def test_default_gguf_engine_and_quantization():
+def test_default_gguf_engine_and_quantization(supported_gguf_host, monkeypatch):
     name = "WeMM-Embedding-Omni-5B"
-    from ..wemm_gguf import WeMMOmniGGUFEmbeddingModel
+    engines = {}
+    generate_engine_config_by_model_name(BUILTIN_EMBEDDING_MODELS[name][0], engines)
+    monkeypatch.setitem(EMBEDDING_ENGINES, name, engines[name])
 
     model = create_embedding_model_instance(
         "wemm", name, None, "ggufv2", model_path="/tmp/wemm", enable_virtual_env=True

@@ -73,7 +73,7 @@
         "accelerate>=1.13,<2",
         "qwen-vl-utils==0.0.14",
         "soundfile==0.13.1",
-        "av==13.1.0",
+        "av==16.0.1",
         "#system_torch#",
         "#system_torchvision#",
         "#system_torchaudio#",

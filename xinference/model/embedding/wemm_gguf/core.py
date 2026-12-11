@@ -36,6 +36,8 @@ from ..core import (
 from ..wemm_omni import is_wemm_omni_model, normalize_wemm_omni_inputs
 from ..wemm_omni_checkpoint import read_wemm_omni_config, stage_wemm_omni_checkpoint
 
+_QUANTIZATIONS = ("Q4_K_M", "Q6_K", "Q8_0")
+
 
 def _load_runtime(source: Path) -> Tuple[Any, Any]:
     modules = (
@@ -89,9 +91,16 @@ class WeMMOmniGGUFEmbeddingModel(EmbeddingModel, BatchMixin):
         self._checkpoint_staging: Optional[TemporaryDirectory] = None
 
     @classmethod
-    def check_lib(cls) -> Union[bool, Tuple[bool, str]]:
+    def check_host(cls) -> Union[bool, Tuple[bool, str]]:
         if os.name != "posix":
             return False, "The WeMM GGUF worker requires a POSIX platform."
+        return True
+
+    @classmethod
+    def check_lib(cls) -> Union[bool, Tuple[bool, str]]:
+        host = cls.check_host()
+        if host is not True:
+            return host
         try:
             installed = version("transformers")
         except PackageNotFoundError:
@@ -121,7 +130,8 @@ class WeMMOmniGGUFEmbeddingModel(EmbeddingModel, BatchMixin):
         return (
             is_wemm_omni_model(model_family.model_name)
             and model_spec.model_format == "ggufv2"
-            and quantization in ("Q4_K_M", "Q6_K", "Q8_0")
+            and quantization in _QUANTIZATIONS
+            and cls.check_host() is True
         )
 
     @staticmethod
@@ -270,3 +280,25 @@ class WeMMOmniGGUFEmbeddingModel(EmbeddingModel, BatchMixin):
             ),
             token_counts,
         )
+
+
+def validate_wemm_gguf_launch_host(
+    model_name: str,
+    model_engine: Optional[str],
+    model_format: Optional[str] = None,
+    quantization: Optional[str] = None,
+) -> None:
+    """Reject a WeMM GGUF launch before setup can create artifacts."""
+    if not is_wemm_omni_model(model_name):
+        return
+    if model_engine is not None:
+        if model_engine.lower() != "wemm_gguf":
+            return
+    elif model_format != "ggufv2" and (
+        model_format is not None or (quantization or "").upper() not in _QUANTIZATIONS
+    ):
+        return
+
+    host = WeMMOmniGGUFEmbeddingModel.check_host()
+    if isinstance(host, tuple):
+        raise ValueError(host[1])

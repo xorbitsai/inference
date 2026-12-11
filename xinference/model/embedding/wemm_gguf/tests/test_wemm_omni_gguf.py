@@ -22,8 +22,74 @@ import pytest
 import torch
 
 from .....core.exceptions import InvalidModelRequestError
-from ...core import EmbeddingModelFamilyV2
+from ....utils import get_engine_params_by_name_with_virtual_env
+from ... import generate_engine_config_by_model_name
+from ...cache_manager import EmbeddingCacheManager
+from ...core import EmbeddingModelFamilyV2, create_embedding_model_instance
+from ...embed_family import BUILTIN_EMBEDDING_MODELS, EMBEDDING_ENGINES
 from .. import core
+
+
+@pytest.fixture
+def windows_host(monkeypatch):
+    # Only change the runtime's host probe; pathlib still needs the real OS.
+    monkeypatch.setattr(core, "os", SimpleNamespace(name="nt"))
+
+
+def test_virtualenv_discovery_reports_unsupported_host(windows_host, monkeypatch):
+    name = "WeMM-Embedding-Omni-5B"
+    monkeypatch.setattr("xinference.constants.XINFERENCE_ENABLE_VIRTUAL_ENV", True)
+    registered_engines = {}
+    generate_engine_config_by_model_name(
+        BUILTIN_EMBEDDING_MODELS[name][0], registered_engines
+    )
+    assert "wemm_gguf" not in registered_engines[name]
+    monkeypatch.setitem(EMBEDDING_ENGINES, name, registered_engines[name])
+
+    engines = get_engine_params_by_name_with_virtual_env(
+        "embedding", name, enable_virtual_env=True
+    )
+    assert engines is not None
+    assert engines["wemm_gguf"] == "The WeMM GGUF worker requires a POSIX platform."
+    assert isinstance(engines["sentence_transformers"], list)
+
+
+@pytest.mark.parametrize("engine", ["wemm_gguf", None])
+def test_virtualenv_factory_rejects_unsupported_host_before_cache(
+    windows_host, monkeypatch, engine
+):
+    cache = Mock(side_effect=AssertionError("unsupported host must not cache weights"))
+    monkeypatch.setattr(EmbeddingCacheManager, "cache", cache)
+
+    with pytest.raises(ValueError, match="requires a POSIX platform"):
+        create_embedding_model_instance(
+            "wemm", "WeMM-Embedding-Omni-5B", engine, "ggufv2", enable_virtual_env=True
+        )
+    cache.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_worker_rejects_unsupported_host_before_virtualenv(windows_host):
+    from .....core.worker import WorkerActor
+
+    create_virtualenv = Mock(
+        side_effect=AssertionError("unsupported host must not prepare a virtualenv")
+    )
+    # An omitted engine and format still resolve to GGUF for a GGUF quantization.
+    worker = SimpleNamespace(_create_virtual_env_manager=create_virtualenv)
+    with pytest.raises(ValueError, match="requires a POSIX platform"):
+        await WorkerActor.launch_builtin_model.__wrapped__(
+            worker,
+            model_uid="wemm-0",
+            model_name="WeMM-Embedding-Omni-5B",
+            model_size_in_billions=None,
+            model_format=None,
+            quantization="q6_k",
+            model_engine=None,
+            model_type="embedding",
+            enable_virtual_env=True,
+        )
+    create_virtualenv.assert_not_called()
 
 
 @pytest.fixture
@@ -45,6 +111,9 @@ def setup_model(tmp_path, monkeypatch):
     monkeypatch.setenv("XINFERENCE_WEMM_GGUF_SOURCE", str(tmp_path))
     monkeypatch.setenv("XINFERENCE_WEMM_GGUF_RUNNER", str(runner))
     monkeypatch.setattr(core.WeMMOmniGGUFEmbeddingModel, "check_lib", lambda _: True)
+    monkeypatch.setattr(
+        core.WeMMOmniGGUFEmbeddingModel, "check_host", classmethod(lambda _: True)
+    )
     monkeypatch.setattr(core, "select_device", lambda device: device)
     monkeypatch.setattr(
         core,
@@ -116,7 +185,10 @@ def test_load_rejects_mismatched_checkpoint_family(setup_model):
 def test_staged_checkpoint_lifetime(setup_model, tmp_path, launch_fails):
     code = tmp_path / "blob"
     code.write_text("# checkpoint code", encoding="utf-8")
-    (setup_model.model_path / "modeling.py").symlink_to(code)
+    try:
+        (setup_model.model_path / "modeling.py").symlink_to(code)
+    except OSError as exc:
+        pytest.skip(f"cannot create symlink: {exc}")
     model = setup_model.model
     runtime = setup_model.runtime
     if launch_fails:

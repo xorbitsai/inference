@@ -4,8 +4,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Xinference \n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-11 17:16+0800\n"
-"PO-Revision-Date: 2026-12-11 17:16+0800\n"
+"POT-Creation-Date: 2026-12-12 00:58+0800\n"
+"PO-Revision-Date: 2026-12-12 00:58+0800\n"
 "Last-Translator: Xinference contributors\n"
 "Language: pt_BR\n"
 "Language-Team: pt_BR\n"
@@ -39,20 +39,17 @@ msgstr ""
 
 #: ../../source/user_guide/wemm_embedding_omni.rst:20
 msgid ""
-"GGUF uses Tencent's Python media frontend and its persistent llama.cpp "
-"worker. Install FFmpeg and build the official worker on the Xinference "
-"worker host. Set ``XINFERENCE_WEMM_GGUF_SOURCE`` to the trusted source "
-"checkout and ``XINFERENCE_WEMM_GGUF_RUNNER`` to the built executable "
-"before starting Xinference. The build below enables CUDA. Omit "
-"``-DGGML_CUDA=ON`` for a CPU build."
+"GGUF uses Tencent's Python media frontend and its persistent llama.cpp worker. Install "
+"FFmpeg and build the official worker on the Xinference worker host. Set "
+"``XINFERENCE_WEMM_GGUF_SOURCE`` to the trusted source checkout and "
+"``XINFERENCE_WEMM_GGUF_RUNNER`` to the built executable before starting Xinference. The"
+" build below enables CUDA."
 msgstr ""
-"O GGUF usa o frontend de mídia em Python da Tencent e seu processo "
-"persistente llama.cpp. Instale o FFmpeg e compile o processo oficial no "
-"host do worker do Xinference. Antes de iniciar o Xinference, defina "
-"``XINFERENCE_WEMM_GGUF_SOURCE`` como o caminho do código-fonte confiável "
-"e ``XINFERENCE_WEMM_GGUF_RUNNER`` como o caminho do executável compilado."
-" A compilação abaixo habilita CUDA. Para compilar para CPU, omita "
-"``-DGGML_CUDA=ON``."
+"O GGUF usa o frontend de mídia em Python da Tencent e seu processo persistente "
+"llama.cpp. Instale o FFmpeg e compile o processo oficial no host do worker do "
+"Xinference. Antes de iniciar o Xinference, defina ``XINFERENCE_WEMM_GGUF_SOURCE`` como "
+"o caminho do código-fonte confiável e ``XINFERENCE_WEMM_GGUF_RUNNER`` como o caminho do"
+" executável compilado. A compilação abaixo habilita CUDA."
 
 #: ../../source/user_guide/wemm_embedding_omni.rst:38
 msgid ""
@@ -64,7 +61,28 @@ msgstr ""
 "Xinference baixa o arquivo GGUF selecionado para o modelo de linguagem e "
 "os pesos BF16 compartilhados de visão e áudio."
 
-#: ../../source/user_guide/wemm_embedding_omni.rst:46
+#: ../../source/user_guide/wemm_embedding_omni.rst:47
+msgid ""
+"``--device cuda`` places the media frontend on the GPU. ``--gpu_layers`` independently "
+"sets how many language model layers the llama.cpp worker offloads to the GPU. The "
+"default is ``0``, which keeps the language model on the CPU. The example uses ``999`` "
+"to offload all layers."
+msgstr ""
+"``--device cuda`` executa o frontend de mídia na GPU. ``--gpu_layers`` define "
+"separadamente quantas camadas do modelo de linguagem o processo llama.cpp transfere "
+"para a GPU. O valor padrão, ``0``, mantém o modelo de linguagem na CPU. O exemplo usa "
+"``999`` para transferir todas as camadas."
+
+#: ../../source/user_guide/wemm_embedding_omni.rst:52
+msgid ""
+"For CPU-only inference, build with ``-DGGML_CUDA=OFF``. Replace ``--n-gpu 1 --device "
+"cuda --gpu_layers 999`` with ``--n-gpu none --device cpu --gpu_layers 0``."
+msgstr ""
+"Para executar a inferência somente na CPU, compile com ``-DGGML_CUDA=OFF``. Substitua "
+"``--n-gpu 1 --device cuda --gpu_layers 999`` por ``--n-gpu none --device cpu "
+"--gpu_layers 0``."
+
+#: ../../source/user_guide/wemm_embedding_omni.rst:56
 msgid ""
 "Send inputs to ``POST /v1/embeddings``. Use a list for a batch. The "
 "response preserves input order. Set ``use_audio_in_video`` to ``true`` "
@@ -76,7 +94,7 @@ msgstr ""
 "``use_audio_in_video`` como ``true`` e envie o contêiner de vídeo "
 "original para codificar juntos os quadros e a faixa de áudio."
 
-#: ../../source/user_guide/wemm_embedding_omni.rst:65
+#: ../../source/user_guide/wemm_embedding_omni.rst:75
 msgid ""
 "Media inputs accept HTTP(S) URLs and base64 data URLs. Server-local paths"
 " require ``XINFERENCE_MEDIA_ALLOW_LOCAL_PATH=true``."
@@ -85,7 +103,15 @@ msgstr ""
 "Caminhos locais no servidor exigem "
 "``XINFERENCE_MEDIA_ALLOW_LOCAL_PATH=true``."
 
-#: ../../source/user_guide/wemm_embedding_omni.rst:68
+#: ../../source/user_guide/wemm_embedding_omni.rst:78
+msgid ""
+"The WeMM-Embedding-Omni virtual environment installs PyAV 16.0.1, which provides wheels"
+" for CPython 3.10 through 3.14."
+msgstr ""
+"O ambiente virtual do WeMM-Embedding-Omni instala PyAV 16.0.1, que oferece pacotes "
+"wheel para CPython 3.10 a 3.14."
+
+#: ../../source/user_guide/wemm_embedding_omni.rst:81
 msgid ""
 "All engines pool the final ``<embedding>`` token and L2-normalize the "
 "output. Leave ``dimensions`` unset for the native size. All models "

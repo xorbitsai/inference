@@ -2244,6 +2244,7 @@ def _get_engine_params_by_name(
         _collect_supported_engines(
             embedding_family, EMBEDDING_SUPPORTED_ENGINES, "embedding"
         )
+        _apply_engine_host_checks(engine_params, EMBEDDING_SUPPORTED_ENGINES)
         return engine_params
 
     if model_type == "rerank":
@@ -2842,6 +2843,7 @@ def _get_engine_params_by_name_with_virtual_env(
             enable_virtual_env,
             param_builder=_build_engine_params_from_specs_by_quantization,
         )
+        _apply_engine_host_checks(engine_params, EMBEDDING_SUPPORTED_ENGINES)
         _apply_virtualenv_engine_overrides(
             engine_params,
             EMBEDDING_SUPPORTED_ENGINES,

@@ -6452,6 +6452,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             )
             launch_args["model_name"] = model_name
             launch_args["model_engine"] = model_engine
+        elif model_type.lower() == "embedding":
+            from ..model.embedding.wemm_gguf.core import validate_wemm_gguf_launch_host
+
+            validate_wemm_gguf_launch_host(
+                model_name, model_engine, model_format, quantization
+            )
         elif model_type.lower() == "world":
             from ..model.world.core import (
                 check_world_model_host,

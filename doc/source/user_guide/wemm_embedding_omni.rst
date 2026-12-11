@@ -21,7 +21,7 @@ GGUF uses Tencent's Python media frontend and its persistent llama.cpp worker.
 Install FFmpeg and build the official worker on the Xinference worker host.
 Set ``XINFERENCE_WEMM_GGUF_SOURCE`` to the trusted source checkout and
 ``XINFERENCE_WEMM_GGUF_RUNNER`` to the built executable before starting Xinference.
-The build below enables CUDA. Omit ``-DGGML_CUDA=ON`` for a CPU build.
+The build below enables CUDA.
 
 .. code-block:: bash
 
@@ -41,7 +41,17 @@ the selected language GGUF and the shared BF16 vision and audio weights.
 .. code-block:: bash
 
    xinference launch --model-name WeMM-Embedding-Omni-5B --model-type embedding \
-     --model-engine wemm_gguf --model-format ggufv2 --quantization Q6_K
+     --model-engine wemm_gguf --model-format ggufv2 --quantization Q6_K \
+     --n-gpu 1 --device cuda --gpu_layers 999
+
+``--device cuda`` places the media frontend on the GPU. ``--gpu_layers``
+independently sets how many language model layers the llama.cpp worker
+offloads to the GPU. The default is ``0``, which keeps the language model
+on the CPU. The example uses ``999`` to offload all layers.
+
+For CPU-only inference, build with ``-DGGML_CUDA=OFF``. Replace
+``--n-gpu 1 --device cuda --gpu_layers 999`` with
+``--n-gpu none --device cpu --gpu_layers 0``.
 
 Send inputs to ``POST /v1/embeddings``. Use a list for a batch. The response
 preserves input order. Set ``use_audio_in_video`` to ``true`` and pass the original
@@ -64,6 +74,9 @@ video container to encode frames and soundtrack together.
 
 Media inputs accept HTTP(S) URLs and base64 data URLs. Server-local paths
 require ``XINFERENCE_MEDIA_ALLOW_LOCAL_PATH=true``.
+
+The WeMM-Embedding-Omni virtual environment installs PyAV 16.0.1,
+which provides wheels for CPython 3.10 through 3.14.
 
 All engines pool the final ``<embedding>`` token and L2-normalize the output.
 Leave ``dimensions`` unset for the native size. All models support 64, 128, 256,
