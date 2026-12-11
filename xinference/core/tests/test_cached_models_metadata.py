@@ -1072,6 +1072,116 @@ async def test_refused_controlnet_registration(decision_cache_api, tmp_path, wor
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "worker_ip", [None, "127.0.0.1"], ids=["default", "worker-targeted"]
+)
+async def test_nested_controlnet_registration_preserves_sdxl_cache(
+    custom_image_cluster, monkeypatch, tmp_path, worker_ip
+):
+    import httpx
+    import huggingface_hub
+    from fastapi import FastAPI
+
+    from ...api.restful_api import RESTfulAPI
+    from ...api.routers import models
+    from ...model.cache_manager import CacheManager
+    from ...model.image import CustomImageModelFamilyV2, get_user_defined_images
+    from ...model.image.cache_manager import ImageCacheManager
+    from ...model.image.core import create_image_model_instance, match_diffusion
+    from ...model.image.engine import DiffusersImageModel
+
+    supervisor, _, worker, spec = custom_image_cluster
+    worker.address = "127.0.0.1:9978"
+    worker.get_model_registration = partial(WorkerActor.get_model_registration, worker)
+
+    async def register_on_worker(*args, **kwargs):
+        await WorkerActor.register_model(worker, *args, **kwargs)
+
+    worker.register_model = AsyncMock(wraps=register_on_worker)
+    supervisor._worker_address_to_worker = {worker.address: worker}
+    supervisor._service_address = worker.address
+    supervisor._shares_model_registry = lambda address: address == worker.address
+
+    app = FastAPI()
+    api = object.__new__(RESTfulAPI)
+    api._auth_service = api._advanced_auth_service = None
+    api._router = app.router
+    api._supervisor_ref = supervisor
+    app.state.api = api
+    models.register_routes(api)
+
+    sdxl = match_diffusion("stable-diffusion-xl-base-1.0", "huggingface")
+    depth = next(
+        checkpoint for checkpoint in sdxl.controlnet if checkpoint.model_name == "depth"
+    )
+    cache_dir = Path(ImageCacheManager.get_cache_dir_for_family(depth))
+    custom_depth = CustomImageModelFamilyV2(
+        model_name="depth", model_family="controlnet", model_id="test/custom-depth"
+    )
+    spec.model_ability = ["text2image"]
+    spec.controlnet = [custom_depth]
+    definition = tmp_path / "models" / "v2" / "image" / f"{spec.model_name}.json"
+    assert not os.path.lexists(cache_dir)
+
+    def snapshot_download(repo_id: str, *, local_dir=None, **kwargs) -> str:
+        snapshot = Path(local_dir) if local_dir else tmp_path / "snapshots" / repo_id
+        snapshot.mkdir(parents=True, exist_ok=True)
+        (snapshot / "repo-id").write_text(repo_id, encoding="utf-8")
+        return str(snapshot)
+
+    def selected_depth(model_name: str) -> str:
+        model = create_image_model_instance(
+            model_name,
+            model_name,
+            model_engine="diffusers",
+            model_path=str(tmp_path),
+            download_hub="huggingface",
+            controlnet="depth",
+            enable_virtual_env=False,
+        )
+        assert isinstance(model, DiffusersImageModel)
+        name, checkpoint = model._kwargs["controlnet"]
+        assert (name, Path(checkpoint)) == ("depth", cache_dir)
+        return (Path(checkpoint) / "repo-id").read_text(encoding="utf-8")
+
+    monkeypatch.setattr(CacheManager, "is_initialized", False)
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", snapshot_download)
+    payload = {"model": spec.json(), "persist": True}
+    if worker_ip is not None:
+        payload["worker_ip"] = worker_ip
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post("/v1/model_registrations/image", json=payload)
+        assert worker.register_model.await_count == int(worker_ip is not None)
+        assert not os.path.lexists(cache_dir)
+        registered = {model.model_name for model in get_user_defined_images()}
+        persisted = definition.exists()
+        if response.status_code == 200:
+            assert selected_depth(spec.model_name) == custom_depth.model_id
+        before_delete = selected_depth(sdxl.model_name)
+        deleted = await client.delete(
+            f"/v1/model_registrations/image/{spec.model_name}"
+        )
+        assert deleted.status_code == 200, deleted.text
+        assert (cache_dir / "repo-id").is_file()
+        after_delete = selected_depth(sdxl.model_name)
+
+    assert (before_delete, after_delete) == (
+        depth.model_id,
+        depth.model_id,
+    ), f"POST {response.status_code}, DELETE {deleted.status_code}"
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"] == (
+        f"Model name conflicts with existing model {sdxl.model_name}: "
+        f"{spec.model_name} would use the same cache directory, depth."
+    )
+    assert spec.model_name not in registered
+    assert not persisted
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("name", ["depth", "own-cache-image"])
 async def test_unregister_restored_image_with_current_catalog(
     decision_cache_api, monkeypatch, tmp_path, name

@@ -415,6 +415,23 @@ def test_custom_audio_cannot_reuse_a_builtin_canny_cache(isolated_cache_home, ow
         registry.unregister(audio.model_name, raise_error=False, remove_file=False)
 
 
+def test_custom_controlnet_cache_sharing(isolated_cache_home, monkeypatch):
+    registry, first = _image("first-image", isolated_cache_home)
+    monkeypatch.setattr(registry, "models", [])
+    _, shared = _image(first.model_name, isolated_cache_home)
+    shared.model_family = "controlnet"
+    first.controlnet = [shared]
+    second = first.copy(update={"model_name": "second-image"})
+    registry.register(first, persist=False)
+    registry.register(second, persist=False)
+
+    reserved = shared.copy(update={"cache_name": "whisper-base_en"})
+    third = first.copy(update={"model_name": "third-image", "controlnet": [reserved]})
+    with pytest.raises(ValueError, match=r"audio model whisper-base\.en.*same cache"):
+        registry.register(third, persist=False)
+    assert registry.get_custom_models() == [first, second]
+
+
 @pytest.mark.parametrize("make_model", [_image, _llm], ids=["image", "llm"])
 def test_cross_type_cache_check_and_registration_share_a_lock(
     isolated_cache_home, make_model

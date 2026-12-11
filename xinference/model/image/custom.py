@@ -69,13 +69,16 @@ class ImageModelRegistry(ModelRegistry):
                 for cache_name in MINIMAX_H3_IMAGE_NATIVE_CACHE_ENGINES
             )
         if not isinstance(model_family, CustomImageModelFamilyV2):
-            # A built-in model also owns the directories of its ControlNet
-            # checkpoints. Custom models keep sharing theirs with each other.
-            paths.update(
-                ImageCacheManager.get_cache_dir_for_family(checkpoint)
-                for checkpoint in model_family.controlnet or ()
-            )
+            paths.update(self._get_shared_cache_dirs(model_family))
         return paths
+
+    def _get_shared_cache_dirs(self, model_spec: ImageModelFamilyV2) -> Set[str]:
+        from .cache_manager import ImageCacheManager
+
+        return {
+            ImageCacheManager.get_cache_dir_for_family(checkpoint)
+            for checkpoint in model_spec.controlnet or ()
+        }
 
 
 def get_user_defined_images() -> List[ImageModelFamilyV2]:

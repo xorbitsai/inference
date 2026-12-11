@@ -105,7 +105,11 @@ class ModelRegistry:
         """Cache directories of a model, computed without creating them."""
         return set()
 
-    def _iter_cache_owners(self) -> Iterator[Tuple[str, str, Set[str]]]:
+    def _get_shared_cache_dirs(self, model_spec: Any) -> Set[str]:
+        """Cache directories that custom models may share with each other."""
+        return set()
+
+    def _iter_cache_owners(self) -> Iterator[Tuple[str, str, Set[str], bool]]:
         from .cache_manager import CacheManager
         from .three_d.core import BUILTIN_THREE_D_MODELS
         from .video.cache_manager import VideoCacheManager
@@ -118,11 +122,13 @@ class ModelRegistry:
                 if model_type == self.model_type
                 else RegistryManager.get_registry(model_type)
             )
-            for family in [
-                *registry.get_builtin_model_families(),
-                *registry.get_custom_models(),
-            ]:
-                yield model_type, family.model_name, registry.get_cache_dirs(family)
+            for is_builtin, families in (
+                (True, registry.get_builtin_model_families()),
+                (False, registry.get_custom_models()),
+            ):
+                for family in families:
+                    paths = registry.get_cache_dirs(family)
+                    yield model_type, family.model_name, paths, is_builtin
 
         for model_type, catalog, cache_manager in (
             ("video", BUILTIN_VIDEO_MODELS, VideoCacheManager),
@@ -134,20 +140,22 @@ class ModelRegistry:
                     model_type,
                     family.model_name,
                     {cache_manager.get_cache_dir_for_family(family)},
+                    True,
                 )
 
-    def check_cache_identity(self, model_spec: Any):
-        """Raise ValueError if the model would share a cache with another model."""
+    def check_cache_identity(self, model_spec: Any) -> None:
+        """Raise ValueError if the model would use another model's reserved cache."""
         from .llm.custom import _volume_ignores_case
 
         # Cache directory names replace "." with "_" (and may use a
         # ``cache_name``), so distinct model names can map to one directory.
         wanted = self.get_cache_dirs(model_spec)
-        if not wanted:
+        shared_dirs = self._get_shared_cache_dirs(model_spec)
+        if not wanted and not shared_dirs:
             return
         # Keep case-only variants apart only when the cache parent supplies
         # evidence that its entries are case-sensitive.
-        sample = min(wanted)
+        sample = min(wanted or shared_dirs)
         ignores_case = _volume_ignores_case(sample)
         aliases_unicode = _volume_aliases_unicode(sample)
 
@@ -158,8 +166,10 @@ class ModelRegistry:
             return unicodedata.normalize("NFC", path) if aliases_unicode else path
 
         wanted_keys = {key(path) for path in wanted}
-        for model_type, model_name, paths in self._iter_cache_owners():
-            shared = {path for path in paths if key(path) in wanted_keys}
+        builtin_keys = wanted_keys | {key(path) for path in shared_dirs}
+        for model_type, model_name, paths, is_builtin in self._iter_cache_owners():
+            keys = builtin_keys if is_builtin else wanted_keys
+            shared = {path for path in paths if key(path) in keys}
             if shared:
                 existing = (
                     "existing model"
