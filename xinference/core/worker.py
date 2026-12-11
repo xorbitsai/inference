@@ -1340,7 +1340,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         ] = None  # type: ignore
         self._pending_cache_inventory_ref = None
         self._pending_control_faults: Dict[str, Dict[str, _ControlFaultModel]] = {}
-        self._recovering_control_faults: Set[str] = set()
+        self._recovering_models_by_pool: Dict[str, Set[str]] = {}
         # An admitted drain owns its target's teardown instead of recovery.
         self._drained_model_terminations: Dict[str, Dict[str, str]] = {}
         self._retrying_control_faults = False
@@ -1724,14 +1724,36 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
     @management_operation
     async def recover_sub_pool(self, address):
-        recovering = self.__dict__.setdefault("_recovering_control_faults", set())
+        recovering = self.__dict__.setdefault("_recovering_models_by_pool", {})
         if address in recovering:
             return
-        recovering.add(address)
+        pending = getattr(self, "_pending_control_faults", {}).get(address, {})
+        # Teardown drops the model and address mappings before relaunch can
+        # install its launch guard. Keep the affected UIDs visible throughout.
+        recovering[address] = (
+            {
+                uid
+                for uid, current in self._model_uid_to_addr.items()
+                if current == address
+            }
+            | {
+                uid
+                for uid, addresses in self._model_uid_to_subpool_addresses.items()
+                if address in addresses
+            }
+            | pending.keys()
+        )
         try:
             return await self._recover_sub_pool(address)
         finally:
-            recovering.discard(address)
+            recovering.pop(address)
+
+    def _is_model_recovering(self, model_uid: str) -> bool:
+        return any(
+            model_uid in uids for uids in self._recovering_models_by_pool.values()
+        ) or any(
+            model_uid in faults for faults in self._pending_control_faults.values()
+        )
 
     async def _recover_sub_pool(self, address):
         logger.warning("Process %s is down.", address)
@@ -7959,22 +7981,13 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
     def _get_ready_drain_replica(self, model_uid: str) -> ModelStatus:
         status = self._model_uid_to_model_status.get(model_uid)
-        address = self._model_uid_to_addr.get(model_uid)
-        recovering = self._recovering_control_faults
         if (
             model_uid not in self._model_uid_to_model
             or model_uid in self._model_uid_launching_guard
             or status is None
             or status.model_state != "ready"
             or bool(status.last_error)
-            or address in recovering
-            or any(
-                model_uid in records
-                for records in self._pending_control_faults.values()
-            )
-            or recovering.intersection(
-                self._model_uid_to_subpool_addresses.get(model_uid, ())
-            )
+            or self._is_model_recovering(model_uid)
         ):
             raise DrainReplicaChanged()
         return status
@@ -8355,6 +8368,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         if model_uid in self._model_uid_to_model:
             return LaunchStatus.READY.name
         return None
+
+    def get_replica_drain_status(self, model_uid: str) -> Optional[str]:
+        """Report launch status across the entire replica recovery."""
+        if self._is_model_recovering(model_uid):
+            return LaunchStatus.CREATING.name
+        return self.get_model_launch_status(model_uid)
 
     @log_async(logger=logger)
     async def list_models(self) -> Dict[str, Dict[str, Any]]:

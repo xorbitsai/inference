@@ -56,6 +56,7 @@ READ_ONLY_WORKER_RPCS = frozenset(
         "get_model_count",
         "get_launch_args",
         "get_model_launch_status",
+        "get_replica_drain_status",
         "get_drain_replica_tokens",
         "get_model_reload_config",
         "get_model_reload_status",

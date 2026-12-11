@@ -7622,6 +7622,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 "replicas"
             ) from error
         try:
+            await worker.get_replica_drain_status(
+                build_replica_model_uid(model_uid, replica_id)
+            )
             return await worker.get_drain_replica_tokens(
                 {
                     build_replica_model_uid(model_uid, i): ref
@@ -8134,6 +8137,19 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             self._finish_manual_replica_drain(drain, "succeeded")
             return remaining
 
+    async def _manual_drain_target_status(
+        self, drain: ManualReplicaDrain, target_uid: str
+    ) -> Optional[str]:
+        if not drain.peer_cache:
+            return await drain.worker.get_model_launch_status(target_uid)
+        status = await drain.worker.get_replica_drain_status(target_uid)
+        if status == LaunchStatus.CREATING.name:
+            raise ValueError(
+                "The target replica is still recovering or launching. "
+                "Retry deletion with the same drain ID."
+            )
+        return status
+
     async def _manual_drain_target_removed(
         self, model_uid: str, drain: ManualReplicaDrain
     ) -> bool:
@@ -8141,7 +8157,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         worker, topology = drain.worker, drain.topology
         # The routing entry can outlive a lost Worker reply, or already be gone
         # if the following StatusGuard update failed. Check the recorded owner.
-        if await worker.get_model_launch_status(target_uid) is not None:
+        if await self._manual_drain_target_status(drain, target_uid) is not None:
             return False
         survivor_id = next(
             index for index in drain.replicas if index != drain.replica_id
@@ -8208,7 +8224,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
         if not stale_target_routed():
             return
-        target_status = await owner.get_model_launch_status(target_uid)
+        target_status = await self._manual_drain_target_status(drain, target_uid)
         if not stale_target_routed():
             return
         if target_status is None:
@@ -8322,7 +8338,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             # flight. Confirm that this UID is gone before dropping its route.
             self._check_manual_replica_deletion(model_uid, drain)
             owner, replayed_topology = drain.worker, drain.topology
-            target_status = await owner.get_model_launch_status(replica_model_uid)
+            target_status = await self._manual_drain_target_status(
+                drain, replica_model_uid
+            )
             self._check_manual_replica_deletion(model_uid, drain)
             if drain.worker is not owner or drain.topology is not replayed_topology:
                 raise ValueError(

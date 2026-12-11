@@ -1887,7 +1887,7 @@ async def test_control_fault_retry_does_not_duplicate_active_recovery(
     assert launches == ["m-rep0"]
     evict.assert_not_awaited()
     assert worker._pending_control_faults == {}
-    assert worker._recovering_control_faults == set()
+    assert not worker._recovering_models_by_pool
 
 
 @pytest.mark.asyncio
@@ -1904,7 +1904,7 @@ async def test_interrupted_recovery_releases_guard_and_remains_retryable(monkeyp
             await worker.recover_sub_pool("dead:1")
 
     assert "dead:1" in worker._pending_control_faults
-    assert getattr(worker, "_recovering_control_faults", set()) == set()
+    assert not worker._recovering_models_by_pool
     await worker.report_status(
         **{CONTROL_CONTEXT_KEY: command(fence.session).to_dict()}
     )
@@ -1912,7 +1912,7 @@ async def test_interrupted_recovery_releases_guard_and_remains_retryable(monkeyp
     assert recover.await_count == 2
     evict.assert_not_awaited()
     assert worker._pending_control_faults == {}
-    assert getattr(worker, "_recovering_control_faults", set()) == set()
+    assert not worker._recovering_models_by_pool
 
 
 @pytest.mark.asyncio
@@ -1927,4 +1927,4 @@ async def test_recovery_without_control_fence_is_unchanged(monkeypatch):
     recover.assert_awaited_once_with({"model_uid": "m-rep0"})
     evict.assert_not_awaited()
     assert worker._pending_control_faults == {}
-    assert getattr(worker, "_recovering_control_faults", set()) == set()
+    assert not worker._recovering_models_by_pool
