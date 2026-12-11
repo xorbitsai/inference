@@ -7726,6 +7726,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     async def _run_manual_drain_cleanup(
         self, model_uid: str, drain: ManualReplicaDrain
     ) -> None:
+        worker, topology = drain.worker, drain.topology
         if not drain.delete_confirmed:
             await self._abandon_manual_replica_drain(model_uid, drain)
         while drain.cleanup_replica_ids:
@@ -7749,6 +7750,15 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             # Callbacks can enqueue another eviction during publication. The
             # same task publishes it before releasing the UID.
             del drain.cleanup_replica_ids[: len(pending)]
+        if (
+            not drain.delete_confirmed
+            and drain.cancel_cleanup_pending
+            and drain.retirement_manager is not None
+            and (drain.worker is not worker or drain.topology is not topology)
+        ):
+            # Inventory was replayed during cleanup. Its owner will loop and
+            # check the target against the current Worker and routes.
+            return
         info = self._model_uid_to_replica_info.get(model_uid)
         drain.cancel_cleanup_pending = False
         if (
@@ -7761,6 +7771,37 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             self._finish_manual_replica_drain(drain, "succeeded")
         else:
             self._finish_manual_replica_drain(drain, "cancelled")
+
+    def _queue_manual_drain_rank_cleanup(
+        self,
+        model_uid: str,
+        drain: ManualReplicaDrain,
+        worker: xo.ActorRefType["WorkerActor"],
+        info: Optional[ReplicaInfo],
+    ) -> None:
+        """Keep the same drain ID responsible for a retained target's rank."""
+        if (
+            drain.delete_confirmed
+            or drain.retirement_manager is None
+            or self._collective_manager_mapping.get(model_uid)
+            is not drain.retirement_manager
+            or info is None
+            or drain.replica_id not in info.active_replica_ids
+            or self._replica_model_uid_to_worker.get(
+                build_replica_model_uid(model_uid, drain.replica_id)
+            )
+            != worker
+        ):
+            return
+        if not drain.holds_maintenance:
+            # A health eviction may have released the hold before the same
+            # Worker returned with the original collective still running.
+            if not self._upgrade_state.maintenance.begin():
+                return
+            drain.holds_maintenance = True
+        drain.topology = info
+        drain.worker = worker
+        drain.cancel_cleanup_pending = True
 
     def _reconcile_manual_drain_handoff(
         self, model_uid: str, drain: ManualReplicaDrain, worker, retained_models
@@ -7787,10 +7828,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     self._evict_replica_route(model_uid, replica_id)
                     drain.cleanup_replica_ids.append(replica_id)
             self._invalidate_list_models_debounce_cache()
-        if drain.retirement_manager is not None:
-            # A retained target may still be retired in the collective. Its
-            # new Worker can confirm that it is live after the commit returns.
-            drain.cancel_cleanup_pending = True
+        self._queue_manual_drain_rank_cleanup(
+            model_uid, drain, worker, self._model_uid_to_replica_info.get(model_uid)
+        )
         self._finish_manual_replica_drain(drain, "cancelled")
 
     def _set_manual_drain_lease(
@@ -8209,6 +8249,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         """
         target_uid = build_replica_model_uid(model_uid, drain.replica_id)
         owner, topology = drain.worker, drain.topology
+        manager = drain.retirement_manager
 
         def stale_target_routed() -> bool:
             return (
@@ -8220,6 +8261,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 and self._model_uid_to_replica_info.get(model_uid) is topology
                 and drain.replica_id in topology.active_replica_ids
                 and self._replica_model_uid_to_worker.get(target_uid) == owner
+                and (
+                    manager is None
+                    or self._collective_manager_mapping.get(model_uid) is manager
+                )
             )
 
         if not stale_target_routed():
@@ -8233,16 +8278,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             drain.cleanup_replica_ids.append(drain.replica_id)
             return
 
-        manager = drain.retirement_manager
-        if (
-            manager is not None
-            and self._collective_manager_mapping.get(model_uid) == manager
-        ):
+        if manager is not None:
             target = await self._get_replica_model(model_uid, drain.replica_id)
-            if (
-                not stale_target_routed()
-                or self._collective_manager_mapping.get(model_uid) != manager
-            ):
+            if not stale_target_routed():
                 return
             # If the survivor was evicted, the target is now the only live
             # replica. Preserve it as a member without rebuilding the old mesh.
@@ -10316,12 +10354,15 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         self._replica_instances.get(parsed, 0) + 1
                     )
         for model_uid, drain in drains.items():
-            if drain.worker.address != worker_address or drain.status in (
-                "cancelled",
-                "succeeded",
-            ):
+            if drain.worker.address != worker_address or drain.status == "succeeded":
                 continue
             info = self._model_uid_to_replica_info.get(model_uid)
+            if drain.status == "cancelled":
+                if same_incarnation:
+                    self._queue_manual_drain_rank_cleanup(
+                        model_uid, drain, worker_ref, info
+                    )
+                continue
             if (
                 retained.get(model_uid) is drain
                 and info is not None
@@ -10344,6 +10385,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     drain.topology = info
                     drain.worker = worker_ref
             else:
+                if same_incarnation:
+                    self._queue_manual_drain_rank_cleanup(
+                        model_uid, drain, worker_ref, info
+                    )
                 self._finish_manual_replica_drain(drain, "cancelled")
         # A replayed replica is running again (e.g. the worker was evicted by
         # the health check and came back): clear its worker-failure marker so
