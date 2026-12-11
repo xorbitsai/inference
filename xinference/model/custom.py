@@ -20,7 +20,7 @@ import tempfile
 import threading
 import unicodedata
 import warnings
-from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Set, Tuple, Type
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Set, Tuple, Type
 
 if TYPE_CHECKING:
     from .core import CacheableModelSpec
@@ -98,7 +98,7 @@ class ModelRegistry:
             raise ValueError(f"Invalid model URI {model_uri}.")
 
     def get_builtin_model_families(self) -> List[Any]:
-        """Built-in families whose cache directories custom models must not reuse."""
+        """Built-in families with reserved cache directories."""
         return []
 
     def get_cache_dirs(self, model_spec: Any) -> Set[str]:
@@ -106,10 +106,16 @@ class ModelRegistry:
         return set()
 
     def _get_shared_cache_dirs(self, model_spec: Any) -> Set[str]:
-        """Cache directories that custom models may share with each other."""
+        """Cache directories that may be shared by multiple registrations."""
         return set()
 
-    def _iter_cache_owners(self) -> Iterator[Tuple[str, str, Set[str], bool]]:
+    def _get_matching_shared_cache_keys(
+        self, model_spec: Any, builtin_family: Any, key: Callable[[str], str]
+    ) -> Set[str]:
+        """Cache keys this registration can share with this built-in family."""
+        return set()
+
+    def _iter_cache_owners(self) -> Iterator[Tuple[str, Any, Set[str], bool]]:
         from .cache_manager import CacheManager
         from .three_d.core import BUILTIN_THREE_D_MODELS
         from .video.cache_manager import VideoCacheManager
@@ -128,7 +134,7 @@ class ModelRegistry:
             ):
                 for family in families:
                     paths = registry.get_cache_dirs(family)
-                    yield model_type, family.model_name, paths, is_builtin
+                    yield model_type, family, paths, is_builtin
 
         for model_type, catalog, cache_manager in (
             ("video", BUILTIN_VIDEO_MODELS, VideoCacheManager),
@@ -138,7 +144,7 @@ class ModelRegistry:
             for family in flatten_builtin_families(catalog):
                 yield (
                     model_type,
-                    family.model_name,
+                    family,
                     {cache_manager.get_cache_dir_for_family(family)},
                     True,
                 )
@@ -167,9 +173,16 @@ class ModelRegistry:
 
         wanted_keys = {key(path) for path in wanted}
         builtin_keys = wanted_keys | {key(path) for path in shared_dirs}
-        for model_type, model_name, paths, is_builtin in self._iter_cache_owners():
+        for model_type, family, paths, is_builtin in self._iter_cache_owners():
             keys = builtin_keys if is_builtin else wanted_keys
             shared = {path for path in paths if key(path) in keys}
+            if shared and shared_dirs and is_builtin and model_type == self.model_type:
+                matching = self._get_matching_shared_cache_keys(model_spec, family, key)
+                shared = {
+                    path
+                    for path in shared
+                    if key(path) in wanted_keys or key(path) not in matching
+                }
             if shared:
                 existing = (
                     "existing model"
@@ -177,7 +190,7 @@ class ModelRegistry:
                     else f"existing {model_type} model"
                 )
                 raise ValueError(
-                    f"Model name conflicts with {existing} {model_name}: "
+                    f"Model name conflicts with {existing} {family.model_name}: "
                     f"{model_spec.model_name} would use the same cache directory, "
                     f"{os.path.basename(min(shared))}."
                 )

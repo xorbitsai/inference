@@ -1071,24 +1071,13 @@ async def test_refused_controlnet_registration(decision_cache_api, tmp_path, wor
     assert link.samefile(snapshot)
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "worker_ip", [None, "127.0.0.1"], ids=["default", "worker-targeted"]
-)
-async def test_nested_controlnet_registration_preserves_sdxl_cache(
-    custom_image_cluster, monkeypatch, tmp_path, worker_ip
-):
+@pytest.fixture
+def custom_controlnet_api(custom_image_cluster):
     import httpx
-    import huggingface_hub
     from fastapi import FastAPI
 
     from ...api.restful_api import RESTfulAPI
     from ...api.routers import models
-    from ...model.cache_manager import CacheManager
-    from ...model.image import CustomImageModelFamilyV2, get_user_defined_images
-    from ...model.image.cache_manager import ImageCacheManager
-    from ...model.image.core import create_image_model_instance, match_diffusion
-    from ...model.image.engine import DiffusersImageModel
 
     supervisor, _, worker, spec = custom_image_cluster
     worker.address = "127.0.0.1:9978"
@@ -1110,16 +1099,40 @@ async def test_nested_controlnet_registration_preserves_sdxl_cache(
     app.state.api = api
     models.register_routes(api)
 
+    client = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    )
+    return client, worker, spec
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "worker_ip", [None, "127.0.0.1"], ids=["default", "worker-targeted"]
+)
+async def test_nested_controlnet_registration_preserves_sdxl_cache(
+    custom_controlnet_api, monkeypatch, tmp_path, worker_ip
+):
+    import huggingface_hub
+
+    from ...model.cache_manager import CacheManager
+    from ...model.image import CustomImageModelFamilyV2, get_user_defined_images
+    from ...model.image.cache_manager import ImageCacheManager
+    from ...model.image.core import create_image_model_instance, match_diffusion
+    from ...model.image.engine import DiffusersImageModel
+
+    client, worker, spec = custom_controlnet_api
     sdxl = match_diffusion("stable-diffusion-xl-base-1.0", "huggingface")
     depth = next(
         checkpoint for checkpoint in sdxl.controlnet if checkpoint.model_name == "depth"
     )
     cache_dir = Path(ImageCacheManager.get_cache_dir_for_family(depth))
-    custom_depth = CustomImageModelFamilyV2(
-        model_name="depth", model_family="controlnet", model_id="test/custom-depth"
+    checkpoint = CustomImageModelFamilyV2.parse_obj(depth.dict())
+    alias = checkpoint.copy(
+        update={"model_name": "shared-depth", "cache_name": "depth"}
     )
+    custom_depth = checkpoint.copy(update={"model_id": "test/custom-depth"})
     spec.model_ability = ["text2image"]
-    spec.controlnet = [custom_depth]
+    spec.controlnet = [alias, custom_depth]
     definition = tmp_path / "models" / "v2" / "image" / f"{spec.model_name}.json"
     assert not os.path.lexists(cache_dir)
 
@@ -1150,9 +1163,7 @@ async def test_nested_controlnet_registration_preserves_sdxl_cache(
     if worker_ip is not None:
         payload["worker_ip"] = worker_ip
 
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
-    ) as client:
+    async with client:
         response = await client.post("/v1/model_registrations/image", json=payload)
         assert worker.register_model.await_count == int(worker_ip is not None)
         assert not os.path.lexists(cache_dir)
@@ -1179,6 +1190,44 @@ async def test_nested_controlnet_registration_preserves_sdxl_cache(
     )
     assert spec.model_name not in registered
     assert not persisted
+
+
+@pytest.mark.asyncio
+async def test_register_sdxl_copy_preserves_shared_controlnet_cache(
+    custom_controlnet_api, tmp_path
+):
+    import json
+
+    from ...model.image import get_user_defined_images
+    from ...model.image.cache_manager import ImageCacheManager
+    from ...model.image.core import match_diffusion
+
+    def depth_cache(name: str) -> Path:
+        family = match_diffusion(name, "huggingface")
+        assert family.controlnet
+        depth = next(cn for cn in family.controlnet if cn.model_name == "depth")
+        return Path(ImageCacheManager.get_cache_dir_for_family(depth))
+
+    client, _, spec = custom_controlnet_api
+    name = spec.model_name
+    source = "stable-diffusion-xl-base-1.0"
+    cache_dir = depth_cache(source)
+    snapshot = seed_hub_link(cache_dir, tmp_path)
+    async with client:
+        exported = await client.get(f"/v1/model_registrations/image/{source}")
+        definition = exported.raise_for_status().json()
+        definition["model_name"] = name
+        registered = await client.post(
+            "/v1/model_registrations/image",
+            json={"model": json.dumps(definition), "persist": True},
+        )
+        assert registered.status_code == 200, registered.text
+        assert depth_cache(name) == cache_dir
+
+        deleted = await client.delete(f"/v1/model_registrations/image/{name}")
+        assert deleted.status_code == 200, deleted.text
+        assert name not in {f.model_name for f in get_user_defined_images()}
+    assert cache_dir.samefile(snapshot)
 
 
 @pytest.mark.asyncio

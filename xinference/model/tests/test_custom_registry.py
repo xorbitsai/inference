@@ -432,6 +432,31 @@ def test_custom_controlnet_cache_sharing(isolated_cache_home, monkeypatch):
     assert registry.get_custom_models() == [first, second]
 
 
+@pytest.mark.parametrize(
+    "kind,changes",
+    [
+        ("controlnet", {"model_revision": None}),
+        ("controlnet", {"model_hub": "modelscope"}),
+        ("controlnet", {"model_uri": "file:///other-checkpoint"}),
+        ("controlnet", {"cache_config": {"allow_patterns": ["*.json"]}}),
+        ("sensenova_u1", {"model_file_name_template": "alternate.safetensors"}),
+    ],
+    ids=["unpinned", "hub", "local-files", "download-filters", "family-specific-files"],
+)
+def test_custom_controlnet_must_match_builtin_checkpoint(kind, changes):
+    from ..image.core import ImageModelFamilyV2
+    from ..image.custom import CustomImageModelFamilyV2, _same_controlnet_checkpoint
+
+    builtin = ImageModelFamilyV2(
+        model_name="depth",
+        model_family=kind,
+        model_id="test/depth",
+        model_revision="v1",
+    )
+    custom = CustomImageModelFamilyV2.parse_obj({**builtin.dict(), **changes})
+    assert not _same_controlnet_checkpoint(custom, builtin)
+
+
 @pytest.mark.parametrize("make_model", [_image, _llm], ids=["image", "llm"])
 def test_cross_type_cache_check_and_registration_share_a_lock(
     isolated_cache_home, make_model
