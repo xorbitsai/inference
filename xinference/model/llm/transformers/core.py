@@ -1218,6 +1218,17 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
 
     def handle_chat_result_streaming(self, req: InferenceRequest):
         results = []
+        parse_tools = (
+            bool(req.tools)
+            and self.tool_parser is not None
+            and (self.model_family.model_family or self.model_family.model_name)
+            == "DeepSeek-V3.2-Exp"
+        )
+        if parse_tools:
+            previous_tool_texts = req.extra_kwargs.setdefault(
+                "previous_tool_texts", [""]
+            )
+            tool_call_state = req.extra_kwargs.setdefault("tool_call_state", {})
         for i, c in enumerate(req.completion):
             if c == "<bos_stream>":
                 results.extend(
@@ -1228,17 +1239,39 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
             elif c == "<eos_stream>":
                 break
             else:
-                results.append(
-                    self._to_chat_completion_chunk(
-                        c,
-                        self.reasoning_parser,
-                        req.previous_texts,
-                        ensure_role=not results,
-                    )
+                chunk = self._to_chat_completion_chunk(
+                    c,
+                    self.reasoning_parser,
+                    req.previous_texts,
+                    ensure_role=not results,
                 )
+                if not parse_tools:
+                    results.append(chunk)
+                    continue
+
+                reasoning_chunk, tool_chunk = self._split_reasoning_tool_chunk(chunk)
+                if reasoning_chunk is not None:
+                    results.append(reasoning_chunk)
+                if tool_chunk is not None:
+                    parsed_chunk = self._post_process_completion_chunk(
+                        self.model_family,
+                        self.model_uid,
+                        tool_chunk,
+                        previous_texts=previous_tool_texts,
+                        tool_call_state=tool_call_state,
+                        tools=req.tools,
+                    )
+                    if parsed_chunk is not None:
+                        # The model actor reads the final chunk's usage for metrics.
+                        parsed_chunk["usage"] = chunk.get("usage")
+                        results.append(parsed_chunk)
 
         if req.stopped and req.include_usage:
-            results.append(self._get_final_chat_completion_chunk(req.completion[-1]))
+            usage_chunk = req.completion[-1]
+            if parse_tools:
+                results.append(self._get_usage_chat_completion_chunk(usage_chunk))
+            else:
+                results.append(self._get_final_chat_completion_chunk(usage_chunk))
         req.completion = results
 
     def handle_batch_inference_results(self, req_list: List[InferenceRequest]):

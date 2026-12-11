@@ -22,7 +22,7 @@ import pytest
 
 from ...scheduler.request import InferenceRequest
 from ..llm_family import BUILTIN_LLM_FAMILIES
-from ..utils import ChatModelMixin, generate_completion
+from ..utils import ChatModelMixin, generate_completion, generate_completion_chunk
 
 if TYPE_CHECKING:
     from ..transformers.core import PytorchChatModel
@@ -300,10 +300,61 @@ _EXP_TOOL = {
         "parameters": {"type": "object", "properties": {"city": {"type": "string"}}},
     },
 }
-_EXP_CALL = (
-    "<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>get_weather<｜tool▁sep｜>"
-    '{"city": "Paris"}<｜tool▁call▁end｜><｜tool▁calls▁end｜>'
+_EXP_CALL_CHUNKS = (
+    "<｜tool▁calls▁be",
+    "gin｜><｜tool▁call▁begin｜>get_",
+    "weather<｜tool▁se",
+    'p｜>{"ci',
+    'ty": "Pa',
+    'ris"}<｜tool▁call▁en',
+    "d｜><｜tool▁calls▁end｜>",
 )
+_EXP_CALL = "".join(_EXP_CALL_CHUNKS)
+_EXP_USAGE = {"prompt_tokens": 10, "completion_tokens": 7, "total_tokens": 17}
+
+
+def _replay_exp_stream(
+    model: "PytorchChatModel", texts: tuple[str, ...], finish_reason: str = "stop"
+) -> list[dict]:
+    model.prepare_parse_tool_calls()
+    model.prepare_parse_reasoning_content(reasoning_content=True)
+    model._context_length = model.model_family.context_length
+    config = {
+        "stream": True,
+        "tools": [_EXP_TOOL],
+        "stream_options": {"include_usage": True},
+        "chat_template_kwargs": {"thinking": True},
+    }
+    req = InferenceRequest(
+        [{"role": "user", "content": "Q"}], None, True, "chat", config
+    )
+    model.prepare_batch_inference([req])
+    assert req.error_msg is None
+
+    def chunk(text: str | None, reason: str | None = None, has_choice: bool = True):
+        return generate_completion_chunk(
+            text,
+            reason,
+            req.chunk_id,
+            model.model_uid,
+            **_EXP_USAGE,
+            has_choice=has_choice,
+        )
+
+    chunks = []
+    for i, text in enumerate(texts):
+        if i == 0:
+            req.completion.append("<bos_stream>")
+        req.completion.append(chunk(text))
+        if i == len(texts) - 1:
+            req.stopped = True
+            req.finish_reason = finish_reason
+            req.completion.extend([chunk("", finish_reason), "<eos_stream>"])
+            req.completion.append(chunk(None, has_choice=False))
+        model.handle_batch_inference_results([req])
+        chunks.extend(req.completion)
+        req.completion = []
+    return chunks
 
 
 @pytest.fixture
@@ -438,3 +489,33 @@ async def test_deepseek_v32_exp_tool_choice_none_skips_parsing(
     assert not choice["message"].get("tool_calls")
     assert choice["message"]["content"] == _EXP_CALL
     assert choice["finish_reason"] == "stop"
+
+
+def test_streams_split_tool_call(exp_model: "PytorchChatModel") -> None:
+    texts = ("<think>Check", ".</think>Looking up. " + _EXP_CALL_CHUNKS[0])
+    chunks = _replay_exp_stream(exp_model, texts + _EXP_CALL_CHUNKS[1:])
+    choices = [choice for chunk in chunks for choice in chunk["choices"]]
+    deltas = [choice["delta"] for choice in choices]
+    functions = [
+        call["function"] for delta in deltas for call in delta.get("tool_calls") or []
+    ]
+
+    assert [f["name"] for f in functions if "name" in f] == ["get_weather"]
+    assert json.loads("".join(f["arguments"] for f in functions)) == {"city": "Paris"}
+    assert "".join(d.get("content") or "" for d in deltas) == "Looking up. "
+    assert "".join(d.get("reasoning_content") or "" for d in deltas) == "Check."
+    assert [c["finish_reason"] for c in choices if c["finish_reason"]] == ["tool_calls"]
+    assert (chunks[-1]["choices"], chunks[-1]["usage"]) == ([], _EXP_USAGE)
+
+
+def test_stream_flushes_partial_marker_at_length_limit(
+    exp_model: "PytorchChatModel",
+) -> None:
+    prefix = _EXP_CALL_CHUNKS[0]
+    chunks = _replay_exp_stream(exp_model, ("<think></think>Text " + prefix,), "length")
+    choices = [choice for chunk in chunks for choice in chunk["choices"]]
+
+    assert "".join(c["delta"].get("content") or "" for c in choices) == "Text " + prefix
+    assert not any(c["delta"].get("tool_calls") for c in choices)
+    assert [c["finish_reason"] for c in choices if c["finish_reason"]] == ["length"]
+    assert (chunks[-1]["choices"], chunks[-1]["usage"]) == ([], _EXP_USAGE)
