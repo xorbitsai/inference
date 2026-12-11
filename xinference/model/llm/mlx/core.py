@@ -46,6 +46,7 @@ import xoscar as xo
 
 from ....cache_isolation import cache_scope, redact_cache_salt, validate_cache_salt
 from ....constants import XINFERENCE_MAX_TOKENS, XINFERENCE_TRUST_REMOTE_CODE
+from ....core.replica_load import EngineLoad
 from ....fields import max_tokens_field
 from ....types import (
     ChatCompletion,
@@ -917,6 +918,7 @@ class _CachedTextVisionModel:
 
 
 class MLXModel(LLM, ChatModelMixin):
+    replica_autoscaling = "native"
     _cancel_async_request_on_abort = True
 
     def get_request_priority_capacity(
@@ -1038,6 +1040,23 @@ class MLXModel(LLM, ChatModelMixin):
         model_config.setdefault("reasoning_content", False)
         model_config.setdefault("enable_thinking", False)
         return model_config
+
+    def enable_engine_load_reporting(self) -> None:
+        if (self._n_worker or 1) != 1 or self._xavier_config is not None:
+            raise ValueError("MLX replica autoscaling requires ordinary replicas")
+
+    def get_engine_load(self) -> EngineLoad:
+        batch_model = self._batch_model
+        # MLX tracks live batch UIDs without a version-independent waiting
+        # split. Count them as owned work and let admission pressure drive scale-up.
+        active = 0
+        if batch_model is not None:
+            active = sum(
+                len(batch["active"]) for batch in batch_model._batch_generators.values()
+            )
+        return EngineLoad(
+            running=active + int(getattr(self, "_fallback_active", False))
+        )
 
     def _sanitize_generate_config(
         self,
@@ -2431,6 +2450,7 @@ class MLXModel(LLM, ChatModelMixin):
 
 
 class MLXChatModel(MLXModel, ChatModelMixin):
+    replica_autoscaling = "native"
     allow_batch: bool = True
 
     def _sanitize_generate_config(
@@ -2630,6 +2650,7 @@ class MLXChatModel(MLXModel, ChatModelMixin):
 
 
 class MLXVisionModel(MLXModel, ChatModelMixin):
+    replica_autoscaling = "native"
     allow_batch: bool = False
     support_draft_model: bool = True
 

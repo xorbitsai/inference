@@ -1385,6 +1385,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             defaultdict(set)
         )
         self._allow_multi_replica_per_gpu = XINFERENCE_ALLOW_MULTI_REPLICA_PER_GPU
+        self._exclusive_gpu_to_model_uid: Dict[int, str] = {}
+        self._replica_memory_lock = asyncio.Lock()
+        self._pending_replica_memory: Dict[str, Tuple[List[int], int]] = {}
         self._model_uid_to_addr: Dict[str, str] = {}
         self._model_uid_to_recover_count: Dict[str, Optional[int]] = {}
         self._model_uid_to_launch_args: Dict[str, Dict] = {}
@@ -3384,18 +3387,49 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         model_ref = await supervisor_ref.get_model(_model_uid)
         return await model_ref.is_vllm_backend()
 
+    def _exclusive_gpu_allocations(self) -> Dict[int, str]:
+        # Handoff restores launch arguments and device allocations. Recover
+        # exclusivity from that state without changing the handoff protocol.
+        launch_args = getattr(self, "_model_uid_to_launch_args", {})
+        exclusive = dict(getattr(self, "_exclusive_gpu_to_model_uid", {}))
+
+        def restore(device: int, model_uid: str, model_type: Optional[str]) -> None:
+            policy = launch_args.get(model_uid, {}).get("_replica_autoscaling")
+            if (
+                policy is not None
+                and (model_type or "").lower() == "llm"
+                and not policy.get("allow_gpu_sharing", False)
+            ):
+                exclusive[device] = model_uid
+
+        for index, allocated in self._gpu_to_model_uids.items():
+            for model_uid in allocated:
+                restore(
+                    index, model_uid, launch_args.get(model_uid, {}).get("model_type")
+                )
+        for index, explicit in self._user_specified_gpu_to_model_uids.items():
+            for model_uid, model_type in explicit:
+                restore(index, model_uid, model_type)
+        return exclusive
+
     @management_operation
     def allocate_devices(
-        self, model_uid: str, n_gpu: int, allowed_devices: Optional[List[int]] = None
+        self,
+        model_uid: str,
+        n_gpu: int,
+        allowed_devices: Optional[List[int]] = None,
+        require_exclusive: bool = False,
     ) -> List[int]:
         total_devices = (
             self._total_gpu_devices if allowed_devices is None else allowed_devices
         )
+        exclusive = WorkerActor._exclusive_gpu_allocations(self)
+        total_devices = [device for device in total_devices if device not in exclusive]
         if n_gpu > len(total_devices):
             raise RuntimeError("Requested GPUs exceed the number of available devices")
 
-        # If multi-replica-per-GPU is disabled, only pick currently idle GPUs.
-        if not self._allow_multi_replica_per_gpu:
+        # Exclusive launches and Workers with GPU sharing disabled use idle GPUs.
+        if require_exclusive or not self._allow_multi_replica_per_gpu:
             occupied_devices: Set[int] = set()
             for dev, model_uids in self._gpu_to_model_uids.items():
                 if model_uids:
@@ -3411,6 +3445,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             selected_devices = available_devices[:n_gpu]
             for dev in selected_devices:
                 self._gpu_to_model_uids[int(dev)].add(model_uid)
+            if require_exclusive:
+                self._exclusive_gpu_to_model_uid.update(
+                    dict.fromkeys(selected_devices, model_uid)
+                )
             return sorted(selected_devices)
 
         # Default: allow multi-tenant GPUs, pick least-loaded devices.
@@ -3441,6 +3479,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         model_type: str,
         gpu_idx: List[int],
         allowed_devices: Optional[List[int]] = None,
+        require_exclusive: bool = False,
     ) -> List[int]:
         """
         When user specifies the gpu_idx, allocate models on user-specified GPUs whenever possible
@@ -3455,19 +3494,27 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             raise ValueError(
                 "Requested GPUs are excluded by the worker resource policy"
             )
-        # currently just report a warning log when there are already models on these GPUs
+        exclusive = WorkerActor._exclusive_gpu_allocations(self)
         for idx in gpu_idx:
+            if idx in exclusive:
+                raise RuntimeError(f"GPU index {idx} is reserved exclusively")
+
             existing_model_uids = []
             if idx in self._gpu_to_model_uids:
                 for rep_uid in self._gpu_to_model_uids[idx]:
                     existing_model_uids.append(rep_uid)
-            if not self._allow_multi_replica_per_gpu and (
+            if (require_exclusive or not self._allow_multi_replica_per_gpu) and (
                 existing_model_uids
                 or len(self._user_specified_gpu_to_model_uids.get(idx, set())) > 0
             ):
+                reason = (
+                    "multi-replica-per-GPU is disabled"
+                    if not self._allow_multi_replica_per_gpu
+                    else "this allocation requires an exclusive GPU"
+                )
                 raise RuntimeError(
                     f"GPU index {idx} has been occupied with models: {existing_model_uids}, "
-                    f"and multi-replica-per-GPU is disabled."
+                    f"and {reason}."
                 )
 
             if existing_model_uids:
@@ -3478,6 +3525,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
         for idx in gpu_idx:
             self._user_specified_gpu_to_model_uids[idx].add((model_uid, model_type))
+        if require_exclusive:
+            self.__dict__.setdefault("_exclusive_gpu_to_model_uid", {}).update(
+                dict.fromkeys(gpu_idx, model_uid)
+            )
         return sorted(gpu_idx)
 
     def get_extension_resources(self) -> Dict[str, Any]:
@@ -3505,10 +3556,19 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         return await supervisor.get_worker_resource_policy(self.address)
 
     @log_async(logger=logger)
-    async def get_gpu_allocation_status(self) -> Dict[str, Any]:
+    async def get_gpu_allocation_status(
+        self, include_memory: bool = False
+    ) -> Dict[str, Any]:
         """Return current device allocation snapshot for scheduling/diagnostics."""
         allowed = await self._get_allowed_gpu_devices()
-        return {
+        if include_memory:
+            from ..device_utils import get_available_device
+
+            memory = await WorkerActor._replica_memory_snapshot(self)
+            device = get_available_device()
+        else:
+            memory, device = None, None
+        result = {
             "total": list(self._total_gpu_devices) if allowed is None else allowed,
             "models": {int(k): list(v) for k, v in self._gpu_to_model_uids.items()},
             "user_specified": {
@@ -3516,7 +3576,29 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 for k, v in self._user_specified_gpu_to_model_uids.items()
             },
             "allow_multi_replica_per_gpu": self._allow_multi_replica_per_gpu,
+            "exclusive": list(WorkerActor._exclusive_gpu_allocations(self)),
         }
+        if memory is not None:
+            result.update(memory=memory, device=device)
+        return result
+
+    async def _replica_memory_snapshot(self) -> Dict[str, Any]:
+        from .model_recommendation import recommendation_memory_snapshot
+
+        # Keep the full budget until READY or cleanup. The snapshot may already
+        # reflect part of a loading process's usage, but it cannot reliably
+        # attribute that usage to a reservation, especially on shared devices.
+        # Legacy launches without a budget rely on normal engine allocation.
+        memory = await asyncio.to_thread(recommendation_memory_snapshot)
+        gpu_available = memory.get("gpu_available_mib", {})
+        for devices, mib in getattr(self, "_pending_replica_memory", {}).values():
+            if not devices and "host_available_mib" in memory:
+                memory["host_available_mib"] -= mib
+            for device in devices:
+                key = f"gpu-{device}"
+                if key in gpu_available:
+                    gpu_available[key] -= mib
+        return memory
 
     async def resolve_download_hub(
         self, download_hub: Optional[str], model_path: Optional[str] = None
@@ -3531,6 +3613,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
 
     @management_cleanup
     def release_devices(self, model_uid: str):
+        getattr(self, "_pending_replica_memory", {}).pop(model_uid, None)
+        exclusive = getattr(self, "_exclusive_gpu_to_model_uid", {})
+        for device in [index for index, uid in exclusive.items() if uid == model_uid]:
+            del exclusive[device]
         for dev, model_uids in list(self._gpu_to_model_uids.items()):
             if model_uid in model_uids:
                 model_uids.remove(model_uid)
@@ -3675,6 +3761,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         n_gpu: Optional[Union[int, str]] = "auto",
         gpu_idx: Optional[List[int]] = None,
         env: Optional[Dict[str, str]] = None,
+        require_exclusive_gpu: bool = False,
     ) -> Tuple[Dict[str, str], List[str]]:
         """Reserve GPU devices for a model launch and build the sub-pool env.
 
@@ -3701,7 +3788,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 # Currently, n_gpu=auto means using 1 GPU
                 gpu_cnt = n_gpu if isinstance(n_gpu, int) else 1
                 devices = self.allocate_devices(
-                    model_uid=model_uid, n_gpu=gpu_cnt, allowed_devices=allowed_devices
+                    model_uid=model_uid,
+                    n_gpu=gpu_cnt,
+                    allowed_devices=allowed_devices,
+                    require_exclusive=require_exclusive_gpu,
                 )
                 env[env_name] = ",".join([str(dev) for dev in devices])
                 logger.debug(f"GPU selected: {devices} for model {model_uid}")
@@ -3711,7 +3801,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         else:
             assert isinstance(gpu_idx, list)
             devices = await self.allocate_devices_with_gpu_idx(
-                model_uid, model_type, gpu_idx, allowed_devices=allowed_devices  # type: ignore
+                model_uid,
+                model_type,  # type: ignore[arg-type]
+                gpu_idx,
+                allowed_devices=allowed_devices,
+                require_exclusive=require_exclusive_gpu,
             )
             env[env_name] = ",".join([str(dev) for dev in devices])
 
@@ -3719,6 +3813,38 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         env["XINFERENCE_MODEL_UID"] = model_uid
 
         return env, [str(dev) for dev in devices]
+
+    async def _allocate_replica_with_memory(
+        self, model_uid, model_type, n_gpu, gpu_idx, env, require_exclusive, memory_mib
+    ) -> Tuple[Dict[str, str], List[str]]:
+        """Admit against a budget in MiB for each selected GPU, or for the CPU host.
+
+        Shared replicas must separately configure engine limits such as vLLM
+        gpu_memory_utilization and SGLang mem_fraction_static.
+        """
+        async with self._replica_memory_lock:
+            memory = await WorkerActor._replica_memory_snapshot(self)
+            if gpu_idx:
+                free = memory.get("gpu_available_mib", {})
+                available = [free.get(f"gpu-{device}", 0) for device in gpu_idx]
+            elif n_gpu is None:
+                available = [memory.get("host_available_mib", 0)]
+            else:
+                raise ValueError(
+                    "A memory budget requires a resolved replica placement"
+                )
+            if any(value < memory_mib for value in available):
+                raise RuntimeError("Insufficient available memory for the replica")
+            result = await self._allocate_subpool_devices(
+                model_uid,
+                model_type,
+                n_gpu=n_gpu,
+                gpu_idx=gpu_idx,
+                env=env,
+                require_exclusive_gpu=require_exclusive,
+            )
+            self._pending_replica_memory[model_uid] = (gpu_idx or [], memory_mib)
+            return result
 
     async def _spawn_subpool(
         self,
@@ -6595,13 +6721,38 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     # multi-replica load balancing instead of all racing to
                     # allocate off the same stale snapshot once their prep
                     # phase finishes.
-                    subpool_alloc_env, devices = await self._allocate_subpool_devices(
-                        model_uid,
-                        model_type,
-                        n_gpu=n_gpu,
-                        gpu_idx=gpu_idx,
-                        env=subpool_envs,
+                    llm_admission = autoscaling if model_type.lower() == "llm" else None
+                    exclusive_gpu = llm_admission is not None and not llm_admission.get(
+                        "allow_gpu_sharing", False
                     )
+                    memory_mib = (
+                        llm_admission.get("memory_per_replica_mib")
+                        if llm_admission is not None
+                        else None
+                    )
+                    if memory_mib is None:
+                        subpool_alloc_env, devices = (
+                            await self._allocate_subpool_devices(
+                                model_uid,
+                                model_type,
+                                n_gpu=n_gpu,
+                                gpu_idx=gpu_idx,
+                                env=subpool_envs,
+                                require_exclusive_gpu=exclusive_gpu,
+                            )
+                        )
+                    else:
+                        subpool_alloc_env, devices = (
+                            await self._allocate_replica_with_memory(
+                                model_uid,
+                                model_type,
+                                n_gpu,
+                                gpu_idx,
+                                subpool_envs,
+                                exclusive_gpu,
+                                memory_mib,
+                            )
+                        )
                     # The model subprocess itself must not be spawned before
                     # the virtualenv is populated: the subprocess boots on
                     # the venv's python, and base libraries imported during
@@ -7272,6 +7423,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                         {"model_ability": abilities},
                     )
             await self._update_model_state(model_uid, "ready")
+            getattr(self, "_pending_replica_memory", {}).pop(model_uid, None)
         except Exception:
             await WorkerActor._finish_launch_progress(
                 self, model_uid, False, progressor

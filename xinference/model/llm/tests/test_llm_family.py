@@ -2713,9 +2713,7 @@ def test_minicpm5_15b_a2_5b_builtin_registration(hub, model_id, revision):
     online_only = family.virtualenv.online_only_engines
     assert online_only is not None
     assert set(online_only) == {"vllm", "sglang"}
-    assert online_only["vllm"].find_links == [
-        "https://wheels.vllm.ai/f065fb601f2c29f7e8257b85334f11a819f4cbb4/cu132/vllm/"
-    ]
+    assert online_only["vllm"].find_links is None
     assert "CUDA 13.2" in online_only["vllm"].reason
     assert online_only["sglang"].find_links is None
     assert "source ZIP" in online_only["sglang"].reason
@@ -2833,7 +2831,7 @@ def test_minicpm5_moe_vllm_engine_discovery(monkeypatch):
         f for f in BUILTIN_LLM_FAMILIES if f.model_name == "MiniCPM5-15B-A2.5B"
     )
     assert family.virtualenv is not None
-    requirement = 'vllm==0.35.0rc1.dev304 ; #engine# == "vllm"'
+    requirement = 'vllm==0.35.0 ; #engine# == "vllm"'
     assert requirement in family.virtualenv.packages
     if sys.version_info < (3, 11):
         pytest.skip("MiniCPM5 MoE requires Python 3.11 or newer for vLLM")
@@ -2864,7 +2862,7 @@ def test_minicpm5_moe_vllm_engine_discovery(monkeypatch):
             family.virtualenv,
             "packages",
             [
-                package.replace("0.35.0rc1.dev304", "0.34.0")
+                package.replace("vllm==0.35.0 ;", "vllm==0.34.0 ;")
                 for package in family.virtualenv.packages
             ],
         )
@@ -2874,7 +2872,7 @@ def test_minicpm5_moe_vllm_engine_discovery(monkeypatch):
         assert unavailable is not None
         assert not isinstance(unavailable.get("vLLM"), list)
 
-    monkeypatch.setattr(vllm_core, "VLLM_VERSION", version.parse("0.35.0rc1.dev304"))
+    monkeypatch.setattr(vllm_core, "VLLM_VERSION", version.parse("0.35.0"))
     generate_engine_config_by_model_family(family, engines)
     assert "vLLM" not in engines[family.model_name]
     monkeypatch.setattr(

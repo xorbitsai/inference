@@ -380,6 +380,20 @@ class PytorchModelConfig(TypedDict, total=False):
     gptq_act_order: bool
     trust_remote_code: bool
     max_num_seqs: int
+    # Chunked prefill / continuous batching tuning (transformers engine).
+    max_num_batched_tokens: NotRequired[int]
+    prefill_chunk_size: NotRequired[int]
+    max_padding_ratio: NotRequired[float]
+    kv_cache_block_size: NotRequired[int]
+    enable_decode_cache: NotRequired[bool]
+    enable_prefix_cache: NotRequired[bool]
+    enable_lpm_scheduling: NotRequired[bool]
+    enable_overlap_scheduling: NotRequired[bool]
+    prefill_schedule_policy: NotRequired[str]
+    prefix_cache_max_bytes: NotRequired[int]
+    prefix_cache_max_entries: NotRequired[int]
+    prefix_cache_min_tokens: NotRequired[int]
+    enable_chunked_prefill: NotRequired[bool]
     enable_tensorizer: Optional[bool]
     reasoning_content: bool
     enable_thinking: bool

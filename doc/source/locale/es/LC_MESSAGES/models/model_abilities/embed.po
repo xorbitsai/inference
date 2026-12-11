@@ -262,3 +262,6 @@ msgstr ""
 "respuesta de error del motor. Los motores pueden seguir truncando las "
 "entradas según su configuración predeterminada."
 
+#: ../../source/models/model_abilities/embed.rst:59
+msgid "Qwen3-VL-Embedding uses the official Sentence Transformers modules. Use Sentence Transformers 6.3 and Transformers 5.13.1 or compatible newer versions. A local model directory must contain the updated snapshot's ``modules.json``."
+msgstr "Qwen3-VL-Embedding usa los módulos oficiales de Sentence Transformers. Utiliza Sentence Transformers 6.3 o una versión posterior compatible y Transformers 5.13.1 o una versión posterior compatible. El directorio local del modelo debe incluir el archivo ``modules.json`` del snapshot actualizado."

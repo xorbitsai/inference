@@ -24,6 +24,7 @@ from urllib.parse import urlsplit, urlunsplit
 from packaging import version
 
 from ....constants import XINFERENCE_MAX_TOKENS
+from ....core.replica_load import BacklogTimer, EngineLoad
 from ....types import (
     ChatCompletion,
     ChatCompletionChunk,
@@ -254,8 +255,37 @@ def _annotate_stop_sequence(
 
 
 class XllamaCppModel(LLM, ChatModelMixin):
+    replica_autoscaling = "native"
     allow_batch = True
     support_draft_model = True
+
+    def enable_engine_load_reporting(self) -> None:
+        self._native_jobs: set[concurrent.futures.Future] = set()
+        self._executor_backlog = BacklogTimer()
+
+    def _submit_generation(self, fn) -> concurrent.futures.Future:
+        assert self._executor is not None
+        task = self._executor.submit(fn)
+        jobs = getattr(self, "_native_jobs", None)
+        if jobs is not None:
+            jobs.add(task)
+            task.add_done_callback(jobs.discard)
+        return task
+
+    def get_engine_load(self) -> Optional[EngineLoad]:
+        if self._llm is None:
+            return None
+        # Executor-queued requests have not reached llama.cpp. Running
+        # callbacks can still be queued in the server's native scheduler.
+        waiting = running = 0
+        for job in self._native_jobs.copy():
+            if job.running():
+                running += 1
+            elif not job.done():
+                waiting += 1
+        now = time.monotonic()
+        self._executor_backlog.update(waiting, now)
+        return EngineLoad(waiting, self._executor_backlog.age(now), running)
 
     def get_request_priority_capacity(
         self, generate_config: Optional[Dict] = None
@@ -596,8 +626,7 @@ class XllamaCppModel(LLM, ChatModelMixin):
                 q.put(_Error(str(ex)))
             q.put(_Done)
 
-        assert self._executor
-        native_task = self._executor.submit(_handle_completion)
+        native_task = self._submit_generation(_handle_completion)
 
         if stream:
             matched_stop_sequence = None
@@ -741,8 +770,7 @@ class XllamaCppModel(LLM, ChatModelMixin):
                 q.put(_Error(str(ex)))
             q.put(_Done)
 
-        assert self._executor
-        native_task = self._executor.submit(_handle_chat_completion)
+        native_task = self._submit_generation(_handle_chat_completion)
 
         if stream:
             matched_stop_sequence = None

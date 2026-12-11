@@ -826,6 +826,8 @@ def create_embedding_model_instance(
     if model_path is None:
         cache_manager = EmbeddingCacheManager(model_family)
         model_path = cache_manager.cache()
+        if model_engine.lower() == "sentence_transformers":
+            cache_manager.cache_sentence_transformers_config()
     # Record the engine actually used (including the default fallback above) on
     # the family object so ``to_description`` can surface it to ``/v1/models``.
     # Copy first to avoid mutating a possibly shared family object.

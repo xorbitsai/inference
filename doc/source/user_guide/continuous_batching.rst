@@ -67,6 +67,49 @@ Once this feature is enabled, all requests for LLMs will be managed by continuou
 and the average throughput of requests made to a single model will increase.
 The usage of the LLM interface remains exactly the same as before, with no differences.
 
+Chunked prefills
+----------------
+
+For the ``transformers`` engine, long prompts are split into chunks and
+prefilled incrementally: each prefill request advances by one chunk per
+scheduler step, bounded by ``prefill_chunk_size`` and by the per-step token
+budget.  When only one request is in flight it may use the whole per-step token
+budget (``max_num_batched_tokens``), so a single prefill can advance by more
+than ``prefill_chunk_size`` tokens; the chunk setting bounds how much of the
+budget one request may take while other prefills compete for it.  Requests that
+are already decoding keep making progress every step, so a single long prompt
+no longer blocks the whole batch.  The KV cache is kept per
+request without padding, so device memory scales with the tokens that were
+really computed instead of the longest sequence in the batch; the batch cache
+used by a forward pass is gathered from those exact caches and padded only
+temporarily, under a memory budget.  As a result, contexts that would otherwise
+need a full ``(length, vocab_size)`` logits tensor can be served on a single
+consumer GPU.
+
+The chunked path is enabled by default for models whose cache layout passes a
+startup probe.  Models with unsupported cache implementations keep the previous
+batching implementation.
+
+The following model config options tune it; pass them to ``launch_model`` or
+with ``--<option> <value>`` on the command line:
+
+* ``max_num_seqs`` (default ``16``): maximum number of concurrently running requests.
+* ``max_num_batched_tokens`` (default ``8192``): token budget of one scheduler step.
+* ``prefill_chunk_size`` (default ``4096``): how many prompt tokens one request may prefill per step while other prefills compete. A lone prefill request may use the whole ``max_num_batched_tokens`` budget, so it can exceed this value.
+* ``max_padding_ratio`` (default ``3.0``): maximum padding waste of a gathered batch relative to its real tokens.
+* ``max_batch_cache_bytes`` (default ``1073741824``): memory budget of one gathered batch cache.
+* ``kv_cache_block_size`` (default ``64``): token granularity of per-request cache allocation.
+* ``enable_decode_cache`` (default ``true``): keep a persistent dense decode cache so decode steps do not rebuild the batch cache every token (auto-disabled for sliding-window models; lower memory/latency trade-off only).
+* ``enable_prefix_cache`` (default ``false``): copy the longest common prompt prefix of previous requests instead of recomputing it (opt-in; helps repeated system prompts and lowers TTFT). ``prefix_cache_max_bytes`` (default ``268435456``) bounds the cached KV snapshots.
+* ``enable_lpm_scheduling`` (default ``true``): rank waiting requests by cached prefix length and let shared-prefix requests reuse one prefill; ``prefill_schedule_policy`` (``fcfs`` by default, or ``shortest_remaining``) controls which chunked prompt is serviced first. ``enable_overlap_scheduling`` (default ``true``) launches all physical forwards of a step before sampling, overlapping host-side preparation with GPU execution.
+* ``enable_chunked_prefill`` (default ``true``): set to ``false`` to use the previous step batching.
+
+.. code-block:: bash
+
+    xinference launch --model-engine transformers -n qwen3.5 -s 0_8 \
+      --model-format pytorch -q none \
+      --max_num_batched_tokens 8192 --prefill_chunk_size 4096
+
 Embedding
 ---------
 

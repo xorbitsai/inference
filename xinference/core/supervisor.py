@@ -99,7 +99,7 @@ from .download_task_store import (
     DownloadTaskStore,
 )
 from .exceptions import DrainReplicaChanged, ModelNotReadyError
-from .launch_strategy import IdleFirstLaunchStrategy
+from .launch_strategy import IdleFirstLaunchStrategy, unreserved_gpu_indices
 from .lifecycle import finish_before_cancelling
 from .metrics import record_metrics
 from .model_reload import ModelReloadMixin
@@ -5133,6 +5133,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         else "_replica_autoscaling"
                     )
                     replica_kwargs[policy_key] = policy.dict()
+                launch_n_gpu = n_gpu if replica_n_gpu is None else replica_n_gpu
+                if replica_n_gpu == 0:
+                    launch_n_gpu = None
                 subpool_address = await worker_ref.launch_builtin_model(
                     model_uid=_replica_model_uid,
                     model_name=model_name,
@@ -5141,7 +5144,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     quantization=replica_quantization,
                     model_engine=replica_engine,
                     model_type=model_type,
-                    n_gpu=n_gpu if replica_n_gpu is None else replica_n_gpu,
+                    n_gpu=launch_n_gpu,
                     request_limits=request_limits,
                     peft_model_config=peft_model_config,
                     gpu_idx=replica_gpu_idx,
@@ -5391,6 +5394,24 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
                     if not worker_candidates:
                         raise RuntimeError("No available worker found")
+
+                    if gpu_idx is None and use_gpu:
+                        # Keep the load-first fallback off workers whose
+                        # reservations leave no usable group of this size.
+                        requested_gpu = n_gpu if isinstance(n_gpu, int) else 1
+                        worker_candidates = [
+                            candidate
+                            for candidate in worker_candidates
+                            if not (alloc := candidate["alloc"])
+                            or not alloc.get("exclusive")
+                            or SupervisorActor._worker_has_gpu_capacity(
+                                alloc, requested_gpu
+                            )
+                        ]
+                        if not worker_candidates:
+                            raise RuntimeError(
+                                f"No worker has capacity for {requested_gpu} GPU(s)"
+                            )
 
                     logger.debug(
                         f"Worker candidates for {model_uid}: {[{'addr': c['ref'].address, 'count': c['count']} for c in worker_candidates]}"
@@ -7052,7 +7073,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
     @staticmethod
     def _worker_has_gpu_capacity(alloc: Dict[str, Any], n_gpu: int) -> bool:
-        total = {int(gpu) for gpu in alloc.get("total") or []}
+        total = unreserved_gpu_indices(alloc, alloc.get("total") or ())
         if len(total) < n_gpu:
             return False
         if alloc.get("allow_multi_replica_per_gpu", False):

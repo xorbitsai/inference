@@ -262,3 +262,6 @@ msgstr ""
 "Warteschlange, gilt die bisherige Fehlerantwort der Engine. Engines können "
 "Eingaben weiterhin gemäß ihren eigenen Voreinstellungen kürzen."
 
+#: ../../source/models/model_abilities/embed.rst:59
+msgid "Qwen3-VL-Embedding uses the official Sentence Transformers modules. Use Sentence Transformers 6.3 and Transformers 5.13.1 or compatible newer versions. A local model directory must contain the updated snapshot's ``modules.json``."
+msgstr "Qwen3-VL-Embedding verwendet die offiziellen Sentence-Transformers-Module. Verwenden Sie Sentence Transformers 6.3 oder kompatible neuere Versionen und Transformers 5.13.1 oder kompatible neuere Versionen. Ein lokales Modellverzeichnis muss die Datei ``modules.json`` des aktualisierten Snapshots enthalten."

@@ -29,6 +29,8 @@ from .ace_step import AceStepModel, is_ace_step_python_supported
 from .audio8_tts import Audio8TTSModel
 from .audio8_tts_sglang import SGLangOmniAudio8TTSModel
 from .breeze_tts import BreezeTTS2Model
+from .cohere_transcribe import FAMILY as COHERE_TRANSCRIBE_FAMILY
+from .cohere_transcribe import TransformersCohereTranscribeModel
 from .dots_tts import DotsTTSEditModel, is_dots_tts_python_supported
 from .engine_family import SUPPORTED_ENGINES, AudioEngineModel
 from .f5tts import F5TTSModel
@@ -124,6 +126,18 @@ class TransformersQwen3ASRAudioModel(Qwen3ASRModel, AudioEngineModel):
     @classmethod
     def is_model_family_supported(cls, model_family: "AudioModelFamilyV2") -> bool:
         return cls.match(model_family)
+
+
+class TransformersCohereTranscribeAudioModel(
+    TransformersCohereTranscribeModel, AudioEngineModel
+):
+    required_libs = ("torch", "transformers", "torchaudio")
+
+    @classmethod
+    def match(cls, model_family: "AudioModelFamilyV2") -> bool:
+        return model_family.model_family == COHERE_TRANSCRIBE_FAMILY and _is_engine(
+            model_family, "transformers"
+        )
 
 
 def _check_moss_transcribe_diarize_python(
@@ -828,6 +842,7 @@ def register_builtin_audio_engines() -> None:
     # the first registered engine is the default one for a model
     SUPPORTED_ENGINES["transformers"] = [
         TransformersQwen3ASRAudioModel,
+        TransformersCohereTranscribeAudioModel,
         TransformersWhisperAudioModel,
         TransformersMossTranscribeDiarizeAudioModel,
         TransformersAudio8TTSAudioModel,

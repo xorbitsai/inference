@@ -211,3 +211,59 @@ msgstr ""
 "仅合并推理设置兼容的请求。显式指定 seed 的 Qwen3-TTS 请求会单独执行。MLX "
 "合批还要求语言和参考音频相同；不支持合批的选项沿用原有单请求路径。较长的 MLX Qwen3-TTS "
 "输入可以对文本分段合批，同时保留分段顺序和停顿。流式支持保持不变。"
+
+#: ../../source/user_guide/continuous_batching.rst:71
+msgid "Chunked prefills"
+msgstr "分块预填充"
+
+#: ../../source/user_guide/continuous_batching.rst:73
+msgid "For the ``transformers`` engine, long prompts are split into chunks and prefilled incrementally: each prefill request advances by one chunk per scheduler step, bounded by ``prefill_chunk_size`` and by the per-step token budget.  When only one request is in flight it may use the whole per-step token budget (``max_num_batched_tokens``), so a single prefill can advance by more than ``prefill_chunk_size`` tokens; the chunk setting bounds how much of the budget one request may take while other prefills compete for it.  Requests that are already decoding keep making progress every step, so a single long prompt no longer blocks the whole batch.  The KV cache is kept per request without padding, so device memory scales with the tokens that were really computed instead of the longest sequence in the batch; the batch cache used by a forward pass is gathered from those exact caches and padded only temporarily, under a memory budget.  As a result, contexts that would otherwise need a full ``(length, vocab_size)`` logits tensor can be served on a single consumer GPU."
+msgstr "对于 ``transformers`` 引擎，长 prompt 会被切分为多个块增量预填充：每个预填充请求每个调度步推进一个块，受 ``prefill_chunk_size`` 和每步 token 预算限制。当只有一个请求在运行时，它可以使用整个每步 token 预算（``max_num_batched_tokens``），因此单个预填充一次可以推进超过 ``prefill_chunk_size`` 个 token；分块大小限制的是多个预填充竞争时单个请求最多能占用多少预算。已经在解码的请求每一步都会继续推进，因此单个长 prompt 不再阻塞整个批次。KV cache 按请求保存且不带 padding，显存随实际计算的 token 数增长，而不是随批次中最长序列增长；一次前向使用的批 cache 从这些精确 cache 中收集，只在临时范围内做 padding，并受内存预算约束。因此，原本需要完整 ``(length, vocab_size)`` logits 张量的上下文可以在一张消费级 GPU 上服务。"
+
+#: ../../source/user_guide/continuous_batching.rst:89
+msgid "The chunked path is enabled by default for models whose cache layout passes a startup probe.  Models with unsupported cache implementations keep the previous batching implementation."
+msgstr "对于缓存布局通过启动探测的模型，分块路径默认启用。缓存实现不受支持的模型保持原有的批处理实现。"
+
+#: ../../source/user_guide/continuous_batching.rst:93
+msgid "The following model config options tune it; pass them to ``launch_model`` or with ``--<option> <value>`` on the command line:"
+msgstr "以下模型配置选项用于调节它；可将它们传给 ``launch_model`` 或在命令行中使用 ``--<option> <value>``："
+
+#: ../../source/user_guide/continuous_batching.rst:96
+msgid "``max_num_seqs`` (default ``16``): maximum number of concurrently running requests."
+msgstr "同时运行的请求数量上限。"
+
+#: ../../source/user_guide/continuous_batching.rst:97
+msgid "``max_num_batched_tokens`` (default ``8192``): token budget of one scheduler step."
+msgstr "一个调度步的 token 预算。"
+
+#: ../../source/user_guide/continuous_batching.rst:98
+msgid "``prefill_chunk_size`` (default ``4096``): how many prompt tokens one request may prefill per step while other prefills compete. A lone prefill request may use the whole ``max_num_batched_tokens`` budget, so it can exceed this value."
+msgstr "多个预填充竞争时，单个请求每步最多可预填充的 prompt token 数。单个预填充请求可以使用完整的 ``max_num_batched_tokens`` 预算，因此可能超过该值。"
+
+#: ../../source/user_guide/continuous_batching.rst:99
+msgid "``max_padding_ratio`` (default ``3.0``): maximum padding waste of a gathered batch relative to its real tokens."
+msgstr "一个收集批次相对于其真实 token 的最大 padding 浪费比例。"
+
+#: ../../source/user_guide/continuous_batching.rst:100
+msgid "``max_batch_cache_bytes`` (default ``1073741824``): memory budget of one gathered batch cache."
+msgstr "一个收集批 cache 的内存预算。"
+
+#: ../../source/user_guide/continuous_batching.rst:101
+msgid "``kv_cache_block_size`` (default ``64``): token granularity of per-request cache allocation."
+msgstr "每个请求 cache 分配的 token 粒度。"
+
+#: ../../source/user_guide/continuous_batching.rst:105
+msgid "``enable_chunked_prefill`` (default ``true``): set to ``false`` to use the previous step batching."
+msgstr "设为 ``false`` 以使用之前的步进批处理。"
+
+#: ../../source/user_guide/continuous_batching.rst:102
+msgid "``enable_decode_cache`` (default ``true``): keep a persistent dense decode cache so decode steps do not rebuild the batch cache every token (auto-disabled for sliding-window models; lower memory/latency trade-off only)."
+msgstr "保留一个持久的稠密解码 cache，使解码步无需每个 token 都重建批 cache（滑动窗口模型会自动禁用；仅降低内存/延迟权衡）。"
+
+#: ../../source/user_guide/continuous_batching.rst:103
+msgid "``enable_prefix_cache`` (default ``false``): copy the longest common prompt prefix of previous requests instead of recomputing it (opt-in; helps repeated system prompts and lowers TTFT). ``prefix_cache_max_bytes`` (default ``268435456``) bounds the cached KV snapshots."
+msgstr "复制之前请求的最长公共 prompt 前缀，而不是重新计算（可选开启；有助于重复的系统 prompt 并降低 TTFT）。``prefix_cache_max_bytes``（默认 ``268435456``）限制缓存的 KV 快照。"
+
+#: ../../source/user_guide/continuous_batching.rst:104
+msgid "``enable_lpm_scheduling`` (default ``true``): rank waiting requests by cached prefix length and let shared-prefix requests reuse one prefill; ``prefill_schedule_policy`` (``fcfs`` by default, or ``shortest_remaining``) controls which chunked prompt is serviced first. ``enable_overlap_scheduling`` (default ``true``) launches all physical forwards of a step before sampling, overlapping host-side preparation with GPU execution."
+msgstr "按缓存前缀长度对等待中的请求排序，并让共享前缀的请求复用一次预填充；``prefill_schedule_policy``（默认 ``fcfs``，或 ``shortest_remaining``）控制先服务哪个分块 prompt。``enable_overlap_scheduling``（默认 ``true``）在采样前启动一个步骤的所有物理前向，使主机侧准备与 GPU 执行重叠。"

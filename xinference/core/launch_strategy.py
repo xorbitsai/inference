@@ -14,12 +14,17 @@
 
 import random
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, Iterable, List, Optional, Set, Tuple
 
 import xoscar as xo
 
 if TYPE_CHECKING:
     from .supervisor import WorkerStatus
+
+
+def unreserved_gpu_indices(alloc: Dict, devices: Iterable[int]) -> Set[int]:
+    exclusive = {int(dev) for dev in alloc.get("exclusive") or ()}
+    return {int(dev) for dev in devices} - exclusive
 
 
 class LaunchStrategy(ABC):
@@ -78,10 +83,10 @@ class IdleFirstLaunchStrategy(LaunchStrategy):
                     except Exception:
                         continue
             loads = []
-            for dev in dev_iter:
-                models_on_dev = models.get(dev, [])
+            for dev in unreserved_gpu_indices(alloc, dev_iter):
+                models_on_dev = models.get(dev, models.get(str(dev), []))
                 load = len(models_on_dev)
-                load += len(user_specified.get(dev, []))
+                load += len(user_specified.get(dev, user_specified.get(str(dev), [])))
                 loads.append((load, dev))
             if len(loads) < n_gpu:
                 continue
