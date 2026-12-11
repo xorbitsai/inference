@@ -1652,26 +1652,30 @@ class ChatModelMixin:
         model_uid,
         c,
         tools: Optional[List[Dict[str, Any]]] = None,
+        *,
+        parse_tools_after_reasoning: bool = False,
     ):
         if not self.tool_parser:
             return self._to_chat_completion(c, self.reasoning_parser)
 
         _id = str(uuid.uuid4())
         reasoning_content = None
-        content = ""
+        reasoning_prefix = ""
 
-        # First, process reasoning content if reasoning parser exists
         text = c["choices"][0]["text"]
-        if self.reasoning_parser and self.reasoning_parser.check_content_parser():
-            # Extract reasoning content directly from the original text
-            (
-                reasoning_content,
-                processed_content,
-            ) = self.reasoning_parser.extract_reasoning_content(text)
-            # Use the processed content (without thinking tags) for tool parsing.
-            # It is empty when the output only contains reasoning, e.g. when
-            # generation stops inside the thinking block.
-            text = processed_content or ""
+        parser = self.reasoning_parser
+        show_reasoning = parser and parser.check_content_parser()
+        if parser and (
+            show_reasoning
+            or (parse_tools_after_reasoning and tools and parser.is_enable_thinking())
+        ):
+            reasoning, final_text = parser.extract_reasoning_content(text)
+            final_text = final_text or ""
+            if show_reasoning:
+                reasoning_content = reasoning
+            else:
+                reasoning_prefix = text[: len(text) - len(final_text)]
+            text = final_text
 
         # Then, extract tool calls from the processed text (without thinking tags)
         tool_calls = []
@@ -1717,7 +1721,7 @@ class ChatModelMixin:
 
         m = {
             "role": "assistant",
-            "content": content,
+            "content": reasoning_prefix + content if reasoning_prefix else content,
             "tool_calls": tool_calls,
         }
         # add only reasoning_content is None

@@ -109,6 +109,41 @@ class ReasoningParser:
         end = self._last_token_marker(input_ids, self._end_token_ids)
         return input_ids[end + len(self._end_token_ids) :] if end >= 0 else []
 
+    @staticmethod
+    def _hold_partial_marker(text: str, markers: Tuple[str, ...]) -> str:
+        overlap = 0
+        for marker in markers:
+            for length in range(min(len(text), len(marker) - 1), 0, -1):
+                if text.endswith(marker[:length]):
+                    overlap = max(overlap, length)
+                    break
+        return text[:-overlap] if overlap else text
+
+    def extract_reasoning_content_for_tool_stream(
+        self, previous_texts: List[str], text: str, *, finished: bool, keep_tags: bool
+    ) -> ChatCompletionChunkDelta:
+        """Split reasoning before tool parsing, holding any unfinished tag."""
+        previous_text = previous_texts[-1]
+        current_text = previous_texts[-1] = previous_text + text
+        if self.reasoning_end_tag not in previous_text:
+            markers = (self.reasoning_start_tag, self.reasoning_end_tag)
+            previous_text = self._hold_partial_marker(previous_text, markers)
+            if not finished and self.reasoning_end_tag not in current_text:
+                current_text = self._hold_partial_marker(current_text, markers)
+
+        text = current_text[len(previous_text) :]
+        if finished and not text:
+            return ChatCompletionChunkDelta(content="")
+
+        delta = self.extract_reasoning_content_streaming(
+            previous_text, current_text, text
+        )
+        if keep_tags and delta.get("reasoning_content") is not None:
+            delta["reasoning_content"] = text[
+                : len(text) - len(delta.get("content") or "")
+            ]
+        return delta
+
     def extract_reasoning_content_streaming(
         self,
         previous_text: str,
@@ -740,16 +775,6 @@ class KimiK3ReasoningParser(ReasoningParser):
 
     def get_config(self) -> Dict[str, Any]:
         return {"reasoning_content": self.reasoning_content}
-
-    @staticmethod
-    def _hold_partial_marker(text: str, markers: Tuple[str, ...]) -> str:
-        overlap = 0
-        for marker in markers:
-            for length in range(min(len(text), len(marker) - 1), 0, -1):
-                if text.endswith(marker[:length]):
-                    overlap = max(overlap, length)
-                    break
-        return text[:-overlap] if overlap else text
 
     @classmethod
     def _reasoning_text_ready(cls, text: str) -> str:

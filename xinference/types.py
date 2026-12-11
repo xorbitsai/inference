@@ -371,6 +371,8 @@ class PytorchGenerateConfig(TypedDict, total=False):
     stream_interval: int
     model: Optional[str]
     tools: Optional[List[Dict]]
+    tool_choice: Optional[Union[str, Dict[str, Any]]]
+    chat_template_kwargs: Optional[Union[str, Dict[str, Any]]]
     lora_name: Optional[str]
     stream_options: Optional[Union[dict, None]]
     request_id: Optional[str]

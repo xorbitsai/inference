@@ -1285,6 +1285,15 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
         generate_config: Optional[PytorchGenerateConfig] = None,
     ) -> Union[ChatCompletion, Iterator[ChatCompletionChunk]]:
         """Chat method that handles both batching and non-batching"""
+        if generate_config and generate_config.get("tool_choice") == "none":
+            generate_config = generate_config.copy()
+            generate_config.pop("tools", None)
+            context = self._get_chat_template_kwargs_from_generate_config(
+                generate_config
+            )
+            if context and "tools" in context:
+                del context["tools"]
+                generate_config["chat_template_kwargs"] = context
         if self._batch_scheduler:
             await self._ensure_scheduler_started()
             # Use batching path
@@ -1355,16 +1364,21 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
         for r in req_list:
             try:
                 if not r.stopped and r.is_prefill:
-                    tools = r.generate_config.get("tools", None)
-                    r.full_prompt = self._get_full_prompt(
-                        r.prompt, tools, r.generate_config
-                    )
+                    config = r.generate_config
+                    tools = config.get("tools")
+                    r.full_prompt = self._get_full_prompt(r.prompt, tools, config)
                     if tools:
                         r.tools = tools
             except Exception as e:
                 logger.exception(f"prepare inference error with {e}")
                 r.stopped = True
                 r.error_msg = str(e)
+
+    @property
+    def _is_deepseek_v32_exp(self) -> bool:
+        return (
+            self.model_family.model_family or self.model_family.model_name
+        ) == "DeepSeek-V3.2-Exp"
 
     def handle_chat_result_non_streaming(self, req: InferenceRequest):
         if req.tools:
@@ -1373,6 +1387,7 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
                 self.model_uid,
                 req.completion[0],
                 req.tools,
+                parse_tools_after_reasoning=self._is_deepseek_v32_exp,
             )
         else:
             req.completion[0] = self._to_chat_completion(
@@ -1381,6 +1396,21 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
 
     def handle_chat_result_streaming(self, req: InferenceRequest):
         results = []
+        parse_tools = (
+            bool(req.tools)
+            and self.tool_parser is not None
+            and self._is_deepseek_v32_exp
+        )
+        tool_reasoning_parser = None
+        inline_reasoning = False
+        if parse_tools:
+            previous_tool_texts = req.extra_kwargs.setdefault(
+                "previous_tool_texts", [""]
+            )
+            tool_call_state = req.extra_kwargs.setdefault("tool_call_state", {})
+            if self.reasoning_parser and self.reasoning_parser.is_enable_thinking():
+                tool_reasoning_parser = self.reasoning_parser
+                inline_reasoning = not tool_reasoning_parser.check_content_parser()
         for i, c in enumerate(req.completion):
             if c == "<bos_stream>":
                 results.extend(
@@ -1391,17 +1421,53 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
             elif c == "<eos_stream>":
                 break
             else:
-                results.append(
-                    self._to_chat_completion_chunk(
-                        c,
-                        self.reasoning_parser,
-                        req.previous_texts,
-                        ensure_role=not results,
-                    )
+                chunk = self._to_chat_completion_chunk(
+                    c,
+                    None if tool_reasoning_parser else self.reasoning_parser,
+                    req.previous_texts,
+                    ensure_role=not results,
                 )
+                if not parse_tools:
+                    results.append(chunk)
+                    continue
+
+                if tool_reasoning_parser and chunk["choices"]:
+                    choice = chunk["choices"][0]
+                    delta = choice["delta"]
+                    delta.update(
+                        tool_reasoning_parser.extract_reasoning_content_for_tool_stream(
+                            req.previous_texts,
+                            delta.get("content") or "",
+                            finished=choice["finish_reason"] is not None,
+                            keep_tags=inline_reasoning,
+                        )
+                    )
+                reasoning_chunk, tool_chunk = self._split_reasoning_tool_chunk(chunk)
+                if reasoning_chunk is not None:
+                    if inline_reasoning:
+                        delta = reasoning_chunk["choices"][0]["delta"]
+                        delta["content"] = delta.pop("reasoning_content")
+                    results.append(reasoning_chunk)
+                if tool_chunk is not None:
+                    parsed_chunk = self._post_process_completion_chunk(
+                        self.model_family,
+                        self.model_uid,
+                        tool_chunk,
+                        previous_texts=previous_tool_texts,
+                        tool_call_state=tool_call_state,
+                        tools=req.tools,
+                    )
+                    if parsed_chunk is not None:
+                        # The model actor reads the final chunk's usage for metrics.
+                        parsed_chunk["usage"] = chunk.get("usage")
+                        results.append(parsed_chunk)
 
         if req.stopped and req.include_usage:
-            results.append(self._get_final_chat_completion_chunk(req.completion[-1]))
+            usage_chunk = req.completion[-1]
+            if parse_tools:
+                results.append(self._get_usage_chat_completion_chunk(usage_chunk))
+            else:
+                results.append(self._get_final_chat_completion_chunk(usage_chunk))
         req.completion = results
 
     def handle_batch_inference_results(self, req_list: List[InferenceRequest]):
@@ -1424,12 +1490,30 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
                 # Batch prefill leaves the last request's chat-template context
                 # set, so format each request with its own (reasoning parsers
                 # read enable_thinking and thinking_budget from it).
-                token = chat_context_var.set(
+                parser = self.reasoning_parser
+                context = (
                     self._get_chat_template_kwargs_from_generate_config(
-                        req.generate_config, self.reasoning_parser
+                        req.generate_config, parser
                     )
                     or {}
                 )
+                if (
+                    req.tools
+                    and self.tool_parser
+                    and self._is_deepseek_v32_exp
+                    and parser
+                ):
+                    # The Exp template can close reasoning in the prompt, including
+                    # when generation resumes after a tool result.
+                    if not (parser.reasoning_start_tag and parser.reasoning_end_tag):
+                        context["enable_thinking"] = False
+                    elif req.full_prompt.endswith(parser.reasoning_start_tag):
+                        context["enable_thinking"] = True
+                    elif req.full_prompt.endswith(
+                        (parser.reasoning_end_tag, "<｜tool▁output▁end｜>")
+                    ):
+                        context["enable_thinking"] = False
+                token = chat_context_var.set(context)
                 try:
                     if req.stream:
                         self.handle_chat_result_streaming(req)
