@@ -33,11 +33,70 @@ from ..core import (
     IMAGE_MODEL_DESCRIPTIONS,
     create_image_model_instance,
     create_ocr_model_instance,
+    get_image_model_descriptions,
     match_diffusion,
 )
-from ..engine import DiffusersImageModel
+from ..engine import DiffusersImageModel, Ideogram46DiffusersImageModel
 from ..engine_family import IMAGE_ENGINES
 from ..ocr.ocr_family import OCR_ENGINES
+from ..utils import IDEOGRAM46_MODEL_NAME
+
+
+@pytest.mark.parametrize(
+    "hub,revision", [("huggingface", "main"), ("modelscope", "master")]
+)
+@pytest.mark.parametrize(
+    "quantization,suffix", [("BF16", ""), ("FP8", "-fp8"), ("NF4", "-nf4")]
+)
+def test_ideogram46_selects_checkpoint_and_engine(hub, revision, quantization, suffix):
+    spec = match_diffusion(IDEOGRAM46_MODEL_NAME, hub, quantization=quantization)
+    assert spec.model_id == f"ideogram-ai/Ideogram-4.6-dev{suffix}"
+    assert spec.model_revision == revision
+    assert spec.model_hub == hub
+    assert spec.model_ability == ["text2image", "image2image"]
+    assert spec.virtualenv is not None
+    assert 'diffusers==0.43.0 ; #engine# == "diffusers"' in spec.virtualenv.packages
+    assert all("git+" not in package for package in spec.virtualenv.packages)
+    engine_specs = IMAGE_ENGINES[IDEOGRAM46_MODEL_NAME]
+    assert set(engine_specs) == {"diffusers"}
+    assert {entry["quantization"] for entry in engine_specs["diffusers"]} == {
+        "BF16",
+        "FP8",
+        "NF4",
+    }
+    assert len(engine_specs["diffusers"]) == 3
+
+    model = create_image_model_instance(
+        model_uid="ideogram46-test",
+        model_name=IDEOGRAM46_MODEL_NAME,
+        model_path="/local/ideogram46",
+        download_hub=hub,
+        quantization=quantization,
+        enable_virtual_env=False,
+    )
+    assert isinstance(model, Ideogram46DiffusersImageModel)
+    assert model.model_family.quantization == quantization
+    assert model.model_family.model_id == spec.model_id
+
+
+def test_ideogram46_default_precision_and_cache_identity(tmp_path, monkeypatch):
+    from .... import constants
+
+    monkeypatch.setattr(constants, "XINFERENCE_CACHE_DIR", str(tmp_path))
+    for hub in ("huggingface", "modelscope"):
+        assert match_diffusion(IDEOGRAM46_MODEL_NAME, hub).quantization == "BF16"
+    with pytest.raises(ValueError, match="does not support quantization"):
+        match_diffusion(IDEOGRAM46_MODEL_NAME, quantization="INT8")
+
+    installed = match_diffusion(IDEOGRAM46_MODEL_NAME, "modelscope", quantization="FP8")
+    present = ImageCacheManager(installed).get_cache_dir()
+    Path(present).mkdir(parents=True)
+    versions = get_image_model_descriptions()[IDEOGRAM46_MODEL_NAME]
+    assert len({info["model_version"] for info in versions}) == 6
+    assert len({info["model_file_location"] for info in versions}) == 6
+    assert {
+        info["model_file_location"] for info in versions if info["cache_status"]
+    } == {present}
 
 
 @pytest.mark.parametrize(

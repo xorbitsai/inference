@@ -21,6 +21,7 @@ from .engine_family import SUPPORTED_ENGINES, ImageEngineModel
 from .fibo2 import Fibo2ImageModel
 from .flux3 import Flux3Model
 from .hidream_o1 import HIDREAM_O1_MODEL_NAMES, HiDreamO1Model
+from .ideogram46 import Ideogram46ImageModel
 from .iris import IrisModel
 from .ming_image import MingImageModel
 from .minimax_h3 import MiniMaxH3ImageModel
@@ -51,6 +52,7 @@ class DiffusersImageModel(DiffusionModel, ImageEngineModel):
             "moss_image",
             "fibo2",
             "flux3",
+            "ideogram46",
             "minimax_h3_image",
         )
 
@@ -86,6 +88,16 @@ class Flux3ImageModel(Flux3Model, ImageEngineModel):
     @classmethod
     def match(cls, model_family: "ImageModelFamilyV2") -> bool:
         return model_family.model_family == "flux3"
+
+
+class Ideogram46DiffusersImageModel(Ideogram46ImageModel, ImageEngineModel):
+    replica_autoscaling = "serialized"
+    engine_model_format = "diffusers"
+    required_libs = ("torch", "transformers")
+
+    @classmethod
+    def match(cls, model_family: "ImageModelFamilyV2") -> bool:
+        return model_family.model_family == "ideogram46"
 
 
 class MiniMaxH3DiffusersImageModel(MiniMaxH3ImageModel, ImageEngineModel):
@@ -305,6 +317,7 @@ def register_builtin_image_engines() -> None:
     SUPPORTED_ENGINES["diffusers"] = [
         MiniMaxH3DiffusersImageModel,
         Flux3ImageModel,
+        Ideogram46DiffusersImageModel,
         HiDreamO1ImageModel,
         MingImageEngineModel,
         MOSSDiffusersImageModel,

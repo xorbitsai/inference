@@ -24,6 +24,7 @@ from ...types import PeftModelConfig
 from ...utils import get_model_python_version
 from ..core import CacheableModelSpec, VirtualEnvSettings
 from ..utils import ModelInstanceInfoMixin
+from .utils import IDEOGRAM46_MODEL_NAME, OCRIA_MODEL_NAMES
 
 if TYPE_CHECKING:
     from .docanalyze.mineru25 import Mineru2_5Model
@@ -40,12 +41,11 @@ def get_image_model_descriptions():
     import copy
 
     from .minimax_h3 import MINIMAX_H3_IMAGE_NAME
-    from .utils import OCRIA_MODEL_NAMES
 
     descriptions = copy.deepcopy(IMAGE_MODEL_DESCRIPTIONS)
     # Workers can register again without reloading the catalog. Re-read the
     # cache state of each source-specific checkpoint at registration time.
-    for name in OCRIA_MODEL_NAMES:
+    for name in (*OCRIA_MODEL_NAMES, IDEOGRAM46_MODEL_NAME):
         if name in BUILTIN_IMAGE_MODELS:
             descriptions[name] = [
                 version
@@ -105,12 +105,19 @@ class ImageModelFamilyV2(CacheableModelSpec, ModelInstanceInfoMixin):
         }
         if self.lightning_model_loaded:
             description["lightning_inference_steps"] = self.lightning_inference_steps
+        if self.model_name == IDEOGRAM46_MODEL_NAME:
+            description.update(
+                model_format=getattr(self, "model_format", None),
+                quantization=getattr(self, "quantization", None),
+                model_id=self.model_id,
+                model_hub=self.model_hub,
+            )
         return description
 
     def to_version_info(self):
         from .cache_manager import ImageCacheManager
         from .minimax_h3 import parse_native_cache_version
-        from .utils import OCRIA_MODEL_NAMES, get_model_version
+        from .utils import get_model_version
 
         cache_manager = ImageCacheManager(self)
 
@@ -128,7 +135,7 @@ class ImageModelFamilyV2(CacheableModelSpec, ModelInstanceInfoMixin):
                     model_revision=self.model_revision,
                     model_format="diffusers",
                 )
-            elif self.model_name in OCRIA_MODEL_NAMES:
+            elif self.model_name in (*OCRIA_MODEL_NAMES, IDEOGRAM46_MODEL_NAME):
                 version_info.update(
                     model_hub=self.model_hub,
                     model_format=getattr(self, "model_format", None),
