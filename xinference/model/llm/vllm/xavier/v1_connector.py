@@ -565,7 +565,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             if self._loop is None:
                 self._loop = acquire_actor_loop()
             task = self._session_refresh = self._loop.create_task(
-                asyncio.wait_for(phases(), timeout=0.1)
+                asyncio.wait_for(phases(), timeout=1.0)
             )
         if not task.done():
             # Progress the existing actor loop without waiting for the tracker.
@@ -1531,6 +1531,10 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         self,
         scheduler_output: SchedulerOutput,
     ) -> KVConnectorMetadata:
+        # Existing requests may generate many steps without another admission.
+        # Progress only the phase lookup already in flight on those steps.
+        if getattr(self, "_session_refresh", None) is not None:
+            self._order_snapshot_sessions()
         meta = XavierConnectorMetadata()
         if self._direct_handoff and self._is_producer:
             meta.direct_sends = self._direct_sends

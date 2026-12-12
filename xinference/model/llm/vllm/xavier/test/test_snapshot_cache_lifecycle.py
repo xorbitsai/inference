@@ -214,3 +214,35 @@ def test_stalled_lifecycle_rpc_cannot_block_admission(connector):
         assert connector._session_cache.chains["agent"].block_ids == [3, 4, 5]
     finally:
         connector.shutdown()
+
+
+def test_existing_requests_progress_a_phase_lookup_between_admissions(connector):
+    release = asyncio.Event()
+
+    async def phases(session_ids):
+        assert session_ids == ["agent"]
+        await release.wait()
+        return {"agent": "waiting"}
+
+    pool = _cached_pool()
+    connector._shared_snapshots = True
+    connector._export_snapshots = False
+    connector._is_consumer = False
+    connector._is_producer = False
+    connector.bind_kv_cache_manager(SimpleNamespace(block_pool=pool))
+    connector._session_cache.remember(_request(), [[0, 1, 2]], pool, 16)
+    connector._get_tracker_ref = AsyncMock(
+        return_value=SimpleNamespace(get_cache_sessions=phases)
+    )
+    connector._order_snapshot_sessions()
+    assert connector._session_refresh is not None
+    before = list(pool.free_block_queue)
+    connector.build_connector_meta(SimpleNamespace())
+    assert pool.free_block_queue == before
+    release.set()
+    for _ in range(4):
+        connector.build_connector_meta(SimpleNamespace())
+        if connector._session_refresh is None:
+            break
+    assert connector._session_refresh is None
+    assert [block.block_id for block in pool.free_block_queue][-3:] == [2, 1, 0]
