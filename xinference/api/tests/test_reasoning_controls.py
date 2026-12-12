@@ -10,6 +10,7 @@ from fastapi import HTTPException
 
 from ...model.llm.core import LLM
 from ...model.llm.llm_family import BUILTIN_LLM_FAMILIES
+from ...model.llm.utils import ChatModelMixin
 from .test_chat_tool_families import _chat_api
 from .test_llm_request_abort import _Request
 
@@ -20,21 +21,85 @@ ENGINE_BUDGETS = {
     "max_thinking_tokens",
     "_mlx_thinking_budget",
 }
+TEMPLATE_OBJECT_ERROR = "chat_template_kwargs must be an object"
+TEMPLATE_JSON_ERROR = "Expecting value: line 1 column 1 (char 0)"
 
 
 def _family(name):
     return next(f for f in BUILTIN_LLM_FAMILIES if f.model_name == name)
 
 
-def _zero_budget_request(stream):
+def _chat_request(**options):
     return _Request(
         {
             "model": "model",
             "messages": [{"role": "user", "content": "hello"}],
-            "chat_template_kwargs": dict(ZERO_BUDGET),
-            "stream": stream,
+            **options,
         }
     )
+
+
+def _zero_budget_request(stream):
+    return _chat_request(chat_template_kwargs=dict(ZERO_BUDGET), stream=stream)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "value,options,detail",
+    [
+        ("", {}, TEMPLATE_JSON_ERROR),
+        (False, {}, TEMPLATE_OBJECT_ERROR),
+        (True, {}, TEMPLATE_OBJECT_ERROR),
+        (5, {}, TEMPLATE_OBJECT_ERROR),
+        ("[]", {"stream": True}, TEMPLATE_OBJECT_ERROR),
+        ("not json", {"enable_thinking": False}, TEMPLATE_JSON_ERROR),
+        (False, {"extra_body": {"enable_thinking": True}}, TEMPLATE_OBJECT_ERROR),
+    ],
+)
+async def test_chat_rejects_invalid_template_kwargs_before_dispatch(
+    monkeypatch, value, options, detail
+):
+    api, model = _chat_api(monkeypatch, "qwen3")
+    request = _chat_request(chat_template_kwargs=value, **options)
+
+    with pytest.raises(HTTPException) as error:
+        await api.create_chat_completion(request)
+
+    assert error.value.status_code == 400
+    assert error.value.detail == detail
+    api._get_supervisor_ref.assert_not_awaited()
+    model.chat.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "options,expected",
+    [
+        ({}, None),
+        ({"chat_template_kwargs": None}, None),
+        ({"chat_template_kwargs": {"custom": 1}}, {"custom": 1}),
+        ({"chat_template_kwargs": '{"custom": 1}'}, {"custom": 1}),
+        ({"chat_template_kwargs": []}, {}),
+        ({"chat_template_kwargs": [["custom", 1]]}, {"custom": 1}),
+        (
+            {
+                "chat_template_kwargs": '{"enable_thinking": true, "custom": 1}',
+                "enable_thinking": False,
+                "extra_body": {"enable_thinking": True},
+            },
+            {"enable_thinking": False, "thinking": False, "custom": 1},
+        ),
+    ],
+)
+async def test_chat_preserves_valid_template_kwargs(monkeypatch, options, expected):
+    api, model = _chat_api(monkeypatch, "qwen3")
+
+    response = await api.create_chat_completion(_chat_request(**options))
+
+    assert response.status_code == 200
+    config = model.chat.await_args.args[1]
+    context = ChatModelMixin._get_chat_template_kwargs_from_generate_config(config)
+    assert context == expected
 
 
 @pytest.mark.asyncio

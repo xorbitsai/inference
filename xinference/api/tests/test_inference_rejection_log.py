@@ -183,7 +183,8 @@ async def test_chat_template_kwargs_rejection_is_tagged(monkeypatch, caplog):
     assert len(records) == 1
     fields = _fields(records[0])
     assert fields["reason"] == "chat_template_kwargs"
-    assert fields["cause"] == "TokenizationError"
+    assert fields["cause"] == "JSONDecodeError"
+    api._get_supervisor_ref.assert_not_awaited()
     assert SENTINEL not in caplog.text
 
 
