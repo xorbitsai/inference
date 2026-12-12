@@ -254,7 +254,9 @@ async def exercise(args, info):
         await generate("finished", pressure)
         await generate("isolated", tokens, salt="another-organization")
         evidence = await transfer.evidence()
-        assert evidence["registered_shards"] == list(range(args.tp * args.pp)), evidence
+        # A single native replica keeps its local KV. There are no snapshot
+        # consumers, so this probe verifies logical ranks via the scheduler trace.
+        assert not evidence["registered_shards"], evidence
         by_phase = {row["phase"]: row for row in results}
         assert (
             len(

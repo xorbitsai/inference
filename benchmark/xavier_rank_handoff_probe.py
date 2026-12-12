@@ -91,9 +91,15 @@ async def exercise(output):
         for (_, original), (_, target) in zip(source, destination):
             assert torch.equal(original[:2], target[2:])
         # GPU history retains source slots until its independent copy completes.
+        pending = set(range(len(source)))
         for _ in range(100):
-            done = await refs[0].poll_direct_gpu_v1()
-            if "direct" in done:
+            for rank in tuple(pending):
+                done = await refs[0].call_gpu_shard_v1(
+                    rank, topology, "poll_direct_gpu_v1", ()
+                )
+                if "direct" in done:
+                    pending.remove(rank)
+            if not pending:
                 break
             await asyncio.sleep(0.05)
         else:
