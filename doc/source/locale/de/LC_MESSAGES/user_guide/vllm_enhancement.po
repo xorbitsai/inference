@@ -253,8 +253,25 @@ msgid "``read_timeout`` bounds a cache lookup's wait in seconds (default: 30). M
 msgstr "``read_timeout`` begrenzt die Wartezeit einer Cacheabfrage in Sekunden (Standard: 30). Fehlende, nicht verfügbare oder verspätete Daten führen zu lokalem Prefill. Pro Speicherinstanz läuft höchstens ein LMCache-Prefetch; auch bei Zeitüberschreitung oder Abbruch werden Lesesperren freigegeben. Lesevorgänge über der temporären Kapazität liefern ein begrenztes Präfix oder fallen auf lokalen Prefill zurück. Vergleichen Sie TTFT und Leselatenz mit den Prefill-Kosten Ihres Workloads."
 
 #: source/user_guide/vllm_enhancement.rst
-msgid "Ordinary deployments support one or more replicas of the same engine and retain existing Xavier model, dtype and parallelism limits. MLX requires a Linux supervisor for LMCache storage; Metal model workers remain separate. Hybrid vLLM uses ``xavier_gpu_cache_bytes=0`` and backend ``cpu_bytes`` for its offload tier. Legacy vLLM V0 and mixed-engine ordinary LMCache groups remain unsupported. For P/D history, see :ref:`xavier-pd-lmcache`. Namespaces are deployment-scoped; entries are not recovered after relaunch and graceful shutdown removes the owned directory. A single vLLM replica with TP=PP=1 requires a recurrent-hybrid model and vLLM >= 0.32."
-msgstr "Gewöhnliche Bereitstellungen unterstützen eine oder mehrere Repliken derselben Engine unter den bestehenden Xavier-Grenzen für Modelle, Datentypen und Parallelität. MLX benötigt einen Linux-Supervisor für LMCache; Metal-Modell-Worker bleiben getrennt. Hybrides vLLM verwendet ``xavier_gpu_cache_bytes=0`` und ``cpu_bytes`` des Backends für die Offload-Stufe. vLLM V0 und gewöhnliche LMCache-Gruppen mit gemischten Engines bleiben unzulässig. Für P/D-Historie siehe :ref:`xavier-pd-lmcache`. Namensräume gelten pro Bereitstellung; Neustarts stellen Einträge nicht wieder her, und geordnetes Herunterfahren entfernt das eigene Verzeichnis. Eine einzelne vLLM-Replik mit TP=PP=1 benötigt ein rekurrent-hybrides Modell und vLLM >= 0.32."
+msgid ""
+"Ordinary deployments support one or more replicas of the same engine and "
+"retain existing Xavier model, dtype and parallelism limits. MLX requires a "
+"Linux supervisor for LMCache storage; Metal model workers remain separate. "
+"Hybrid vLLM uses ``xavier_gpu_cache_bytes=0`` and backend ``cpu_bytes`` for "
+"its offload tier. Legacy vLLM V0 and mixed-engine ordinary LMCache groups "
+"remain unsupported. For P/D history, see :ref:`xavier-pd-lmcache`. "
+"Namespaces are deployment-scoped; entries are not recovered after relaunch "
+"and graceful shutdown removes the owned directory."
+msgstr ""
+"Gewöhnliche Bereitstellungen unterstützen eine oder mehrere Repliken "
+"derselben Engine unter den bestehenden Xavier-Grenzen für Modelle, "
+"Datentypen und Parallelität. MLX benötigt einen Linux-Supervisor für "
+"LMCache; Metal-Modell-Worker bleiben getrennt. Hybrides vLLM verwendet "
+"``xavier_gpu_cache_bytes=0`` und ``cpu_bytes`` des Backends für die Offload-"
+"Stufe. vLLM V0 und gewöhnliche LMCache-Gruppen mit gemischten Engines "
+"bleiben unzulässig. Für P/D-Historie siehe :ref:`xavier-pd-lmcache`. "
+"Namensräume gelten pro Bereitstellung; Neustarts stellen Einträge nicht "
+"wieder her, und geordnetes Herunterfahren entfernt das eigene Verzeichnis."
 
 #: source/user_guide/vllm_enhancement.rst:34
 msgid "LMCache storage for ordinary vLLM V1, SGLang and TRT-LLM replicas."

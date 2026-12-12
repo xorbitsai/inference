@@ -180,6 +180,8 @@ class ShardGPUTransfer:
         # Gather holds this lock through CUDA completion, then releases it
         # before the network copy starts.
         self.live_lock = asyncio.Lock()
+        self.directory_lock = asyncio.Lock()
+        self.history_task: Optional[asyncio.Task] = None
         self.live_rows: Dict[int, Tuple[str, Dict[int, int]]] = {}
         self.offers: Dict[str, List[int]] = {}
         self.tracker_address: Optional[Tuple[str, Any]] = None
@@ -296,24 +298,31 @@ class ShardGPUTransfer:
                     ticket,
                     {group: ids[index] for group, ids in block_groups.items()},
                 )
-            # Copies finish before returning the offer. Retained rows own their
-            # allocations and survive engine-slot reuse. Each rank gets at most
-            # its share of the configured replica budget.
+            # Queue optional retention instead of awaiting it here. Slot reuse
+            # still fences a copy that already owns live_lock.
+            if any(shard.history_capacity for shard in self.shards.values()) and (
+                self.history_task is None or self.history_task.done()
+            ):
+                self.history_task = self._spawn(
+                    self._retain_offer(ticket, keys, block_groups)
+                )
+        return True
+
+    async def _retain_offer(self, ticket, keys, groups):
+        async with self.live_lock:
+            if self.closing or ticket not in self.offers:
+                return
             try:
-                await finish_before_cancel(
-                    asyncio.create_task(
-                        _all(
-                            self._retain(shard, keys, block_groups)
-                            for shard in self.shards.values()
-                            if shard.history_capacity
-                        )
-                    )
+                await _all(
+                    self._retain(shard, keys, groups)
+                    for shard in self.shards.values()
+                    if shard.history_capacity
                 )
             except Exception:
                 logger.warning(
                     "Xavier GPU history copy failed; using live/CPU rows", exc_info=True
                 )
-        return True
+        await self.update_directory([])
 
     async def _retain(self, shard, keys, groups):
         missing = [key for key in keys if key not in shard.history][
@@ -356,15 +365,24 @@ class ShardGPUTransfer:
         address, uid = self.tracker_address
 
         async def update():
-            tracker = await xo.actor_ref(address=address, uid=uid)
-            if keys is None:
-                await tracker.revoke_live_shard_offers(self.actor._rank, tickets)
-            elif tickets[0] in self.offers:
-                await tracker.publish_live_shard_rows(
-                    self.actor._rank, tickets[0], keys
-                )
-                if tickets[0] not in self.offers:
-                    await tracker.revoke_live_shard_offers(self.actor._rank, tickets)
+            async with self.directory_lock:
+                async with self.live_lock:
+                    retained = (
+                        set.intersection(
+                            *(set(shard.history) for shard in self.shards.values())
+                        )
+                        if self.shards
+                        else set()
+                    )
+                    available = sorted(set(self.live_rows) | retained)
+                tracker = await xo.actor_ref(address=address, uid=uid)
+                # Locations describe both owned history and still-live rows.
+                # Replacing this bounded offer removes evicted history keys.
+                await tracker.revoke_live_shard_offers(self.actor._rank, ["shard-rows"])
+                if available:
+                    await tracker.publish_live_shard_rows(
+                        self.actor._rank, "shard-rows", available
+                    )
 
         try:
             await asyncio.wait_for(update(), 2.0)

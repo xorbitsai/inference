@@ -38,6 +38,7 @@ class ProbeActor(xo.StatelessActor, GPUTransferMixin, ShardGPUTransferMixin):
 
     async def retain_rows(self, ticket, keys):
         assert await self._shard_gpu_transfer.publish(ticket, keys, {0: [0, 1]})
+        await self._shard_gpu_transfer.history_task
 
     async def __pre_destroy__(self):
         await self.close_gpu_caches_v1()

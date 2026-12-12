@@ -1670,7 +1670,11 @@ class VLLMModel(WeightCachedModel, LLM):
             from .xavier.cross_engine import configure_cross_engine
 
             configure_cross_engine(
-                self.model_path, self._model_config, self._xavier_config
+                self.model_path,
+                self._model_config,
+                self._xavier_config,
+                tensor_parallel_size=self._device_count,
+                pipeline_parallel_size=self._n_worker,
             )
         self._model_config = self._sanitize_model_config(self._model_config)
         reasoning_content = self._model_config.pop("reasoning_content")

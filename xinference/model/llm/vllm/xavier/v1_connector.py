@@ -363,6 +363,10 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         self._gpu_budget = self._xavier_config.get("gpu_cache_bytes")
         if (
             self._gpu_budget == 0
+            and (
+                parallel.tensor_parallel_size * parallel.pipeline_parallel_size > 1
+                or self._xavier_config.get("world_size") == 2
+            )
             and not self._direct_handoff
             and not self._has_recurrent_cache
             and self._shards_snapshots
@@ -395,6 +399,11 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         self._reuse_own_snapshots = (
             self._shared_snapshots
             and use_lmcache
+            and self._xavier_config.get("world_size") == 2
+        )
+        self._export_snapshots = not (
+            self._shared_snapshots
+            and not use_lmcache
             and self._xavier_config.get("world_size") == 2
         )
         self._live_shards = (
@@ -1697,6 +1706,8 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         return delay_free, params
 
     def _publish_live_shard_prefix(self, request, block_ids):
+        if not getattr(self, "_export_snapshots", True):
+            return
         manager = getattr(self, "_kv_cache_manager", None)
         if not self._is_producer or manager is None:
             return
@@ -1818,6 +1829,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         start = self.__dict__.get("_drain_from", {}).pop(request_id, 0)
         if (
             not hashes
+            or not getattr(self, "_export_snapshots", True)
             or getattr(self, "_snapshot_shards", 1) <= 1
             or not self._is_producer
             or not hasattr(KVConnectorBase_V1, "has_pending_push_work")
@@ -4011,6 +4023,8 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
     def _build_store_meta(
         self, scheduler_output: SchedulerOutput, meta: XavierConnectorMetadata
     ) -> None:
+        if not getattr(self, "_export_snapshots", True):
+            return
         drain_from = self.__dict__.setdefault("_drain_from", {})
         for new_req in scheduler_output.scheduled_new_reqs:
             token_ids = list(new_req.prompt_token_ids or [])

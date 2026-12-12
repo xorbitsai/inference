@@ -33,6 +33,17 @@ class PrefixMetadata(XavierConnectorMetadata):
     prefix_loads: list = field(default_factory=list)
 
 
+def _rank_contract(contract, plan, shard, caches):
+    layers = sorted(
+        {
+            int(match.group(1))
+            for name in caches
+            if (match := re.search(r"(?:^|\.)layers\.(\d+)\.", name))
+        }
+    )
+    return (*plan.fragment(contract, shard, layers), layers)
+
+
 class PrefixConnector(XavierConnector):
     _shards_snapshots = False
     _supports_parallel_contract = True
@@ -117,15 +128,8 @@ class PrefixConnector(XavierConnector):
         layers = None
         if self._parallel.size > 1:
             self._snapshot_shard = self._current_snapshot_shard()
-            layers = sorted(
-                {
-                    int(match.group(1))
-                    for name in kv_caches
-                    if (match := re.search(r"(?:^|\.)layers\.(\d+)\.", name))
-                }
-            )
-            self._local_contract, self._coverage = self._parallel.fragment(
-                self.contract, self._snapshot_shard, layers
+            self._local_contract, self._coverage, layers = _rank_contract(
+                self.contract, self._parallel, self._snapshot_shard, kv_caches
             )
         self._prefix_views = canonical_vllm_views(
             kv_caches,

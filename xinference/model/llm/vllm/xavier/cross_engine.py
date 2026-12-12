@@ -6,7 +6,6 @@ import asyncio
 import logging
 import math
 import os
-import re
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 
@@ -29,7 +28,14 @@ from .v1_connector import XavierConnector
 logger = logging.getLogger(__name__)
 
 
-def configure_cross_engine(model_path, model_config, cache_config):
+def configure_cross_engine(
+    model_path,
+    model_config,
+    cache_config,
+    *,
+    tensor_parallel_size=1,
+    pipeline_parallel_size=1,
+):
     if model_config is None:
         raise ValueError("Missing cross-engine vLLM model configuration")
     if any(
@@ -66,8 +72,8 @@ def configure_cross_engine(model_path, model_config, cache_config):
     )
     cache_config["contract"] = contract.to_dict()
     plan = ParallelKV(
-        model_config.get("tensor_parallel_size", 1),
-        model_config.get("pipeline_parallel_size", 1),
+        model_config.setdefault("tensor_parallel_size", tensor_parallel_size),
+        model_config.setdefault("pipeline_parallel_size", pipeline_parallel_size),
     )
     cache_config["parallel_contract"] = (plan.tp, plan.pp)
     model_config.update(dtype=dtype, block_size=64)
@@ -95,6 +101,13 @@ class CrossEngineConnector(XavierConnector):
         self.contract = KVCacheContract.from_dict(self._xavier_config["contract"])
         self._global_contract = self.contract
         self._parallel = ParallelKV(self._tp_size, self._pp_size)
+        if tuple(self._xavier_config.get("parallel_contract", (1, 1))) != (
+            self._tp_size,
+            self._pp_size,
+        ):
+            raise ValueError(
+                "Xavier parallel contract differs from the engine topology"
+            )
         self._local_layer_indices = None
         if (
             self._block_size != self.contract.block_size
@@ -148,11 +161,7 @@ class CrossEngineConnector(XavierConnector):
                     self._parallel,
                 )
                 return self._transfer_ref
-            rank = (
-                self._rank
-                if self._parallel.size == 1
-                else self._parallel.replica_rank(self._rank, self._snapshot_shard)
-            )
+            rank = self._parallel.replica_rank(self._rank, self._snapshot_shard)
             self._transfer_ref = await xo.actor_ref(
                 address=peers[rank],
                 uid=f"{CrossEngineGPUActor.default_uid()}-{rank}",
@@ -188,11 +197,7 @@ class CrossEngineConnector(XavierConnector):
                     name: reduce_tensor(cache)[1] for name, cache in caches.items()
                 }
                 torch.cuda.synchronize()
-                rank = (
-                    self._rank
-                    if self._parallel.size == 1
-                    else self._parallel.replica_rank(self._rank, self._snapshot_shard)
-                )
+                rank = self._parallel.replica_rank(self._rank, self._snapshot_shard)
                 self._transfer_ref = await xo.create_actor(
                     CrossEngineGPUActor,
                     SimpleNamespace(
@@ -225,16 +230,10 @@ class CrossEngineConnector(XavierConnector):
     def register_kv_caches(self, kv_caches):
         super().register_kv_caches(kv_caches)
         if self._parallel.size > 1:
-            layers = sorted(
-                {
-                    int(match.group(1))
-                    for name in kv_caches
-                    if (match := re.search(r"(?:^|\.)layers\.(\d+)\.", name))
-                }
-            )
-            self._local_layer_indices = layers
-            self.contract, self._coverage = self._parallel.fragment(
-                self._global_contract, self._snapshot_shard, layers
+            from .prefix import _rank_contract
+
+            self.contract, self._coverage, self._local_layer_indices = _rank_contract(
+                self._global_contract, self._parallel, self._snapshot_shard, kv_caches
             )
         self._call(self._ensure_gpu_cache_mapping())
         if self._prefix_history is not None:

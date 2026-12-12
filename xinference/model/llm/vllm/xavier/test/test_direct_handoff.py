@@ -41,6 +41,31 @@ def peer_for(source):
     )
 
 
+def test_unpublished_rollback_has_no_completion_or_history(monkeypatch):
+    source = direct_runtime(monkeypatch)
+    source.register_direct("new", "request", [1])
+    source.discard_direct("new")
+    assert source.poll_direct() == set() and not source.direct_requests
+    assert not source.store.blocks
+
+
+@pytest.mark.asyncio
+async def test_pipeline_partition_mismatch_recomputes_only_its_destinations(
+    monkeypatch,
+):
+    source, dest = direct_runtime(monkeypatch), direct_runtime(monkeypatch)
+    dest.caches["other-stage-layer"] = dest.caches["K"].clone()
+    source.register_direct("mismatch", "p", [1])
+    source.register_direct("unrelated", "other", [2])
+    monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=peer_for(source)))
+    invalid = await dest.load_direct(
+        [{0: {"K": {1: 5}, "other-stage-layer": {1: 6}}}], ["mismatch"]
+    )
+    assert invalid == {5, 6}
+    assert source.poll_direct() == {"p"}
+    assert "unrelated" in source.direct_requests
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("actor_uid", ["vllm-transfer-actor", "adapter-transfer"])
 @pytest.mark.parametrize("medium_slab", [False, True])

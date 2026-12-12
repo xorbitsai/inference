@@ -3,11 +3,13 @@
 # CI: linux
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from ..backends.torch.gpu_transfer import GPUTransferMixin
 from ..backends.torch.parallel_gpu import GPUShardRef, ParallelGPUTransfer, _GPUShard
+from ..parallel import drain_all
 from ..peer_fence import active_peer_reads, peer_read, peer_reads_fenced, set_peer_fence
 
 
@@ -63,7 +65,7 @@ def test_registration_failure_rolls_back_only_new_ticket():
     with pytest.raises(ValueError, match="bad blocks"):
         transfer.register_direct("ticket", "request", [1])
     for rank in (0, 1):
-        transfer.shards[rank]._gpu_transfer.release_direct.assert_called_once_with(
+        transfer.shards[rank]._gpu_transfer.discard_direct.assert_called_once_with(
             "ticket"
         )
     assert not transfer.shards[3]._gpu_transfer.register_direct.called
@@ -105,16 +107,19 @@ def test_history_hit_is_common_prefix_of_every_rank():
         endpoint._gpu_transfer.release_history.assert_called_once_with("missing")
 
 
-def test_source_slots_released_after_every_rank_finishes():
+@pytest.mark.asyncio
+async def test_workers_poll_only_their_own_rank_completion():
     transfer = runtime()
-    for rank, endpoint in transfer.shards.items():
-        endpoint._gpu_transfer.poll_direct.side_effect = [
-            {"request"} if rank < 3 else set(),
-            {"request"} if rank == 3 else set(),
-        ]
-    assert transfer.poll_direct() == set()
-    assert transfer.poll_direct() == {"request"}
-    assert not transfer._finished
+    for rank in (0, 3):
+        device = transfer.shards[rank]._gpu_transfer
+        device.poll_direct.return_value = {"request"} if rank == 0 else set()
+        endpoint = _GPUShard(transfer.owner, rank, (2, 2))
+        endpoint._gpu_transfer = device
+        transfer.shards[rank] = endpoint
+    actor = SimpleNamespace(call_gpu_shard_v1=transfer.call)
+    assert await GPUShardRef(actor, 0, (2, 2)).poll_direct_gpu_v1() == {"request"}
+    transfer.shards[3]._gpu_transfer.poll_direct.assert_not_called()
+    assert await GPUShardRef(actor, 3, (2, 2)).poll_direct_gpu_v1() == set()
 
 
 def test_rank_reads_participate_in_replica_drain_fence():
@@ -151,7 +156,7 @@ async def test_cancelled_revoke_waits_for_all_device_reads():
         await blocked.wait()
         drained.set()
 
-    task = asyncio.create_task(ParallelGPUTransfer._all([read()]))
+    task = asyncio.create_task(drain_all([read()]))
     await asyncio.sleep(0)
     task.cancel()
     await asyncio.sleep(0)
@@ -172,3 +177,25 @@ def test_worker_proxy_has_no_scheduler_broadcast_operations():
         # Dunder methods come from object; explicitly test the allowlist adapter.
         with pytest.raises(AttributeError):
             proxy.__getattr__(operation)
+
+
+@pytest.mark.asyncio
+async def test_first_lazy_rank_load_does_not_wait_for_siblings(monkeypatch):
+    owner = runtime().owner
+    mapped = []
+
+    def map_caches(endpoint, descriptors, budget, direct):
+        mapped.append((endpoint._snapshot_store.capacity, budget))
+        endpoint._gpu_transfer = SimpleNamespace(
+            run=AsyncMock(return_value={7}), load_direct=Mock()
+        )
+
+    monkeypatch.setattr(_GPUShard, "map_gpu_caches_v1", map_caches)
+    GPUTransferMixin.map_gpu_shard_v1(owner, 0, (2, 2), {"layer": object()}, 1024, True)
+    assert mapped == [(100, 256)]  # Block count stays full; byte budget is split.
+    actor = SimpleNamespace(call_gpu_shard_v1=owner._gpu_transfer.call)
+    assert await GPUShardRef(actor, 0, (2, 2)).load_direct_gpu_v1([{}], ["ticket"]) == {
+        7
+    }
+    with pytest.raises(ValueError, match="topology"):
+        GPUTransferMixin.map_gpu_shard_v1(owner, 1, (4, 1), {}, 1024, True)

@@ -96,8 +96,21 @@ msgstr ""
 "``max_num_tokens`` 以内に収めてください。"
 
 #: user_guide/vllm_enhancement.rst:268
-msgid "Ordinary deployments support one or more replicas of the same engine and retain existing Xavier model, dtype and parallelism limits. MLX requires a Linux supervisor for LMCache storage; Metal model workers remain separate. Hybrid vLLM uses ``xavier_gpu_cache_bytes=0`` and backend ``cpu_bytes`` for its offload tier. Legacy vLLM V0 and mixed-engine ordinary LMCache groups remain unsupported. For P/D history, see :ref:`xavier-pd-lmcache`. Namespaces are deployment-scoped; entries are not recovered after relaunch and graceful shutdown removes the owned directory. A single vLLM replica with TP=PP=1 requires a recurrent-hybrid model and vLLM >= 0.32."
-msgstr "通常のデプロイは同一エンジンの 1 個以上のレプリカに対応し、既存の Xavier モデル、dtype、並列度の制限を維持します。MLX の LMCache ストレージには Linux スーパーバイザーが必要で、Metal モデルワーカーは別に配置します。ハイブリッド vLLM はオフロード階層に ``xavier_gpu_cache_bytes=0`` とバックエンドの ``cpu_bytes`` を使用します。旧 vLLM V0 と通常の混在エンジン LMCache グループは未対応です。P/D 履歴は :ref:`xavier-pd-lmcache` を参照してください。名前空間はデプロイ単位で、再起動後の復元は行わず、正常終了時に専用ディレクトリを削除します。TP=PP=1 の単一 vLLM レプリカには、再帰型ハイブリッドモデルと vLLM >= 0.32 が必要です。"
+msgid ""
+"Ordinary deployments support one or more replicas of the same engine and "
+"retain existing Xavier model, dtype and parallelism limits. MLX requires a "
+"Linux supervisor for LMCache storage; Metal model workers remain separate. "
+"Hybrid vLLM uses ``xavier_gpu_cache_bytes=0`` and backend ``cpu_bytes`` for "
+"its offload tier. Legacy vLLM V0 and mixed-engine ordinary LMCache groups "
+"remain unsupported. For P/D history, see :ref:`xavier-pd-lmcache`. "
+"Namespaces are deployment-scoped; entries are not recovered after relaunch "
+"and graceful shutdown removes the owned directory."
+msgstr ""
+"通常のデプロイは同一エンジンの 1 個以上のレプリカに対応し、既存の Xavier モデル、dtype、並列度の制限を維持します。MLX の "
+"LMCache ストレージには Linux スーパーバイザーが必要で、Metal モデルワーカーは別に配置します。ハイブリッド vLLM "
+"はオフロード階層に ``xavier_gpu_cache_bytes=0`` とバックエンドの ``cpu_bytes`` を使用します。旧 vLLM "
+"V0 と通常の混在エンジン LMCache グループは未対応です。P/D 履歴は :ref:`xavier-pd-lmcache` "
+"を参照してください。名前空間はデプロイ単位で、再起動後の復元は行わず、正常終了時に専用ディレクトリを削除します。"
 
 #: user_guide/vllm_enhancement.rst:270
 msgid "A single non-recurrent vLLM replica with tensor parallelism and ``xavier_gpu_cache_bytes`` unset can restore its own LMCache snapshots. With vLLM >= ``0.34.0``, these replicas also support pipeline parallelism with DP=PCP=DCP=1. A prefix becomes reusable when every TP rank in every pipeline stage has stored its shard."

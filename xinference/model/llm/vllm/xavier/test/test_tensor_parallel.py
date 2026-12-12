@@ -2199,3 +2199,48 @@ def test_live_gpu_offer_prefers_gpu_and_preserves_alternate_host_source():
         {3: {(11, 11, 0), (22, 22, 1)}},
         {},
     )
+
+
+@pytest.mark.parametrize(
+    "world,backend,export,budget",
+    [(3, "native", True, 0), (2, "native", False, None), (2, "lmcache", True, None)],
+)
+@pytest.mark.parametrize("tp", [1, 2])
+def test_existing_transport_and_local_only_export_boundary(
+    connector_module, shared_config, monkeypatch, world, backend, export, budget, tp
+):
+    shared_config.parallel_config.tensor_parallel_size = tp
+    monkeypatch.setattr(
+        connector_module.KVConnectorBase_V1,
+        "has_pending_push_work",
+        lambda *a: True,
+        raising=False,
+    )
+    shared_config.kv_transfer_config.get_from_extra_config = lambda *a: {
+        "rank": 1,
+        "role": "hybrid",
+        "gpu_cache_bytes": 0,
+        "world_size": world,
+        "cache_backend": {"name": backend},
+    }
+    instance = connector_module.XavierConnector(
+        shared_config, None, _groups((["layer"], _spec()))
+    )
+    try:
+        assert instance._gpu_budget == (budget if tp == 1 else None)
+        assert instance._export_snapshots is export
+        if not export:
+            meta = connector_module.XavierConnectorMetadata()
+            instance._build_store_meta(object(), meta)
+            assert not meta.store_requests
+            instance._store_hashes = {"r": [111]}
+            assert (
+                instance._shard_drain_request(
+                    SimpleNamespace(request_id="r", num_computed_tokens=16), ([0],)
+                )
+                is None
+            )
+            assert not instance._store_hashes
+        assert instance._reuse_own_snapshots is (world == 2 and backend == "lmcache")
+    finally:
+        instance.shutdown()

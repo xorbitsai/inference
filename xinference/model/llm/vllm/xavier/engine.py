@@ -214,8 +214,7 @@ class XavierEngine:
             tensor_parallel
             and (
                 role in {"prefill", "decode"}
-                or (xavier_config.get("gpu_cache_bytes") or 0) > 0
-                or xavier_config.get("gpu_cache_bytes") == 0
+                or xavier_config.get("gpu_cache_bytes") is not None
                 or xavier_config.get("cpu_prefix_cache")
             )
         )

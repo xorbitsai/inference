@@ -7,13 +7,13 @@ load and acknowledge their own rank. Keep those two interfaces separate: one
 worker releasing a ticket must never free another worker's source pages.
 """
 
-import asyncio
 import inspect
 from types import SimpleNamespace
 
 import xoscar as xo
 
-from .gpu_transfer import GPUTransferMixin, finish_before_cancel
+from ...parallel import drain_all
+from .gpu_transfer import GPUTransferMixin
 
 _WORKER_METHODS = frozenset(
     {
@@ -53,11 +53,7 @@ class _GPUShard(GPUTransferMixin):
         self.address = owner.address
         self._world_addresses = owner._world_addresses
         self._rank = owner._rank
-        self._snapshot_store = SimpleNamespace(
-            capacity=max(
-                1, owner._snapshot_store.capacity // (topology[0] * topology[1])
-            )
-        )
+        self._snapshot_store = SimpleNamespace(capacity=owner._snapshot_store.capacity)
 
     def default_uid(self):
         return self.owner.default_uid()
@@ -93,7 +89,6 @@ class ParallelGPUTransfer:
             raise ValueError("Invalid Xavier GPU topology")
         self.owner, self.topology = owner, tuple(topology)
         self.shards: dict[int, _GPUShard] = {}
-        self._finished: dict[str, set[int]] = {}
 
     def register(self, shard, descriptors, budget, direct_handoff, groups=None):
         count = self.topology[0] * self.topology[1]
@@ -133,7 +128,7 @@ class ParallelGPUTransfer:
                 registered.append(runtime)
         except BaseException:
             for runtime in registered:
-                runtime.release_direct(ticket)
+                runtime.discard_direct(ticket)
             raise
 
     def register_grouped(self, ticket, request_id, groups, *, shared=False):
@@ -164,21 +159,8 @@ class ParallelGPUTransfer:
         for endpoint in self.shards.values():
             endpoint._gpu_transfer.abandon_direct(ticket)
 
-    def poll_direct(self):
-        for index, endpoint in self.shards.items():
-            for request in endpoint._gpu_transfer.poll_direct():
-                self._finished.setdefault(request, set()).add(index)
-        done = {
-            request
-            for request, ranks in self._finished.items()
-            if len(ranks) == len(self.complete())
-        }
-        for request in done:
-            del self._finished[request]
-        return done
-
     async def revoke_shared_prefix(self, ticket):
-        await self._all(
+        await drain_all(
             runtime.run(runtime.revoke_shared_prefix, ticket)
             for runtime in self.complete()
         )
@@ -201,27 +183,14 @@ class ParallelGPUTransfer:
         for endpoint in self.shards.values():
             endpoint._gpu_transfer.release_history(lease)
 
-    @staticmethod
-    async def _all(calls):
-        async def drain():
-            results = await asyncio.gather(*calls, return_exceptions=True)
-            for result in results:
-                if isinstance(result, BaseException):
-                    raise result
-            return results
-
-        return await finish_before_cancel(asyncio.create_task(drain()))
-
     async def close(self):
-        await self._all(
+        await drain_all(
             endpoint.close_gpu_caches_v1() for endpoint in self.shards.values()
         )
 
     async def call(self, shard, topology, method, args):
         if tuple(topology) != self.topology or method not in _WORKER_METHODS:
             raise ValueError("Incompatible Xavier GPU rank or operation")
-        if method != "close_gpu_caches_v1":
-            self.complete()
         if type(shard) is not int or shard not in self.shards:
             raise ValueError("Unknown Xavier GPU rank")
         result = getattr(self.shards[shard], method)(*args)
