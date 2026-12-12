@@ -7381,8 +7381,9 @@ class RESTfulAPI(CancelMixin):
     ) -> JSONResponse:
         try:
             payload = await request.json()
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             # The body is optional; without one, block_duration keeps its default.
+            # A body nested past the decoder's depth limit raises RecursionError.
             if (await request.body()).strip():
                 raise HTTPException(
                     status_code=400, detail="Request body must be valid JSON"
@@ -7397,7 +7398,10 @@ class RESTfulAPI(CancelMixin):
         )
         # Checked before the abort is forwarded: the model compares it with 0
         # after cancelling the running task, so a non-number failed part-way.
-        if not isinstance(block_duration, (int, float)):
+        # A JSON true/false is a bool, which Python counts as an int.
+        if isinstance(block_duration, bool) or not isinstance(
+            block_duration, (int, float)
+        ):
             raise HTTPException(
                 status_code=400, detail="block_duration must be a number"
             )
