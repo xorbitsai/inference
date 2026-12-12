@@ -4958,6 +4958,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             typed = []
             try:
                 for version in versions:
+                    if version.get("model_format") == "strata":
+                        # Strata owns these local artifacts outside the Xinference cache.
+                        continue
                     if (
                         is_batch
                         and model_type in (None, "image")

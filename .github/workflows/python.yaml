@@ -714,6 +714,7 @@ jobs:
             xinference/core/tests/test_worker_address_resolution.py
             xinference/deploy/test
             xinference/model/llm/llama_cpp/tests/test_gguf.py
+            xinference/model/llm/strata/tests/test_strata.py
             xinference/model/llm/tests/test_cache_download_lock.py
             xinference/model/llm/tests/test_media.py
             xinference/model/llm/transformers/tests/test_chunked_prefill.py

@@ -14,6 +14,7 @@
 
 import logging
 import os
+import re
 from typing import Any, Dict, Iterator, List, Optional, Set, Tuple, Type, Union
 
 from typing_extensions import Annotated, Literal
@@ -190,6 +191,30 @@ class MLXLLMSpecV2(BaseModel):
         return v
 
 
+class StrataLLMSpecV2(BaseModel):
+    model_format: Literal["strata"]
+    model_size_in_billions: Union[str, int]
+    quantization: str
+    strata_profile: str
+    model_hub: Literal["local"] = "local"
+    model_id: None = None
+    model_uri: None = None
+    model_revision: None = None
+    model_metadata: Optional[ModelMetadata] = None
+    activated_size_in_billions: Optional[Union[str, int]] = None
+
+    class Config:
+        smart_union = True
+
+    @validator("strata_profile")
+    def validate_profile_filename(cls, value: str) -> str:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*\.json", value):
+            raise ValueError(
+                "strata_profile must be a run config filename ending in .json"
+            )
+        return value
+
+
 class LLMFamilyV2(BaseModel, ModelInstanceInfoMixin):
     version: Literal[2]
     context_length: Optional[int] = DEFAULT_CONTEXT_LENGTH
@@ -331,7 +356,11 @@ class LLMFamilyV2(BaseModel, ModelInstanceInfoMixin):
 
         spec = self.model_specs[0]
         multimodal_projector = getattr(self, "multimodal_projector", None)
-        cache_manager = LLMCacheManager(self, multimodal_projector)
+        cache_manager = (
+            None
+            if spec.model_format == "strata"
+            else LLMCacheManager(self, multimodal_projector)
+        )
 
         return {
             "model_version": get_model_version(
@@ -340,8 +369,12 @@ class LLMFamilyV2(BaseModel, ModelInstanceInfoMixin):
                 spec.model_size_in_billions,
                 spec.quantization,
             ),
-            "model_file_location": cache_manager.get_cache_dir(),
-            "cache_status": cache_manager.get_cache_status(),
+            "model_file_location": (
+                cache_manager.get_cache_dir() if cache_manager else None
+            ),
+            "cache_status": (
+                cache_manager.get_cache_status() if cache_manager else False
+            ),
             "quantization": spec.quantization,
             "multimodal_projector": multimodal_projector,
             "model_format": spec.model_format,
@@ -373,6 +406,20 @@ class CustomLLMFamilyV2(LLMFamilyV2):
         except (ValueError, TypeError, UnicodeDecodeError) as e:
             raise ValidationError([ErrorWrapper(e, loc=ROOT_KEY)], cls)
         llm_spec: CustomLLMFamilyV2 = cls.parse_obj(obj)
+        if any(spec.model_format == "strata" for spec in llm_spec.model_specs):
+            if any(spec.model_format != "strata" for spec in llm_spec.model_specs):
+                raise ValueError(
+                    "Strata model registrations must contain only Strata specs"
+                )
+            if "chat" not in llm_spec.model_ability or not set(
+                llm_spec.model_ability
+            ).issubset({"chat", "tools", "vision", "reasoning", "hybrid"}):
+                raise ValueError(
+                    "Strata model registrations must describe a chat model"
+                )
+            # Strata owns its tokenizer and chat template.
+            return llm_spec
+
         vision_model_names: Set[str] = {
             family.model_name
             for family in BUILTIN_LLM_FAMILIES
@@ -438,7 +485,7 @@ class CustomLLMFamilyV2(LLMFamilyV2):
 
 
 LLMSpecV1 = Annotated[
-    Union[LlamaCppLLMSpecV2, PytorchLLMSpecV2, MLXLLMSpecV2],
+    Union[LlamaCppLLMSpecV2, PytorchLLMSpecV2, MLXLLMSpecV2, StrataLLMSpecV2],
     Field(discriminator="model_format"),
 ]
 
@@ -687,7 +734,9 @@ def match_llm(
         if family.model_name != model_name:
             continue
         # prepare possible quantization matching options
-        if download_hub is not None:
+        if all(spec.model_format == "strata" for spec in family.model_specs):
+            model_specs = family.model_specs
+        elif download_hub is not None:
             if download_hub == "huggingface":
                 model_specs = _get_model_specs(family.model_specs, download_hub)
             else:
@@ -763,6 +812,8 @@ def match_llm(
                 and _llm_family.tool_parser in TOOL_PARSERS
                 and get_tool_parser_group(_llm_family.tool_parser) is not None
             )
+            if spec.model_format == "strata":
+                _llm_family._matched_chat_tools = "tools" in family.model_ability
             if quantization:
                 _llm_family.model_specs = [
                     _apply_format_to_model_id(spec, matched_quantization)

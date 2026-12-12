@@ -565,3 +565,27 @@ msgstr ""
 "corrispondente di ``model_specs`` se il checkpoint usa quel metodo di "
 "quantizzazione. Registra il JSON del modello tramite la CLI o il client "
 "Python."
+
+#: ../../source/models/custom.rst:443
+msgid "Run a Strata model"
+msgstr "Eseguire un modello Strata"
+
+#: ../../source/models/custom.rst:445
+msgid "Install the `Strata Terminal <https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md>`_ on the Linux or macOS worker and prepare a model in Strata. Use ``strata models list --installed --output json`` to find its run config. Before starting the worker, put ``strata`` on its ``PATH`` and set ``XINFERENCE_STRATA_PROFILE_DIR`` to the absolute directory containing the run configs. Use a directory managed by the worker operator. A Strata run config can specify executable paths and startup commands."
+msgstr "Installa `Strata Terminal <https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md>`_ sul worker Linux o macOS e prepara un modello in Strata. Usa ``strata models list --installed --output json`` per trovare la configurazione di avvio. Prima di avviare il worker, aggiungi ``strata`` al suo ``PATH`` e imposta ``XINFERENCE_STRATA_PROFILE_DIR`` sul percorso assoluto della directory delle configurazioni. Usa una directory gestita dall’operatore del worker. Una configurazione Strata può specificare percorsi di eseguibili e comandi di avvio."
+
+#: ../../source/models/custom.rst:453
+msgid "Save the registration below as ``strata-model.json``. Use the filename of the run config as ``strata_profile`` and set the size and quantization to match the installed model. Keep ``lazy_load`` disabled in the run config to load the model when Xinference starts the replica."
+msgstr "Salva la registrazione qui sotto come ``strata-model.json``. Usa il nome del file di configurazione come ``strata_profile`` e indica le dimensioni e la quantizzazione del modello installato. Lascia disabilitato ``lazy_load`` nella configurazione per caricare il modello quando Xinference avvia la replica."
+
+#: ../../source/models/custom.rst:473
+msgid "Register and launch it with the Xinference CLI. On GPU workers, select a GPU placement that matches the run config. The Strata run config controls the context window and the engine's own batching settings."
+msgstr "Registra e avvia il modello con la CLI di Xinference. Sui worker con GPU, scegli un’assegnazione GPU coerente con la configurazione di avvio. La configurazione di Strata determina la finestra di contesto e le impostazioni di batching del motore."
+
+#: ../../source/models/custom.rst:482
+msgid "Use the returned model UID with ``/v1/chat/completions``. Both streaming and non-streaming requests are supported. To advertise tool calling or image input, add ``tools`` or ``vision`` to the registration when the Strata model and run config support the capability."
+msgstr "Usa l’UID del modello restituito con ``/v1/chat/completions``. Sono supportate richieste con e senza streaming. Se il modello Strata e la configurazione supportano chiamate a strumenti o immagini in ingresso, dichiara la capacità con ``tools`` o ``vision`` nella registrazione."
+
+#: ../../source/models/custom.rst:487
+msgid "Xinference starts and stops a Strata server on loopback for each replica. Strata manages its model files and KV cache locally. The integration supports one worker per replica. Xavier sharing and prefill/decode disaggregation are unavailable for Strata."
+msgstr "Xinference avvia e arresta un server Strata sull’interfaccia di loopback per ogni replica. Strata gestisce localmente i file del modello e la cache KV. L’integrazione supporta un worker per replica. Strata non supporta la condivisione Xavier né la separazione di prefill e decode."

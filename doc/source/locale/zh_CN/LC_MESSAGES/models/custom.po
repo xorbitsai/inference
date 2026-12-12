@@ -500,3 +500,27 @@ msgstr ""
 "要用 vLLM 运行以 compressed-tensors 方式量化的自定义 PyTorch INT4 检查点，请在对应的 "
 "``model_specs`` 条目中设置 ``\"quantization_method\": \"compressed-tensors\"``。通过"
 " CLI 或 Python 客户端注册模型 JSON 文件。"
+
+#: ../../source/models/custom.rst:443
+msgid "Run a Strata model"
+msgstr "运行 Strata 模型"
+
+#: ../../source/models/custom.rst:445
+msgid "Install the `Strata Terminal <https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md>`_ on the Linux or macOS worker and prepare a model in Strata. Use ``strata models list --installed --output json`` to find its run config. Before starting the worker, put ``strata`` on its ``PATH`` and set ``XINFERENCE_STRATA_PROFILE_DIR`` to the absolute directory containing the run configs. Use a directory managed by the worker operator. A Strata run config can specify executable paths and startup commands."
+msgstr "在 Linux 或 macOS worker 上安装 `Strata Terminal <https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md>`_，并在 Strata 中准备模型。运行 ``strata models list --installed --output json`` 查找运行配置文件。启动 worker 前，确保 ``strata`` 命令在 worker 的 ``PATH`` 中，并将 ``XINFERENCE_STRATA_PROFILE_DIR`` 设置为运行配置所在目录的绝对路径。请使用由 worker 运维人员管理的目录。Strata 运行配置可以指定可执行文件路径和启动命令。"
+
+#: ../../source/models/custom.rst:453
+msgid "Save the registration below as ``strata-model.json``. Use the filename of the run config as ``strata_profile`` and set the size and quantization to match the installed model. Keep ``lazy_load`` disabled in the run config to load the model when Xinference starts the replica."
+msgstr "将下面的注册定义保存为 ``strata-model.json``。将运行配置的文件名填入 ``strata_profile``，并根据已安装的模型填写大小和量化方式。在运行配置中关闭 ``lazy_load``，让 Xinference 在启动副本时加载模型。"
+
+#: ../../source/models/custom.rst:473
+msgid "Register and launch it with the Xinference CLI. On GPU workers, select a GPU placement that matches the run config. The Strata run config controls the context window and the engine's own batching settings."
+msgstr "使用 Xinference CLI 注册并启动模型。在 GPU worker 上，选择与运行配置一致的 GPU 分配。上下文窗口和引擎的批处理设置由 Strata 运行配置控制。"
+
+#: ../../source/models/custom.rst:482
+msgid "Use the returned model UID with ``/v1/chat/completions``. Both streaming and non-streaming requests are supported. To advertise tool calling or image input, add ``tools`` or ``vision`` to the registration when the Strata model and run config support the capability."
+msgstr "用返回的模型 UID 调用 ``/v1/chat/completions``，支持流式和非流式请求。如果 Strata 模型和运行配置支持工具调用或图像输入，可以在注册定义中添加 ``tools`` 或 ``vision`` 来声明相应能力。"
+
+#: ../../source/models/custom.rst:487
+msgid "Xinference starts and stops a Strata server on loopback for each replica. Strata manages its model files and KV cache locally. The integration supports one worker per replica. Xavier sharing and prefill/decode disaggregation are unavailable for Strata."
+msgstr "Xinference 为每个副本在回环接口上启动和停止一个 Strata 服务。Strata 在本地管理模型文件和 KV cache。每个副本使用一个 worker。Strata 不支持 Xavier 共享或 prefill/decode 分离。"

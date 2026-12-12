@@ -4604,6 +4604,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             (cfg.model_engine or model_engine or "").lower()
             for cfg in replica_config or []
         ]
+        if "strata" in (replica_engines or [(model_engine or "").lower()]):
+            if n_worker != 1 or pd_enabled or kwargs.get("enable_xavier"):
+                raise ValueError(
+                    "Strata requires one worker per replica and uses its own KV cache"
+                )
         vllm_pd = pd_enabled and set(replica_engines) == {"vllm"}
         if vllm_pd:
             assert replica_config is not None
