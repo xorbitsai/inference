@@ -28,6 +28,10 @@ The following is a list of built-in audio models in Xinference:
 
    cohere-transcribe-2.0-nano
   
+   confucius4-r2t2
+
+   confucius4-r2t2-gguf
+
    confucius4-tts
 
    cosyvoice-300m

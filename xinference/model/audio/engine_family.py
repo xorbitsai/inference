@@ -189,6 +189,13 @@ def generate_engine_config_by_model_name(model_family: "AudioModelFamilyV2") -> 
                             ),
                         }
                     )
+                projectors = getattr(model_family, "multimodal_projectors", None)
+                if projectors and model_family.quantization:
+                    params = engine_params[0]
+                    params["multimodal_projectors"] = list(projectors)
+                    quantizations = params.setdefault("quantizations", [])
+                    if model_family.quantization not in quantizations:
+                        quantizations.append(model_family.quantization)
                 engines[engine] = engine_params
                 break
     if engines:

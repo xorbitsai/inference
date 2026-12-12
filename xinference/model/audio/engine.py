@@ -32,6 +32,7 @@ from .audio8_tts_sglang import SGLangOmniAudio8TTSModel
 from .breeze_tts import BreezeTTS2Model
 from .cohere_transcribe import FAMILY as COHERE_TRANSCRIBE_FAMILY
 from .cohere_transcribe import TransformersCohereTranscribeModel
+from .confucius4_r2t2 import LlamaR2T2AudioModel, VLLMR2T2AudioModel
 from .dots_tts import DotsTTSEditModel, is_dots_tts_python_supported
 from .engine_family import SUPPORTED_ENGINES, AudioEngineModel
 from .f5tts import F5TTSModel
@@ -942,7 +943,9 @@ def register_builtin_audio_engines() -> None:
         PyTorchMeloTTSAudioModel,
         PyTorchVoxCPMAudioModel,
     ]
+    SUPPORTED_ENGINES["llama.cpp"] = [LlamaR2T2AudioModel]
     SUPPORTED_ENGINES["vLLM"] = [
+        VLLMR2T2AudioModel,
         VLLMQwen3ASRAudioModel,
         VLLMQwen3TTSAudioModel,
         VLLMMossTranscribeDiarizeAudioModel,

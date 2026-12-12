@@ -3289,6 +3289,27 @@ def test_prepare_virtual_env_offline_sglang_engine_dispatch(monkeypatch):
     assert kwargs["engine"] == "sglang"
 
 
+def test_prepare_virtual_env_native_llama_cpp_keeps_python_index(monkeypatch):
+    manager = DummyVirtualEnvManager()
+    settings = VirtualEnvSettings(
+        packages=[
+            'qwen-asr==0.0.6 ; #engine# == "llama.cpp"',
+            'xllamacpp>=0.2.6 ; #engine# == "other"',
+        ],
+        inherit_pip_config=False,
+        index_url="https://pypi.org/simple",
+    )
+    monkeypatch.setattr("xoscar.virtualenv.platform.get_cuda_version", lambda: "13.0")
+    monkeypatch.setattr(WorkerActor, "_is_cuda_device_available", lambda: True)
+    monkeypatch.setattr(
+        "xinference.core.worker.XINFERENCE_VIRTUAL_ENV_OFFLINE_INSTALL", False
+    )
+    WorkerActor._prepare_virtual_env(manager, settings, None, model_engine="llama.cpp")
+    packages, kwargs = manager.calls[0]
+    assert packages == ["qwen-asr==0.0.6"]
+    assert kwargs["index_url"] == settings.index_url
+
+
 def test_prepare_virtual_env_offline_llama_cpp_warns_cpu_fallback(monkeypatch, caplog):
     manager = DummyVirtualEnvManager()
     private_index = "http://xinference-pypiserver:8080/simple"

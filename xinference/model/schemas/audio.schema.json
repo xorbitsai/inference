@@ -41,9 +41,6 @@
           "openmind_hub",
           "csghub"
         ]
-      },
-      "additionalProperties": {
-        "$ref": "#/$defs/source"
       }
     },
     "record": {
@@ -108,7 +105,8 @@
             "transformers",
             "diffusers",
             "SGLang-Omni",
-            "GGML"
+            "GGML",
+            "llama.cpp"
           ]
         },
         "model_format": {
@@ -116,7 +114,8 @@
           "enum": [
             "pytorch",
             "mlx",
-            "gguf"
+            "gguf",
+            "ggufv2"
           ]
         },
         "cache_name": {
@@ -125,6 +124,15 @@
         "quantization": {
           "type": "string",
           "minLength": 1
+        },
+        "multimodal_projectors": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
         },
         "model_file_name": {
           "type": "string",
@@ -146,7 +154,47 @@
         "multilingual",
         "model_src"
       ],
-      "unevaluatedProperties": false
+      "unevaluatedProperties": false,
+      "if": {
+        "properties": {
+          "model_format": {
+            "const": "ggufv2"
+          }
+        },
+        "required": [
+          "model_format"
+        ]
+      },
+      "then": {
+        "properties": {
+          "quantization": false,
+          "cache_name": false,
+          "model_file_name": false,
+          "model_src": {
+            "additionalProperties": {
+              "$ref": "common.schema.json#/$defs/quantizedSource",
+              "properties": {
+                "model_file_name_template": {
+                  "pattern": "^[^/\\\\]+\\{quantization\\}[^/\\\\]*\\.gguf$"
+                }
+              },
+              "required": [
+                "model_file_name_template"
+              ],
+              "unevaluatedProperties": false
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "model_src": {
+            "additionalProperties": {
+              "$ref": "#/$defs/source"
+            }
+          }
+        }
+      }
     }
   }
 }

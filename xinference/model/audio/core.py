@@ -22,6 +22,7 @@ from ..core import CacheableModelSpec, VirtualEnvSettings
 from ..utils import ModelInstanceInfoMixin
 
 if TYPE_CHECKING:
+    from ..cache_manager import CacheManager
     from .ace_step import AceStepModel
     from .audio8_tts import Audio8TTSModel
     from .auk import AukModel
@@ -117,15 +118,22 @@ class AudioModelFamilyV2(CacheableModelSpec, ModelInstanceInfoMixin):
         }
 
     def to_version_info(self):
-        from ..cache_manager import CacheManager
-
-        cache_manager = CacheManager(self)
+        cache_manager = get_audio_cache_manager(self)
 
         return {
             "model_version": self.cache_name or self.model_name,
             "model_file_location": cache_manager.get_cache_dir(),
             "cache_status": cache_manager.get_cache_status(),
         }
+
+
+def get_audio_cache_manager(model_family: AudioModelFamilyV2) -> CacheManager:
+    from ..cache_manager import CacheManager
+    from .confucius4_r2t2_cache import GGUF_MODEL, R2T2GGUFCacheManager
+
+    if model_family.model_name == GGUF_MODEL:
+        return R2T2GGUFCacheManager(model_family)
+    return CacheManager(model_family)
 
 
 def resolve_audio_model_name_and_engine(
@@ -201,8 +209,10 @@ def match_audio(
             ]
             if engine_families:
                 model_families = engine_families
+        # GGUF defaults to the first quantization listed by the selected hub.
         if quantization is not None or any(
-            family.quantization is not None for family in model_families
+            family.quantization is not None and family.model_format != "ggufv2"
+            for family in model_families
         ):
             selected_quantization = (quantization or "none").lower()
             if quantization is None:
@@ -293,13 +303,13 @@ def create_audio_model_instance(
     MLXAudioTTSModel,
     AudioEngineModel,
 ]:
-    from ..cache_manager import CacheManager
     from .ace_step import is_ace_step_python_supported
     from .audio8_tts import Audio8TTSModel
     from .auk import AukModel
     from .breeze_tts import BreezeTTS2Model
     from .chattts import ChatTTSModel
     from .cohere_transcribe import FAMILY as COHERE_TRANSCRIBE_FAMILY
+    from .confucius4_r2t2_cache import GGUF_MODEL, R2T2GGUFCacheManager
     from .confucius4_tts import Confucius4TTSModel
     from .cosyvoice import CosyVoiceModel
     from .dots_tts import DotsTTSEditModel, is_dots_tts_python_supported
@@ -326,6 +336,10 @@ def create_audio_model_instance(
     from .whisper_mlx import WhisperMLXModel
 
     enable_virtual_env = kwargs.pop("enable_virtual_env", None)
+    if enable_virtual_env is None:
+        from ...constants import XINFERENCE_ENABLE_VIRTUAL_ENV
+
+        enable_virtual_env = XINFERENCE_ENABLE_VIRTUAL_ENV
     cache_only = kwargs.pop("_xinference_cache_only", False)
     model_python_executable = kwargs.pop("_xinference_model_python_executable", None)
     model_env = kwargs.pop("_xinference_model_env", None)
@@ -387,6 +401,25 @@ def create_audio_model_instance(
     if model_spec.model_family == "yue2" and model_spec.model_name not in AUDIO_ENGINES:
         raise ValueError("YuE2 requires an NVIDIA CUDA device.")
 
+    if model_spec.model_family == "confucius4_r2t2":
+        from .confucius4_r2t2 import LlamaR2T2AudioModel, VLLMR2T2AudioModel
+
+        engine = model_spec.engine or ""
+        if model_engine is not None and model_engine.lower() != engine.lower():
+            raise ValueError(f"{model_name} requires the {engine} engine.")
+        model_engine = engine
+        candidate = LlamaR2T2AudioModel if engine == "llama.cpp" else VLLMR2T2AudioModel
+        if cache_only:
+            audio_cls = candidate
+        else:
+            if candidate is VLLMR2T2AudioModel:
+                host = candidate.check_host()
+                if isinstance(host, tuple):
+                    raise ValueError(host[1])
+            candidate.check_launch(
+                enable_virtual_env, model_python_executable, model_env
+            )
+
     if cache_only and (model_engine or model_spec.engine or "").lower() == "vllm":
         from .vllm import VLLMQwen3ASRAudioModel
 
@@ -435,10 +468,6 @@ def create_audio_model_instance(
                 model_engine,
             )
         else:
-            if enable_virtual_env is None:
-                from ...constants import XINFERENCE_ENABLE_VIRTUAL_ENV
-
-                enable_virtual_env = XINFERENCE_ENABLE_VIRTUAL_ENV
             if enable_virtual_env:
                 audio_cls = check_engine_by_model_name_and_engine_with_virtual_env(
                     model_engine,
@@ -507,9 +536,10 @@ def create_audio_model_instance(
                 model_spec.is_builtin = False
             TransformersZonos3MiniModel.check_model_trust(model_spec)
 
-    if model_path is None:
-        cache_manager = CacheManager(model_spec)
-        model_path = cache_manager.cache()
+    if model_spec.model_name == GGUF_MODEL:
+        model_path = R2T2GGUFCacheManager(model_spec).cache(model_path, kwargs)
+    elif model_path is None:
+        model_path = get_audio_cache_manager(model_spec).cache()
 
     if audio_cls is not None:
         model_spec = model_spec.copy()

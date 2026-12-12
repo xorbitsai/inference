@@ -154,3 +154,65 @@ Launch Qwen3-TTS CustomVoice with ``vLLM`` for native AsyncOmni batching and str
      -H 'Content-Type: application/json' \
      -d '{"model":"<TTS_UID>","input":"Hello. How can I help?","voice":"ryan","response_format":"pcm","stream":true}' \
      --output speech.pcm
+
+
+Confucius4-R2T2 streaming ASR
+-----------------------------
+
+Both models use the official stable-prefix decoder. GGUF uses ``LlamaNative`` in ``stream_llama`` mode. Launch either model and connect to the WebSocket above. Streaming is enabled by default. Each replica accepts two independent sessions by default and runs one native decode at a time.
+
+.. code-block:: python
+
+   uid = client.launch_model(
+       model_name="Confucius4-R2T2", model_type="audio",
+       model_engine="vLLM", download_hub="modelscope",
+   )
+
+.. code-block:: python
+
+   uid = client.launch_model(
+       model_name="Confucius4-R2T2-GGUF", model_type="audio",
+       model_engine="llama.cpp", model_format="ggufv2",
+       quantization="Q4_K_M", multimodal_projector="Q8_0",
+       download_hub="modelscope",
+   )
+
+Choose ``modelscope`` (revision ``master``) or ``huggingface`` (revision ``main``). For GGUF, ``quantization`` accepts ``f16``, ``Q8_0`` or ``Q4_K_M``. Set ``multimodal_projector`` to ``f16``, ``Q8_0`` or the full projector filename. Both default to ``f16``. Xinference caches each quantization separately and downloads the processor, tokenizer and configuration from the standard model repository unless you supply a local ``processor_path``.
+
+Xinference includes the R2T2 Python code. Both engines use ``qwen-asr==0.0.6``, ``transformers==4.57.6`` and a compatible PyTorch build. Only the vLLM engine requires ``vllm==0.14.0``.
+
+For GGUF, add the directory containing a compatible ``qwen3asr_native`` extension to the worker’s ``PYTHONPATH`` before startup. Keep ``native/`` and ``bin/`` together. To build from source, run the following commands from the Xinference repository root with the model’s Python interpreter, a C++17 compiler and the matching CUDA toolkit.
+
+.. code-block:: bash
+
+   python -m pip install cmake==3.31.10 pybind11==3.0.1
+   git init build-r2t2/llama.cpp
+   git -C build-r2t2/llama.cpp fetch --depth=1 https://github.com/ggml-org/llama.cpp.git \
+     ad6c66839af3c5646fba8c6c2e2087a1e4e38948
+   git -C build-r2t2/llama.cpp checkout --detach FETCH_HEAD
+   cmake -S xinference/thirdparty/confucius4_r2t2 -B build-r2t2 \
+     -DLLAMA_CPP_DIR="$PWD/build-r2t2/llama.cpp" \
+     -Dpybind11_DIR="$(python -m pybind11 --cmakedir)" \
+     -DPython_EXECUTABLE="$(command -v python)" \
+     -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON
+   cmake --build build-r2t2 --target qwen3asr_native -j 4
+   export PYTHONPATH="$PWD/build-r2t2/native${PYTHONPATH:+:$PYTHONPATH}"
+   python -c 'from qwen3asr_native import Qwen3ASRNative'
+
+On NVIDIA GB10 with CUDA 13, add ``-DCMAKE_CUDA_ARCHITECTURES=121-real -DGGML_CUDA_NCCL=OFF`` to the CMake configuration command. For a CPU build, use ``-DGGML_CUDA=OFF`` and launch with ``use_gpu=False``. Rebuild for each Python ABI and target platform.
+
+Set ``parameters`` in ``session.start`` to override the model’s ``realtime_options``. Use ``auto`` for language detection, ``zh``, ``en`` or a supported language name. The decoder combines ``hotwords`` and ``context`` into a prompt.
+
+.. code-block:: json
+
+   {
+     "language": "auto",
+     "hotwords": ["Xinference", "Youdao"],
+     "context": "Speech recognition with Xinference",
+     "chunk_size_ms": 160,
+     "unfixed_token_num": 1
+   }
+
+Set ``chunk_size_ms`` to 80–2000 ms (default 160) or use ``chunk_size_sec``. The first chunk includes 160 ms of extra audio. Keep ``unfixed_token_num=1`` for quality or set it to ``0`` for lower latency.
+
+Each ``output`` contains the cumulative confirmed fragments in ``data.sentences`` and only the tentative suffix in ``data.partial``. Replace the previous snapshot on each update. Send ``input.end`` to flush the remaining audio and read the complete ``data.text`` once when ``data.is_final`` is true.

@@ -1,0 +1,52 @@
+# Confucius4-R2T2 translations for Xinference.
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version:  Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-12 09:08+0800\n"
+"PO-Revision-Date: 2026-12-12 09:09+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language: es\n"
+"Language-Team: es\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.19.0\n"
+
+#: ../../source/models/builtin/audio/confucius4-r2t2.rst:5
+msgid "Confucius4-R2T2"
+msgstr "Confucius4-R2T2"
+
+#: ../../source/models/builtin/audio/confucius4-r2t2.rst:7
+msgid "**Model Name:** Confucius4-R2T2"
+msgstr "**Nombre del modelo:** Confucius4-R2T2"
+
+#: ../../source/models/builtin/audio/confucius4-r2t2.rst:8
+msgid "**Model Family:** confucius4_r2t2"
+msgstr "**Familia de modelos:** confucius4_r2t2"
+
+#: ../../source/models/builtin/audio/confucius4-r2t2.rst:9
+msgid "**Abilities:** ['audio2text', 'audio2text_streaming_only']"
+msgstr "**Capacidades:** ['audio2text', 'audio2text_streaming_only']"
+
+#: ../../source/models/builtin/audio/confucius4-r2t2.rst:10
+msgid "**Multilingual:** True"
+msgstr "**Multilingüe:** Sí"
+
+#: ../../source/models/builtin/audio/confucius4-r2t2.rst:13
+msgid "Specifications"
+msgstr "Especificaciones"
+
+#: ../../source/models/builtin/audio/confucius4-r2t2.rst:15
+msgid "**Model ID:** netease-youdao/Confucius4-R2T2"
+msgstr "**ID del modelo:** netease-youdao/Confucius4-R2T2"
+
+#: ../../source/models/builtin/audio/confucius4-r2t2.rst:19
+msgid "Requires Linux with an NVIDIA CUDA GPU (uses the ``vLLM`` engine)."
+msgstr "Requiere Linux con una GPU NVIDIA CUDA (usa el motor ``vLLM``)."
+
+#: ../../source/models/builtin/audio/confucius4-r2t2.rst:21
+msgid "Execute the following command to launch the model::"
+msgstr "Ejecute el siguiente comando para iniciar el modelo::"

@@ -534,21 +534,15 @@ def main():
             model_name, {**model, 'engine_specs': []}
         )
 
-        # Process model_src for template compatibility while retaining one
-        # specification per engine under the canonical model name.
-        model_src = _extract_primary_model_src(model)
-        model_id = None
-        if model_src:
-            if 'huggingface' in model_src:
-                model_id = model_src['huggingface']['model_id']
-            elif 'modelscope' in model_src:
-                model_id = model_src['modelscope']['model_id']
-        rendered_model['engine_specs'].append(
+        model_src = _extract_primary_model_src(model) or {}
+        source = model_src.get('huggingface') or model_src.get('modelscope') or {}
+        rendered_model['engine_specs'].extend(
             {
                 'engine': model.get('engine'),
-                'quantization': model.get('quantization'),
-                'model_id': model_id,
+                'quantization': quantization,
+                'model_id': source.get('model_id'),
             }
+            for quantization in source.get('quantizations', [model.get('quantization')])
         )
 
     sorted_models = sorted(models_by_name.values(), key=lambda x: x['model_name'].lower())
