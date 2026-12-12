@@ -257,6 +257,7 @@ def test_load_requires_streaming_tokenizer_and_resampler(tmp_path, monkeypatch):
     model.from_pretrained.return_value.eval.assert_called_once_with()
     task = owner.get_realtime_capabilities()["tasks"]["audio.transcription"]
     assert task["partial_results"] and task["input_formats"] == [PCM_FORMAT]
+    assert task["streaming_only"] is True
 
 
 def test_streaming_only():

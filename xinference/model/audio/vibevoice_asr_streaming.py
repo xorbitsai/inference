@@ -106,6 +106,7 @@ class VibeVoiceASRStreamingModel:
                     "output_modalities": ["text"],
                     "input_formats": [PCM_FORMAT.copy()],
                     "partial_results": True,
+                    "streaming_only": True,
                     "execution_mode": "streaming",
                 }
             },

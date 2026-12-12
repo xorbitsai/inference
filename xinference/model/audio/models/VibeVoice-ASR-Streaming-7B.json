@@ -5,7 +5,8 @@
     "model_family": "vibevoice_asr_streaming",
     "model_description": "Microsoft's 7B streaming speech recognition model supports real-time transcription in 10 languages with speaker labels and custom hotwords over WebSocket.",
     "model_ability": [
-      "audio2text"
+      "audio2text",
+      "audio2text_streaming_only"
     ],
     "multilingual": true,
     "model_lang": [

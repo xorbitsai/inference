@@ -469,7 +469,6 @@ def create_audio_model_instance(
         model_spec.is_builtin = False
 
     if model_spec.model_family == "moss_transcribe_diarize":
-        from .engine import MossTranscribeDiarizeAudioEngine
         from .moss_transcribe_diarize import MossTranscribeDiarizeModel
 
         if not cache_only:
@@ -482,11 +481,11 @@ def create_audio_model_instance(
             model_spec = model_spec.copy()
             model_spec.is_builtin = False
         MossTranscribeDiarizeModel.check_model_trust(model_spec)
-        if (
-            not cache_only
-            and audio_cls is not None
-            and issubclass(audio_cls, MossTranscribeDiarizeAudioEngine)
-        ):
+
+    if not cache_only and audio_cls is not None:
+        from .engine import _VersionedAudioEngine
+
+        if issubclass(audio_cls, _VersionedAudioEngine):
             audio_cls.check_launch(
                 bool(enable_virtual_env), model_python_executable, model_env
             )

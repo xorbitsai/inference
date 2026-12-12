@@ -29,6 +29,7 @@ import { useI18n, type TFunc } from '@/contexts/i18n-context';
 import { copyToClipboard, getApiUrl } from '@/lib/utils';
 
 import { CAPABILITY_CONFIGS } from '../capability-config';
+import { RealtimeTranscription } from './realtime-transcription';
 export { getDefaultModelAbility as getTryApiAbility } from '../utils';
 
 interface TryApiDrawerProps {
@@ -551,7 +552,9 @@ export function TryApiDrawer({
           </Button>
         </SheetHeader>
         <div className="flex-1 overflow-y-auto p-4 sm:p-6">
-          {codeExample ? (
+          {ability === ModelAbility.Audio2textStreamingOnly ? (
+            <RealtimeTranscription modelUid={modelUid} />
+          ) : codeExample ? (
             <Tabs value={language} onValueChange={(value) => setLanguage(value as typeof language)}>
               <TabsList className="grid h-11 w-full grid-cols-5 rounded-xl p-1">
                 {CODE_LANGUAGE_OPTIONS.map((item) => (

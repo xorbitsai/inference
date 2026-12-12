@@ -6,7 +6,7 @@ VibeVoice-ASR-Streaming-7B
 
 - **Model Name:** VibeVoice-ASR-Streaming-7B
 - **Model Family:** vibevoice_asr_streaming
-- **Abilities:** ['audio2text']
+- **Abilities:** ['audio2text', 'audio2text_streaming_only']
 - **Multilingual:** True
 
 Specifications

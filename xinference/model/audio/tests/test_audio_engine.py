@@ -576,11 +576,12 @@ def test_vibevoice_asr_streaming_engine_sources(size, hub, revision):
     name = f"VibeVoice-ASR-Streaming-{size}"
     assert list(AUDIO_ENGINES[name]) == ["PyTorch"]
     model = create_audio_model_instance(
-        "uid", name, model_path="/fake/path", download_hub=hub
+        "uid", name, model_path="/fake/path", download_hub=hub, enable_virtual_env=True
     )
     assert isinstance(model, PyTorchVibeVoiceASRStreamingAudioModel)
-    assert model.model_ability == ["audio2text"]
+    assert model.model_ability == ["audio2text", "audio2text_streaming_only"]
     spec = model.model_family
+    assert spec.to_description()["model_ability"] == model.model_ability
     assert spec.model_hub == hub
     assert spec.model_id == f"microsoft/{name}"
     assert spec.model_revision == revision
@@ -596,6 +597,98 @@ def test_vibevoice_asr_streaming_engine_sources(size, hub, revision):
         "#system_numpy#",
     }
     assert set(model.required_libs) == {"torch", "transformers", "accelerate", "soxr"}
+
+
+@pytest.mark.parametrize("size", ["1.5B", "7B"])
+@pytest.mark.parametrize(
+    "version,has_tokenizer,reason",
+    [
+        ("4.57.6", True, None),
+        ("4.57.6", False, "tokenization_qwen2_fast"),
+        ("5.5.0", False, "requires transformers"),
+        ("4.50.0", True, "requires transformers"),
+    ],
+)
+def test_vibevoice_asr_streaming_shared_runtime(
+    tmp_path, size, version, has_tokenizer, reason
+):
+    name = f"VibeVoice-ASR-Streaming-{size}"
+    if has_tokenizer:
+        tokenizer = tmp_path / "models/qwen2/tokenization_qwen2_fast.py"
+        tokenizer.parent.mkdir(parents=True)
+        tokenizer.touch()
+    spec = SimpleNamespace(origin=str(tmp_path / "__init__.py"))
+    with (
+        patch("importlib.util.find_spec", return_value=spec),
+        patch("importlib.metadata.version", return_value=version),
+        patch.object(CacheManager, "cache", return_value="/fake/path") as cache,
+    ):
+        params = get_engine_params_by_name("audio", name, enable_virtual_env=False)
+        if reason is not None:
+            assert reason in params["PyTorch"]
+            with pytest.raises(ValueError, match=reason):
+                create_audio_model_instance("uid", name, enable_virtual_env=False)
+            cache.assert_not_called()
+
+            managed = get_engine_params_by_name_with_virtual_env(
+                "audio", name, enable_virtual_env=True
+            )
+            assert managed["PyTorch"][0]["virtualenv_required"] is True
+            assert reason in managed["PyTorch"][0]["virtualenv_reason"]
+            return
+
+        assert params["PyTorch"][0]["model_name"] == name
+        model = create_audio_model_instance("uid", name, enable_virtual_env=False)
+        assert isinstance(model, PyTorchVibeVoiceASRStreamingAudioModel)
+        cache.assert_called_once_with()
+
+
+@pytest.mark.parametrize("managed,cache_only", [(True, False), (False, True)])
+def test_vibevoice_asr_streaming_skips_worker_libs(managed, cache_only):
+    with (
+        patch.object(PyTorchVibeVoiceASRStreamingAudioModel, "check_lib") as check,
+        patch.object(CacheManager, "cache", return_value="/fake/path") as cache,
+    ):
+        create_audio_model_instance(
+            "uid",
+            "VibeVoice-ASR-Streaming-1.5B",
+            enable_virtual_env=managed,
+            _xinference_cache_only=cache_only,
+        )
+    check.assert_not_called()
+    cache.assert_called_once_with()
+
+
+@pytest.mark.parametrize("version,compatible", [("5.5.0", False), ("4.57.6", True)])
+def test_vibevoice_asr_streaming_checks_selected_python(tmp_path, version, compatible):
+    # The selected interpreter can have a different runtime from the worker.
+    root = tmp_path / "transformers"
+    (root / "models/qwen2").mkdir(parents=True)
+    (root / "__init__.py").write_text("raise AssertionError('unexpected import')")
+    (root / "models/qwen2/tokenization_qwen2_fast.py").touch()
+    dist = tmp_path / f"transformers-{version}.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_text(f"Name: transformers\nVersion: {version}\n")
+    for module in ("torch", "soxr", "accelerate"):
+        (tmp_path / f"{module}.py").touch()
+    with (
+        patch.object(PyTorchVibeVoiceASRStreamingAudioModel, "check_lib") as check,
+        patch.object(CacheManager, "cache", return_value="/fake/path") as cache,
+        (
+            nullcontext()
+            if compatible
+            else pytest.raises(ValueError, match="requires transformers")
+        ),
+    ):
+        create_audio_model_instance(
+            "uid",
+            "VibeVoice-ASR-Streaming-7B",
+            enable_virtual_env=False,
+            _xinference_model_python_executable=sys.executable,
+            _xinference_model_env={"PYTHONPATH": str(tmp_path)},
+        )
+    check.assert_not_called()
+    assert cache.call_count == int(compatible)
 
 
 def test_vibevoice_asr_streaming_virtualenv_discovery():

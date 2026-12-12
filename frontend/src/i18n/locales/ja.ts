@@ -631,6 +631,7 @@ const ja = {
     docanalyzeDescription:
       'PDF または画像からテキスト、表、数式、文書構造を抽出し、構造化 JSON で返します。',
     audio2text: '音声からテキスト',
+    audio2text_streaming_only: 'ストリーミング文字起こし専用',
     speaker_embedding: '話者埋め込み',
     text2audio: 'テキストから音声',
     text2music: '音楽生成',
@@ -1050,6 +1051,11 @@ const ja = {
       save: '保存',
       apiExamplesDescription: '選択したモデル機能の API リクエスト例。',
       getApiKey: 'API キーを取得',
+      realtimeConnect:
+        'WebSocket で接続し、次の JSON メッセージを送信します。認証が有効な場合は、接続時に Authorization ヘッダーに Bearer トークンを指定してください。',
+      realtimeAudio:
+        'session.started を受信したら、WAV ヘッダーなしの 16 kHz モノラル PCM16（リトルエンディアン）音声をバイナリで順次送信します。最後に {"event":"input.end"} を送信すると、文字起こしの最終結果が返されます。',
+      copyWebSocketUrl: 'WebSocket URL をコピー',
       noApiExample: 'このモデル機能で利用できる API 例はありません。',
       decision: {
         stateFormat: '入力形式',
