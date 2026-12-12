@@ -62,6 +62,7 @@ from .utils import (
     _find_stop_sequence,
     _get_completion,
     _get_token_from_logits,
+    _hold_stop_prefix,
     get_max_src_len,
 )
 
@@ -1366,6 +1367,8 @@ class ChunkedPrefillEngine:
                 if req.last_output_length == 0:
                     req.completion.append("<bos_stream>")
                 output = output.strip("\ufffd")
+                if stop_str and not req.stopped:
+                    output = _hold_stop_prefix(output, stop_str)
                 output = output[req.last_output_length :]
                 req.last_output_length += len(output)
                 req.outputs.append(output)

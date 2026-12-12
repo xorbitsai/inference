@@ -16,7 +16,7 @@
 import logging
 import os
 import time
-from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple, Union
 
 import torch
 from transformers.cache_utils import DynamicCache
@@ -175,6 +175,22 @@ def _find_stop_sequence(text: str, stop_strings: List[str]) -> Optional[str]:
     """Return the earliest stop string present in decoded output."""
     matches = [(text.find(stop), stop) for stop in stop_strings if text.find(stop) >= 0]
     return min(matches)[1] if matches else None
+
+
+def _hold_stop_prefix(text: str, stop_strings: Union[str, List[str]]) -> str:
+    """Drop the end of streamed text that could still grow into a stop string.
+
+    The held characters are sent with a later chunk once the next tokens show
+    they are not a stop string, or dropped with the stop string itself.
+    """
+    stops = [stop_strings] if isinstance(stop_strings, str) else stop_strings
+    held = 0
+    for stop in stops:
+        for size in range(min(len(stop) - 1, len(text)), held, -1):
+            if text.endswith(stop[:size]):
+                held = size
+                break
+    return text[: len(text) - held]
 
 
 class _IncrementalDecoder:
@@ -552,6 +568,8 @@ def _batch_inference_one_step_internal(
 
                     # this special character is mainly for qwen
                     output = output.strip("�")
+                    if stop_str and not r.stopped:
+                        output = _hold_stop_prefix(output, stop_str)
                     output = output[r.last_output_length :]
                     r.last_output_length += len(output)
                     r.outputs.append(output)

@@ -1219,6 +1219,33 @@ async def test_stop_string_at_max_tokens_parity(monkeypatch, tmp_path):
     await chunked.stop_scheduler()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enable_chunked_prefill", [False, True])
+async def test_stream_does_not_send_partial_stop_string(
+    monkeypatch, tmp_path, enable_chunked_prefill
+):
+    """A stop string that spans tokens must not leak its start into the
+    stream before the later tokens complete it."""
+    torch.manual_seed(63)
+    model = _make_model(
+        monkeypatch,
+        tmp_path,
+        _config(enable_chunked_prefill=enable_chunked_prefill),
+    )
+    prompt = "partial stop prompt"
+    config = {"max_tokens": 6, "temperature": 0.0, "stream_interval": 1}
+    text = (await _chat(model, prompt, config))["choices"][0]["message"]["content"]
+    # The word tokenizer decodes one number per token, so the last two words
+    # come from two tokens.
+    words = text.split(" ")
+    stop_str = " ".join(words[-2:])
+    assert text.find(stop_str) == len(text) - len(stop_str), text
+
+    stream = await _stream_text_and_reason(model, prompt, dict(config, stop=[stop_str]))
+    assert stream == (text[: -len(stop_str)], "stop")
+    await model.stop_scheduler()
+
+
 def test_qwen2_vl_chunked_prompt_keeps_template_kwargs():
     """The chunked tokenizer hook must forward per-request chat template kwargs
     (e.g. enable_thinking) to the processor, like direct chat does."""
