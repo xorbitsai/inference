@@ -126,11 +126,18 @@ class Hunyuan3DShapeCacheManager(CacheManager):
             return False
         return True
 
-    def _link_snapshot(self, download_dir: str, cache_dir: str) -> None:
+    def _link_snapshot(
+        self, download_dir: str, cache_dir: str, ignore_patterns=None
+    ) -> None:
         from ..utils import create_symlink
 
         patterns = (self._model_family.cache_config or {}).get("allow_patterns")
-        create_symlink(download_dir, cache_dir, allow_patterns=patterns)
+        create_symlink(
+            download_dir,
+            cache_dir,
+            allow_patterns=patterns,
+            ignore_patterns=ignore_patterns,
+        )
 
     def cache(self) -> str:
         path = super().cache()

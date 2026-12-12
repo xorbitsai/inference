@@ -101,7 +101,9 @@ class ImageCacheManager(CacheManager):
             )
         )
 
-    def _link_snapshot(self, download_dir: str, cache_dir: str) -> None:
+    def _link_snapshot(
+        self, download_dir: str, cache_dir: str, ignore_patterns=None
+    ) -> None:
         from ..utils import create_symlink, symlink_local_file
         from .minimax_h3 import MINIMAX_H3_IMAGE_NAME
 
@@ -110,7 +112,9 @@ class ImageCacheManager(CacheManager):
                 patterns = (self._model_family.cache_config or {}).get("allow_patterns")
                 create_symlink(download_dir, cache_dir, allow_patterns=patterns)
             else:
-                super()._link_snapshot(download_dir, cache_dir)
+                super()._link_snapshot(
+                    download_dir, cache_dir, ignore_patterns=ignore_patterns
+                )
             return
 
         # Hub download filters do not remove files already in a shared snapshot.
