@@ -63,9 +63,9 @@ class CanonicalFragments:
             if entry is not None and entry["topology"] != tuple(topology):
                 raise ValueError("Xavier fragment writer changed topology")
             if entry is None:
-                if used + page_bytes > capacity:
-                    result.extend([False] * (len(keys) - index))
-                    break
+                while used + page_bytes > capacity:
+                    _, evicted = pending.popitem(last=False)
+                    used -= evicted["reserved"]
                 entry = {
                     "topology": tuple(topology),
                     "parts": {},
@@ -119,14 +119,15 @@ class CanonicalFragments:
             values = np.frombuffer(raw, dtype="<u2").reshape(
                 len(layers), 2, model.block_size, count, model.head_dim
             )
-            for local, layer in enumerate(layers):
-                for offset, head in enumerate(range(start, start + count)):
-                    if covered[layer, head] and not np.array_equal(
-                        data[layer, :, :, head], values[local, :, :, offset]
-                    ):
-                        raise ValueError("Replicated Xavier KV heads disagree")
-                    data[layer, :, :, head] = values[local, :, :, offset]
-                    covered[layer, head] = True
+            overlap = covered[layers, start : start + count]
+            previous = data[layers, :, :, start : start + count]
+            if overlap.any() and not np.array_equal(
+                np.moveaxis(previous, 3, 1)[overlap],
+                np.moveaxis(values, 3, 1)[overlap],
+            ):
+                raise ValueError("Replicated Xavier KV heads disagree")
+            data[layers, :, :, start : start + count] = values
+            covered[layers, start : start + count] = True
         if not covered.all():
             raise ValueError("Xavier fragments do not cover the complete model page")
         return data.tobytes()

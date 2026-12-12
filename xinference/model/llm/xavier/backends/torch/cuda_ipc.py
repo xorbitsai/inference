@@ -56,7 +56,7 @@ def import_caches(descriptors, device):
     try:
         for name, descriptor in descriptors.items():
             raw, shape = descriptor["handle"], descriptor["shape"]
-            dtype = _DTYPES.get(descriptor.get("dtype", "bfloat16"))
+            dtype = _DTYPES.get(descriptor["dtype"])
             offset = descriptor["offset"]
             if (
                 type(raw) is not bytes
@@ -68,8 +68,8 @@ def import_caches(descriptors, device):
                 or offset < 0
             ):
                 raise ValueError("Invalid engine CUDA IPC descriptor")
-            nbytes = math.prod(shape) * torch.empty((), dtype=dtype).element_size()
-            if offset + nbytes > descriptor.get("allocation_bytes", offset + nbytes):
+            nbytes = math.prod(shape) * dtype.itemsize
+            if offset + nbytes > descriptor["allocation_bytes"]:
                 raise ValueError("Engine CUDA IPC view exceeds its allocation")
             pointer = opened.get(raw)
             if pointer is None:

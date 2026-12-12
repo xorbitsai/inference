@@ -77,7 +77,7 @@ def test_fragment_arena_is_bounded_and_expired_incomplete_writers_drain(monkeypa
     result = cache.put_fragment(
         c.fingerprint, "stalled", (2, 1), 0, coverage, keys, [page] * len(keys)
     )
-    assert not all(result)
+    assert all(result)
     assert (
         sum(entry["reserved"] for entry in cache._canonical_fragments.values()) <= 2048
     )
@@ -86,6 +86,26 @@ def test_fragment_arena_is_bounded_and_expired_incomplete_writers_drain(monkeypa
     monkeypatch.setattr(fragments.time, "monotonic", lambda: original + 31)
     cache.put_fragment(c.fingerprint, "fresh", (2, 1), 0, coverage, keys[:1], [page])
     assert list(cache._canonical_fragments) == [("fresh", keys[0])]
+
+
+def test_skewed_ranks_cannot_block_another_writer_until_expiry():
+    c, plan = model(), ParallelKV(2, 2)
+    raw = contents(c)
+    cache = XavierBytesCacheActor(len(raw) * 2)
+    cache.configure(c.to_dict())
+    keys = ["a" * 64, "b" * 64]
+    coverage, page = packet(plan, c, 0, raw)
+    cache.put_fragment(c.fingerprint, "ahead", (2, 2), 0, coverage, keys, [page, page])
+    assert list(cache._canonical_fragments) == [("ahead", keys[1])]
+    # Another request can publish without waiting thirty seconds for the
+    # abandoned tail. Its ranks arrive out of order, with a retried first rank.
+    for shard in (1, 3, 2, 0):
+        coverage, page = packet(plan, c, shard, raw)
+        cache.put_fragment(
+            c.fingerprint, "fresh", (2, 2), shard, coverage, keys[:1], [page]
+        )
+    assert cache.get(c.fingerprint, keys[:1]) == [raw]
+    assert not cache._canonical_fragments
 
 
 def test_complete_suffix_cannot_publish_without_its_causal_head():

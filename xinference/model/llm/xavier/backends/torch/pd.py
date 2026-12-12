@@ -163,8 +163,10 @@ class CrossEngineGPUActor(xo.StatelessActor):
                 await self.abort(room)
             await self.transfer.close()
         finally:
-            self._close_ipc_imports()
-            self._gc_freeze.close()
+            try:
+                self._close_ipc_imports()
+            finally:
+                self._gc_freeze.close()
 
     def _close_ipc_imports(self):
         pointers, self._ipc_pointers = self._ipc_pointers, []

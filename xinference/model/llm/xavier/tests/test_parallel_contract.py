@@ -97,6 +97,50 @@ def test_single_rank_wire_identity_stays_compatible():
     assert plan.replica_rank(2, 0) == 2
 
 
+@pytest.mark.parametrize("failure", ["duplicate", "prompt", "partial", "expired"])
+def test_failed_parallel_prepare_preserves_the_first_role(monkeypatch, failure):
+    directory, model, plan = prepared()
+    args = (12345, plan.namespace(model), "prompt")
+    directory.prepare_parallel(*args, "prefill", 1, (2, 2), prompt_tokens=65)
+    states = dict(directory.rooms)
+    for key in states:
+        directory.publish_source(key, {"ticket": str(key)})
+    if failure in ("partial", "expired"):
+        prepare = directory.prepare
+
+        def fail_after_prepare(room, *args):
+            prepare(room, *args)
+            if room == plan.room(12345, 2):
+                if failure == "expired":
+                    directory._drop(room)
+                raise RuntimeError("injected registration failure")
+
+        monkeypatch.setattr(directory, "prepare", fail_after_prepare)
+    with pytest.raises((ValueError, RuntimeError)):
+        directory.prepare_parallel(
+            12345,
+            plan.namespace(model),
+            "wrong" if failure == "prompt" else "prompt",
+            "prefill" if failure == "duplicate" else "decode",
+            2,
+            (2, 2),
+            prompt_tokens=65,
+        )
+    for shard in range(4):
+        key = plan.room(12345, shard)
+        state = states[key]
+        if failure == "expired" and shard == 2:
+            assert key not in directory.rooms
+            continue
+        assert directory.rooms[key] is state
+        assert state["roles"] == ["prefill"]
+        assert state["ranks"] == {"prefill": plan.replica_rank(1, shard)}
+        assert state["source"] == {"ticket": str(key)}
+        assert state["source_ready"].is_set() and not state["complete_ready"].is_set()
+    expected = set(states) - ({plan.room(12345, 2)} if failure == "expired" else set())
+    assert directory.parallel_requests[12345]["active"] == expected
+
+
 @pytest.mark.asyncio
 async def test_distributed_request_binding_is_validated_and_released_with_all_ranks():
     import struct

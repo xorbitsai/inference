@@ -3,6 +3,7 @@
 # CI: linux
 import ctypes
 import sys
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -79,3 +80,42 @@ def test_close_attempts_every_allocation_before_reporting_failure(runtime):
     with pytest.raises(RuntimeError, match="close engine"):
         cuda_ipc.close_imports([1024, 2048])
     assert runtime.cudaIpcCloseMemHandle.call_count == 2
+
+
+@pytest.mark.parametrize("offset,allocation", [(4, 16), (12, 16)])
+def test_export_uses_allocation_base_and_checks_view_bounds(
+    runtime, monkeypatch, offset, allocation
+):
+    driver = SimpleNamespace(
+        cuMemGetAddressRange=Mock(return_value=(0, 1024, allocation))
+    )
+    runtime.cudaIpcGetMemHandle = Mock(return_value=(0, runtime.cudaIpcMemHandle_t()))
+    monkeypatch.setitem(
+        sys.modules, "cuda.bindings", SimpleNamespace(runtime=runtime, driver=driver)
+    )
+    monkeypatch.setattr(torch.cuda, "device", lambda device: nullcontext())
+    cache = SimpleNamespace(
+        dtype=torch.bfloat16,
+        device="cuda:1",
+        is_cuda=True,
+        is_contiguous=lambda: True,
+        data_ptr=lambda: 1024 + offset,
+        numel=lambda: 4,
+        element_size=lambda: 2,
+        shape=(2, 2),
+    )
+    if offset + 8 > allocation:
+        with pytest.raises(ValueError, match="exceeds"):
+            cuda_ipc.export_caches({"layer": cache})
+        runtime.cudaIpcGetMemHandle.assert_not_called()
+    else:
+        assert cuda_ipc.export_caches({"layer": cache}) == {
+            "layer": dict(
+                handle=bytes(64),
+                offset=offset,
+                shape=(2, 2),
+                dtype="bfloat16",
+                allocation_bytes=allocation,
+            )
+        }
+        runtime.cudaIpcGetMemHandle.assert_called_once_with(1024)

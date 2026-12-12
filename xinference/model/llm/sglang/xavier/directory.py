@@ -160,6 +160,15 @@ class XavierPDDirectory(xo.StatelessActor):
         ):
             raise ValueError("Xavier parallel replica has not registered every rank")
         rooms = [plan.room(room, shard) for shard in range(plan.size)]
+        previous = {
+            key: (
+                state,
+                {**state, "roles": list(state["roles"]), "ranks": dict(state["ranks"])},
+            )
+            for key in rooms
+            if (state := self.rooms.get(key)) is not None
+        }
+        parent = self.parallel_requests.get(room)
         self.parallel_requests.setdefault(
             room, {"active": set(rooms), "done": set(), "counted": False}
         )
@@ -177,8 +186,16 @@ class XavierPDDirectory(xo.StatelessActor):
                 self.rooms[fragment_room]["parallel_parent"] = room
         except BaseException:
             for fragment_room in rooms:
-                self._drop(fragment_room)
-            self.parallel_requests.pop(room, None)
+                old = previous.get(fragment_room)
+                current = self.rooms.get(fragment_room)
+                if old is not None and current is old[0]:
+                    current.clear()
+                    current.update(old[1])
+                else:
+                    # New rooms were not published; do not wake existing peers.
+                    self.rooms.pop(fragment_room, None)
+            if parent is None:
+                self.parallel_requests.pop(room, None)
             raise
 
     async def parallel_control(self, method, room, topology, *args):
