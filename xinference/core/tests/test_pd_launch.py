@@ -4,6 +4,7 @@
 import asyncio
 from copy import deepcopy
 from unittest.mock import AsyncMock, MagicMock
+from uuid import UUID
 
 import pytest
 
@@ -1953,11 +1954,16 @@ async def test_pd_history_attaches_only_to_prefill_and_cleans_up(
         else workers[1].address if decode != "MLX" else supervisor.address
     )
     p, d = [w.launch_builtin_model.call_args.kwargs for w in workers]
+    writer = p["_xavier_cache_config"]["prefix_cache"]["writer"]
+    assert writer.startswith("pd-1-")
+    suffix = writer.removeprefix("pd-1-")
+    assert UUID(suffix).hex == suffix
     assert p["_xavier_cache_config"]["prefix_cache"] == dict(
         address=proxy.address,
         uid="xavier-history-proxy-pd-1",
         capacity_bytes=8192,
         shared_prefix=True,
+        writer=writer,
         write_behind=True,
         read_timeout=30.0,
     )

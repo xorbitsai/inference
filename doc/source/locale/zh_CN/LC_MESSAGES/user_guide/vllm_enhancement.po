@@ -463,18 +463,16 @@ msgstr ""
 "普通副本可以在 vLLM、SGLang、TRT-LLM 和 MLX 之间共享缓存前缀。每个副本仍处理完整请求：SGLang 上的后续请求可以复用 "
 "vLLM 计算的前缀，反向也可以。启用 Xavier 并为各副本选择引擎，无需设置 prefill/decode 角色。"
 
-#: user_guide/vllm_enhancement.rst
+#: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
 "All replicas must use identical local checkpoint and tokenizer files, "
 "effective context limits and unquantized full-attention models. "
 "vLLM/SGLang/MLX combinations support FP16 Qwen2, Qwen3 and Llama text "
 "models. A topology containing TRT-LLM requires BF16 dense Qwen3 on every "
-"replica. Use one worker and one device per replica; existing engine version "
-"requirements apply."
+"replica."
 msgstr ""
 "所有副本必须使用相同的本地权重和分词器文件、有效上下文限制，以及未量化的全注意力模型。vLLM/SGLang/MLX 组合支持 FP16 "
-"Qwen2、Qwen3 和 Llama 文本模型。包含 TRT-LLM 时，所有副本都必须使用 BF16 稠密 Qwen3。每个副本使用一个 "
-"Worker 和一个设备；各引擎现有的版本要求仍然适用。"
+"Qwen2、Qwen3 和 Llama 文本模型。包含 TRT-LLM 时，所有副本都必须使用 BF16 稠密 Qwen3。"
 
 #: user_guide/vllm_enhancement.rst
 msgid ""
@@ -502,17 +500,17 @@ msgstr ""
 "MiB，不包含模型权重、引擎缓存和传输中的副本。未满页的尾部和最后一个提示 token 在本地计算。缓存未命中、淘汰或存储不可用时回退到本地 "
 "prefill。不兼容的模型在共享前即配置失败。"
 
-#: user_guide/vllm_enhancement.rst
+#: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
 "This mode uses the native backend. LMCache/Mooncake storage and retained GPU"
-" history are not supported for cross-engine sharing. Quantization, sharded "
-"KV, LoRA, speculation, multimodal input and hybrid attention remain "
-"unsupported. TRT-LLM retains its existing ``cache_salt`` restriction; vLLM, "
-"SGLang and MLX preserve request-scoped isolation."
+" history are not supported for cross-engine sharing. Quantization, LoRA, "
+"speculation, multimodal input and hybrid attention remain unsupported. TRT-"
+"LLM retains its existing ``cache_salt`` restriction; vLLM, SGLang and MLX "
+"preserve request-scoped isolation."
 msgstr ""
-"此模式使用 native 后端。跨引擎共享暂不支持 LMCache/Mooncake 存储和保留的 GPU 历史缓存。量化、分片 "
-"KV、LoRA、推测解码、多模态输入和混合注意力仍不受支持。TRT-LLM 保留现有的 ``cache_salt`` 限制；vLLM、SGLang 和 "
-"MLX 保持请求级隔离。"
+"此模式使用 native 后端。跨引擎共享暂不支持 LMCache/Mooncake 存储和保留的 GPU "
+"历史缓存。量化、LoRA、推测解码、多模态输入和混合注意力仍不受支持。TRT-LLM 保留现有的 ``cache_salt`` "
+"限制；vLLM、SGLang 和 MLX 保持请求级隔离。"
 
 #: user_guide/vllm_enhancement.rst
 msgid "Measure repeated-prefix TTFT against local prefill on the receiving engine. CPU copies and network transfer can exceed prefill cost for short prefixes. Use cached-token usage to confirm reuse on every engine. The ``imported_pages`` counter reports completed imports only for vLLM and TRT-LLM receivers; SGLang and MLX receivers use cached-token usage instead. Response correctness alone does not prove a cache hit."

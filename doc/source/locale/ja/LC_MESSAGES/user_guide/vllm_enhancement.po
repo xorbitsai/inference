@@ -484,18 +484,17 @@ msgstr ""
 "が計算したプレフィックスを再利用でき、その逆も可能です。Xavier を有効にして各レプリカのエンジンを選択します。prefill/decode "
 "ロールは不要です。"
 
-#: user_guide/vllm_enhancement.rst
+#: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
 "All replicas must use identical local checkpoint and tokenizer files, "
 "effective context limits and unquantized full-attention models. "
 "vLLM/SGLang/MLX combinations support FP16 Qwen2, Qwen3 and Llama text "
 "models. A topology containing TRT-LLM requires BF16 dense Qwen3 on every "
-"replica. Use one worker and one device per replica; existing engine version "
-"requirements apply."
+"replica."
 msgstr ""
 "全レプリカで同じローカル重みとトークナイザーファイル、有効なコンテキスト上限、非量子化の全注意モデルを使用してください。vLLM/SGLang/MLX "
 "の組み合わせは FP16 の Qwen2、Qwen3、Llama テキストモデルをサポートします。TRT-LLM を含む場合、全レプリカで BF16 "
-"の密な Qwen3 が必要です。各レプリカは 1 Worker・1 デバイスで動作し、既存のバージョン要件が適用されます。"
+"の密な Qwen3 が必要です。"
 
 #: user_guide/vllm_enhancement.rst
 msgid ""
@@ -523,16 +522,16 @@ msgstr ""
 "MiB）で、重み、エンジンキャッシュ、転送中のコピーを含みません。端数とプロンプトの最終 token "
 "はローカル計算します。未命中、追い出し、ストレージ障害時はローカル prefill に戻ります。互換性のないモデルは共有前の設定で拒否されます。"
 
-#: user_guide/vllm_enhancement.rst
+#: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
 "This mode uses the native backend. LMCache/Mooncake storage and retained GPU"
-" history are not supported for cross-engine sharing. Quantization, sharded "
-"KV, LoRA, speculation, multimodal input and hybrid attention remain "
-"unsupported. TRT-LLM retains its existing ``cache_salt`` restriction; vLLM, "
-"SGLang and MLX preserve request-scoped isolation."
+" history are not supported for cross-engine sharing. Quantization, LoRA, "
+"speculation, multimodal input and hybrid attention remain unsupported. TRT-"
+"LLM retains its existing ``cache_salt`` restriction; vLLM, SGLang and MLX "
+"preserve request-scoped isolation."
 msgstr ""
 "このモードは native バックエンドを使います。エンジン間共有では LMCache/Mooncake と GPU "
-"履歴の保持は未対応です。量子化、KV 分割、LoRA、推測デコード、マルチモーダル入力、ハイブリッド注意も未対応です。TRT-LLM の既存の "
+"履歴の保持は未対応です。量子化、LoRA、推測デコード、マルチモーダル入力、ハイブリッド注意も未対応です。TRT-LLM の既存の "
 "``cache_salt`` 制限は維持され、vLLM、SGLang、MLX はリクエスト単位で分離されます。"
 
 #: user_guide/vllm_enhancement.rst

@@ -479,19 +479,17 @@ msgstr ""
 "처리하며, 이후 SGLang 요청에서 vLLM이 계산한 접두사를 재사용하거나 그 반대로 사용할 수 있습니다. Xavier를 활성화하고 "
 "복제본마다 엔진을 선택합니다. prefill/decode 역할은 필요하지 않습니다."
 
-#: user_guide/vllm_enhancement.rst
+#: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
 "All replicas must use identical local checkpoint and tokenizer files, "
 "effective context limits and unquantized full-attention models. "
 "vLLM/SGLang/MLX combinations support FP16 Qwen2, Qwen3 and Llama text "
 "models. A topology containing TRT-LLM requires BF16 dense Qwen3 on every "
-"replica. Use one worker and one device per replica; existing engine version "
-"requirements apply."
+"replica."
 msgstr ""
 "모든 복제본은 동일한 로컬 가중치 및 토크나이저 파일, 유효 컨텍스트 제한, 양자화되지 않은 전체 어텐션 모델을 사용해야 합니다. "
 "vLLM/SGLang/MLX 조합은 FP16 Qwen2, Qwen3, Llama 텍스트 모델을 지원합니다. TRT-LLM이 포함되면 모든"
-" 복제본에서 BF16 밀집 Qwen3가 필요합니다. 복제본당 Worker와 장치를 하나씩 사용하며 기존 엔진 버전 요구 사항이 "
-"적용됩니다."
+" 복제본에서 BF16 밀집 Qwen3가 필요합니다."
 
 #: user_guide/vllm_enhancement.rst
 msgid ""
@@ -519,16 +517,16 @@ msgstr ""
 "복사본은 포함하지 않습니다. 부분 페이지와 마지막 프롬프트 token은 로컬에서 계산합니다. 미스, 축출 및 저장소 장애 시 로컬 "
 "prefill로 돌아가며, 호환되지 않는 모델은 공유 전 구성에서 거부됩니다."
 
-#: user_guide/vllm_enhancement.rst
+#: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
 "This mode uses the native backend. LMCache/Mooncake storage and retained GPU"
-" history are not supported for cross-engine sharing. Quantization, sharded "
-"KV, LoRA, speculation, multimodal input and hybrid attention remain "
-"unsupported. TRT-LLM retains its existing ``cache_salt`` restriction; vLLM, "
-"SGLang and MLX preserve request-scoped isolation."
+" history are not supported for cross-engine sharing. Quantization, LoRA, "
+"speculation, multimodal input and hybrid attention remain unsupported. TRT-"
+"LLM retains its existing ``cache_salt`` restriction; vLLM, SGLang and MLX "
+"preserve request-scoped isolation."
 msgstr ""
 "이 모드는 native 백엔드를 사용합니다. 엔진 간 공유는 LMCache/Mooncake 저장소와 GPU 기록 보존을 지원하지 "
-"않습니다. 양자화, KV 샤딩, LoRA, 추측 디코딩, 멀티모달 입력 및 하이브리드 어텐션도 지원하지 않습니다. TRT-LLM은 기존 "
+"않습니다. 양자화, LoRA, 추측 디코딩, 멀티모달 입력 및 하이브리드 어텐션도 지원하지 않습니다. TRT-LLM은 기존 "
 "``cache_salt`` 제한을 유지하며 vLLM, SGLang, MLX는 요청별 격리를 유지합니다."
 
 #: user_guide/vllm_enhancement.rst

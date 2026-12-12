@@ -39,7 +39,15 @@ def sglang_first_token_payload(sizes, room, token, prompt_tokens):
     return [bytes(item) for item in payload]
 
 
-def canonical_vllm_views(caches, num_blocks, contract):
+def canonical_vllm_views(caches, num_blocks, contract, *, layer_indices=None):
+    indices = (
+        tuple(range(contract.num_layers))
+        if layer_indices is None
+        else tuple(layer_indices)
+    )
+    if len(indices) != contract.num_layers or len(set(indices)) != len(indices):
+        raise ValueError("Invalid canonical Xavier layer coverage")
+    local_indices = {index: local for local, index in enumerate(indices)}
     layers = {}
     for name, tensor in caches.items():
         match = re.search(r"(?:^|\.)layers\.(\d+)\.", name)
@@ -47,7 +55,10 @@ def canonical_vllm_views(caches, num_blocks, contract):
             raise ValueError(
                 "Cross-engine Xavier requires global full-attention layer indices"
             )
-        index = int(match.group(1))
+        global_index = int(match.group(1))
+        if global_index not in local_indices:
+            raise ValueError("Unexpected global Xavier KV layer")
+        index = local_indices[global_index]
         cache = block_major_view(tensor, num_blocks)
         # vLLM 0.28 FlashAttention packs K/V in the content dimension.
         # Preserve the engine allocation and its physical strides.
@@ -98,6 +109,7 @@ class CrossEngineGPUActor(xo.StatelessActor):
         self.rooms: dict[int, dict[str, Any]] = {}
         self.tasks: dict[int, asyncio.Task] = {}
         self._gc_freeze = InitializationGCFreeze()
+        self._ipc_pointers: list[int] = []
 
     async def __post_create__(self):
         if self.ipc_descriptors is None:
@@ -105,11 +117,22 @@ class CrossEngineGPUActor(xo.StatelessActor):
         from torch.multiprocessing.reductions import rebuild_cuda_tensor
 
         torch.cuda.set_device(self.args.gpu_id)
-        self.caches = {
-            name: rebuild_cuda_tensor(*desc)
-            for name, desc in self.ipc_descriptors.items()
-        }
-        self._initialize_transfer()
+        if all(isinstance(desc, dict) for desc in self.ipc_descriptors.values()):
+            from .cuda_ipc import import_caches
+
+            self.caches, self._ipc_pointers = import_caches(
+                self.ipc_descriptors, self.args.gpu_id
+            )
+        else:
+            self.caches = {
+                name: rebuild_cuda_tensor(*desc)
+                for name, desc in self.ipc_descriptors.items()
+            }
+        try:
+            self._initialize_transfer()
+        except BaseException:
+            self._close_ipc_imports()
+            raise
 
     def _initialize_transfer(self):
         self._snapshot_store = SimpleNamespace(
@@ -140,7 +163,16 @@ class CrossEngineGPUActor(xo.StatelessActor):
                 await self.abort(room)
             await self.transfer.close()
         finally:
+            self._close_ipc_imports()
             self._gc_freeze.close()
+
+    def _close_ipc_imports(self):
+        pointers, self._ipc_pointers = self._ipc_pointers, []
+        if pointers:
+            from .cuda_ipc import close_imports
+
+            self.caches.clear()
+            close_imports(pointers)
 
     async def open(self, room):
         if room in self.rooms:

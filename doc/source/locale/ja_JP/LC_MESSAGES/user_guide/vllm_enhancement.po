@@ -64,3 +64,28 @@ msgstr "vLLM >= ``0.34.0`` では、NVIDIA GPU 上の PP=1 の通常の TP レ�
 #: ../user_guide/vllm_enhancement.rst:274
 msgid "Ordinary tensor-parallel TRT-LLM replicas require ``tensorrt-llm>=1.4.0rc3,<1.5``. With LMCache, Xavier reuses the longest leading sequence of pages it can stage in CPU memory with the shards from every TP rank. TRT-LLM recomputes the remaining suffix."
 msgstr "テンソル並列を使う通常の TRT-LLM レプリカには ``tensorrt-llm>=1.4.0rc3,<1.5`` が必要です。 LMCache を使う場合、Xavier は全 TP ランクのシャードを CPU メモリに読み込める最長の連続したプレフィックスを再利用します。残りのサフィックスは TRT-LLM が再計算します。"
+
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid ""
+"All replicas must use identical local checkpoint and tokenizer files, "
+"effective context limits and unquantized full-attention models. "
+"vLLM/SGLang/MLX combinations support FP16 Qwen2, Qwen3 and Llama text "
+"models. A topology containing TRT-LLM requires BF16 dense Qwen3 on every "
+"replica."
+msgstr ""
+"全レプリカで同じローカル重みとトークナイザーファイル、有効なコンテキスト上限、非量子化の全注意モデルを使用してください。vLLM/SGLang/MLX "
+"の組み合わせは FP16 の Qwen2、Qwen3、Llama テキストモデルをサポートします。TRT-LLM を含む場合、全レプリカで BF16 "
+"の密な Qwen3 が必要です。"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid ""
+"This mode uses the native backend. LMCache/Mooncake storage and retained GPU"
+" history are not supported for cross-engine sharing. Quantization, LoRA, "
+"speculation, multimodal input and hybrid attention remain unsupported. TRT-"
+"LLM retains its existing ``cache_salt`` restriction; vLLM, SGLang and MLX "
+"preserve request-scoped isolation."
+msgstr ""
+"このモードは native バックエンドを使います。エンジン間共有では LMCache/Mooncake と GPU "
+"履歴の保持は未対応です。量子化、LoRA、推測デコード、マルチモーダル入力、ハイブリッド注意も未対応です。TRT-LLM の既存の "
+"``cache_salt`` 制限は維持され、vLLM、SGLang、MLX はリクエスト単位で分離されます。"

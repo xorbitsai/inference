@@ -525,21 +525,18 @@ msgstr ""
 "Ative o Xavier e escolha um mecanismo por réplica; não são necessários "
 "papéis prefill/decode."
 
-#: user_guide/vllm_enhancement.rst
+#: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
 "All replicas must use identical local checkpoint and tokenizer files, "
 "effective context limits and unquantized full-attention models. "
 "vLLM/SGLang/MLX combinations support FP16 Qwen2, Qwen3 and Llama text "
 "models. A topology containing TRT-LLM requires BF16 dense Qwen3 on every "
-"replica. Use one worker and one device per replica; existing engine version "
-"requirements apply."
+"replica."
 msgstr ""
 "Todas as réplicas devem usar os mesmos arquivos locais de pesos e "
 "tokenizador, limites efetivos de contexto e modelos sem quantização com "
 "atenção completa. vLLM/SGLang/MLX aceitam modelos de texto Qwen2, Qwen3 e "
-"Llama em FP16. Com TRT-LLM, todas exigem Qwen3 denso em BF16. Use um Worker "
-"e um dispositivo por réplica; os requisitos de versão existentes continuam "
-"válidos."
+"Llama em FP16. Com TRT-LLM, todas exigem Qwen3 denso em BF16."
 
 #: user_guide/vllm_enhancement.rst
 msgid ""
@@ -572,19 +569,19 @@ msgstr ""
 "armazenamento recorrem ao prefill local. Modelos incompatíveis falham na "
 "configuração antes do compartilhamento."
 
-#: user_guide/vllm_enhancement.rst
+#: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
 "This mode uses the native backend. LMCache/Mooncake storage and retained GPU"
-" history are not supported for cross-engine sharing. Quantization, sharded "
-"KV, LoRA, speculation, multimodal input and hybrid attention remain "
-"unsupported. TRT-LLM retains its existing ``cache_salt`` restriction; vLLM, "
-"SGLang and MLX preserve request-scoped isolation."
+" history are not supported for cross-engine sharing. Quantization, LoRA, "
+"speculation, multimodal input and hybrid attention remain unsupported. TRT-"
+"LLM retains its existing ``cache_salt`` restriction; vLLM, SGLang and MLX "
+"preserve request-scoped isolation."
 msgstr ""
 "Este modo usa o backend native. LMCache/Mooncake e histórico GPU retido não "
-"são aceitos no compartilhamento entre mecanismos. Quantização, KV "
-"fragmentado, LoRA, decodificação especulativa, entradas multimodais e "
-"atenção híbrida continuam sem suporte. TRT-LLM mantém sua restrição de "
-"``cache_salt``; vLLM, SGLang e MLX preservam o isolamento por solicitação."
+"são aceitos no compartilhamento entre mecanismos. Quantização, LoRA, "
+"decodificação especulativa, entradas multimodais e atenção híbrida continuam"
+" sem suporte. TRT-LLM mantém sua restrição de ``cache_salt``; vLLM, SGLang e"
+" MLX preservam o isolamento por solicitação."
 
 #: user_guide/vllm_enhancement.rst
 msgid "Measure repeated-prefix TTFT against local prefill on the receiving engine. CPU copies and network transfer can exceed prefill cost for short prefixes. Use cached-token usage to confirm reuse on every engine. The ``imported_pages`` counter reports completed imports only for vLLM and TRT-LLM receivers; SGLang and MLX receivers use cached-token usage instead. Response correctness alone does not prove a cache hit."
