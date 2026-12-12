@@ -203,8 +203,12 @@ msgid "Strata"
 msgstr "Strata"
 
 #: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:45
-msgid "Prepare the ``UD-Q4_K_XL`` GGUF or ``Compact`` package with Strata on the worker. Stop the Strata instance used for preparation before launching the model in Xinference. Before starting Xinference, set ``XINFERENCE_STRATA_PROFILE_DIR`` to the directory containing the generated run config. The built-in model name ``qwen4-35b-a3b`` can then be launched directly with the Strata engine."
-msgstr "워커의 Strata에서 ``UD-Q4_K_XL`` GGUF 또는 ``Compact`` 패키지를 준비합니다. Xinference에서 모델을 실행하기 전에 준비에 사용한 Strata 인스턴스를 중지합니다. Xinference를 시작하기 전에 생성된 실행 설정 파일이 있는 디렉터리를 ``XINFERENCE_STRATA_PROFILE_DIR`` 환경 변수에 지정합니다. 이후에는 Strata 엔진으로 내장 모델 ``qwen4-35b-a3b`` 모델을 바로 실행할 수 있습니다."
+msgid "Prepare the ``UD-Q4_K_XL`` GGUF or ``Compact`` package with Strata on the worker. Stop the Strata instance used for preparation before launching the model in Xinference. Before starting Xinference, set ``XINFERENCE_STRATA_PROFILE_DIR`` to the absolute directory containing the generated run config. The built-in model name ``qwen4-35b-a3b`` can then be launched directly with the Strata engine."
+msgstr "워커의 Strata에서 ``UD-Q4_K_XL`` GGUF 또는 ``Compact`` 패키지를 준비합니다. Xinference에서 모델을 실행하기 전에 준비에 사용한 Strata 인스턴스를 중지합니다. Xinference를 시작하기 전에 생성된 실행 설정 파일이 있는 디렉터리의 절대 경로를 ``XINFERENCE_STRATA_PROFILE_DIR`` 환경 변수에 지정합니다. 이후에는 Strata 엔진으로 내장 모델 ``qwen4-35b-a3b`` 모델을 바로 실행할 수 있습니다."
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:51
+msgid "Set the run config's ``model_name`` to ``qwen4-35b-a3b-ud-q4_k_xl`` or ``qwen4-35b-a3b-compact`` to match the installed variant."
+msgstr "설치한 변형에 맞춰 실행 설정의 ``model_name``을 ``qwen4-35b-a3b-ud-q4_k_xl`` 또는 ``qwen4-35b-a3b-compact``로 지정합니다."
 
 #: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:51
 msgid "The run config controls the context window and image input. On Apple Silicon, Strata prepares a GGUF representation of the dense weights for the ``Compact`` package."

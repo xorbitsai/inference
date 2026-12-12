@@ -67,6 +67,7 @@ class LLM(abc.ABC):
     supports_cache_salt = False
     allow_batch = False
     supports_tool_controls = False
+    supports_parallel_tool_controls = True
     supports_native_request_priority = False
     supports_request_priority_fallback = True
     # Opt in only when coroutine cancellation waits for native request cleanup.
@@ -271,9 +272,8 @@ class LLM(abc.ABC):
             raise NotImplementedError(
                 f"Structured JSON output is not supported by the {engine} engine"
             )
-        if (
-            config.get("parallel_tool_calls") is False
-            and not self.supports_tool_controls
+        if config.get("parallel_tool_calls") is False and not (
+            self.supports_tool_controls and self.supports_parallel_tool_controls
         ):
             raise NotImplementedError(
                 f"disable_parallel_tool_use is not supported by the {engine} engine"
@@ -357,7 +357,9 @@ class LLM(abc.ABC):
             tools=SupportLevel.NATIVE if tools else SupportLevel.UNSUPPORTED,
             parallel_tools=(
                 SupportLevel.NATIVE
-                if tools and self.supports_tool_controls
+                if tools
+                and self.supports_tool_controls
+                and self.supports_parallel_tool_controls
                 else SupportLevel.UNSUPPORTED
             ),
             reasoning=(SupportLevel.NATIVE if reasoning else SupportLevel.UNSUPPORTED),

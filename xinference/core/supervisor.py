@@ -2919,9 +2919,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             model_hub = spec.model_hub
             if model_hub not in download_hubs:
                 download_hubs[model_hub] = None
-            if model_hub != "huggingface":
-                # since we only need to know all specs
-                # thus filter huggingface specs only
+            if (
+                model_hub != "huggingface"
+                and getattr(spec, "model_format", None) != "strata"
+            ):
+                # Hugging Face describes downloadable specs. Strata profiles are local.
                 continue
             model_family.model_specs = [spec]
             cache_manager = cache_manager_cls(model_family)
@@ -4414,6 +4416,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
             model_engine = resolve_three_d_model_engine(model_name, model_engine)
 
+        if n_worker != 1 and (model_engine or "").lower() == "strata":
+            raise ValueError("Strata requires one worker per replica")
         if self.is_local_deployment() and n_worker > 1:  # type: ignore
             # ignore n_worker > 1 if local deployment
             logger.warning("Local deployment, ignore n_worker(%s)", n_worker)

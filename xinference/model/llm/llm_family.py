@@ -767,7 +767,8 @@ def match_llm(
             model_specs += [
                 spec
                 for spec in family.model_specs
-                if spec.model_hub not in (preferred_hub, "huggingface")
+                if spec.model_format != "strata"
+                and spec.model_hub not in (preferred_hub, "huggingface")
             ]
         else:
             if download_from_modelscope():

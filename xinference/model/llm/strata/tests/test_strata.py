@@ -14,15 +14,22 @@
 
 import json
 import os
+import select
 import shlex
+import subprocess
 import sys
+from typing import Any
 
 import aiohttp
 import pytest
 import requests
 
 from .....client import Client
+from .....core.exceptions import RequestQueueFullError
+from .....core.supervisor import SupervisorActor
 from .....core.utils import build_replica_model_uid
+from ...cache_manager import LLMCacheManager
+from ...core import create_llm_model_instance
 from ...llm_family import CustomLLMFamilyV2
 from .. import core as strata_core
 from ..core import StrataChatModel, _check_profile_devices, resolve_strata_profile
@@ -31,7 +38,7 @@ pytestmark = pytest.mark.skipif(
     os.name != "posix", reason="Strata uses POSIX process supervision"
 )
 
-_REGISTRATION = {
+_REGISTRATION: dict[str, Any] = {
     "version": 2,
     "model_name": "test-strata",
     "model_lang": ["en"],
@@ -50,6 +57,7 @@ _SERVER = r"""
 import argparse
 import json
 import os
+import signal
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -66,9 +74,15 @@ profile = json.loads(args.profile.read_text())
 mode = profile.get("mode")
 key = os.environ["STRATA_API_KEY"]
 assert os.environ["STRATA_EXIT_WITH_PARENT"] == "1"
+if mode == "timeout":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+Path(profile["record"]).write_text(json.dumps({"pid": os.getpid()}))
 if mode == "exit":
     raise SystemExit(17)
 if mode == "timeout":
+    time.sleep(120)
+if mode == "bad-ready-file":
+    args.ready_file.write_bytes(b"\xff")
     time.sleep(120)
 
 class Handler(BaseHTTPRequestHandler):
@@ -91,8 +105,14 @@ class Handler(BaseHTTPRequestHandler):
         assert payload["model"] == "strata-test-uid"
         assert "request_id" not in payload
         prompt = payload["messages"][-1]["content"]
-        if prompt == "reject":
-            self.respond(400, {"error": {"message": "bad Strata request"}})
+        errors = {
+            "reject": (400, "bad Strata request"),
+            "busy": (429, "Strata is at capacity"),
+            "internal error": (503, "Strata engine is unavailable"),
+        }
+        if prompt in errors:
+            status, message = errors[prompt]
+            self.respond(status, {"error": {"message": message}})
             return
         usage = {"prompt_tokens": 4, "completion_tokens": 1, "total_tokens": 5,
                  "prompt_tokens_details": {"cached_tokens": 2}}
@@ -171,27 +191,185 @@ def test_strata_respects_worker_gpu_allocation(monkeypatch):
         )
 
 
+@pytest.mark.parametrize("backend", ["cpu", "metal", "cuda"])
+@pytest.mark.parametrize("settings", [{"replicas": 2}, {"split_serve": True}])
+def test_strata_rejects_extra_processes_on_all_backends(backend, settings):
+    with pytest.raises(ValueError, match="one Strata process per Xinference replica"):
+        _check_profile_devices({"backend": backend, **settings})
+
+
+@pytest.mark.parametrize(
+    ("update", "message"),
+    [
+        ({"model_ability": ["generate"]}, "must describe a chat model"),
+        (
+            {
+                "model_specs": [
+                    {
+                        **_REGISTRATION["model_specs"][0],
+                        "strata_profile": "../strata.json",
+                    }
+                ]
+            },
+            "must be a run config filename",
+        ),
+        (
+            {
+                "model_specs": [
+                    *_REGISTRATION["model_specs"],
+                    {
+                        "model_format": "pytorch",
+                        "model_size_in_billions": 35,
+                        "quantization": "none",
+                        "model_id": "test/model",
+                    },
+                ]
+            },
+            "must contain only Strata specs",
+        ),
+    ],
+)
+def test_strata_registration_rejects_invalid_specs(update, message):
+    with pytest.raises(ValueError, match=message):
+        CustomLLMFamilyV2.parse_raw(json.dumps({**_REGISTRATION, **update}))
+
+
+def test_strata_supervisor_keeps_local_specs():
+    family = CustomLLMFamilyV2.parse_raw(json.dumps(_REGISTRATION))
+    specs, hubs = SupervisorActor._get_spec_dicts(None, family, LLMCacheManager)
+    assert hubs == ["local"]
+    assert specs[0]["model_format"] == "strata"
+    assert specs[0]["strata_profile"] == "strata-test.json"
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        (
+            {
+                "model_engine": "llama.cpp",
+                "model_path": "/local/weights",
+                "quantization": "UD-Q4_K_XL",
+            },
+            "Model not found",
+        ),
+        (
+            {"model_engine": "llama.cpp", "model_format": "strata"},
+            "requires a Strata model registration",
+        ),
+        ({"_xinference_cache_only": True}, "managed by the Strata installation"),
+        ({"model_path": "/local/weights"}, "Configure Strata model files"),
+        ({"multimodal_projector": "projector.gguf"}, "Configure Strata model files"),
+    ],
+)
+def test_strata_model_factory_guards(options, message):
+    kwargs = {"model_engine": "Strata", "quantization": "Compact", **options}
+    with pytest.raises(ValueError, match=message):
+        create_llm_model_instance(
+            "strata-test-uid", "qwen4-35b-a3b", enable_virtual_env=True, **kwargs
+        )
+
+
 @pytest.mark.parametrize(
     ("mode", "timeout", "error", "message"),
     [
         ("exit", 10, RuntimeError, "status 17"),
         ("timeout", 1, TimeoutError, "Timed out"),
+        ("bad-ready-file", 10, RuntimeError, "readiness record is not UTF-8"),
     ],
 )
 def test_failed_strata_start_reaps_process(
-    strata_environment, mode, timeout, error, message
+    strata_environment, monkeypatch, mode, timeout, error, message
 ):
-    profile, _ = strata_environment
-    profile.write_text(json.dumps({"backend": "cpu", "mode": mode}), encoding="utf-8")
+    profile, record = strata_environment
+    settings = json.loads(profile.read_text())
+    profile.write_text(json.dumps({**settings, "mode": mode}))
+    monkeypatch.setattr(strata_core, "_SHUTDOWN_TIMEOUT", 0.2)
     family = CustomLLMFamilyV2.parse_raw(json.dumps(_REGISTRATION))
     model = StrataChatModel(
         "strata-test-uid-0", family, str(profile), {"strata_startup_timeout": timeout}
     )
     with pytest.raises(error, match=message):
         model.load()
+    pid = json.loads(record.read_text())["pid"]
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
     assert model._process is None
     assert model._url is None
     model.stop()
+
+
+def test_strata_stop_kills_helpers_after_the_leader_exits(strata_environment):
+    profile, _ = strata_environment
+    family = CustomLLMFamilyV2.parse_raw(json.dumps(_REGISTRATION))
+    model = StrataChatModel("strata-test-uid-0", family, str(profile), {})
+    # The helper inherits the pipe. EOF shows the helper closed it, even on a
+    # runner whose PID 1 does not promptly reap orphaned children.
+    helper = "import time; time.sleep(10)"
+    leader = f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {helper!r}]); print('ready')"
+    with subprocess.Popen(
+        [sys.executable, "-c", leader], stdout=subprocess.PIPE, start_new_session=True
+    ) as process:
+        assert process.stdout.readline() == b"ready\n"
+        process.wait(timeout=5)
+        assert not select.select([process.stdout], [], [], 0)[0]
+        model._process = process
+        model.stop()
+        assert select.select([process.stdout], [], [], 2)[0]
+        assert process.stdout.read(1) == b""
+
+
+@pytest.mark.asyncio
+async def test_strata_reports_an_exited_server(strata_environment):
+    profile, _ = strata_environment
+    family = CustomLLMFamilyV2.parse_raw(json.dumps(_REGISTRATION))
+    model = StrataChatModel("strata-test-uid-0", family, str(profile), {})
+    model.load()
+    try:
+        model._process.terminate()
+        model._process.wait(timeout=5)
+        with pytest.raises(RuntimeError, match="Strata exited .* See the Strata log"):
+            await model.async_chat([{"role": "user", "content": "hello"}])
+    finally:
+        model.stop()
+
+
+@pytest.mark.asyncio
+async def test_strata_preserves_upstream_error_details(strata_environment):
+    profile, _ = strata_environment
+    family = CustomLLMFamilyV2.parse_raw(json.dumps(_REGISTRATION))
+    model = StrataChatModel("strata-test-uid", family, str(profile), {})
+    model.load()
+    try:
+        with pytest.raises(RequestQueueFullError, match="Strata is at capacity"):
+            await model.async_chat([{"role": "user", "content": "busy"}])
+        with pytest.raises(
+            RuntimeError, match=r"HTTP 503\): Strata engine is unavailable"
+        ):
+            await model.async_chat([{"role": "user", "content": "internal error"}])
+    finally:
+        model.stop()
+
+
+def test_strata_rejects_lazy_load(strata_environment):
+    profile, _ = strata_environment
+    family = CustomLLMFamilyV2.parse_raw(json.dumps(_REGISTRATION))
+    model = StrataChatModel("strata-test-uid-0", family, str(profile), {})
+    profile.write_text(json.dumps({"backend": "cpu", "lazy_load": True}))
+    with pytest.raises(ValueError, match="lazy_load must be disabled"):
+        model.load()
+
+
+def test_strata_anthropic_tool_controls(strata_environment):
+    profile, _ = strata_environment
+    family = CustomLLMFamilyV2.parse_raw(json.dumps(_REGISTRATION))
+    model = StrataChatModel("strata-test-uid-0", family, str(profile), {})
+    with pytest.raises(NotImplementedError, match="parallel_tools"):
+        model.prepare_anthropic_request(
+            [], {"_anthropic_requested_features": ["parallel_tools"]}
+        )
+    prepared = model.prepare_anthropic_request([], {"tool_choice": "required"})
+    assert prepared["generate_config"]["tool_choice"] == "required"
 
 
 @pytest.mark.asyncio
@@ -277,6 +455,7 @@ def test_strata_rest_launch_chat_and_terminate(strata_environment, request, buil
             profile_config["model_name"] = f"qwen4-35b-a3b-{name}"
             if name != "compact":
                 profile_config["mode"] = "exit"
+                profile_config["model_name"] = "incorrect-build"
             profile.with_name(f"strata-qwen4-35b-a3b-{name}.json").write_text(
                 json.dumps(profile_config), encoding="utf-8"
             )
@@ -286,6 +465,15 @@ def test_strata_rest_launch_chat_and_terminate(strata_environment, request, buil
     if not builtin:
         client.register_model("LLM", json.dumps(_REGISTRATION), persist=False)
     try:
+        registration = next(
+            item
+            for item in client.list_model_registrations("LLM", detailed=True)
+            if item["model_name"] == model_name
+        )
+        assert "local" in registration["download_hubs"]
+        assert any(
+            spec["model_format"] == "strata" for spec in registration["model_specs"]
+        )
         engines = client.query_engine_by_model_name(model_name, enable_virtual_env=True)
         strata = engines["Strata"][0]
         assert strata["model_format"] == "strata"
@@ -297,6 +485,22 @@ def test_strata_rest_launch_chat_and_terminate(strata_environment, request, buil
                 if engine != "Strata" and isinstance(specs, list)
                 for spec in specs
             )
+            with pytest.raises(ValueError, match="must identify the model build"):
+                create_llm_model_instance(
+                    "strata-test-uid",
+                    model_name,
+                    "Strata",
+                    quantization="UD-Q4_K_XL",
+                    enable_virtual_env=True,
+                )
+        else:
+            for placement in ({"n_worker": 2}, {"enable_xavier": True}):
+                with pytest.raises(
+                    RuntimeError, match="requires one worker per replica"
+                ):
+                    client.launch_model(
+                        model_name=model_name, model_engine="Strata", **placement
+                    )
         model_uid = client.launch_model(
             model_name=model_name,
             model_uid="strata-test-uid",
@@ -339,10 +543,15 @@ def test_strata_rest_launch_chat_and_terminate(strata_environment, request, buil
             assert chunks[0]["choices"][0]["delta"]["content"] == "hello"
             assert chunks[-1]["usage"]["prompt_tokens_details"]["cached_tokens"] == 2
 
-            body["messages"][0]["content"] = "reject"
-            response = requests.post(url, json=body, timeout=10)
-            assert response.status_code == 400
-            assert "bad Strata request" in response.text
+            for prompt, code, message in (
+                ("reject", 400, "bad Strata request"),
+                ("busy", 429, "Rate limit reached"),
+                ("internal error", 500, "The chat completion request failed"),
+            ):
+                body["messages"][0]["content"] = prompt
+                response = requests.post(url, json=body, timeout=10)
+                assert response.status_code == code
+                assert message in response.text
         finally:
             client.terminate_model(model_uid)
         owned = json.loads(record.read_text(encoding="utf-8"))

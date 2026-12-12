@@ -211,8 +211,12 @@ msgid "Strata"
 msgstr "Strata"
 
 #: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:45
-msgid "Prepare the ``UD-Q4_K_XL`` GGUF or ``Compact`` package with Strata on the worker. Stop the Strata instance used for preparation before launching the model in Xinference. Before starting Xinference, set ``XINFERENCE_STRATA_PROFILE_DIR`` to the directory containing the generated run config. The built-in model name ``qwen4-35b-a3b`` can then be launched directly with the Strata engine."
-msgstr "Prepare en el worker el GGUF ``UD-Q4_K_XL`` o el paquete ``Compact`` con Strata. Detenga la instancia de Strata utilizada para la preparación antes de iniciar el modelo en Xinference. Antes de iniciar Xinference, defina ``XINFERENCE_STRATA_PROFILE_DIR`` con el directorio que contiene la configuración de ejecución generada. Después podrá iniciar directamente el modelo integrado ``qwen4-35b-a3b`` con el motor Strata."
+msgid "Prepare the ``UD-Q4_K_XL`` GGUF or ``Compact`` package with Strata on the worker. Stop the Strata instance used for preparation before launching the model in Xinference. Before starting Xinference, set ``XINFERENCE_STRATA_PROFILE_DIR`` to the absolute directory containing the generated run config. The built-in model name ``qwen4-35b-a3b`` can then be launched directly with the Strata engine."
+msgstr "Prepare en el worker el GGUF ``UD-Q4_K_XL`` o el paquete ``Compact`` con Strata. Detenga la instancia de Strata utilizada para la preparación antes de iniciar el modelo en Xinference. Antes de iniciar Xinference, defina ``XINFERENCE_STRATA_PROFILE_DIR`` con la ruta absoluta al directorio que contiene la configuración de ejecución generada. Después podrá iniciar directamente el modelo integrado ``qwen4-35b-a3b`` con el motor Strata."
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:51
+msgid "Set the run config's ``model_name`` to ``qwen4-35b-a3b-ud-q4_k_xl`` or ``qwen4-35b-a3b-compact`` to match the installed variant."
+msgstr "Establezca ``model_name`` en la configuración de ejecución en ``qwen4-35b-a3b-ud-q4_k_xl`` o ``qwen4-35b-a3b-compact``, según la variante instalada."
 
 #: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:51
 msgid "The run config controls the context window and image input. On Apple Silicon, Strata prepares a GGUF representation of the dense weights for the ``Compact`` package."

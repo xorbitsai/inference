@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import hashlib
 import json
 import math
 import os
@@ -41,6 +42,7 @@ if TYPE_CHECKING:
 _LOOPBACK = "127.0.0.1"
 _PROFILE_DIR_ENV = "XINFERENCE_STRATA_PROFILE_DIR"
 _READ_TIMEOUT = 600
+_SHUTDOWN_TIMEOUT = 10
 _GPU_MASKS = {
     "cuda": "CUDA_VISIBLE_DEVICES",
     "hip": "HIP_VISIBLE_DEVICES",
@@ -90,14 +92,16 @@ def _read_strata_profile(path: str) -> dict:
 
 
 def _check_profile_devices(profile: dict) -> None:
+    if profile.get("replicas", 1) not in (None, 1) or profile.get("split_serve"):
+        raise ValueError(
+            "Disable split_serve and use one Strata process per Xinference replica"
+        )
     backend = profile.get("backend") or (
         "metal" if sys.platform == "darwin" else "cuda"
     )
     mask_name = _GPU_MASKS.get(backend)
     if mask_name is None:
         return
-    if profile.get("replicas", 1) not in (None, 1) or profile.get("split_serve"):
-        raise ValueError("Use Xinference replicas with individual Strata run configs")
     mask = os.environ.get(mask_name)
     if mask is None:
         if os.environ.get("CUDA_VISIBLE_DEVICES") == "-1":
@@ -143,6 +147,7 @@ class StrataChatModel(LLM):
     # Forward requests concurrently so Strata can schedule its own batch slots.
     allow_batch = True
     supports_tool_controls = True
+    supports_parallel_tool_controls = False
     supports_request_priority_fallback = False
 
     def __init__(
@@ -159,7 +164,7 @@ class StrataChatModel(LLM):
                 "Install the Strata terminal command on a Linux or macOS worker"
             )
         self._executable = os.path.abspath(executable)
-        if model_family.is_builtin and self.model_spec.model_format == "strata":
+        if model_family.is_builtin:
             profile = _read_strata_profile(model_path)
             expected = self.model_spec.strata_profile.removeprefix(
                 "strata-"
@@ -195,6 +200,9 @@ class StrataChatModel(LLM):
         self._process: Optional[subprocess.Popen] = None
         self._url: Optional[str] = None
         self._api_key: Optional[str] = None
+        # Model UIDs can contain path separators and other filename characters.
+        log_id = hashlib.sha256(replica_model_uid.encode("utf-8")).hexdigest()
+        self._log_path = Path(XINFERENCE_LOG_DIR) / f"strata-{log_id}.log"
 
     @classmethod
     def check_lib(cls) -> bool:
@@ -220,10 +228,12 @@ class StrataChatModel(LLM):
         os.makedirs(XINFERENCE_LOG_DIR, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="xinference-strata-") as runtime:
             ready = Path(runtime) / "ready.json"
-            with tempfile.NamedTemporaryFile(
-                dir=XINFERENCE_LOG_DIR, prefix="strata-", suffix=".log", delete=False
-            ) as log:
-                log_path = log.name
+            log_fd = os.open(
+                self._log_path,
+                os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW,
+                0o600,
+            )
+            with os.fdopen(log_fd, "wb") as log:
                 self._process = subprocess.Popen(
                     [
                         self._executable,
@@ -261,7 +271,9 @@ class StrataChatModel(LLM):
             except BaseException as exc:
                 self.stop()
                 if isinstance(exc, (ValueError, RuntimeError, TimeoutError)):
-                    raise type(exc)(f"{exc}. See the Strata log at {log_path}") from exc
+                    raise type(exc)(
+                        f"{exc}. See the Strata log at {self._log_path}"
+                    ) from exc
                 raise
 
     def _wait_for_server(self, ready: Path, key: str) -> tuple[str, dict]:
@@ -277,6 +289,8 @@ class StrataChatModel(LLM):
                     )
                 try:
                     record = json.loads(ready.read_text(encoding="utf-8"))
+                except UnicodeDecodeError as exc:
+                    raise RuntimeError("Strata readiness record is not UTF-8") from exc
                 except (FileNotFoundError, json.JSONDecodeError):
                     time.sleep(0.1)
                     continue
@@ -322,51 +336,73 @@ class StrataChatModel(LLM):
         self._url = None
         self._api_key = None
         process, self._process = self._process, None
-        if process is None or process.poll() is not None:
+        if process is None:
             return
-        with suppress(ProcessLookupError):
-            process.terminate()
-        try:
-            process.wait(timeout=10)
-        except subprocess.TimeoutExpired:
+        if process.poll() is None:
             with suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGKILL)
-            process.wait()
+                process.terminate()
+            with suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=_SHUTDOWN_TIMEOUT)
+        # The session can still contain engine helpers after the leader exits.
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+
+    def _check_process(self, process: subprocess.Popen) -> None:
+        status = process.poll()
+        if status is not None:
+            raise RuntimeError(
+                f"Strata exited (status {status}). See the Strata log at {self._log_path}"
+            )
 
     @asynccontextmanager
     async def _chat_request(
         self, payload: dict
     ) -> AsyncIterator[aiohttp.ClientResponse]:
-        url, key = self._url, self._api_key
-        if url is None or key is None:
+        process, url, key = self._process, self._url, self._api_key
+        if process is None or url is None or key is None:
             raise RuntimeError("Strata is not running")
+        self._check_process(process)
         timeout = aiohttp.ClientTimeout(
             total=None, sock_connect=5, sock_read=_READ_TIMEOUT
         )
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.post(
-                f"{url}/v1/chat/completions",
-                json=payload,
-                headers={"Authorization": f"Bearer {key}"},
-                allow_redirects=False,
-            ) as response:
-                if response.status == 429:
-                    raise RequestQueueFullError("The Strata request queue is full")
-                if response.status in (400, 422):
-                    try:
-                        detail = await response.json()
-                    except (aiohttp.ContentTypeError, ValueError):
-                        detail = {}
-                    error = detail.get("error") if isinstance(detail, dict) else None
-                    message = error.get("message") if isinstance(error, dict) else None
-                    raise InvalidModelRequestError(
-                        message or "Strata rejected the chat request"
-                    )
-                if response.status != 200:
-                    raise RuntimeError(
-                        f"Strata failed to serve chat (HTTP {response.status})"
-                    )
-                yield response
+        try:
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.post(
+                    f"{url}/v1/chat/completions",
+                    json=payload,
+                    headers={"Authorization": f"Bearer {key}"},
+                    allow_redirects=False,
+                ) as response:
+                    if response.status == 200:
+                        yield response
+                    else:
+                        await self._raise_response_error(response)
+        except aiohttp.ClientConnectionError:
+            self._check_process(process)
+            raise
+
+    @staticmethod
+    async def _raise_response_error(response: aiohttp.ClientResponse) -> None:
+        try:
+            detail = await response.json(content_type=None)
+        except ValueError:
+            detail = None
+        error = detail.get("error") if isinstance(detail, dict) else None
+        message = error.get("message") if isinstance(error, dict) else error
+        if not isinstance(message, str) or not message.strip():
+            message = None
+        status = response.status
+        if status == 429:
+            raise RequestQueueFullError(message or "The Strata request queue is full")
+        if status in (400, 422):
+            raise InvalidModelRequestError(
+                message or "Strata rejected the chat request"
+            )
+        error_text = f"Strata failed to serve chat (HTTP {status})"
+        if message:
+            error_text = f"{error_text}: {message}"
+        raise RuntimeError(error_text)
 
     async def _stream_chat(self, payload: dict) -> AsyncIterator[Optional[dict]]:
         async with self._chat_request(payload) as response:
