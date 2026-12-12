@@ -727,6 +727,7 @@ jobs:
             xinference/tests/test_build_backend.py
             xinference/tests/test_logging_filters.py
             xinference/tests/test_persisted_secret.py
+            xinference/tests/test_pip_config.py
           # Linux engine/P-D regressions and portable MLX mock tests.
           LINUX_TEST_PATHS: >-
             xinference/client/tests/test_client.py::test_client_error_responses
