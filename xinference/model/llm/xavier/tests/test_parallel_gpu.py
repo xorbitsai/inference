@@ -107,6 +107,27 @@ def test_history_hit_is_common_prefix_of_every_rank():
         endpoint._gpu_transfer.release_history.assert_called_once_with("missing")
 
 
+def test_history_lookup_is_a_miss_until_all_ranks_are_mapped():
+    transfer = runtime()
+    del transfer.shards[3]
+    assert transfer.reserve_history("lease", [11, 22]) == []
+    for endpoint in transfer.shards.values():
+        endpoint._gpu_transfer.reserve_history.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_gpu_shard_uses_reconnected_peer_address(monkeypatch):
+    transfer = runtime()
+    transfer.owner.default_uid = lambda: "transport"
+    transfer.owner._world_addresses = ["old-address"]
+    endpoint = _GPUShard(transfer.owner, 0, transfer.topology)
+    transfer.owner._world_addresses = ["new-address"]
+    actor_ref = AsyncMock()
+    monkeypatch.setattr("xoscar.actor_ref", actor_ref)
+    await endpoint.gpu_peer(0)
+    actor_ref.assert_awaited_once_with(address="new-address", uid="transport-0")
+
+
 @pytest.mark.asyncio
 async def test_workers_poll_only_their_own_rank_completion():
     transfer = runtime()

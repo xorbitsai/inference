@@ -433,3 +433,106 @@ def test_cross_engine_connector_checks_actual_parallel_contract(
         instance = cross_module.CrossEngineConnector(config, None, groups)
         assert instance._parallel.tp == 2
         instance.shutdown()
+
+
+def test_cross_engine_workers_load_their_tp_pp_rooms(cross_module, connector_config):
+    import torch
+
+    from ....xavier.contract import KVCacheContract
+
+    contract = KVCacheContract(
+        "a" * 64, "b" * 64, "c" * 64, "d" * 64, 2, 2, 4, 64, "float16"
+    )
+    config = connector_config
+    config.parallel_config.tensor_parallel_size = 2
+    config.parallel_config.pipeline_parallel_size = 2
+    config.cache_config.block_size = 64
+    config.model_config.dtype = torch.float16
+    config.kv_transfer_config.get_from_extra_config = lambda *a: {
+        "rank": 2,
+        "role": "decode",
+        "contract": contract.to_dict(),
+        "parallel_contract": (2, 2),
+    }
+    for rank in range(4):
+        name = f"model.layers.{rank // 2}.self_attn.attn"
+        groups = SimpleNamespace(
+            num_blocks=4,
+            kv_cache_groups=[
+                SimpleNamespace(
+                    layer_names=[name], kv_cache_spec=SimpleNamespace(block_size=64)
+                )
+            ],
+        )
+        worker = cross_module.CrossEngineConnector(config, None, groups)
+        worker._current_snapshot_shard = lambda rank=rank: rank
+        kv = torch.zeros(4, 2, 64, 1, 4, dtype=torch.float16)
+        expected_room = worker._parallel.room(123, rank)
+
+        async def receive(room, destinations, start):
+            assert (room, destinations, start) == (expected_room, [2], 0)
+            kv[destinations[0]].fill_(rank + 1)
+            return set()
+
+        peer = SimpleNamespace(receive=AsyncMock(side_effect=receive))
+
+        async def map_caches():
+            views = cross_module.canonical_vllm_views(
+                worker._registered_kv_caches,
+                4,
+                worker.contract,
+                layer_indices=worker._local_layer_indices,
+            )
+            assert views["0"].data_ptr() == kv.data_ptr()
+            return peer
+
+        worker._ensure_gpu_cache_mapping = map_caches
+        try:
+            worker.register_kv_caches({name: kv})
+            worker._get_connector_metadata = lambda: cross_module.CrossEngineMetadata(
+                loads=[("request", 123, [2])]
+            )
+            worker.start_load_kv(None)
+            assert worker.get_finished(set()) == (set(), {"request"})
+            assert (kv[2] == rank + 1).all()
+            assert not kv[0].any()
+            peer.receive.assert_awaited_once_with(expected_room, [2], 0)
+        finally:
+            worker.shutdown()
+
+
+def test_cross_engine_prefill_publishes_every_parallel_room(cross_module, monkeypatch):
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm.v1.request",
+        SimpleNamespace(RequestStatus=SimpleNamespace(FINISHED_ABORTED="aborted")),
+    )
+    scheduler, request = decode(cross_module, [1, 2])
+    scheduler._is_producer, scheduler._is_consumer = True, False
+    scheduler._block_size = 64
+    scheduler._rank, scheduler._snapshot_shard = 1, None
+    scheduler._parallel = cross_module.ParallelKV(2, 2)
+    scheduler._transfer_ref = None
+    scheduler._prepare = AsyncMock(return_value=123)
+    scheduler._call = asyncio.run
+    peers = {i: f"peer-{i}" for i in range(4, 8)}
+    scheduler.directory = AsyncMock(
+        return_value=SimpleNamespace(get_stats=AsyncMock(return_value={"peers": peers}))
+    )
+    actors = {address: AsyncMock() for address in peers.values()}
+
+    async def actor_ref(address, uid):
+        assert uid == f"{cross_module.CrossEngineGPUActor.default_uid()}-{address[-1]}"
+        return actors[address]
+
+    monkeypatch.setattr(cross_module.xo, "actor_ref", actor_ref)
+    request.status, request.output_token_ids = "finished", [42]
+    request.kv_transfer_params.update(
+        do_remote_decode=True, sglang_xavier={"room": 123}
+    )
+    hold, metadata = scheduler.request_finished(request, [7])
+    assert hold and metadata["do_remote_prefill"]
+    for rank, actor in enumerate(actors.values()):
+        actor.register_prefill.assert_awaited_once_with(
+            scheduler._parallel.room(123, rank), request.request_id, [7], 42, 2
+        )

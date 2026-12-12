@@ -161,6 +161,9 @@ async def test_gpu_history_survives_engine_reuse_and_obeys_replica_budget(monkey
                 revoke_live_shard_offers=AsyncMock(
                     side_effect=tracker.revoke_live_shard_offers
                 ),
+                replace_retained_shard_rows=AsyncMock(
+                    side_effect=tracker.replace_retained_shard_rows
+                ),
             )
         return await peer_ref(address, uid)
 
@@ -205,6 +208,54 @@ async def test_gpu_history_survives_engine_reuse_and_obeys_replica_budget(monkey
         await source.close()
         await consumer.close()
     assert source.stats()["history_bytes"] == 0
+
+
+@pytest.mark.asyncio
+async def test_live_directory_updates_only_the_changed_ticket(monkeypatch):
+    from ....xavier.block_tracker import BlockTracker
+
+    source = Network(monkeypatch).replica(1)
+    tracker = BlockTracker()
+    rpc = SimpleNamespace(
+        publish_live_shard_rows=AsyncMock(side_effect=tracker.publish_live_shard_rows),
+        revoke_live_shard_offers=AsyncMock(
+            side_effect=tracker.revoke_live_shard_offers
+        ),
+        replace_retained_shard_rows=AsyncMock(),
+    )
+    monkeypatch.setattr(module.xo, "actor_ref", AsyncMock(return_value=rpc))
+    source.tracker_address = ("tracker", "tracker")
+    try:
+        for ticket, keys in (("first", [11, 22]), ("second", [33])):
+            assert await source.publish(
+                ticket, keys, {0: [0] * len(keys), 1: [0] * len(keys)}
+            )
+            await source.update_directory([ticket], keys)
+        await source.revoke(["second"])
+        await source.update_directory(["second"])
+        assert rpc.publish_live_shard_rows.await_count == 2
+        rpc.publish_live_shard_rows.assert_awaited_with(1, "second", [33])
+        rpc.revoke_live_shard_offers.assert_awaited_once_with(1, ["second"])
+        rpc.replace_retained_shard_rows.assert_not_awaited()
+        found, _ = tracker.query_live_shard_blocks(2, [(11, 0), (22, 1), (33, 2)])
+        assert {key for key, _, _ in found[1]} == {11, 22}
+    finally:
+        await source.close()
+
+
+def test_live_and_retained_offers_are_removed_independently():
+    from ....xavier.block_tracker import BlockTracker
+
+    tracker = BlockTracker()
+    tracker.publish_live_shard_rows(1, "live", [11, 22])
+    tracker.replace_retained_shard_rows(1, [11, 22, 33])
+    tracker.replace_retained_shard_rows(1, [22])
+    keys = [(11, 0), (22, 1), (33, 2)]
+    assert tracker.query_live_shard_blocks(2, keys)[0][1] == {(11, 11, 0), (22, 22, 1)}
+    tracker.revoke_live_shard_offers(1, ["live"])
+    assert tracker.query_live_shard_blocks(2, keys)[0][1] == {(22, 22, 1)}
+    tracker.unregister_rank(1)
+    assert not tracker.query_live_shard_blocks(2, keys)[0]
 
 
 @pytest.mark.asyncio
@@ -597,6 +648,7 @@ async def test_shutdown_keeps_engine_mappings_until_active_send_finishes(monkeyp
 
 @pytest.mark.asyncio
 async def test_history_publication_is_async_but_slot_reuse_still_drains(monkeypatch):
+    monkeypatch.setattr(module, "SMALL_SLAB_BYTES", ROW_BYTES)
     source = Network(monkeypatch).replica(1, register=False)
     for shard in range(2):
         source.register(
@@ -604,21 +656,28 @@ async def test_history_publication_is_async_but_slot_reuse_still_drains(monkeypa
         )
     entered, release = asyncio.Event(), asyncio.Event()
 
-    async def retain(*args):
-        entered.set()
-        await release.wait()
+    retained = []
+
+    async def retain(shard, rows):
+        retained.extend(rows)
+        if 11 in rows:
+            entered.set()
+            await release.wait()
 
     monkeypatch.setattr(source, "_retain", retain)
     try:
-        assert await source.publish("offer", [11], {0: [0], 1: [0]})
+        assert await source.publish("offer", [11, 22], {0: [0, 1], 1: [0, 1]})
         await entered.wait()
         revoke = asyncio.create_task(source.revoke(["offer"]))
+        later = asyncio.create_task(source.publish("queued", [33], {0: [2], 1: [2]}))
         await asyncio.sleep(0)
         assert not revoke.done()
         release.set()
         await source.history_task
         await revoke
-        assert not source.live_rows
+        assert await later
+        assert set(source.live_rows) == {33}
+        assert retained == [11, 11, 33, 33]
     finally:
         release.set()
         await source.close()

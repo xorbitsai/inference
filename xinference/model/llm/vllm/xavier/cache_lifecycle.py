@@ -78,8 +78,11 @@ class SnapshotCacheLifecycle:
         while self.block_count > _MAX_SESSION_BLOCKS:
             self._remove(next(iter(self.chains)))
 
-    def order(self, pool, phases):
+    def order(self, pool, phases, *, queried=None):
+        waiting = []
         for session_id, chain in tuple(self.chains.items()):
+            if queried is not None and queried.get(session_id) is not chain:
+                continue  # Added or replaced while the phase lookup was in flight.
             if phases.get(session_id) in (None, "finished"):
                 self._remove(session_id)
                 continue
@@ -94,7 +97,9 @@ class SnapshotCacheLifecycle:
             chain.hashes = [block_hash for _, block_hash in current]
             if not current:
                 self._remove(session_id)
-        return order_free_session_blocks(pool, self.chains.values(), phases)
+            elif phases[session_id] == "waiting":
+                waiting.append(chain)
+        return order_free_session_blocks(pool, waiting, phases)
 
 
 class PDCacheLifecycleMixin:

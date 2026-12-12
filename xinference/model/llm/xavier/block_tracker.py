@@ -16,7 +16,7 @@ import random
 import struct
 import sys
 from contextlib import nullcontext
-from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Collection, Dict, List, Optional, Set, Tuple
 
 import xoscar as xo
 
@@ -63,8 +63,8 @@ class BlockTracker(xo.StatelessActor):
         # entries are offers; the transfer actor authorizes each actual read.
         self._gpu_prefixes: Dict[int, dict] = {}
         self._routing_prefixes: Dict[int, dict] = {}
-        self._live_shard_locations: Dict[int, Dict[int, str]] = {}
-        self._live_shard_offers: Dict[int, Dict[str, List[int]]] = {}
+        self._live_shard_locations: Dict[int, Dict[int, Optional[str]]] = {}
+        self._live_shard_offers: Dict[int, Dict[Optional[str], Collection[int]]] = {}
         from .cache_lifecycle import CacheSessionRegistry
 
         self._cache_sessions = CacheSessionRegistry()
@@ -140,6 +140,19 @@ class BlockTracker(xo.StatelessActor):
 
     def publish_live_shard_rows(self, rank, ticket, keys):
         self._live_shard_offers.setdefault(rank, {})[ticket] = keys
+        self._add_live_shard_rows(rank, ticket, keys)
+
+    def replace_retained_shard_rows(self, rank, keys):
+        """Replace the rank's owned copies without revoking any live offer."""
+        offers = self._live_shard_offers.setdefault(rank, {})
+        previous = set(offers.pop(None, ()))
+        retained = set(keys)
+        if retained:
+            offers[None] = retained
+        self._drop_live_shard_rows(rank, None, previous - retained)
+        self._add_live_shard_rows(rank, None, retained - previous)
+
+    def _add_live_shard_rows(self, rank, ticket, keys):
         directory = self._snapshot_directories.get(0)
         snapshots = self._snapshot_ranks.get(0, {})
         with directory.update() if directory is not None else nullcontext():
@@ -147,16 +160,30 @@ class BlockTracker(xo.StatelessActor):
                 locations = self._live_shard_locations.setdefault(key, {})
                 if not locations and key not in snapshots and directory is not None:
                     directory.add(key)
-                locations[rank] = ticket
+                if ticket is None:
+                    locations.setdefault(rank, None)
+                else:
+                    locations[rank] = ticket
 
     def revoke_live_shard_rows(self, rank, ticket):
         keys = self._live_shard_offers.get(rank, {}).pop(ticket, ())
+        self._drop_live_shard_rows(rank, ticket, keys)
+
+    def _drop_live_shard_rows(self, rank, ticket, keys):
         directory = self._snapshot_directories.get(0)
         snapshots = self._snapshot_ranks.get(0, {})
+        retained = self._live_shard_offers.get(rank, {}).get(None, ())
         with directory.update() if directory is not None else nullcontext():
             for key in keys:
                 locations = self._live_shard_locations.get(key)
-                if locations is not None and locations.get(rank) == ticket:
+                if (
+                    locations is not None
+                    and rank in locations
+                    and locations[rank] == ticket
+                ):
+                    if ticket is not None and key in retained:
+                        locations[rank] = None
+                        continue
                     del locations[rank]
                     if not locations:
                         del self._live_shard_locations[key]

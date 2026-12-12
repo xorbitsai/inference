@@ -51,12 +51,15 @@ class _GPUShard(GPUTransferMixin):
     def __init__(self, owner, shard: int, topology: tuple[int, int]):
         self.owner, self.shard, self.topology = owner, shard, topology
         self.address = owner.address
-        self._world_addresses = owner._world_addresses
         self._rank = owner._rank
         self._snapshot_store = SimpleNamespace(capacity=owner._snapshot_store.capacity)
 
     def default_uid(self):
         return self.owner.default_uid()
+
+    @property
+    def _world_addresses(self):
+        return self.owner._world_addresses
 
     @property
     def _peer_lease_fence_until_v1(self):
@@ -166,6 +169,8 @@ class ParallelGPUTransfer:
         )
 
     def reserve_history(self, lease, keys):
+        if len(self.shards) != self.topology[0] * self.topology[1]:
+            return []
         runtimes = self.complete()
         try:
             matches = [runtime.reserve_history(lease, keys) for runtime in runtimes]

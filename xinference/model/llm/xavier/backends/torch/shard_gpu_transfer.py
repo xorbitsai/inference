@@ -42,6 +42,7 @@ SMALL_SLAB_BYTES = 4 * 1024 * 1024
 RENDEZVOUS_SECONDS = 5.0
 PREWARM_ATTEMPTS = 60
 PREWARM_INTERVAL_SECONDS = 10.0
+MAX_PENDING_HISTORY_OFFERS = 32
 
 # (cache name, block shape, dtype, offset in the row, bytes)
 Layout = Sequence[Tuple[str, Tuple[int, ...], torch.dtype, int, int]]
@@ -180,8 +181,9 @@ class ShardGPUTransfer:
         # Gather holds this lock through CUDA completion, then releases it
         # before the network copy starts.
         self.live_lock = asyncio.Lock()
-        self.directory_lock = asyncio.Lock()
         self.history_task: Optional[asyncio.Task] = None
+        self.pending_history: OrderedDict[str, None] = OrderedDict()
+        self.advertised_history: Optional[set[int]] = set()
         self.live_rows: Dict[int, Tuple[str, Dict[int, int]]] = {}
         self.offers: Dict[str, List[int]] = {}
         self.tracker_address: Optional[Tuple[str, Any]] = None
@@ -298,63 +300,69 @@ class ShardGPUTransfer:
                     ticket,
                     {group: ids[index] for group, ids in block_groups.items()},
                 )
-            # Queue optional retention instead of awaiting it here. Slot reuse
-            # still fences a copy that already owns live_lock.
-            if any(shard.history_capacity for shard in self.shards.values()) and (
-                self.history_task is None or self.history_task.done()
-            ):
-                self.history_task = self._spawn(
-                    self._retain_offer(ticket, keys, block_groups)
-                )
+            if all(shard.history_capacity for shard in self.shards.values()):
+                self.pending_history[ticket] = None
+                if len(self.pending_history) > MAX_PENDING_HISTORY_OFFERS:
+                    self.pending_history.popitem(last=False)
+                if self.history_task is None or self.history_task.done():
+                    self.history_task = self._spawn(self._retain_pending())
         return True
 
-    async def _retain_offer(self, ticket, keys, groups):
-        async with self.live_lock:
-            if self.closing or ticket not in self.offers:
-                return
+    async def _retain_pending(self):
+        while self.pending_history and not self.closing:
+            ticket, _ = self.pending_history.popitem(last=False)
             try:
-                await _all(
-                    self._retain(shard, keys, groups)
-                    for shard in self.shards.values()
-                    if shard.history_capacity
-                )
+                await self._retain_offer(ticket)
             except Exception:
                 logger.warning(
                     "Xavier GPU history copy failed; using live/CPU rows", exc_info=True
                 )
-        await self.update_directory([])
+            await self._update_history_directory()
 
-    async def _retain(self, shard, keys, groups):
-        missing = [key for key in keys if key not in shard.history][
-            : shard.history_capacity
+    async def _retain_offer(self, ticket):
+        keys = self.offers.get(ticket)
+        if not keys:
+            return
+        shards = list(self.shards.values())
+        missing = [key for key in keys if any(key not in s.history for s in shards)][
+            : min(s.history_capacity for s in shards)
         ]
-        positions = {key: i for i, key in enumerate(keys)}
-        rows_per_copy = max(1, SMALL_SLAB_BYTES // shard.row_bytes)
+        rows_per_copy = max(1, SMALL_SLAB_BYTES // max(s.row_bytes for s in shards))
         for start in range(0, len(missing), rows_per_copy):
-            batch = missing[start : start + rows_per_copy]
-            temporary = torch.empty(
-                len(batch) * shard.row_bytes, dtype=torch.uint8, device=shard.device
-            )
-            await self._gather(
-                shard,
-                [
-                    {group: ids[positions[key]] for group, ids in groups.items()}
-                    for key in batch
-                ],
-                temporary,
-            )
+            # A revoke may run between batches. Fence only the source slots
+            # this batch copies, and recheck their current owner after yielding.
+            async with self.live_lock:
+                if self.closing or self.offers.get(ticket) is not keys:
+                    return
+                rows = {}
+                for key in missing[start : start + rows_per_copy]:
+                    owner, groups = self.live_rows.get(key, (None, None))
+                    if owner == ticket:
+                        rows[key] = groups
+                if rows:
+                    await _all(self._retain(shard, rows) for shard in shards)
 
-            def retain():
-                for key, row in zip(batch, temporary.view(len(batch), shard.row_bytes)):
-                    while len(shard.history) >= shard.history_capacity:
-                        shard.history.popitem(last=False)
-                    shard.history[key] = row.clone()
+    async def _retain(self, shard, rows):
+        missing = [key for key in rows if key not in shard.history]
+        if not missing:
+            return
+        temporary = torch.empty(
+            len(missing) * shard.row_bytes, dtype=torch.uint8, device=shard.device
+        )
+        await self._gather(shard, [rows[key] for key in missing], temporary)
 
-            await shard.run(retain)
+        def retain():
+            for key, row in zip(missing, temporary.view(len(missing), shard.row_bytes)):
+                while len(shard.history) >= shard.history_capacity:
+                    shard.history.popitem(last=False)
+                shard.history[key] = row.clone()
+
+        await shard.run(retain)
 
     async def revoke(self, tickets: Sequence[str]):
         async with self.live_lock:
             for ticket in tickets:
+                self.pending_history.pop(ticket, None)
                 for key in self.offers.pop(ticket, ()):
                     if self.live_rows.get(key, (None,))[0] == ticket:
                         del self.live_rows[key]
@@ -365,29 +373,40 @@ class ShardGPUTransfer:
         address, uid = self.tracker_address
 
         async def update():
-            async with self.directory_lock:
-                async with self.live_lock:
-                    retained = (
-                        set.intersection(
-                            *(set(shard.history) for shard in self.shards.values())
-                        )
-                        if self.shards
-                        else set()
-                    )
-                    available = sorted(set(self.live_rows) | retained)
-                tracker = await xo.actor_ref(address=address, uid=uid)
-                # Locations describe both owned history and still-live rows.
-                # Replacing this bounded offer removes evicted history keys.
-                await tracker.revoke_live_shard_offers(self.actor._rank, ["shard-rows"])
-                if available:
-                    await tracker.publish_live_shard_rows(
-                        self.actor._rank, "shard-rows", available
-                    )
+            tracker = await xo.actor_ref(address=address, uid=uid)
+            if keys is None:
+                await tracker.revoke_live_shard_offers(self.actor._rank, tickets)
+            elif tickets[0] in self.offers:
+                await tracker.publish_live_shard_rows(
+                    self.actor._rank, tickets[0], keys
+                )
+                if tickets[0] not in self.offers:
+                    await tracker.revoke_live_shard_offers(self.actor._rank, tickets)
 
         try:
             await asyncio.wait_for(update(), 2.0)
         except Exception:
             logger.debug("Xavier live shard directory unavailable", exc_info=True)
+
+    async def _update_history_directory(self):
+        if self.tracker_address is None:
+            return
+        retained = set.intersection(*(set(s.history) for s in self.shards.values()))
+        if retained == self.advertised_history:
+            return
+
+        async def update():
+            address, uid = self.tracker_address
+            tracker = await xo.actor_ref(address=address, uid=uid)
+            # A lost reply is safe: replacing the retained set is idempotent.
+            await tracker.replace_retained_shard_rows(self.actor._rank, list(retained))
+            self.advertised_history = retained
+
+        try:
+            await asyncio.wait_for(update(), 2.0)
+        except Exception:
+            self.advertised_history = None
+            logger.debug("Xavier retained shard directory unavailable", exc_info=True)
 
     async def _gather(
         self, shard: _Shard, rows: List[Dict[int, int]], target: torch.Tensor
@@ -789,6 +808,7 @@ class ShardGPUTransfer:
 
     async def close(self):
         self.closing = True
+        self.pending_history.clear()
         for key in list(self.rendezvous):
             self._fail(key, "shutting down")
         if self.tasks:
@@ -802,7 +822,10 @@ class ShardGPUTransfer:
             self.recv_refs = []
             self.class_rows = []
             self.live_rows.clear()
-            await self.update_directory(list(self.offers))
+            if self.offers:
+                await self.update_directory(list(self.offers))
+            if self.shards:
+                await self._update_history_directory()
             self.offers.clear()
 
 

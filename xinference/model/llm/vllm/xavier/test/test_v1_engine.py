@@ -652,12 +652,19 @@ def test_hybrid_gpu_defaults_preserve_executor_and_explicit_overrides(
     assert args.prefix_match_unit == explicit_unit
 
 
-def test_single_replica_zero_budget_accepts_non_hybrid(engine):
+@pytest.mark.parametrize("vllm_version", ["0.32.0", "0.34.0"])
+def test_single_replica_zero_budget_accepts_supported_non_hybrid(engine, vllm_version):
     module, factory = engine
-    module.VLLM_VERSION = "0.32.0"
+    module.VLLM_VERSION = vllm_version
     args = SimpleNamespace(create_model_config=lambda: SimpleNamespace(is_hybrid=False))
+    config = {"role": "hybrid", "gpu_cache_bytes": 0, "world_size": 2}
+    if vllm_version == "0.32.0":
+        with pytest.raises(ValueError, match="ordinary single replica"):
+            module.XavierEngine.from_engine_args(args, xavier_config=config)
+        factory.assert_not_called()
+        return
     module.XavierEngine.from_engine_args(
         args,
-        xavier_config={"role": "hybrid", "gpu_cache_bytes": 0, "world_size": 2},
+        xavier_config=config,
     )
     factory.assert_called_once()

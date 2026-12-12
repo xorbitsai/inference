@@ -123,12 +123,12 @@ def test_scheduler_retains_replica_blocks_across_all_tensor_and_pipeline_ranks(
         get_cache_sessions=AsyncMock(side_effect=tracker.get_cache_sessions)
     )
     connector._get_tracker_ref = AsyncMock(return_value=rpc)
-    connector._call = asyncio.run
     connector._session_cache.remember(_request(), [[0, 1, 2]], pool, 16)
     assert tracker.update_cache_session(
         {"id": "agent", "revision": 1, "phase": "waiting"}
     )
     try:
+        connector._order_snapshot_sessions()
         connector._order_snapshot_sessions()
         assert [b.block_id for b in pool.free_block_queue][-3:] == [2, 1, 0]
         assert connector._snapshot_shards == tp * pp
@@ -142,6 +142,7 @@ def test_scheduler_retains_replica_blocks_across_all_tensor_and_pipeline_ranks(
         )
         connector._session_refresh_at = 0
         connector._order_snapshot_sessions()
+        connector._order_snapshot_sessions()
         assert not connector._session_cache.chains
     finally:
         connector.shutdown()
@@ -153,10 +154,13 @@ def test_failed_lifecycle_rpc_leaves_eviction_order_untouched(connector):
     connector.bind_kv_cache_manager(SimpleNamespace(block_pool=pool))
     connector._session_cache.remember(_request(), [[0, 1, 2]], pool, 16)
     connector._get_tracker_ref = AsyncMock(side_effect=RuntimeError("unavailable"))
-    connector._call = asyncio.run
     before = list(pool.free_block_queue)
-    connector._order_snapshot_sessions()
-    assert pool.free_block_queue == before
+    try:
+        connector._order_snapshot_sessions()
+        connector._order_snapshot_sessions()
+        assert pool.free_block_queue == before
+    finally:
+        connector.shutdown()
 
 
 def test_completion_binds_only_prefix_cacheable_groups(connector):
@@ -182,16 +186,31 @@ def test_older_completion_cannot_replace_a_resumed_sessions_prefix():
 
 
 def test_stalled_lifecycle_rpc_cannot_block_admission(connector):
+    release = asyncio.Event()
+
     async def stalled():
-        await asyncio.Event().wait()
+        await release.wait()
+        return SimpleNamespace(get_cache_sessions=AsyncMock(return_value={}))
 
     pool = _cached_pool()
     connector._shared_snapshots = True
     connector.bind_kv_cache_manager(SimpleNamespace(block_pool=pool))
     connector._session_cache.remember(_request(), [[0, 1, 2]], pool, 16)
     connector._get_tracker_ref = AsyncMock(side_effect=stalled)
-    connector._call = asyncio.run
     before = list(pool.free_block_queue)
-    connector._order_snapshot_sessions()
-    assert pool.free_block_queue == before
-    assert connector._session_refresh_at > 0
+    try:
+        connector._order_snapshot_sessions()
+        assert pool.free_block_queue == before
+        assert connector._session_refresh is not None
+        assert not connector._session_refresh.done()
+        # An old response must not prune a newer chain recorded while it waited.
+        new = _request()
+        new.sampling_params.extra_args[CACHE_SESSION_ARG]["revision"] = 2
+        connector._session_cache.remember(new, [[3, 4, 5]], pool, 16)
+        release.set()
+        connector._order_snapshot_sessions()
+        connector._order_snapshot_sessions()
+        assert connector._session_refresh is None
+        assert connector._session_cache.chains["agent"].block_ids == [3, 4, 5]
+    finally:
+        connector.shutdown()

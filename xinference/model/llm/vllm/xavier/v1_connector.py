@@ -538,6 +538,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         self._local_read_checked = False
         self._session_cache = SnapshotCacheLifecycle()
         self._session_refresh_at = 0.0
+        self._session_refresh: Optional[asyncio.Task] = None
 
     def bind_kv_cache_manager(self, kv_cache_manager):
         hook = getattr(super(), "bind_kv_cache_manager", None)
@@ -550,27 +551,41 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         policy = getattr(self, "_session_cache", None)
         if manager is None or policy is None or not self._shared_snapshots:
             return
-        if time.monotonic() < self._session_refresh_at:
-            return
-        sessions = policy.session_ids()
-        if not sessions:
-            return
-        self._session_refresh_at = time.monotonic() + 0.1
+        task = self._session_refresh
+        if task is None:
+            if time.monotonic() < self._session_refresh_at or not policy.chains:
+                return
+            self._session_refresh_at = time.monotonic() + 0.1
+            queried = dict(policy.chains)
 
-        async def phases():
-            tracker = await self._get_tracker_ref()
-            return await tracker.get_cache_sessions(sessions)
+            async def phases():
+                tracker = await self._get_tracker_ref()
+                return queried, await tracker.get_cache_sessions(list(queried))
 
-        try:
-            states = self._call(xo.wait_for(phases(), timeout=0.1))
-            moved = policy.order(manager.block_pool, states)
-            logger.debug("Xavier session retention: waiting_blocks=%d", moved)
-        except Exception:
-            # Hints must neither block admission nor bypass a KV reuse fence.
-            self._session_refresh_at = time.monotonic() + 1.0
-            logger.debug("Xavier session retention unavailable", exc_info=True)
+            if self._loop is None:
+                self._loop = acquire_actor_loop()
+            task = self._session_refresh = self._loop.create_task(
+                asyncio.wait_for(phases(), timeout=0.1)
+            )
+        if not task.done():
+            # Progress the existing actor loop without waiting for the tracker.
+            self._call(asyncio.sleep(0))
+        if task.done():
+            self._session_refresh = None
+            try:
+                queried, states = task.result()
+                moved = policy.order(manager.block_pool, states, queried=queried)
+                logger.debug("Xavier session retention: waiting_blocks=%d", moved)
+            except Exception:
+                self._session_refresh_at = time.monotonic() + 1.0
+                logger.debug("Xavier session retention unavailable", exc_info=True)
 
     def shutdown(self):
+        task = getattr(self, "_session_refresh", None)
+        if task is not None:
+            self._session_refresh = None
+            task.cancel()
+            self._call(asyncio.gather(task, return_exceptions=True))
         for request_id in list(getattr(self, "_pending_prefetch_lookups", ())):
             self._cancel_prefetch_lookup(request_id)
         XavierConnector._close_shard_stage(self)

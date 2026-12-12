@@ -70,7 +70,7 @@ V1 connector
 
 .. versionadded:: v3.4.0
 
-The V1 connector requires vLLM >= ``0.21.0`` and no LoRA. Pipeline-parallel snapshot replicas require vLLM >= ``0.34.0``.
+The V1 connector requires vLLM >= ``0.21.0`` and no LoRA. Pipeline-parallel snapshot replicas and an ordinary single replica with ``xavier_gpu_cache_bytes=0`` require vLLM >= ``0.34.0``.
 Prompt-embedding inputs are unsupported.
 Versions 0.11 through 0.20 are unsupported. Use the P/D guide for recurrent
 model requirements and GPU history settings.
@@ -79,7 +79,7 @@ model requirements and GPU history settings.
 
    Ordinary replicas that share CPU snapshots (``xavier_cache_bytes`` unset) can span several GPUs with tensor parallelism and serve multimodal models. Give every replica the same ``tensor_parallel_size`` and ``n_gpu``. Each TP rank stores and loads its own shard of a block; a block is shared once all of its shards are stored. Blocks that cover image placeholders are keyed by the image content. Only the cache groups that vLLM itself reuses for prefix hits are shared; vLLM rebuilds per-request state such as sliding windows. These cache groups must use one block size, so models that mix block sizes are rejected with TP>1 or multimodal inputs.
 
-   With vLLM >= ``0.34.0``, ordinary TP/PP replicas can load resident peer GPU blocks through NIXL. A positive ``xavier_gpu_cache_bytes`` retains independent GPU history; its budget is divided across TP and PP ranks. Omit it for live blocks with CPU fallback. NIXL requires Linux, NVIDIA GPUs and ``xoscar[nixl]>=0.11.1`` in worker and model environments. Reserve additional memory for transfer buffers and CUDA contexts.
+   With vLLM >= ``0.34.0``, ordinary TP replicas with PP=1 can load resident peer GPU blocks through NIXL when ``xavier_gpu_cache_bytes`` is omitted, with CPU fallback. A positive ``xavier_gpu_cache_bytes`` retains independent GPU history and supports pipeline parallelism; its budget is divided across TP and PP ranks. NIXL requires Linux, NVIDIA GPUs and ``xoscar[nixl]>=0.11.1`` in worker and model environments. Reserve additional memory for transfer buffers and CUDA contexts.
 
    With TP>1, do not set ``XINFERENCE_VLLM_EXECUTOR_BACKEND=native_mp``; Xavier starts vLLM's multiprocessing executor itself.
 

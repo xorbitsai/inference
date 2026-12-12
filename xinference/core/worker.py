@@ -7136,7 +7136,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                                 if gpu_budget is not None or use_live_shards:
                                     from ..model.llm.vllm.xavier.transport import (
                                         gpu_pool_options,
+                                        model_has_no_recurrent_cache,
                                         model_supports_live_shards,
+                                        standalone_zero_budget,
                                     )
 
                                     try:
@@ -7152,9 +7154,21 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                                                 "The model environment needs "
                                                 "vLLM >= 0.34.0 and xoscar[nixl] >= 0.11.1"
                                             )
-                                        pool_kwargs = gpu_pool_options(
-                                            self.address, subpool_alloc_env
+                                        ordinary_single = (
+                                            (model_engine or "").lower() == "vllm"
+                                            and standalone_zero_budget(xavier_config)
+                                            and await asyncio.to_thread(
+                                                model_has_no_recurrent_cache,
+                                                subpool_python_path or sys.executable,
+                                                subpool_alloc_env,
+                                                getattr(model, "model_path", None),
+                                                model_kwargs,
+                                            )
                                         )
+                                        if not ordinary_single:
+                                            pool_kwargs = gpu_pool_options(
+                                                self.address, subpool_alloc_env
+                                            )
                                     except (RuntimeError, ValueError) as error:
                                         if not use_live_shards:
                                             raise

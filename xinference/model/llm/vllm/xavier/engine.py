@@ -29,6 +29,7 @@ from .transport import (
     XAVIER_TRANSPORT_XAVIER,
     XAVIER_V0_VERSION_CUTOFF,
     set_xavier_transport_backend,
+    standalone_zero_budget,
 )
 
 if TYPE_CHECKING:
@@ -262,6 +263,14 @@ class XavierEngine:
 
         model_config = engine_args.create_model_config()
         recurrent = model_config.is_hybrid
+        if (
+            not recurrent
+            and standalone_zero_budget(xavier_config)
+            and version.parse(VLLM_VERSION) < version.parse("0.34.0")
+        ):
+            raise ValueError(
+                "Xavier on an ordinary single replica requires vLLM >= 0.34.0"
+            )
         if (
             recurrent
             and (tensor_parallel or pipeline_parallel)
