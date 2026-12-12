@@ -497,6 +497,8 @@ def test_other_formats_keep_existing_encoder(monkeypatch):
         ({"do_sample": "false"}, "boolean"),
         ({"language": "unknown"}, "language"),
         ({"unknown": 1}, "Unsupported Audio8-TTS arguments"),
+        ({"seed": "not_a_number"}, "Seed must be an integer"),
+        ({"seed": -2}, "Seed must be -1 or between"),
     ],
 )
 def test_invalid_request(loaded_model, kwargs, error):
@@ -504,6 +506,19 @@ def test_invalid_request(loaded_model, kwargs, error):
     with pytest.raises(ValueError, match=error):
         model.speech("Hello", None, **kwargs)
     assert "generate" not in calls
+
+
+@pytest.mark.parametrize(
+    "seed",
+    ["not_a_number", -2, 99999999999999],
+)
+def test_invalid_seed_raises_invalid_model_request_error(loaded_model, seed):
+    """Ensure bad seeds raise InvalidModelRequestError, not raw ValueError."""
+    from ....core.exceptions import InvalidModelRequestError
+
+    model, _ = loaded_model
+    with pytest.raises(InvalidModelRequestError, match="Seed"):
+        model.speech("Hello", None, seed=seed)
 
 
 def test_sglang_loop_request_and_stop(monkeypatch, tmp_path):

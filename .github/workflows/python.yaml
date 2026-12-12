@@ -754,6 +754,8 @@ jobs:
             xinference/model/audio/tests/test_moss_transcribe_diarize_upload.py
             xinference/model/audio/tests/test_moss_transcribe_diarize_vllm.py
             xinference/model/audio/tests/test_qwen3_asr.py
+            xinference/model/audio/tests/test_qwen3_tts.py
+            xinference/model/audio/tests/test_chattts_seed.py
             xinference/model/three_d/tests
             xinference/model/image/tests/test_image_continuous_batching.py
             xinference/model/llm/tests/test_audio_url.py
