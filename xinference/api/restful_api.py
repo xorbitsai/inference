@@ -6507,6 +6507,22 @@ class RESTfulAPI(CancelMixin):
         expected_assistant_setup_id: Optional[str] = None,
     ) -> Response:
         raw_body = await _read_llm_request_body(request)
+        template_kwargs = raw_body.get("chat_template_kwargs")
+        # Pydantic accepts raw lists of pairs, including the empty list.
+        if template_kwargs is not None and not isinstance(template_kwargs, list):
+            if isinstance(template_kwargs, str):
+                try:
+                    template_kwargs = json.loads(template_kwargs)
+                except (ValueError, RecursionError) as exc:
+                    raise InferenceRequestRejected(
+                        400, str(exc), reason="chat_template_kwargs"
+                    ) from exc
+            if not isinstance(template_kwargs, dict):
+                raise InferenceRequestRejected(
+                    400,
+                    "chat_template_kwargs must be an object",
+                    reason="chat_template_kwargs",
+                )
         routing_key = raw_body.pop("routing_key", None)
         cache_session = raw_body.pop("cache_session", None)
         priority_hint = raw_body.pop(CHAT_PRIORITY_HINT, None)
