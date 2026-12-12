@@ -14,6 +14,7 @@
 
 # CI: linux
 
+import asyncio
 import inspect
 import json
 import os
@@ -21,6 +22,7 @@ import subprocess
 import sys
 from functools import partial
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 from typing import List, Literal, Optional, Type, Union
 from unittest.mock import Mock
@@ -167,6 +169,90 @@ def ideogram46_discovery_cache(request):
     )
     clear_runtime_cache()
     request.addfinalizer(clear_runtime_cache)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("actor_type", ["worker", "supervisor"])
+async def test_ideogram46_engine_discovery_keeps_actor_loop_responsive(
+    monkeypatch, ideogram46_discovery_cache, actor_type
+):
+    from ....core.supervisor import SupervisorActor
+    from ....core.worker import WorkerActor
+
+    monkeypatch.setattr(
+        Ideogram46DiffusersImageModel, "check_lib", Mock(return_value=True)
+    )
+    loop = asyncio.get_running_loop()
+    release_probe = Event()
+
+    def wait_for_loop(command, **kwargs):
+        # A cold probe can finish only after the actor loop runs this callback.
+        loop.call_soon_threadsafe(release_probe.set)
+        assert release_probe.wait(timeout=5), "BF16 probe blocked the actor event loop"
+        return subprocess.CompletedProcess(command, 0)
+
+    probe = Mock(side_effect=wait_for_loop)
+    monkeypatch.setattr(subprocess, "run", probe)
+    if actor_type == "worker":
+        actor = WorkerActor.__new__(WorkerActor)
+    else:
+        actor = SupervisorActor.__new__(SupervisorActor)
+        actor._worker_address_to_worker = {}
+
+    result = await actor.query_engines_by_model_name(
+        IDEOGRAM46_MODEL_NAME, model_type="image", enable_virtual_env=False
+    )
+
+    probe.assert_called_once()
+    assert {entry["quantization"] for entry in result["diffusers"]} == {
+        "BF16",
+        "FP8",
+        "NF4",
+    }
+
+
+@pytest.mark.asyncio
+async def test_ideogram46_concurrent_engine_discovery_probes_once(
+    monkeypatch, ideogram46_discovery_cache
+):
+    monkeypatch.setattr(
+        Ideogram46DiffusersImageModel, "check_lib", Mock(return_value=True)
+    )
+    lock = Ideogram46DiffusersImageModel._bf16_discovery_lock
+    waiting_for_probe = Event()
+
+    class ObservedLock:
+        def __enter__(self):
+            if not lock.acquire(blocking=False):
+                waiting_for_probe.set()
+                lock.acquire()
+
+        def __exit__(self, *exc):
+            lock.release()
+
+    def wait_for_second_lookup(command, **kwargs):
+        # Keep the cache cold until another lookup tries to use the same entry.
+        assert waiting_for_probe.wait(timeout=5), "Concurrent BF16 lookup did not wait"
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(
+        Ideogram46DiffusersImageModel, "_bf16_discovery_lock", ObservedLock()
+    )
+    probe = Mock(side_effect=wait_for_second_lookup)
+    monkeypatch.setattr(subprocess, "run", probe)
+    discover = partial(
+        get_engine_params_by_name,
+        "image",
+        IDEOGRAM46_MODEL_NAME,
+        enable_virtual_env=False,
+    )
+
+    first, second = await asyncio.gather(
+        asyncio.to_thread(discover), asyncio.to_thread(discover)
+    )
+
+    assert first == second
+    probe.assert_called_once()
 
 
 @pytest.mark.parametrize(

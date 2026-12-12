@@ -14,6 +14,7 @@
 
 import platform
 from functools import lru_cache
+from threading import Lock
 from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple, Union
 
 from ..utils import has_cuda_device
@@ -95,6 +96,7 @@ class Ideogram46DiffusersImageModel(Ideogram46ImageModel, ImageEngineModel):
     replica_autoscaling = "serialized"
     engine_model_format = "diffusers"
     required_libs = ("torch", "transformers")
+    _bf16_discovery_lock = Lock()
 
     @classmethod
     def match(cls, model_family: "ImageModelFamilyV2") -> bool:
@@ -110,7 +112,9 @@ class Ideogram46DiffusersImageModel(Ideogram46ImageModel, ImageEngineModel):
         from subprocess import SubprocessError
 
         try:
-            return cls._bf16_discovery_failure()
+            # lru_cache can compute the same cold entry on concurrent calls.
+            with cls._bf16_discovery_lock:
+                return cls._bf16_discovery_failure()
         except (OSError, SubprocessError) as exc:
             # A later discovery call can retry when starting the probe fails.
             return "BF16", f"Could not check the Ideogram-4.6-dev BF16 runtime: {exc}"
