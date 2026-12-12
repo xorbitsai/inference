@@ -325,6 +325,18 @@ class SupervisorControlPort:
         replicas = await owner._filter_worker_inventory(ref, replicas)
         owner._worker_address_to_worker[ref.address] = ref
         owner._ownership_registry().incarnations[ref.address] = incarnation
+        # Restore extension resources so the resource policy can place
+        # new launches on this worker.  add_worker stores these via
+        # get_extension_resources; restore_worker must do the same or
+        # get_worker_resource_policy raises and the worker is skipped.
+        try:
+            resources = await ref.get_extension_resources()
+        except AttributeError:
+            resources = None
+        if resources is not None:
+            owner._extension_worker_resources[ref.address] = resources
+        else:
+            owner._extension_worker_resources.pop(ref.address, None)
         await owner._restore_worker_inventory(
             ref, replica_states=replicas, apply_filter=False
         )

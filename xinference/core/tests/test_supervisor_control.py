@@ -1071,6 +1071,7 @@ def controlled_owner():
         _restore_worker_inventory=AsyncMock(),
         _filter_worker_inventory=AsyncMock(side_effect=lambda ref, rows: rows),
         _replica_model_uid_to_worker={},
+        _extension_worker_resources={},
         _system_settings={"example": True},
     )
     owner._controller_control = SupervisorControl(owner, Provider(state, state.owner))
@@ -2018,3 +2019,32 @@ async def test_invocation_kwargs_snapshot_does_not_mutate_default_call():
         AsyncMock(side_effect=lambda: dict(kwargs)),
     ) == {"original": 1}
     assert kwargs == {"original": 1}
+
+
+@pytest.mark.asyncio
+async def test_restore_worker_populates_extension_resources():
+    """restore_worker must fetch and store extension resources so that
+    get_worker_resource_policy does not raise for a restored worker."""
+    owner, _, port = controlled_owner()
+    await port.pause(1)
+    ext_resources = {"gpu_count": 1, "gpu_mem": 8192}
+    ref = SimpleNamespace(
+        address="worker:1234",
+        uid=b"worker",
+        get_extension_resources=AsyncMock(return_value=ext_resources),
+    )
+    await port.restore_worker(ref, [], "boot")
+    assert owner._extension_worker_resources["worker:1234"] == ext_resources
+
+
+@pytest.mark.asyncio
+async def test_restore_worker_without_extension_resources_clears_stale_entry():
+    """If a worker does not expose get_extension_resources, stale entries
+    must be removed so the worker is not treated as having capacity."""
+    owner, _, port = controlled_owner()
+    await port.pause(1)
+    ref = SimpleNamespace(address="worker:1234", uid=b"worker")
+    # Simulate a stale entry from a previous incarnation
+    owner._extension_worker_resources["worker:1234"] = {"stale": True}
+    await port.restore_worker(ref, [], "boot")
+    assert "worker:1234" not in owner._extension_worker_resources
