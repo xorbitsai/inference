@@ -142,7 +142,16 @@ def get_pip_config_args() -> dict[str, str | list[str]]:
                 if mapped_key in ("extra_index_url", "find_links", "trusted_host"):
                     # pip reads these options as whitespace-separated lists;
                     # a multi-line pip.conf entry holds several URLs.
-                    for item in value.split():
+                    items = value.split()
+                    if (
+                        mapped_key == "find_links"
+                        and len(items) > 1
+                        and os.path.isdir(value.strip())
+                    ):
+                        # One existing local directory whose path has spaces
+                        # was always passed on whole; keep doing that.
+                        items = [value.strip()]
+                    for item in items:
                         existing = args.get(mapped_key)
                         if existing is None:
                             args[mapped_key] = item

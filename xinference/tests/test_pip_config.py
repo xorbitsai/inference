@@ -52,3 +52,27 @@ def test_get_pip_config_args_single_values_are_unchanged():
         "extra_index_url": "https://b.example/simple",
         "find_links": "/wheels",
     }
+
+
+def test_get_pip_config_args_keeps_local_find_links_dir_with_spaces(tmp_path):
+    wheel_dir = tmp_path / "wheel mirror"
+    wheel_dir.mkdir()
+    stdout = f"global.find-links='{wheel_dir}'\n"
+    with _pip_config_list(stdout):
+        args = utils.get_pip_config_args()
+    assert args == {"find_links": str(wheel_dir)}
+
+
+def test_get_pip_config_args_splits_find_links_list(tmp_path):
+    first = tmp_path / "wheels-a"
+    second = tmp_path / "wheels-b"
+    first.mkdir()
+    second.mkdir()
+    stdout = (
+        f"global.find-links='\\n{first}\\n{second}\\nhttps://d.example/wheels'\n"
+    )
+    with _pip_config_list(stdout):
+        args = utils.get_pip_config_args()
+    assert args == {
+        "find_links": [str(first), str(second), "https://d.example/wheels"],
+    }
