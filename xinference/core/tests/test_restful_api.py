@@ -4261,6 +4261,58 @@ async def test_native_effort_forwarded_before_stream(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("control", ["toggle", "effort", "disabled", "implicit"])
+async def test_json_schema_thinking_preflight_before_stream(monkeypatch, control):
+    api, model = _build_mock_chat_api(
+        monkeypatch, {"model_family": "DeepSeek-V4.1-Flash", "model_engine": "vLLM"}
+    )
+    model.is_vllm_backend = AsyncMock(return_value=True)
+    model.prepare_reasoning_request = AsyncMock(
+        return_value={
+            "error": {
+                "status": 501,
+                "message": "Thinking with JSON Schema is unavailable",
+            }
+        }
+    )
+    controls = {
+        "toggle": {"chat_template_kwargs": {"enable_thinking": True, "thinking": True}},
+        "effort": {"reasoning_effort": "high"},
+        "disabled": {"enable_thinking": False, "reasoning_effort": "high"},
+        "implicit": {},
+    }
+    request = _DummyRequest(
+        {
+            "model": "test",
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": True,
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "answer",
+                    "schema": {"type": "object"},
+                    "strict": True,
+                },
+            },
+            **controls[control],
+        }
+    )
+    if control in {"toggle", "effort"}:
+        with pytest.raises(HTTPException, match="Thinking with JSON Schema") as exc:
+            await api.create_chat_completion(request)
+        assert exc.value.status_code == 501
+        config = model.prepare_reasoning_request.call_args.args[0]
+        assert config["response_format"]["json_schema"]["strict"] is True
+        if control == "effort":
+            assert config["chat_template_kwargs"]["reasoning_effort"] == 75
+    else:
+        response = await api.create_chat_completion(request)
+        assert response.status_code == 200
+        model.prepare_reasoning_request.assert_not_called()
+    model.chat.assert_not_called()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stream", [False, True])
 async def test_glm_invalid_effort_fails_before_stream(monkeypatch, stream):
     api, model = _build_mock_chat_api(monkeypatch, {"model_family": "glm-5.3"})

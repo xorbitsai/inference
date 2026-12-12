@@ -828,6 +828,20 @@ class ChatModelMixin:
             return self._build_from_raw_template(messages, chat_template, **kwargs)
 
     @staticmethod
+    def get_explicit_json_thinking_context(config: Dict[str, Any]) -> Optional[dict]:
+        if (config.get("response_format") or {}).get("type") != "json_schema":
+            return None
+        # Read the caller's controls without the model's launch defaults.
+        context = (
+            ChatModelMixin._get_chat_template_kwargs_from_generate_config(config) or {}
+        )
+        thinking = context.get("enable_thinking", context.get("thinking"))
+        effort = context.get("reasoning_effort")
+        if thinking is False or effort == "none":
+            return None
+        return context if thinking is True or effort is not None else None
+
+    @staticmethod
     def _get_chat_template_kwargs_from_generate_config(
         generate_config: Optional[Union[dict, Any]],
         reasoning_parser: Optional[ReasoningParser] = None,

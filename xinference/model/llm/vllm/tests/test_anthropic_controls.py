@@ -597,8 +597,11 @@ def test_non_reasoning_model_can_force_tools_without_reasoning_plugin(monkeypatc
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "required_flag", ["_require_structured_output", "_structured_reasoning"]
+)
 async def test_required_constraint_cannot_fall_back_to_unconstrained_generation(
-    monkeypatch,
+    monkeypatch, required_flag
 ):
     from packaging import version
 
@@ -628,7 +631,7 @@ async def test_required_constraint_cannot_fall_back_to_unconstrained_generation(
     ):
         await model.async_generate(
             "prompt",
-            {"_require_structured_output": True, "guided_json": {"type": "object"}},
+            {required_flag: True, "guided_json": {"type": "object"}},
         )
 
 
@@ -797,6 +800,137 @@ async def test_openai_json_schema_starts_after_closed_prompt_reasoning(
         assert content.startswith("<think>\n")
     else:
         assert content == output
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cls", [core.VLLMChatModel, core.VLLMMultiModel])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "controls", [{"enable_thinking": True}, {"reasoning_effort": 75}]
+)
+async def test_openai_json_schema_preserves_explicit_thinking(
+    monkeypatch, cls, stream, controls
+):
+    from ...core import chat_context_var
+    from ...reasoning_parser import ReasoningParser
+
+    schema = {
+        "type": "object",
+        "properties": {"answer": {"type": "integer"}},
+        "required": ["answer"],
+        "additionalProperties": False,
+    }
+
+    def sampling_params(*, n, max_tokens, skip_special_tokens, structured_outputs):
+        assert skip_special_tokens is False
+        assert structured_outputs.json == schema
+        return SimpleNamespace(max_tokens=max_tokens)
+
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm.sampling_params",
+        SimpleNamespace(SamplingParams=sampling_params),
+    )
+    monkeypatch.setattr(core, "VLLM_INSTALLED", True)
+    monkeypatch.setattr(core, "VLLM_VERSION", core.version.parse("0.30.0"))
+    monkeypatch.setattr(core, "GuidedDecodingParams", None)
+    monkeypatch.setattr(core, "StructuredOutputsParams", SimpleNamespace)
+
+    model = object.__new__(cls)
+    model.model_uid = "deepseek-v41-test"
+    model.reasoning_parser = ReasoningParser(
+        reasoning_start_tag="<think>",
+        reasoning_end_tag="</think>",
+        reasoning_content=True,
+        enable_thinking=False,
+    )
+    model.lora_requests = []
+    model._nixl_config = None
+    model._xavier_config = None
+    model._track_engine_request = lambda _, outputs: outputs
+    model._log_pd_request_metrics = lambda _: None
+    image = object()
+    prompt = (
+        {"prompt": "assistant<think>", "multi_modal_data": {"image": [image]}}
+        if cls is core.VLLMMultiModel
+        else "assistant"
+    )
+
+    async def prepare(messages, config):
+        context = model._get_chat_template_kwargs_from_generate_config(
+            config, model.reasoning_parser
+        )
+        assert context["enable_thinking"] is True
+        chat_context_var.set(context)
+        return prompt, [], context, config
+
+    async def produce(engine_prompt, sampling, request_id, **kwargs):
+        if cls is core.VLLMMultiModel:
+            assert engine_prompt["prompt"] == "assistant<think>"
+            assert engine_prompt["multi_modal_data"] is prompt["multi_modal_data"]
+        else:
+            assert engine_prompt == "assistant<think>\n"
+        for text, finished in (
+            ("I see the number.", False),
+            ('I see the number.</think>{"answer":42}', True),
+        ):
+            yield SimpleNamespace(
+                prompt_token_ids=[1],
+                finished=finished,
+                outputs=[
+                    SimpleNamespace(
+                        index=0,
+                        text=text,
+                        token_ids=[2],
+                        finish_reason="stop" if finished else None,
+                    )
+                ],
+            )
+
+    model._prepare_chat_inputs = prepare
+    model._engine = SimpleNamespace(
+        vllm_config=SimpleNamespace(
+            structured_outputs_config=SimpleNamespace(
+                reasoning_parser="xinference_auto",
+                enable_in_reasoning=False,
+            ),
+        ),
+        generate=produce,
+    )
+    token = chat_context_var.set({})
+    try:
+        result = await cls.async_chat(
+            model,
+            [],
+            {
+                "stream": stream,
+                "max_tokens": 128,
+                "chat_template_kwargs": controls,
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "answer",
+                        "schema_": schema,
+                        "strict": True,
+                    },
+                },
+            },
+        )
+        if stream:
+            deltas = [
+                choice["delta"] async for chunk in result for choice in chunk["choices"]
+            ]
+            thinking = "".join(delta.get("reasoning_content") or "" for delta in deltas)
+            content = "".join(delta.get("content") or "" for delta in deltas)
+        else:
+            message = result["choices"][0]["message"]
+            thinking = message["reasoning_content"]
+            content = message["content"]
+        assert thinking.strip() == "I see the number."
+        jsonschema.validate(json.loads(content), schema)
+        assert json.loads(content) == {"answer": 42}
+    finally:
+        chat_context_var.reset(token)
 
 
 @pytest.mark.asyncio

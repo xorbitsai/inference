@@ -642,6 +642,35 @@ class VLLMModel(WeightCachedModel, LLM):
     support_split_gguf = False
     supports_tool_controls = True
 
+    def _prepare_openai_json_thinking(self, config: Dict, anthropic: bool) -> None:
+        if anthropic:
+            return
+        context = ChatModelMixin.get_explicit_json_thinking_context(config)
+        if context is None:
+            return
+
+        parser = getattr(self, "reasoning_parser", None)
+        if not parser or not parser.reasoning_start_tag or not parser.reasoning_end_tag:
+            raise NotImplementedError(
+                "Combining JSON Schema with thinking requires a reasoning parser "
+                "with start and end markers"
+            )
+        if config.get("guided_json") is not None or any(
+            config.get(key)
+            for key in (
+                "guided_json_object",
+                "guided_choice",
+                "guided_regex",
+                "guided_grammar",
+            )
+        ):
+            raise ValueError(
+                "JSON Schema with thinking cannot use other guided constraints"
+            )
+        config["chat_template_kwargs"] = {**context, "enable_thinking": True}
+        self._validate_forced_tools(config)
+        config["_structured_reasoning"] = True
+
     def _use_legacy_constraints(
         self, config: Mapping[str, Any], anthropic: bool
     ) -> bool:
@@ -659,7 +688,7 @@ class VLLMModel(WeightCachedModel, LLM):
                 )
             )
         )
-        if anthropic or not constrained:
+        if anthropic or config.get("_structured_reasoning") or not constrained:
             return False
         structured = getattr(
             getattr(getattr(self, "_engine", None), "vllm_config", None),
@@ -769,6 +798,8 @@ class VLLMModel(WeightCachedModel, LLM):
         config = super().prepare_reasoning_request(config)
         if self._deepseek_v41_forces_tools(config):
             config = self._prepare_openai_forced_tool_config(config)
+        else:
+            self._prepare_openai_json_thinking(dict(config), anthropic=False)
         return config
 
     async def _close_reasoning_input(
@@ -798,7 +829,9 @@ class VLLMModel(WeightCachedModel, LLM):
     ) -> Union[str, dict]:
         parser = getattr(self, "reasoning_parser", None)
         if (
-            not config.get("_anthropic_request")
+            not (
+                config.get("_anthropic_request") or config.get("_structured_reasoning")
+            )
             or (config.get("response_format") or {}).get("type")
             not in {"json_schema", "json_object"}
             or not context.get("enable_thinking")
@@ -928,6 +961,7 @@ class VLLMModel(WeightCachedModel, LLM):
             if has_reasoning_controls(config)
             else copy.deepcopy(config)
         )
+        self._prepare_openai_json_thinking(config, anthropic=False)
         self._normalize_tool_choice_for_prompt(config)
         prompt, _, context, config = await prepare_inputs(
             copy.deepcopy(messages), config
@@ -964,6 +998,7 @@ class VLLMModel(WeightCachedModel, LLM):
             else:
                 validate_forced_tool_choice(config)
         config = config or {}
+        self._prepare_openai_json_thinking(config, anthropic)
         config.pop("parallel_tool_calls", None)
         self._normalize_tool_choice_for_prompt(config)
         prompt, _tools, context, config = await prepare_inputs(messages, config)
@@ -3126,9 +3161,12 @@ class VLLMModel(WeightCachedModel, LLM):
 
                 SamplingParams = XavierSamplingParams
 
+        structured_reasoning = (generate_config or {}).pop(
+            "_structured_reasoning", False
+        )
         require_structured = (generate_config or {}).pop(
             "_require_structured_output", False
-        )
+        ) or structured_reasoning
         if require_structured and VLLM_VERSION < version.parse("0.6.3"):
             raise NotImplementedError(
                 "Forced tool choice requires vLLM structured decoding"
@@ -3167,7 +3205,9 @@ class VLLMModel(WeightCachedModel, LLM):
         sanitized_generate_config = self._sanitize_generate_config(generate_config)
         if cache_salt is not None and not use_native_cache_salt:
             sanitized_generate_config["cache_salt"] = cache_salt
-        if self._use_legacy_constraints(sanitized_generate_config, anthropic):
+        if not structured_reasoning and self._use_legacy_constraints(
+            sanitized_generate_config, anthropic
+        ):
             prompt = await self._close_reasoning_input(prompt)
         logger.debug(
             "Enter generate, prompt: %s, generate config: %s",
@@ -3981,6 +4021,7 @@ class VLLMChatModel(VLLMModel, ChatModelMixin):
             return await self._forced_tool_chat(
                 messages, generate_config, request_id, anthropic=anthropic
             )
+        self._prepare_openai_json_thinking(generate_config, anthropic)
         plain_json = self._use_legacy_constraints(generate_config, anthropic)
         parallel_tool_calls = generate_config.pop("parallel_tool_calls", True)
         self._normalize_tool_choice_for_prompt(generate_config)
@@ -4666,6 +4707,7 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
             return await self._forced_tool_chat(
                 messages, generate_config, request_id, anthropic=anthropic
             )
+        self._prepare_openai_json_thinking(generate_config, anthropic)
         plain_json = self._use_legacy_constraints(generate_config, anthropic)
         parallel_tool_calls = generate_config.pop("parallel_tool_calls", True)
         self._normalize_tool_choice_for_prompt(generate_config)

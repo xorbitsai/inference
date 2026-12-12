@@ -175,6 +175,12 @@ HTTP 400.
        max_completion_tokens=8192,
    )
 
+With vLLM reasoning parsers, set ``enable_thinking=True`` or a supported
+``reasoning_effort`` such as ``"high"`` together with
+``response_format.type="json_schema"``. The schema constrains the final answer
+after thinking, including for image inputs. The runtime must support applying
+constraints after the reasoning phase.
+
 An independent Xinference extension, ``thinking_budget``, limits thinking tokens
 on compatible vLLM, SGLang, and MLX runtimes. Send it through the OpenAI SDK's
 ``extra_body`` or as ``chat_template_kwargs.thinking_budget``. It must be a

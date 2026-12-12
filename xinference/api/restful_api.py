@@ -6788,7 +6788,7 @@ class RESTfulAPI(CancelMixin):
             has_reasoning_controls,
             normalize_reasoning_controls,
         )
-        from ..model.llm.utils import supports_chat_tools
+        from ..model.llm.utils import ChatModelMixin, supports_chat_tools
 
         try:
             controls_requested = has_reasoning_controls(raw_kwargs)
@@ -6965,12 +6965,18 @@ class RESTfulAPI(CancelMixin):
                     media_counts,
                 )
 
-        if self._needs_deepseek_forced_tool_preflight(
-            desc, kwargs, is_vllm_backend
-        ) or (
-            controls_requested
-            and (kwargs.get("chat_template_kwargs") or {}).get("thinking_budget")
-            is not None
+        if (
+            self._needs_deepseek_forced_tool_preflight(desc, kwargs, is_vllm_backend)
+            or (
+                controls_requested
+                and (kwargs.get("chat_template_kwargs") or {}).get("thinking_budget")
+                is not None
+            )
+            or (
+                is_vllm_backend
+                and ChatModelMixin.get_explicit_json_thinking_context(kwargs)
+                is not None
+            )
         ):
             try:
                 prepared = self._load_reasoning_preflight(
