@@ -2244,6 +2244,7 @@ def _get_engine_params_by_name(
         _collect_supported_engines(
             embedding_family, EMBEDDING_SUPPORTED_ENGINES, "embedding"
         )
+        _apply_engine_host_checks(engine_params, EMBEDDING_SUPPORTED_ENGINES)
         return engine_params
 
     if model_type == "rerank":
@@ -2842,6 +2843,7 @@ def _get_engine_params_by_name_with_virtual_env(
             enable_virtual_env,
             param_builder=_build_engine_params_from_specs_by_quantization,
         )
+        _apply_engine_host_checks(engine_params, EMBEDDING_SUPPORTED_ENGINES)
         _apply_virtualenv_engine_overrides(
             engine_params,
             EMBEDDING_SUPPORTED_ENGINES,
@@ -3164,6 +3166,7 @@ def generate_model_file_names_with_quantization_parts(
             file_names.append(file_name)
     if multimodal_projector and not os.path.isabs(multimodal_projector):
         file_names.append(multimodal_projector)
+    file_names.extend(getattr(model_spec, "auxiliary_files", None) or ())
 
     return file_names, final_file_name, need_merge
 

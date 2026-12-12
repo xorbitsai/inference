@@ -34,10 +34,15 @@ class EmbeddingCacheManager(CacheManager):
         )
         self.cache_helper._cache_dir = self._cache_dir
 
+    def get_cache_status(self) -> bool:
+        return self.cache_helper.get_cache_status()
+
     def cache(self) -> str:
         spec = self._model_family.model_specs[0]
         if spec.model_uri is not None:
             return self.cache_helper.cache_uri()
+        if getattr(spec, "auxiliary_files", None):
+            return self.cache_helper.cache()
         if spec.model_hub == "huggingface":
             return self.cache_helper.cache_from_huggingface()
         if spec.model_hub == "modelscope":

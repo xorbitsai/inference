@@ -74,6 +74,9 @@ class SentenceTransformerAdapter:
     def check_loaded_library(self, st_version: str) -> None:
         """Check versions once the engine library has been imported."""
 
+    def stop(self) -> None:
+        """Release model-specific runtime resources."""
+
     def load(self, model_cls: Type["SentenceTransformer"]) -> None:
         torch_dtype = None
         if torch_dtype_str := self.engine._kwargs.get("torch_dtype"):

@@ -25,14 +25,14 @@ from .core import (
     EMBEDDING_MODEL_DESCRIPTIONS,
     EmbeddingModelFamilyV2,
     generate_embedding_description,
-    get_embedding_model_descriptions,
 )
+from .core import get_embedding_model_descriptions as get_embedding_model_descriptions
 from .custom import (
     CustomEmbeddingModelFamilyV2,
     get_user_defined_embeddings,
     register_embedding,
-    unregister_embedding,
 )
+from .custom import unregister_embedding as unregister_embedding
 from .embed_family import (
     BUILTIN_EMBEDDING_MODELS,
     EMBEDDING_ENGINES,
@@ -75,9 +75,10 @@ def register_custom_model():
 
 
 def check_format_with_engine(model_format, engine):
-    if model_format in ["ggufv2"] and engine not in ["llama.cpp"]:
+    gguf_engines = ("llama.cpp", "wemm_gguf")
+    if model_format == "ggufv2" and engine not in gguf_engines:
         return False
-    if model_format not in ["ggufv2"] and engine == "llama.cpp":
+    if model_format != "ggufv2" and engine in gguf_engines:
         return False
     return True
 
@@ -210,6 +211,7 @@ def _install(*, restore_custom: bool = True):
     from .transformers.ovis_omni import OvisOmniEmbeddingModel
     from .vllm.adapters.nemotron import VLLMNemotronEmbeddingModel
     from .vllm.core import VLLMEmbeddingModel
+    from .wemm_gguf import WeMMOmniGGUFEmbeddingModel
 
     extend_classes_once(
         SENTENCE_TRANSFORMER_CLASSES, [SentenceTransformerEmbeddingModel]
@@ -227,6 +229,7 @@ def _install(*, restore_custom: bool = True):
     SUPPORTED_ENGINES["flag"] = FLAG_EMBEDDER_CLASSES
     SUPPORTED_ENGINES["vllm"] = VLLM_CLASSES
     SUPPORTED_ENGINES["llama.cpp"] = LLAMA_CPP_CLASSES
+    SUPPORTED_ENGINES["wemm_gguf"] = [WeMMOmniGGUFEmbeddingModel]
     SUPPORTED_ENGINES["transformers"] = [
         TransformersEmbeddingGemma2Model,
         TransformersNemotronEmbeddingModel,

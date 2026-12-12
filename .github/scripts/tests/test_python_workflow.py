@@ -983,7 +983,13 @@ class TestPythonWorkflow(unittest.TestCase):
         # directory needs an explicit platform decision before CI can pass.
         shared = {
             "llm": {"llama_cpp", "tests", "tool_parsers", "transformers", "xavier"},
-            "embedding": {"flag", "llama_cpp", "sentence_transformers", "tests"},
+            "embedding": {
+                "flag",
+                "llama_cpp",
+                "sentence_transformers",
+                "tests",
+                "wemm_gguf",  # Mocked runner and platform checks.
+            },
             "rerank": {"llama_cpp", "sentence_transformers", "tests"},
         }
         restricted = {

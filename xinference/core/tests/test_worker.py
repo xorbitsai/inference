@@ -1562,6 +1562,172 @@ def test_jina_v3_allocator_env_is_persisted_for_recovery(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "completion_stage,recovery_python,cache_only",
+    [
+        ("loading", "/selected/python", False),
+        ("loading", None, False),
+        ("completed", None, True),
+    ],
+)
+async def test_embedding_download_uses_trusted_startup_context(
+    monkeypatch, completion_stage, recovery_python, cache_only
+):
+    from contextlib import nullcontext
+
+    create = Mock(side_effect=ValueError("stop before caching"))
+    monkeypatch.setattr(worker_module, "create_model_instance", create)
+    monkeypatch.setattr(worker_module, "XINFERENCE_LOG_CONSOLE", True)
+    worker = SimpleNamespace(_upload_download_progress=Mock())
+    model_env = {"PYTHONPATH": "", "PATH": "/selected"}
+    request_kwargs = {
+        "_xinference_cache_only": not cache_only,
+        "_xinference_model_python_executable": "/untrusted/python",
+        "_xinference_model_env": {"PYTHONPATH": "/untrusted"},
+    }
+
+    with pytest.raises(ValueError, match="stop before caching"):
+        await WorkerActor._download_model_files(
+            worker,
+            operation_uid="wemm-0",
+            request_id="test",
+            download_info=SimpleNamespace(cancel_event=threading.Event()),
+            progressor=nullcontext(),
+            model_type="embedding",
+            model_name="WeMM-Embedding-Omni-5B",
+            model_engine="sentence_transformers",
+            model_format="pytorch",
+            model_size_in_billions=None,
+            quantization="none",
+            peft_model_config=None,
+            download_hub="huggingface",
+            model_path=None,
+            model_kwargs=request_kwargs,
+            completion_stage=completion_stage,
+            model_python_executable="/managed/python",
+            model_env=model_env,
+            recovery_python_executable=recovery_python,
+        )
+
+    assert create.call_args.kwargs == {
+        "_xinference_cache_only": cache_only,
+        "_xinference_model_python_executable": recovery_python,
+        "_xinference_model_env": model_env,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model_format,quantization,expected_engine",
+    [
+        (None, None, "sentence_transformers"),  # BF16
+        (None, "FP8", "sentence_transformers"),
+        ("ggufv2", None, "wemm_gguf"),
+        (None, "q6_k", "wemm_gguf"),
+    ],
+)
+async def test_launch_wemm_omni_installs_default_engine_requirements(
+    tmp_path, monkeypatch, model_format, quantization, expected_engine
+):
+    from xoscar.virtualenv.uv import UVVirtualEnvManager
+
+    from ...model.embedding import generate_engine_config_by_model_name
+    from ...model.embedding.core import create_embedding_model_instance
+    from ...model.embedding.embed_family import (
+        BUILTIN_EMBEDDING_MODELS,
+        EMBEDDING_ENGINES,
+    )
+    from ...model.embedding.wemm_gguf import WeMMOmniGGUFEmbeddingModel
+
+    model_name = "WeMM-Embedding-Omni-5B"
+    manager = DummyVirtualEnvManager()
+    manager.get_python_path = lambda: None
+    launch_args = {}
+    monkeypatch.setattr(
+        WeMMOmniGGUFEmbeddingModel, "check_host", classmethod(lambda cls: True)
+    )
+    monkeypatch.setattr("xinference.constants.XINFERENCE_ENABLE_VIRTUAL_ENV", True)
+    engines = {}
+    generate_engine_config_by_model_name(
+        BUILTIN_EMBEDDING_MODELS[model_name][0], engines
+    )
+    monkeypatch.setitem(EMBEDDING_ENGINES, model_name, engines[model_name])
+    monkeypatch.setattr(worker_module, "XINFERENCE_VIRTUAL_ENV_DIR", str(tmp_path))
+    monkeypatch.setattr(worker_module, "XINFERENCE_VIRTUAL_ENV_OFFLINE_INSTALL", False)
+    monkeypatch.setattr(worker_module, "get_pip_config_args", lambda: {})
+    monkeypatch.setattr("xoscar.virtualenv.platform.get_cuda_version", lambda: None)
+
+    def create_venv(enabled, name, path, cancel_event):
+        manager.env_path = path
+        Path(path).mkdir(parents=True)
+        return manager
+
+    async def download_model(**kwargs):
+        # Construct the real model with an already-local path, without fetching
+        # or loading weights. This retains normal factory matching.
+        launch_args.update(kwargs["download_info"].payload)
+        model = create_embedding_model_instance(
+            kwargs["operation_uid"],
+            kwargs["model_name"],
+            kwargs["model_engine"],
+            kwargs["model_format"],
+            kwargs["quantization"],
+            download_hub=kwargs["download_hub"],
+            model_path=kwargs["model_path"],
+            **kwargs["model_kwargs"],
+        )
+        return model, SimpleNamespace(cancelled=False)
+
+    class StopBeforeSubpool(Exception):
+        pass
+
+    worker = WorkerActor("test", None, SimpleNamespace(), gpu_devices=[])
+    worker.address = "127.0.0.1:0"
+    monkeypatch.setattr(worker, "get_supervisor_ref", AsyncMock())
+    monkeypatch.setattr(worker, "_create_virtual_env_manager", create_venv)
+    monkeypatch.setattr(worker, "_get_progressor", AsyncMock(return_value=Mock()))
+    monkeypatch.setattr(worker, "_download_model_files", download_model)
+    monkeypatch.setattr(
+        worker, "_spawn_subpool", AsyncMock(side_effect=StopBeforeSubpool)
+    )
+
+    with pytest.raises(StopBeforeSubpool):
+        await worker.launch_builtin_model(
+            model_uid="wemm-0",
+            model_name=model_name,
+            model_size_in_billions=None,
+            model_format=model_format,
+            quantization=quantization,
+            model_engine=None,
+            model_type="embedding",
+            n_gpu=None,
+            download_hub="huggingface",
+            model_path=str(tmp_path),
+            enable_virtual_env=True,
+        )
+
+    [(packages, variables)] = manager.calls
+    pins = UVVirtualEnvManager.process_packages(
+        packages, engine=variables.get("engine")
+    )
+    engine_pins = {
+        "sentence_transformers": "sentence-transformers==5.7.0",
+        "wemm_gguf": "gguf==0.19.0",
+    }
+    assert set(pins).intersection(engine_pins.values()) == {
+        engine_pins[expected_engine]
+    }
+    assert variables["engine"] == variables["model_engine"] == expected_engine
+    assert launch_args["model_engine"] == expected_engine
+    venv_path = Path(manager.env_path)
+    assert venv_path.parent == tmp_path / "v4" / model_name / expected_engine
+    setup = json.loads(
+        (venv_path / ".xinference_setup_done").read_text(encoding="utf-8")
+    )
+    assert setup["model_engine"] == expected_engine
+
+
+@pytest.mark.asyncio
 async def test_launch_image_resolves_default_engine_before_virtualenv(monkeypatch):
     import inspect
 

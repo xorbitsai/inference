@@ -6060,6 +6060,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         completion_stage: str,
         model_python_executable: Optional[str] = None,
         model_env: Optional[Dict[str, str]] = None,
+        recovery_python_executable: Optional[str] = None,
     ) -> Tuple[Any, CancellableDownloader]:
         """Download/cache model artifacts for launch and cache-only operations.
 
@@ -6093,6 +6094,15 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             model_kwargs = {
                 **model_kwargs,
                 "_xinference_model_python_executable": model_python_executable,
+            }
+        elif model_type.lower() == "embedding":
+            # Only the interpreter selected by recovery may be inspected here.
+            # A managed environment has not installed its dependencies yet.
+            model_kwargs = {
+                **model_kwargs,
+                "_xinference_cache_only": completion_stage == "completed",
+                "_xinference_model_python_executable": recovery_python_executable,
+                "_xinference_model_env": model_env,
             }
         elif model_type == "LLM":
             model_kwargs = {
@@ -6452,6 +6462,38 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             )
             launch_args["model_name"] = model_name
             launch_args["model_engine"] = model_engine
+        elif model_type.lower() == "embedding":
+            from ..model.embedding.wemm_omni import is_wemm_omni_model
+
+            if is_wemm_omni_model(model_name):
+                from ..model.embedding.embed_family import (
+                    get_default_embedding_engine,
+                    match_embedding,
+                )
+                from ..model.embedding.wemm_gguf.core import (
+                    validate_wemm_gguf_launch_host,
+                )
+
+                if model_engine is None:
+                    # Resolve before naming the virtualenv and selecting its packages.
+                    resolved_hub = cast(
+                        Optional[
+                            Literal[
+                                "huggingface", "modelscope", "openmind_hub", "csghub"
+                            ]
+                        ],
+                        await asyncio.to_thread(
+                            resolve_model_download_hub, download_hub, model_path
+                        ),
+                    )
+                    spec = match_embedding(
+                        model_name, model_format, quantization, resolved_hub
+                    ).model_specs[0]
+                    model_engine = get_default_embedding_engine(
+                        model_name, spec.model_format
+                    )
+                    launch_args["model_engine"] = model_engine
+                validate_wemm_gguf_launch_host(model_engine)
         elif model_type.lower() == "world":
             from ..model.world.core import (
                 check_world_model_host,
@@ -7062,6 +7104,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                             completion_stage="loading",
                             model_python_executable=subpool_python_path,
                             model_env=subpool_alloc_env,
+                            recovery_python_executable=model_python_executable,
                         )
 
                         context_env = getattr(model, "_auto_yarn_env", None)

@@ -15,6 +15,7 @@
           "type": "string",
           "enum": [
             "pytorch",
+            "fp8",
             "ggufv2"
           ]
         },
@@ -41,6 +42,15 @@
         }
       ],
       "properties": {
+        "auxiliary_files": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
         "multimodal_projector": {
           "type": "string",
           "minLength": 1

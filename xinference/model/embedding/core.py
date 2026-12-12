@@ -50,8 +50,8 @@ from ...utils import make_hashable
 from ..batch import BatchRequestError
 from ..core import VirtualEnvSettings
 from ..llm.context_length import ContextLengthExceeded
-from ..utils import ModelInstanceInfoMixin
-from .embed_family import match_embedding
+from ..utils import ModelInstanceInfoMixin, virtualenv_discovery_var
+from .embed_family import get_default_embedding_engine, match_embedding
 
 logger = logging.getLogger(__name__)
 
@@ -100,13 +100,20 @@ def get_embedding_model_descriptions():
     return copy.deepcopy(EMBEDDING_MODEL_DESCRIPTIONS)
 
 
-class TransformersEmbeddingSpecV1(BaseModel):
-    model_format: Literal["pytorch"]
+class _TransformersEmbeddingSpec(BaseModel):
     model_hub: str = "huggingface"
     model_id: Optional[str]
     model_uri: Optional[str]
     model_revision: Optional[str]
     quantization: str
+
+
+class TransformersEmbeddingSpecV1(_TransformersEmbeddingSpec):
+    model_format: Literal["pytorch"]
+
+
+class FP8EmbeddingSpecV1(_TransformersEmbeddingSpec):
+    model_format: Literal["fp8"]
 
 
 class LlamaCppEmbeddingSpecV1(BaseModel):
@@ -120,10 +127,11 @@ class LlamaCppEmbeddingSpecV1(BaseModel):
     model_file_name_split_template: Optional[str]
     quantization_parts: Optional[Dict[str, List[str]]]
     multimodal_projector: Optional[str] = None
+    auxiliary_files: Optional[List[str]] = None
 
 
 EmbeddingSpecV1 = Annotated[
-    Union[TransformersEmbeddingSpecV1, LlamaCppEmbeddingSpecV1],
+    Union[TransformersEmbeddingSpecV1, FP8EmbeddingSpecV1, LlamaCppEmbeddingSpecV1],
     Field(discriminator="model_format"),
 ]
 
@@ -784,17 +792,27 @@ def create_embedding_model_instance(
     **kwargs,
 ) -> EmbeddingModel:
     from .cache_manager import EmbeddingCacheManager
+    from .wemm_omni import is_wemm_omni_model
 
     enable_virtual_env = kwargs.pop("enable_virtual_env", None)
+    cache_only = kwargs.pop("_xinference_cache_only", False)
+    recovery_python = kwargs.pop("_xinference_model_python_executable", None)
+    model_env = kwargs.pop("_xinference_model_env", None)
     model_family = match_embedding(model_name, model_format, quantization, download_hub)
 
+    spec = model_family.model_specs[0]
+    is_wemm_omni = is_wemm_omni_model(model_name)
+    if is_wemm_omni:
+        model_format = spec.model_format
+        quantization = spec.quantization
+
     if model_engine is None:
-        if model_family.model_specs[0].model_format == "ggufv2":
-            model_engine = "llama.cpp"
-        elif model_name == "Ovis-Omni-Embedding-3B":
-            model_engine = "transformers"
-        else:
-            model_engine = "sentence_transformers"
+        model_engine = get_default_embedding_engine(model_name, spec.model_format)
+
+    if is_wemm_omni:
+        from .wemm_gguf.core import validate_wemm_gguf_launch_host
+
+        validate_wemm_gguf_launch_host(model_engine)
 
     from .embed_family import (
         check_engine_by_model_name_and_engine,
@@ -806,7 +824,12 @@ def create_embedding_model_instance(
 
         enable_virtual_env = XINFERENCE_ENABLE_VIRTUAL_ENV
 
-    if enable_virtual_env:
+    # The registry may lack engines whose dependencies are absent on the host.
+    # A recovery interpreter has its own packages, just like a managed venv.
+    separate_runtime = bool(
+        enable_virtual_env or (is_wemm_omni and recovery_python is not None)
+    )
+    if separate_runtime:
         embedding_cls = check_engine_by_model_name_and_engine_with_virtual_env(
             model_engine,
             model_name,
@@ -821,6 +844,36 @@ def create_embedding_model_instance(
             model_format,
             quantization,
         )
+    if is_wemm_omni:
+        token = virtualenv_discovery_var.set(separate_runtime)
+        try:
+            matched = embedding_cls.match_json(model_family, spec, spec.quantization)
+        finally:
+            virtualenv_discovery_var.reset(token)
+        if matched is not True:
+            message = (
+                f"Model {model_name} cannot be run on engine {model_engine} "
+                f"with format {spec.model_format}."
+            )
+            if isinstance(matched, tuple):
+                message += f" {matched[1]}"
+            raise ValueError(message)
+        if not cache_only:
+            engine_name = model_engine.lower()
+            if recovery_python is not None and engine_name == "sentence_transformers":
+                from .sentence_transformers.adapters.wemm_omni import (
+                    check_wemm_omni_recovery_versions,
+                )
+
+                check_wemm_omni_recovery_versions(recovery_python, model_env)
+            elif engine_name == "wemm_gguf" and not separate_runtime:
+                dependencies = embedding_cls.check_lib()
+                if dependencies is not True:
+                    raise ValueError(
+                        dependencies[1]
+                        if isinstance(dependencies, tuple)
+                        else f"Engine {model_engine} is unavailable on this worker."
+                    )
     # Cache only after the engine is accepted: an invalid engine must not
     # download the model before it is rejected.
     if model_path is None:
