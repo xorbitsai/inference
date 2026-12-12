@@ -2278,6 +2278,7 @@ def _get_engine_params_by_name(
         from .image.custom import get_user_defined_images
         from .image.engine_family import IMAGE_ENGINES
         from .image.engine_family import SUPPORTED_ENGINES as IMAGE_SUPPORTED_ENGINES
+        from .image.engine_family import filter_image_engine_runtime_params
         from .image.ocr.ocr_family import OCR_ENGINES
         from .image.ocr.ocr_family import SUPPORTED_ENGINES as OCR_SUPPORTED_ENGINES
 
@@ -2322,7 +2323,13 @@ def _get_engine_params_by_name(
 
         available_engines = deepcopy(IMAGE_ENGINES[model_name])
         for engine, params in available_engines.items():
-            _append_available_engine(engine, params, "image_class")
+            runtime_params = filter_image_engine_runtime_params(
+                params, enable_virtual_env=bool(enable_virtual_env)
+            )
+            if isinstance(runtime_params, str):
+                _append_unavailable_engine(engine, runtime_params, None, None)
+            else:
+                _append_available_engine(engine, runtime_params, "image_class")
         image_families = _get_image_families(model_name, is_ocr=False)
         _validate_available_image_engines(
             image_families,
@@ -2896,6 +2903,7 @@ def _get_engine_params_by_name_with_virtual_env(
         from .image.custom import get_user_defined_images
         from .image.engine_family import IMAGE_ENGINES
         from .image.engine_family import SUPPORTED_ENGINES as IMAGE_SUPPORTED_ENGINES
+        from .image.engine_family import filter_image_engine_runtime_params
         from .image.ocr.ocr_family import OCR_ENGINES
         from .image.ocr.ocr_family import SUPPORTED_ENGINES as OCR_SUPPORTED_ENGINES
 
@@ -2951,7 +2959,13 @@ def _get_engine_params_by_name_with_virtual_env(
 
         available_engines = deepcopy(IMAGE_ENGINES[model_name])
         for engine, params in available_engines.items():
-            _append_available_engine(engine, params, "image_class")
+            runtime_params = filter_image_engine_runtime_params(
+                params, enable_virtual_env=enable_virtual_env
+            )
+            if isinstance(runtime_params, str):
+                _append_unavailable_engine(engine, runtime_params, None, None)
+            else:
+                _append_available_engine(engine, runtime_params, "image_class")
         image_families = _get_image_families(model_name, is_ocr=False)
         image_engine_markers: Set[str] = set()
         for family in image_families:

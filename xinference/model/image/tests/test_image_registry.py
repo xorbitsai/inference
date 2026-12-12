@@ -29,6 +29,10 @@ import pytest
 
 from xinference._model_catalog import load_model_catalog
 
+from ...utils import (
+    get_engine_params_by_name,
+    get_engine_params_by_name_with_virtual_env,
+)
 from ..cache_manager import ImageCacheManager
 from ..core import (
     BUILTIN_IMAGE_MODELS,
@@ -154,6 +158,92 @@ async def test_ideogram46_worker_preflights_only_bf16_in_the_model_environment(
     else:
         probe.assert_not_called()
         worker._download_model_files.assert_awaited_once()
+
+
+@pytest.fixture
+def ideogram46_discovery_cache(request):
+    clear_runtime_cache = (
+        Ideogram46DiffusersImageModel._bf16_discovery_failure.cache_clear
+    )
+    clear_runtime_cache()
+    request.addfinalizer(clear_runtime_cache)
+
+
+@pytest.mark.parametrize(
+    "discover", [get_engine_params_by_name, get_engine_params_by_name_with_virtual_env]
+)
+@pytest.mark.parametrize("returncode", [0, 1], ids=["compatible", "incompatible"])
+def test_ideogram46_engine_discovery_checks_only_bf16_runtime(
+    monkeypatch, ideogram46_discovery_cache, discover, returncode
+):
+    monkeypatch.setattr(
+        Ideogram46DiffusersImageModel, "check_lib", Mock(return_value=True)
+    )
+    probe = Mock(
+        return_value=SimpleNamespace(
+            returncode=returncode,
+            stderr="ImportError: cannot import name 'AutoencoderKLFlux2'",
+        )
+    )
+    monkeypatch.setattr(subprocess, "run", probe)
+    expected = {"BF16", "FP8", "NF4"}
+
+    virtualenv = get_engine_params_by_name_with_virtual_env(
+        "image", IDEOGRAM46_MODEL_NAME, enable_virtual_env=True
+    )
+    assert {entry["quantization"] for entry in virtualenv["diffusers"]} == expected
+    probe.assert_not_called()
+
+    discovered = discover("image", IDEOGRAM46_MODEL_NAME, enable_virtual_env=False)
+    entries = discovered["diffusers"]
+    available = {entry["quantization"] for entry in entries}
+    if returncode:
+        assert available == {"FP8", "NF4"}
+        for entry in entries:
+            reason = entry["unavailable_quantizations"]["BF16"]
+            assert "BF16" in reason
+            assert "AutoencoderKLFlux2" in reason
+    else:
+        assert available == expected
+        assert all("unavailable_quantizations" not in entry for entry in entries)
+
+    assert (
+        discover("image", IDEOGRAM46_MODEL_NAME, enable_virtual_env=False) == discovered
+    )
+    assert probe.call_count == 1
+    assert {
+        entry["quantization"]
+        for entry in IMAGE_ENGINES[IDEOGRAM46_MODEL_NAME]["diffusers"]
+    } == expected
+
+
+@pytest.mark.parametrize(
+    "error", [OSError("interpreter busy"), subprocess.TimeoutExpired("python", 60)]
+)
+def test_ideogram46_engine_discovery_retries_transient_probe_error(
+    monkeypatch, ideogram46_discovery_cache, error
+):
+    monkeypatch.setattr(
+        Ideogram46DiffusersImageModel, "check_lib", Mock(return_value=True)
+    )
+    probe = Mock(side_effect=[error, SimpleNamespace(returncode=0)])
+    monkeypatch.setattr(subprocess, "run", probe)
+    discover = partial(
+        get_engine_params_by_name,
+        "image",
+        IDEOGRAM46_MODEL_NAME,
+        enable_virtual_env=False,
+    )
+
+    unavailable = discover()["diffusers"]
+    assert {entry["quantization"] for entry in unavailable} == {"FP8", "NF4"}
+    assert str(error) in unavailable[0]["unavailable_quantizations"]["BF16"]
+    assert {entry["quantization"] for entry in discover()["diffusers"]} == {
+        "BF16",
+        "FP8",
+        "NF4",
+    }
+    assert probe.call_count == 2
 
 
 def test_ideogram46_default_precision_and_cache_identity(tmp_path, monkeypatch):

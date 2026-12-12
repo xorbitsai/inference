@@ -1210,23 +1210,42 @@ async def test_minimax_sglang_rejects_masked_edits_before_generation(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stream", ("false", "true"))
-async def test_ideogram46_rejects_masked_edits_before_generation(api_client, stream):
+@pytest.mark.parametrize("model_name", ("Ideogram-4.6-dev", "renamed-ideogram"))
+async def test_ideogram46_rejects_masked_edits_before_generation(
+    api_client, stream, model_name
+):
+    from ...model.image.core import match_diffusion
+    from ...model.image.custom import CustomImageModelFamilyV2
+
+    spec = match_diffusion("Ideogram-4.6-dev")
+    if model_name != spec.model_name:
+        spec = CustomImageModelFamilyV2.parse_obj(
+            {**spec.dict(), "model_name": model_name, "is_builtin": False}
+        )
     supervisor = api_client.api._get_supervisor_ref.return_value
-    supervisor.describe_model.return_value = {
-        "model_name": "Ideogram-4.6-dev",
-        "model_engine": "diffusers",
-    }
+    supervisor.describe_model.return_value = spec.to_description()
     api_client.model.inpainting.side_effect = AttributeError("Missing inpainting")
+    body = {"model": "test", "prompt": "a fox", "stream": stream}
     async with api_client.client as client:
         response = await client.post(
             "/v1/images/edits",
-            data={"model": "test", "prompt": "a fox", "stream": stream},
+            data=body,
             files=_uploads(("images", "mask")),
         )
-    _assert_client_error(response, api_client)
-    assert response.json() == {
-        "detail": "Ideogram-4.6-dev does not support masked editing"
-    }
+        _assert_client_error(response, api_client)
+        assert response.json() == {
+            "detail": "Ideogram-4.6-dev does not support masked editing"
+        }
+        response = await client.post(
+            "/v1/images/edits", data=body, files=_uploads(("images",))
+        )
+    assert response.status_code == 200, response.text
+    if stream == "true":
+        assert "event: complete" in response.text
+    else:
+        assert response.json() == {"data": []}
+    api_client.model.image_to_image.assert_awaited_once()
+    api_client.model.inpainting.assert_not_awaited()
 
 
 def _stub_diffusers_model(api_client):
