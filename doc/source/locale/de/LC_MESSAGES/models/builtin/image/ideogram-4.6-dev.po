@@ -1,0 +1,131 @@
+# Xinference documentation translations.
+# Copyright (C) 2026 Xinference Holdings Pte. Ltd
+# This file is distributed under the same license as the Xinference package.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference VERSION\n"
+"Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
+"POT-Creation-Date: 2026-12-12 13:29+0800\n"
+"PO-Revision-Date: 2026-12-12 13:29+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language: de\n"
+"Language-Team: de <LL@li.org>\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.19.0\n"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:5
+msgid "Ideogram-4.6-dev"
+msgstr "Ideogram-4.6-dev"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:7
+msgid "**Model Name:** Ideogram-4.6-dev"
+msgstr "**Modellname:** Ideogram-4.6-dev"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:8
+msgid "**Model Family:** ideogram46"
+msgstr "**Modellfamilie:** ideogram46"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:9
+msgid "**Abilities:** text2image, image2image"
+msgstr "**Fähigkeiten:** text2image, image2image"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:10
+msgid "**Available ControlNet:** None"
+msgstr "**Verfügbares ControlNet:** Keines"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:13
+msgid "Specifications"
+msgstr "Spezifikationen"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:15
+msgid "**Model ID:** ideogram-ai/Ideogram-4.6-dev"
+msgstr "**Modell-ID:** ideogram-ai/Ideogram-4.6-dev"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:17
+msgid "Execute the following command to launch the model::"
+msgstr "Führen Sie den folgenden Befehl aus, um das Modell zu starten::"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:22
+msgid "Checkpoints"
+msgstr "Checkpoints"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:24
+msgid ""
+"BF16 is the default and uses the upstream Diffusers "
+"``Ideogram46Pipeline`` backported into Xinference on top of the PyPI "
+"release ``diffusers==0.43.0``. FP8 and NF4 use the official Ideogram "
+"loader bundled with Xinference. NF4 requires a CUDA or ROCm GPU. All "
+"three use the ``diffusers`` launch engine and are cached separately by "
+"hub and checkpoint."
+msgstr ""
+"BF16 ist die Standardeinstellung. Es verwendet die aus Diffusers nach "
+"Xinference zurückportierte ``Ideogram46Pipeline`` auf Basis der PyPI-"
+"Version ``diffusers==0.43.0``. FP8 und NF4 verwenden den offiziellen, in "
+"Xinference enthaltenen Ideogram-Loader. NF4 setzt eine CUDA- oder ROCm-"
+"GPU voraus. Alle drei werden mit der Engine ``diffusers`` gestartet. Die "
+"Gewichte werden getrennt nach Hub und Checkpoint zwischengespeichert."
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:30
+msgid "**BF16**: ``ideogram-ai/Ideogram-4.6-dev``"
+msgstr "**BF16**: ``ideogram-ai/Ideogram-4.6-dev``"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:31
+msgid "**FP8**: ``ideogram-ai/Ideogram-4.6-dev-fp8``"
+msgstr "**FP8**: ``ideogram-ai/Ideogram-4.6-dev-fp8``"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:32
+msgid "**NF4**: ``ideogram-ai/Ideogram-4.6-dev-nf4``"
+msgstr "**NF4**: ``ideogram-ai/Ideogram-4.6-dev-nf4``"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:34
+msgid ""
+"All checkpoint IDs are available on Hugging Face at ``main`` and on "
+"ModelScope at ``master``. Select a checkpoint with ``--quantization`` and"
+" optionally a download source with ``--download_hub``::"
+msgstr ""
+"Alle Checkpoint-IDs sind auf Hugging Face unter ``main`` und auf "
+"ModelScope unter ``master`` verfügbar. Wählen Sie mit ``--quantization`` "
+"einen Checkpoint und bei Bedarf mit ``--download_hub`` eine "
+"Downloadquelle::"
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:42
+msgid ""
+"Send prompts to ``POST /v1/images/generations``. Send a prompt and one or"
+" more reference images to ``POST /v1/images/edits``. The model receives "
+"the images in multipart upload order. Inference defaults to 12 steps "
+"without classifier-free guidance. When supplying ``size``, each side must"
+" be a multiple of 16 and between 256 and 8192 pixels. The pixel count "
+"cannot exceed 4096² and the larger side cannot exceed six times the "
+"smaller side. In editing, omit ``size`` to preserve the first reference "
+"image's dimensions. Reference images share the official budget of 20,480 "
+"reference tokens per request."
+msgstr ""
+"Senden Sie Prompts an ``POST /v1/images/generations``. Senden Sie für die"
+" Bildbearbeitung einen Prompt und ein oder mehrere Referenzbilder an "
+"``POST /v1/images/edits``. Das Modell erhält die Bilder in der "
+"Reihenfolge, in der sie in der Multipart-Anfrage hochgeladen wurden. "
+"Standardmäßig verwendet die Inferenz 12 Schritte ohne Classifier-Free "
+"Guidance. Wenn Sie ``size`` angeben, muss jede Seitenlänge ein Vielfaches"
+" von 16 sein und zwischen 256 und 8192 Pixeln liegen. Das Bild darf "
+"höchstens 4096² Pixel enthalten. Die längere Seite darf höchstens "
+"sechsmal so lang sein wie die kürzere. Wenn Sie bei der Bearbeitung "
+"``size`` weglassen, bleiben die Abmessungen des ersten Referenzbilds "
+"erhalten. Für alle Referenzbilder zusammen gilt das offizielle Limit von "
+"20.480 Referenz-Tokens pro Anfrage."
+
+#: ../../source/models/builtin/image/ideogram-4.6-dev.rst:51
+msgid ""
+"The separate `ComfyUI weights <https://huggingface.co/ideogram-"
+"ai/Ideogram-4.6-dev-Comfy>`_ and `prompt enhancer <https://huggingface.co"
+"/ideogram-ai/Ideogram-4.6-dev-prompt-enhancer>`_ are optional upstream "
+"downloads. Xinference uses the selected checkpoint repo."
+msgstr ""
+"Die separaten `ComfyUI-Gewichte <https://huggingface.co/ideogram-"
+"ai/Ideogram-4.6-dev-Comfy>`_ und der `Prompt-Enhancer "
+"<https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-prompt-enhancer>`_ "
+"sind optionale Dateien des Upstream-Projekts. Xinference verwendet das "
+"ausgewählte Checkpoint-Repository."
