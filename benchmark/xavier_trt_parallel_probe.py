@@ -16,7 +16,8 @@ from xinference.model.llm.trt_llm.tests.test_pd_gpu import SCRIPT
 
 async def exercise(args):
     root = Path(args.output)
-    root.mkdir(parents=True, exist_ok=True)
+    # Claim a fresh run directory before starting actors or GPU processes.
+    root.mkdir(parents=True)
     script = SCRIPT.replace(
         "import asyncio\n", "import asyncio\nimport xoscar as xo\n", 1
     )
@@ -119,7 +120,9 @@ async def exercise(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--model-path", required=True)
-    parser.add_argument("--output", required=True)
+    parser.add_argument(
+        "--output", required=True, help="New output directory; existing paths are rejected"
+    )
     parser.add_argument("--tp", type=int, default=2)
     parser.add_argument("--pp", type=int, default=1)
     asyncio.run(exercise(parser.parse_args()))
