@@ -21,6 +21,7 @@ the same model and sampling code.
 
 import asyncio
 import json
+import random
 import types
 from concurrent.futures import Future
 from typing import List
@@ -160,7 +161,15 @@ def _mistral_config():
     )
 
 
-def _make_model(monkeypatch, tmp_path, model_config, hybrid=False, sliding=False):
+def _make_model(
+    monkeypatch,
+    tmp_path,
+    model_config,
+    hybrid=False,
+    sliding=False,
+    *,
+    mistral_config=None,
+):
     from ..core import PytorchChatModel
 
     model = PytorchChatModel("test-0", _family(), str(tmp_path), model_config)
@@ -168,7 +177,7 @@ def _make_model(monkeypatch, tmp_path, model_config, hybrid=False, sliding=False
     if sliding:
         from transformers import MistralForCausalLM
 
-        inner = MistralForCausalLM(_mistral_config()).eval()
+        inner = MistralForCausalLM(mistral_config or _mistral_config()).eval()
     elif hybrid:
         from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5TextConfig
         from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5TextModel
@@ -764,6 +773,140 @@ async def test_chunked_sliding_window_model(monkeypatch, tmp_path):
             == chunked_result["choices"][0]["message"]["content"]
         )
     await chunked.stop_scheduler()
+
+
+def _prompt_ids(prompt: str) -> List[int]:
+    length, seed = map(int, prompt.split(":"))
+    rng = random.Random(seed * 7919 + length)
+    return [rng.randrange(3, 64) for _ in range(length)]
+
+
+def _sized_prompt_call(self, prompts, padding=False, **kwargs):
+    if isinstance(prompts, str):
+        prompts = [prompts]
+    return types.SimpleNamespace(input_ids=[_prompt_ids(prompt) for prompt in prompts])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "sliding, force_uniform",
+    [(True, False), (True, True), (False, False)],
+    ids=["sliding", "forced_uniform_control", "full_attention"],
+)
+async def test_mixed_length_prefill_keeps_first_token(
+    monkeypatch, tmp_path, sliding, force_uniform
+):
+    """The short row has three tokens left while its neighbor still has five."""
+    torch.manual_seed(0)
+    monkeypatch.setattr(_WordTokenizer, "__call__", _sized_prompt_call)
+    config = _config(prefill_chunk_size=5, max_num_batched_tokens=64)
+    model = _make_model(monkeypatch, tmp_path, config, sliding=sliding)
+    monkeypatch.setattr(
+        model, "_get_full_prompt", lambda messages, tools, gen: messages[-1]["content"]
+    )
+    scheduler = model._batch_scheduler
+    assert isinstance(scheduler, ChunkedPrefillScheduler)
+    if force_uniform:
+        scheduler._uniform_prefill_chunks = True
+
+    original_step = scheduler.step
+    original_launch = model._chunked_engine.launch_batch
+    prefill_chunks = []
+
+    async def gated_step():
+        if len(scheduler._waiting_queue) < 2:
+            return False
+        scheduler.step = original_step
+        return await original_step()
+
+    def launch(group):
+        prefill_chunks.append([n for req, n in group if req.is_prefill])
+        return original_launch(group)
+
+    long_prompt, short_prompt = "20:31", "13:32"
+    generation = {"max_tokens": 1, "temperature": 0.0, "repetition_penalty": 1.0}
+    with torch.inference_mode():
+        ids = torch.tensor([_prompt_ids(short_prompt)])
+        logits = model._model(input_ids=ids, use_cache=False).logits
+        token = int(logits[0, -1].argmax())
+    expected = "" if token == _WordTokenizer.eos_token_id else str(token)
+
+    try:
+        alone = await _chat(model, short_prompt, generation)
+        monkeypatch.setattr(model._chunked_engine, "launch_batch", launch)
+        scheduler.step = gated_step
+        _, shared = await asyncio.wait_for(
+            asyncio.gather(
+                _chat(model, long_prompt, generation),
+                _chat(model, short_prompt, generation),
+            ),
+            timeout=120,
+        )
+    finally:
+        scheduler.step = original_step
+        await model.stop_scheduler()
+
+    assert alone["choices"][0]["message"]["content"] == expected
+    assert shared["choices"][0]["message"]["content"] == expected
+    assert [5, 5] in prefill_chunks
+    assert any(len(set(chunks)) > 1 for chunks in prefill_chunks) == (not sliding)
+    if not force_uniform:
+        assert model.chunked_prefill_capabilities()["uniform_prefill_chunks"] is sliding
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("window", [32, 33], ids=["at_context", "above_context"])
+async def test_sliding_window_covers_context(monkeypatch, mocker, tmp_path, window):
+    from ..chunked_prefill import ChunkedPrefillEngine
+
+    probe = mocker.spy(ChunkedPrefillEngine, "_assert_close")
+    torch.manual_seed(0)
+    config = _mistral_config()
+    config.max_position_embeddings = 32
+    config.sliding_window = window
+    model = _make_model(
+        monkeypatch,
+        tmp_path,
+        _config(
+            prefill_chunk_size=20, max_num_batched_tokens=22, enable_prefix_cache=True
+        ),
+        sliding=True,
+        mistral_config=config,
+    )
+    scheduler = model._batch_scheduler
+    assert isinstance(scheduler, ChunkedPrefillScheduler)
+    capabilities = model.chunked_prefill_capabilities()
+    assert capabilities["uniform_prefill_chunks"] is False
+    assert model._chunked_engine.traits.has_sliding
+    assert capabilities["decode_cache"] is False
+    assert capabilities["prefix_cache"] is False
+
+    assert all(
+        not call.args[1].startswith("equal-chunk") for call in probe.call_args_list
+    )
+
+    monkeypatch.setattr(_WordTokenizer, "__call__", _sized_prompt_call)
+    monkeypatch.setattr(model, "_get_full_prompt", lambda prompt, *_: prompt)
+
+    async def submit(prompt):
+        result = asyncio.get_running_loop().create_future()
+        await scheduler.add_request(
+            prompt, result, "generate", {"max_tokens": 1, "temperature": 0.0}
+        )
+        return result
+
+    try:
+        cached = await submit("23:31")
+        assert await scheduler.step()
+        assert not cached.done()
+        # (22 cached, 1 new) and (0 cached, 11 new) would occupy 33 columns.
+        fresh = await submit("11:32")
+        launch = mocker.spy(model._chunked_engine, "launch_batch")
+        assert await scheduler.step()
+        assert cached.result() and fresh.result()
+        assert launch.call_count == (2 if window == 32 else 1)
+    finally:
+        await scheduler.stop()
 
 
 @pytest.mark.asyncio
