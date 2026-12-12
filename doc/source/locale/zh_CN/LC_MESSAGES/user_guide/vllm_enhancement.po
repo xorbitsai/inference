@@ -223,8 +223,20 @@ msgid "``read_timeout`` bounds a cache lookup's wait in seconds (default: 30). M
 msgstr "``read_timeout`` 限制缓存查找的等待秒数（默认 30）。缓存缺失、不可用或读取超时会回退到本地 prefill。每个存储实例最多运行一个 LMCache 预取任务；超时或取消后，任务仍会释放 LMCache 读取锁。超过临时容量的读取会返回有界前缀或回退到本地 prefill。请根据工作负载比较 TTFT、读取延迟和 prefill 成本。"
 
 #: source/user_guide/vllm_enhancement.rst
-msgid "Ordinary deployments support one or more replicas of the same engine and retain existing Xavier model, dtype and parallelism limits. MLX requires a Linux supervisor for LMCache storage; Metal model workers remain separate. Hybrid vLLM uses ``xavier_gpu_cache_bytes=0`` and backend ``cpu_bytes`` for its offload tier. Legacy vLLM V0 and mixed-engine ordinary LMCache groups remain unsupported. For P/D history, see :ref:`xavier-pd-lmcache`. Namespaces are deployment-scoped; entries are not recovered after relaunch and graceful shutdown removes the owned directory. A single vLLM replica with TP=PP=1 requires a recurrent-hybrid model and vLLM >= 0.32."
-msgstr "普通部署支持同一引擎的单副本或多副本，保留现有 Xavier 模型、dtype 和并行度限制。MLX 的 LMCache 存储需要 Linux supervisor，Metal 模型 worker 单独运行。混合模型 vLLM 使用 ``xavier_gpu_cache_bytes=0`` 和后端 ``cpu_bytes`` 配置卸载层。旧版 vLLM V0 和普通混合引擎 LMCache 组仍不支持。P/D 历史缓存见 :ref:`xavier-pd-lmcache`。命名空间按部署隔离；重启不恢复条目，正常关闭会清理该部署自己的目录。TP=PP=1 的单副本 vLLM 要求循环混合模型和 vLLM >= 0.32。"
+msgid ""
+"Ordinary deployments support one or more replicas of the same engine and "
+"retain existing Xavier model, dtype and parallelism limits. MLX requires a "
+"Linux supervisor for LMCache storage; Metal model workers remain separate. "
+"Hybrid vLLM uses ``xavier_gpu_cache_bytes=0`` and backend ``cpu_bytes`` for "
+"its offload tier. Legacy vLLM V0 and mixed-engine ordinary LMCache groups "
+"remain unsupported. For P/D history, see :ref:`xavier-pd-lmcache`. "
+"Namespaces are deployment-scoped; entries are not recovered after relaunch "
+"and graceful shutdown removes the owned directory."
+msgstr ""
+"普通部署支持同一引擎的单副本或多副本，保留现有 Xavier 模型、dtype 和并行度限制。MLX 的 LMCache 存储需要 Linux "
+"supervisor，Metal 模型 worker 单独运行。混合模型 vLLM 使用 ``xavier_gpu_cache_bytes=0`` "
+"和后端 ``cpu_bytes`` 配置卸载层。旧版 vLLM V0 和普通混合引擎 LMCache 组仍不支持。P/D 历史缓存见 "
+":ref:`xavier-pd-lmcache`。命名空间按部署隔离；重启不恢复条目，正常关闭会清理该部署自己的目录。"
 
 #: source/user_guide/vllm_enhancement.rst:34
 msgid "LMCache storage for ordinary vLLM V1, SGLang and TRT-LLM replicas."
@@ -268,17 +280,19 @@ msgstr "vLLM"
 msgid "V1 connector"
 msgstr "V1 连接器"
 
-#: ../../source/user_guide/vllm_enhancement.rst:73
+#: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
-"The V1 connector requires vLLM >= ``0.21.0``, PP=1 and no LoRA. "
-"Prompt-embedding inputs are unsupported. Versions 0.11 through 0.20 are "
-"unsupported. Use the P/D guide for recurrent model requirements and GPU "
-"history settings."
+"The V1 connector requires vLLM >= ``0.21.0`` and no LoRA. Pipeline-parallel "
+"snapshot replicas and an ordinary single replica with "
+"``xavier_gpu_cache_bytes=0`` require vLLM >= ``0.34.0``. Prompt-embedding "
+"inputs are unsupported. Versions 0.11 through 0.20 are unsupported. Use the "
+"P/D guide for recurrent model requirements and GPU history settings."
 msgstr ""
-"V1 连接器要求 vLLM >= ``0.21.0``、PP=1，且不使用 LoRA。不支持 prompt embedding 输入，也不支持 "
-"0.11 至 0.20 版本。循环模型要求和 GPU 历史缓存设置请参见 P/D 指南。"
+"V1 连接器要求 vLLM >= ``0.21.0`` 且不使用 LoRA。流水线并行快照副本及设置 "
+"``xavier_gpu_cache_bytes=0`` 的普通单副本要求 vLLM >= ``0.34.0``。 不支持 prompt "
+"embedding 输入，也不支持 0.11 至 0.20 版本。循环模型要求和 GPU 历史缓存设置请参见 P/D 指南。"
 
-#: ../../source/user_guide/vllm_enhancement.rst:80
+#: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
 "Ordinary replicas that share CPU snapshots (``xavier_cache_bytes`` unset) "
 "can span several GPUs with tensor parallelism and serve multimodal models. "
@@ -288,21 +302,28 @@ msgid ""
 "the image content. Only the cache groups that vLLM itself reuses for prefix "
 "hits are shared; vLLM rebuilds per-request state such as sliding windows. "
 "These cache groups must use one block size, so models that mix block sizes "
-"are rejected with TP>1 or multimodal inputs. P/D roles, "
-"``xavier_gpu_cache_bytes=0``, ``xavier_cache_bytes`` and recurrent models "
-"still require TP=1 and text-only prompts."
+"are rejected with TP>1 or multimodal inputs."
 msgstr ""
 "共享 CPU 快照的普通副本（未设置 ``xavier_cache_bytes``）可以通过张量并行跨多张 "
 "GPU，并可部署多模态模型。所有副本需使用相同的 ``tensor_parallel_size`` 和 ``n_gpu``。每个 TP rank "
 "存取各自的 block 分片；一个 block 的所有分片都存入后才会被共享。覆盖图片占位符的 block 以图片内容作为缓存键的一部分。只共享 "
 "vLLM 自身用于前缀命中的缓存组；滑动窗口等按请求的状态由 vLLM 重建。这些缓存组必须使用同一 block 大小，因此混用多种 block "
-"大小的模型在 TP>1 或多模态输入下会被拒绝。P/D "
-"角色、``xavier_gpu_cache_bytes=0``、``xavier_cache_bytes`` 和循环模型仍要求 TP=1 "
-"且仅支持文本提示。"
+"大小的模型在 TP>1 或多模态输入下会被拒绝。"
 
-#: ../../source/user_guide/vllm_enhancement.rst:82
-msgid "With vLLM >= ``0.34.0``, ordinary TP replicas with PP=1 on NVIDIA GPUs use NIXL to load completed KV blocks still resident in a peer's engine cache. Omit ``xavier_gpu_cache_bytes``. CPU snapshots or LMCache serve blocks that are absent from GPU or when NIXL is unavailable. NIXL requires Linux and ``xoscar[nixl]>=0.11.1`` in the worker and model environments. Allow room for two transfer buffers of up to 256 MiB divided by ``tensor_parallel_size`` per GPU, plus the transfer actor's CUDA context. On multi-interface hosts, set ``UCX_NET_DEVICES`` to the worker interface."
-msgstr "在 vLLM >= ``0.34.0`` 上，NVIDIA GPU 上 PP=1 的普通 TP 副本使用 NIXL 加载仍驻留在对端引擎缓存中、已计算完成的 KV 块。省略 ``xavier_gpu_cache_bytes``。GPU 块被回收或 NIXL 不可用时，使用 CPU 快照或 LMCache。NIXL 要求 Linux，且 Worker 和模型环境均安装 ``xoscar[nixl]>=0.11.1``。每块 GPU 需为两个传输缓冲区各预留最多 256 MiB 除以 ``tensor_parallel_size`` 的空间，以及传输 Actor 的 CUDA 上下文空间。多网卡主机请将 ``UCX_NET_DEVICES`` 设为 Worker 使用的网卡。"
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid ""
+"With vLLM >= ``0.34.0``, ordinary TP replicas with PP=1 can load resident "
+"peer GPU blocks through NIXL when ``xavier_gpu_cache_bytes`` is omitted, "
+"with CPU fallback. A positive ``xavier_gpu_cache_bytes`` retains independent"
+" GPU history and supports pipeline parallelism; its budget is divided across"
+" TP and PP ranks. NIXL requires Linux, NVIDIA GPUs and "
+"``xoscar[nixl]>=0.11.1`` in worker and model environments. Reserve "
+"additional memory for transfer buffers and CUDA contexts."
+msgstr ""
+"在 vLLM >= ``0.34.0`` 上，PP=1 的普通 TP 副本省略 ``xavier_gpu_cache_bytes`` 时，可通过 "
+"NIXL 加载对端驻留的 GPU 块，并支持 CPU 回退。正数 ``xavier_gpu_cache_bytes`` 启用独立 GPU "
+"历史缓存并支持流水线并行，预算分摊到 TP 和 PP rank。NIXL 要求 Linux、NVIDIA GPU，且 worker 和模型环境均安装 "
+"``xoscar[nixl]>=0.11.1``。需为传输缓冲区和 CUDA 上下文预留额外显存。"
 
 #: ../../source/user_guide/vllm_enhancement.rst:84
 msgid ""
@@ -584,9 +605,20 @@ msgstr "在 vLLM P 上，调度器侧每次历史缓存 RPC 的超时为一秒�
 msgid "Hybrid attention replicas"
 msgstr "混合注意力模型副本"
 
-#: ../../source/user_guide/vllm_enhancement.rst:91
-msgid "For hybrid attention models such as Qwen3.5, ordinary vLLM replicas can share attention KV and recurrent state with vLLM >= ``0.32.0``. Launch multiple replicas with ``enable_xavier=True``. For CPU-only sharing, set a positive ``xavier_cache_bytes``. Use ``language_model_only=True`` for multimodal checkpoints. This path uses ``mamba_cache_mode=\"align\"`` and requires prefix caching, single-GPU replicas, and no LoRA or speculative decoding."
-msgstr "对于 Qwen3.5 等混合注意力模型，vLLM >= ``0.32.0`` 的普通副本可共享注意力 KV 和循环状态。启动多个副本时，设置 ``enable_xavier=True``。若仅使用 CPU 共享，请设置正整数 ``xavier_cache_bytes``。多模态检查点需设置 ``language_model_only=True``。此模式使用 ``mamba_cache_mode=\"align\"``，要求开启前缀缓存、每个副本使用一张 GPU，并禁用 LoRA 和推测解码。"
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid ""
+"For hybrid attention models such as Qwen3.5, ordinary vLLM replicas can "
+"share attention KV and recurrent state with vLLM >= ``0.32.0``. Launch "
+"multiple replicas with ``enable_xavier=True``. For CPU-only sharing, set a "
+"positive ``xavier_cache_bytes``. Use ``language_model_only=True`` for "
+"multimodal checkpoints. Use ``mamba_cache_mode=\"align\"`` and prefix "
+"caching; LoRA and speculative decoding are unsupported. TP>1 or PP>1 "
+"requires vLLM >= ``0.34.0``."
+msgstr ""
+"对于 Qwen3.5 等混合注意力模型，vLLM >= ``0.32.0`` 的普通副本可共享注意力 KV 和循环状态。启动多个副本时，设置 "
+"``enable_xavier=True``。若仅使用 CPU 共享，请设置正整数 ``xavier_cache_bytes``。多模态检查点需设置 "
+"``language_model_only=True``。 使用 ``mamba_cache_mode=\"align\"`` 并开启前缀缓存；不支持 "
+"LoRA 和推测解码。TP>1 或 PP>1 要求 vLLM >= ``0.34.0``。"
 
 #: ../../source/user_guide/vllm_enhancement.rst:93
 msgid "``xavier_cache_bytes`` sets the shared CPU cache capacity and the CPU staging capacity of each replica. Size the budget for the prefix you want to reuse, including recurrent state. A cache miss or failed import triggers local prefill."
@@ -608,9 +640,23 @@ msgstr "在单节点上使用 vLLM 的单进程或多进程执行器时，如果
 msgid "With vLLM >= ``0.34.0``, multiple replicas using direct GPU sharing can automatically prefetch remote prefixes for waiting requests while all execution slots are occupied. vLLM admits these loads based on free KV blocks and existing reservations. This can reduce time to first token for workloads with frequent cross-replica prefix hits. Transfers share GPU bandwidth with ongoing decoding and may slow it down. Deployments with CPU fallback schedule loads when an execution slot is available by default."
 msgstr "使用 vLLM >= ``0.34.0`` 时，如果多个副本直接共享 GPU 缓存，则所有执行槽位占用时可自动为排队请求预取远端前缀。vLLM 根据空闲 KV 块和已有的块预留决定是否开始预取。对于跨副本前缀命中频繁的负载，这可以缩短首 token 延迟。传输与正在解码的请求共享 GPU 带宽，可能拖慢解码。启用 CPU 回退的部署默认在执行槽位空闲时开始加载。"
 
-#: ../../source/user_guide/vllm_enhancement.rst:86
-msgid "With vLLM >= ``0.34.0``, Xavier prefetches asynchronously for ordinary LMCache replicas with TP>1 or PP>1, and for TP>1 multi-replica deployments using native CPU snapshots or live GPU blocks. vLLM admits loads using available KV blocks. LMCache defaults to one in-flight load. A request at the head of the queue can delay later requests if it cannot allocate blocks. A request uses the restored prefix after every tensor rank in every pipeline stage finishes loading. Set ``max_num_inflight_kv_loads=0`` at launch to disable asynchronous prefetch."
-msgstr "在 vLLM >= ``0.34.0`` 上，Xavier 为使用 LMCache 的普通 TP>1 或 PP>1 副本，以及使用原生 CPU 快照或 GPU 驻留块的 TP>1 多副本部署启用异步预取。vLLM 按可用 KV 块接纳加载。LMCache 默认同时加载一个请求。队首请求无法分配 KV 块时，后续请求可能等待。所有流水线阶段的张量并行 rank 都完成加载后，请求才能复用前缀。 启动时设置 ``max_num_inflight_kv_loads=0`` 可禁用 TP 异步预取。"
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid ""
+"With vLLM >= ``0.34.0``, ordinary snapshot replicas support TP>1 and PP>1 "
+"with either native storage or LMCache. Xavier prefetches asynchronously for "
+"ordinary LMCache replicas with TP>1 or PP>1, and for TP>1 multi-replica "
+"deployments using native CPU snapshots or live GPU blocks. vLLM admits loads"
+" using available KV blocks. LMCache defaults to one in-flight load. A "
+"request at the head of the queue can delay later requests if it cannot "
+"allocate blocks. A request uses the restored prefix after every tensor rank "
+"in every pipeline stage finishes loading. Set "
+"``max_num_inflight_kv_loads=0`` at launch to disable asynchronous prefetch."
+msgstr ""
+"在 vLLM >= ``0.34.0`` 上，普通快照副本使用 native 存储或 LMCache 时均支持 TP>1 和 PP>1。 在 vLLM "
+">= ``0.34.0`` 上，Xavier 为使用 LMCache 的普通 TP>1 或 PP>1 副本，以及使用原生 CPU 快照或 GPU "
+"驻留块的 TP>1 多副本部署启用异步预取。vLLM 按可用 KV 块接纳加载。LMCache 默认同时加载一个请求。队首请求无法分配 KV "
+"块时，后续请求可能等待。所有流水线阶段的张量并行 rank 都完成加载后，请求才能复用前缀。 启动时设置 "
+"``max_num_inflight_kv_loads=0`` 可禁用 TP 异步预取。"
 
 #: user_guide/vllm_enhancement.rst:88
 msgid "Native CPU snapshot reservations have a five-second deadline. LMCache reserves up to its ``read_timeout`` per source plus five seconds for RPCs. Once the worker starts a host transfer, five seconds without a completed batch or thirty seconds total triggers local prefill."

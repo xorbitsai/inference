@@ -10,6 +10,20 @@ import numpy as np
 from ...parallel import ParallelKV
 
 
+def _arena_pages(page_bytes, capacity_bytes):
+    # One-page RPCs still need room for two pending pages when a pipeline
+    # rank leads by one batch. Cap that floor at the configured cache budget.
+    default_pages = min(32 << 20, capacity_bytes // 2) // page_bytes
+    capacity = max(1, min(capacity_bytes // page_bytes, max(2, default_pages)))
+    # Leave room for another writer under pressure, when the budget permits.
+    return capacity, min(capacity, max(2, capacity * 2 // 3))
+
+
+def fragment_batch_pages(page_bytes, capacity_bytes):
+    _, writer_capacity = _arena_pages(page_bytes, capacity_bytes)
+    return max(1, min(128, writer_capacity // 2))
+
+
 class CanonicalFragments:
     """Only complete model pages enter the existing immutable prefix store."""
 
@@ -53,19 +67,33 @@ class CanonicalFragments:
             if entry["deadline"] <= now:
                 del pending[identity]
         page_bytes = model.num_layers * model.layer_nbytes
-        # An independent transfer arena, bounded like the existing RPC batches.
-        capacity = max(page_bytes, min(32 << 20, self.capacity_bytes // 2))
-        used = sum(entry["reserved"] for entry in pending.values())
+        capacity, writer_capacity = _arena_pages(page_bytes, self.capacity_bytes)
+        writer_pages = sum(owner == writer for owner, _ in pending)
         result = [True] * start
+        completed = []
+
+        def publish(end):
+            begin = end - len(completed)
+            flags = self.put(namespace, keys[:end], completed, begin)
+            # The memory store returns flags for the whole chain. The history
+            # proxy returns only flags for newly submitted pages.
+            if len(flags) == end:
+                flags = flags[begin:] if all(flags[:begin]) else []
+            for offset in range(len(completed)):
+                result[begin + offset] = offset < len(flags) and bool(flags[offset])
+            completed.clear()
+            return all(result[begin:end])
+
         for index, page in enumerate(pages, start):
             identity = writer, keys[index]
             entry = pending.get(identity)
             if entry is not None and entry["topology"] != tuple(topology):
                 raise ValueError("Xavier fragment writer changed topology")
             if entry is None:
-                while used + page_bytes > capacity:
-                    _, evicted = pending.popitem(last=False)
-                    used -= evicted["reserved"]
+                # A faster rank must never evict a head the other ranks still
+                # need. Complete admitted pages first; excess pages stay cold.
+                if len(pending) >= capacity or writer_pages >= writer_capacity:
+                    break
                 entry = {
                     "topology": tuple(topology),
                     "parts": {},
@@ -73,7 +101,7 @@ class CanonicalFragments:
                     "reserved": page_bytes,
                     "deadline": now + 30,
                 }
-                used += page_bytes
+                writer_pages += 1
             if shard not in entry["parts"]:
                 duplicate = next(
                     (
@@ -95,16 +123,18 @@ class CanonicalFragments:
                 pending[identity] = entry
             elif entry["parts"][shard][0] != coverage:
                 raise ValueError("Xavier fragment writer changed layer coverage")
+            result.append(True)
             if len(entry["parts"]) == plan.size:
                 # Remove before publishing: no retry can observe partial bytes.
                 del pending[identity]
-                used -= entry["reserved"]
-                full = self._assemble_fragments(model, entry["parts"])
-                flags = self.put(namespace, keys[: index + 1], [full], index)
-                result.append(bool(flags and all(flags)))
-            else:
-                result.append(True)  # staged, still invisible to prefix readers
-        return result
+                writer_pages -= 1
+                completed.append(self._assemble_fragments(model, entry["parts"]))
+            elif completed and not publish(index):
+                result.pop()
+                break
+        if completed:
+            publish(len(result))
+        return result + [False] * (len(keys) - len(result))
 
     @staticmethod
     def _assemble_fragments(model, parts):

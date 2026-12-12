@@ -10,8 +10,67 @@ import pytest
 import torch
 
 from ....xavier.backends.bytes.storage import XavierBytesCacheActor
+from ....xavier.backends.torch.prefix import pack_pages
 from ....xavier.prefix import prefix_keys
 from ....xavier.tests.test_bytes_storage import contract
+
+
+def test_parallel_workers_publish_one_canonical_page_and_read_own_slices(
+    prefix_module, connector_config
+):
+    c = contract()
+    config = dict(
+        contract=c.to_dict(),
+        shared_prefix=True,
+        writer="replica-a",
+        uid="cache",
+        capacity_bytes=4 * c.num_layers * c.layer_nbytes,
+    )
+    connector_config.cache_config.block_size = c.block_size
+    connector_config.parallel_config.tensor_parallel_size = 2
+    connector_config.parallel_config.pipeline_parallel_size = 2
+    connector_config.kv_transfer_config.get_from_extra_config = lambda *args: config
+    names = [f"model.layers.{layer}.self_attn.attn" for layer in range(c.num_layers)]
+    caches = SimpleNamespace(
+        num_blocks=4,
+        kv_cache_groups=[
+            SimpleNamespace(layer_names=names, kv_cache_spec=SimpleNamespace())
+        ],
+    )
+    store = XavierBytesCacheActor(config["capacity_bytes"])
+    store.configure(c.to_dict())
+    native = {
+        name: torch.arange(
+            4 * 2 * c.block_size * c.num_kv_heads * c.head_dim, dtype=torch.float16
+        ).reshape(4, 2, c.block_size, c.num_kv_heads, c.head_dim)
+        + layer
+        for layer, name in enumerate(names)
+    }
+    tokens = list(range(c.block_size + 1))
+    keys = prefix_keys(tokens[:-1], c.block_size)
+    workers = []
+    for rank in range(4):
+        worker = prefix_module.PrefixConnector(connector_config, None, caches)
+        worker._current_snapshot_shard = lambda rank=rank: rank
+        worker._rpc = lambda method, *args: getattr(store, method)(*args)
+        layer, head = rank // 2, rank % 2
+        own = {names[layer]: native[names[layer]][:, :, :, head : head + 1].clone()}
+        worker.register_kv_caches(own)
+        store_meta(prefix_module, worker, tokens, [0], computed=c.block_size)
+        worker.wait_for_save()
+        assert store.exists(c.fingerprint, keys) == int(rank == 3)
+        workers.append((worker, own))
+    full_views = prefix_module.canonical_vllm_views(native, 4, c)
+    expected = pack_pages(full_views, [0], c)
+    assert store.get(c.fingerprint, keys) == expected
+    for worker, own in workers:
+        meta = prefix_module.PrefixMetadata(prefix_loads=[([2], expected)])
+        worker._get_connector_metadata = lambda meta=meta: meta
+        worker.start_load_kv(None)
+        value = next(iter(own.values()))
+        assert torch.equal(value[0], value[2])
+        worker.shutdown()
+    assert store.get_stats()["imported_pages"] == 1
 
 
 @pytest.fixture

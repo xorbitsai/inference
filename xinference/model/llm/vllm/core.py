@@ -1434,6 +1434,30 @@ class VLLMModel(WeightCachedModel, LLM):
     def supports_agent_cache_lifecycle(self) -> bool:
         config = self._xavier_config or {}
         model_config = getattr(self._engine, "model_config", None)
+        if not getattr(model_config, "is_hybrid", False):
+            # The ordinary connector retains scheduler block IDs, shared by
+            # all tensor and pipeline ranks. It needs vLLM's manager binding.
+            return bool(
+                self._engine is not None
+                and config.get("block_tracker_uid")
+                and config.get("role", "hybrid") == "hybrid"
+                and config.get("gpu_cache_bytes") in (None, 0)
+                and not config.get("shared_prefix")
+                and not config.get("heterogeneous")
+                and (getattr(self, "_model_config", None) or {}).get(
+                    "enable_prefix_caching"
+                )
+                is not False
+                and getattr(
+                    getattr(
+                        getattr(self._engine, "vllm_config", None), "cache_config", None
+                    ),
+                    "enable_prefix_caching",
+                    True,
+                )
+                and VLLM_VERSION is not None
+                and VLLM_VERSION >= version.parse("0.34.0")
+            )
         return bool(
             (
                 config.get("cpu_prefix_cache")
@@ -1702,7 +1726,11 @@ class VLLMModel(WeightCachedModel, LLM):
             from .xavier.cross_engine import configure_cross_engine
 
             configure_cross_engine(
-                self.model_path, self._model_config, self._xavier_config
+                self.model_path,
+                self._model_config,
+                self._xavier_config,
+                tensor_parallel_size=self._device_count,
+                pipeline_parallel_size=self._n_worker,
             )
         self._model_config = self._sanitize_model_config(self._model_config)
         reasoning_content = self._model_config.pop("reasoning_content")

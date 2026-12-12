@@ -269,8 +269,21 @@ msgid "Agent cache lifecycle"
 msgstr "Agent 快取生命週期"
 
 #: ../../source/user_guide/client_api.rst
-msgid "Supported Xavier adapters for vLLM hybrid models, SGLang, TRT-LLM and MLX advertise ``supports_agent_cache_lifecycle: true``. Attach ``cache_session={\"id\": \"run-1\", \"revision\": 0}`` to chat requests through the OpenAI client's ``extra_body`` or the Xinference client's ``generate_config``. Session IDs are scoped to the request credential. Cache isolation still uses ``cache_salt``."
-msgstr "支援生命週期的 vLLM 混合模型、SGLang、TRT-LLM 和 MLX Xavier 配接器會宣告 ``supports_agent_cache_lifecycle: true``。透過 OpenAI 用戶端的 ``extra_body`` 或 Xinference 用戶端的 ``generate_config``，為聊天請求附加 ``cache_session={\"id\": \"run-1\", \"revision\": 0}``。工作階段 ID 依請求憑證隔離。快取隔離仍使用 ``cache_salt``。"
+msgid ""
+"Supported Xavier adapters for vLLM ordinary and hybrid models, SGLang, TRT-"
+"LLM and MLX advertise ``supports_agent_cache_lifecycle: true``. Ordinary "
+"vLLM replicas require vLLM >= 0.34, enabled prefix caching and the snapshot "
+"connector; both tensor and pipeline parallelism are supported. Attach "
+"``cache_session={\"id\": \"run-1\", \"revision\": 0}`` to chat requests "
+"through the OpenAI client's ``extra_body`` or the Xinference client's "
+"``generate_config``. Session IDs are scoped to the request credential. Cache"
+" isolation still uses ``cache_salt``."
+msgstr ""
+"支援此功能的 vLLM 一般及混合模型、SGLang、TRT-LLM 與 MLX Xavier 介接器會宣告 "
+"``supports_agent_cache_lifecycle: true``。一般 vLLM 副本要求 vLLM >= "
+"0.34、開啟前綴快取並使用快照連接器，支援張量與流水線並行。透過 OpenAI 用戶端的 ``extra_body`` 或 Xinference "
+"用戶端的 ``generate_config``，向聊天請求附加 ``cache_session={\"id\": \"run-1\", "
+"\"revision\": 0}``。工作階段 ID 按請求憑證隔離；快取隔離仍使用 ``cache_salt``。"
 
 #: ../../source/user_guide/client_api.rst:103
 msgid ""
@@ -287,20 +300,32 @@ msgstr ""
 "``finished``）。聊天請求會將工作階段標記為活躍狀態。舊版本以及同一版本下的階段變更會被拒絕。聊天後傳送 ``waiting`` "
 "前必須增加版本號。重複傳送相同版本和階段可重新整理 300 秒的有效期。Xagent 自動傳送階段變更；等待超過五分鐘時需要明確重新整理提示。"
 
-#: ../../source/user_guide/client_api.rst:105
-msgid "Waiting prefixes receive a soft retention preference: vLLM reorders free hybrid GPU blocks; all four adapters refresh shared CPU prefixes, and LMCache can prefetch a bounded prefix from disk. Finished or expired sessions lose this preference without deleting shared pages. Blocks remain allocatable; active requests and transfer leases keep ownership. Storage failures fall back to prefill. P/D lifecycle hints are not supported."
-msgstr "等待中的前綴獲得軟保留優先權：vLLM 調整空閒混合架構 GPU 區塊的順序；四種配接器都會更新共用 CPU 前綴，LMCache 還可從磁碟預取有界前綴。工作階段結束或過期後取消優先權，不刪除共用頁面。區塊始終可供配置，執行中的請求與傳輸租約保持所有權。儲存失敗時退回預填充。P/D 暫不支援生命週期提示。"
-
-#: ../../source/user_guide/client_api.rst:101
+#: ../../source/user_guide/client_api.rst
 msgid ""
-"A single replica can use ``enable_xavier=True`` and "
-"``xavier_gpu_cache_bytes=0`` for lifecycle-aware resident prefixes. This "
-"mode requires vLLM >= 0.32 and a recurrent-hybrid model combining attention "
-"with recurrent state. Non-hybrid single-replica launches are rejected."
+"Waiting prefixes receive a soft retention preference: vLLM reorders free GPU"
+" blocks, including ordinary TP/PP replicas; supported storage adapters "
+"refresh shared CPU prefixes, and LMCache can prefetch a bounded prefix from "
+"disk. Finished or expired sessions lose this preference without deleting "
+"shared pages. Blocks remain allocatable; active requests and transfer leases"
+" keep ownership. Ordinary vLLM tracking is bounded to 4096 block references "
+"per replica and verifies their cache hashes before changing eviction order. "
+"Storage failures fall back to prefill. P/D lifecycle hints are not "
+"supported."
 msgstr ""
-"單一副本也可使用 ``enable_xavier=True`` 和 "
-"``xavier_gpu_cache_bytes=0``，根據生命週期管理常駐前綴。此模式要求 vLLM >= "
-"0.32，以及結合注意力與循環狀態的循環混合模型。非混合模型的單副本啟動會被拒絕。"
+"等待中的前綴取得軟性保留優先權：vLLM 調整空閒 GPU 區塊順序，包括一般 TP/PP 副本；支援此功能的儲存介接器更新共用 CPU "
+"前綴，LMCache 可從磁碟預取有限前綴。工作階段結束或過期後取消優先權，不刪除共用頁面。區塊仍可配置，活躍請求與傳輸租約保有所有權。一般 vLLM "
+"每副本最多追蹤 4096 個區塊參照，並在調整淘汰順序前核對快取雜湊。儲存失敗時退回 prefill。P/D 不支援生命週期提示。"
+
+#: ../../source/user_guide/client_api.rst
+msgid ""
+"A single vLLM replica can use ``enable_xavier=True`` and "
+"``xavier_gpu_cache_bytes=0`` for lifecycle-aware resident prefixes. Ordinary"
+" models require vLLM >= ``0.34.0``; recurrent-hybrid models require vLLM >= "
+"``0.32.0``. TP>1 or PP>1 on these paths requires vLLM >= ``0.34.0``."
+msgstr ""
+"單一 vLLM 副本可使用 ``enable_xavier=True`` 與 ``xavier_gpu_cache_bytes=0`` "
+"為駐留前綴啟用生命週期提示。一般模型要求 vLLM >= ``0.34.0``，循環混合模型要求 vLLM >= ``0.32.0``。這些路徑使用 "
+"TP>1 或 PP>1 時要求 vLLM >= ``0.34.0``。"
 
 #: ../../source/user_guide/client_api.rst:107
 msgid ""

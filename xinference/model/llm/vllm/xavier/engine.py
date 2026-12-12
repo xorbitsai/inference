@@ -29,6 +29,7 @@ from .transport import (
     XAVIER_TRANSPORT_XAVIER,
     XAVIER_V0_VERSION_CUTOFF,
     set_xavier_transport_backend,
+    standalone_zero_budget,
 )
 
 if TYPE_CHECKING:
@@ -114,15 +115,34 @@ class XavierEngine:
                 and getattr(engine_args, "nnodes", 1) == 1
             ):
                 backend = getattr(engine_args, "distributed_executor_backend", None)
+                parallel = (
+                    getattr(engine_args, "tensor_parallel_size", 1)
+                    * getattr(engine_args, "pipeline_parallel_size", 1)
+                    > 1
+                )
                 executor = {
-                    None: "XavierHybridUniProcExecutor",
+                    None: (
+                        "XavierHybridMultiprocExecutor"
+                        if parallel
+                        else "XavierHybridUniProcExecutor"
+                    ),
                     "uni": "XavierHybridUniProcExecutor",
                     "mp": "XavierHybridMultiprocExecutor",
                 }.get(backend)
                 if executor is not None:
-                    engine_args.distributed_executor_backend = (
-                        f"{__package__}.prefix_executor.{executor}"
-                    )
+                    if parallel:
+                        from importlib import import_module
+
+                        # vLLM checks supports_pp before resolving a dotted
+                        # executor path. Pass the class so it sees the native
+                        # MultiprocExecutor capability inherited by our hook.
+                        engine_args.distributed_executor_backend = getattr(
+                            import_module(f"{__package__}.prefix_executor"), executor
+                        )
+                    else:
+                        engine_args.distributed_executor_backend = (
+                            f"{__package__}.prefix_executor.{executor}"
+                        )
             connectors.append(
                 dict(
                     kv_connector="XavierHybridGPUConnector",
@@ -191,14 +211,27 @@ class XavierEngine:
         pipeline_parallel = getattr(engine_args, "pipeline_parallel_size", 1) > 1
         tensor_parallel = getattr(engine_args, "tensor_parallel_size", 1) != 1
         use_lmcache = xavier_config.get("cache_backend", {}).get("name") == "lmcache"
-        if pipeline_parallel and (
-            version.parse(VLLM_VERSION) < version.parse("0.34.0")
-            or not use_lmcache
-            or role in {"prefill", "decode"}
-            or xavier_config.get("gpu_cache_bytes") is not None
-            or xavier_config.get("cpu_prefix_cache")
-            or xavier_config.get("shared_prefix")
-            or xavier_config.get("heterogeneous")
+        new_parallel_path = pipeline_parallel or (
+            tensor_parallel
+            and (
+                role in {"prefill", "decode"}
+                or xavier_config.get("gpu_cache_bytes") is not None
+                or xavier_config.get("cpu_prefix_cache")
+            )
+        )
+        if (pipeline_parallel or tensor_parallel) and (
+            (
+                new_parallel_path
+                and version.parse(VLLM_VERSION) < version.parse("0.34.0")
+            )
+            or (
+                xavier_config.get("shared_prefix")
+                and not xavier_config.get("parallel_contract")
+            )
+            or (
+                xavier_config.get("heterogeneous")
+                and not xavier_config.get("parallel_contract")
+            )
             or any(
                 getattr(engine_args, name, 1) != 1
                 for name in (
@@ -209,26 +242,8 @@ class XavierEngine:
             )
         ):
             raise ValueError(
-                "Xavier V1 requires PP=1 outside ordinary LMCache replicas "
-                "with vLLM >= 0.34.0 and DP=PCP=DCP=1"
-            )
-        if tensor_parallel and (xavier_config.get("gpu_cache_bytes") or 0) > 0:
-            raise ValueError(
-                "Remove xavier_gpu_cache_bytes for Xavier TP>1 replicas. "
-                "They share resident KV automatically when NIXL is available."
-            )
-        if tensor_parallel and (
-            role in {"prefill", "decode"}
-            or xavier_config.get("gpu_cache_bytes") == 0
-            or xavier_config.get("cpu_prefix_cache")
-            or xavier_config.get("shared_prefix")
-            or xavier_config.get("heterogeneous")
-        ):
-            # P/D and the hybrid checkpoint connector still address a single worker.
-            raise ValueError(
-                "Xavier V1 supports TP>1 only for replicas sharing snapshots; "
-                "P/D roles, xavier_gpu_cache_bytes=0 and xavier_cache_bytes "
-                "require TP=1"
+                "Xavier TP/PP handoff requires vLLM >= 0.34.0 and DP=PCP=DCP=1; "
+                "canonical cross-engine adapters require a sharded contract"
             )
         if role == "prefill":
             kv_role = "kv_producer"
@@ -248,16 +263,28 @@ class XavierEngine:
 
         model_config = engine_args.create_model_config()
         recurrent = model_config.is_hybrid
-        if recurrent and (tensor_parallel or pipeline_parallel):
-            raise ValueError("Xavier V1 requires TP=PP=1 for recurrent-hybrid models")
         if (
-            xavier_config.get("world_size") == 2
-            and role not in {"prefill", "decode"}
-            and xavier_config.get("gpu_cache_bytes") == 0
-            and not recurrent
+            not recurrent
+            and standalone_zero_budget(xavier_config)
+            and version.parse(VLLM_VERSION) < version.parse("0.34.0")
         ):
             raise ValueError(
-                "Single-replica Xavier resident prefixes require a recurrent-hybrid model"
+                "Xavier on an ordinary single replica requires vLLM >= 0.34.0"
+            )
+        if (
+            recurrent
+            and (tensor_parallel or pipeline_parallel)
+            and not (
+                xavier_config.get("cpu_prefix_cache")
+                or xavier_config.get("gpu_cache_bytes") == 0
+                or (
+                    role in {"prefill", "decode"}
+                    and xavier_config.get("gpu_cache_bytes") is not None
+                )
+            )
+        ):
+            raise ValueError(
+                "Xavier recurrent TP/PP requires a prefix-cache or GPU P/D configuration"
             )
         gpu_prefix = (
             recurrent

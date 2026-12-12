@@ -11,6 +11,47 @@ from packaging.version import Version
 from .. import core
 
 
+@pytest.mark.parametrize("tp,pp", [(2, 1), (1, 2), (2, 2), (4, 2)])
+def test_ordinary_xavier_lifecycle_is_advertised_for_tensor_and_pipeline_replicas(
+    monkeypatch, tp, pp
+):
+    monkeypatch.setattr(core, "VLLM_VERSION", Version("0.34.0"))
+    model = object.__new__(core.VLLMModel)
+    model._engine = SimpleNamespace(model_config=SimpleNamespace(is_hybrid=False))
+    model._model_config = {"tensor_parallel_size": tp, "pipeline_parallel_size": pp}
+    model._xavier_config = {"role": "hybrid", "block_tracker_uid": "tracker"}
+    assert model.supports_agent_cache_lifecycle()
+    model._model_config["enable_prefix_caching"] = False
+    assert not model.supports_agent_cache_lifecycle()
+    model._model_config.pop("enable_prefix_caching")
+    model._xavier_config.pop("block_tracker_uid")
+    assert not model.supports_agent_cache_lifecycle()
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {},
+        {"role": "prefill"},
+        {"role": "decode"},
+        {"gpu_cache_bytes": 1024},
+        {"shared_prefix": True},
+        {"heterogeneous": True},
+    ],
+)
+def test_ordinary_lifecycle_does_not_advertise_unconnected_transports(
+    monkeypatch, config
+):
+    monkeypatch.setattr(core, "VLLM_VERSION", Version("0.34.0"))
+    model = object.__new__(core.VLLMModel)
+    model._engine = SimpleNamespace(model_config=SimpleNamespace(is_hybrid=False))
+    model._model_config = {"tensor_parallel_size": 2, "pipeline_parallel_size": 2}
+    model._xavier_config = (
+        {"role": "hybrid", "block_tracker_uid": "tracker", **config} if config else {}
+    )
+    assert not model.supports_agent_cache_lifecycle()
+
+
 def salt_model(monkeypatch, vllm_version, *, v1=True, native_salt=True):
     class SamplingParams:
         def __init__(self, n=1, max_tokens=2):

@@ -112,19 +112,13 @@ def test_chunked_prefill_no_new_blocks_and_resume(
     assert not connector._chunked_prefill
 
 
-@pytest.mark.parametrize("field", ["lora_config", "multimodal", "tp", "pp"])
+@pytest.mark.parametrize("field", ["lora_config", "multimodal"])
 def test_unsupported_configs_rejected(connector_module, connector_config, field):
     if field == "lora_config":
         connector_config.lora_config = object()
     elif field == "multimodal":
         connector_config.model_config.is_multimodal_model = True
-    else:
-        setattr(
-            connector_config.parallel_config,
-            "tensor_parallel_size" if field == "tp" else "pipeline_parallel_size",
-            2,
-        )
-    if field in ("multimodal", "tp"):
+    if field == "multimodal":
         # Replicas sharing CPU snapshots accept both; P/D handoff does not.
         connector_config.kv_transfer_config.get_from_extra_config = lambda *a: {
             "rank": 1,
@@ -490,3 +484,27 @@ async def test_gpu_mapping_serializes_callers_and_retries(
     assert connector._gpu_cache_mapped
     assert await connector._ensure_gpu_cache_mapping() is transfer
     assert len(calls) == (2 if fail_first else 1)
+
+
+@pytest.mark.parametrize(
+    "parallel_option", ["tensor_parallel_size", "pipeline_parallel_size"]
+)
+def test_unadapted_connector_cannot_accept_ranked_cache_layouts(
+    connector_module, connector_config, parallel_option
+):
+    class Unadapted(connector_module.XavierConnector):
+        _shards_snapshots = False
+
+    setattr(connector_config.parallel_config, parallel_option, 2)
+    connector_config.kv_transfer_config.get_from_extra_config = lambda *a: {
+        "rank": 1,
+        "role": "hybrid",
+    }
+    groups = SimpleNamespace(
+        num_blocks=8,
+        kv_cache_groups=[
+            SimpleNamespace(layer_names=["layer"], kv_cache_spec=SimpleNamespace())
+        ],
+    )
+    with pytest.raises(ValueError, match="rank-aware cache configuration"):
+        Unadapted(connector_config, None, groups)

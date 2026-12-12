@@ -13,7 +13,7 @@ import xoscar as xo
 from sglang.srt.mem_cache.hicache_storage import HiCacheStorage
 
 from ...xavier.actor_loop import acquire_actor_loop, release_actor_loop
-from ...xavier.backends.bytes.fragments import select_fragment
+from ...xavier.backends.bytes.fragments import fragment_batch_pages, select_fragment
 from ...xavier.contract import KVCacheContract
 from ...xavier.parallel import ParallelKV
 
@@ -156,7 +156,8 @@ class XavierHiCacheStorage(HiCacheStorage):
         ):
             raise ValueError("SGLang host KV pool differs from Xavier's contract")
         page_bytes = contract.layer_nbytes * contract.num_layers
-        budget = min(_MAX_RPC_BYTES, self._config.get("capacity_bytes", _MAX_RPC_BYTES))
+        capacity = self._config.get("capacity_bytes", _MAX_RPC_BYTES)
+        budget = min(_MAX_RPC_BYTES, capacity)
         self._batch_size = max(1, min(128, budget // page_bytes))
         if self._config.get("shared_prefix"):
             from sglang.srt.mem_cache.utils import get_storage_hash_str
@@ -177,6 +178,15 @@ class XavierHiCacheStorage(HiCacheStorage):
             metadata = self._rpc("configure", self._global_contract.to_dict())
             self._namespace = metadata["namespace"]
             self._batch_size = min(self._batch_size, metadata["capacity_pages"])
+            if self._coverage is not None:
+                page_bytes = (
+                    self._global_contract.num_layers
+                    * self._global_contract.layer_nbytes
+                )
+                self._batch_size = min(
+                    self._batch_size,
+                    fragment_batch_pages(page_bytes, capacity),
+                )
             self._deferred_read_refresh = metadata.get("deferred_read_refresh", False)
             return
         self._namespace = self._rpc(
