@@ -197,3 +197,15 @@ msgstr ""
 #: ../../source/models/model_abilities/audio.rst:368
 msgid "A model that cannot translate, such as an English-only Whisper model (``*.en``) or a speech recognition model without a translation task, rejects the request with HTTP 400 and a ``detail`` message. Use the Transcription API with these models."
 msgstr "英語専用の Whisper モデル（``*.en``）や翻訳タスクを持たない音声認識モデルなど、翻訳できないモデルは HTTP 400 と ``detail`` メッセージでリクエストを拒否します。これらのモデルでは Transcription API を使用してください。"
+
+#: ../../source/models/model_abilities/audio.rst:90
+msgid ""
+"For live speaker-attributed transcription, use :ref:`VibeVoice-ASR-"
+"Streaming-1.5B <models_builtin_vibevoice-asr-streaming-1.5b>` or :ref"
+":`VibeVoice-ASR-Streaming-7B <models_builtin_vibevoice-asr-streaming-"
+"7b>` with the :ref:`realtime WebSocket API <realtime_sessions>`."
+msgstr ""
+"話者を区別しながらリアルタイムで文字起こしを行うには、 :ref:`VibeVoice-ASR-Streaming-1.5B "
+"<models_builtin_vibevoice-asr-streaming-1.5b>` または :ref:`VibeVoice-"
+"ASR-Streaming-7B <models_builtin_vibevoice-asr-streaming-7b>` を "
+":ref:`リアルタイム WebSocket API <realtime_sessions>` で使用してください。"

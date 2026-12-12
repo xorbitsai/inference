@@ -105,6 +105,75 @@ msgstr ""
 "使用单声道 PCM16 WAV 运行仓库探针，并从环境变量读取 ``XINFERENCE_API_KEY``。30–60 秒有效语音必须在末块音频和 "
 "``input.end`` 之前返回非空文本。客户端探针无法独立证明零媒体 RPC 或资源清理，须同时运行运行时集成测试。"
 
+#: user_guide/realtime.rst:59
+msgid "VibeVoice streaming ASR"
+msgstr "VibeVoice 流式语音识别"
+
+#: user_guide/realtime.rst:61
+msgid ""
+"Launch ``VibeVoice-ASR-Streaming-1.5B`` or ``VibeVoice-ASR-Streaming-"
+"7B`` with ``PyTorch``. Both models use the WebSocket protocol above "
+"and enable streaming at launch. File uploads to "
+"``/v1/audio/transcriptions`` are unsupported. Xinference bundles the "
+"PyTorch inference code for Microsoft's `VibeVoice streaming ASR "
+"<https://github.com/microsoft/VibeVoice/blob/main/docs/vibevoice-asr-"
+"streaming.md>`_. The model virtual environment installs Transformers "
+"4.57.6, Accelerate and SoXR. For offline use, cache the model weights "
+"and prepare the dependency wheels in advance."
+msgstr ""
+"使用 ``PyTorch`` 启动 ``VibeVoice-ASR-Streaming-1.5B`` 或 ``VibeVoice-ASR-"
+"Streaming-7B``。两款模型均使用上文的 WebSocket 协议，启动时自动启用流式转写，不支持向 "
+"``/v1/audio/transcriptions`` 上传文件。Xinference 内置了微软 `VibeVoice 流式语音识别 "
+"<https://github.com/microsoft/VibeVoice/blob/main/docs/vibevoice-asr-"
+"streaming.md>`_ 的 PyTorch 推理代码。模型虚拟环境会安装 Transformers "
+"4.57.6、Accelerate 和 SoXR。如需离线使用，请提前缓存模型权重并准备好依赖包的 wheel 文件。"
+
+#: user_guide/realtime.rst:79
+msgid ""
+"When ``xinference-local`` listens on ``0.0.0.0`` in a single "
+"container, add the following ``envs`` argument to ``launch_model`` so "
+"the gateway can reach the replica. For a separate worker, use an "
+"internal address reachable from the gateway."
+msgstr ""
+"如果在单个容器中运行的 ``xinference-local`` 监听 ``0.0.0.0``，请在调用 ``launch_model``"
+" 时添加以下 ``envs`` 参数，确保网关能连接到模型副本。如果 Worker 单独部署，请使用网关可访问的内网地址。"
+
+#: user_guide/realtime.rst:91
+msgid ""
+"Use ``\"parameters\": {\"language\": \"auto\", \"hotwords\": "
+"[\"Microsoft\", \"VibeVoice\"]}`` in ``session.start``. The model "
+"detects the language automatically even when ``language`` contains a "
+"language code. The adapter passes the hotwords to the model as comma-"
+"separated ``context_info``."
+msgstr ""
+"在 ``session.start`` 中设置 ``\"parameters\": {\"language\": \"auto\", "
+"\"hotwords\": [\"Microsoft\", \"VibeVoice\"]}``。即使在 ``language`` "
+"中指定了语言代码，模型仍会自动识别语言。适配器将热词用逗号连接成字符串，通过 ``context_info`` 传给模型。"
+
+#: user_guide/realtime.rst:96
+msgid ""
+"Each session continuously resamples the 16 kHz input to 24 kHz. The "
+"first decode requires a full chunk plus lookahead as defined in "
+"``preprocessor_config.json``. The current checkpoints need about 3.47 "
+"seconds of audio for that window. Shorter recordings may only return "
+"text after ``input.end``."
+msgstr ""
+"每个会话都会将 16 kHz 输入音频连续重采样到 24 kHz。首次解码需要一个完整的音频块和一段前瞻音频，两者的长度由 "
+"``preprocessor_config.json`` 指定。当前发布的模型需要约 3.47 "
+"秒的音频才能填满这个窗口。更短的录音可能要等发送 ``input.end`` 后才会返回文本。"
+
+#: user_guide/realtime.rst:102
+msgid ""
+"Display the ``sentences`` texts followed by ``partial`` without "
+"inserting spaces. The time ranges describe audio chunks, so they can "
+"split words or speaker turns. After ``input.end``, use the final "
+"``text`` for the complete transcript, including the model's speaker "
+"labels."
+msgstr ""
+"按顺序显示 ``sentences`` 中的文本，再接上 "
+"``partial``，中间不要插入空格。时间范围对应音频块，分块边界可能落在一个词或同一说话人的一段发言中间。发送 "
+"``input.end`` 后，从最终结果的 ``text`` 字段获取完整转写，其中包含模型生成的说话人标签。"
+
 #: user_guide/realtime.rst:54
 msgid "Nano launch options"
 msgstr "Nano 启动选项"
@@ -119,9 +188,9 @@ msgstr "默认不启用优化。这是候选配置，不保证延迟达标。删
 
 #: user_guide/realtime.rst:40
 msgid ""
-"For the Nano adapter, the limits and locking below apply. The Qwen3 engines "
-"use the separate defaults described later."
-msgstr "以下限制和锁机制适用于 Nano 适配器。Qwen3 引擎使用后文介绍的独立默认配置。"
+"The limits and locking below apply to Nano and VibeVoice. The Qwen3 "
+"engines use the separate defaults described later."
+msgstr "以下限制和锁机制适用于 Nano 和 VibeVoice。Qwen3 引擎使用后文介绍的另一组默认配置。"
 
 #: user_guide/realtime.rst:70
 msgid "Qwen3 audio with native batching"

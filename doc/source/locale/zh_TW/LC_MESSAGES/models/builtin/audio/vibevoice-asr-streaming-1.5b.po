@@ -1,0 +1,48 @@
+# VibeVoice-ASR-Streaming-1.5B translations for Xinference.
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-12 10:48+0800\n"
+"PO-Revision-Date: 2026-12-12 10:51+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language: zh_TW\n"
+"Language-Team: zh_TW\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.19.0\n"
+
+#: ../../source/models/builtin/audio/vibevoice-asr-streaming-1.5b.rst:5
+msgid "VibeVoice-ASR-Streaming-1.5B"
+msgstr "VibeVoice-ASR-Streaming-1.5B"
+
+#: ../../source/models/builtin/audio/vibevoice-asr-streaming-1.5b.rst:7
+msgid "**Model Name:** VibeVoice-ASR-Streaming-1.5B"
+msgstr "**模型名稱:** VibeVoice-ASR-Streaming-1.5B"
+
+#: ../../source/models/builtin/audio/vibevoice-asr-streaming-1.5b.rst:8
+msgid "**Model Family:** vibevoice_asr_streaming"
+msgstr "**模型系列:** vibevoice_asr_streaming"
+
+#: ../../source/models/builtin/audio/vibevoice-asr-streaming-1.5b.rst:9
+msgid "**Abilities:** ['audio2text', 'audio2text_streaming_only']"
+msgstr "**功能:** ['audio2text', 'audio2text_streaming_only']"
+
+#: ../../source/models/builtin/audio/vibevoice-asr-streaming-1.5b.rst:10
+msgid "**Multilingual:** True"
+msgstr "**多語言:** 是"
+
+#: ../../source/models/builtin/audio/vibevoice-asr-streaming-1.5b.rst:13
+msgid "Specifications"
+msgstr "規格"
+
+#: ../../source/models/builtin/audio/vibevoice-asr-streaming-1.5b.rst:15
+msgid "**Model ID:** microsoft/VibeVoice-ASR-Streaming-1.5B"
+msgstr "**模型 ID:** microsoft/VibeVoice-ASR-Streaming-1.5B"
+
+#: ../../source/models/builtin/audio/vibevoice-asr-streaming-1.5b.rst:17
+msgid "Execute the following command to launch the model::"
+msgstr "執行以下命令啟動模型::"
