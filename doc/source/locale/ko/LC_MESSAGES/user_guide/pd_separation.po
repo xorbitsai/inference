@@ -169,9 +169,23 @@ msgstr ""
 msgid "Hybrid/recurrent attention limitation"
 msgstr ""
 
-#: source/user_guide/pd_separation.rst:136
-msgid "Qwen3.5 text requests are supported with Xavier and native NIXL. Set ``language_model_only=True``, ``enable_prefix_caching=False``, ``mamba_cache_mode=\"none\"``, ``disable_hybrid_kv_cache_manager=False`` and ``async_scheduling=False`` on both replicas. Use TP=1 and PP=1. Xavier history caching is not available for these hybrid/recurrent attention models; their configured history budget is not allocated. Image/video inputs and speculative decoding are not supported in this configuration. Native NIXL requires vLLM >= 0.22.0 for this mode."
-msgstr "Xavier와 네이티브 NIXL은 Qwen3.5 텍스트 요청을 지원합니다. 두 복제본 모두에서 ``language_model_only=True``, ``enable_prefix_caching=False``, ``mamba_cache_mode=\"none\"``, ``disable_hybrid_kv_cache_manager=False`` 및 ``async_scheduling=False`` 를 설정하고 TP=1, PP=1을 사용하세요. 이러한 하이브리드/순환 어텐션 모델에서는 Xavier 기록 캐시를 사용할 수 없으므로 설정된 기록 캐시 용량은 할당되지 않습니다. 이 구성은 이미지·동영상 입력과 추측 디코딩을 지원하지 않습니다. 이 모드에서 네이티브 NIXL을 사용하려면 vLLM >= 0.22.0이 필요합니다."
+#: ../../source/user_guide/pd_separation.rst
+msgid ""
+"Qwen3.5 text requests are supported with Xavier and native NIXL. Set "
+"``language_model_only=True``, ``enable_prefix_caching=False``, "
+"``mamba_cache_mode=\"none\"``, ``disable_hybrid_kv_cache_manager=False`` and"
+" ``async_scheduling=False`` on both replicas. Xavier history caching is not "
+"available for these hybrid/recurrent attention models; their configured "
+"history budget is not allocated. Image/video inputs and speculative decoding"
+" are not supported in this configuration. Native NIXL requires vLLM >= "
+"0.22.0 for this mode."
+msgstr ""
+"Xavier와 네이티브 NIXL은 Qwen3.5 텍스트 요청을 지원합니다. 두 복제본 모두에서 "
+"``language_model_only=True``, ``enable_prefix_caching=False``, "
+"``mamba_cache_mode=\"none\"``, ``disable_hybrid_kv_cache_manager=False`` 및 "
+"``async_scheduling=False`` 를 설정하세요. 이러한 하이브리드/순환 어텐션 모델에서는 Xavier 기록 캐시를 사용할"
+" 수 없으므로 설정된 기록 캐시 용량은 할당되지 않습니다. 이 구성은 이미지·동영상 입력과 추측 디코딩을 지원하지 않습니다. 이 모드에서"
+" 네이티브 NIXL을 사용하려면 vLLM >= 0.22.0이 필요합니다."
 
 #: source/user_guide/pd_separation.rst:143
 msgid "Xavier requirements and memory"
@@ -821,18 +835,16 @@ msgstr ""
 "추측 디코딩은 일반 TRT-LLM 복제본에서 지원하지만 이 어댑터에서는 P/D와 함께 사용할 수 없습니다. 실행 옵션은 "
 ":ref:`speculative_decoding` 을 참조하세요."
 
-#: ../../source/user_guide/pd_separation.rst:157
+#: ../../source/user_guide/pd_separation.rst
 msgid ""
-"Xavier P/D requires one GPU per replica (TP=1, PP=1) and text-only models "
-"without LoRA. Multimodal models and prompt embeddings are not supported. "
-"Ordinary replicas sharing CPU snapshots do support TP>1 and multimodal "
-"models; see :ref:`xavier-vllm`. See :ref:`xavier-cache-isolation` for "
-"request-scoped cache isolation."
+"LoRA, multimodal models and prompt embeddings are not supported. Ordinary "
+"replicas sharing CPU snapshots do support TP>1 and multimodal models; see "
+":ref:`xavier-vllm`. See :ref:`xavier-cache-isolation` for request-scoped "
+"cache isolation."
 msgstr ""
-"Xavier P/D는 복제본마다 GPU 하나(TP=1, PP=1)와 LoRA 없는 텍스트 모델을 요구합니다. 멀티모달 모델과 "
-"prompt embedding은 지원하지 않습니다. CPU 스냅샷을 공유하는 일반 복제본은 TP>1과 멀티모달 모델을 지원합니다. "
-":ref:`xavier-vllm` 을 참조하세요. 요청별 캐시 격리는 :ref:`xavier-cache-isolation` 을 "
-"참조하세요."
+"LoRA, 멀티모달 모델과 prompt embedding은 지원하지 않습니다. CPU 스냅샷을 공유하는 일반 복제본은 TP>1과 멀티모달"
+" 모델을 지원합니다. :ref:`xavier-vllm` 을 참조하세요. 요청별 캐시 격리는 :ref:`xavier-cache-"
+"isolation` 을 참조하세요."
 
 #: ../../source/user_guide/pd_separation.rst:300
 msgid "Cross-engine vLLM/SGLang/TRT-LLM P/D"
@@ -883,3 +895,16 @@ msgstr "vLLM/SGLang과 MLX의 양방향 prefill/decode."
 #: ../../source/user_guide/pd_separation.rst:435
 msgid "TRT-LLM with MLX in either prefill/decode direction."
 msgstr "TRT-LLM과 MLX의 양방향 prefill/decode."
+
+
+#: ../../source/user_guide/pd_separation.rst
+msgid ""
+"vLLM >= ``0.34.0``: TP>1, PP>1. GPU P/D requires matching TP/PP and layer "
+"partitions; GPU resharding is unsupported. Canonical CPU prefix sharing can "
+"assemble different CUDA layouts. MLX remains one Metal worker; Metal-to-"
+"parallel-CUDA P/D is not implemented. Existing model and dtype restrictions "
+"still apply."
+msgstr ""
+"vLLM >= ``0.34.0``: TP>1, PP>1. GPU P/D는 동일한 TP/PP와 계층 분할이 필요하며 GPU 재샤딩은 "
+"지원하지 않습니다. 표준 CPU 접두사 공유는 서로 다른 CUDA 레이아웃을 조립할 수 있습니다. MLX는 단일 Metal 워커를 "
+"유지하며 Metal에서 병렬 CUDA로의 P/D는 구현되지 않았습니다. 기존 모델 및 자료형 제한은 유지됩니다."

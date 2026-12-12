@@ -6,6 +6,7 @@ import asyncio
 import logging
 import math
 import os
+import re
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 
@@ -16,6 +17,7 @@ from vllm.distributed.kv_transfer.kv_connector.v1.base import KVConnectorMetadat
 from ...xavier.actor_loop import release_actor_loop
 from ...xavier.backends.torch.pd import CrossEngineGPUActor, canonical_vllm_views
 from ...xavier.contract import KVCacheContract
+from ...xavier.parallel import ParallelKV, ParallelPrefillRef
 from ...xavier.pd_contract import (
     build_pd_contract,
     prompt_digest,
@@ -63,6 +65,11 @@ def configure_cross_engine(model_path, model_config, cache_config):
         model_path, model_config.get("max_model_len"), logical_dtype=dtype
     )
     cache_config["contract"] = contract.to_dict()
+    plan = ParallelKV(
+        model_config.get("tensor_parallel_size", 1),
+        model_config.get("pipeline_parallel_size", 1),
+    )
+    cache_config["parallel_contract"] = (plan.tp, plan.pp)
     model_config.update(dtype=dtype, block_size=64)
     # Prefix reuse within P remains native. D owns complete per-request pages.
     if cache_config.get("role") == "decode":
@@ -81,10 +88,14 @@ class CrossEngineMetadata(KVConnectorMetadata):
 
 class CrossEngineConnector(XavierConnector):
     _shards_snapshots = False
+    _supports_parallel_contract = True
 
     def __init__(self, vllm_config, role, kv_cache_config):
         super().__init__(vllm_config, role, kv_cache_config)
         self.contract = KVCacheContract.from_dict(self._xavier_config["contract"])
+        self._global_contract = self.contract
+        self._parallel = ParallelKV(self._tp_size, self._pp_size)
+        self._local_layer_indices = None
         if (
             self._block_size != self.contract.block_size
             or vllm_config.model_config.dtype
@@ -123,9 +134,28 @@ class CrossEngineConnector(XavierConnector):
         if self._transfer_ref is None:
             directory = await self.directory()
             peers = (await directory.get_stats())["peers"]
+            if self._parallel.size > 1 and self._snapshot_shard is None:
+                self._transfer_ref = ParallelPrefillRef(
+                    [
+                        await xo.actor_ref(
+                            address=peers[
+                                self._parallel.replica_rank(self._rank, shard)
+                            ],
+                            uid=f"{CrossEngineGPUActor.default_uid()}-{self._parallel.replica_rank(self._rank, shard)}",
+                        )
+                        for shard in range(self._parallel.size)
+                    ],
+                    self._parallel,
+                )
+                return self._transfer_ref
+            rank = (
+                self._rank
+                if self._parallel.size == 1
+                else self._parallel.replica_rank(self._rank, self._snapshot_shard)
+            )
             self._transfer_ref = await xo.actor_ref(
-                address=peers[self._rank],
-                uid=f"{CrossEngineGPUActor.default_uid()}-{self._rank}",
+                address=peers[rank],
+                uid=f"{CrossEngineGPUActor.default_uid()}-{rank}",
             )
         return self._transfer_ref
 
@@ -136,11 +166,15 @@ class CrossEngineConnector(XavierConnector):
         async with self._gpu_mapping_lock:
             if not self._gpu_cache_mapped:
                 caches = canonical_vllm_views(
-                    self._registered_kv_caches, self._num_cache_blocks, self.contract
+                    self._registered_kv_caches,
+                    self._num_cache_blocks,
+                    self.contract,
+                    layer_indices=self._local_layer_indices,
                 )
                 directory = await self.directory()
                 await directory.configure(
-                    self.contract.fingerprint, self.contract.to_dict()
+                    self._parallel.namespace(self._global_contract),
+                    self._global_contract.to_dict(),
                 )
                 options = gpu_pool_options(self._xavier_config["host"], os.environ)
                 self._pool = await xo.create_actor_pool(
@@ -154,6 +188,11 @@ class CrossEngineConnector(XavierConnector):
                     name: reduce_tensor(cache)[1] for name, cache in caches.items()
                 }
                 torch.cuda.synchronize()
+                rank = (
+                    self._rank
+                    if self._parallel.size == 1
+                    else self._parallel.replica_rank(self._rank, self._snapshot_shard)
+                )
                 self._transfer_ref = await xo.create_actor(
                     CrossEngineGPUActor,
                     SimpleNamespace(
@@ -161,19 +200,42 @@ class CrossEngineConnector(XavierConnector):
                     ),
                     self.contract,
                     directory,
-                    self.contract.fingerprint,
-                    self._rank,
+                    self._parallel.namespace(self._global_contract),
+                    rank,
                     ipc_descriptors=descriptors,
                     allocate_strategy=ProcessIndex(1),
                     address=self._pool.external_address,
-                    uid=f"{CrossEngineGPUActor.default_uid()}-{self._rank}",
+                    uid=f"{CrossEngineGPUActor.default_uid()}-{rank}",
                 )
-                await directory.register_peer(self._rank, self._transfer_ref.address)
+                if self._parallel.size > 1:
+                    await directory.register_parallel_peer(
+                        self._rank,
+                        self._snapshot_shard,
+                        (self._tp_size, self._pp_size),
+                        self._coverage,
+                        self._transfer_ref.address,
+                    )
+                else:
+                    await directory.register_peer(
+                        self._rank, self._transfer_ref.address
+                    )
                 self._gpu_cache_mapped = True
         return self._transfer_ref
 
     def register_kv_caches(self, kv_caches):
         super().register_kv_caches(kv_caches)
+        if self._parallel.size > 1:
+            layers = sorted(
+                {
+                    int(match.group(1))
+                    for name in kv_caches
+                    if (match := re.search(r"(?:^|\.)layers\.(\d+)\.", name))
+                }
+            )
+            self._local_layer_indices = layers
+            self.contract, self._coverage = self._parallel.fragment(
+                self._global_contract, self._snapshot_shard, layers
+            )
         self._call(self._ensure_gpu_cache_mapping())
         if self._prefix_history is not None:
             self._prefix_history.register_kv_caches(kv_caches)
@@ -274,7 +336,12 @@ class CrossEngineConnector(XavierConnector):
                         if request_id in meta.errors:
                             raise ValueError(meta.errors[request_id])
                         actor = await self._ensure_gpu_cache_mapping()
-                        return await actor.receive(room, destinations, 0)
+                        fragment_room = (
+                            self._parallel.room(room, self._snapshot_shard)
+                            if self._parallel.size > 1
+                            else room
+                        )
+                        return await actor.receive(fragment_room, destinations, 0)
                     except Exception:
                         # The actor fences writes before returning an error.
                         # Report it per request; raising here kills EngineCore.
@@ -359,7 +426,12 @@ class CrossEngineConnector(XavierConnector):
         for request_id, room in list(self._pending_aborts.items()):
             try:
                 actor = self._call(self._get_transfer_ref())
-                self._call(actor.abort(room))
+                fragment_room = (
+                    self._parallel.room(room, self._snapshot_shard)
+                    if self._parallel.size > 1 and self._snapshot_shard is not None
+                    else room
+                )
+                self._call(actor.abort(fragment_room))
             except Exception:
                 logger.warning("Cross-engine abort retry failed", exc_info=True)
             else:

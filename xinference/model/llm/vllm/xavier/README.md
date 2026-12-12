@@ -30,7 +30,7 @@ P/D always uses asynchronous loads. In the hybrid snapshot path, when `xavier_gp
 
 If the last request is aborted while an async load is pending, an idle vLLM EngineCore may not poll completion again until the next request arrives. Actor-side writes and source lease release continue independently, but destination block reclamation and connector-side completion cleanup wait for that next engine step or shutdown.
 
-The connector accepts supported block-first and K/V-first layouts and rejects an ambiguous block axis. Shared null-block positions in allocated cache groups are omitted from destination mappings; conflicting writes to real destinations remain errors. Qwen3.5 text-only P/D additionally transfers each Gated DeltaNet cache group independently. Launch with `language_model_only=True`, `enable_prefix_caching=False`, `mamba_cache_mode="none"`, and `async_scheduling=False`. For recurrent models, Xavier defaults prefix caching and async scheduling off and rejects enabling either. On vLLM 0.21 it enables the hybrid KV cache manager for recurrent models only; explicit user settings are preserved. Keep that manager enabled for recurrent handoff. TP/PP remain 1 and speculative decoding is rejected.
+The connector accepts supported block-first and K/V-first layouts and rejects an ambiguous block axis. Shared null-block positions in allocated cache groups are omitted from destination mappings; conflicting writes to real destinations remain errors. Qwen3.5 text-only P/D additionally transfers each Gated DeltaNet cache group independently. Launch with `language_model_only=True`, `enable_prefix_caching=False`, `mamba_cache_mode="none"`, and `async_scheduling=False`. For recurrent models, Xavier defaults prefix caching and async scheduling off and rejects enabling either. On vLLM 0.21 it enables the hybrid KV cache manager for recurrent models only; explicit user settings are preserved. Keep that manager enabled for recurrent handoff. TP>1 and PP>1 require vLLM >=0.34; speculative decoding is rejected.
 
 For recurrent models, P computes the first N-1 prompt tokens; D loads that exact recurrent state and computes the last token. P truncation is idempotent across scheduling retries. Attention tensors may contain several physical kernel blocks per logical block; zero-copy views keep those physical blocks within a single logical transfer unit. Tickets authorize source blocks separately for each layer, including both convolution and SSM state tensors. The engine retains all cache groups until transfer completion. One-token prompts recompute on D without transferring state.
 
@@ -40,7 +40,38 @@ In the legacy V0 path, prefill replicas release only the requested completed seq
 
 ### Tensor-parallel and multimodal replicas
 
-Ordinary replicas that share prefixes (`xavier_gpu_cache_bytes` and `xavier_cache_bytes` unset, no P/D roles) support TP>1 and multimodal prompts. P/D handoff, engine-mapped GPU caches, recurrent models and the specialized connectors (`PrefixConnector`, `CrossEngineConnector`, `XavierHybridGPUConnector`) keep one text-only worker per replica and reject these configurations at launch.
+Ordinary replicas that share prefixes support TP>1 and multimodal prompts. With vLLM >=0.34, rank-aware native P/D, resident recurrent checkpoints, positive GPU history budgets and the specialized connectors (`PrefixConnector`, `CrossEngineConnector`, `XavierHybridGPUConnector`) also accept TP>1 and PP>1. Their existing text-only, model, dtype and parallelism constraints still apply. Data/context parallelism is not added by this change.
+
+### Tensor and pipeline support
+
+| Path | Rank coordination | Boundary |
+| --- | --- | --- |
+| Ordinary vLLM snapshots and lifecycle hints | Complete schemas and loads across TP × PP; bounded retention metadata | vLLM >=0.34 for PP and lifecycle discovery; multimodal support stays on the ordinary snapshot path |
+| Ordinary vLLM retained GPU history | Independent packed rows with a per-rank share of the replica budget | Positive `xavier_gpu_cache_bytes`; CUDA/NIXL required |
+| vLLM recurrent checkpoints and native P/D | Per-rank layer/cache-group maps, tickets, fences and completion | vLLM >=0.34 for TP/PP; recurrent P/D history reuse remains disabled |
+| Canonical CPU prefix sharing | Assemble all layer/head fragments before publication; slice on read | CUDA engines may use different TP/PP layouts; MLX remains a single Metal worker |
+| Canonical GPU P/D across engines | Validate all rank fragments before handoff and completion | Matching TP/PP **and layer partitions** required; no GPU resharding |
+
+Host/Metal-to-parallel-CUDA P/D is not implemented. Canonical CPU prefix sharing with Metal is a separate path. Enabling TP/PP does not broaden supported model architectures, quantization, LoRA or speculative decoding. Xinference's launcher still requires the allocated GPU count to match the engine's rank count; the opt-in probes' colocated rank mapping does not change deployment placement.
+
+The bounded fragment assembler reserves complete canonical pages, expires partial publications and checks replicated KV heads for conflicting bytes. Incomplete pages are never visible. GPU handoff completion is the intersection of all ranks; a rank cannot release another rank's source pages. Shutdown and cancellation drain copies before dropping IPC views or transfer buffers.
+
+### Validation and outstanding GPU checks
+
+The following are correctness checks on two RTX 3090 Ti cards, not throughput measurements. TP=2/PP=2 vLLM probes colocate four logical ranks on two devices (`0,1,0,1`).
+
+| Check | Observed result |
+| --- | --- |
+| Ordinary vLLM TP=2/PP=2, equal cache pressure | Agent resume: 64 cached tokens without lifecycle hints, 256 with hints; both answer `Mars`; another salt starts at 0 |
+| Loaded Qwen3.5-0.8B recurrent TP=2/PP=2 | Cold 0, warm 768 cached tokens; equal `Mars` output; all four ranks publish checkpoints |
+| Native rank-local CUDA IPC/NIXL TP=2/PP=2 | Direct P/D, history restore and recurrent checkpoint payloads are bitwise equal; retained history survives source-slot overwrite and stays within its 128-byte probe budget |
+| Canonical GPU fragment transport TP=2/PP=2 | Bitwise equal, 64 imported tokens, 32,768 GPU bytes, 0 host bytes |
+
+Loaded vLLM dense P/D produced matching tokens, but its transport-counter acceptance check still needs a rerun. vLLM 0.34 deliberately reports P-side cached tokens on D (`remote_prefill_cached_tokens`), so a cold P can correctly produce a D cached-token count of zero after a successful transfer. The probe checks every source rank's wire bytes, every destination rank's completed batches, and ticket cleanup instead of treating this counter as proof of transfer.
+
+Remaining hardware acceptance: rerun loaded dense and recurrent vLLM P/D, loaded cross-engine P/D and recurrent CPU offload. The GPU host became unreachable before these checks finished. These combinations have regression coverage but are not claimed as fully GPU-validated.
+
+Opt-in reproduction helpers live in `benchmark/`: `agent_cache_parallel_probe.py`, `xavier_hybrid_parallel_probe.py`, `xavier_pd_parallel_probe.py`, `xavier_rank_handoff_probe.py`, `xavier_canonical_parallel_probe.py`. Supply reserved devices, a local model path and an output path; these probes do not provision production replicas.
 
 With TP>1 Xavier lets vLLM start its multiprocessing executor. Every TP worker has its own connector and KV tensors, while the scheduler connector and the replica's TransferActor remain single. A worker keeps its caches under rank-qualified names (`layer@tp2`) and exposes them to the rest of Xavier as one packed row per block: the bytes of all of its cache tensors, stored under a single name such as `rows-<layout digest>@tp2`. A rank can hold many small tensors per block, and storing, publishing and transferring rows keeps the work proportional to blocks rather than to blocks times tensors. The digest covers the tensors' names, shapes and dtypes, so replicas whose ranks pack different caches have different schemas and never exchange rows. One snapshot store holds the rows of all ranks under the same content key. Workers register their schemas separately; the replica has no schema until every rank has registered, and until then workers neither stage nor publish, because a backend such as LMCache is only created from the complete schema. A block is published to the tracker only when the rows of all ranks are staged, whichever worker delivers last. Consumers load the row of their own rank, so replicas must use the same TP size: a different size is a schema mismatch and therefore a miss.
 
@@ -57,6 +88,16 @@ Ordinary TP replicas on vLLM 0.34 or newer can read live engine KV over xoscar N
 Snapshot capacity is still counted in engine blocks, but one block now holds every TP shard: host memory can approach the KV cache of all GPUs in the replica.
 
 ## Request routing and lifecycle
+
+Ordinary snapshot replicas on vLLM 0.34 or newer support Agent cache lifecycle
+hints with TP and PP, using native storage or LMCache. The scheduler records
+completed sessions' prefix-cacheable block IDs and hashes. Waiting sessions move
+only their still-cached, unreferenced blocks toward the eviction queue's tail;
+all tensor and pipeline workers keep their existing completion and transfer
+fences. Tracking holds at most 4096 block references per replica. Finished,
+expired or overwritten prefixes lose this preference without deleting shared
+KV or reserving GPU capacity. Omit `xavier_gpu_cache_bytes` and
+`xavier_cache_bytes`, and leave engine prefix caching enabled.
 
 The PD router issues a one-output-token prefill subrequest without changing the decoder's generation settings. Routing becomes available only after the replicas and transfer components are ready. Aborts reach both roles. Deployment termination also removes the PD router and Xavier's rank-zero coordinator, collective manager and block tracker.
 

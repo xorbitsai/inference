@@ -112,7 +112,7 @@ def test_chunked_prefill_no_new_blocks_and_resume(
     assert not connector._chunked_prefill
 
 
-@pytest.mark.parametrize("field", ["lora_config", "multimodal", "tp", "pp"])
+@pytest.mark.parametrize("field", ["lora_config", "multimodal"])
 def test_unsupported_configs_rejected(connector_module, connector_config, field):
     if field == "lora_config":
         connector_config.lora_config = object()

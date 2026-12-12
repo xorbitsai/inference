@@ -25,6 +25,15 @@ from .tiered_snapshot import TieredKVSnapshotStore
 logger = logging.getLogger(__name__)
 
 
+async def gpu_peer(actor, rank):
+    resolver = getattr(actor, "gpu_peer", None)
+    if resolver is not None:
+        return await resolver(rank)
+    return await xo.actor_ref(
+        address=actor._world_addresses[rank], uid=f"{actor.default_uid()}-{rank}"
+    )
+
+
 async def finish_before_cancel(task):
     """Keep ownership until completion, including after repeated cancellation."""
     try:
@@ -473,6 +482,34 @@ class GPUTransfer:
 
 
 class GPUTransferMixin:
+    def map_gpu_shard_v1(
+        self, shard, topology, descriptors, budget, direct_handoff, groups=None
+    ):
+        from .parallel_gpu import ParallelGPUTransfer
+
+        runtime = getattr(self, "_gpu_transfer", None)
+        if runtime is None:
+            runtime = self._gpu_transfer = ParallelGPUTransfer(self, tuple(topology))
+        if not isinstance(runtime, ParallelGPUTransfer) or runtime.topology != tuple(
+            topology
+        ):
+            raise ValueError("Incompatible Xavier GPU topology")
+        runtime.register(shard, descriptors, budget, direct_handoff, groups)
+
+    def register_direct_groups_v1(self, ticket, request_id, groups):
+        self._gpu_transfer.register_grouped(ticket, request_id, groups)
+
+    def register_shared_prefix_groups_v1(self, ticket, groups):
+        self._gpu_transfer.register_grouped(ticket, ticket, groups, shared=True)
+
+    async def call_gpu_shard_v1(self, shard, topology, method, args):
+        from .parallel_gpu import ParallelGPUTransfer
+
+        runtime = getattr(self, "_gpu_transfer", None)
+        if not isinstance(runtime, ParallelGPUTransfer):
+            raise RuntimeError("Xavier GPU ranks have not registered")
+        return await runtime.call(shard, topology, method, args)
+
     def map_gpu_caches_v1(self, descriptors, budget, direct_handoff=False):
         from torch.multiprocessing.reductions import rebuild_cuda_tensor
 
@@ -528,9 +565,7 @@ class GPUTransferMixin:
         self._gpu_transfer.abandon_direct(ticket)
 
     async def claim_remote_direct_gpu_v1(self, rank, ticket):
-        ref = await xo.actor_ref(
-            address=self._world_addresses[rank], uid=f"{self.default_uid()}-{rank}"
-        )
+        ref = await gpu_peer(self, rank)
         return await ref.claim_direct_gpu_v1(ticket)
 
     def release_direct_gpu_v1(self, ticket):
@@ -568,10 +603,7 @@ class GPUTransferMixin:
 
     async def release_remote_direct_gpu_v1(self, rank, ticket):
         async def release_once():
-            ref = await xo.actor_ref(
-                address=self._world_addresses[rank],
-                uid=f"{self.default_uid()}-{rank}",
-            )
+            ref = await gpu_peer(self, rank)
             await ref.release_direct_gpu_v1(ticket)
 
         if not await release_on_peer_or_retain(

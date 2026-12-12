@@ -142,6 +142,45 @@ async def test_matching_ranks_load_cached_rows_and_report_misses(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_gpu_history_survives_engine_reuse_and_obeys_replica_budget(monkeypatch):
+    network = Network(monkeypatch)
+    source = network.replica(1, num_shards=4, register=False)
+    budget = 4 * 2 * ROW_BYTES
+    for shard in range(4):
+        source.register(
+            shard, _caches(), LAYOUT, ROW_BYTES, {"a": 0, "b": 1}, budget=budget
+        )
+    consumer = network.replica(2, num_shards=4)
+    try:
+        await _publish(source, [11, 22, 33])
+        await source.revoke(["offer"])
+        for entry in source.shards.values():
+            for cache in entry.caches.values():
+                cache.fill_(999)
+        keys = [11, 22, 33]
+        loaded = await asyncio.gather(
+            *(
+                consumer.load(
+                    shard, "retained", 1, keys, _mapping({11: 0, 22: 1, 33: 2})
+                )
+                for shard in range(4)
+            )
+        )
+        assert loaded == [[11, 22]] * 4
+        for shard in range(4):
+            _assert_rows(consumer, shard, {11: 0, 22: 1})
+        assert source.stats()["history_bytes"] == budget
+        assert not source.live_rows
+        await _publish(source, [44, 55])
+        assert source.stats()["history_bytes"] == budget
+        assert all(list(entry.history) == [44, 55] for entry in source.shards.values())
+    finally:
+        await source.close()
+        await consumer.close()
+    assert source.stats()["history_bytes"] == 0
+
+
+@pytest.mark.asyncio
 async def test_each_rank_scatters_only_its_own_cache_groups(monkeypatch):
     network = Network(monkeypatch)
     source, consumer = network.replica(1), network.replica(2)

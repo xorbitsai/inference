@@ -11,7 +11,7 @@ import torch
 import xoscar as xo
 
 from .direct_history import DirectHistoryMixin
-from .gpu_transfer import GPUTransfer
+from .gpu_transfer import GPUTransfer, gpu_peer
 from .request_transfer import LayerRead, batch_reads, unpack_reads
 
 logger = logging.getLogger(__name__)
@@ -253,10 +253,7 @@ class DirectGPUTransfer(DirectHistoryMixin, GPUTransfer):
                 if len(ranks) != 1:
                     raise ValueError("Direct handoff requires one producer")
                 rank, layers = next(iter(ranks.items()))
-                sender = await xo.actor_ref(
-                    address=self.actor._world_addresses[rank],
-                    uid=f"{self.actor.default_uid()}-{rank}",
-                )
+                sender = await gpu_peer(self.actor, rank)
                 indices: dict[tuple[int, ...], torch.Tensor] = {}
                 scatter_pending = False
                 try:

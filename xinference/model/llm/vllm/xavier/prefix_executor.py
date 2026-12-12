@@ -14,11 +14,11 @@ logger = logging.getLogger(__name__)
 
 
 def _default_matching_unit(specs: list[dict[str, KVCacheSpec]]) -> Optional[int]:
-    # Ordinary Xavier replicas have one worker and use aligned attention and
-    # recurrent pages. Identical page sizes also rule out allocator resizing.
-    if len(specs) != 1:
+    # PP stages may each contain only attention or recurrent layers. Resolve
+    # alignment over the whole model, including every tensor rank.
+    if not specs or any(not worker for worker in specs):
         return None
-    layers = list(specs[0].values())
+    layers = [spec for worker in specs for spec in worker.values()]
     if (
         not any(isinstance(spec, FullAttentionSpec) for spec in layers)
         or not any(isinstance(spec, MambaSpec) for spec in layers)

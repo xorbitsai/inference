@@ -167,9 +167,22 @@ msgstr ""
 msgid "Hybrid/recurrent attention limitation"
 msgstr ""
 
-#: source/user_guide/pd_separation.rst:136
-msgid "Qwen3.5 text requests are supported with Xavier and native NIXL. Set ``language_model_only=True``, ``enable_prefix_caching=False``, ``mamba_cache_mode=\"none\"``, ``disable_hybrid_kv_cache_manager=False`` and ``async_scheduling=False`` on both replicas. Use TP=1 and PP=1. Xavier history caching is not available for these hybrid/recurrent attention models; their configured history budget is not allocated. Image/video inputs and speculative decoding are not supported in this configuration. Native NIXL requires vLLM >= 0.22.0 for this mode."
-msgstr "Xavier 和原生 NIXL 支援 Qwen3.5 純文字請求。兩個副本均需設定 ``language_model_only=True``, ``enable_prefix_caching=False``, ``mamba_cache_mode=\"none\"``, ``disable_hybrid_kv_cache_manager=False`` 和 ``async_scheduling=False``，並使用 TP=1、PP=1。此類混合或循環注意力模型暫不支援 Xavier 歷史快取，因此不會配置設定的歷史快取預算。此設定不支援圖片、影片輸入或推測解碼。 此模式下原生 NIXL 需要 vLLM >= 0.22.0。"
+#: ../../source/user_guide/pd_separation.rst
+msgid ""
+"Qwen3.5 text requests are supported with Xavier and native NIXL. Set "
+"``language_model_only=True``, ``enable_prefix_caching=False``, "
+"``mamba_cache_mode=\"none\"``, ``disable_hybrid_kv_cache_manager=False`` and"
+" ``async_scheduling=False`` on both replicas. Xavier history caching is not "
+"available for these hybrid/recurrent attention models; their configured "
+"history budget is not allocated. Image/video inputs and speculative decoding"
+" are not supported in this configuration. Native NIXL requires vLLM >= "
+"0.22.0 for this mode."
+msgstr ""
+"Xavier 和原生 NIXL 支援 Qwen3.5 純文字請求。兩個副本均需設定 ``language_model_only=True``, "
+"``enable_prefix_caching=False``, ``mamba_cache_mode=\"none\"``, "
+"``disable_hybrid_kv_cache_manager=False`` 和 "
+"``async_scheduling=False``。此類混合或循環注意力模型暫不支援 Xavier "
+"歷史快取，因此不會配置設定的歷史快取預算。此設定不支援圖片、影片輸入或推測解碼。 此模式下原生 NIXL 需要 vLLM >= 0.22.0。"
 
 #: source/user_guide/pd_separation.rst:143
 msgid "Xavier requirements and memory"
@@ -793,17 +806,15 @@ msgid ""
 msgstr ""
 "一般 TRT-LLM 副本支援投機解碼，但此適配器尚不能將其與 P/D 結合。啟動選項請參閱 :ref:`speculative_decoding`。"
 
-#: ../../source/user_guide/pd_separation.rst:157
+#: ../../source/user_guide/pd_separation.rst
 msgid ""
-"Xavier P/D requires one GPU per replica (TP=1, PP=1) and text-only models "
-"without LoRA. Multimodal models and prompt embeddings are not supported. "
-"Ordinary replicas sharing CPU snapshots do support TP>1 and multimodal "
-"models; see :ref:`xavier-vllm`. See :ref:`xavier-cache-isolation` for "
-"request-scoped cache isolation."
+"LoRA, multimodal models and prompt embeddings are not supported. Ordinary "
+"replicas sharing CPU snapshots do support TP>1 and multimodal models; see "
+":ref:`xavier-vllm`. See :ref:`xavier-cache-isolation` for request-scoped "
+"cache isolation."
 msgstr ""
-"Xavier P/D 要求每副本一張 GPU（TP=1、PP=1），並使用無 LoRA 的文字模型。不支援多模態模型和 prompt "
-"embedding。共享 CPU 快照的一般副本支援 TP>1 和多模態模型，請參閱 :ref:`xavier-vllm`。按請求隔離快取請參閱 "
-":ref:`xavier-cache-isolation`。"
+"LoRA、不支援多模態模型和 prompt embedding。共享 CPU 快照的一般副本支援 TP>1 和多模態模型，請參閱 "
+":ref:`xavier-vllm`。按請求隔離快取請參閱 :ref:`xavier-cache-isolation`。"
 
 #: ../../source/user_guide/pd_separation.rst:300
 msgid "Cross-engine vLLM/SGLang/TRT-LLM P/D"
@@ -853,3 +864,16 @@ msgstr "vLLM/SGLang 與 MLX，支援雙向 prefill/decode。"
 #: ../../source/user_guide/pd_separation.rst:435
 msgid "TRT-LLM with MLX in either prefill/decode direction."
 msgstr "TRT-LLM 與 MLX，支援雙向 prefill/decode。"
+
+
+#: ../../source/user_guide/pd_separation.rst
+msgid ""
+"vLLM >= ``0.34.0``: TP>1, PP>1. GPU P/D requires matching TP/PP and layer "
+"partitions; GPU resharding is unsupported. Canonical CPU prefix sharing can "
+"assemble different CUDA layouts. MLX remains one Metal worker; Metal-to-"
+"parallel-CUDA P/D is not implemented. Existing model and dtype restrictions "
+"still apply."
+msgstr ""
+"vLLM >= ``0.34.0``: TP>1, PP>1. GPU P/D 要求 TP/PP 及層劃分一致，不支援 GPU 重新分片。標準 CPU "
+"前綴共享可組合不同 CUDA 佈局。MLX 仍使用單一 Metal worker；尚未實作 Metal 至多 rank CUDA 的 "
+"P/D。原有模型與資料型別限制仍適用。"

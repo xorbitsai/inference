@@ -57,3 +57,45 @@ msgstr "Xavier は TRT-LLM prefill と vLLM または SGLang decode、および�
 #: source/user_guide/pd_separation.rst:469
 msgid "Swap the two roles for MLX prefill. Start workers with LAN-reachable addresses and ensure both workers and the supervisor can reach each other's actor ports. Specify the same ``download_hub`` explicitly. The Python and RPC dependency requirements and MLX-prefill memory budget above also apply. TRT-LLM requires ``1.2.1`` or ``>=1.3.0rc24,<1.4`` (experimental) with one CUDA GPU; MLX requires Apple silicon and ``mlx-lm>=0.31.2``."
 msgstr "ロールを交換すると MLX prefill になります。LAN から到達可能なアドレスで worker を起動し、両 worker と supervisor が互いの actor ポートに接続できることを確認してください。同じ ``download_hub`` を明示します。上記の Python、RPC 依存関係と MLX prefill メモリ予算の要件も適用されます。TRT-LLM は ``1.2.1`` または ``>=1.3.0rc24,<1.4`` (実験的) と CUDA GPU 1 台、MLX は Apple silicon と ``mlx-lm>=0.31.2`` が必要です。"
+
+
+#: ../../source/user_guide/pd_separation.rst
+msgid ""
+"LoRA, multimodal models and prompt embeddings are not supported. Ordinary "
+"replicas sharing CPU snapshots do support TP>1 and multimodal models; see "
+":ref:`xavier-vllm`. See :ref:`xavier-cache-isolation` for request-scoped "
+"cache isolation."
+msgstr ""
+"LoRA、マルチモーダルモデルと prompt embedding は未対応です。CPU スナップショットを共有する通常のレプリカは TP>1 "
+"とマルチモーダルモデルに対応しています。:ref:`xavier-vllm` を参照してください。リクエスト単位の分離は :ref:`xavier-"
+"cache-isolation` を参照してください。"
+
+#: ../../source/user_guide/pd_separation.rst
+msgid ""
+"Qwen3.5 text requests are supported with Xavier and native NIXL. Set "
+"``language_model_only=True``, ``enable_prefix_caching=False``, "
+"``mamba_cache_mode=\"none\"``, ``disable_hybrid_kv_cache_manager=False`` and"
+" ``async_scheduling=False`` on both replicas. Xavier history caching is not "
+"available for these hybrid/recurrent attention models; their configured "
+"history budget is not allocated. Image/video inputs and speculative decoding"
+" are not supported in this configuration. Native NIXL requires vLLM >= "
+"0.22.0 for this mode."
+msgstr ""
+"Xavier とネイティブ NIXL は Qwen3.5 のテキストリクエストに対応しています。両方のレプリカで "
+"``language_model_only=True``, ``enable_prefix_caching=False``, "
+"``mamba_cache_mode=\"none\"``, ``disable_hybrid_kv_cache_manager=False`` および"
+" ``async_scheduling=False`` を設定してください。これらのハイブリッド／再帰型アテンションモデルでは Xavier "
+"の履歴キャッシュは利用できず、設定された履歴キャッシュ容量は確保されません。この構成は画像・動画入力と投機的デコードに対応していません。 "
+"このモードでネイティブ NIXL を使うには vLLM >= 0.22.0 が必要です。"
+
+#: ../../source/user_guide/pd_separation.rst
+msgid ""
+"vLLM >= ``0.34.0``: TP>1, PP>1. GPU P/D requires matching TP/PP and layer "
+"partitions; GPU resharding is unsupported. Canonical CPU prefix sharing can "
+"assemble different CUDA layouts. MLX remains one Metal worker; Metal-to-"
+"parallel-CUDA P/D is not implemented. Existing model and dtype restrictions "
+"still apply."
+msgstr ""
+"vLLM >= ``0.34.0``: TP>1, PP>1. GPU P/D には同じ TP/PP と層分割が必要で、GPU "
+"の再シャーディングは未対応です。標準 CPU プレフィックス共有では異なる CUDA 配置を組み立てられます。MLX は単一 Metal "
+"ワーカーのままで、Metal から並列 CUDA への P/D は未実装です。既存のモデルとデータ型の制限は維持されます。"

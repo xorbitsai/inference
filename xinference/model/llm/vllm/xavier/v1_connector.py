@@ -54,6 +54,7 @@ from ...xavier.block_tracker import VLLMBlockTracker
 from ...xavier.pd_contract import validate_handoff_scope
 from ...xavier.profiling import profile_stage
 from ...xavier.utils import PEER_TRANSIENT_ERRORS, hash_block_tokens
+from .cache_lifecycle import SnapshotCacheLifecycle
 from .transfer import XAVIER_BF16_TRANSPORT_DTYPE, TransferActor
 from .transport import uses_direct_handoff
 
@@ -360,6 +361,15 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         parallel = vllm_config.parallel_config
         self._direct_handoff = uses_direct_handoff(self._xavier_config)
         self._gpu_budget = self._xavier_config.get("gpu_cache_bytes")
+        if (
+            self._gpu_budget == 0
+            and not self._direct_handoff
+            and not self._has_recurrent_cache
+            and self._shards_snapshots
+        ):
+            # Zero disables the additional GPU tier. Ordinary replicas still
+            # share immutable snapshots and may borrow resident engine blocks.
+            self._gpu_budget = None
         # Ordinary replicas publish content-addressed CPU snapshots. Only this
         # mode shards snapshots by worker rank and keys blocks by multimodal items;
         # request-scoped handoff and engine-mapped GPU caches assume one worker.
@@ -372,6 +382,12 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         self._tp_size = int(parallel.tensor_parallel_size)
         self._pp_size = int(parallel.pipeline_parallel_size)
         self._snapshot_shards = self._tp_size * self._pp_size
+        self._shard_gpu_budget = 0
+        if self._shared_snapshots and self._snapshot_shards > 1 and self._gpu_budget:
+            # The shard transport retains independent packed GPU rows alongside
+            # the complete CPU snapshots. Worker loads keep the ordinary
+            # sharded protocol, including its CPU fallback and lease fences.
+            self._shard_gpu_budget, self._gpu_budget = self._gpu_budget, None
         self._snapshot_shard: Optional[int] = None
         use_lmcache = (
             self._xavier_config.get("cache_backend", {}).get("name") == "lmcache"
@@ -381,17 +397,16 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             and use_lmcache
             and self._xavier_config.get("world_size") == 2
         )
-        if self._pp_size > 1 and not (
-            use_lmcache and self._shared_snapshots and self._gpu_budget is None
-        ):
-            raise ValueError("Xavier pipeline parallelism requires LMCache snapshots")
         self._live_shards = (
-            self._tp_size > 1
-            and self._pp_size == 1
+            self._snapshot_shards > 1
             and self._shared_snapshots
             and self._xavier_config.get("rank_address", "").startswith("nixl://")
             and hasattr(KVConnectorBase_V1, "bind_kv_cache_manager")
         )
+        if self._shard_gpu_budget and not self._live_shards:
+            raise ValueError(
+                "Xavier TP/PP GPU history requires a NIXL actor pool and vLLM >= 0.34.0"
+            )
         self._prefetch_shards = (
             self._snapshot_shards > 1
             and self._shared_snapshots
@@ -404,11 +419,13 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             )
         )
         if self._snapshot_shards != 1 and not (
-            self._shared_snapshots and self._gpu_budget is None
+            (self._shared_snapshots and self._gpu_budget is None)
+            or self._direct_handoff
+            or shared_recurrent_prefix
+            or getattr(self, "_supports_parallel_contract", False)
         ):
             raise ValueError(
-                "Xavier V1 supports TP>1 only for full-attention replicas sharing "
-                "snapshots; P/D handoff and recurrent models require TP=1"
+                "Xavier parallel GPU snapshots require a rank-aware cache configuration"
             )
         multimodal = vllm_config.model_config.is_multimodal_model and not getattr(
             getattr(vllm_config.model_config, "multimodal_config", None),
@@ -510,6 +527,39 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         self._directory_disabled = False
         self._local_read: Optional["LocalReadBuffer"] = None
         self._local_read_checked = False
+        self._session_cache = SnapshotCacheLifecycle()
+        self._session_refresh_at = 0.0
+
+    def bind_kv_cache_manager(self, kv_cache_manager):
+        hook = getattr(super(), "bind_kv_cache_manager", None)
+        if hook is not None:
+            hook(kv_cache_manager)
+        self._kv_cache_manager = kv_cache_manager
+
+    def _order_snapshot_sessions(self):
+        manager = getattr(self, "_kv_cache_manager", None)
+        policy = getattr(self, "_session_cache", None)
+        if manager is None or policy is None or not self._shared_snapshots:
+            return
+        if time.monotonic() < self._session_refresh_at:
+            return
+        sessions = policy.session_ids()
+        if not sessions:
+            return
+        self._session_refresh_at = time.monotonic() + 0.1
+
+        async def phases():
+            tracker = await self._get_tracker_ref()
+            return await tracker.get_cache_sessions(sessions)
+
+        try:
+            states = self._call(xo.wait_for(phases(), timeout=0.1))
+            moved = policy.order(manager.block_pool, states)
+            logger.debug("Xavier session retention: waiting_blocks=%d", moved)
+        except Exception:
+            # Hints must neither block admission nor bypass a KV reuse fence.
+            self._session_refresh_at = time.monotonic() + 1.0
+            logger.debug("Xavier session retention unavailable", exc_info=True)
 
     def shutdown(self):
         for request_id in list(getattr(self, "_pending_prefetch_lookups", ())):
@@ -569,7 +619,8 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                     self._gpu_export_arena = None
             if getattr(self, "_gpu_cache_mapped", False):
                 try:
-                    self._call(self._transfer_ref.close_gpu_caches_v1())
+                    transfer = self.__dict__.get("_gpu_worker_ref", self._transfer_ref)
+                    self._call(transfer.close_gpu_caches_v1())
                 except Exception:
                     logger.warning(
                         "Failed to close Xavier GPU caches during shutdown; continuing",
@@ -657,7 +708,8 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             sent = self._finish_shard_drains()
         if self._direct_handoff and self._is_producer and self._direct_sends:
             assert self._transfer_ref is not None
-            sent = self._call(self._transfer_ref.poll_direct_gpu_v1())
+            transfer = self.__dict__.get("_gpu_worker_ref", self._transfer_ref)
+            sent = self._call(transfer.poll_direct_gpu_v1())
             self._direct_sends.difference_update(sent)
         if not (
             self._gpu_load_jobs
@@ -793,7 +845,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             for layer, cache in self._registered_kv_caches.items()
             for name, tensor in self._iter_kv_tensors(layer, cache)
         }
-        if self._snapshot_shards > 1 and schema:
+        if self._snapshot_shards > 1 and schema and self._shared_snapshots:
             # A TP rank exposes its caches as one packed row per block. The
             # row's name carries the layout, so replicas whose ranks pack
             # different caches never exchange rows.
@@ -1045,6 +1097,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         request: "Request",
         num_computed_tokens: int,
     ) -> tuple[int | None, bool]:
+        self._order_snapshot_sessions()
         mm_keys = self._mm_hash_keys(getattr(request, "mm_features", None))
         if (
             getattr(request, "lora_request", None)
@@ -1124,6 +1177,14 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 return 0, False
             tokens = handoff["tokens"]
             rank, ticket = handoff["rank"], handoff["ticket"]
+            if tuple(handoff.get("topology", (1, 1))) != (
+                getattr(self, "_tp_size", 1),
+                getattr(self, "_pp_size", 1),
+            ):
+                if ticket:
+                    self._release_direct_quietly(rank, ticket)
+                params["do_remote_prefill"] = False
+                return 0, False
             if tokens <= num_computed_tokens:
                 if ticket:
                     self._release_direct_quietly(rank, ticket)
@@ -1530,9 +1591,17 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                                 getattr(request, "cache_salt", None),
                             )
                             history_args = ([key for key, _ in hashes[:count]],)
-                        await ref.register_direct_gpu_v1(
-                            ticket, request.request_id, registered, *history_args
-                        )
+                        if (
+                            getattr(self, "_snapshot_shards", 1) > 1
+                            and grouped is not None
+                        ):
+                            await ref.register_direct_groups_v1(
+                                ticket, request.request_id, grouped
+                            )
+                        else:
+                            await ref.register_direct_gpu_v1(
+                                ticket, request.request_id, registered, *history_args
+                            )
 
                     self._call(register())
                     self._direct_sends.add(request.request_id)
@@ -1553,6 +1622,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                         "blocks": blocks,
                         **({"blocks_by_group": grouped} if grouped is not None else {}),
                         "tokens": min(token_count, count * self._block_size),
+                        "topology": (self._tp_size, self._pp_size),
                     },
                 }
             pending = self._requests_need_load.get(request.request_id)
@@ -1591,6 +1661,21 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         request: "Request",
         block_ids: Tuple[List[int], ...],
     ) -> tuple[bool, dict[str, Any] | None]:
+        manager = getattr(self, "_kv_cache_manager", None)
+        if getattr(self, "_shared_snapshots", False) and manager is not None:
+            try:
+                self._session_cache.remember(
+                    request,
+                    [
+                        ids
+                        for group, ids in enumerate(block_ids)
+                        if self._is_store_group(group)
+                    ],
+                    manager.block_pool,
+                    self._block_size,
+                )
+            except Exception:
+                logger.debug("Xavier session binding unavailable", exc_info=True)
         if self._has_recurrent_cache and block_ids:
             full_group = next(
                 i for i in range(len(block_ids)) if i not in self._recurrent_groups
@@ -2559,6 +2644,11 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                     rows.layout,
                     rows.row_bytes,
                     {name: self._get_layer_group_id(name) for name in rows.caches},
+                    **(
+                        {"budget": self._shard_gpu_budget}
+                        if getattr(self, "_shard_gpu_budget", 0)
+                        else {}
+                    ),
                 )
                 state = True
             except Exception:
@@ -3771,15 +3861,29 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                         "Xavier GPU transfer requires registered KV caches"
                     )
                 torch.cuda.synchronize()
-                await transfer.map_gpu_caches_v1(
-                    descriptors,
-                    0 if self._has_recurrent_cache else self._gpu_budget,
-                    direct_handoff=(
-                        self._direct_handoff or self._shared_recurrent_prefix
-                    ),
-                )
+                budget = 0 if self._has_recurrent_cache else self._gpu_budget
+                direct = self._direct_handoff or self._shared_recurrent_prefix
+                if self._snapshot_shards > 1:
+                    from ...xavier.backends.torch.parallel_gpu import GPUShardRef
+
+                    topology = (self._tp_size, self._pp_size)
+                    await transfer.map_gpu_shard_v1(
+                        self._snapshot_shard,
+                        topology,
+                        descriptors,
+                        budget,
+                        direct,
+                        {name: self._get_layer_group_id(name) for name in descriptors},
+                    )
+                    self._gpu_worker_ref = GPUShardRef(
+                        transfer, self._snapshot_shard, topology
+                    )
+                else:
+                    await transfer.map_gpu_caches_v1(
+                        descriptors, budget, direct_handoff=direct
+                    )
                 self._gpu_cache_mapped = True
-        return transfer
+        return self.__dict__.get("_gpu_worker_ref", transfer)
 
     async def _stage_gpu_requests(self, requests):
         if not requests:

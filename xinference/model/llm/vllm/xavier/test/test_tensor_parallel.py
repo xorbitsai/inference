@@ -57,13 +57,18 @@ def _worker(connector_module, config, caches, tp_rank, kv_caches):
         {"rank": 1, "role": "decode", "gpu_cache_bytes": 1024},
     ],
 )
-def test_tensor_parallel_requires_shared_snapshots(
-    connector_module, shared_config, xavier_config
+@pytest.mark.parametrize("pp", [1, 2])
+def test_tensor_parallel_gpu_handoff_has_rank_local_transport(
+    connector_module, shared_config, xavier_config, pp
 ):
     shared_config.parallel_config.tensor_parallel_size = 2
+    shared_config.parallel_config.pipeline_parallel_size = pp
     shared_config.kv_transfer_config.get_from_extra_config = lambda *a: xavier_config
-    with pytest.raises(ValueError, match="TP>1"):
-        connector_module.XavierConnector(shared_config, None, _groups())
+    connector = connector_module.XavierConnector(
+        shared_config, None, _groups((["layer"], _spec()))
+    )
+    assert connector._direct_handoff
+    assert connector._snapshot_shards == 2 * pp
 
 
 @pytest.fixture(params=["native", "nixl", "lmcache"])
@@ -87,6 +92,32 @@ def prefetch_config(connector_module, shared_config, request, monkeypatch):
         **options,
     }
     return shared_config
+
+
+@pytest.mark.parametrize("tp,pp", [(2, 1), (1, 2), (2, 2)])
+def test_parallel_ordinary_gpu_budget_uses_retained_shard_rows(
+    connector_module, shared_config, monkeypatch, tp, pp
+):
+    monkeypatch.setattr(
+        connector_module.KVConnectorBase_V1,
+        "bind_kv_cache_manager",
+        None,
+        raising=False,
+    )
+    shared_config.parallel_config.tensor_parallel_size = tp
+    shared_config.parallel_config.pipeline_parallel_size = pp
+    shared_config.kv_transfer_config.get_from_extra_config = lambda *a: {
+        "rank": 1,
+        "role": "hybrid",
+        "gpu_cache_bytes": 8192,
+        "rank_address": "nixl://localhost:123",
+    }
+    connector = connector_module.XavierConnector(
+        shared_config, None, _groups((["layer"], _spec()))
+    )
+    assert connector._shared_snapshots and connector._live_shards
+    assert connector._shard_gpu_budget == 8192
+    assert connector._gpu_budget is None
 
 
 @pytest.mark.parametrize("num_external_tokens", [16, 0], ids=["accepted", "discarded"])
@@ -638,8 +669,9 @@ def test_workers_register_rank_qualified_shards(connector_module, shared_config)
             instance.shutdown()
 
 
+@pytest.mark.parametrize("backend", ["native", "lmcache"])
 def test_pipeline_stages_register_distinct_snapshot_shards(
-    connector_module, shared_config, monkeypatch
+    connector_module, shared_config, monkeypatch, backend
 ):
     shared_config.parallel_config.tensor_parallel_size = 2
     shared_config.parallel_config.pipeline_parallel_size = 2
@@ -654,7 +686,7 @@ def test_pipeline_stages_register_distinct_snapshot_shards(
         "rank": 1,
         "role": "hybrid",
         "world_size": 2,
-        "cache_backend": {"name": "lmcache"},
+        "cache_backend": {"name": backend},
         "rank_address": "nixl://localhost:123",
     }
     caches = _groups((["stage0", "stage1"], _spec()))
@@ -678,8 +710,8 @@ def test_pipeline_stages_register_distinct_snapshot_shards(
         with pytest.raises(ValueError, match="every pipeline and tensor rank"):
             scheduler.set_xfer_handshake_metadata_pp_aware({(0, 0): schemas[0, 0]})
         scheduler.set_xfer_handshake_metadata_pp_aware(schemas)
-        assert scheduler._reuse_own_snapshots
-        assert scheduler._prefetch_shards and not scheduler._live_shards
+        assert scheduler._reuse_own_snapshots == (backend == "lmcache")
+        assert scheduler._prefetch_shards and scheduler._live_shards
         assert len(scheduler._kv_schema.layers) == 4
     finally:
         for instance in (*workers, scheduler):

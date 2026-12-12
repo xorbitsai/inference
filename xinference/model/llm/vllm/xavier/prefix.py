@@ -3,14 +3,17 @@
 """Ordinary vLLM requests exchanging canonical prefix pages with other engines."""
 
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 
 import xoscar as xo
 
+from ...xavier.backends.bytes.fragments import select_fragment
 from ...xavier.backends.torch.pd import canonical_vllm_views
 from ...xavier.backends.torch.prefix import pack_pages, unpack_pages
 from ...xavier.contract import KVCacheContract
+from ...xavier.parallel import ParallelKV
 from ...xavier.prefix import prefix_keys
 from .v1_connector import XavierConnector, XavierConnectorMetadata, XavierKVSchema
 
@@ -32,6 +35,7 @@ class PrefixMetadata(XavierConnectorMetadata):
 
 class PrefixConnector(XavierConnector):
     _shards_snapshots = False
+    _supports_parallel_contract = True
 
     def __init__(self, vllm_config, role, kv_cache_config, *, cache_config=None):
         super().__init__(vllm_config, role, kv_cache_config)
@@ -43,6 +47,9 @@ class PrefixConnector(XavierConnector):
             self._gpu_budget = None
             self._history_enabled = False
         self.contract = KVCacheContract.from_dict(self._xavier_config["contract"])
+        self._parallel = ParallelKV(self._tp_size, self._pp_size)
+        self._local_contract = self.contract
+        self._coverage = None
         if len(kv_cache_config.kv_cache_groups) != 1 or self._has_recurrent_cache:
             raise ValueError(
                 "Cross-engine prefix caching requires one full-attention KV group"
@@ -70,6 +77,8 @@ class PrefixConnector(XavierConnector):
             )
         elif method == "put":
             payload_bytes = sum(map(len, args[2]))
+        elif method == "put_fragment":
+            payload_bytes = sum(map(len, args[6]))
         timeout = (
             PREFIX_RPC_LAUNCH_TIMEOUT
             if method == "get_stats"
@@ -105,13 +114,29 @@ class PrefixConnector(XavierConnector):
 
     def register_kv_caches(self, kv_caches):
         self._registered_kv_caches = dict(kv_caches)
+        layers = None
+        if self._parallel.size > 1:
+            self._snapshot_shard = self._current_snapshot_shard()
+            layers = sorted(
+                {
+                    int(match.group(1))
+                    for name in kv_caches
+                    if (match := re.search(r"(?:^|\.)layers\.(\d+)\.", name))
+                }
+            )
+            self._local_contract, self._coverage = self._parallel.fragment(
+                self.contract, self._snapshot_shard, layers
+            )
         self._prefix_views = canonical_vllm_views(
-            kv_caches, self._num_cache_blocks, self.contract
+            kv_caches,
+            self._num_cache_blocks,
+            self._local_contract,
+            layer_indices=layers,
         )
         self._kv_schema = XavierKVSchema(
             self._block_size,
             {
-                name: (tuple(t.shape[1:]), t.dtype)
+                self._shard_layer_name(name): (tuple(t.shape[1:]), t.dtype)
                 for name, t in self._prefix_views.items()
             },
             self._cache_dtype,
@@ -209,7 +234,12 @@ class PrefixConnector(XavierConnector):
 
     def start_load_kv(self, forward_context, **kwargs):
         for slots, pages in self._get_connector_metadata().prefix_loads:
-            unpack_pages(self._prefix_views, slots, pages, self.contract)
+            if self._coverage is not None:
+                pages = [
+                    select_fragment(page, self.contract, self._coverage)
+                    for page in pages
+                ]
+            unpack_pages(self._prefix_views, slots, pages, self._local_contract)
             try:
                 self._rpc("record_import", self.contract.fingerprint, len(pages))
             except _PrefixBackoff:
@@ -249,10 +279,25 @@ class PrefixConnector(XavierConnector):
                 end = min(offset + batch_size, count)
                 slots = request.block_ids[offset:end]
                 try:
-                    pages = pack_pages(self._prefix_views, slots, self.contract)
-                    self._rpc(
-                        "put", self.contract.fingerprint, keys[:end], pages, offset
-                    )
+                    pages = pack_pages(self._prefix_views, slots, self._local_contract)
+                    if self._coverage is not None:
+                        self._rpc(
+                            "put_fragment",
+                            self.contract.fingerprint,
+                            self._xavier_config.get(
+                                "writer", str(self._xavier_config["uid"])
+                            ),
+                            (self._parallel.tp, self._parallel.pp),
+                            self._snapshot_shard,
+                            self._coverage,
+                            keys[:end],
+                            pages,
+                            offset,
+                        )
+                    else:
+                        self._rpc(
+                            "put", self.contract.fingerprint, keys[:end], pages, offset
+                        )
                 except _PrefixBackoff:
                     logger.debug(
                         "Xavier prefix publication skipped during storage backoff"

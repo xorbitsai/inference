@@ -107,6 +107,8 @@ class _Shard:
         self.packed_gather = self.executor.submit(
             self._call, self._create_gather
         ).result()
+        self.history: OrderedDict[int, torch.Tensor] = OrderedDict()
+        self.history_capacity = 0
 
     def _create_gather(self):
         if self.device.type != "cuda":
@@ -142,6 +144,7 @@ class _Shard:
 
     def close(self):
         self.executor.shutdown(wait=True)
+        self.history.clear()
         self.packed_gather = None
         self.caches = {}
         self.send = []
@@ -216,19 +219,24 @@ class ShardGPUTransfer:
             and bool(self.class_rows)
         )
 
-    def register(self, shard, caches, layout, row_bytes, groups=None) -> bool:
+    def register(self, shard, caches, layout, row_bytes, groups=None, budget=0) -> bool:
         if self.closing:
             raise RuntimeError("Xavier shard GPU transfer is shutting down")
         if not 0 <= shard < self.num_shards:
             raise ValueError("Invalid Xavier TP shard")
         previous = self.shards.get(shard)
         if previous is not None:
-            if previous.row_bytes != row_bytes or _layout_key(
-                previous.layout
-            ) != _layout_key(layout):
+            if (
+                previous.row_bytes != row_bytes
+                or _layout_key(previous.layout) != _layout_key(layout)
+                or previous.history_capacity != budget // self.num_shards // row_bytes
+            ):
                 raise ValueError("Xavier TP shard registration changed")
             return self.ready  # A worker retried after a lost reply.
+        if type(budget) is not int or budget < 0:
+            raise ValueError("Invalid Xavier GPU history budget")
         self.shards[shard] = _Shard(caches, layout, row_bytes, groups)
+        self.shards[shard].history_capacity = budget // self.num_shards // row_bytes
         if len(self.shards) == self.num_shards:
             try:
                 self._allocate_slabs()
@@ -288,7 +296,52 @@ class ShardGPUTransfer:
                     ticket,
                     {group: ids[index] for group, ids in block_groups.items()},
                 )
+            # Copies finish before returning the offer. Retained rows own their
+            # allocations and survive engine-slot reuse. Each rank gets at most
+            # its share of the configured replica budget.
+            try:
+                await finish_before_cancel(
+                    asyncio.create_task(
+                        _all(
+                            self._retain(shard, keys, block_groups)
+                            for shard in self.shards.values()
+                            if shard.history_capacity
+                        )
+                    )
+                )
+            except Exception:
+                logger.warning(
+                    "Xavier GPU history copy failed; using live/CPU rows", exc_info=True
+                )
         return True
+
+    async def _retain(self, shard, keys, groups):
+        missing = [key for key in keys if key not in shard.history][
+            : shard.history_capacity
+        ]
+        positions = {key: i for i, key in enumerate(keys)}
+        rows_per_copy = max(1, SMALL_SLAB_BYTES // shard.row_bytes)
+        for start in range(0, len(missing), rows_per_copy):
+            batch = missing[start : start + rows_per_copy]
+            temporary = torch.empty(
+                len(batch) * shard.row_bytes, dtype=torch.uint8, device=shard.device
+            )
+            await self._gather(
+                shard,
+                [
+                    {group: ids[positions[key]] for group, ids in groups.items()}
+                    for key in batch
+                ],
+                temporary,
+            )
+
+            def retain():
+                for key, row in zip(batch, temporary.view(len(batch), shard.row_bytes)):
+                    while len(shard.history) >= shard.history_capacity:
+                        shard.history.popitem(last=False)
+                    shard.history[key] = row.clone()
+
+            await shard.run(retain)
 
     async def revoke(self, tickets: Sequence[str]):
         async with self.live_lock:
@@ -364,17 +417,17 @@ class ShardGPUTransfer:
             started = time.monotonic()
             async with self.live_lock:
                 hits = [
-                    [key for key in shard_keys if key in self.live_rows]
-                    for shard_keys in keys
+                    [
+                        key
+                        for key in shard_keys
+                        if key in self.live_rows or key in shard.history
+                    ]
+                    for shard, shard_keys in zip(shards, keys)
                 ]
                 await finish_before_cancel(
                     asyncio.create_task(
                         _all(
-                            self._gather(
-                                shard,
-                                [self.live_rows[key][1] for key in hit],
-                                shard.send[slab_class],
-                            )
+                            self._gather_cached(shard, hit, shard.send[slab_class])
                             for shard, hit in zip(shards, hits)
                             if hit
                         )
@@ -395,6 +448,31 @@ class ShardGPUTransfer:
                     len(h) * s.row_bytes for h, s in zip(hits, shards)
                 )
             return [list(h) for h in hits]
+
+    async def _gather_cached(self, shard, keys, target):
+        if not any(key in shard.history for key in keys):
+            return await self._gather(
+                shard, [self.live_rows[key][1] for key in keys], target
+            )
+        live = [key for key in keys if key not in shard.history]
+        # Gather live rows to the front, then move them to their final indices
+        # before filling holes from independent retained snapshots.
+        if live:
+            await self._gather(shard, [self.live_rows[key][1] for key in live], target)
+
+        def merge():
+            out = target[: len(keys) * shard.row_bytes].view(len(keys), shard.row_bytes)
+            if live:
+                positions = [
+                    i for i, key in enumerate(keys) if key not in shard.history
+                ]
+                out[positions] = out[: len(live)].clone()
+            for i, key in enumerate(keys):
+                if key in shard.history:
+                    out[i].copy_(shard.history[key])
+                    shard.history.move_to_end(key)
+
+        await shard.run(merge)
 
     async def warm(self, refs: List[Any], slab_class: int):
         """Copy the slabs once so that the first request finds a warm channel."""
@@ -678,6 +756,13 @@ class ShardGPUTransfer:
             ready=self.ready,
             registered=sorted(self.shards),
             live_rows=len(self.live_rows),
+            history_bytes=sum(
+                len(shard.history) * shard.row_bytes for shard in self.shards.values()
+            ),
+            history_capacity_bytes=sum(
+                shard.history_capacity * shard.row_bytes
+                for shard in self.shards.values()
+            ),
             slab_rows=self.class_rows,
             prewarmed=dict(self.prewarmed),
             pending_rendezvous=len(self.rendezvous),
@@ -707,7 +792,7 @@ class ShardGPUTransferMixin:
     """TransferActor endpoints; the runtime exists once a TP rank registers."""
 
     def register_gpu_shard_v1(
-        self, shard, num_shards, descriptors, layout, row_bytes, groups=None
+        self, shard, num_shards, descriptors, layout, row_bytes, groups=None, budget=0
     ):
         from torch.multiprocessing.reductions import rebuild_cuda_tensor
 
@@ -718,13 +803,13 @@ class ShardGPUTransferMixin:
             raise ValueError("Xavier TP GPU transfer shard count changed")
         if shard in runtime.shards:
             return runtime.register(
-                shard, runtime.shards[shard].caches, layout, row_bytes, groups
+                shard, runtime.shards[shard].caches, layout, row_bytes, groups, budget
             )
         caches = {
             name: rebuild_cuda_tensor(*descriptor)
             for name, descriptor in descriptors.items()
         }
-        return runtime.register(shard, caches, layout, row_bytes, groups)
+        return runtime.register(shard, caches, layout, row_bytes, groups, budget)
 
     async def publish_live_shard_rows_v1(
         self, ticket, keys, block_groups, address, uid
