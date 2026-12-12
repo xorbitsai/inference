@@ -350,7 +350,8 @@ async def test_cached_prefix_coalesces_until_final_or_slab_capacity(
 
 
 @pytest.mark.parametrize("failed", [False, True])
-def test_sender_poll_never_blocks_scheduler_on_actor(gpu_module, failed):
+@pytest.mark.parametrize("hook", ["poll", "poll_pp_consensus"])
+def test_sender_poll_never_blocks_scheduler_on_actor(gpu_module, failed, hook):
     gpu_module.KVPoll = SimpleNamespace(
         WaitingForInput="waiting",
         Transferring="transferring",
@@ -362,18 +363,19 @@ def test_sender_poll_never_blocks_scheduler_on_actor(gpu_module, failed):
     sender.kv_mgr = SimpleNamespace(call=Mock(side_effect=AssertionError("blocked")))
     sender.inited, sender.aborted = False, False
     sender.future = concurrent.futures.Future()
-    assert sender.poll() == "waiting"
+    poll = getattr(sender, hook)
+    assert poll() == "waiting"
     sender.inited = True
     for _ in range(3):
-        assert sender.poll() == "transferring"
+        assert poll() == "transferring"
     if failed:
         sender.future.set_exception(RuntimeError("transfer failed"))
-        assert sender.poll() == "failed"
+        assert poll() == "failed"
         with pytest.raises(RuntimeError, match="transfer failed"):
             sender.failure_exception()
     else:
         sender.future.set_result(True)
-        assert sender.poll() == "success"
+        assert poll() == "success"
     sender.kv_mgr.call.assert_not_called()
 
 

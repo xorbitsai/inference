@@ -735,6 +735,12 @@ class XavierKVSender(BaseKVSender):
             return KVPoll.Transferring
         return KVPoll.Failed if self.future.exception() else KVPoll.Success
 
+    def poll_pp_consensus(self) -> KVPoll:
+        # SGLang calls this on PP rank zero during bootstrap. Xavier prepares
+        # all fragment rooms together; the engine still coordinates per-stage
+        # completion and slot release in its active transfer queue.
+        return self.poll()
+
     def get_transfer_metric(self):
         return KVTransferMetric()
 
