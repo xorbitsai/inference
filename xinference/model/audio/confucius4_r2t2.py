@@ -18,9 +18,11 @@
 from __future__ import annotations
 
 import logging
+import os
 import platform
+import subprocess
 import sys
-from typing import TYPE_CHECKING, Any, Dict, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, Tuple, Union
 
 import numpy as np
 
@@ -262,7 +264,60 @@ class VLLMR2T2AudioModel(_R2T2AudioModel):
 class LlamaR2T2AudioModel(_R2T2AudioModel):
     engine = "llama.cpp"
     model_format = "ggufv2"
-    required_libs = ("qwen_asr", "qwen3asr_native")
+    required_libs = ("qwen_asr",)
+    _native_hint = (
+        "Build qwen3asr_native in xinference/thirdparty/confucius4_r2t2 for the "
+        "model's Python ABI and CUDA runtime, then add the build's native/ "
+        "directory to PYTHONPATH."
+    )
+
+    @classmethod
+    def check_host(cls) -> Union[bool, Tuple[bool, str]]:
+        from importlib.util import find_spec
+
+        # Discovery must not offer to install the native extension via pip.
+        if find_spec("qwen3asr_native") is None:
+            return False, cls._native_hint
+        return True
+
+    @classmethod
+    def check_launch(
+        cls,
+        python_executable: Optional[str],
+        model_env: Optional[Mapping[str, str]],
+    ) -> None:
+        # The selected interpreter may differ from the worker, including in a
+        # managed environment. Test dynamic linking without loading it here.
+        if python_executable is not None and model_env is None:
+            from ...core.utils import build_subpool_envs_for_python
+
+            model_env = build_subpool_envs_for_python({}, python_executable)
+        python = python_executable or sys.executable
+        probe = (
+            "import ctypes, qwen3asr_native\n"
+            "from qwen3asr_native import Qwen3ASRNative\n"
+            "ctypes.CDLL(qwen3asr_native.__file__).mtmd_helper_log_set"
+        )
+        try:
+            result = subprocess.run(
+                [python, "-c", probe],
+                env={**os.environ, **(model_env or {})},
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ValueError(
+                f"Cannot check qwen3asr_native in {python!r}: {exc}"
+            ) from exc
+        if result.returncode:
+            reason = (
+                result.stderr.strip().rpartition("\n")[2]
+                or f"exit code {result.returncode}"
+            )
+            raise ValueError(
+                f"Cannot load qwen3asr_native in {python!r}: {reason}. {cls._native_hint}"
+            )
 
     def load(self):
         from ...thirdparty.confucius4_r2t2.llama import R2T2LlamaASRModel
@@ -274,9 +329,7 @@ class LlamaR2T2AudioModel(_R2T2AudioModel):
         except (ImportError, OSError, AttributeError) as exc:
             raise ImportError(
                 f"Cannot load qwen3asr_native for {sys.implementation.cache_tag} "
-                f"on {platform.machine()}: {exc}. Build the extension in "
-                "xinference/thirdparty/confucius4_r2t2 for the worker's Python ABI "
-                "and CUDA runtime, then add the build's native/ directory to PYTHONPATH."
+                f"on {platform.machine()}: {exc}. {self._native_hint}"
             ) from exc
         options = dict(self._kwargs)
         if not options.setdefault("use_gpu", has_cuda_device()):

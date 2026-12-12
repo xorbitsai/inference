@@ -28,8 +28,8 @@ msgid "**Model Family:** confucius4_r2t2"
 msgstr "**Famiglia di modelli:** confucius4_r2t2"
 
 #: ../../source/models/builtin/audio/confucius4-r2t2.rst:9
-msgid "**Abilities:** ['audio2text']"
-msgstr "**Funzionalità:** ['audio2text']"
+msgid "**Abilities:** ['audio2text', 'audio2text_streaming_only']"
+msgstr "**Funzionalità:** ['audio2text', 'audio2text_streaming_only']"
 
 #: ../../source/models/builtin/audio/confucius4-r2t2.rst:10
 msgid "**Multilingual:** True"

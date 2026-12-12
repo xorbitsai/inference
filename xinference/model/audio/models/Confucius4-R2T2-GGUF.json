@@ -6,7 +6,8 @@
     "model_description": "NetEase Youdao multilingual stable-prefix streaming speech recognition.",
     "multilingual": true,
     "model_ability": [
-      "audio2text"
+      "audio2text",
+      "audio2text_streaming_only"
     ],
     "engine": "llama.cpp",
     "model_format": "ggufv2",

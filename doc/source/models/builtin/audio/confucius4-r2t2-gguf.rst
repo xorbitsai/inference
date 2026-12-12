@@ -6,7 +6,7 @@ Confucius4-R2T2-GGUF
 
 - **Model Name:** Confucius4-R2T2-GGUF
 - **Model Family:** confucius4_r2t2
-- **Abilities:** ['audio2text']
+- **Abilities:** ['audio2text', 'audio2text_streaming_only']
 - **Multilingual:** True
 
 Specifications

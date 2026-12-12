@@ -13,9 +13,14 @@ const UNDERSCORED_PRIMARY_ABILITIES: ModelAbility[] = [
 ];
 
 export function getPrimaryModelAbilities(abilities: ModelAbility[] = []) {
-  return abilities.filter(
-    (ability) => !ability.includes('_') || UNDERSCORED_PRIMARY_ABILITIES.includes(ability)
-  );
+  const streamingOnly = abilities.includes(ModelAbility.Audio2textStreamingOnly);
+  return abilities
+    .filter((ability) => !ability.includes('_') || UNDERSCORED_PRIMARY_ABILITIES.includes(ability))
+    .map((ability) =>
+      ability === ModelAbility.Audio2text && streamingOnly
+        ? ModelAbility.Audio2textStreamingOnly
+        : ability
+    );
 }
 
 export function getDefaultModelAbility(abilities: ModelAbility[] = []) {

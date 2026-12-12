@@ -13,20 +13,88 @@
 # limitations under the License.
 
 # CI: linux
+import importlib.util
+import subprocess
+import sys
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
 from .... import constants
 from ...._model_catalog import read_model_records
 from ....core.worker import WorkerActor
-from ...utils import ModelArtifactSource
-from .. import BUILTIN_AUDIO_MODELS, load_model_family_from_json
-from ..confucius4_r2t2_cache import GGUF_MODEL, PROCESSOR_REPO
+from ...utils import (
+    ModelArtifactSource,
+    get_engine_params_by_name,
+    get_engine_params_by_name_with_virtual_env,
+)
+from .. import BUILTIN_AUDIO_MODELS, confucius4_r2t2, load_model_family_from_json
+from ..confucius4_r2t2_cache import GGUF_MODEL, PROCESSOR_REPO, R2T2GGUFCacheManager
 from ..core import create_audio_model_instance, get_audio_cache_manager, match_audio
 
 _MODELS = [f"Confucius4-R2T2-{q}.gguf" for q in ("f16", "Q8_0", "Q4_K_M")]
 _PROJECTORS = [f"mmproj-{model}" for model in _MODELS[:2]]
+
+
+def test_gguf_discovery_distinguishes_manual_and_installable_dependencies(monkeypatch):
+    missing = "qwen3asr_native"
+    monkeypatch.setattr(
+        importlib.util, "find_spec", lambda name: None if name == missing else object()
+    )
+    for discover, managed in (
+        (get_engine_params_by_name, False),
+        (get_engine_params_by_name_with_virtual_env, True),
+    ):
+        reason = discover("audio", GGUF_MODEL, enable_virtual_env=managed)["llama.cpp"]
+        assert isinstance(reason, str) and missing in reason
+
+    missing = "qwen_asr"
+    engines = get_engine_params_by_name_with_virtual_env(
+        "audio", GGUF_MODEL, enable_virtual_env=True
+    )
+    assert engines["llama.cpp"][0]["virtualenv_required"]
+
+
+@pytest.mark.parametrize("managed", [False, True])
+def test_gguf_rejects_broken_extension_before_cache(tmp_path, monkeypatch, managed):
+    cache = Mock()
+    monkeypatch.setattr(R2T2GGUFCacheManager, "cache", cache)
+    (tmp_path / "qwen3asr_native.py").write_text(
+        "raise ImportError('broken CUDA runtime')"
+    )
+    options = {}
+    if managed:
+        options["_xinference_model_python_executable"] = sys.executable
+        options["_xinference_model_env"] = {"PYTHONPATH": str(tmp_path)}
+    else:
+        monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    with pytest.raises(ValueError, match="qwen3asr_native.*broken CUDA runtime"):
+        create_audio_model_instance(
+            "uid", GGUF_MODEL, enable_virtual_env=managed, **options
+        )
+    cache.assert_not_called()
+
+
+def test_gguf_probes_selected_interpreter_before_cache(monkeypatch):
+    python = "/model/bin/python"
+    monkeypatch.setitem(sys.modules, "qwen3asr_native", None)
+    process = Mock()
+    process.run.return_value = subprocess.CompletedProcess([], 0)
+    monkeypatch.setattr(confucius4_r2t2, "subprocess", process)
+    cache = Mock(return_value="/weights")
+    monkeypatch.setattr(R2T2GGUFCacheManager, "cache", cache)
+    create_audio_model_instance(
+        "uid",
+        GGUF_MODEL,
+        enable_virtual_env=True,
+        _xinference_model_python_executable=python,
+        _xinference_model_env={"PYTHONPATH": "/model/native"},
+    )
+    process.run.assert_called_once()
+    assert process.run.call_args.args[0][0] == python
+    assert process.run.call_args.kwargs["env"]["PYTHONPATH"] == "/model/native"
+    cache.assert_called_once()
 
 
 def test_gguf_catalog_expands_source_templates_without_changing_cache_names(
@@ -212,6 +280,7 @@ async def test_gguf_cache_only_and_worker_status(downloads):
         quantization="Q4_K_M",
         multimodal_projector="Q8_0",
         _xinference_cache_only=True,
+        _xinference_model_python_executable="/missing/python",
     )
     assert model._kwargs["model_gguf_name"] == _MODELS[2]
     assert model._kwargs["mmproj_gguf_name"] == _PROJECTORS[1]

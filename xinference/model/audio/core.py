@@ -407,6 +407,8 @@ def create_audio_model_instance(
         candidate = LlamaR2T2AudioModel if engine == "llama.cpp" else VLLMR2T2AudioModel
         if cache_only:
             audio_cls = candidate
+        elif candidate is LlamaR2T2AudioModel:
+            LlamaR2T2AudioModel.check_launch(model_python_executable, model_env)
         else:
             host = candidate.check_host()
             if isinstance(host, tuple):

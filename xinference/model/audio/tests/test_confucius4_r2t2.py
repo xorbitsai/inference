@@ -46,6 +46,10 @@ def test_engines_and_download_sources(monkeypatch):
         for hub, revision in [("huggingface", "main"), ("modelscope", "master")]:
             spec = match_audio(name, hub)
             assert spec.engine == engine
+            assert spec.to_description()["model_ability"] == [
+                "audio2text",
+                "audio2text_streaming_only",
+            ]
             assert spec.model_id == f"netease-youdao/{name}"
             assert spec.model_revision == revision
             packages = spec.virtualenv.packages
