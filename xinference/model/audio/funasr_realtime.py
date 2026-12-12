@@ -32,8 +32,8 @@ from unicodedata import east_asian_width
 
 from ...core.realtime.protocol import RealtimeError
 from ..realtime import RealtimeSession
+from .realtime import PCM_FORMAT, validate_config
 
-PCM_FORMAT = {"encoding": "pcm_s16le", "sample_rate": 16000, "channels": 1}
 CAPABILITIES = {
     "protocol_versions": [1],
     "tasks": {
@@ -114,34 +114,6 @@ def _json_config(value: Any) -> bool:
             type(key) is str and _json_config(item) for key, item in value.items()
         )
     return False
-
-
-def validate_config(config: Dict[str, Any]) -> Dict[str, Any]:
-    if config["task"] != "audio.transcription":
-        raise RealtimeError("unsupported_task", "Expected audio.transcription")
-    audio_format = config["input"].get("audio")
-    if (
-        config["input"] != {"audio": PCM_FORMAT}
-        or type(audio_format.get("sample_rate")) is not int
-        or type(audio_format.get("channels")) is not int
-    ):
-        raise RealtimeError("unsupported_format", "Expected 16 kHz mono pcm_s16le")
-    parameters = config.get("parameters", {})
-    if set(parameters) - {"language", "hotwords"}:
-        raise RealtimeError("invalid_config", "Unknown transcription parameter")
-    language = parameters.get("language", "auto")
-    hotwords = parameters.get("hotwords", [])
-    if not isinstance(language, str) or not 1 <= len(language) <= 32:
-        raise RealtimeError("invalid_config", "Invalid language")
-    if (
-        not isinstance(hotwords, list)
-        or len(hotwords) > 100
-        or any(
-            not isinstance(word, str) or not 1 <= len(word) <= 128 for word in hotwords
-        )
-    ):
-        raise RealtimeError("invalid_config", "Invalid hotwords")
-    return {"language": language, "hotwords": list(hotwords)}
 
 
 class _ExistingVAD:

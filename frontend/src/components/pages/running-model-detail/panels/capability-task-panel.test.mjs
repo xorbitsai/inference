@@ -61,7 +61,7 @@ test('image and video requests apply the selected Lightning mode and its step de
   }
 });
 
-test('Try API generates Python and Java payloads with the expected JSON field types', (t) => {
+test('Try API selects the model transport and generates typed Python and Java payloads', (t) => {
   const Module = require('node:module');
   const drawerPath = require.resolve('../components/try-api-drawer.tsx');
   const originalRequire = Module.prototype.require;
@@ -155,6 +155,31 @@ test('Try API generates Python and Java payloads with the expected JSON field ty
       assert.deepEqual(JSON.parse(kwargs[1]), expected, `${ability}: ${modelName}`);
     }
   }
+
+  const { I18nProvider } = require('@/contexts/i18n-context');
+  const streamingAbility = getTryApiAbility(['audio2text', 'audio2text_streaming_only']);
+  assert.equal(streamingAbility, 'audio2text_streaming_only');
+  const renderAudio = (ability) =>
+    renderToStaticMarkup(
+      React.createElement(
+        I18nProvider,
+        null,
+        React.createElement(TryApiDrawer, {
+          open: true,
+          ability,
+          modelUid: 'custom#asr',
+          onOpenChange: empty,
+        })
+      )
+    );
+  code = undefined;
+  const streaming = renderAudio(streamingAbility);
+  assert.match(streaming, /\/v1\/models\/custom%23asr\/realtime/);
+  assert.match(streaming, /session.start/);
+  assert.match(streaming, /pcm_s16le/);
+  assert.equal(code, undefined);
+  renderAudio(getTryApiAbility(['audio2text']));
+  assert.match(code, /\/v1\/audio\/transcriptions/);
 
   assert.equal(getTryApiAbility(['vision', 'decision']), 'decision');
   assert.equal(getTryApiAbility(['decision', 'chat']), 'chat');

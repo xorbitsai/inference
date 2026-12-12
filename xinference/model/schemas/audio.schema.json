@@ -76,6 +76,7 @@
               "text2audio_emotion_control",
               "text2music",
               "audio2text",
+              "audio2text_streaming_only",
               "speaker_embedding"
             ]
           },

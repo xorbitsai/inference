@@ -643,6 +643,7 @@ const en = {
     docanalyzeDescription:
       'Parse PDFs or images to extract text, tables, formulas and document structure as structured JSON.',
     audio2text: 'Audio to Text',
+    audio2text_streaming_only: 'Streaming transcription only',
     speaker_embedding: 'Speaker Embedding',
     text2audio: 'Text to Audio',
     text2music: 'Music Generation',
@@ -1065,6 +1066,11 @@ const en = {
       save: 'Save',
       apiExamplesDescription: 'API request examples for the selected model ability.',
       getApiKey: 'Get API key',
+      realtimeConnect:
+        'Connect via WebSocket and send this JSON message. If authentication is enabled, include the Authorization header with a Bearer token.',
+      realtimeAudio:
+        'After session.started, stream binary 16 kHz mono PCM16 (little-endian) without a WAV header. Send {"event":"input.end"} to receive the final transcript.',
+      copyWebSocketUrl: 'Copy WebSocket URL',
       noApiExample: 'No API example is available for this model ability.',
       decision: {
         stateFormat: 'Input format',

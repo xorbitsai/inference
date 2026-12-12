@@ -87,6 +87,11 @@ recordings before upload.
 Both models are available on Hugging Face and ModelScope. To use ModelScope,
 set ``XINFERENCE_MODEL_SRC=modelscope`` when starting Xinference.
 
+For live speaker-attributed transcription, use
+:ref:`VibeVoice-ASR-Streaming-1.5B <models_builtin_vibevoice-asr-streaming-1.5b>`
+or :ref:`VibeVoice-ASR-Streaming-7B <models_builtin_vibevoice-asr-streaming-7b>`
+with the :ref:`realtime WebSocket API <realtime_sessions>`.
+
 Audio engines
 ~~~~~~~~~~~~~
 

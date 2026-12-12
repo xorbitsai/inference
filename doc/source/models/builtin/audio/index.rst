@@ -128,6 +128,10 @@ The following is a list of built-in audio models in Xinference:
   
    speech_campplus_sv_zh_en_16k-common_advanced
   
+   vibevoice-asr-streaming-1.5b
+
+   vibevoice-asr-streaming-7b
+
    voxcpm2
   
    whisper-base

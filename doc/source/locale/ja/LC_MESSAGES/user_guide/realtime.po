@@ -109,6 +109,81 @@ msgstr ""
 "秒の音声では最終音声フレームと ``input.end`` より前に空でないテキストが必要です。プローブだけではメディア RPC "
 "がゼロであることやリソース解放を証明できないため、ランタイム統合テストも実行してください。"
 
+#: user_guide/realtime.rst:59
+msgid "VibeVoice streaming ASR"
+msgstr "VibeVoice によるストリーミング音声認識"
+
+#: user_guide/realtime.rst:61
+msgid ""
+"Launch ``VibeVoice-ASR-Streaming-1.5B`` or ``VibeVoice-ASR-Streaming-"
+"7B`` with ``PyTorch``. Both models use the WebSocket protocol above "
+"and enable streaming at launch. File uploads to "
+"``/v1/audio/transcriptions`` are unsupported. Xinference bundles the "
+"PyTorch inference code for Microsoft's `VibeVoice streaming ASR "
+"<https://github.com/microsoft/VibeVoice/blob/main/docs/vibevoice-asr-"
+"streaming.md>`_. The model virtual environment installs Transformers "
+"4.57.6, Accelerate and SoXR. For offline use, cache the model weights "
+"and prepare the dependency wheels in advance."
+msgstr ""
+"``VibeVoice-ASR-Streaming-1.5B`` または ``VibeVoice-ASR-Streaming-7B`` を"
+" ``PyTorch`` で起動します。どちらのモデルも上記の WebSocket "
+"プロトコルを使用し、起動時にストリーミングが有効になります。``/v1/audio/transcriptions`` "
+"へのファイルのアップロードには対応していません。Xinference には、Microsoft の `VibeVoice "
+"によるストリーミング音声認識 <https://github.com/microsoft/VibeVoice/blob/main/docs"
+"/vibevoice-asr-streaming.md>`_ 用の PyTorch 推論コードが同梱されています。モデルの仮想環境には "
+"Transformers 4.57.6、Accelerate、SoXR "
+"がインストールされます。オフラインで使用する場合は、事前にモデルの重みをキャッシュし、依存パッケージの wheel "
+"ファイルを用意してください。"
+
+#: user_guide/realtime.rst:79
+msgid ""
+"When ``xinference-local`` listens on ``0.0.0.0`` in a single "
+"container, add the following ``envs`` argument to ``launch_model`` so "
+"the gateway can reach the replica. For a separate worker, use an "
+"internal address reachable from the gateway."
+msgstr ""
+"単一のコンテナで ``xinference-local`` が ``0.0.0.0`` "
+"で待ち受ける場合は、ゲートウェイからレプリカに接続できるよう、``launch_model`` に以下の ``envs`` "
+"引数を追加してください。ワーカーを別に実行する場合は、ゲートウェイから到達可能な内部アドレスを使用してください。"
+
+#: user_guide/realtime.rst:91
+msgid ""
+"Use ``\"parameters\": {\"language\": \"auto\", \"hotwords\": "
+"[\"Microsoft\", \"VibeVoice\"]}`` in ``session.start``. The model "
+"detects the language automatically even when ``language`` contains a "
+"language code. The adapter passes the hotwords to the model as comma-"
+"separated ``context_info``."
+msgstr ""
+"``session.start`` に ``\"parameters\": {\"language\": \"auto\", "
+"\"hotwords\": [\"Microsoft\", \"VibeVoice\"]}`` を指定します。``language`` "
+"に言語コードを指定した場合も、モデルは言語を自動検出します。アダプターはホットワードをカンマで区切り、``context_info`` "
+"としてモデルに渡します。"
+
+#: user_guide/realtime.rst:96
+msgid ""
+"Each session continuously resamples the 16 kHz input to 24 kHz. The "
+"first decode requires a full chunk plus lookahead as defined in "
+"``preprocessor_config.json``. The current checkpoints need about 3.47 "
+"seconds of audio for that window. Shorter recordings may only return "
+"text after ``input.end``."
+msgstr ""
+"各セッションでは、16 kHz の入力音声を継続的に 24 kHz "
+"にリサンプリングします。初回のデコードには、``preprocessor_config.json`` で定義された 1 "
+"チャンク分の音声と先読み分の音声が必要です。現在のチェックポイントでは、合わせて約 3.47 "
+"秒分の音声が必要です。これより短い録音では、``input.end`` の送信後に初めてテキストが返される場合があります。"
+
+#: user_guide/realtime.rst:102
+msgid ""
+"Display the ``sentences`` texts followed by ``partial`` without "
+"inserting spaces. The time ranges describe audio chunks, so they can "
+"split words or speaker turns. After ``input.end``, use the final "
+"``text`` for the complete transcript, including the model's speaker "
+"labels."
+msgstr ""
+"``sentences`` の各テキストに続けて ``partial`` "
+"を表示します。間に空白を挿入しないでください。時間範囲は音声チャンクに対応するため、単語や同じ話者の発話が途中で区切られることがあります。``input.end``"
+" の送信後は、最終結果の ``text`` から、モデルが付けた話者ラベルを含む文字起こしの全文を取得してください。"
+
 #: user_guide/realtime.rst:54
 msgid "Nano launch options"
 msgstr "Nano の起動オプション"
@@ -123,9 +198,9 @@ msgstr "最適化はデフォルトでは無効です。これは候補設定で
 
 #: user_guide/realtime.rst:40
 msgid ""
-"For the Nano adapter, the limits and locking below apply. The Qwen3 engines "
-"use the separate defaults described later."
-msgstr "以下の制限とロックは Nano アダプターに適用されます。Qwen3 エンジンは後述の個別のデフォルト設定を使用します。"
+"The limits and locking below apply to Nano and VibeVoice. The Qwen3 "
+"engines use the separate defaults described later."
+msgstr "以下の制限とロックの仕組みは Nano と VibeVoice に適用されます。Qwen3 エンジンには、後述する別の既定値が適用されます。"
 
 #: user_guide/realtime.rst:70
 msgid "Qwen3 audio with native batching"
