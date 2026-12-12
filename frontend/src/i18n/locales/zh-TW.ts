@@ -1942,6 +1942,7 @@ const zhTW = {
     goBack: '返回',
     add: '新增',
     delete: '刪除',
+    removeSelection: '移除 {{label}}',
     edit: '編輯',
     modify: '修改',
     actions: '操作',

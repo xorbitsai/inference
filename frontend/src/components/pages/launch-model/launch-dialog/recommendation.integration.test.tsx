@@ -333,6 +333,27 @@ it('uses the effective environment when unset and renders only localized concise
   assert.doesNotMatch(document.body.textContent!, /English policy|Raw setup|Raw memory/);
 });
 
+it('lets users open worker options and remove a recommended worker independently', async () => {
+  await start();
+  await finish();
+  assert.deepEqual(form.getFieldValue('worker_ip'), ['pinned:9999']);
+  assert.equal(document.querySelectorAll('button button').length, 0);
+
+  const trigger = document.querySelector<HTMLButtonElement>('button[aria-label="pinned:9999"]')!;
+  const remove = document.querySelector<HTMLButtonElement>(
+    'button[aria-label="Remove pinned:9999"]'
+  )!;
+  assert.ok(trigger);
+  assert.ok(remove);
+
+  await act(async () => trigger.click());
+  assert.ok(document.querySelector('[data-slot="select-dropdown"]'));
+  await act(async () => trigger.click());
+  await act(async () => remove.click());
+  assert.deepEqual(form.getFieldValue('worker_ip'), []);
+  assert.equal(document.querySelector('[data-slot="select-dropdown"]'), null);
+});
+
 it('marks recommendation as user edited so delayed history cannot overwrite it', async () => {
   let resolveHistory!: (value: Awaited<ReturnType<typeof refreshHistory>>) => void;
   refreshHistory = () =>

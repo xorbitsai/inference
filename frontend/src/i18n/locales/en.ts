@@ -2223,6 +2223,7 @@ const en = {
     goBack: 'Go Back',
     add: 'Add',
     delete: 'Delete',
+    removeSelection: 'Remove {{label}}',
     edit: 'Edit',
     modify: 'Modify',
     actions: 'Actions',

@@ -2028,6 +2028,7 @@ const ja = {
     goBack: '戻る',
     add: '追加',
     delete: '削除',
+    removeSelection: '{{label}} の選択を解除',
     edit: '編集',
     modify: '変更',
     actions: '操作',
