@@ -2132,6 +2132,7 @@ const zh = {
     goBack: '返回',
     add: '添加',
     delete: '删除',
+    removeSelection: '移除 {{label}}',
     edit: '编辑',
     modify: '修改',
     actions: '操作',

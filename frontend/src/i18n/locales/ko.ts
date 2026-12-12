@@ -2012,6 +2012,7 @@ const ko = {
     goBack: '뒤로 가기',
     add: '추가',
     delete: '삭제',
+    removeSelection: '{{label}} 선택 해제',
     edit: '수정',
     modify: '수정',
     actions: '작업',
