@@ -19,6 +19,12 @@ msgstr ""
 "Plural-Forms: nplurals=1; plural=0;\n"
 "Generated-By: Babel 2.18.0\n"
 
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "SGLang >= ``0.5.23``: TP>1, PP>1; DP=CP=1."
+msgstr "SGLang >= ``0.5.23``: TP>1, PP>1; DP=CP=1."
+
+
 #: ../../source/user_guide/vllm_enhancement.rst:5
 msgid "Xavier: KV Cache Sharing"
 msgstr "Xavier: KV 캐시 공유"
@@ -60,9 +66,16 @@ msgstr "vLLM GPU 전송 경로는 NVIDIA GPU가 필요합니다."
 msgid "SGLang replicas"
 msgstr "SGLang 복제본"
 
-#: source/user_guide/vllm_enhancement.rst
-msgid "SGLang >= ``0.5.21`` can share prefix KV cache through Xavier's HiCache storage backend. Launch multiple replicas with ``model_engine=\"SGLang\"`` and ``enable_xavier=True``. Each replica runs on one worker; PP, DP, context parallelism, LoRA and speculation are unsupported."
-msgstr "SGLang >= ``0.5.21`` 은 Xavier의 HiCache 스토리지 백엔드를 통해 프리픽스 KV 캐시를 공유할 수 있습니다. ``model_engine=\"SGLang\"`` 과 ``enable_xavier=True`` 로 여러 레플리카를 시작합니다. 각 레플리카는 하나의 worker에서 실행되며, PP, DP, 컨텍스트 병렬, LoRA, 추측 디코딩은 지원되지 않습니다."
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid ""
+"SGLang >= ``0.5.21`` can share prefix KV cache through Xavier's HiCache "
+"storage backend. Launch multiple replicas with ``model_engine=\"SGLang\"`` "
+"and ``enable_xavier=True``. Each replica runs on one worker; DP, context "
+"parallelism, LoRA and speculation are unsupported."
+msgstr ""
+"SGLang >= ``0.5.21`` 은 Xavier의 HiCache 스토리지 백엔드를 통해 프리픽스 KV 캐시를 공유할 수 있습니다. "
+"``model_engine=\"SGLang\"`` 과 ``enable_xavier=True`` 로 여러 레플리카를 시작합니다. 각 "
+"레플리카는 하나의 worker에서 실행되며, DP, 컨텍스트 병렬, LoRA, 추측 디코딩은 지원되지 않습니다."
 
 #: source/user_guide/vllm_enhancement.rst
 msgid "``xavier_cache_bytes`` sets the deployment's shared CPU cache budget (default: ``536870912``, 512 MiB). Each SGLang replica also allocates its own GPU and HiCache host pools. Eviction or unavailable storage becomes a cache miss for ordinary replicas. Cache namespaces include the actual weights, tokenizer, model configuration, KV geometry and engine format; for cross-engine reuse, use :ref:`xavier-cross-engine-sharing`."
@@ -328,19 +341,18 @@ msgstr ""
 msgid "TRT-LLM replicas"
 msgstr "TRT-LLM 복제본"
 
-#: ../../source/user_guide/vllm_enhancement.rst:114
+#: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
-"TRT-LLM requires Linux/CUDA and ``tensorrt-llm==1.2.1``. Xavier supports "
-"unquantized BF16 dense Qwen3 text models, one worker and one GPU per replica"
-" (TP=PP=CP=1). Chunked prefill and overlap scheduling are disabled. "
-"Quantization, hybrid attention, multimodal input, LoRA and speculative "
-"decoding are unsupported with Xavier. See :ref:`trt_llm_backend` for the "
-"engine environment requirements."
+"``tensorrt-llm==1.2.1``: Xavier supports unquantized BF16 dense Qwen3 text "
+"models, one worker and one GPU per replica (TP=PP=CP=1). Chunked prefill and"
+" overlap scheduling are disabled. Quantization, hybrid attention, multimodal"
+" input, LoRA and speculative decoding are unsupported with Xavier. See "
+":ref:`trt_llm_backend` for the engine environment requirements."
 msgstr ""
-"TRT-LLM은 Linux/CUDA 및 ``tensorrt-llm==1.2.1`` 을 요구합니다. Xavier는 비양자화 BF16 밀집 "
-"Qwen3 텍스트 모델을 지원하며 복제본마다 worker 하나와 GPU 하나를 사용합니다(TP=PP=CP=1). 청크 prefill과 "
-"중첩 스케줄링은 비활성화됩니다. Xavier에서는 양자화, 하이브리드 어텐션, 멀티모달 입력, LoRA 및 추측 디코딩을 지원하지 "
-"않습니다. 엔진 환경 요구 사항은 :ref:`trt_llm_backend` 를 참조하세요."
+"``tensorrt-llm==1.2.1``: Xavier는 비양자화 BF16 밀집 Qwen3 텍스트 모델을 지원하며 복제본마다 "
+"worker 하나와 GPU 하나를 사용합니다(TP=PP=CP=1). 청크 prefill과 중첩 스케줄링은 비활성화됩니다. "
+"Xavier에서는 양자화, 하이브리드 어텐션, 멀티모달 입력, LoRA 및 추측 디코딩을 지원하지 않습니다. 엔진 환경 요구 사항은 "
+":ref:`trt_llm_backend` 를 참조하세요."
 
 #: ../../source/user_guide/vllm_enhancement.rst:120
 msgid ""
@@ -356,21 +368,18 @@ msgstr ""
 "prefill로 돌아갑니다. 모델 가중치, 엔진 KV 풀 및 전송 버퍼에는 메모리가 추가로 필요합니다. Xavier P/D는 NIXL을 "
 "통해 실행 중 KV 페이지를 전송합니다. :ref:`user_guide_pd_separation` 을 참조하세요."
 
-#: ../../source/user_guide/vllm_enhancement.rst:146
+#: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
-"With ``tensorrt-llm>=1.4.0rc3,<1.5``, ordinary replicas can use tensor "
-"parallelism. Give every replica the same ``n_gpu``; ``tensor_parallel_size`` "
-"defaults to it. Each rank stores and loads its own share of the KV heads, and"
-" a page is reused only once every rank has stored its share. "
-"``num_key_value_heads`` must be divisible by TP. P/D roles still require "
-"TP=1. Because chunked prefill is disabled, prompts must fit in "
-"``max_num_tokens``; raise it for long prompts."
+"With ``tensorrt-llm>=1.4.0rc3,<1.5``, ordinary sharing and Xavier P/D "
+"support TP>1 and PP>1. Each rank handles its local KV heads and layers; "
+"publication and completion require every rank. KV heads and TP must divide "
+"one another. Set ``n_gpu`` to TP times PP. Prompts must fit in "
+"``max_num_tokens`` because chunked prefill is disabled."
 msgstr ""
-"``tensorrt-llm>=1.4.0rc3,<1.5`` 에서는 일반 복제본이 텐서 병렬을 사용할 수 있습니다. 모든 복제본에 같은 "
-"``n_gpu`` 를 지정하세요. ``tensor_parallel_size`` 의 기본값은 이 값입니다. 각 rank는 KV 헤드 중 "
-"자신의 몫만 저장하고 읽으며, 모든 rank가 자신의 몫을 저장한 뒤에만 페이지가 재사용됩니다. ``num_key_value_heads``"
-" 는 TP로 나누어떨어져야 합니다. P/D 역할은 여전히 TP=1이 필요합니다. 청크 프리필이 비활성화되므로 프롬프트는 "
-"``max_num_tokens`` 안에 들어가야 합니다. 긴 프롬프트에는 이 값을 늘리세요."
+"``tensorrt-llm>=1.4.0rc3,<1.5``에서 일반 공유 및 Xavier P/D는 TP>1과 PP>1을 지원합니다. 각 "
+"랭크는 로컬 KV 헤드와 계층을 처리하고 모든 랭크가 있어야 게시 및 완료됩니다. KV 헤드 수와 TP 중 하나는 다른 하나로 "
+"나누어떨어져야 합니다. ``n_gpu``를 TP와 PP의 곱으로 설정하십시오. 청크 prefill이 꺼져 있으므로 프롬프트는 "
+"``max_num_tokens`` 이내여야 합니다."
 
 #: ../../source/user_guide/vllm_enhancement.rst:148
 msgid ""
@@ -479,19 +488,17 @@ msgstr ""
 "처리하며, 이후 SGLang 요청에서 vLLM이 계산한 접두사를 재사용하거나 그 반대로 사용할 수 있습니다. Xavier를 활성화하고 "
 "복제본마다 엔진을 선택합니다. prefill/decode 역할은 필요하지 않습니다."
 
-#: user_guide/vllm_enhancement.rst
+#: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
 "All replicas must use identical local checkpoint and tokenizer files, "
 "effective context limits and unquantized full-attention models. "
 "vLLM/SGLang/MLX combinations support FP16 Qwen2, Qwen3 and Llama text "
 "models. A topology containing TRT-LLM requires BF16 dense Qwen3 on every "
-"replica. Use one worker and one device per replica; existing engine version "
-"requirements apply."
+"replica."
 msgstr ""
 "모든 복제본은 동일한 로컬 가중치 및 토크나이저 파일, 유효 컨텍스트 제한, 양자화되지 않은 전체 어텐션 모델을 사용해야 합니다. "
 "vLLM/SGLang/MLX 조합은 FP16 Qwen2, Qwen3, Llama 텍스트 모델을 지원합니다. TRT-LLM이 포함되면 모든"
-" 복제본에서 BF16 밀집 Qwen3가 필요합니다. 복제본당 Worker와 장치를 하나씩 사용하며 기존 엔진 버전 요구 사항이 "
-"적용됩니다."
+" 복제본에서 BF16 밀집 Qwen3가 필요합니다."
 
 #: user_guide/vllm_enhancement.rst
 msgid ""
@@ -519,16 +526,16 @@ msgstr ""
 "복사본은 포함하지 않습니다. 부분 페이지와 마지막 프롬프트 token은 로컬에서 계산합니다. 미스, 축출 및 저장소 장애 시 로컬 "
 "prefill로 돌아가며, 호환되지 않는 모델은 공유 전 구성에서 거부됩니다."
 
-#: user_guide/vllm_enhancement.rst
+#: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
 "This mode uses the native backend. LMCache/Mooncake storage and retained GPU"
-" history are not supported for cross-engine sharing. Quantization, sharded "
-"KV, LoRA, speculation, multimodal input and hybrid attention remain "
-"unsupported. TRT-LLM retains its existing ``cache_salt`` restriction; vLLM, "
-"SGLang and MLX preserve request-scoped isolation."
+" history are not supported for cross-engine sharing. Quantization, LoRA, "
+"speculation, multimodal input and hybrid attention remain unsupported. TRT-"
+"LLM retains its existing ``cache_salt`` restriction; vLLM, SGLang and MLX "
+"preserve request-scoped isolation."
 msgstr ""
 "이 모드는 native 백엔드를 사용합니다. 엔진 간 공유는 LMCache/Mooncake 저장소와 GPU 기록 보존을 지원하지 "
-"않습니다. 양자화, KV 샤딩, LoRA, 추측 디코딩, 멀티모달 입력 및 하이브리드 어텐션도 지원하지 않습니다. TRT-LLM은 기존 "
+"않습니다. 양자화, LoRA, 추측 디코딩, 멀티모달 입력 및 하이브리드 어텐션도 지원하지 않습니다. TRT-LLM은 기존 "
 "``cache_salt`` 제한을 유지하며 vLLM, SGLang, MLX는 요청별 격리를 유지합니다."
 
 #: user_guide/vllm_enhancement.rst

@@ -10,9 +10,10 @@ import xoscar as xo
 
 from ...cache_lifecycle import SessionPrefixPolicy
 from ...contract import KVCacheContract
+from .fragments import CanonicalFragments
 
 
-class XavierBytesCacheActor(xo.Actor):
+class XavierBytesCacheActor(xo.Actor, CanonicalFragments):
     def __init__(self, capacity_bytes: int = 512 * 1024 * 1024):
         if type(capacity_bytes) is not int or capacity_bytes <= 0:
             raise ValueError("Xavier cache capacity must be a positive integer")
@@ -40,6 +41,7 @@ class XavierBytesCacheActor(xo.Actor):
             contract.fingerprint, contract.layer_nbytes * contract.num_layers
         )
         self._contract = contract
+        self._canonical_contract = contract
         result["deferred_read_refresh"] = True
         return result
 

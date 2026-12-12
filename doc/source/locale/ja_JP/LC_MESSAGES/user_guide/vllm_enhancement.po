@@ -18,6 +18,38 @@ msgstr ""
 "Plural-Forms: nplurals=1; plural=0;\n"
 "Generated-By: Babel 2.18.0\n"
 
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid ""
+"SGLang >= ``0.5.21`` can share prefix KV cache through Xavier's HiCache "
+"storage backend. Launch multiple replicas with ``model_engine=\"SGLang\"`` "
+"and ``enable_xavier=True``. Each replica runs on one worker; DP, context "
+"parallelism, LoRA and speculation are unsupported."
+msgstr ""
+"SGLang >= ``0.5.21`` は Xavier の HiCache ストレージバックエンドを通じてプレフィックス KV "
+"キャッシュを共有できます。``model_engine=\"SGLang\"`` と ``enable_xavier=True`` "
+"を指定して複数のレプリカを起動します。各レプリカは 1 つの worker "
+"で動作します。DP、コンテキスト並列、LoRA、投機的デコードはサポートされません。"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid ""
+"``tensorrt-llm==1.2.1``: Xavier supports unquantized BF16 dense Qwen3 text "
+"models, one worker and one GPU per replica (TP=PP=CP=1). Chunked prefill and"
+" overlap scheduling are disabled. Quantization, hybrid attention, multimodal"
+" input, LoRA and speculative decoding are unsupported with Xavier. See "
+":ref:`trt_llm_backend` for the engine environment requirements."
+msgstr ""
+"``tensorrt-llm==1.2.1``: Xavier は未量子化 BF16 dense Qwen3 テキストモデルに対応し、各レプリカは "
+"worker と GPU を1つずつ使います（TP=PP=CP=1）。チャンク化 prefill "
+"とオーバーラップスケジューリングは無効化されます。Xavier "
+"では量子化、ハイブリッド注意、マルチモーダル入力、LoRA、投機的デコードは未対応です。環境要件は :ref:`trt_llm_backend` "
+"を参照してください。"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "SGLang >= ``0.5.23``: TP>1, PP>1; DP=CP=1."
+msgstr "SGLang >= ``0.5.23``: TP>1, PP>1; DP=CP=1."
+
+
 #: ../../source/user_guide/vllm_enhancement.rst:105
 msgid "With vLLM >= ``0.34.0``, multiple replicas using direct GPU sharing can automatically prefetch remote prefixes for waiting requests while all execution slots are occupied. vLLM admits these loads based on free KV blocks and existing reservations. This can reduce time to first token for workloads with frequent cross-replica prefix hits. Transfers share GPU bandwidth with ongoing decoding and may slow it down. Deployments with CPU fallback schedule loads when an execution slot is available by default."
 msgstr "vLLM >= ``0.34.0`` では、GPU 間で直接キャッシュを共有する複数のレプリカが、すべての実行スロットが使用中でも、待機中のリクエストのリモートプレフィックスを自動で先読みできます。vLLM は、空き KV ブロックと既存の予約に基づいて読み込みを許可します。レプリカ間でのプレフィックスヒットが多いワークロードでは、最初のトークンが返るまでの時間を短縮できる場合があります。転送はデコードと GPU の帯域幅を共有するため、デコードが遅くなることもあります。CPU フォールバックを有効にした構成では、既定で実行スロットが空いてから読み込みを開始します。"
@@ -34,21 +66,18 @@ msgstr "ネイティブ CPU スナップショットの予約期限は 5 秒で�
 msgid "For SGLang host pools, set ``xavier_cache_backend=\"lmcache\"`` to use LMCache with tensor parallelism. All pools and TP ranks share the deployment's LMCache memory and L2 budgets. Xavier preserves each pool's page size and SGLang prefetches the pages through HiCache."
 msgstr "SGLang のホストプールでテンソル並列と LMCache を併用するには、``xavier_cache_backend=\"lmcache\"`` を設定します。すべてのプールと TP ランクが、デプロイメントの LMCache メモリと L2 の容量を共有します。Xavier は各プールのページサイズを維持し、SGLang は HiCache 経由でページを先読みします。"
 
-#: ../../source/user_guide/vllm_enhancement.rst:158
+#: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
-"With ``tensorrt-llm>=1.4.0rc3,<1.5``, ordinary replicas can use tensor "
-"parallelism. Give every replica the same ``n_gpu``; ``tensor_parallel_size`` "
-"defaults to it. Each rank stores and loads its own share of the KV heads, and"
-" a page is reused only once every rank has stored its share. "
-"``num_key_value_heads`` must be divisible by TP. P/D roles still require "
-"TP=1. Because chunked prefill is disabled, prompts must fit in "
-"``max_num_tokens``; raise it for long prompts."
+"With ``tensorrt-llm>=1.4.0rc3,<1.5``, ordinary sharing and Xavier P/D "
+"support TP>1 and PP>1. Each rank handles its local KV heads and layers; "
+"publication and completion require every rank. KV heads and TP must divide "
+"one another. Set ``n_gpu`` to TP times PP. Prompts must fit in "
+"``max_num_tokens`` because chunked prefill is disabled."
 msgstr ""
-"``tensorrt-llm>=1.4.0rc3,<1.5`` では、通常のレプリカでテンソル並列を使用できます。すべてのレプリカに同じ "
-"``n_gpu`` を指定してください。``tensor_parallel_size`` の既定値はこの値です。各ランクは KV "
-"ヘッドのうち自分の担当分だけを保存・読み込みし、ページはすべてのランクが担当分を保存した後にのみ再利用されます。``num_key_value_heads``"
-" は TP で割り切れる必要があります。P/D ロールは引き続き TP=1 が必要です。チャンク化プリフィルが無効なため、プロンプトは "
-"``max_num_tokens`` に収まる必要があります。長いプロンプトでは値を大きくしてください。"
+"``tensorrt-llm>=1.4.0rc3,<1.5`` では通常共有と Xavier P/D が TP>1 と PP>1 "
+"に対応します。各ランクはローカルの KV ヘッドと層を処理し、公開と完了には全ランクが必要です。KV ヘッド数と TP "
+"は一方が他方で割り切れる必要があります。``n_gpu`` は TP と PP の積にします。チャンク化 prefill は無効なため、プロンプトを "
+"``max_num_tokens`` 以内に収めてください。"
 
 #: user_guide/vllm_enhancement.rst:268
 msgid "Ordinary deployments support one or more replicas of the same engine and retain existing Xavier model, dtype and parallelism limits. MLX requires a Linux supervisor for LMCache storage; Metal model workers remain separate. Hybrid vLLM uses ``xavier_gpu_cache_bytes=0`` and backend ``cpu_bytes`` for its offload tier. Legacy vLLM V0 and mixed-engine ordinary LMCache groups remain unsupported. For P/D history, see :ref:`xavier-pd-lmcache`. Namespaces are deployment-scoped; entries are not recovered after relaunch and graceful shutdown removes the owned directory. A single vLLM replica with TP=PP=1 requires a recurrent-hybrid model and vLLM >= 0.32."
@@ -64,3 +93,28 @@ msgstr "vLLM >= ``0.34.0`` では、NVIDIA GPU 上の PP=1 の通常の TP レ�
 #: ../user_guide/vllm_enhancement.rst:274
 msgid "Ordinary tensor-parallel TRT-LLM replicas require ``tensorrt-llm>=1.4.0rc3,<1.5``. With LMCache, Xavier reuses the longest leading sequence of pages it can stage in CPU memory with the shards from every TP rank. TRT-LLM recomputes the remaining suffix."
 msgstr "テンソル並列を使う通常の TRT-LLM レプリカには ``tensorrt-llm>=1.4.0rc3,<1.5`` が必要です。 LMCache を使う場合、Xavier は全 TP ランクのシャードを CPU メモリに読み込める最長の連続したプレフィックスを再利用します。残りのサフィックスは TRT-LLM が再計算します。"
+
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid ""
+"All replicas must use identical local checkpoint and tokenizer files, "
+"effective context limits and unquantized full-attention models. "
+"vLLM/SGLang/MLX combinations support FP16 Qwen2, Qwen3 and Llama text "
+"models. A topology containing TRT-LLM requires BF16 dense Qwen3 on every "
+"replica."
+msgstr ""
+"全レプリカで同じローカル重みとトークナイザーファイル、有効なコンテキスト上限、非量子化の全注意モデルを使用してください。vLLM/SGLang/MLX "
+"の組み合わせは FP16 の Qwen2、Qwen3、Llama テキストモデルをサポートします。TRT-LLM を含む場合、全レプリカで BF16 "
+"の密な Qwen3 が必要です。"
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid ""
+"This mode uses the native backend. LMCache/Mooncake storage and retained GPU"
+" history are not supported for cross-engine sharing. Quantization, LoRA, "
+"speculation, multimodal input and hybrid attention remain unsupported. TRT-"
+"LLM retains its existing ``cache_salt`` restriction; vLLM, SGLang and MLX "
+"preserve request-scoped isolation."
+msgstr ""
+"このモードは native バックエンドを使います。エンジン間共有では LMCache/Mooncake と GPU "
+"履歴の保持は未対応です。量子化、LoRA、推測デコード、マルチモーダル入力、ハイブリッド注意も未対応です。TRT-LLM の既存の "
+"``cache_salt`` 制限は維持され、vLLM、SGLang、MLX はリクエスト単位で分離されます。"

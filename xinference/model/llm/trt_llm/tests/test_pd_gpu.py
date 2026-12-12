@@ -132,7 +132,10 @@ async def main():
             else:
                 text, usage = result['choices'][0]['text'], result['usage']
             assert text == baseline['choices'][0]['text'], (text, baseline)
-            assert usage == baseline['usage'], (usage, baseline)
+            for field in ('prompt_tokens', 'completion_tokens', 'total_tokens'):
+                assert usage[field] == baseline['usage'][field], (usage, baseline)
+            if backend == 'xavier':
+                assert 0 < usage['prompt_tokens_details']['cached_tokens'] < usage['prompt_tokens'], usage
             assert not model._requests
             transfer_stats = None
             if backend == 'xavier':
@@ -141,7 +144,7 @@ async def main():
                 transfer_stats = service().rpc('get_stats')
                 assert transfer_stats['transfer_pid'] != os.getpid()
                 assert transfer_stats['gpu_batches'] > 0 and transfer_stats['cpu_batches'] == 0
-            (root/'result.json').write_text(json.dumps(dict(text=text, usage=usage, transfer_stats=transfer_stats)))
+            (root/'result.json').write_text(json.dumps(dict(text=text, usage=usage, baseline_usage=baseline['usage'], transfer_stats=transfer_stats)))
     finally:
         model.stop()
 

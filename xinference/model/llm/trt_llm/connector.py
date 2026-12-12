@@ -46,7 +46,9 @@ except ModuleNotFoundError as exc:
     )
 
 from ..xavier.actor_loop import acquire_actor_loop, release_actor_loop
+from ..xavier.backends.bytes.fragments import select_fragment
 from ..xavier.contract import KVCacheContract, build_prefix_keys, fingerprint_metadata
+from ..xavier.parallel import ParallelKV
 from .pd import request_state
 from .xavier import CONFIG_ENV, WORKER_CONFIG_ENV
 
@@ -103,8 +105,24 @@ class XavierClient:
     def __init__(self, config=None):
         self.config = _load_config() if config is None else dict(config)
         self.contract = KVCacheContract.from_dict(self.config["contract"])
+        self.global_contract = KVCacheContract.from_dict(
+            self.config.get("global_contract", self.config["contract"])
+        )
+        self.parallel = ParallelKV(
+            *self.config.get(
+                "parallel_contract",
+                (
+                    self.config.get("tensor_parallel_size", 1),
+                    self.config.get("pipeline_parallel_size", 1),
+                ),
+            )
+        )
+        if self.config.get("shared_prefix"):
+            self.contract = self.global_contract
         self.pd_gpu = self.config.get("role") in ("prefill", "decode")
-        self.tensor_parallel_size = int(self.config.get("tensor_parallel_size", 1))
+        self.tensor_parallel_size = (
+            self.parallel.size if not self.config.get("shared_prefix") else 1
+        )
         # Shared-memory pages, when the cache actor runs on this host.
         self.shared = None
         self._pages = None
@@ -142,15 +160,28 @@ class XavierClient:
             if self.pd_gpu:
                 self.namespace = fingerprint_metadata(
                     dict(
-                        contract=self.contract.to_dict(),
+                        contract=self.global_contract.to_dict(),
                         engine="trt-llm",
                         version=self.config.get("engine_version", "1.2.1"),
                         layout="trt-block-layer-kv-packed-gpu-v1",
                     )
                 )
                 if self.config.get("heterogeneous"):
-                    self.namespace = self.contract.fingerprint
-                    self.rpc("configure", self.namespace, self.contract.to_dict())
+                    self.namespace = self.parallel.namespace(self.global_contract)
+                    self.rpc(
+                        "configure", self.namespace, self.global_contract.to_dict()
+                    )
+                elif self.parallel.size > 1:
+                    self.namespace = fingerprint_metadata(
+                        {
+                            "native": self.namespace,
+                            "tp": self.parallel.tp,
+                            "pp": self.parallel.pp,
+                        }
+                    )
+                    self.rpc(
+                        "configure", self.namespace, self.global_contract.to_dict()
+                    )
                 else:
                     self.rpc("configure", self.namespace)
                 self.capacity_bytes = 0
@@ -174,6 +205,8 @@ class XavierClient:
                         tensor_parallel_size=self.tensor_parallel_size,
                         shard="kv-heads",
                     )
+                    if self.parallel.pp > 1:
+                        storage_format["pipeline_parallel_size"] = self.parallel.pp
                 from .compat import supports_tensor_parallel
 
                 if supports_tensor_parallel(storage_format["version"]):
@@ -214,7 +247,40 @@ class XavierClient:
             raise RuntimeError("TRT-LLM Xavier client is closed")
 
         async def invoke():
-            return await getattr(await self.directory(), method)(*args, **kwargs)
+            directory = await self.directory()
+            if self.pd_gpu and self.parallel.size > 1:
+                if method == "prepare":
+                    return await directory.prepare_parallel(
+                        *args, (self.parallel.tp, self.parallel.pp), **kwargs
+                    )
+                if method in {
+                    "source",
+                    "wait_complete",
+                    "check",
+                    "renew_completed",
+                    "release",
+                }:
+                    return await directory.parallel_control(
+                        method, args[0], (self.parallel.tp, self.parallel.pp), *args[1:]
+                    )
+                if method in {"finalize_source", "abort_source"}:
+                    from .cross_engine import TRTCrossEngineGPUActor
+                    from .gpu import TRTGPUActor
+
+                    actor = (
+                        TRTCrossEngineGPUActor
+                        if self.config.get("heterogeneous")
+                        else TRTGPUActor
+                    )
+                    return await directory.parallel_source_control(
+                        "finalize" if method == "finalize_source" else "abort",
+                        args[0],
+                        (self.parallel.tp, self.parallel.pp),
+                        actor.default_uid(),
+                        self.config["rank"],
+                        *args[1:],
+                    )
+            return await getattr(directory, method)(*args, **kwargs)
 
         timeout = max(10, self.config.get("read_timeout", 0) + 1)
         future = asyncio.run_coroutine_threadsafe(
@@ -775,7 +841,15 @@ class XavierConnectorScheduler(KvCacheConnectorScheduler):
             XavierClient(
                 {
                     **self.client.config["prefix_cache"],
-                    "contract": self.contract.to_dict(),
+                    "contract": getattr(
+                        self.client, "global_contract", self.contract
+                    ).to_dict(),
+                    "global_contract": getattr(
+                        self.client, "global_contract", self.contract
+                    ).to_dict(),
+                    "parallel_contract": tuple(
+                        self.client.config.get("parallel_contract", (1, 1))
+                    ),
                 }
             )
             if getattr(self.client, "config", {}).get("role") == "prefill"
@@ -805,7 +879,11 @@ class XavierConnectorScheduler(KvCacheConnectorScheduler):
     def get_num_new_matched_tokens(self, request, num_computed_tokens):
         request_id = request.request_id
         self._forget_pending(request_id)
-        state = request_state(request)
+        state = (
+            request_state(request, self.client)
+            if getattr(getattr(self.client, "parallel", None), "size", 1) > 1
+            else request_state(request)
+        )
         if state is not None:
             if tuple(request.get_tokens(0)) != state.tokens:
                 raise ValueError("TRT-LLM P/D scheduler prompt differs")
@@ -823,7 +901,10 @@ class XavierConnectorScheduler(KvCacheConnectorScheduler):
             state.engine_request_id = request_id
             self._pd_destinations[request_id] = state
             count = max(len(state.tokens) - 1, 0)
-            return count, bool(count)
+            # The native pipeline loop has no async connector admission gate.
+            # Its adapter drains each rank's load before the forward instead.
+            asynchronous = getattr(getattr(self.client, "parallel", None), "pp", 1) == 1
+            return count, bool(count) and asynchronous
         if self.client.pd_gpu:
             return 0, False  # TRT initialization requests do not share history.
         return self._match_prefix(request, num_computed_tokens, self.client)
@@ -836,7 +917,8 @@ class XavierConnectorScheduler(KvCacheConnectorScheduler):
         # Leave at least the final prompt token for local logits computation.
         keys = self._keys(tokens[: max(len(tokens) - 1, 0)])
         start = num_computed_tokens // block
-        page_bytes = self.contract.layer_nbytes * self.contract.num_layers
+        page_contract = getattr(client, "contract", self.contract)
+        page_bytes = page_contract.layer_nbytes * page_contract.num_layers
         if client.tensor_parallel_size > 1 or client.shared is not None:
             # Each rank reads its own shards: pin pages here, copy them later.
             count, ticket, slots = client.pin_sharded_prefix(keys[start:])
@@ -959,6 +1041,10 @@ class XavierConnectorScheduler(KvCacheConnectorScheduler):
         return metadata
 
     def request_finished(self, request, cache_block_ids):
+        if getattr(getattr(self.client, "parallel", None), "size", 1) > 1:
+            from .pd import forget_salt, request_identity
+
+            forget_salt(request_identity(request))
         self._forget_pending(request.request_id)
         ticket = self._loading_pins.pop(request.request_id, None)
         if ticket is not None:
@@ -986,11 +1072,31 @@ class XavierConnectorWorker(KvCacheConnectorWorker):
         super().__init__(llm_args)
         self.client = XavierClient()
         self.contract = self.client.contract
+        self.rank = _local_rank()
+        self.parallel = getattr(self.client, "parallel", ParallelKV())
+        if self.parallel.size > 1:
+            # MPI imports this module in fresh workers: the model process's
+            # PyExecutor patch is not inherited across that boundary.
+            from .compat import initialize_pd_connector
+
+            initialize_pd_connector()
+        self.global_contract = getattr(self.client, "global_contract", self.contract)
+        self._coverage = None
+        if self.parallel.size > 1:
+            stage = self.rank // self.parallel.tp
+            layers = self.global_contract.num_layers // self.parallel.pp
+            self.contract, self._coverage = self.parallel.fragment(
+                self.global_contract,
+                self.rank,
+                range(stage * layers, (stage + 1) * layers),
+            )
         self._history = (
             XavierClient(
                 {
                     **self.client.config["prefix_cache"],
-                    "contract": self.contract.to_dict(),
+                    "contract": self.global_contract.to_dict(),
+                    "global_contract": self.global_contract.to_dict(),
+                    "parallel_contract": (self.parallel.tp, self.parallel.pp),
                 }
             )
             if getattr(self.client, "config", {}).get("role") == "prefill"
@@ -998,7 +1104,6 @@ class XavierConnectorWorker(KvCacheConnectorWorker):
             else None
         )
         self.pool = None
-        self.rank = _local_rank()
         self._publisher = None
         self._writer = None
         self._writer_failed = False
@@ -1109,10 +1214,16 @@ class XavierConnectorWorker(KvCacheConnectorWorker):
             from ..xavier.backends.torch.prefix import unpack_pages
             from .cross_engine import canonical_trt_views
 
+            pages = [page for _, page in metadata.loads]
+            if getattr(self, "_coverage", None) is not None:
+                pages = [
+                    select_fragment(page, self.global_contract, self._coverage)
+                    for page in pages
+                ]
             unpack_pages(
                 canonical_trt_views(self.pool, self.contract),
                 [slot for slot, _ in metadata.loads],
-                [page for _, page in metadata.loads],
+                pages,
                 self.contract,
             )
         else:
@@ -1261,13 +1372,28 @@ class XavierConnectorWorker(KvCacheConnectorWorker):
                     [slot for _, slot in batch],
                     self.contract,
                 )
-                cache_client.rpc(
-                    "put",
-                    cache_client.namespace,
-                    keys[: offset + len(batch)],
-                    pages,
-                    offset,
-                )
+                if getattr(self, "_coverage", None) is not None:
+                    cache_client.rpc(
+                        "put_fragment",
+                        cache_client.namespace,
+                        cache_client.config.get(
+                            "writer", str(cache_client.config["uid"])
+                        ),
+                        (self.parallel.tp, self.parallel.pp),
+                        self.rank,
+                        self._coverage,
+                        keys[: offset + len(batch)],
+                        pages,
+                        offset,
+                    )
+                else:
+                    cache_client.rpc(
+                        "put",
+                        cache_client.namespace,
+                        keys[: offset + len(batch)],
+                        pages,
+                        offset,
+                    )
             except Exception:
                 # Publishing is optional; failure leaves subsequent requests cold.
                 logger.warning("TRT-LLM Xavier publication failed", exc_info=True)

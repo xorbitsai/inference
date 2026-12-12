@@ -6,13 +6,16 @@ import asyncio
 import importlib.metadata
 import logging
 import threading
+import time
 
 import torch
 import xoscar as xo
 from sglang.srt.mem_cache.hicache_storage import HiCacheStorage
 
 from ...xavier.actor_loop import acquire_actor_loop, release_actor_loop
+from ...xavier.backends.bytes.fragments import select_fragment
 from ...xavier.contract import KVCacheContract
+from ...xavier.parallel import ParallelKV
 
 logger = logging.getLogger(__name__)
 
@@ -39,25 +42,39 @@ class XavierHiCacheStorage(HiCacheStorage):
             # replicated MLA pools, every rank for TP-sharded pools.
             if any(
                 getattr(storage_config, name, 1) != 1
-                for name in ("pp_size", "attn_cp_size", "dcp_size")
+                for name in ("attn_cp_size", "dcp_size")
             ):
                 raise ValueError(
-                    "SGLang Xavier supports tensor parallelism without PP, CP or DCP"
+                    "SGLang Xavier pool sharing does not support CP or DCP"
                 )
             self._is_mla = bool(storage_config.is_mla_model)
             self._tp_rank = storage_config.tp_rank
             self._tp_size = storage_config.tp_size
+            self._pp_rank = getattr(storage_config, "pp_rank", 0)
+            self._pp_size = getattr(storage_config, "pp_size", 1)
             self._contract = None
         elif (
             any(
-                getattr(storage_config, name) != 1
-                for name in ("tp_size", "pp_size", "attn_cp_size")
+                getattr(storage_config, name, 1) != 1
+                for name in ("attn_cp_size", "dcp_size")
             )
             or storage_config.is_mla_model
+            or (
+                not self._config.get("shared_prefix")
+                and (storage_config.tp_size != 1 or storage_config.pp_size != 1)
+            )
         ):
             raise ValueError("SGLang Xavier requires unsharded full-attention KV")
         else:
             self._contract = KVCacheContract.from_dict(self._config["contract"])
+        self._global_contract = self._contract
+        self._parallel = ParallelKV(
+            getattr(storage_config, "tp_size", 1), getattr(storage_config, "pp_size", 1)
+        )
+        self._shard = self._parallel.rank(
+            getattr(storage_config, "tp_rank", 0), getattr(storage_config, "pp_rank", 0)
+        )
+        self._coverage = None
         self._layouts = {}
         self._namespace = None
         self._batch_size = 128
@@ -101,6 +118,8 @@ class XavierHiCacheStorage(HiCacheStorage):
             if self._closed:
                 raise RuntimeError("Xavier storage is closed")
             timeout = max(10, self._config.get("read_timeout", 0) + 1)
+            if method == "configure_pipeline_pools":
+                timeout = max(timeout, 35)
             future = asyncio.run_coroutine_threadsafe(
                 asyncio.wait_for(invoke(), timeout=timeout), loop
             )
@@ -115,6 +134,17 @@ class XavierHiCacheStorage(HiCacheStorage):
         if self._pools:
             self._layouts[_KV] = self._layout(_KV, pool)
             return
+        if self._parallel.size == 1:
+            self._global_contract = self._contract
+        if self._parallel.size > 1:
+            if self._parallel.pp > 1 and not hasattr(pool, "start_layer"):
+                raise ValueError(
+                    "SGLang host pool does not identify its global pipeline layers"
+                )
+            start = getattr(pool, "start_layer", 0)
+            self._contract, self._coverage = self._parallel.fragment(
+                self._global_contract, self._shard, range(start, start + pool.layer_num)
+            )
         contract = self._contract
         if (
             pool.dtype != getattr(torch, contract.logical_dtype)
@@ -144,7 +174,7 @@ class XavierHiCacheStorage(HiCacheStorage):
                 raise ValueError(
                     "SGLang storage hashes differ from Xavier's shared-prefix protocol"
                 )
-            metadata = self._rpc("configure", contract.to_dict())
+            metadata = self._rpc("configure", self._global_contract.to_dict())
             self._namespace = metadata["namespace"]
             self._batch_size = min(self._batch_size, metadata["capacity_pages"])
             self._deferred_read_refresh = metadata.get("deferred_read_refresh", False)
@@ -176,9 +206,22 @@ class XavierHiCacheStorage(HiCacheStorage):
                     batch_args[0] = [self._to_canonical(page) for page in batch_args[0]]
                     # Canonical stores need the whole chain to protect its head;
                     # only the suffix carries new page bytes.
-                    value = self._rpc(
-                        method, self._namespace, chain, *batch_args, start
-                    )
+                    if self._coverage is not None:
+                        value = self._rpc(
+                            "put_fragment",
+                            self._namespace,
+                            self._config.get("writer", str(self._config["uid"])),
+                            (self._parallel.tp, self._parallel.pp),
+                            self._shard,
+                            self._coverage,
+                            chain,
+                            *batch_args,
+                            start,
+                        )
+                    else:
+                        value = self._rpc(
+                            method, self._namespace, chain, *batch_args, start
+                        )
                     # Rejections can cover the full key list even when an
                     # earlier batch succeeded. Report only this suffix's flags.
                     value = value[start:] if all(value[:start]) else []
@@ -211,6 +254,13 @@ class XavierHiCacheStorage(HiCacheStorage):
                     )
                     value = value[:boundary]
                     if method == "get":
+                        if self._coverage is not None:
+                            value = [
+                                select_fragment(
+                                    page, self._global_contract, self._coverage
+                                )
+                                for page in value
+                            ]
                         value = [self._from_canonical(page) for page in value]
                 result.extend(value)
                 if shared and len(value) != len(batch):
@@ -393,7 +443,24 @@ class XavierHiCacheStorage(HiCacheStorage):
             "tp_size": None if self._is_mla else self._tp_size,
             "hash_format": "sglang-storage-chain-v1",
         }
-        self._namespace = self._rpc("configure_pools", identity, self._layouts)
+        if self._pp_size > 1:
+            deadline = time.monotonic() + 30
+            while self._namespace is None:
+                self._namespace = self._rpc(
+                    "configure_pipeline_pools",
+                    identity,
+                    self._layouts,
+                    self._pp_rank,
+                    self._pp_size,
+                )
+                if self._namespace is None:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(
+                            "Xavier pipeline stages did not register every layout"
+                        )
+                    time.sleep(0.05)
+        else:
+            self._namespace = self._rpc("configure_pools", identity, self._layouts)
         logger.info(
             "Xavier shared HiCache ready on TP rank %d/%d: %s",
             self._tp_rank,
@@ -408,6 +475,8 @@ class XavierHiCacheStorage(HiCacheStorage):
         pool = str(pool)
         if not self._is_mla or pool in _RANK_SHARDED_POOLS:
             key = f"{key}@tp{self._tp_rank}"
+        if self._pp_size > 1:
+            pool = f"{pool}@pp{self._pp_rank}"
         return [pool, key]
 
     def _pool_rpc(self, method, entries, pages=None):

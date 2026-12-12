@@ -19,6 +19,26 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Generated-By: Babel 2.17.0\n"
 
+
+#: ../../source/user_guide/pd_separation.rst
+msgid ""
+"With ``tensorrt-llm>=1.4.0rc3,<1.5``, ordinary sharing and Xavier P/D "
+"support TP>1 and PP>1. Each rank handles its local KV heads and layers; "
+"publication and completion require every rank. KV heads and TP must divide "
+"one another. Set ``n_gpu`` to TP times PP. Prompts must fit in "
+"``max_num_tokens`` because chunked prefill is disabled."
+msgstr ""
+"Avec ``tensorrt-llm>=1.4.0rc3,<1.5``, le partage ordinaire et Xavier P/D "
+"acceptent TP>1 et PP>1. Chaque rang traite ses têtes KV et couches ; "
+"publication et achèvement exigent tous les rangs. Le nombre de têtes KV et "
+"TP doivent se diviser mutuellement. Définissez ``n_gpu`` à TP multiplié par "
+"PP. Sans prefill découpé, les prompts doivent tenir dans ``max_num_tokens``."
+
+#: ../../source/user_guide/pd_separation.rst
+msgid "SGLang >= ``0.5.23``: TP>1, PP>1; DP=CP=1."
+msgstr "SGLang >= ``0.5.23``: TP>1, PP>1; DP=CP=1."
+
+
 #: source/user_guide/pd_separation.rst:231
 msgid "The 1.3 P/D adapters are experimental and have not been GPU-validated. Native NIXL requires the same TensorRT-LLM runtime version on both roles. Versions exposing native request priority pass it to both prefill and decode; 1.2.1 rejects an explicitly supplied ``priority``, including ``0``. See :doc:`client_api` for the priority scale and errors."
 msgstr "Les adaptateurs P/D 1.3 sont expérimentaux et non validés sur GPU. NIXL natif exige la même version d’exécution TensorRT-LLM pour les deux rôles. Les versions disposant de la priorité native la transmettent au prefill et au decode ; 1.2.1 rejette ``priority`` explicite, y compris ``0``. Voir :doc:`client_api` pour l’échelle et les erreurs."
@@ -716,9 +736,28 @@ msgstr "P/D entre moteurs"
 msgid "TRT-LLM"
 msgstr "TRT-LLM"
 
-#: source/user_guide/pd_separation.rst:229
-msgid "Use the same ``replica_config`` with ``model_engine=\"TRT-LLM\"``, ``model_name=\"qwen3\"``, ``model_size_in_billions=\"0_6\"``, ``model_format=\"pytorch\"`` and ``quantization=\"none\"`` through the Python clients, REST API or CLI. Both roles require Linux/CUDA, TensorRT-LLM ``1.2.1`` or ``>=1.3.0rc24,<1.4``, BF16 dense Qwen3 weights and KV, one worker and one GPU per replica (TP=PP=CP=1). Chunked prefill and overlap scheduling must remain disabled. Native NIXL with different engines, quantization, multimodal input, LoRA, speculative decoding and ``cache_salt`` are unsupported."
-msgstr "Utilisez le même ``replica_config`` avec ``model_engine=\"TRT-LLM\"``, ``model_name=\"qwen3\"``, ``model_size_in_billions=\"0_6\"``, ``model_format=\"pytorch\"`` et ``quantization=\"none\"`` via les clients Python, l’API REST ou la CLI. Les deux rôles exigent Linux/CUDA, TensorRT-LLM ``1.2.1`` ou ``>=1.3.0rc24,<1.4``, des poids Qwen3 denses et un KV en BF16, un worker et un GPU par réplique (TP=PP=CP=1). Le prefill par blocs et la planification avec recouvrement doivent rester désactivés. NIXL natif avec des moteurs différents, quantification, entrées multimodales, LoRA, décodage spéculatif et ``cache_salt`` ne sont pas pris en charge."
+#: ../../source/user_guide/pd_separation.rst
+msgid ""
+"Use the same ``replica_config`` with ``model_engine=\"TRT-LLM\"``, "
+"``model_name=\"qwen3\"``, ``model_size_in_billions=\"0_6\"``, "
+"``model_format=\"pytorch\"`` and ``quantization=\"none\"`` through the "
+"Python clients, REST API or CLI. Native NIXL requires Linux/CUDA, TensorRT-"
+"LLM ``1.2.1`` or ``>=1.3.0rc24,<1.4``, BF16 dense Qwen3 weights and KV, one "
+"worker and one GPU per replica (TP=PP=CP=1). Chunked prefill and overlap "
+"scheduling must remain disabled. Native NIXL with different engines, "
+"quantization, multimodal input, LoRA, speculative decoding and "
+"``cache_salt`` are unsupported."
+msgstr ""
+"Utilisez le même ``replica_config`` avec ``model_engine=\"TRT-LLM\"``, "
+"``model_name=\"qwen3\"``, ``model_size_in_billions=\"0_6\"``, "
+"``model_format=\"pytorch\"`` et ``quantization=\"none\"`` via les clients "
+"Python, l’API REST ou la CLI. Native NIXL: Les deux rôles exigent "
+"Linux/CUDA, TensorRT-LLM ``1.2.1`` ou ``>=1.3.0rc24,<1.4``, des poids Qwen3 "
+"denses et un KV en BF16, un worker et un GPU par réplique (TP=PP=CP=1). Le "
+"prefill par blocs et la planification avec recouvrement doivent rester "
+"désactivés. NIXL natif avec des moteurs différents, quantification, entrées "
+"multimodales, LoRA, décodage spéculatif et ``cache_salt`` ne sont pas pris "
+"en charge."
 
 #: ../../source/user_guide/pd_separation.rst:243
 msgid ""

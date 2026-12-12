@@ -49,6 +49,7 @@ def _uses_page_contract(model_config: dict, config: dict, cache_config: dict) ->
         return True
     return (
         model_config.get("tp_size", 1) == 1
+        and model_config.get("pp_size", 1) == 1
         and model_config.get("quantization") in (None, "none")
         and config.get("model_type") in _PAGE_MODEL_TYPES
         and not config.get("use_sliding_window", False)
@@ -68,15 +69,13 @@ def configure_xavier(model_path: str, model_config: dict, cache_config: dict) ->
     if any(
         model_config.get(name, 1) != 1
         for name in (
-            "tp_size",
-            "pp_size",
             "dp_size",
             "nnodes",
             "attn_cp_size",
             "dcp_size",
         )
     ):
-        raise ValueError("SGLang Xavier requires TP=PP=DP=1 on one worker")
+        raise ValueError("SGLang Xavier requires DP=CP=1 on one worker")
     _check_engine_options(model_config)
     if model_config.get("quantization") not in (None, "none"):
         raise ValueError("SGLang Xavier requires unquantized weights")
@@ -159,6 +158,10 @@ def configure_xavier(model_path: str, model_config: dict, cache_config: dict) ->
         )
     model_config["dtype"] = dtype
     cache_config["contract"] = contract.to_dict()
+    from ...xavier.parallel import ParallelKV
+
+    plan = ParallelKV(model_config.get("tp_size", 1), model_config.get("pp_size", 1))
+    cache_config["parallel_contract"] = (plan.tp, plan.pp)
     prefix_cache = cache_config.get("prefix_cache")
     if cache_config.get("role"):
         if not prefix_cache and (
@@ -289,10 +292,10 @@ def _configure_pools(
     """
     if any(
         model_config.get(name, 1) != 1
-        for name in ("pp_size", "dp_size", "nnodes", "attn_cp_size", "dcp_size")
+        for name in ("dp_size", "nnodes", "attn_cp_size", "dcp_size")
     ):
         raise ValueError(
-            "SGLang Xavier supports tensor parallelism on one worker without PP, DP or CP"
+            "SGLang Xavier pool sharing requires one worker without DP or CP"
         )
     _check_engine_options(model_config)
     if model_config.get("load_format", "auto") not in ("auto", "safetensors"):

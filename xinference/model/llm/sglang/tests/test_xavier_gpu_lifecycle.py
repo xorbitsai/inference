@@ -11,6 +11,8 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from ...xavier.parallel import ParallelKV
+
 
 @pytest.mark.asyncio
 async def test_sglang_chunk_uses_configured_lease_for_delayed_gpu_pull(
@@ -440,6 +442,9 @@ async def test_manager_commits_engine_metadata_before_completion(gpu_module, hos
 
     backing = np.zeros((3, 2), dtype=np.uint8)
     manager = object.__new__(gpu_module.XavierKVManager)
+    manager.parallel = ParallelKV()
+    manager.shard = 0
+    manager._base_rooms = {}
     manager._receive_tasks = {}
     manager.config = dict(host_handoff=host)
     manager.aux = [torch.from_numpy(backing)]
@@ -470,6 +475,9 @@ async def test_manager_abort_drains_delayed_metadata_reply(gpu_module):
         return 1024, [b"\x07"]
 
     manager = object.__new__(gpu_module.XavierKVManager)
+    manager.parallel = ParallelKV()
+    manager.shard = 0
+    manager._base_rooms = {}
     manager._receive_tasks = {}
     manager.config = {}
     manager.aux = [torch.zeros((1, 1), dtype=torch.uint8)]
@@ -501,6 +509,9 @@ async def test_manager_cancel_keeps_metadata_commit_owned(gpu_module):
         return 1024, [b"\x07"]
 
     manager = object.__new__(gpu_module.XavierKVManager)
+    manager.parallel = ParallelKV()
+    manager.shard = 0
+    manager._base_rooms = {}
     manager._receive_tasks = {}
     manager.config = {}
     manager.aux = [torch.zeros((1, 1), dtype=torch.uint8)]
@@ -523,6 +534,9 @@ async def test_manager_cancel_keeps_metadata_commit_owned(gpu_module):
 
 def test_manager_close_retains_exports_until_importer_stops(gpu_module, monkeypatch):
     manager = object.__new__(gpu_module.XavierKVManager)
+    manager.parallel = ParallelKV()
+    manager.shard = 0
+    manager._base_rooms = {}
     manager._closed = False
     manager._receive_tasks = {}
     manager.config = {}
@@ -610,16 +624,19 @@ async def test_borrowed_actor_does_not_freeze_engine_process(gpu_module, monkeyp
 async def test_manager_exports_once_and_disables_descriptor_replay(
     gpu_module, monkeypatch
 ):
-    from torch.multiprocessing import reductions
     from xoscar.backends.allocate_strategy import ProcessIndex
 
     from ...xavier import transport
+    from ...xavier.backends.torch import cuda_ipc
     from ...xavier.contract import KVCacheContract
 
     contract = KVCacheContract(
         "a" * 64, "b" * 64, "c" * 64, "d" * 64, 2, 2, 4, 4, "float16"
     )
     manager = object.__new__(gpu_module.XavierKVManager)
+    manager.parallel = ParallelKV()
+    manager.shard = 0
+    manager._base_rooms = {}
     manager.config = dict(
         host="127.0.0.1", address="directory", uid="directory", rank=0
     )
@@ -629,8 +646,8 @@ async def test_manager_exports_once_and_disables_descriptor_replay(
     monkeypatch.setattr(
         gpu_module, "_buffers", Mock(return_value=({"0": cache}, [aux]))
     )
-    reduce = Mock(return_value=(None, ("descriptor",)))
-    monkeypatch.setattr(reductions, "reduce_tensor", reduce)
+    export = Mock(return_value={"0": {"handle": "descriptor"}})
+    monkeypatch.setattr(cuda_ipc, "export_caches", export)
     monkeypatch.setattr(gpu_module.torch.cuda, "set_device", Mock())
     monkeypatch.setattr(gpu_module.torch.cuda, "synchronize", Mock())
     monkeypatch.setattr(
@@ -649,7 +666,7 @@ async def test_manager_exports_once_and_disables_descriptor_replay(
     monkeypatch.setattr(gpu_module.xo, "create_actor", create_actor)
 
     await manager._start(args, contract)
-    reduce.assert_called_once_with(cache)
+    export.assert_called_once_with({"0": cache})
     assert manager._ipc_caches["0"] is cache and manager.aux == [aux]
     assert create_pool.await_args.kwargs == dict(
         n_process=1, subprocess_start_method="spawn", auto_recover=False
@@ -657,15 +674,16 @@ async def test_manager_exports_once_and_disables_descriptor_replay(
     created_args, created_kwargs = create_actor.await_args
     assert not hasattr(created_args[1], "kv_data_ptrs")
     assert not hasattr(created_args[1], "aux_data_ptrs")
-    assert created_kwargs["ipc_descriptors"] == {"0": ("descriptor",)}
+    assert created_kwargs["ipc_descriptors"] == {"0": {"handle": "descriptor"}}
     assert isinstance(created_kwargs["allocate_strategy"], ProcessIndex)
     directory.register_peer.assert_awaited_once_with(0, actor.address)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failed_method", [None, "open", "init", "add_chunk"])
+@pytest.mark.parametrize("current_api", [False, True])
 async def test_sender_queues_rpc_without_blocking_and_reports_failures(
-    gpu_module, monkeypatch, failed_method
+    gpu_module, monkeypatch, failed_method, current_api
 ):
     import torch
 
@@ -711,7 +729,16 @@ async def test_sender_queues_rpc_without_blocking_and_reports_failures(
     for name in ("Failed", "Success", "Transferring", "WaitingForInput"):
         setattr(gpu_module.KVPoll, name, name)
     monkeypatch.setattr(torch.cuda, "synchronize", lambda _: None)
-    sender = gpu_module.XavierKVSender(mgr, "host", 1, [], 0)
+    sender = (
+        gpu_module.XavierKVSender(
+            mgr=mgr,
+            bootstrap_addr="host",
+            bootstrap_room=1,
+            req_has_disagg_prefill_dp_rank=False,
+        )
+        if current_api
+        else gpu_module.XavierKVSender(mgr, "host", 1, [], 0)
+    )
     sender.init(1, 0)
     sender.send(torch.tensor([2]))
     assert not gate.is_set() and not order
@@ -739,3 +766,27 @@ async def test_failed_open_does_not_leak_gpu_room(gpu_module):
     with pytest.raises(RuntimeError, match="directory unavailable"):
         await actor.open(1)
     assert not actor.rooms
+
+
+def test_full_attention_pd_layers_follow_the_native_pipeline_partition(
+    gpu_module, monkeypatch
+):
+    monkeypatch.setitem(
+        sys.modules,
+        "sglang.srt.distributed.utils",
+        SimpleNamespace(
+            get_pp_indices=lambda layers, rank, size: (
+                (0, 2) if rank == 0 else (2, layers)
+            )
+        ),
+    )
+    contract = SimpleNamespace(num_layers=5)
+    for stage, expected in ((0, [0, 1]), (1, [2, 3, 4])):
+        args = SimpleNamespace(pp_rank=stage, kv_layer_ids=[])
+        assert gpu_module._global_layers(args, contract, ParallelKV(2, 2)) == expected
+    assert gpu_module._global_layers(
+        SimpleNamespace(kv_layer_ids=[]), contract, ParallelKV(2, 1)
+    ) == list(range(5))
+    assert gpu_module._global_layers(
+        SimpleNamespace(kv_layer_ids=[2, 3, 4, 2, 3, 4]), contract, ParallelKV(2, 2)
+    ) == [2, 3, 4]

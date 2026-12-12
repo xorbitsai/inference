@@ -5045,6 +5045,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     "address": (service_address or model_service_address(self)),
                     "uid": f"xavier-cache-{model_uid}",
                     "shared_prefix": True,
+                    "writer": f"{model_uid}-{rank}-{uuid.uuid4().hex}",
                     "logical_dtype": (
                         "bfloat16" if "trt-llm" in replica_engines else "float16"
                     ),
@@ -5120,6 +5121,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         "uid": f"xavier-history-proxy-{model_uid}-{rank}",
                         "capacity_bytes": cache_backend_config["cpu_bytes"],
                         "shared_prefix": True,
+                        "writer": f"{model_uid}-{rank}-{uuid.uuid4().hex}",
                         "write_behind": True,
                         "read_timeout": cache_backend_config["read_timeout"],
                     }

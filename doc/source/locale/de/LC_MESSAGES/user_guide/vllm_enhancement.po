@@ -18,6 +18,12 @@ msgstr ""
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 "Generated-By: Babel 2.18.0\n"
 
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "SGLang >= ``0.5.23``: TP>1, PP>1; DP=CP=1."
+msgstr "SGLang >= ``0.5.23``: TP>1, PP>1; DP=CP=1."
+
+
 #: ../../source/user_guide/vllm_enhancement.rst:5
 msgid "Xavier: KV Cache Sharing"
 msgstr "Xavier: Gemeinsame Nutzung des KV-Caches"
@@ -60,9 +66,18 @@ msgstr "Der vLLM-GPU-Transferpfad benötigt NVIDIA-GPUs."
 msgid "SGLang replicas"
 msgstr "SGLang-Replikate"
 
-#: source/user_guide/vllm_enhancement.rst
-msgid "SGLang >= ``0.5.21`` can share prefix KV cache through Xavier's HiCache storage backend. Launch multiple replicas with ``model_engine=\"SGLang\"`` and ``enable_xavier=True``. Each replica runs on one worker; PP, DP, context parallelism, LoRA and speculation are unsupported."
-msgstr "SGLang >= ``0.5.21`` kann den Präfix-KV-Cache über das HiCache-Speicher-Backend von Xavier teilen. Starten Sie mehrere Replikate mit ``model_engine=\"SGLang\"`` und ``enable_xavier=True``. Jedes Replikat läuft auf einem Worker; PP, DP, Kontextparallelität, LoRA und spekulatives Decoding werden nicht unterstützt."
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid ""
+"SGLang >= ``0.5.21`` can share prefix KV cache through Xavier's HiCache "
+"storage backend. Launch multiple replicas with ``model_engine=\"SGLang\"`` "
+"and ``enable_xavier=True``. Each replica runs on one worker; DP, context "
+"parallelism, LoRA and speculation are unsupported."
+msgstr ""
+"SGLang >= ``0.5.21`` kann den Präfix-KV-Cache über das HiCache-Speicher-"
+"Backend von Xavier teilen. Starten Sie mehrere Replikate mit "
+"``model_engine=\"SGLang\"`` und ``enable_xavier=True``. Jedes Replikat läuft"
+" auf einem Worker; DP, Kontextparallelität, LoRA und spekulatives Decoding "
+"werden nicht unterstützt."
 
 #: source/user_guide/vllm_enhancement.rst
 msgid "``xavier_cache_bytes`` sets the deployment's shared CPU cache budget (default: ``536870912``, 512 MiB). Each SGLang replica also allocates its own GPU and HiCache host pools. Eviction or unavailable storage becomes a cache miss for ordinary replicas. Cache namespaces include the actual weights, tokenizer, model configuration, KV geometry and engine format; for cross-engine reuse, use :ref:`xavier-cross-engine-sharing`."
@@ -361,20 +376,19 @@ msgstr ""
 msgid "TRT-LLM replicas"
 msgstr "TRT-LLM-Replikate"
 
-#: ../../source/user_guide/vllm_enhancement.rst:114
+#: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
-"TRT-LLM requires Linux/CUDA and ``tensorrt-llm==1.2.1``. Xavier supports "
-"unquantized BF16 dense Qwen3 text models, one worker and one GPU per replica"
-" (TP=PP=CP=1). Chunked prefill and overlap scheduling are disabled. "
-"Quantization, hybrid attention, multimodal input, LoRA and speculative "
-"decoding are unsupported with Xavier. See :ref:`trt_llm_backend` for the "
-"engine environment requirements."
+"``tensorrt-llm==1.2.1``: Xavier supports unquantized BF16 dense Qwen3 text "
+"models, one worker and one GPU per replica (TP=PP=CP=1). Chunked prefill and"
+" overlap scheduling are disabled. Quantization, hybrid attention, multimodal"
+" input, LoRA and speculative decoding are unsupported with Xavier. See "
+":ref:`trt_llm_backend` for the engine environment requirements."
 msgstr ""
-"TRT-LLM erfordert Linux/CUDA und ``tensorrt-llm==1.2.1``. Xavier unterstützt"
-" unquantisierte dichte Qwen3-Textmodelle in BF16 mit einem Worker und einer "
-"GPU pro Replikat (TP=PP=CP=1). Chunked Prefill und Overlap Scheduling sind "
-"deaktiviert. Quantisierung, hybride Attention, multimodale Eingaben, LoRA "
-"und spekulatives Dekodieren sind mit Xavier nicht unterstützt. "
+"``tensorrt-llm==1.2.1``: Xavier unterstützt unquantisierte dichte "
+"Qwen3-Textmodelle in BF16 mit einem Worker und einer GPU pro Replikat "
+"(TP=PP=CP=1). Chunked Prefill und Overlap Scheduling sind deaktiviert. "
+"Quantisierung, hybride Attention, multimodale Eingaben, LoRA und "
+"spekulatives Dekodieren sind mit Xavier nicht unterstützt. "
 "Umgebungsanforderungen stehen unter :ref:`trt_llm_backend`."
 
 #: ../../source/user_guide/vllm_enhancement.rst:120
@@ -394,24 +408,19 @@ msgstr ""
 "Speicher. Xavier-P/D überträgt dagegen aktive KV-Seiten über NIXL; siehe "
 ":ref:`user_guide_pd_separation`."
 
-#: ../../source/user_guide/vllm_enhancement.rst:146
+#: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
-"With ``tensorrt-llm>=1.4.0rc3,<1.5``, ordinary replicas can use tensor "
-"parallelism. Give every replica the same ``n_gpu``; ``tensor_parallel_size`` "
-"defaults to it. Each rank stores and loads its own share of the KV heads, and"
-" a page is reused only once every rank has stored its share. "
-"``num_key_value_heads`` must be divisible by TP. P/D roles still require "
-"TP=1. Because chunked prefill is disabled, prompts must fit in "
-"``max_num_tokens``; raise it for long prompts."
+"With ``tensorrt-llm>=1.4.0rc3,<1.5``, ordinary sharing and Xavier P/D "
+"support TP>1 and PP>1. Each rank handles its local KV heads and layers; "
+"publication and completion require every rank. KV heads and TP must divide "
+"one another. Set ``n_gpu`` to TP times PP. Prompts must fit in "
+"``max_num_tokens`` because chunked prefill is disabled."
 msgstr ""
-"Mit ``tensorrt-llm>=1.4.0rc3,<1.5`` können normale Replikate "
-"Tensor-Parallelität nutzen. Geben Sie allen Replikaten dasselbe ``n_gpu``; "
-"``tensor_parallel_size`` übernimmt standardmäßig diesen Wert. Jeder Rank "
-"speichert und lädt nur seinen Anteil der KV-Heads, und eine Seite wird erst "
-"wiederverwendet, wenn alle Ranks ihren Anteil gespeichert haben. "
-"``num_key_value_heads`` muss durch TP teilbar sein. P/D-Rollen erfordern "
-"weiterhin TP=1. Da Chunked Prefill deaktiviert ist, müssen Prompts in "
-"``max_num_tokens`` passen; erhöhen Sie den Wert für lange Prompts."
+"Mit ``tensorrt-llm>=1.4.0rc3,<1.5`` unterstützen reguläre Freigabe und "
+"Xavier-P/D TP>1 und PP>1. Jeder Rang verarbeitet seine KV-Heads und "
+"Schichten; Veröffentlichung und Abschluss erfordern alle Ränge. KV-Head-"
+"Anzahl und TP müssen einander teilen. Setzen Sie ``n_gpu`` auf TP mal PP. "
+"Ohne Chunked Prefill müssen Prompts in ``max_num_tokens`` passen."
 
 #: ../../source/user_guide/vllm_enhancement.rst:148
 msgid ""
@@ -534,21 +543,18 @@ msgstr ""
 "umgekehrt. Aktivieren Sie Xavier und wählen Sie pro Replikat eine Engine; "
 "prefill/decode-Rollen sind nicht erforderlich."
 
-#: user_guide/vllm_enhancement.rst
+#: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
 "All replicas must use identical local checkpoint and tokenizer files, "
 "effective context limits and unquantized full-attention models. "
 "vLLM/SGLang/MLX combinations support FP16 Qwen2, Qwen3 and Llama text "
 "models. A topology containing TRT-LLM requires BF16 dense Qwen3 on every "
-"replica. Use one worker and one device per replica; existing engine version "
-"requirements apply."
+"replica."
 msgstr ""
 "Alle Replikate benötigen identische lokale Gewichts- und Tokenizer-Dateien, "
 "wirksame Kontextgrenzen und unquantisierte Full-Attention-Modelle. "
 "vLLM/SGLang/MLX unterstützen FP16-Qwen2-, Qwen3- und Llama-Textmodelle. Mit "
-"TRT-LLM benötigen alle Replikate dichtes Qwen3 in BF16. Verwenden Sie einen "
-"Worker und ein Gerät pro Replikat; die bisherigen Versionsanforderungen "
-"gelten weiterhin."
+"TRT-LLM benötigen alle Replikate dichtes Qwen3 in BF16."
 
 #: user_guide/vllm_enhancement.rst
 msgid ""
@@ -581,18 +587,18 @@ msgstr ""
 " zu lokalem Prefill. Inkompatible Modelle scheitern vor der Freigabe bei der"
 " Konfiguration."
 
-#: user_guide/vllm_enhancement.rst
+#: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
 "This mode uses the native backend. LMCache/Mooncake storage and retained GPU"
-" history are not supported for cross-engine sharing. Quantization, sharded "
-"KV, LoRA, speculation, multimodal input and hybrid attention remain "
-"unsupported. TRT-LLM retains its existing ``cache_salt`` restriction; vLLM, "
-"SGLang and MLX preserve request-scoped isolation."
+" history are not supported for cross-engine sharing. Quantization, LoRA, "
+"speculation, multimodal input and hybrid attention remain unsupported. TRT-"
+"LLM retains its existing ``cache_salt`` restriction; vLLM, SGLang and MLX "
+"preserve request-scoped isolation."
 msgstr ""
 "Dieser Modus nutzt das native Backend. LMCache/Mooncake und gespeicherte "
 "GPU-Historie werden für die engineübergreifende Freigabe nicht unterstützt. "
-"Quantisierung, KV-Sharding, LoRA, spekulatives Decoding, multimodale "
-"Eingaben und hybride Attention bleiben ausgeschlossen. Die bestehende "
+"Quantisierung, LoRA, spekulatives Decoding, multimodale Eingaben und hybride"
+" Attention bleiben ausgeschlossen. Die bestehende "
 "``cache_salt``-Einschränkung für TRT-LLM bleibt bestehen; vLLM, SGLang und "
 "MLX behalten die Isolation pro Anfrage bei."
 

@@ -26,12 +26,17 @@ class _CUDABytes:
 def export_pool(cache):
     from cuda.bindings import driver, runtime
 
+    # The client RPC loop is a separate thread; its current CUDA device need
+    # not be the device owned by this MPI rank.
+    torch.cuda.set_device(cache.device)
     result, base, size = driver.cuMemGetAddressRange(cache.data_ptr())
     if int(result) != 0:
         raise RuntimeError(f"Cannot locate TRT KV allocation: {result}")
     offset = cache.data_ptr() - int(base)
     if offset < 0 or offset + cache.numel() * cache.element_size() > size:
-        raise ValueError("TRT KV view exceeds its CUDA allocation")
+        raise ValueError(
+            f"TRT KV view exceeds its CUDA allocation: offset={offset}, view_bytes={cache.numel() * cache.element_size()}, allocation_bytes={size}"
+        )
     result, handle = runtime.cudaIpcGetMemHandle(int(base))
     if int(result) != 0:
         raise RuntimeError(f"Cannot export TRT KV allocation: {result}")
@@ -265,6 +270,23 @@ class GPUService:
         from ..xavier.transport import gpu_pool_options
 
         options = gpu_pool_options(self.client.config["host"], os.environ)
+        from ..xavier.parallel import ParallelKV
+
+        self.parallel = getattr(self.client, "parallel", ParallelKV())
+        self.shard = 0
+        if self.parallel.size > 1:
+            from .connector import _local_rank
+
+            self.shard = _local_rank()
+        self.rank = self.parallel.replica_rank(self.client.config["rank"], self.shard)
+        self.coverage = None
+        if self.parallel.size > 1:
+            model = self.client.global_contract
+            stage = self.shard // self.parallel.tp
+            layers = model.num_layers // self.parallel.pp
+            _, self.coverage = self.parallel.fragment(
+                model, self.shard, range(stage * layers, (stage + 1) * layers)
+            )
         torch.cuda.synchronize(self.cache.device)
         descriptor = export_pool(self.cache)
         page_bytes = self.cache[0].numel() * self.cache.element_size()
@@ -280,12 +302,17 @@ class GPUService:
             auto_recover=False,
         )
         await self.pool.start()
-        rank = self.client.config["rank"]
+        rank = self.rank
         actor_class = TRTGPUActor
         if self.client.config.get("heterogeneous"):
             from .cross_engine import TRTCrossEngineGPUActor
 
             actor_class = TRTCrossEngineGPUActor
+        extra = (
+            {"namespace": self.client.namespace}
+            if self.client.config.get("heterogeneous") and self.parallel.size > 1
+            else {}
+        )
         self.actor = await xo.create_actor(
             actor_class,
             descriptor,
@@ -296,18 +323,43 @@ class GPUService:
             allocate_strategy=ProcessIndex(1),
             address=self.pool.external_address,
             uid=f"{actor_class.default_uid()}-{rank}",
+            **extra,
         )
-        await (await self.client.directory()).register_peer(rank, self.actor.address)
+        directory = await self.client.directory()
+        if self.parallel.size > 1:
+            await directory.register_parallel_peer(
+                self.client.config["rank"],
+                self.shard,
+                (self.parallel.tp, self.parallel.pp),
+                self.coverage,
+                self.actor.address,
+            )
+        else:
+            await directory.register_peer(rank, self.actor.address)
 
     def submit(self, method, *args):
         if self._closing:
             raise RuntimeError("TRT Xavier GPU transfer is shutting down")
+        if getattr(getattr(self, "parallel", None), "size", 1) > 1 and method in {
+            "load",
+            "publish",
+            "finalize",
+            "abort",
+        }:
+            args = (self.parallel.room(args[0], self.shard), *args[1:])
         future = self.client.submit(getattr(self.actor, method)(*args))
         self._loads.add(future)
         future.add_done_callback(self._loads.discard)
         return future
 
     def rpc(self, method, *args):
+        if getattr(getattr(self, "parallel", None), "size", 1) > 1 and method in {
+            "load",
+            "publish",
+            "finalize",
+            "abort",
+        }:
+            args = (self.parallel.room(args[0], self.shard), *args[1:])
         return self.client.call(getattr(self.actor, method)(*args))
 
     def close(self):
@@ -324,7 +376,8 @@ class GPUService:
                 if self.actor is not None:
                     try:
                         await (await self.client.directory()).unregister_peer(
-                            self.client.config["rank"], self.actor.address
+                            getattr(self, "rank", self.client.config["rank"]),
+                            self.actor.address,
                         )
                     finally:
                         await xo.destroy_actor(self.actor)

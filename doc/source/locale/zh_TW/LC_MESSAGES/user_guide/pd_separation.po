@@ -19,6 +19,24 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Generated-By: Babel 2.17.0\n"
 
+
+#: ../../source/user_guide/pd_separation.rst
+msgid ""
+"With ``tensorrt-llm>=1.4.0rc3,<1.5``, ordinary sharing and Xavier P/D "
+"support TP>1 and PP>1. Each rank handles its local KV heads and layers; "
+"publication and completion require every rank. KV heads and TP must divide "
+"one another. Set ``n_gpu`` to TP times PP. Prompts must fit in "
+"``max_num_tokens`` because chunked prefill is disabled."
+msgstr ""
+"使用 ``tensorrt-llm>=1.4.0rc3,<1.5`` 時，一般共享與 Xavier P/D 支援 TP>1 及 PP>1。各 rank "
+"處理本機 KV head 與層，發佈及完成均需等待所有 rank。KV head 數與 TP 必須能互相整除。``n_gpu`` 設為 TP 乘 "
+"PP。因停用分塊 prefill，提示長度必須不超過 ``max_num_tokens``。"
+
+#: ../../source/user_guide/pd_separation.rst
+msgid "SGLang >= ``0.5.23``: TP>1, PP>1; DP=CP=1."
+msgstr "SGLang >= ``0.5.23``: TP>1, PP>1; DP=CP=1."
+
+
 #: source/user_guide/pd_separation.rst:231
 msgid "The 1.3 P/D adapters are experimental and have not been GPU-validated. Native NIXL requires the same TensorRT-LLM runtime version on both roles. Versions exposing native request priority pass it to both prefill and decode; 1.2.1 rejects an explicitly supplied ``priority``, including ``0``. See :doc:`client_api` for the priority scale and errors."
 msgstr "1.3 P/D 適配屬於實驗性功能，尚未經過 GPU 驗證。原生 NIXL 要求兩端使用相同的 TensorRT-LLM 執行階段版本。提供原生請求優先順序的版本會將其傳給 prefill 和 decode；1.2.1 拒絕明確傳入的 ``priority``，包括 ``0``。優先順序範圍和錯誤說明請參閱 :doc:`client_api`。"
@@ -616,9 +634,25 @@ msgstr "異質引擎 P/D"
 msgid "TRT-LLM"
 msgstr "TRT-LLM"
 
-#: source/user_guide/pd_separation.rst:229
-msgid "Use the same ``replica_config`` with ``model_engine=\"TRT-LLM\"``, ``model_name=\"qwen3\"``, ``model_size_in_billions=\"0_6\"``, ``model_format=\"pytorch\"`` and ``quantization=\"none\"`` through the Python clients, REST API or CLI. Both roles require Linux/CUDA, TensorRT-LLM ``1.2.1`` or ``>=1.3.0rc24,<1.4``, BF16 dense Qwen3 weights and KV, one worker and one GPU per replica (TP=PP=CP=1). Chunked prefill and overlap scheduling must remain disabled. Native NIXL with different engines, quantization, multimodal input, LoRA, speculative decoding and ``cache_salt`` are unsupported."
-msgstr "透過 Python 用戶端、REST API 或 CLI 使用相同的 ``replica_config``，並設定 ``model_engine=\"TRT-LLM\"``、``model_name=\"qwen3\"``、``model_size_in_billions=\"0_6\"``、``model_format=\"pytorch\"`` 和 ``quantization=\"none\"``。兩個角色皆要求 Linux/CUDA、TensorRT-LLM ``1.2.1`` 或 ``>=1.3.0rc24,<1.4``、BF16 稠密 Qwen3 權重與 KV，每個副本一個 worker 和一張 GPU（TP=PP=CP=1）。必須停用分塊 prefill 和重疊排程。不支援不同引擎間的 Native NIXL、量化、多模態輸入、LoRA、推測解碼和 ``cache_salt``。"
+#: ../../source/user_guide/pd_separation.rst
+msgid ""
+"Use the same ``replica_config`` with ``model_engine=\"TRT-LLM\"``, "
+"``model_name=\"qwen3\"``, ``model_size_in_billions=\"0_6\"``, "
+"``model_format=\"pytorch\"`` and ``quantization=\"none\"`` through the "
+"Python clients, REST API or CLI. Native NIXL requires Linux/CUDA, TensorRT-"
+"LLM ``1.2.1`` or ``>=1.3.0rc24,<1.4``, BF16 dense Qwen3 weights and KV, one "
+"worker and one GPU per replica (TP=PP=CP=1). Chunked prefill and overlap "
+"scheduling must remain disabled. Native NIXL with different engines, "
+"quantization, multimodal input, LoRA, speculative decoding and "
+"``cache_salt`` are unsupported."
+msgstr ""
+"透過 Python 用戶端、REST API 或 CLI 使用相同的 ``replica_config``，並設定 "
+"``model_engine=\"TRT-"
+"LLM\"``、``model_name=\"qwen3\"``、``model_size_in_billions=\"0_6\"``、``model_format=\"pytorch\"``"
+" 和 ``quantization=\"none\"``。Native NIXL: 兩個角色皆要求 Linux/CUDA、TensorRT-LLM "
+"``1.2.1`` 或 ``>=1.3.0rc24,<1.4``、BF16 稠密 Qwen3 權重與 KV，每個副本一個 worker 和一張 "
+"GPU（TP=PP=CP=1）。必須停用分塊 prefill 和重疊排程。不支援不同引擎間的 Native "
+"NIXL、量化、多模態輸入、LoRA、推測解碼和 ``cache_salt``。"
 
 #: ../../source/user_guide/pd_separation.rst:243
 msgid ""
