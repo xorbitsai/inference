@@ -17,6 +17,7 @@ import importlib.util
 import os
 import sys
 import venv
+from importlib import metadata
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -25,12 +26,13 @@ import pytest
 from .... import constants
 from ...._model_catalog import read_model_records
 from ....core.worker import WorkerActor
+from ...cache_manager import CacheManager
 from ...utils import (
     ModelArtifactSource,
     get_engine_params_by_name,
     get_engine_params_by_name_with_virtual_env,
 )
-from .. import BUILTIN_AUDIO_MODELS, load_model_family_from_json
+from .. import BUILTIN_AUDIO_MODELS, confucius4_r2t2, load_model_family_from_json
 from ..confucius4_r2t2_cache import GGUF_MODEL, PROCESSOR_REPO, R2T2GGUFCacheManager
 from ..core import create_audio_model_instance, get_audio_cache_manager, match_audio
 
@@ -57,6 +59,32 @@ def test_gguf_discovery_distinguishes_manual_and_installable_dependencies(monkey
     assert engines["llama.cpp"][0]["virtualenv_required"]
 
 
+@pytest.mark.parametrize(
+    "package, installed, required",
+    [
+        ("transformers", "5.5.0", "transformers==4.57.6"),
+        ("qwen-asr", "0.0.5", "qwen-asr==0.0.6"),
+    ],
+)
+def test_gguf_discovery_checks_shared_versions(
+    monkeypatch, package, installed, required
+):
+    versions = {"qwen-asr": "0.0.6", "transformers": "4.57.6"}
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
+    monkeypatch.setattr(metadata, "version", versions.__getitem__)
+    assert isinstance(get_engine_params_by_name("audio", GGUF_MODEL)["llama.cpp"], list)
+    versions[package] = installed
+    reason = get_engine_params_by_name("audio", GGUF_MODEL, enable_virtual_env=False)[
+        "llama.cpp"
+    ]
+    assert required in reason and installed in reason
+    managed = get_engine_params_by_name_with_virtual_env(
+        "audio", GGUF_MODEL, enable_virtual_env=True
+    )["llama.cpp"][0]
+    assert managed["virtualenv_required"]
+    assert required in managed["virtualenv_reason"]
+
+
 @pytest.mark.parametrize("managed", [False, True])
 def test_gguf_rejects_broken_extension_before_cache(tmp_path, monkeypatch, managed):
     cache = Mock()
@@ -78,10 +106,14 @@ def test_gguf_rejects_broken_extension_before_cache(tmp_path, monkeypatch, manag
 
 
 @pytest.mark.parametrize(
+    "model_name, cache_class",
+    [(GGUF_MODEL, R2T2GGUFCacheManager), ("Confucius4-R2T2", CacheManager)],
+)
+@pytest.mark.parametrize(
     "managed, default", [(False, True), (True, False), (None, True), (None, False)]
 )
-def test_gguf_checks_python_dependencies_in_selected_environment(
-    tmp_path, monkeypatch, managed, default
+def test_r2t2_checks_python_dependencies_in_selected_environment(
+    tmp_path, monkeypatch, model_name, cache_class, managed, default
 ):
     target = tmp_path / "model"
     venv.EnvBuilder(with_pip=False).create(target)
@@ -94,29 +126,46 @@ def test_gguf_checks_python_dependencies_in_selected_environment(
         "Qwen3ASRNative = object\n"
         "ctypes.CDLL = lambda path: SimpleNamespace(mtmd_helper_log_set=None)\n"
     )
-    for name in ("torch", "transformers", "numpy"):
+    for name in ("torch", "numpy", "vllm"):
         (tmp_path / f"{name}.py").touch()
+    monkeypatch.setattr(confucius4_r2t2, "has_cuda_device", lambda: True)
     monkeypatch.setitem(sys.modules, "qwen3asr_native", None)
     monkeypatch.setattr(constants, "XINFERENCE_ENABLE_VIRTUAL_ENV", default)
     cache = Mock(return_value="/weights")
-    monkeypatch.setattr(R2T2GGUFCacheManager, "cache", cache)
+    monkeypatch.setattr(cache_class, "cache", cache)
 
     def launch():
         create_audio_model_instance(
             "uid",
-            GGUF_MODEL,
+            model_name,
             enable_virtual_env=managed,
             _xinference_model_python_executable=str(python),
             _xinference_model_env={"PYTHONPATH": str(tmp_path)},
         )
 
+    def install(name, version):
+        (tmp_path / f"{name}.py").touch()
+        dist = tmp_path / f"{name}-{version}.dist-info"
+        dist.mkdir()
+        (dist / "METADATA").write_text(f"Name: {name}\nVersion: {version}\n")
+        return dist
+
+    incompatible = install("transformers", "5.5.0")
     if not (default if managed is None else managed):
         with pytest.raises(ValueError, match="qwen_asr") as exc:
             launch()
         assert str(python) in str(exc.value)
         assert "qwen3asr_native" not in str(exc.value)
         cache.assert_not_called()
-        (tmp_path / "qwen_asr.py").touch()
+        install("qwen_asr", "0.0.6")
+        with pytest.raises(ValueError, match="transformers==4.57.6") as exc:
+            launch()
+        assert str(python) in str(exc.value)
+        assert "5.5.0" in str(exc.value)
+        assert "qwen3asr_native" not in str(exc.value)
+        cache.assert_not_called()
+        incompatible.rename(tmp_path / "old-transformers")
+        install("transformers", "4.57.6")
     launch()
     cache.assert_called_once()
 

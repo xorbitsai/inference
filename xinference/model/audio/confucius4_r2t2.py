@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import platform
@@ -144,6 +145,11 @@ class _R2T2AudioModel(AudioEngineModel):
     realtime_max_sessions = 2
     engine: str
     model_format: str
+    required_libs: Tuple[str, ...] = ("qwen_asr", "transformers", "torch", "numpy")
+    # Qwen-ASR 0.0.6 pins the Transformers backend it imports.
+    _required_versions = {"qwen-asr": "0.0.6", "transformers": "4.57.6"}
+    _native_probe = ""
+    _native_hint = ""
 
     def __init__(
         self, model_uid: str, model_path: str, model_spec: AudioModelFamilyV2, **kwargs
@@ -173,6 +179,111 @@ class _R2T2AudioModel(AudioEngineModel):
             and model_family.model_format == cls.model_format
             and (model_family.engine or "").lower() == cls.engine.lower()
         )
+
+    @classmethod
+    def _version_error(
+        cls, versions: Optional[Mapping[str, str]] = None
+    ) -> Optional[str]:
+        from importlib import metadata
+
+        from packaging.specifiers import SpecifierSet
+        from packaging.version import InvalidVersion
+
+        for name, required in cls._required_versions.items():
+            try:
+                installed = (
+                    metadata.version(name) if versions is None else versions[name]
+                )
+                if installed in SpecifierSet(f"=={required}"):
+                    continue
+            except (metadata.PackageNotFoundError, KeyError):
+                installed = "unknown version"
+            except InvalidVersion:
+                pass
+            return (
+                f"Confucius4-R2T2 requires {name}=={required}, "
+                f"found {installed}. Enable the model virtual environment."
+            )
+        return None
+
+    @classmethod
+    def check_lib(cls) -> Union[bool, Tuple[bool, str]]:
+        available = super().check_lib()
+        if available is not True:
+            return available
+        error = cls._version_error()
+        return (False, error) if error else True
+
+    @classmethod
+    def check_launch(
+        cls,
+        enable_virtual_env: bool,
+        python_executable: Optional[str],
+        model_env: Optional[Mapping[str, str]],
+    ) -> None:
+        # Managed environments install Python packages after caching. Only
+        # llama.cpp needs a manually built extension in the target interpreter.
+        if enable_virtual_env and not cls._native_probe:
+            return
+        if python_executable is not None and model_env is None:
+            from ...core.utils import build_subpool_envs_for_python
+
+            model_env = build_subpool_envs_for_python({}, python_executable)
+        python = python_executable or sys.executable
+        probe = cls._native_probe
+        if not enable_virtual_env:
+            probe += """
+import json
+import sys
+from importlib import metadata
+from importlib.util import find_spec
+
+libraries, distributions = json.load(sys.stdin)
+missing = next((lib for lib in libraries if find_spec(lib) is None), None)
+versions = {}
+for dist in distributions:
+    try:
+        versions[dist] = metadata.version(dist)
+    except metadata.PackageNotFoundError:
+        pass
+print(json.dumps([missing, versions]))
+"""
+        try:
+            result = subprocess.run(
+                [python, "-c", probe],
+                input=json.dumps([cls.required_libs, list(cls._required_versions)]),
+                env={**os.environ, **(model_env or {})},
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if enable_virtual_env:
+                return
+            missing, versions = json.loads(result.stdout.splitlines()[-1])
+        except subprocess.CalledProcessError as exc:
+            reason = (
+                exc.stderr.strip().rpartition("\n")[2] or f"exit code {exc.returncode}"
+            )
+            if cls._native_probe:
+                raise ValueError(
+                    f"Cannot load qwen3asr_native in {python!r}: {reason}. {cls._native_hint}"
+                ) from exc
+            raise ValueError(
+                f"Cannot check {cls.engine} dependencies in {python!r}: {reason}"
+            ) from exc
+        except (OSError, subprocess.SubprocessError, ValueError, IndexError) as exc:
+            raise ValueError(
+                f"Cannot check {cls.engine} dependencies in {python!r}: {exc}"
+            ) from exc
+        if missing:
+            raise ValueError(
+                f"Library '{missing}' is not installed in {python!r}. "
+                f"Install {missing.replace('_', '-')} or enable the model virtual environment."
+            )
+        error = cls._version_error(versions)
+        if error:
+            raise ValueError(f"Cannot launch with {python!r}. {error}")
 
     def get_realtime_capabilities(self) -> Dict[str, Any]:
         if self._model is None:
@@ -224,7 +335,7 @@ class _R2T2AudioModel(AudioEngineModel):
 class VLLMR2T2AudioModel(_R2T2AudioModel):
     engine = "vLLM"
     model_format = "pytorch"
-    required_libs = ("qwen_asr", "vllm")
+    required_libs = (*_R2T2AudioModel.required_libs, "vllm")
 
     @classmethod
     def check_host(cls) -> Union[bool, Tuple[bool, str]]:
@@ -264,7 +375,13 @@ class VLLMR2T2AudioModel(_R2T2AudioModel):
 class LlamaR2T2AudioModel(_R2T2AudioModel):
     engine = "llama.cpp"
     model_format = "ggufv2"
-    required_libs = ("qwen_asr", "transformers", "torch", "numpy")
+    _native_probe = """
+import ctypes
+import qwen3asr_native
+from qwen3asr_native import Qwen3ASRNative
+
+ctypes.CDLL(qwen3asr_native.__file__).mtmd_helper_log_set
+"""
     _native_hint = (
         "Build qwen3asr_native in xinference/thirdparty/confucius4_r2t2 for the "
         "model's Python ABI and CUDA runtime, then add the build's native/ "
@@ -279,63 +396,6 @@ class LlamaR2T2AudioModel(_R2T2AudioModel):
         if find_spec("qwen3asr_native") is None:
             return False, cls._native_hint
         return True
-
-    @classmethod
-    def check_launch(
-        cls,
-        enable_virtual_env: bool,
-        python_executable: Optional[str],
-        model_env: Optional[Mapping[str, str]],
-    ) -> None:
-        # The selected interpreter may differ from the worker, including in a
-        # managed environment. Test dynamic linking without loading it here.
-        if python_executable is not None and model_env is None:
-            from ...core.utils import build_subpool_envs_for_python
-
-            model_env = build_subpool_envs_for_python({}, python_executable)
-        python = python_executable or sys.executable
-        # Managed environments install Python packages after the download.
-        # The native extension must already work in either environment.
-        libraries = () if enable_virtual_env else cls.required_libs
-        probe = """
-import ctypes
-import sys
-from importlib.util import find_spec
-
-import qwen3asr_native
-from qwen3asr_native import Qwen3ASRNative
-
-ctypes.CDLL(qwen3asr_native.__file__).mtmd_helper_log_set
-for name in sys.argv[1:]:
-    if find_spec(name) is None:
-        print(name)
-"""
-        try:
-            result = subprocess.run(
-                [python, "-c", probe, *libraries],
-                env={**os.environ, **(model_env or {})},
-                capture_output=True,
-                text=True,
-                timeout=10,
-            )
-        except (OSError, subprocess.SubprocessError) as exc:
-            raise ValueError(
-                f"Cannot check qwen3asr_native in {python!r}: {exc}"
-            ) from exc
-        if result.returncode:
-            reason = (
-                result.stderr.strip().rpartition("\n")[2]
-                or f"exit code {result.returncode}"
-            )
-            raise ValueError(
-                f"Cannot load qwen3asr_native in {python!r}: {reason}. {cls._native_hint}"
-            )
-        for name in result.stdout.splitlines():
-            if name in libraries:
-                raise ValueError(
-                    f"Library '{name}' is not installed in {python!r}. "
-                    f"Install {name.replace('_', '-')} or enable the model virtual environment."
-                )
 
     def load(self):
         from ...thirdparty.confucius4_r2t2.llama import R2T2LlamaASRModel
