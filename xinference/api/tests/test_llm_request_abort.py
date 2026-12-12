@@ -2008,6 +2008,8 @@ async def test_late_sse_disconnect_does_not_abort_replacement(
         (b'{"block_duration": "30"}', 400, None),
         (b'{"block_duration": null}', 400, None),
         (b'{"block_duration": [30]}', 400, None),
+        (b'{"block_duration": true}', 400, None),
+        (b'{"block_duration": false}', 400, None),
     ],
 )
 async def test_abort_route_body_is_optional(body, status, block_duration):
@@ -2045,3 +2047,18 @@ async def test_abort_route_body_is_optional(body, status, block_duration):
         for task in blocks:
             task.cancel()
         await asyncio.gather(*blocks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_abort_route_rejects_json_decoder_recursion():
+    api = _new_api()
+    api._get_supervisor_ref = AsyncMock()
+    request = AsyncMock(spec=restful_api.Request)
+    request.json.side_effect = RecursionError
+    request.body.return_value = b"[[]]"
+
+    with pytest.raises(HTTPException) as caught:
+        await api.abort_request(request, "m", "r")
+    assert caught.value.status_code == 400
+    assert caught.value.detail == "Request body must be valid JSON"
+    api._get_supervisor_ref.assert_not_awaited()
