@@ -17,6 +17,7 @@
 import base64
 import copy
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -24,11 +25,15 @@ from ....core.exceptions import InvalidModelRequestError
 from ....core.utils import merge_virtual_env_packages
 from ....core.virtual_env_manager import get_engine_virtualenv_packages
 from ...llm.media import media_workspace
-from ...utils import generate_model_file_names_with_quantization_parts
+from ...utils import (
+    generate_model_file_names_with_quantization_parts,
+    virtualenv_discovery_var,
+)
 from .. import generate_engine_config_by_model_name
 from ..cache_manager import EmbeddingCacheManager
 from ..core import create_embedding_model_instance
 from ..embed_family import BUILTIN_EMBEDDING_MODELS, EMBEDDING_ENGINES, match_embedding
+from ..sentence_transformers.core import SentenceTransformerEmbeddingModel
 from ..wemm_gguf import WeMMOmniGGUFEmbeddingModel
 from ..wemm_omni import normalize_wemm_omni_inputs
 
@@ -139,6 +144,68 @@ def test_virtualenv_rejects_wrong_engine_for_format():
             model_path="/tmp/wemm",
             enable_virtual_env=True,
         )
+
+
+@pytest.mark.parametrize(
+    "model_format,quantization", [("pytorch", "none"), ("fp8", "fp8")]
+)
+@pytest.mark.parametrize("enable_virtual_env", [True, False])
+@pytest.mark.parametrize("enclosing_context", [False, True], ids=["global", "scoped"])
+def test_launch_virtualenv_override_controls_wemm_version_check(
+    tmp_path,
+    monkeypatch,
+    model_format,
+    quantization,
+    enable_virtual_env,
+    enclosing_context,
+):
+    name = "WeMM-Embedding-Omni-5B"
+    global_virtualenv = not enable_virtual_env
+    monkeypatch.setattr(
+        "xinference.constants.XINFERENCE_ENABLE_VIRTUAL_ENV", global_virtualenv
+    )
+    monkeypatch.setattr(
+        "xinference.model.embedding.sentence_transformers.adapters.wemm_omni.version",
+        lambda package: {"transformers": "5.5.0", "sentence-transformers": "5.7.0"}[
+            package
+        ],
+    )
+    engines = {}
+    generate_engine_config_by_model_name(BUILTIN_EMBEDDING_MODELS[name][0], engines)
+    # With venv disabled at registration, launch must use the engine marker
+    # even though this worker cannot run the model with its host Transformers.
+    assert ("sentence_transformers" in engines[name]) is global_virtualenv
+    monkeypatch.setitem(EMBEDDING_ENGINES, name, engines[name])
+    cache = Mock(side_effect=AssertionError("incompatible host must not cache weights"))
+    monkeypatch.setattr(EmbeddingCacheManager, "cache", cache)
+
+    launch_args = dict(
+        model_uid="wemm",
+        model_name=name,
+        model_engine=None,
+        model_format=model_format,
+        quantization=quantization,
+        download_hub="huggingface",
+        enable_virtual_env=enable_virtual_env,
+    )
+    outer_flag = global_virtualenv if enclosing_context else None
+    token = virtualenv_discovery_var.set(outer_flag)
+    try:
+        if enable_virtual_env:
+            model = create_embedding_model_instance(
+                **launch_args, model_path=str(tmp_path)
+            )
+            assert isinstance(model, SentenceTransformerEmbeddingModel)
+            assert model.model_family.model_specs[0].model_format == model_format
+        else:
+            with pytest.raises(
+                ValueError, match=r"requires transformers==5\.11\.0, current: 5\.5\.0"
+            ):
+                create_embedding_model_instance(**launch_args)
+        assert virtualenv_discovery_var.get() is outer_flag
+        cache.assert_not_called()
+    finally:
+        virtualenv_discovery_var.reset(token)
 
 
 def _data(mime, value):

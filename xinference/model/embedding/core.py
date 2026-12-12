@@ -50,7 +50,7 @@ from ...utils import make_hashable
 from ..batch import BatchRequestError
 from ..core import VirtualEnvSettings
 from ..llm.context_length import ContextLengthExceeded
-from ..utils import ModelInstanceInfoMixin
+from ..utils import ModelInstanceInfoMixin, virtualenv_discovery_var
 from .embed_family import get_default_embedding_engine, match_embedding
 
 logger = logging.getLogger(__name__)
@@ -836,13 +836,20 @@ def create_embedding_model_instance(
             model_format,
             quantization,
         )
-    if (
-        is_wemm_omni
-        and embedding_cls.match_json(model_family, spec, spec.quantization) is not True
-    ):
-        raise ValueError(
-            f"Model {model_name} cannot be run on engine {model_engine} with format {spec.model_format}."
-        )
+    if is_wemm_omni:
+        token = virtualenv_discovery_var.set(bool(enable_virtual_env))
+        try:
+            matched = embedding_cls.match_json(model_family, spec, spec.quantization)
+        finally:
+            virtualenv_discovery_var.reset(token)
+        if matched is not True:
+            message = (
+                f"Model {model_name} cannot be run on engine {model_engine} "
+                f"with format {spec.model_format}."
+            )
+            if isinstance(matched, tuple):
+                message += f" {matched[1]}"
+            raise ValueError(message)
     # Cache only after the engine is accepted: an invalid engine must not
     # download the model before it is rejected.
     if model_path is None:
