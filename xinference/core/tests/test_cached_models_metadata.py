@@ -1263,3 +1263,117 @@ async def test_unregister_restored_image_with_current_catalog(
     finally:
         image.unregister_image(name, raise_error=False)
         image.IMAGE_MODEL_DESCRIPTIONS.pop(name, None)
+
+
+@pytest.fixture
+def legacy_depth_cache(custom_controlnet_api, monkeypatch, tmp_path):
+    import huggingface_hub
+    from huggingface_hub import constants as hub_constants
+    from huggingface_hub.file_download import repo_folder_name
+
+    from ...model.cache_manager import CacheManager
+    from ...model.image import unregister_image
+    from ...model.image.cache_manager import ImageCacheManager
+    from ...model.image.core import match_diffusion
+
+    client, _, spec = custom_controlnet_api
+    sdxl = match_diffusion("stable-diffusion-xl-base-1.0", "huggingface")
+    depth = next(cn for cn in sdxl.controlnet if cn.model_name == "depth")
+    cache = ImageCacheManager(depth)
+    hub_dir = tmp_path / "hub"
+    repo_dir = repo_folder_name(repo_id=depth.model_id, repo_type="model")
+    snapshot = hub_dir / repo_dir / "snapshots" / depth.model_revision
+    snapshot.mkdir(parents=True)
+    (snapshot / "checkpoint").write_text("built-in", encoding="utf-8")
+    monkeypatch.setattr(CacheManager, "is_initialized", False)
+    monkeypatch.setattr(hub_constants, "HF_HUB_CACHE", str(hub_dir))
+    monkeypatch.setattr(
+        huggingface_hub,
+        "snapshot_download",
+        partial(huggingface_hub.snapshot_download, local_files_only=True),
+    )
+    try:
+        yield client, spec, sdxl.model_name, cache, snapshot
+    finally:
+        unregister_image("depth", raise_error=False)
+
+
+async def register_legacy_depth(client, spec, sdxl_name, monkeypatch):
+    from ...model.image import BUILTIN_IMAGE_MODELS
+
+    with monkeypatch.context() as earlier:
+        earlier.delitem(BUILTIN_IMAGE_MODELS, sdxl_name)
+        response = await client.post(
+            "/v1/model_registrations/image",
+            json={"model": spec.json(), "persist": True},
+        )
+        assert response.status_code == 200, response.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("nested", [False, True], ids=["image", "nested-controlnet"])
+async def test_unregister_legacy_depth_removes_custom_cache_link(
+    legacy_depth_cache, monkeypatch, tmp_path, nested
+):
+    client, parent, sdxl_name, depth_cache, _ = legacy_depth_cache
+    cache_dir = Path(depth_cache.get_cache_dir())
+    source = tmp_path / "local-depth"
+    if nested:
+        source = (
+            tmp_path / "hub" / "models--example--custom-depth" / "snapshots" / "old"
+        )
+    source.mkdir(parents=True)
+    weights = source / "checkpoint"
+    weights.write_text("custom", encoding="utf-8")
+    spec = image_registration("depth").copy(update={"model_uri": source.as_uri()})
+    if nested:
+        parent.controlnet = [spec.copy(update={"model_family": "controlnet"})]
+        spec = parent
+
+    async with client:
+        await register_legacy_depth(client, spec, sdxl_name, monkeypatch)
+        definition = tmp_path / "models" / "v2" / "image" / f"{spec.model_name}.json"
+        assert definition.is_file()
+        make_cache_link(cache_dir, source)
+        assert Path(depth_cache.cache_for_controlnet_launch()).samefile(source)
+
+        deleted = await client.delete(
+            f"/v1/model_registrations/image/{spec.model_name}"
+        )
+        assert deleted.status_code == 200, deleted.text
+        assert not definition.exists()
+        link_remains = os.path.lexists(cache_dir)
+        selected = Path(depth_cache.cache_for_controlnet_launch()) / "checkpoint"
+
+    assert weights.read_text(encoding="utf-8") == "custom"
+    assert (link_remains, selected.read_text(encoding="utf-8")) == (False, "built-in")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", ["directory", "hub-link", "relocated-snapshot"])
+async def test_unregister_legacy_depth_preserves_builtin_checkpoint(
+    legacy_depth_cache, monkeypatch, tmp_path, layout
+):
+    client, _, sdxl_name, depth_cache, snapshot = legacy_depth_cache
+    cache_dir = Path(depth_cache.get_cache_dir())
+    # The registration's local URI can itself point to the built-in snapshot.
+    target = snapshot
+    if layout == "relocated-snapshot":
+        target = tmp_path / "snapshot-storage"
+        snapshot.rename(target)
+        make_cache_link(snapshot, target)
+    spec = image_registration("depth").copy(update={"model_uri": target.as_uri()})
+
+    async with client:
+        await register_legacy_depth(client, spec, sdxl_name, monkeypatch)
+        if layout == "directory":
+            assert Path(depth_cache.cache_for_controlnet_launch()) == cache_dir
+        else:
+            make_cache_link(cache_dir, target)
+        checkpoint = cache_dir / "checkpoint"
+        deleted = await client.delete("/v1/model_registrations/image/depth")
+        assert deleted.status_code == 200, deleted.text
+
+    assert checkpoint.read_text(encoding="utf-8") == "built-in"
+    if layout != "directory":
+        assert cache_dir.samefile(snapshot)
