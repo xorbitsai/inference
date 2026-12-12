@@ -40,6 +40,7 @@ if TYPE_CHECKING:
 
 _LOOPBACK = "127.0.0.1"
 _PROFILE_DIR_ENV = "XINFERENCE_STRATA_PROFILE_DIR"
+_READ_TIMEOUT = 600
 _GPU_MASKS = {
     "cuda": "CUDA_VISIBLE_DEVICES",
     "hip": "HIP_VISIBLE_DEVICES",
@@ -139,6 +140,8 @@ def _check_profile_devices(profile: dict) -> None:
 class StrataChatModel(LLM):
     """Own one Strata server and relay Chat Completions to it on loopback."""
 
+    # Forward requests concurrently so Strata can schedule its own batch slots.
+    allow_batch = True
     supports_tool_controls = True
     supports_request_priority_fallback = False
 
@@ -337,7 +340,9 @@ class StrataChatModel(LLM):
         url, key = self._url, self._api_key
         if url is None or key is None:
             raise RuntimeError("Strata is not running")
-        timeout = aiohttp.ClientTimeout(total=None, sock_connect=5)
+        timeout = aiohttp.ClientTimeout(
+            total=None, sock_connect=5, sock_read=_READ_TIMEOUT
+        )
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.post(
                 f"{url}/v1/chat/completions",

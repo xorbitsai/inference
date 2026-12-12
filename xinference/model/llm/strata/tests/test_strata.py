@@ -17,11 +17,14 @@ import os
 import shlex
 import sys
 
+import aiohttp
 import pytest
 import requests
 
 from .....client import Client
+from .....core.utils import build_replica_model_uid
 from ...llm_family import CustomLLMFamilyV2
+from .. import core as strata_core
 from ..core import StrataChatModel, _check_profile_devices, resolve_strata_profile
 
 pytestmark = pytest.mark.skipif(
@@ -105,6 +108,11 @@ class Handler(BaseHTTPRequestHandler):
             ):
                 chunk = dict(completion, object="chat.completion.chunk", choices=choices, usage=final_usage)
                 self.wfile.write(b"data: " + json.dumps(chunk).encode() + b"\n\n")
+                self.wfile.flush()
+                if prompt == "hold stream" and choices and choices[0]["delta"].get("content"):
+                    release = args.profile.with_name("release-stream")
+                    while not release.exists():
+                        time.sleep(0.02)
             self.wfile.write(b"data: [DONE]\n\n")
         else:
             self.respond(200, dict(completion, object="chat.completion", usage=usage, choices=[
@@ -184,6 +192,80 @@ def test_failed_strata_start_reaps_process(
     assert model._process is None
     assert model._url is None
     model.stop()
+
+
+@pytest.mark.asyncio
+async def test_strata_times_out_when_stream_stops_sending(
+    strata_environment, monkeypatch
+):
+    profile, _ = strata_environment
+    monkeypatch.setattr(strata_core, "_READ_TIMEOUT", 0.5)
+    family = CustomLLMFamilyV2.parse_raw(json.dumps(_REGISTRATION))
+    replica_uid = build_replica_model_uid("strata-test-uid", 0)
+    model = StrataChatModel(replica_uid, family, str(profile), {})
+    model.load()
+    try:
+        stream = await model.async_chat(
+            [{"role": "user", "content": "hold stream"}], {"stream": True}
+        )
+        first_chunk = await anext(stream)
+        assert first_chunk["choices"][0]["delta"]["content"] == "hold stream"
+        with pytest.raises(aiohttp.ServerTimeoutError):
+            await anext(stream)
+    finally:
+        model.stop()
+
+
+def test_strata_rest_forwards_concurrent_streams(strata_environment, request):
+    profile, _ = strata_environment
+    endpoint, _ = request.getfixturevalue("setup_real_actor_pool")
+    client = Client(endpoint)
+    model_name = _REGISTRATION["model_name"]
+    client.register_model("LLM", json.dumps(_REGISTRATION), persist=False)
+    try:
+        uid = client.launch_model(
+            model_name=model_name,
+            model_uid="strata-test-uid",
+            model_engine="Strata",
+            n_gpu=None,
+        )
+        url = f"{endpoint}/v1/chat/completions"
+        body = {"model": uid, "stream": True}
+        try:
+            with requests.post(
+                url,
+                json={**body, "messages": [{"role": "user", "content": "hold stream"}]},
+                stream=True,
+                timeout=10,
+            ) as first:
+                first.raise_for_status()
+                lines = first.iter_lines(chunk_size=1)
+                try:
+                    assert b"hold stream" in next(lines)
+                    second = requests.post(
+                        url,
+                        json={
+                            **body,
+                            "messages": [{"role": "user", "content": "fast"}],
+                        },
+                        timeout=10,
+                    )
+                    second.raise_for_status()
+                    second_lines = [
+                        line
+                        for line in second.iter_lines()
+                        if line.startswith(b"data: ")
+                    ]
+                    second_chunk = json.loads(second_lines[0][6:])
+                    assert second_chunk["choices"][0]["delta"]["content"] == "fast"
+                    assert second_lines[-1] == b"data: [DONE]"
+                finally:
+                    profile.with_name("release-stream").touch()
+                assert b"data: [DONE]" in list(lines)
+        finally:
+            client.terminate_model(uid)
+    finally:
+        client.unregister_model("LLM", model_name)
 
 
 @pytest.mark.parametrize("builtin", [False, True], ids=["custom", "qwen4"])
