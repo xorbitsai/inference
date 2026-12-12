@@ -52,6 +52,7 @@ from xoscar.utils import get_next_port
 
 from ....cache_isolation import redact_cache_salt, validate_cache_salt
 from ....constants import XINFERENCE_MAX_TOKENS, XINFERENCE_TRUST_REMOTE_CODE
+from ....core.exceptions import InvalidModelRequestError
 from ....core.lifecycle import finish_before_cancelling
 from ....core.replica_load import EngineLoad
 from ....device_utils import is_npu_available, is_vacc_available
@@ -642,14 +643,18 @@ class VLLMModel(WeightCachedModel, LLM):
     support_split_gguf = False
     supports_tool_controls = True
 
+    def _model_family_name(self) -> Optional[str]:
+        family = getattr(self, "model_family", None)
+        return getattr(family, "model_family", None) or getattr(
+            family, "model_name", None
+        )
+
     def _prepare_openai_json_thinking(self, config: Dict, anthropic: bool) -> None:
         if anthropic:
             return
-        family = getattr(self, "model_family", None)
-        name = getattr(family, "model_family", None) or getattr(
-            family, "model_name", None
+        context = ChatModelMixin.get_deepseek_v41_json_thinking_context(
+            config, self._model_family_name()
         )
-        context = ChatModelMixin.get_deepseek_v41_json_thinking_context(config, name)
         parser = getattr(self, "reasoning_parser", None)
         if (
             context is None
@@ -675,9 +680,11 @@ class VLLMModel(WeightCachedModel, LLM):
         if not isinstance(schema.get("schema_"), dict) and not isinstance(
             schema.get("schema"), dict
         ):
-            raise ValueError("JSON Schema with thinking requires a schema object")
+            raise InvalidModelRequestError(
+                "JSON Schema with thinking requires a schema object"
+            )
         if active_guided_constraints(config):
-            raise ValueError(
+            raise InvalidModelRequestError(
                 "JSON Schema with thinking cannot use other guided constraints"
             )
         config["chat_template_kwargs"] = {**context, "enable_thinking": True}
@@ -761,11 +768,7 @@ class VLLMModel(WeightCachedModel, LLM):
                     )
 
     def _deepseek_v41_forces_tools(self, config: Dict) -> bool:
-        family = getattr(self, "model_family", None)
-        name = getattr(family, "model_family", None) or getattr(
-            family, "model_name", ""
-        )
-        return is_deepseek_v41_forced_tool_choice(config, name)
+        return is_deepseek_v41_forced_tool_choice(config, self._model_family_name())
 
     def _prepare_openai_forced_tool_config(self, config: Dict) -> Dict:
         if config.get("_pd_kv_transfer_params") is not None:

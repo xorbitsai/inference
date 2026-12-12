@@ -4392,6 +4392,129 @@ async def test_json_schema_thinking_preflight(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "endpoint,variant",
+    [
+        ("chat", "missing-schema"),
+        ("chat", "guided-conflict"),
+        ("responses", "thinking-toggle"),
+        ("responses", "reasoning-effort"),
+    ],
+)
+async def test_deepseek_json_thinking_returns_specific_request_error(
+    monkeypatch, stream, endpoint, variant
+):
+    from inspect import unwrap
+
+    from ...model.llm import BUILTIN_LLM_FAMILIES
+    from ...model.llm.reasoning_parser import ReasoningParser
+    from ...model.llm.vllm import core as vllm_core
+    from ..model import ModelActor
+
+    family = "DeepSeek-V4.1-Flash"
+    api, model = _build_mock_chat_api(
+        monkeypatch, {"model_family": family, "model_engine": "vLLM"}
+    )
+    model.is_vllm_backend.return_value = True
+    monkeypatch.setattr(vllm_core, "StructuredOutputsParams", object)
+    backend = object.__new__(vllm_core.VLLMMultiModel)
+    backend.model_family = next(
+        spec for spec in BUILTIN_LLM_FAMILIES if spec.model_name == family
+    )
+    backend.reasoning_parser = ReasoningParser(
+        reasoning_start_tag="<think>",
+        reasoning_end_tag="</think>",
+        enable_thinking=True,
+    )
+    backend._engine = SimpleNamespace(
+        vllm_config=SimpleNamespace(
+            structured_outputs_config=SimpleNamespace(
+                reasoning_parser="xinference_auto"
+            )
+        )
+    )
+    backend._context_length = 4096
+    backend._prepare_chat_inputs = AsyncMock()
+
+    async def call_backend(method, *args):
+        return await method(*args)
+
+    actor = SimpleNamespace(
+        _model=backend,
+        _require_ready=lambda: None,
+        _call_wrapper_json=call_backend,
+        _safe_model_operation_error=ModelActor._safe_model_operation_error,
+    )
+
+    async def preflight(messages, config, **kwargs):
+        return await unwrap(ModelActor.preflight_multimodal_request)(
+            actor, messages, config
+        )
+
+    async def chat(messages, config, **kwargs):
+        return await unwrap(vllm_core.VLLMMultiModel.async_chat)(
+            backend, messages, config
+        )
+
+    model.preflight_multimodal_request.side_effect = preflight
+    model.chat.side_effect = chat
+    missing = "JSON Schema with thinking requires a schema object"
+    if endpoint == "chat":
+        config = {
+            "model": "test",
+            "stream": stream,
+            "enable_thinking": True,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": "https://example.com/a.png"},
+                        }
+                    ],
+                }
+            ],
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {"name": "answer", "strict": True},
+            },
+        }
+        detail = missing
+        if variant == "guided-conflict":
+            config["response_format"]["json_schema"]["schema"] = {"type": "object"}
+            config["guided_regex"] = "yes|no"
+            detail = "JSON Schema with thinking cannot use other guided constraints"
+        with pytest.raises(HTTPException) as exc:
+            await api.create_chat_completion(_DummyRequest(config))
+        assert exc.value.status_code == 400
+        assert exc.value.detail == detail
+        model.preflight_multimodal_request.assert_awaited_once()
+        model.chat.assert_not_awaited()
+    else:
+        controls = (
+            {"enable_thinking": True}
+            if variant == "thinking-toggle"
+            else {"reasoning": {"effort": "high"}}
+        )
+        response = await api.create_response(
+            _DummyRequest(
+                {
+                    "model": "test",
+                    "input": "hi",
+                    "stream": stream,
+                    "text": {"format": {"type": "json_schema", "name": "answer"}},
+                    **controls,
+                }
+            )
+        )
+        assert response.status_code == 400
+        assert json.loads(response.body)["error"]["message"] == missing
+    backend._prepare_chat_inputs.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
 async def test_glm_invalid_effort_fails_before_stream(monkeypatch, stream):
     api, model = _build_mock_chat_api(monkeypatch, {"model_family": "glm-5.3"})
     with pytest.raises(HTTPException) as exc:

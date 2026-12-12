@@ -1027,6 +1027,9 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 messages,
                 generate_config,
             )
+        except InvalidModelRequestError:
+            # This Xinference exception already carries a client-safe message.
+            raise
         except Exception as exc:
             return self._safe_model_operation_error(exc, "multimodal_preflight")
 
