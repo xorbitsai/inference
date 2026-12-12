@@ -16,6 +16,7 @@
 
 import base64
 import copy
+import sys
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -206,6 +207,62 @@ def test_launch_virtualenv_override_controls_wemm_version_check(
         cache.assert_not_called()
     finally:
         virtualenv_discovery_var.reset(token)
+
+
+@pytest.mark.parametrize("model_format", ["pytorch", "fp8"])
+@pytest.mark.parametrize("target_version", ["5.11.0", "5.9.0"])
+def test_recovery_checks_dependencies_in_selected_python(
+    tmp_path, monkeypatch, model_format, target_version
+):
+    name = "WeMM-Embedding-Omni-5B"
+    monkeypatch.setattr("xinference.constants.XINFERENCE_ENABLE_VIRTUAL_ENV", False)
+    monkeypatch.setattr(
+        "xinference.model.embedding.sentence_transformers.adapters.wemm_omni.version",
+        lambda package: {"transformers": "5.5.0", "sentence-transformers": "5.7.0"}[
+            package
+        ],
+    )
+    engines = {}
+    generate_engine_config_by_model_name(BUILTIN_EMBEDDING_MODELS[name][0], engines)
+    assert "sentence_transformers" not in engines[name]
+    monkeypatch.setitem(EMBEDDING_ENGINES, name, engines[name])
+
+    target_site = tmp_path / "target_packages"
+    for package, version in (
+        ("transformers", target_version),
+        ("sentence-transformers", "5.7.0"),
+    ):
+        distribution = target_site / f"{package.replace('-', '_')}-{version}.dist-info"
+        distribution.mkdir(parents=True)
+        (distribution / "METADATA").write_text(
+            f"Name: {package}\nVersion: {version}\n", encoding="utf-8"
+        )
+    cache = Mock(return_value=str(tmp_path))
+    monkeypatch.setattr(EmbeddingCacheManager, "cache", cache)
+    launch_args = dict(
+        model_uid="wemm",
+        model_name=name,
+        model_engine=None,
+        model_format=model_format,
+        download_hub="huggingface",
+        enable_virtual_env=False,
+        _xinference_model_python_executable=sys.executable,
+        _xinference_model_env={"PYTHONPATH": str(target_site)},
+    )
+
+    if target_version == "5.11.0":
+        model = create_embedding_model_instance(**launch_args)
+        assert isinstance(model, SentenceTransformerEmbeddingModel)
+        assert model.model_family.model_specs[0].model_format == model_format
+        assert "_xinference_model_python_executable" not in model._kwargs
+        assert "_xinference_model_env" not in model._kwargs
+        cache.assert_called_once_with()
+    else:
+        with pytest.raises(ValueError) as error:
+            create_embedding_model_instance(**launch_args)
+        assert "transformers==5.11.0" in str(error.value)
+        assert target_version in str(error.value)
+        cache.assert_not_called()
 
 
 def _data(mime, value):

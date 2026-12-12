@@ -795,6 +795,9 @@ def create_embedding_model_instance(
     from .wemm_omni import is_wemm_omni_model
 
     enable_virtual_env = kwargs.pop("enable_virtual_env", None)
+    cache_only = kwargs.pop("_xinference_cache_only", False)
+    recovery_python = kwargs.pop("_xinference_model_python_executable", None)
+    model_env = kwargs.pop("_xinference_model_env", None)
     model_family = match_embedding(model_name, model_format, quantization, download_hub)
 
     spec = model_family.model_specs[0]
@@ -821,7 +824,12 @@ def create_embedding_model_instance(
 
         enable_virtual_env = XINFERENCE_ENABLE_VIRTUAL_ENV
 
-    if enable_virtual_env:
+    # The registry may lack engines whose dependencies are absent on the host.
+    # A recovery interpreter has its own packages, just like a managed venv.
+    separate_runtime = bool(
+        enable_virtual_env or (is_wemm_omni and recovery_python is not None)
+    )
+    if separate_runtime:
         embedding_cls = check_engine_by_model_name_and_engine_with_virtual_env(
             model_engine,
             model_name,
@@ -837,7 +845,7 @@ def create_embedding_model_instance(
             quantization,
         )
     if is_wemm_omni:
-        token = virtualenv_discovery_var.set(bool(enable_virtual_env))
+        token = virtualenv_discovery_var.set(separate_runtime)
         try:
             matched = embedding_cls.match_json(model_family, spec, spec.quantization)
         finally:
@@ -850,6 +858,22 @@ def create_embedding_model_instance(
             if isinstance(matched, tuple):
                 message += f" {matched[1]}"
             raise ValueError(message)
+        if not cache_only:
+            engine_name = model_engine.lower()
+            if recovery_python is not None and engine_name == "sentence_transformers":
+                from .sentence_transformers.adapters.wemm_omni import (
+                    check_wemm_omni_recovery_versions,
+                )
+
+                check_wemm_omni_recovery_versions(recovery_python, model_env)
+            elif engine_name == "wemm_gguf" and not separate_runtime:
+                dependencies = embedding_cls.check_lib()
+                if dependencies is not True:
+                    raise ValueError(
+                        dependencies[1]
+                        if isinstance(dependencies, tuple)
+                        else f"Engine {model_engine} is unavailable on this worker."
+                    )
     # Cache only after the engine is accepted: an invalid engine must not
     # download the model before it is rejected.
     if model_path is None:

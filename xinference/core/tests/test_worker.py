@@ -1563,6 +1563,61 @@ def test_jina_v3_allocator_env_is_persisted_for_recovery(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "completion_stage,recovery_python,cache_only",
+    [
+        ("loading", "/selected/python", False),
+        ("loading", None, False),
+        ("completed", None, True),
+    ],
+)
+async def test_embedding_download_uses_trusted_startup_context(
+    monkeypatch, completion_stage, recovery_python, cache_only
+):
+    from contextlib import nullcontext
+
+    create = Mock(side_effect=ValueError("stop before caching"))
+    monkeypatch.setattr(worker_module, "create_model_instance", create)
+    monkeypatch.setattr(worker_module, "XINFERENCE_LOG_CONSOLE", True)
+    worker = SimpleNamespace(_upload_download_progress=Mock())
+    model_env = {"PYTHONPATH": "", "PATH": "/selected"}
+    request_kwargs = {
+        "_xinference_cache_only": not cache_only,
+        "_xinference_model_python_executable": "/untrusted/python",
+        "_xinference_model_env": {"PYTHONPATH": "/untrusted"},
+    }
+
+    with pytest.raises(ValueError, match="stop before caching"):
+        await WorkerActor._download_model_files(
+            worker,
+            operation_uid="wemm-0",
+            request_id="test",
+            download_info=SimpleNamespace(cancel_event=threading.Event()),
+            progressor=nullcontext(),
+            model_type="embedding",
+            model_name="WeMM-Embedding-Omni-5B",
+            model_engine="sentence_transformers",
+            model_format="pytorch",
+            model_size_in_billions=None,
+            quantization="none",
+            peft_model_config=None,
+            download_hub="huggingface",
+            model_path=None,
+            model_kwargs=request_kwargs,
+            completion_stage=completion_stage,
+            model_python_executable="/managed/python",
+            model_env=model_env,
+            recovery_python_executable=recovery_python,
+        )
+
+    assert create.call_args.kwargs == {
+        "_xinference_cache_only": cache_only,
+        "_xinference_model_python_executable": recovery_python,
+        "_xinference_model_env": model_env,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "model_format,quantization,expected_engine",
     [
         (None, None, "sentence_transformers"),  # BF16

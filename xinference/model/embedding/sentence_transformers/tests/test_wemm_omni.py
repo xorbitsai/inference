@@ -15,6 +15,8 @@
 # CI: linux
 
 import json
+import subprocess
+import venv
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
@@ -102,6 +104,57 @@ def test_we_mm_omni_rejects_unverified_transformers_version(monkeypatch):
         False,
         "WeMM-Embedding-Omni requires transformers==5.11.0, current: 5.12.1.",
     )
+
+
+@pytest.mark.parametrize("missing_sentence_transformers", [False, True])
+def test_we_mm_omni_recovery_uses_selected_python_and_subpool_env(
+    tmp_path, monkeypatch, missing_sentence_transformers
+):
+    target = tmp_path / "recovery-venv"
+    venv.EnvBuilder(with_pip=False).create(target)
+    python = target / "bin/python"
+    child_site = Path(
+        subprocess.check_output(
+            [
+                str(python),
+                "-I",
+                "-c",
+                "import sysconfig; print(sysconfig.get_path('purelib'))",
+            ],
+            text=True,
+            timeout=10,
+        ).strip()
+    )
+    child_versions = {"transformers": "5.11.0"}
+    if not missing_sentence_transformers:
+        child_versions["sentence_transformers"] = "5.7.0"
+    host_site = tmp_path / "worker-site"
+    host_site.mkdir()
+    for path, packages in (
+        (child_site, child_versions),
+        (host_site, {"transformers": "5.5.0", "sentence_transformers": "5.7.0"}),
+    ):
+        for package, version in packages.items():
+            metadata = path / f"{package}-{version}.dist-info"
+            metadata.mkdir()
+            (metadata / "METADATA").write_text(
+                f"Name: {package.replace('_', '-')}\nVersion: {version}\n",
+                encoding="utf-8",
+            )
+    monkeypatch.setenv("PYTHONPATH", str(host_site))
+    if missing_sentence_transformers:
+        with pytest.raises(
+            ValueError, match=r"requires sentence-transformers==5\.7\.0"
+        ):
+            wemm_omni.check_wemm_omni_recovery_versions(str(python), {"PYTHONPATH": ""})
+    else:
+        wemm_omni.check_wemm_omni_recovery_versions(str(python), {"PYTHONPATH": ""})
+        with pytest.raises(
+            ValueError, match=r"requires transformers==5\.11\.0, current: 5\.5\.0"
+        ):
+            wemm_omni.check_wemm_omni_recovery_versions(
+                str(python), {"PYTHONPATH": str(host_site)}
+            )
 
 
 @pytest.mark.parametrize(

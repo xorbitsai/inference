@@ -12,10 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
+import os
 from importlib.metadata import PackageNotFoundError, version
-from subprocess import TimeoutExpired
+from subprocess import SubprocessError, TimeoutExpired, run
 from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING, Any, Dict, Optional, Type
+from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, Type
 
 import numpy as np
 import torch
@@ -234,14 +236,72 @@ class WeMMOmniAdapter(SentenceTransformerAdapter):
         return list(vectors), -1 if inputs else 0, [-1] * len(inputs)
 
 
-def _check_library_versions() -> None:
+def check_wemm_omni_recovery_versions(
+    python_executable: str, env: Optional[Mapping[str, str]]
+) -> None:
+    """Validate installed package versions in the selected recovery interpreter."""
+    if env is None:
+        from .....core.utils import build_subpool_envs_for_python
+
+        env = build_subpool_envs_for_python({}, python_executable)
+    probe = """
+import json
+import sys
+from importlib.metadata import PackageNotFoundError, version
+
+versions = {}
+for package in sys.argv[1:]:
+    try:
+        versions[package] = version(package)
+    except PackageNotFoundError:
+        versions[package] = None
+print(json.dumps(versions))
+"""
+    try:
+        result = run(
+            [python_executable, "-c", probe, *_REQUIRED_VERSIONS],
+            env={**os.environ, **env},
+            capture_output=True,
+            check=True,
+            text=True,
+            timeout=10,
+        )
+        installed_versions = json.loads(result.stdout.splitlines()[-1])
+        if not isinstance(installed_versions, dict) or (
+            installed_versions.keys() != _REQUIRED_VERSIONS.keys()
+            or any(
+                item is not None and not isinstance(item, str)
+                for item in installed_versions.values()
+            )
+        ):
+            raise ValueError("Invalid package metadata response")
+    except (OSError, SubprocessError, ValueError, IndexError) as exc:
+        raise ValueError(
+            "Cannot inspect WeMM-Embedding-Omni dependencies in "
+            f"the selected Python interpreter {python_executable!r}."
+        ) from exc
+    try:
+        _check_library_versions(installed_versions)
+    except ImportError as exc:
+        raise ValueError(
+            f"{exc} Selected Python interpreter: {python_executable!r}."
+        ) from exc
+
+
+def _check_library_versions(
+    installed_versions: Optional[Mapping[str, Optional[str]]] = None,
+) -> None:
     for package, required in _REQUIRED_VERSIONS.items():
         try:
-            installed = version(package)
-        except PackageNotFoundError as exc:
-            raise ImportError(
-                f"WeMM-Embedding-Omni requires {package}=={required}."
-            ) from exc
+            installed = (
+                version(package)
+                if installed_versions is None
+                else installed_versions[package]
+            )
+        except PackageNotFoundError:
+            installed = None
+        if installed is None:
+            raise ImportError(f"WeMM-Embedding-Omni requires {package}=={required}.")
         if installed != required:
             raise ImportError(
                 f"WeMM-Embedding-Omni requires {package}=={required}, "

@@ -94,6 +94,97 @@ async def test_worker_rejects_unsupported_host_before_virtualenv(windows_host):
 
 
 @pytest.fixture
+def advertised_gguf(monkeypatch):
+    name = "WeMM-Embedding-Omni-5B"
+    monkeypatch.setattr("xinference.constants.XINFERENCE_ENABLE_VIRTUAL_ENV", True)
+    monkeypatch.setattr(
+        core.WeMMOmniGGUFEmbeddingModel, "check_host", classmethod(lambda cls: True)
+    )
+    engines = {}
+    generate_engine_config_by_model_name(BUILTIN_EMBEDDING_MODELS[name][0], engines)
+    monkeypatch.setitem(EMBEDDING_ENGINES, name, engines[name])
+    return name
+
+
+@pytest.mark.parametrize(
+    "transformers_version,reason",
+    [
+        ("5.5.0", r"requires transformers==5\.11\.0, current: 5\.5\.0"),
+        ("5.11.0", "Failed to import gguf"),
+    ],
+)
+def test_shared_environment_checks_dependencies_before_gguf_cache(
+    advertised_gguf, monkeypatch, transformers_version, reason
+):
+    monkeypatch.setattr(core, "version", lambda name: transformers_version)
+    check_dependency = Mock(return_value=(False, "Failed to import gguf"))
+    monkeypatch.setattr(core, "check_dependency_available", check_dependency)
+    cache = Mock(side_effect=AssertionError("incompatible host must not cache weights"))
+    monkeypatch.setattr(EmbeddingCacheManager, "cache", cache)
+
+    with pytest.raises(ValueError, match=reason):
+        create_embedding_model_instance(
+            "wemm",
+            advertised_gguf,
+            None,
+            "ggufv2",
+            "Q6_K",
+            download_hub="huggingface",
+            enable_virtual_env=False,
+        )
+
+    cache.assert_not_called()
+    if transformers_version == "5.11.0":
+        check_dependency.assert_called_once_with("gguf", "gguf")
+
+
+@pytest.mark.parametrize(
+    "launch_options",
+    [
+        pytest.param({"enable_virtual_env": True}, id="managed"),
+        pytest.param(
+            {
+                "enable_virtual_env": False,
+                "_xinference_model_python_executable": "/recovery/bin/python",
+            },
+            id="recovery",
+        ),
+        pytest.param(
+            {"enable_virtual_env": False, "_xinference_cache_only": True},
+            id="cache-only",
+        ),
+    ],
+)
+def test_gguf_host_dependencies_are_only_required_for_shared_launch(
+    advertised_gguf, tmp_path, monkeypatch, launch_options
+):
+    check_lib = Mock(side_effect=AssertionError("the worker is not the model runtime"))
+    monkeypatch.setattr(core.WeMMOmniGGUFEmbeddingModel, "check_lib", check_lib)
+    if "_xinference_model_python_executable" in launch_options:
+        # A strict registry on an installation without GGUF dependencies
+        # will omit the engine. Recovery uses the selected Python instead.
+        monkeypatch.delitem(EMBEDDING_ENGINES[advertised_gguf], "wemm_gguf")
+    cache_only = launch_options.get("_xinference_cache_only", False)
+    cache = Mock(return_value=str(tmp_path))
+    monkeypatch.setattr(EmbeddingCacheManager, "cache", cache)
+
+    model = create_embedding_model_instance(
+        "wemm",
+        advertised_gguf,
+        None,
+        "ggufv2",
+        download_hub="huggingface",
+        model_path=None if cache_only else str(tmp_path),
+        **launch_options,
+    )
+
+    assert isinstance(model, core.WeMMOmniGGUFEmbeddingModel)
+    assert model.model_family.model_specs[0].quantization == "Q6_K"
+    assert cache.call_count == int(cache_only)
+    check_lib.assert_not_called()
+
+
+@pytest.fixture
 def setup_model(tmp_path, monkeypatch):
     model_path = tmp_path / "model"
     model_path.mkdir()
