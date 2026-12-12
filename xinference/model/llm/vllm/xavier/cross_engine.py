@@ -248,7 +248,7 @@ class CrossEngineConnector(XavierConnector):
         validate_handoff_scope(handoff, getattr(request, "cache_salt", None))
         room = handoff["room"]
         if params.get("xavier_prompt_digest") != prompt_digest(
-            request.prompt_token_ids, getattr(request, "cache_salt", None)
+            list(request.prompt_token_ids), getattr(request, "cache_salt", None)
         ):
             raise ValueError(
                 "Cross-engine Xavier prompt was not prepared with these token IDs"

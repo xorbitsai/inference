@@ -6,6 +6,7 @@ import importlib.util
 import json
 import pickle
 import sys
+from collections import UserList
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -96,7 +97,8 @@ def test_vllm_decode_reports_zero_reuse_prompt_as_load_failure(cross_module):
 
 
 @pytest.mark.asyncio
-async def test_cross_prepare_checks_actual_token_ids_once(cross_module):
+@pytest.mark.parametrize("token_buffer", [list, UserList])
+async def test_cross_prepare_checks_actual_token_ids_once(cross_module, token_buffer):
     instance = cross_module.CrossEngineConnector.__new__(
         cross_module.CrossEngineConnector
     )
@@ -106,7 +108,7 @@ async def test_cross_prepare_checks_actual_token_ids_once(cross_module):
     instance.directory = AsyncMock(return_value=directory)
     request = SimpleNamespace(
         request_id="r",
-        prompt_token_ids=[1, 2, 3],
+        prompt_token_ids=token_buffer([1, 2, 3]),
         kv_transfer_params={
             "sglang_xavier": dict(mode="gpu", room=9),
             "xavier_prompt_digest": cross_module.prompt_digest([1, 2, 3]),
