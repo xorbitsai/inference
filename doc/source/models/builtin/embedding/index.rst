@@ -75,6 +75,8 @@ The following is a list of built-in embedding models in Xinference:
   
    m3e-small
   
+   mistral-multimodal-embed-1b
+
    multilingual-e5-large
 
    nemotron-3.5-embed-1b-bf16

@@ -1,0 +1,108 @@
+# Copyright (C) 2026, XINFERENCE HOLDINGS PTE. LTD.
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-12 18:45+0800\n"
+"PO-Revision-Date: 2026-12-12 18:48+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: ko\n"
+"Language: ko\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"Generated-By: Babel 2.19.0\n"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:5
+msgid "Mistral-Multimodal-Embed-1B"
+msgstr "Mistral-Multimodal-Embed-1B"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:7
+msgid "**Model Name:** Mistral-Multimodal-Embed-1B"
+msgstr "**모델 이름:** Mistral-Multimodal-Embed-1B"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:8
+msgid "**Languages:** multilingual"
+msgstr "**언어:** 다국어"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:9
+msgid "**Abilities:** embed, embed_vision, embed_video"
+msgstr "**기능:** embed, embed_vision, embed_video"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:12
+msgid "Specifications"
+msgstr "사양"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:14
+msgid "**Dimensions:** 1024"
+msgstr "**차원:** 1024"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:15
+msgid "**Truncation budget (tokens):** 32768"
+msgstr "**잘라낼 때의 토큰 한도:** 32768"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:16
+msgid "**Model ID:** mistralai/Mistral-Multimodal-Embed-1B"
+msgstr "**모델 ID:** mistralai/Mistral-Multimodal-Embed-1B"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:17
+msgid ""
+"**Model Hubs**: `Hugging Face <https://huggingface.co/mistralai/Mistral-"
+"Multimodal-Embed-1B>`__, `ModelScope "
+"<https://modelscope.cn/models/mistralai/Mistral-Multimodal-Embed-1B>`__"
+msgstr ""
+"**모델 허브**: `Hugging Face <https://huggingface.co/mistralai/Mistral-"
+"Multimodal-Embed-1B>`__, `ModelScope "
+"<https://modelscope.cn/models/mistralai/Mistral-Multimodal-Embed-1B>`__"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:19
+msgid "Execute the following command to launch the model::"
+msgstr "다음 명령을 실행하여 모델을 시작합니다::"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:26
+msgid "Multimodal retrieval"
+msgstr "멀티모달 검색"
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:28
+msgid ""
+"Use ``--model-engine`` to select ``sentence_transformers`` or "
+"``transformers``. Both engines run the model's custom code and require "
+"Python 3.11 or later. Use ``--download_hub modelscope`` for the ``master`` "
+"revision or ``--download_hub huggingface`` for ``main``."
+msgstr ""
+"``--model-engine`` 옵션으로 ``sentence_transformers`` 또는 ``transformers`` 엔진을 "
+"선택합니다. 두 엔진 모두 모델의 사용자 지정 코드를 실행하며 Python 3.11 이상이 필요합니다. ``master`` 리비전에는 "
+"``--download_hub modelscope`` 옵션을, ``main`` 리비전에는 ``--download_hub "
+"huggingface`` 옵션을 사용합니다."
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:33
+msgid ""
+"Send one text, image, or video per item to ``POST /v1/embeddings``. You can "
+"mix modalities in a batch. Combining text and an image in one item raises an"
+" error. The SDK returns one L2-normalized float32 vector per item in input "
+"order. The dot product gives the cosine similarity between any two vectors."
+msgstr ""
+"``POST /v1/embeddings`` 요청에서 항목마다 텍스트, 이미지, 동영상 중 하나만 보냅니다. 배치 하나에 서로 다른 유형의"
+" 항목을 섞을 수 있습니다. 한 항목에 텍스트와 이미지를 함께 넣으면 오류가 발생합니다. SDK는 각 항목에 대해 L2 정규화된 "
+"float32 벡터를 입력 순서대로 반환합니다. 두 벡터의 내적이 곧 코사인 유사도입니다."
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:53
+msgid ""
+"Images retain their aspect ratio with ``keep_ratio`` at 448 px. The video "
+"encoder processes 16 evenly spaced frames in chronological order at 224 px. "
+"You can also pass an image as a base64 data URL."
+msgstr ""
+"이미지는 ``keep_ratio`` 설정으로 가로세로 비율을 유지하면서 448 px 크기로 조정합니다. 동영상 인코더는 일정한 간격으로 "
+"추출한 프레임 16개를 시간순으로 224 px 크기에서 처리합니다. 이미지를 Base64 데이터 URL로 전달할 수도 있습니다."
+
+#: ../../source/models/builtin/embedding/mistral-multimodal-embed-1b.rst:57
+msgid ""
+"The model has no fixed text limit. By default, Xinference keeps the entire "
+"text. Set ``truncate_prompt_tokens`` to a positive token budget or use "
+"``-1`` for the Xinference budget of 32768 tokens."
+msgstr ""
+"모델의 텍스트 길이에는 고정된 상한이 없습니다. 기본적으로 Xinference는 전체 텍스트를 유지합니다. "
+"``truncate_prompt_tokens`` 옵션에 양의 토큰 수를 지정하거나 ``-1`` 값을 사용해 Xinference의 "
+"32768 토큰 한도를 적용합니다."

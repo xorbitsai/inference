@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import logging
 from typing import TYPE_CHECKING, Dict, List, Literal, Optional, Type, Union
 
 if TYPE_CHECKING:
@@ -24,8 +23,6 @@ VLLM_CLASSES: List[Type["EmbeddingModel"]] = []
 LLAMA_CPP_CLASSES: List[Type["EmbeddingModel"]] = []
 
 BUILTIN_EMBEDDING_MODELS: Dict[str, List["EmbeddingModelFamilyV2"]] = {}
-
-logger = logging.getLogger(__name__)
 
 
 def match_embedding(
@@ -153,13 +150,7 @@ def check_engine_by_model_name_and_engine_with_virtual_env(
     quantization: Optional[str],
     model_family: Optional["EmbeddingModelFamilyV2"] = None,
 ) -> Type["EmbeddingModel"]:
-    from ..utils import _collect_virtualenv_engine_markers
-
-    def get_model_engine_from_spell(engine_str: str) -> str:
-        for engine in EMBEDDING_ENGINES[model_name].keys():
-            if engine.lower() == engine_str.lower():
-                return engine
-        return engine_str
+    from ..utils import _collect_virtualenv_engine_markers, virtualenv_discovery_var
 
     if model_family is None:
         if model_name in BUILTIN_EMBEDDING_MODELS:
@@ -178,32 +169,30 @@ def check_engine_by_model_name_and_engine_with_virtual_env(
             )
     engine_markers = _collect_virtualenv_engine_markers(model_family)
 
+    registered = EMBEDDING_ENGINES.get(model_name, {})
+    for name, params in registered.items():
+        if name.lower() == model_engine.lower() and params:
+            return params[0]["embedding_class"]
+
+    # A registry built without virtualenv may omit engines whose dependencies
+    # are installed on demand. Multiple families share the Transformers engine.
+    if model_family is not None and model_engine.lower() in engine_markers:
+        classes = SUPPORTED_ENGINES.get(model_engine.lower(), [])
+        if len(classes) == 1:
+            return classes[0]
+        token = virtualenv_discovery_var.set(True)
+        try:
+            for spec in model_family.model_specs:
+                if model_format and model_format != spec.model_format:
+                    continue
+                if quantization and quantization != spec.quantization:
+                    continue
+                for cls in classes:
+                    if cls.match_json(model_family, spec, spec.quantization) is True:
+                        return cls
+        finally:
+            virtualenv_discovery_var.reset(token)
+
     if model_name not in EMBEDDING_ENGINES:
-        engine_key = get_model_engine_from_spell(model_engine)
-        if engine_key.lower() in engine_markers:
-            engine_classes = SUPPORTED_ENGINES.get(engine_key, [])
-            if engine_classes:
-                logger.warning(
-                    "Bypassing engine compatibility checks for %s due to virtualenv marker.",
-                    engine_key,
-                )
-                return engine_classes[0]
         raise ValueError(f"Model {model_name} not found.")
-
-    model_engine = get_model_engine_from_spell(model_engine)
-    if model_engine not in EMBEDDING_ENGINES[model_name]:
-        if model_engine.lower() in engine_markers:
-            engine_classes = SUPPORTED_ENGINES.get(model_engine, [])
-            if engine_classes:
-                logger.warning(
-                    "Bypassing engine compatibility checks for %s due to virtualenv marker.",
-                    model_engine,
-                )
-                return engine_classes[0]
-        raise ValueError(f"Model {model_name} cannot be run on engine {model_engine}.")
-
-    match_params = EMBEDDING_ENGINES[model_name][model_engine]
-    if match_params:
-        return match_params[0]["embedding_class"]
-
     raise ValueError(f"Model {model_name} cannot be run on engine {model_engine}.")
