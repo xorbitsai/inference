@@ -61,6 +61,7 @@ from ...utils import dependency_import_guard
 from .core import chat_context_var
 from .media import load_media_bytes
 from .reasoning_parser import ReasoningParser
+from .tool_controls import is_deepseek_v41_family
 from .tool_parsers.abstract_tool_parser import (
     ToolArgumentsDelta,
     request_tool_state_var,
@@ -828,8 +829,13 @@ class ChatModelMixin:
             return self._build_from_raw_template(messages, chat_template, **kwargs)
 
     @staticmethod
-    def get_explicit_json_thinking_context(config: Dict[str, Any]) -> Optional[dict]:
-        if (config.get("response_format") or {}).get("type") != "json_schema":
+    def get_deepseek_v41_json_thinking_context(
+        config: Dict[str, Any], family: Optional[str]
+    ) -> Optional[dict]:
+        if (
+            not is_deepseek_v41_family(family)
+            or (config.get("response_format") or {}).get("type") != "json_schema"
+        ):
             return None
         # Read the caller's controls without the model's launch defaults.
         context = (

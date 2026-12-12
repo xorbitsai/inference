@@ -31,6 +31,7 @@ from ...core.utils import parse_replica_model_uid
 from ...types import PeftModelConfig
 from .reasoning_controls import (
     TEMPLATE_THINKING_BUDGET_FAMILIES,
+    active_guided_constraints,
     normalize_reasoning_controls,
 )
 from .reasoning_parser import (
@@ -197,23 +198,10 @@ class LLM(abc.ABC):
 
         if is_forced_tool_choice(config):
             raise ValueError("Forced tool choice is incompatible with manual thinking")
-        if (
-            (config.get("response_format") or {}).get("type")
-            in {
-                "json_object",
-                "json_schema",
-            }
-            or config.get("guided_json") is not None
-            or any(
-                config.get(key)
-                for key in (
-                    "guided_regex",
-                    "guided_choice",
-                    "guided_grammar",
-                    "guided_json_object",
-                )
-            )
-        ):
+        if (config.get("response_format") or {}).get("type") in {
+            "json_object",
+            "json_schema",
+        } or active_guided_constraints(config):
             raise NotImplementedError(
                 "OpenAI thinking budgets cannot be combined with structured output"
             )

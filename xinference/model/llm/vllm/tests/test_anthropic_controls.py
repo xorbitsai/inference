@@ -805,11 +805,13 @@ async def test_openai_json_schema_starts_after_closed_prompt_reasoning(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cls", [core.VLLMChatModel, core.VLLMMultiModel])
 @pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("show_reasoning", [False, True])
 @pytest.mark.parametrize(
-    "controls", [{"enable_thinking": True}, {"reasoning_effort": 75}]
+    "controls",
+    [{"enable_thinking": True}, {"thinking": True}, {"reasoning_effort": 75}],
 )
 async def test_openai_json_schema_preserves_explicit_thinking(
-    monkeypatch, cls, stream, controls
+    monkeypatch, cls, stream, controls, show_reasoning
 ):
     from ...core import chat_context_var
     from ...reasoning_parser import ReasoningParser
@@ -838,11 +840,16 @@ async def test_openai_json_schema_preserves_explicit_thinking(
 
     model = object.__new__(cls)
     model.model_uid = "deepseek-v41-test"
+    model.model_family = next(
+        family
+        for family in core.BUILTIN_LLM_FAMILIES
+        if family.model_name == "DeepSeek-V4.1-Flash"
+    )
     model.reasoning_parser = ReasoningParser(
         reasoning_start_tag="<think>",
         reasoning_end_tag="</think>",
-        reasoning_content=True,
-        enable_thinking=False,
+        reasoning_content=show_reasoning,
+        enable_thinking="reasoning_effort" in controls,
     )
     model.lora_requests = []
     model._nixl_config = None
@@ -917,16 +924,19 @@ async def test_openai_json_schema_preserves_explicit_thinking(
             },
         )
         if stream:
-            deltas = [
+            messages = [
                 choice["delta"] async for chunk in result for choice in chunk["choices"]
             ]
-            thinking = "".join(delta.get("reasoning_content") or "" for delta in deltas)
-            content = "".join(delta.get("content") or "" for delta in deltas)
         else:
-            message = result["choices"][0]["message"]
-            thinking = message["reasoning_content"]
-            content = message["content"]
-        assert thinking.strip() == "I see the number."
+            messages = [result["choices"][0]["message"]]
+        content = "".join(message.get("content") or "" for message in messages)
+        if show_reasoning:
+            thinking = "".join(
+                message.get("reasoning_content") or "" for message in messages
+            )
+            assert thinking.strip() == "I see the number."
+        else:
+            assert all("reasoning_content" not in message for message in messages)
         jsonschema.validate(json.loads(content), schema)
         assert json.loads(content) == {"answer": 42}
     finally:

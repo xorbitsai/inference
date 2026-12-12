@@ -6974,7 +6974,10 @@ class RESTfulAPI(CancelMixin):
             )
             or (
                 is_vllm_backend
-                and ChatModelMixin.get_explicit_json_thinking_context(kwargs)
+                and (desc.get("model_engine") or "vllm").lower() == "vllm"
+                and ChatModelMixin.get_deepseek_v41_json_thinking_context(
+                    kwargs, model_family
+                )
                 is not None
             )
         ):
