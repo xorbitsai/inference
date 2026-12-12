@@ -22,7 +22,7 @@ from typing import Dict, List
 
 from ..._model_catalog import read_model_records
 from ...constants import XINFERENCE_MODEL_DIR
-from ..utils import flatten_model_src
+from ..utils import flatten_model_src, flatten_quantizations, is_valid_model_name
 from .core import (
     AUDIO_MODEL_DESCRIPTIONS,
     LEGACY_AUDIO_MODEL_ALIASES,
@@ -187,7 +187,22 @@ def load_downloaded_models():
 def load_model_family_from_json(json_filename, target_families):
     flattened_model_specs = []
     for spec in read_model_records(json_filename, __file__):
-        flattened_model_specs.extend(flatten_model_src(spec))
+        if spec.get("model_format") != "ggufv2" or "quantization" in spec:
+            flattened_model_specs.extend(flatten_model_src(spec))
+            continue
+        for variant in flatten_quantizations(spec):
+            filename = variant.pop("model_file_name_template")
+            if not is_valid_model_name(filename) or not is_valid_model_name(
+                variant["quantization"]
+            ):
+                raise ValueError(f"Invalid audio GGUF filename: {filename}")
+            variant["model_file_name"] = filename
+            hub = variant["model_hub"]
+            suffix = "" if hub == "huggingface" else f"-{hub}"
+            variant["cache_name"] = (
+                f"{variant['model_name']}-{variant['quantization']}{suffix}"
+            )
+            flattened_model_specs.append(variant)
 
     for spec in flattened_model_specs:
         legacy_name = spec["model_name"]

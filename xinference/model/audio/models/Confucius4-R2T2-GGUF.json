@@ -1,0 +1,48 @@
+[
+  {
+    "version": 2,
+    "model_name": "Confucius4-R2T2-GGUF",
+    "model_family": "confucius4_r2t2",
+    "model_description": "NetEase Youdao multilingual stable-prefix streaming speech recognition.",
+    "multilingual": true,
+    "model_ability": [
+      "audio2text"
+    ],
+    "engine": "llama.cpp",
+    "model_format": "ggufv2",
+    "multimodal_projectors": [
+      "mmproj-Confucius4-R2T2-f16.gguf",
+      "mmproj-Confucius4-R2T2-Q8_0.gguf"
+    ],
+    "model_src": {
+      "huggingface": {
+        "model_id": "netease-youdao/Confucius4-R2T2-GGUF",
+        "model_revision": "main",
+        "quantizations": [
+          "f16",
+          "Q8_0",
+          "Q4_K_M"
+        ],
+        "model_file_name_template": "Confucius4-R2T2-{quantization}.gguf"
+      },
+      "modelscope": {
+        "model_id": "netease-youdao/Confucius4-R2T2-GGUF",
+        "model_revision": "master",
+        "quantizations": [
+          "f16",
+          "Q8_0",
+          "Q4_K_M"
+        ],
+        "model_file_name_template": "Confucius4-R2T2-{quantization}.gguf"
+      }
+    },
+    "virtualenv": {
+      "packages": [
+        "qwen-asr==0.0.6 ; #engine# == \"llama.cpp\"",
+        "transformers==4.57.6 ; #engine# == \"llama.cpp\"",
+        "numpy<2.3 ; #engine# == \"llama.cpp\"",
+        "#system_torch# ; #engine# == \"llama.cpp\""
+      ]
+    }
+  }
+]

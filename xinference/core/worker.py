@@ -4323,8 +4323,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             return ret
         elif model_type == "audio":
             from ..model.audio import BUILTIN_AUDIO_MODELS
+            from ..model.audio.core import get_audio_cache_manager
             from ..model.audio.custom import get_user_defined_audios
-            from ..model.cache_manager import CacheManager
 
             # Add built-in audio models (BUILTIN_AUDIO_MODELS contains model_name -> families list)
             for model_name, families in BUILTIN_AUDIO_MODELS.items():
@@ -4340,7 +4340,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 if detailed:
                     model_specs = []
                     for family in families:
-                        audio_cache_manager = CacheManager(family)
+                        audio_cache_manager = get_audio_cache_manager(family)
                         model_specs.append(
                             {
                                 "model_format": family.model_format or "pytorch",
@@ -4377,7 +4377,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 if is_builtin is True:
                     continue
                 if detailed:
-                    audio_cache_manager = CacheManager(model_spec)
+                    audio_cache_manager = get_audio_cache_manager(model_spec)
                     model_specs = [
                         {
                             "model_format": "pytorch",
@@ -5568,7 +5568,12 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             (virtual_env_index_url and virtual_env_index_url.strip())
             or virtual_env_extra_index_urls
         )
-        if model_engine and model_engine.lower() == "llama.cpp":
+        # Native llama.cpp adapters such as R2T2 use their own extension and
+        # need the normal package indexes for their Python dependencies.
+        if (model_engine or "").lower() == "llama.cpp" and any(
+            re.match(r"xllamacpp(?![\w.-])", pkg.strip(), re.I)
+            for pkg in active_packages
+        ):
             from .virtual_env_manager import get_xllamacpp_cuda_index_url
 
             xllamacpp_index_url = get_xllamacpp_cuda_index_url(cuda_version)
@@ -7659,6 +7664,22 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         # still be downloaded and therefore must remain in the cleanup set.
         if not payload.get("model_path"):
             add_spec(spec)
+
+        if model_type == "audio":
+            from ..model.audio.confucius4_r2t2_cache import (
+                GGUF_MODEL,
+                PROCESSOR_REPO,
+                local_processor,
+            )
+
+            if (
+                model_name == GGUF_MODEL
+                and local_processor(
+                    payload.get("model_path"), payload.get("processor_path")
+                )
+                is None
+            ):
+                add_repository(spec.model_hub, PROCESSOR_REPO)
 
         if model_type == "llm":
             from ..model.llm.core import parse_bool_launch_arg

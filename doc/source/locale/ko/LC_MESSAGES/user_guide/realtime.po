@@ -208,3 +208,39 @@ msgstr ""
 "ASR의 ``max_num_seqs`` 는 1–128이어야 합니다(기본값 16). ``language=auto`` 는 언어 자동 감지를 "
 "활성화합니다. 현재 네이티브 엔진 생성은 로딩 중 모델 Actor의 이벤트 루프를 차단하며, 해당 복제본에 대한 RPC는 초기화 후 "
 "재개됩니다."
+
+#: user_guide/realtime.rst:111
+msgid "Confucius4-R2T2 streaming ASR"
+msgstr "Confucius4-R2T2 스트리밍 음성 인식"
+
+#: user_guide/realtime.rst:113
+msgid "Both models use the official stable-prefix decoder. GGUF uses ``LlamaNative`` in ``stream_llama`` mode. Launch either model and connect to the WebSocket above. Streaming is enabled by default. Each replica accepts two independent sessions by default and runs one native decode at a time."
+msgstr "두 모델 모두 확정된 접두부를 유지하는 공식 디코더를 사용합니다. GGUF는 ``stream_llama`` 모드로 ``LlamaNative`` 를 사용합니다. 둘 중 하나를 실행하고 위의 WebSocket에 연결하세요. 스트리밍은 기본으로 활성화됩니다. 각 복제본은 기본적으로 독립 세션 두 개를 허용하며 한 번에 하나씩 네이티브 디코딩을 실행합니다."
+
+#: user_guide/realtime.rst:131
+msgid "Choose ``modelscope`` (revision ``master``) or ``huggingface`` (revision ``main``). For GGUF, ``quantization`` accepts ``f16``, ``Q8_0`` or ``Q4_K_M``. Set ``multimodal_projector`` to ``f16``, ``Q8_0`` or the full projector filename. Both default to ``f16``. Xinference caches each quantization separately and downloads the processor, tokenizer and configuration from the standard model repository unless you supply a local ``processor_path``."
+msgstr "``modelscope`` (리비전 ``master``) 또는 ``huggingface`` (리비전 ``main``)를 선택하세요. GGUF의 ``quantization`` 값으로 ``f16``, ``Q8_0`` 또는 ``Q4_K_M`` 을 지정할 수 있습니다. ``multimodal_projector`` 에는 ``f16``, ``Q8_0`` 또는 프로젝터의 전체 파일 이름을 지정합니다. 두 매개변수의 기본값은 ``f16`` 입니다. Xinference는 양자화 형식별로 따로 캐시합니다. 로컬 ``processor_path`` 를 지정하지 않으면 표준 모델 저장소에서 프로세서, 토크나이저, 설정 파일을 다운로드합니다."
+
+#: user_guide/realtime.rst:133
+msgid "Xinference includes the R2T2 Python code. Both engines use ``qwen-asr==0.0.6``, ``transformers==4.57.6`` and a compatible PyTorch build. Only the vLLM engine requires ``vllm==0.14.0``."
+msgstr "Xinference에는 R2T2의 Python 코드가 포함되어 있습니다. 두 엔진 모두 ``qwen-asr==0.0.6``, ``transformers==4.57.6`` 및 호환되는 PyTorch 빌드를 사용합니다. ``vllm==0.14.0`` 은 vLLM 엔진에만 필요합니다."
+
+#: user_guide/realtime.rst:135
+msgid "For GGUF, add the directory containing a compatible ``qwen3asr_native`` extension to the worker’s ``PYTHONPATH`` before startup. Keep ``native/`` and ``bin/`` together. To build from source, run the following commands from the Xinference repository root with the model’s Python interpreter, a C++17 compiler and the matching CUDA toolkit."
+msgstr "GGUF를 사용하려면 워커를 시작하기 전에 호환되는 ``qwen3asr_native`` 확장 모듈이 있는 디렉터리를 워커의 ``PYTHONPATH`` 에 추가하세요. ``native/`` 와 ``bin/`` 는 같은 상위 디렉터리에 두세요. 소스에서 빌드하려면 모델 환경의 Python 인터프리터, C++17 컴파일러와 해당 CUDA 툴킷을 준비하고 Xinference 저장소의 루트에서 다음 명령을 실행하세요."
+
+#: user_guide/realtime.rst:153
+msgid "On NVIDIA GB10 with CUDA 13, add ``-DCMAKE_CUDA_ARCHITECTURES=121-real -DGGML_CUDA_NCCL=OFF`` to the CMake configuration command. For a CPU build, use ``-DGGML_CUDA=OFF`` and launch with ``use_gpu=False``. Rebuild for each Python ABI and target platform."
+msgstr "CUDA 13이 설치된 NVIDIA GB10에서는 CMake 구성 명령에 ``-DCMAKE_CUDA_ARCHITECTURES=121-real -DGGML_CUDA_NCCL=OFF`` 를 추가하세요. CPU용으로 빌드할 때는 ``-DGGML_CUDA=OFF`` 를 사용하고 모델을 시작할 때 ``use_gpu=False`` 를 지정하세요. Python ABI나 대상 플랫폼이 바뀌면 다시 빌드하세요."
+
+#: user_guide/realtime.rst:155
+msgid "Set ``parameters`` in ``session.start`` to override the model’s ``realtime_options``. Use ``auto`` for language detection, ``zh``, ``en`` or a supported language name. The decoder combines ``hotwords`` and ``context`` into a prompt."
+msgstr "``session.start`` 의 ``parameters`` 로 모델의 ``realtime_options`` 를 재정의할 수 있습니다. 자동 언어 감지에는 ``auto`` 를 사용하고 언어를 지정하려면 ``zh``, ``en`` 또는 지원되는 언어 이름을 사용하세요. 디코더는 ``hotwords`` 와 ``context`` 를 조합해 프롬프트를 만듭니다."
+
+#: user_guide/realtime.rst:167
+msgid "Set ``chunk_size_ms`` to 80–2000 ms (default 160) or use ``chunk_size_sec``. The first chunk includes 160 ms of extra audio. Keep ``unfixed_token_num=1`` for quality or set it to ``0`` for lower latency."
+msgstr "``chunk_size_ms`` 를 80~2000밀리초(기본값 160)로 설정하거나 ``chunk_size_sec`` 를 사용하세요. 첫 번째 청크에는 160밀리초의 오디오가 추가됩니다. 품질을 우선하려면 ``unfixed_token_num=1`` 을 유지하고 지연 시간을 줄이려면 ``0`` 으로 설정하세요."
+
+#: user_guide/realtime.rst:169
+msgid "Each ``output`` contains the cumulative confirmed fragments in ``data.sentences`` and only the tentative suffix in ``data.partial``. Replace the previous snapshot on each update. Send ``input.end`` to flush the remaining audio and read the complete ``data.text`` once when ``data.is_final`` is true."
+msgstr "각 ``output`` 의 ``data.sentences`` 에는 지금까지 확정된 모든 텍스트 조각이, ``data.partial`` 에는 아직 확정되지 않은 끝부분만 포함됩니다. 업데이트마다 이전 스냅샷을 교체하세요. ``input.end`` 를 보내 남은 오디오를 처리하고 ``data.is_final`` 이 참일 때 한 번만 반환되는 ``data.text`` 에서 전체 텍스트를 읽으세요."

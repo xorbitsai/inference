@@ -1,0 +1,72 @@
+# Confucius4-R2T2-GGUF translations for Xinference.
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version:  Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-12 09:08+0800\n"
+"PO-Revision-Date: 2026-12-12 09:09+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language: fr\n"
+"Language-Team: fr\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.19.0\n"
+
+#: ../../source/models/builtin/audio/confucius4-r2t2-gguf.rst:5
+msgid "Confucius4-R2T2-GGUF"
+msgstr "Confucius4-R2T2-GGUF"
+
+#: ../../source/models/builtin/audio/confucius4-r2t2-gguf.rst:7
+msgid "**Model Name:** Confucius4-R2T2-GGUF"
+msgstr "**Nom du modèle:** Confucius4-R2T2-GGUF"
+
+#: ../../source/models/builtin/audio/confucius4-r2t2-gguf.rst:8
+msgid "**Model Family:** confucius4_r2t2"
+msgstr "**Famille de modèles:** confucius4_r2t2"
+
+#: ../../source/models/builtin/audio/confucius4-r2t2-gguf.rst:9
+msgid "**Abilities:** ['audio2text']"
+msgstr "**Capacités:** ['audio2text']"
+
+#: ../../source/models/builtin/audio/confucius4-r2t2-gguf.rst:10
+msgid "**Multilingual:** True"
+msgstr "**Multilingue:** Oui"
+
+#: ../../source/models/builtin/audio/confucius4-r2t2-gguf.rst:13
+msgid "Specifications"
+msgstr "Spécifications"
+
+#: ../../source/models/builtin/audio/confucius4-r2t2-gguf.rst:15
+msgid "**f16 model ID:** netease-youdao/Confucius4-R2T2-GGUF"
+msgstr "**f16 Identifiant du modèle:** netease-youdao/Confucius4-R2T2-GGUF"
+
+#: ../../source/models/builtin/audio/confucius4-r2t2-gguf.rst:16
+msgid "**Q8_0 model ID:** netease-youdao/Confucius4-R2T2-GGUF"
+msgstr "**Q8_0 Identifiant du modèle:** netease-youdao/Confucius4-R2T2-GGUF"
+
+#: ../../source/models/builtin/audio/confucius4-r2t2-gguf.rst:17
+msgid "**Q4_K_M model ID:** netease-youdao/Confucius4-R2T2-GGUF"
+msgstr "**Q4_K_M Identifiant du modèle:** netease-youdao/Confucius4-R2T2-GGUF"
+
+#: ../../source/models/builtin/audio/confucius4-r2t2-gguf.rst:19
+msgid "Execute the following command to launch the model::"
+msgstr "Exécutez la commande suivante pour lancer le modèle::"
+
+#: ../../source/models/builtin/audio/confucius4-r2t2-gguf.rst:24
+msgid "Available quantizations"
+msgstr "Quantifications disponibles"
+
+#: ../../source/models/builtin/audio/confucius4-r2t2-gguf.rst:26
+msgid "``f16``"
+msgstr "``f16``"
+
+#: ../../source/models/builtin/audio/confucius4-r2t2-gguf.rst:27
+msgid "``Q8_0``"
+msgstr "``Q8_0``"
+
+#: ../../source/models/builtin/audio/confucius4-r2t2-gguf.rst:28
+msgid "``Q4_K_M``"
+msgstr "``Q4_K_M``"

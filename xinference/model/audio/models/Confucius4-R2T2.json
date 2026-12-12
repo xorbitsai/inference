@@ -1,0 +1,37 @@
+[
+  {
+    "version": 2,
+    "model_name": "Confucius4-R2T2",
+    "model_family": "confucius4_r2t2",
+    "model_description": "NetEase Youdao multilingual stable-prefix streaming speech recognition.",
+    "multilingual": true,
+    "model_ability": [
+      "audio2text"
+    ],
+    "engine": "vLLM",
+    "model_format": "pytorch",
+    "model_src": {
+      "huggingface": {
+        "model_id": "netease-youdao/Confucius4-R2T2",
+        "model_revision": "main"
+      },
+      "modelscope": {
+        "model_id": "netease-youdao/Confucius4-R2T2",
+        "model_revision": "master",
+        "cache_name": "Confucius4-R2T2-modelscope"
+      }
+    },
+    "virtualenv": {
+      "packages": [
+        "qwen-asr==0.0.6 ; #engine# == \"vLLM\"",
+        "transformers==4.57.6 ; #engine# == \"vLLM\"",
+        "vllm==0.14.0 ; #engine# == \"vLLM\"",
+        "numpy<2.3 ; #engine# == \"vLLM\""
+      ],
+      "extra_index_url": [
+        "https://download.pytorch.org/whl/cu129"
+      ],
+      "index_strategy": "unsafe-best-match"
+    }
+  }
+]

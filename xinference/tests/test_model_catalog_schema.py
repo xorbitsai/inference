@@ -269,6 +269,21 @@ def test_multiple_audio_engine_variants_in_one_file(tmp_path):
     validate(tmp_path, "audio", [first, second])
 
 
+def test_audio_gguf_requires_per_source_quantizations_and_template(tmp_path):
+    record = model_record("audio")
+    record.update(model_format="ggufv2", engine="llama.cpp")
+    source = record["model_src"]["huggingface"]
+    source["quantizations"] = ["f16", "Q8_0"]
+    with pytest.raises(ValueError, match="model_file_name_template"):
+        validate(tmp_path, "audio", [record])
+    source["model_file_name_template"] = "demo-{quantization}.gguf"
+    validate(tmp_path, "audio", [record])
+    for invalid in ([], ["f16", "f16"]):
+        source["quantizations"] = invalid
+        with pytest.raises(ValueError, match="quantizations"):
+            validate(tmp_path, "audio", [record])
+
+
 @pytest.mark.parametrize("kind", ["image", "world"])
 def test_direct_and_grouped_sources_are_mutually_exclusive(tmp_path, kind):
     record = model_record(kind)

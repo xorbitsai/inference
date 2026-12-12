@@ -1,0 +1,19 @@
+Confucius4-R2T2 realtime ASR, NetEase Youdao
+
+Repository: https://github.com/netease-youdao/Confucius4-R2T2
+Revision: 62757213befa282e7fbfe1bfde3c29577781527c
+License: Apache-2.0 (see LICENSE)
+
+Xinference bundles the stable-prefix streaming subset of r2t2/r2t2_asr.py
+and the stream_llama path from r2t2_llama/model.py and llama_native_backend.py.
+Imports are package-relative. Both paths use per-call token budgets and omit
+transcript logging. The native adapter calls the pybind11 backend directly,
+with both GGUF filenames supplied by Xinference. Examples, hybrid and server
+backends, VAD, one-shot transcription and alternate windowing are omitted.
+
+r2t2_llama/native_ext.cpp and CMakeLists.txt build qwen3asr_native against
+https://github.com/ggml-org/llama.cpp at revision
+ad6c66839af3c5646fba8c6c2e2087a1e4e38948. The build places the extension and
+its libraries in sibling native/ and bin/ directories outside the source tree.
+Put native/ on the worker's PYTHONPATH. See doc/source/user_guide/realtime.rst.
+Neither shared libraries nor model weights are redistributed here.
