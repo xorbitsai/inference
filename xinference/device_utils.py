@@ -250,17 +250,26 @@ def _get_info_by_pynvml(gpu_id: int) -> Dict[str, Union[str, int, float]]:
 
     handler = nvml_device_handle(gpu_id)
     gpu_name = nvmlDeviceGetName(handler)
+    mem_info = None
     try:
         mem_info = nvmlDeviceGetMemoryInfo(handler)
-    except pynvml.NVMLError_NotSupported:
+    except (
+        pynvml.NVMLError_NotSupported,
+        pynvml.NVMLError_FunctionNotFound,
+        AttributeError,
+    ):
+        # v1 may be unavailable on some hardware (e.g. GB10 unified memory
+        # reports NotSupported) or some drivers (FunctionNotFound).  Try
+        # the v2 variant before giving up.
         try:
             mem_info = nvmlDeviceGetMemoryInfo(handler, pynvml.nvmlMemory_v2)
         except (
             AttributeError,
-            pynvml.NVMLError_FunctionNotFound,
             pynvml.NVMLError_NotSupported,
+            pynvml.NVMLError_FunctionNotFound,
         ):
-            # Integrated GPUs such as GB10 have no dedicated framebuffer.
+            # Both NVML memory calls failed.  Integrated GPUs such as GB10
+            # have no dedicated framebuffer exposed through NVML.
             mem_info = None
     # nvmlDeviceGetUtilizationRates() is not supported in every environment
     # (notably NVIDIA's WSL2 NVML, which raises NVML_ERROR_UNKNOWN /
