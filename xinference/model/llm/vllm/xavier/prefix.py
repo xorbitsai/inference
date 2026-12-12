@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 
 import xoscar as xo
 
-from ...xavier.backends.bytes.fragments import select_fragment
+from ...xavier.backends.bytes.fragments import fragment_batch_pages, select_fragment
 from ...xavier.backends.torch.pd import canonical_vllm_views
 from ...xavier.backends.torch.prefix import pack_pages, unpack_pages
 from ...xavier.contract import KVCacheContract
@@ -244,6 +244,8 @@ class PrefixConnector(XavierConnector):
                     for page in pages
                 ]
             unpack_pages(self._prefix_views, slots, pages, self._local_contract)
+            if self._coverage is not None and self._snapshot_shard != 0:
+                continue  # Each canonical page is imported once across all ranks.
             try:
                 self._rpc("record_import", self.contract.fingerprint, len(pages))
             except _PrefixBackoff:
@@ -257,6 +259,10 @@ class PrefixConnector(XavierConnector):
         for request in self._get_connector_metadata().store_requests:
             page_bytes = self.contract.num_layers * self.contract.layer_nbytes
             batch_size = max(1, min(128, 32 * 1024**2 // page_bytes))
+            if self._coverage is not None:
+                batch_size = fragment_batch_pages(
+                    page_bytes, self._xavier_config["capacity_bytes"]
+                )
             count = min(
                 len(request.block_ids),
                 self._xavier_config["capacity_bytes"] // page_bytes,
@@ -285,7 +291,7 @@ class PrefixConnector(XavierConnector):
                 try:
                     pages = pack_pages(self._prefix_views, slots, self._local_contract)
                     if self._coverage is not None:
-                        self._rpc(
+                        flags = self._rpc(
                             "put_fragment",
                             self.contract.fingerprint,
                             self._xavier_config.get(
@@ -298,6 +304,8 @@ class PrefixConnector(XavierConnector):
                             pages,
                             offset,
                         )
+                        if not flags or not all(flags):
+                            break
                     else:
                         self._rpc(
                             "put", self.contract.fingerprint, keys[:end], pages, offset

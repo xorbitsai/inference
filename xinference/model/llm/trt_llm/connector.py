@@ -46,7 +46,7 @@ except ModuleNotFoundError as exc:
     )
 
 from ..xavier.actor_loop import acquire_actor_loop, release_actor_loop
-from ..xavier.backends.bytes.fragments import select_fragment
+from ..xavier.backends.bytes.fragments import fragment_batch_pages, select_fragment
 from ..xavier.contract import KVCacheContract, build_prefix_keys, fingerprint_metadata
 from ..xavier.parallel import ParallelKV
 from .pd import request_state
@@ -1315,9 +1315,12 @@ class XavierConnectorWorker(KvCacheConnectorWorker):
         cache_client = self._history or self.client
         shared_prefix = cache_client.config.get("shared_prefix")
         page_bytes = self.contract.num_layers * self.contract.layer_nbytes
+        coverage = getattr(self, "_coverage", None)
         batch_size = (
             max(1, min(128, 32 * 1024**2 // page_bytes)) if shared_prefix else 128
         )
+        if shared_prefix and coverage is not None:
+            batch_size = fragment_batch_pages(page_bytes, cache_client.capacity_bytes)
         saves = metadata.saves
         if not shared_prefix:
             tp = self.client.tensor_parallel_size
@@ -1372,8 +1375,8 @@ class XavierConnectorWorker(KvCacheConnectorWorker):
                     [slot for _, slot in batch],
                     self.contract,
                 )
-                if getattr(self, "_coverage", None) is not None:
-                    cache_client.rpc(
+                if coverage is not None:
+                    flags = cache_client.rpc(
                         "put_fragment",
                         cache_client.namespace,
                         cache_client.config.get(
@@ -1381,11 +1384,13 @@ class XavierConnectorWorker(KvCacheConnectorWorker):
                         ),
                         (self.parallel.tp, self.parallel.pp),
                         self.rank,
-                        self._coverage,
+                        coverage,
                         keys[: offset + len(batch)],
                         pages,
                         offset,
                     )
+                    if not flags or not all(flags):
+                        break
                 else:
                     cache_client.rpc(
                         "put",

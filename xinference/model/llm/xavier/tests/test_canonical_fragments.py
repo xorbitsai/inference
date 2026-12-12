@@ -4,7 +4,7 @@
 import numpy as np
 import pytest
 
-from ..backends.bytes.fragments import select_fragment
+from ..backends.bytes.fragments import fragment_batch_pages, select_fragment
 from ..backends.bytes.storage import XavierBytesCacheActor
 from ..contract import KVCacheContract
 from ..parallel import ParallelKV
@@ -77,7 +77,7 @@ def test_fragment_arena_is_bounded_and_expired_incomplete_writers_drain(monkeypa
     result = cache.put_fragment(
         c.fingerprint, "stalled", (2, 1), 0, coverage, keys, [page] * len(keys)
     )
-    assert all(result)
+    assert result == [True, True] + [False] * 98
     assert (
         sum(entry["reserved"] for entry in cache._canonical_fragments.values()) <= 2048
     )
@@ -91,12 +91,13 @@ def test_fragment_arena_is_bounded_and_expired_incomplete_writers_drain(monkeypa
 def test_skewed_ranks_cannot_block_another_writer_until_expiry():
     c, plan = model(), ParallelKV(2, 2)
     raw = contents(c)
-    cache = XavierBytesCacheActor(len(raw) * 2)
+    cache = XavierBytesCacheActor(len(raw) * 6)
     cache.configure(c.to_dict())
-    keys = ["a" * 64, "b" * 64]
+    keys = ["a" * 64, "b" * 64, "c" * 64]
     coverage, page = packet(plan, c, 0, raw)
-    cache.put_fragment(c.fingerprint, "ahead", (2, 2), 0, coverage, keys, [page, page])
-    assert list(cache._canonical_fragments) == [("ahead", keys[1])]
+    assert cache.put_fragment(
+        c.fingerprint, "ahead", (2, 2), 0, coverage, keys, [page] * 3
+    ) == [True, True, False]
     # Another request can publish without waiting thirty seconds for the
     # abandoned tail. Its ranks arrive out of order, with a retried first rank.
     for shard in (1, 3, 2, 0):
@@ -105,7 +106,45 @@ def test_skewed_ranks_cannot_block_another_writer_until_expiry():
             c.fingerprint, "fresh", (2, 2), shard, coverage, keys[:1], [page]
         )
     assert cache.get(c.fingerprint, keys[:1]) == [raw]
-    assert not cache._canonical_fragments
+    assert set(cache._canonical_fragments) == {("ahead", key) for key in keys[:2]}
+
+
+def test_pipeline_rank_ahead_of_peer_preserves_head_and_batches_completed_pages(
+    monkeypatch,
+):
+    c, plan = model(), ParallelKV(1, 2)
+    raw = contents(c)
+    capacity = len(raw) * 12
+    cache = XavierBytesCacheActor(capacity)
+    cache.configure(c.to_dict())
+    batch = fragment_batch_pages(len(raw), capacity)
+    assert batch >= 2
+    keys = [f"{index:064x}" for index in range(batch * 2)]
+    put = cache.put
+    calls = []
+
+    def counted(namespace, keys, pages, start):
+        calls.append((start, len(pages)))
+        return put(namespace, keys, pages, start)
+
+    monkeypatch.setattr(cache, "put", counted)
+    for rank in range(2):
+        coverage, page = packet(plan, c, rank, raw)
+        for start in range(0, len(keys), batch):
+            assert all(
+                cache.put_fragment(
+                    c.fingerprint,
+                    "writer",
+                    (1, 2),
+                    rank,
+                    coverage,
+                    keys[: start + batch],
+                    [page] * batch,
+                    start,
+                )
+            )
+    assert calls == [(0, batch), (batch, batch)]
+    assert cache.get(c.fingerprint, keys) == [raw] * len(keys)
 
 
 def test_complete_suffix_cannot_publish_without_its_causal_head():

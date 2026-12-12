@@ -70,6 +70,7 @@ def test_parallel_workers_publish_one_canonical_page_and_read_own_slices(
         value = next(iter(own.values()))
         assert torch.equal(value[0], value[2])
         worker.shutdown()
+    assert store.get_stats()["imported_pages"] == 1
 
 
 @pytest.fixture
