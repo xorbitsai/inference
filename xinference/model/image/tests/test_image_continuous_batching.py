@@ -848,6 +848,125 @@ def test_scheduler_respects_backend_pool_size():
     assert scheduler.stats["completed"] == 3
 
 
+def _submit_request(scheduler, request_id, n=1, size="64*64"):
+    return asyncio.create_task(
+        scheduler.submit(
+            prompt="p",
+            n=n,
+            size=size,
+            response_format="b64_json",
+            generate_kwargs={"request_id": request_id},
+        )
+    )
+
+
+@pytest.mark.timeout(30)
+@pytest.mark.parametrize(
+    ("n", "size", "action"),
+    [
+        (2, "64*64", "run"),
+        (1, "128*128", "run"),
+        (2, "64*64", "cancel"),
+        (1, "128*128", "serial"),
+    ],
+)
+def test_scheduler_reserves_capacity_after_two_younger_admissions(n, size, action):
+    younger = ("small-0", "small-1", "small-2")
+    gates = {name: threading.Event() for name in ("first", "target", "next", *younger)}
+    entered = {name: threading.Event() for name in gates}
+
+    class Backend(_FakeBackend):
+        def run(self, request):
+            entered[request.request_id].set()
+            assert gates[request.request_id].wait(10)
+            return [request.request_id]
+
+    serial = threading.Event()
+    gate = threading.RLock()
+    scheduler = _make_scheduler(
+        Backend(pool_size=2),
+        _config(
+            max_num_seqs=4, max_num_images=2, max_num_pixels=3 * 64 * 64, delay_ms=0
+        ),
+        execution_gate=gate,
+        serial_waiting_provider=serial.is_set,
+    )
+
+    def active():
+        with scheduler._cv:
+            return set(scheduler._active)
+
+    async def main():
+        scheduler.start()
+        tasks = {
+            "first": _submit_request(scheduler, "first"),
+            "target": _submit_request(scheduler, "target", n, size),
+        }
+        if action == "run":
+            # Both queued heads have been passed when the first one runs.
+            tasks["next"] = _submit_request(scheduler, "next", size="128*128")
+        tasks.update({name: _submit_request(scheduler, name) for name in younger})
+
+        async def finish(name):
+            gates[name].set()
+            await tasks[name]
+
+        try:
+            assert await asyncio.to_thread(entered["small-0"].wait, 5)
+            await finish("small-0")
+            assert active() == {"first", "small-1"}
+            await finish("small-1")
+            # The effective pool size is two. Leave the free slot for target.
+            assert active() == {"first"}
+
+            if action == "cancel":
+                assert scheduler.cancel("target") == "DONE"
+                with pytest.raises(asyncio.CancelledError):
+                    await tasks["target"]
+                assert active() == {"first", "small-2"}
+            else:
+                if action == "serial":
+                    serial.set()
+                await finish("first")
+                if action == "serial":
+                    assert gate.acquire(timeout=5)
+                    try:
+                        assert not active()
+                    finally:
+                        gate.release()
+                        serial.clear()
+                assert await asyncio.to_thread(entered["target"].wait, 5)
+                assert active() == {"target"}
+                await finish("target")
+                if "next" in tasks:
+                    assert active() == {"next"}
+                    await finish("next")
+                assert active() == {"small-2"}
+            await finish("small-2")
+        finally:
+            serial.clear()
+            for event in gates.values():
+                event.set()
+            scheduler.shutdown()
+            await asyncio.gather(*tasks.values(), return_exceptions=True)
+
+    asyncio.run(main())
+
+
+@pytest.mark.timeout(30)
+def test_scheduler_runs_a_single_request_above_the_pixel_budget():
+    scheduler = _make_scheduler(_FakeBackend(), _config(max_num_pixels=1))
+
+    async def main():
+        scheduler.start()
+        try:
+            assert await _submit_request(scheduler, "solo") == {"data": ["image-solo"]}
+        finally:
+            scheduler.shutdown()
+
+    asyncio.run(main())
+
+
 # ---------------------------------------------------------------------------
 # Prompt embedding cache / performance switches
 # ---------------------------------------------------------------------------

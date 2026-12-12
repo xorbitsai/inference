@@ -64,6 +64,8 @@ class BatchingRequest:
     started_at: float = 0.0
     finished_at: float = 0.0
     steps_done: int = 0
+    # Younger requests admitted ahead of this one while it was waiting.
+    overtaken: int = 0
 
     @property
     def pixels(self) -> int:
@@ -347,6 +349,24 @@ class DiffusionBatchScheduler:
             return False
         return True
 
+    def _next_admission_index_locked(self) -> Optional[int]:
+        """Reserve the head once its pass count reaches the current concurrency limit.
+
+        Until then, use first-fit. A reserved head can run alone even when it
+        exceeds the budget.
+        """
+        oldest = self._waiting[0]
+        if oldest.overtaken >= self._max_seqs_current:
+            if self._fits_budget(oldest) or not self._active:
+                return 0
+            return None
+        for index, request in enumerate(self._waiting):
+            if self._fits_budget(request):
+                return index
+        # Nothing fits an empty batch (a single request larger than the
+        # budget must still make progress); admit the oldest request.
+        return None if self._active else 0
+
     def _dispatch_locked(self, request: BatchingRequest) -> None:
         request.started_at = time.monotonic()
         self._active[request.request_id] = request
@@ -479,22 +499,11 @@ class DiffusionBatchScheduler:
                         while (
                             self._waiting and len(self._active) < self._max_seqs_current
                         ):
-                            picked_index = next(
-                                (
-                                    index
-                                    for index, request in enumerate(self._waiting)
-                                    if self._fits_budget(request)
-                                ),
-                                None,
-                            )
+                            picked_index = self._next_admission_index_locked()
                             if picked_index is None:
-                                if not self._active:
-                                    # Nothing fits an empty batch (a single
-                                    # request larger than the budget must still
-                                    # make progress); admit the oldest request.
-                                    picked_index = 0
-                                else:
-                                    break
+                                break
+                            for passed in self._waiting[:picked_index]:
+                                passed.overtaken += 1
                             request = self._pop_waiting_locked(picked_index)
                             self._dispatch_locked(request)
                             dispatch.append(request)
