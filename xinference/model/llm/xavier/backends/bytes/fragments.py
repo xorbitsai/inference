@@ -11,7 +11,10 @@ from ...parallel import ParallelKV
 
 
 def _arena_pages(page_bytes, capacity_bytes):
-    capacity = max(1, min(32 << 20, capacity_bytes // 2) // page_bytes)
+    # One-page RPCs still need room for two pending pages when a pipeline
+    # rank leads by one batch. Cap that floor at the configured cache budget.
+    default_pages = min(32 << 20, capacity_bytes // 2) // page_bytes
+    capacity = max(1, min(capacity_bytes // page_bytes, max(2, default_pages)))
     # Leave room for another writer under pressure, when the budget permits.
     return capacity, min(capacity, max(2, capacity * 2 // 3))
 

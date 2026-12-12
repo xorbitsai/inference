@@ -159,3 +159,48 @@ def test_complete_suffix_cannot_publish_without_its_causal_head():
         )
     assert flags == [True, False]
     assert cache.get(c.fingerprint, keys[1:]) == []
+
+
+def test_large_canonical_pages_allow_a_pipeline_rank_one_batch_ahead():
+    # CodeLlama 13B, 64 tokens per page, 40 layers and 40 KV heads.
+    c = KVCacheContract(
+        "a" * 64, "b" * 64, "c" * 64, "d" * 64, 40, 40, 128, 64, "float16"
+    )
+    page_bytes = c.num_layers * c.layer_nbytes
+    assert page_bytes == 50 << 20
+    capacity = 512 << 20
+    cache = XavierBytesCacheActor(capacity)
+    cache.configure(c.to_dict())
+    plan = ParallelKV(1, 2)
+    keys = ["a" * 64, "b" * 64]
+    assert fragment_batch_pages(page_bytes, capacity) == 1
+    for rank in range(2):
+        _, coverage = plan.fragment(c, rank, range(20 * rank, 20 * (rank + 1)))
+        page = bytes(page_bytes // 2)
+        for offset in range(2):
+            assert cache.put_fragment(
+                c.fingerprint,
+                "writer",
+                (1, 2),
+                rank,
+                coverage,
+                keys[: offset + 1],
+                [page],
+                offset,
+            ) == [True] * (offset + 1)
+        assert cache.exists(c.fingerprint, keys) == 2 * rank
+    assert not cache._canonical_fragments
+
+
+def test_single_page_budget_still_accepts_peer_fragments_when_full():
+    c, plan = model(), ParallelKV(1, 2)
+    raw, key = contents(c), "a" * 64
+    cache = XavierBytesCacheActor(len(raw))
+    cache.configure(c.to_dict())
+    for rank in range(2):
+        coverage, page = packet(plan, c, rank, raw)
+        assert cache.put_fragment(
+            c.fingerprint, "writer", (1, 2), rank, coverage, [key], [page]
+        ) == [True]
+    assert not cache._canonical_fragments
+    assert cache.get(c.fingerprint, [key]) == [raw]

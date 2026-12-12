@@ -1314,8 +1314,13 @@ class XavierConnectorWorker(KvCacheConnectorWorker):
             return
         cache_client = self._history or self.client
         shared_prefix = cache_client.config.get("shared_prefix")
-        page_bytes = self.contract.num_layers * self.contract.layer_nbytes
         coverage = getattr(self, "_coverage", None)
+        canonical = (
+            self.global_contract
+            if shared_prefix and coverage is not None
+            else self.contract
+        )
+        page_bytes = canonical.num_layers * canonical.layer_nbytes
         batch_size = (
             max(1, min(128, 32 * 1024**2 // page_bytes)) if shared_prefix else 128
         )

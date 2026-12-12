@@ -10,6 +10,7 @@ import asyncio
 import json
 import multiprocessing
 import os
+import tempfile
 import time
 from pathlib import Path
 
@@ -26,8 +27,8 @@ class ProbeConnector(XavierConnector):
         policy = self._session_cache
         original = policy.order
 
-        def record(pool, phases):
-            moved = original(pool, phases)
+        def record(pool, phases, *, queried=None):
+            moved = original(pool, phases, queried=queried)
             row = {
                 "type": "retention",
                 "shards": self._snapshot_shards,
@@ -90,7 +91,9 @@ def actors(info_path, gpu=False):
                 address=address,
                 uid=f"{TransferActor.default_uid()}-1",
             )
-            Path(info_path).write_text(
+            ready = Path(info_path)
+            pending = ready.with_suffix(".tmp")
+            pending.write_text(
                 json.dumps(
                     {
                         "address": address,
@@ -102,6 +105,7 @@ def actors(info_path, gpu=False):
                     }
                 )
             )
+            pending.replace(ready)
             await asyncio.Event().wait()
 
     asyncio.run(serve())
@@ -314,22 +318,23 @@ def main():
     parser.add_argument("--output", required=True)
     args = parser.parse_args()
     context = multiprocessing.get_context("spawn")
-    info_path = args.output + ".actors.json"
-    process = context.Process(target=actors, args=(info_path,))
-    process.start()
-    try:
-        deadline = time.monotonic() + 30
-        while not Path(info_path).exists():
-            if not process.is_alive() or time.monotonic() >= deadline:
-                raise RuntimeError("Probe actor pool did not start")
-            time.sleep(0.1)
-        asyncio.run(exercise(args, json.loads(Path(info_path).read_text())))
-    finally:
-        process.terminate()
-        process.join(15)
-        if process.is_alive():
-            process.kill()
-            process.join()
+    with tempfile.TemporaryDirectory(prefix="xavier-agent-cache-") as run_dir:
+        info_path = Path(run_dir) / "actors.json"
+        process = context.Process(target=actors, args=(info_path,))
+        process.start()
+        try:
+            deadline = time.monotonic() + 30
+            while not info_path.exists():
+                if not process.is_alive() or time.monotonic() >= deadline:
+                    raise RuntimeError("Probe actor pool did not start")
+                time.sleep(0.1)
+            asyncio.run(exercise(args, json.loads(info_path.read_text())))
+        finally:
+            process.terminate()
+            process.join(15)
+            if process.is_alive():
+                process.kill()
+                process.join()
 
 
 if __name__ == "__main__":
