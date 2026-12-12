@@ -51,7 +51,7 @@ from ..batch import BatchRequestError
 from ..core import VirtualEnvSettings
 from ..llm.context_length import ContextLengthExceeded
 from ..utils import ModelInstanceInfoMixin
-from .embed_family import match_embedding
+from .embed_family import get_default_embedding_engine, match_embedding
 
 logger = logging.getLogger(__name__)
 
@@ -804,17 +804,12 @@ def create_embedding_model_instance(
         quantization = spec.quantization
 
     if model_engine is None:
-        if spec.model_format == "ggufv2":
-            model_engine = "wemm_gguf" if is_wemm_omni else "llama.cpp"
-        elif model_name == "Ovis-Omni-Embedding-3B":
-            model_engine = "transformers"
-        else:
-            model_engine = "sentence_transformers"
+        model_engine = get_default_embedding_engine(model_name, spec.model_format)
 
     if is_wemm_omni:
         from .wemm_gguf.core import validate_wemm_gguf_launch_host
 
-        validate_wemm_gguf_launch_host(model_name, model_engine)
+        validate_wemm_gguf_launch_host(model_engine)
 
     from .embed_family import (
         check_engine_by_model_name_and_engine,

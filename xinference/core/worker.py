@@ -6453,11 +6453,37 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             launch_args["model_name"] = model_name
             launch_args["model_engine"] = model_engine
         elif model_type.lower() == "embedding":
-            from ..model.embedding.wemm_gguf.core import validate_wemm_gguf_launch_host
+            from ..model.embedding.wemm_omni import is_wemm_omni_model
 
-            validate_wemm_gguf_launch_host(
-                model_name, model_engine, model_format, quantization
-            )
+            if is_wemm_omni_model(model_name):
+                from ..model.embedding.embed_family import (
+                    get_default_embedding_engine,
+                    match_embedding,
+                )
+                from ..model.embedding.wemm_gguf.core import (
+                    validate_wemm_gguf_launch_host,
+                )
+
+                if model_engine is None:
+                    # Resolve before naming the virtualenv and selecting its packages.
+                    resolved_hub = cast(
+                        Optional[
+                            Literal[
+                                "huggingface", "modelscope", "openmind_hub", "csghub"
+                            ]
+                        ],
+                        await asyncio.to_thread(
+                            resolve_model_download_hub, download_hub, model_path
+                        ),
+                    )
+                    spec = match_embedding(
+                        model_name, model_format, quantization, resolved_hub
+                    ).model_specs[0]
+                    model_engine = get_default_embedding_engine(
+                        model_name, spec.model_format
+                    )
+                    launch_args["model_engine"] = model_engine
+                validate_wemm_gguf_launch_host(model_engine)
         elif model_type.lower() == "world":
             from ..model.world.core import (
                 check_world_model_host,

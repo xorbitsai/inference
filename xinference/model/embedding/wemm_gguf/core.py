@@ -282,21 +282,9 @@ class WeMMOmniGGUFEmbeddingModel(EmbeddingModel, BatchMixin):
         )
 
 
-def validate_wemm_gguf_launch_host(
-    model_name: str,
-    model_engine: Optional[str],
-    model_format: Optional[str] = None,
-    quantization: Optional[str] = None,
-) -> None:
+def validate_wemm_gguf_launch_host(model_engine: str) -> None:
     """Reject a WeMM GGUF launch before setup can create artifacts."""
-    if not is_wemm_omni_model(model_name):
-        return
-    if model_engine is not None:
-        if model_engine.lower() != "wemm_gguf":
-            return
-    elif model_format != "ggufv2" and (
-        model_format is not None or (quantization or "").upper() not in _QUANTIZATIONS
-    ):
+    if model_engine.lower() != "wemm_gguf":
         return
 
     host = WeMMOmniGGUFEmbeddingModel.check_host()

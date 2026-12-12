@@ -87,6 +87,7 @@ async def test_worker_rejects_unsupported_host_before_virtualenv(windows_host):
             quantization="q6_k",
             model_engine=None,
             model_type="embedding",
+            download_hub="huggingface",
             enable_virtual_env=True,
         )
     create_virtualenv.assert_not_called()

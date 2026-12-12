@@ -112,6 +112,16 @@ def match_embedding(
     )
 
 
+def get_default_embedding_engine(model_name: str, model_format: str) -> str:
+    if model_format == "ggufv2":
+        from .wemm_omni import is_wemm_omni_model
+
+        return "wemm_gguf" if is_wemm_omni_model(model_name) else "llama.cpp"
+    if model_name == "Ovis-Omni-Embedding-3B":
+        return "transformers"
+    return "sentence_transformers"
+
+
 # { embedding model name -> { engine name -> engine params } }
 EMBEDDING_ENGINES: Dict[str, Dict[str, List[Dict[str, Type["EmbeddingModel"]]]]] = {}
 SUPPORTED_ENGINES: Dict[str, List[Type["EmbeddingModel"]]] = {}
