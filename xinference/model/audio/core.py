@@ -336,6 +336,10 @@ def create_audio_model_instance(
     from .whisper_mlx import WhisperMLXModel
 
     enable_virtual_env = kwargs.pop("enable_virtual_env", None)
+    if enable_virtual_env is None:
+        from ...constants import XINFERENCE_ENABLE_VIRTUAL_ENV
+
+        enable_virtual_env = XINFERENCE_ENABLE_VIRTUAL_ENV
     cache_only = kwargs.pop("_xinference_cache_only", False)
     model_python_executable = kwargs.pop("_xinference_model_python_executable", None)
     model_env = kwargs.pop("_xinference_model_env", None)
@@ -408,7 +412,9 @@ def create_audio_model_instance(
         if cache_only:
             audio_cls = candidate
         elif candidate is LlamaR2T2AudioModel:
-            LlamaR2T2AudioModel.check_launch(model_python_executable, model_env)
+            LlamaR2T2AudioModel.check_launch(
+                enable_virtual_env, model_python_executable, model_env
+            )
         else:
             host = candidate.check_host()
             if isinstance(host, tuple):
@@ -462,10 +468,6 @@ def create_audio_model_instance(
                 model_engine,
             )
         else:
-            if enable_virtual_env is None:
-                from ...constants import XINFERENCE_ENABLE_VIRTUAL_ENV
-
-                enable_virtual_env = XINFERENCE_ENABLE_VIRTUAL_ENV
             if enable_virtual_env:
                 audio_cls = check_engine_by_model_name_and_engine_with_virtual_env(
                     model_engine,

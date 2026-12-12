@@ -264,7 +264,7 @@ class VLLMR2T2AudioModel(_R2T2AudioModel):
 class LlamaR2T2AudioModel(_R2T2AudioModel):
     engine = "llama.cpp"
     model_format = "ggufv2"
-    required_libs = ("qwen_asr",)
+    required_libs = ("qwen_asr", "transformers", "torch", "numpy")
     _native_hint = (
         "Build qwen3asr_native in xinference/thirdparty/confucius4_r2t2 for the "
         "model's Python ABI and CUDA runtime, then add the build's native/ "
@@ -283,6 +283,7 @@ class LlamaR2T2AudioModel(_R2T2AudioModel):
     @classmethod
     def check_launch(
         cls,
+        enable_virtual_env: bool,
         python_executable: Optional[str],
         model_env: Optional[Mapping[str, str]],
     ) -> None:
@@ -293,14 +294,25 @@ class LlamaR2T2AudioModel(_R2T2AudioModel):
 
             model_env = build_subpool_envs_for_python({}, python_executable)
         python = python_executable or sys.executable
-        probe = (
-            "import ctypes, qwen3asr_native\n"
-            "from qwen3asr_native import Qwen3ASRNative\n"
-            "ctypes.CDLL(qwen3asr_native.__file__).mtmd_helper_log_set"
-        )
+        # Managed environments install Python packages after the download.
+        # The native extension must already work in either environment.
+        libraries = () if enable_virtual_env else cls.required_libs
+        probe = """
+import ctypes
+import sys
+from importlib.util import find_spec
+
+import qwen3asr_native
+from qwen3asr_native import Qwen3ASRNative
+
+ctypes.CDLL(qwen3asr_native.__file__).mtmd_helper_log_set
+for name in sys.argv[1:]:
+    if find_spec(name) is None:
+        print(name)
+"""
         try:
             result = subprocess.run(
-                [python, "-c", probe],
+                [python, "-c", probe, *libraries],
                 env={**os.environ, **(model_env or {})},
                 capture_output=True,
                 text=True,
@@ -318,6 +330,12 @@ class LlamaR2T2AudioModel(_R2T2AudioModel):
             raise ValueError(
                 f"Cannot load qwen3asr_native in {python!r}: {reason}. {cls._native_hint}"
             )
+        for name in result.stdout.splitlines():
+            if name in libraries:
+                raise ValueError(
+                    f"Library '{name}' is not installed in {python!r}. "
+                    f"Install {name.replace('_', '-')} or enable the model virtual environment."
+                )
 
     def load(self):
         from ...thirdparty.confucius4_r2t2.llama import R2T2LlamaASRModel

@@ -14,8 +14,9 @@
 
 # CI: linux
 import importlib.util
-import subprocess
+import os
 import sys
+import venv
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -29,7 +30,7 @@ from ...utils import (
     get_engine_params_by_name,
     get_engine_params_by_name_with_virtual_env,
 )
-from .. import BUILTIN_AUDIO_MODELS, confucius4_r2t2, load_model_family_from_json
+from .. import BUILTIN_AUDIO_MODELS, load_model_family_from_json
 from ..confucius4_r2t2_cache import GGUF_MODEL, PROCESSOR_REPO, R2T2GGUFCacheManager
 from ..core import create_audio_model_instance, get_audio_cache_manager, match_audio
 
@@ -76,24 +77,47 @@ def test_gguf_rejects_broken_extension_before_cache(tmp_path, monkeypatch, manag
     cache.assert_not_called()
 
 
-def test_gguf_probes_selected_interpreter_before_cache(monkeypatch):
-    python = "/model/bin/python"
+@pytest.mark.parametrize(
+    "managed, default", [(False, True), (True, False), (None, True), (None, False)]
+)
+def test_gguf_checks_python_dependencies_in_selected_environment(
+    tmp_path, monkeypatch, managed, default
+):
+    target = tmp_path / "model"
+    venv.EnvBuilder(with_pip=False).create(target)
+    python = target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    # Only the selected interpreter sees a working native extension. Its
+    # site-packages is isolated from any qwen_asr installed on the worker.
+    (tmp_path / "qwen3asr_native.py").write_text(
+        "import ctypes\n"
+        "from types import SimpleNamespace\n"
+        "Qwen3ASRNative = object\n"
+        "ctypes.CDLL = lambda path: SimpleNamespace(mtmd_helper_log_set=None)\n"
+    )
+    for name in ("torch", "transformers", "numpy"):
+        (tmp_path / f"{name}.py").touch()
     monkeypatch.setitem(sys.modules, "qwen3asr_native", None)
-    process = Mock()
-    process.run.return_value = subprocess.CompletedProcess([], 0)
-    monkeypatch.setattr(confucius4_r2t2, "subprocess", process)
+    monkeypatch.setattr(constants, "XINFERENCE_ENABLE_VIRTUAL_ENV", default)
     cache = Mock(return_value="/weights")
     monkeypatch.setattr(R2T2GGUFCacheManager, "cache", cache)
-    create_audio_model_instance(
-        "uid",
-        GGUF_MODEL,
-        enable_virtual_env=True,
-        _xinference_model_python_executable=python,
-        _xinference_model_env={"PYTHONPATH": "/model/native"},
-    )
-    process.run.assert_called_once()
-    assert process.run.call_args.args[0][0] == python
-    assert process.run.call_args.kwargs["env"]["PYTHONPATH"] == "/model/native"
+
+    def launch():
+        create_audio_model_instance(
+            "uid",
+            GGUF_MODEL,
+            enable_virtual_env=managed,
+            _xinference_model_python_executable=str(python),
+            _xinference_model_env={"PYTHONPATH": str(tmp_path)},
+        )
+
+    if not (default if managed is None else managed):
+        with pytest.raises(ValueError, match="qwen_asr") as exc:
+            launch()
+        assert str(python) in str(exc.value)
+        assert "qwen3asr_native" not in str(exc.value)
+        cache.assert_not_called()
+        (tmp_path / "qwen_asr.py").touch()
+    launch()
     cache.assert_called_once()
 
 
