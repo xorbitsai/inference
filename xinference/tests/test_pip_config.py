@@ -68,9 +68,7 @@ def test_get_pip_config_args_splits_find_links_list(tmp_path):
     second = tmp_path / "wheels-b"
     first.mkdir()
     second.mkdir()
-    stdout = (
-        f"global.find-links='\\n{first}\\n{second}\\nhttps://d.example/wheels'\n"
-    )
+    stdout = f"global.find-links='\\n{first}\\n{second}\\nhttps://d.example/wheels'\n"
     with _pip_config_list(stdout):
         args = utils.get_pip_config_args()
     assert args == {
