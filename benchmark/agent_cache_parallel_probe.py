@@ -9,7 +9,6 @@ import argparse
 import asyncio
 import json
 import multiprocessing
-import os
 import tempfile
 import time
 from pathlib import Path
@@ -38,7 +37,9 @@ class ProbeConnector(XavierConnector):
                 "moved": moved,
                 "free": pool.get_num_free_blocks(),
             }
-            with open(os.environ["AGENT_CACHE_PROBE_TRACE"], "a") as out:
+            with Path(self._xavier_config["probe_trace_path"]).open(
+                "a", encoding="utf-8"
+            ) as out:
                 out.write(json.dumps(row) + "\n")
             return moved
 
@@ -111,7 +112,7 @@ def actors(info_path, gpu=False):
     asyncio.run(serve())
 
 
-async def exercise(args, info):
+async def exercise(args, info, trace_path: Path):
     from vllm import SamplingParams
     from vllm.engine.arg_utils import AsyncEngineArgs
     from vllm.v1.engine.async_llm import AsyncLLM
@@ -130,6 +131,7 @@ async def exercise(args, info):
         "rank_address": info["address"],
         "block_tracker_address": info["address"],
         "block_tracker_uid": info["tracker"],
+        "probe_trace_path": str(trace_path),
     }
     engine_args = AsyncEngineArgs(
         model=args.model_path,
@@ -283,10 +285,7 @@ async def exercise(args, info):
             >= by_phase["baseline-resume"]["cached_tokens"]
         ), results
         trace = [
-            json.loads(line)
-            for line in Path(os.environ["AGENT_CACHE_PROBE_TRACE"])
-            .read_text()
-            .splitlines()
+            json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()
         ]
         assert any(
             row["moved"] > 0 and row["shards"] == args.tp * args.pp for row in trace
@@ -321,7 +320,10 @@ def main():
     args = parser.parse_args()
     context = multiprocessing.get_context("spawn")
     with tempfile.TemporaryDirectory(prefix="xavier-agent-cache-") as run_dir:
-        info_path = Path(run_dir) / "actors.json"
+        run_path = Path(run_dir)
+        info_path = run_path / "actors.json"
+        trace_path = run_path / "retention.jsonl"
+        trace_path.touch()
         process = context.Process(target=actors, args=(info_path,))
         process.start()
         try:
@@ -330,7 +332,7 @@ def main():
                 if not process.is_alive() or time.monotonic() >= deadline:
                     raise RuntimeError("Probe actor pool did not start")
                 time.sleep(0.1)
-            asyncio.run(exercise(args, json.loads(info_path.read_text())))
+            asyncio.run(exercise(args, json.loads(info_path.read_text()), trace_path))
         finally:
             process.terminate()
             process.join(15)
