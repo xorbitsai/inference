@@ -52,6 +52,7 @@ from xoscar.utils import get_next_port
 
 from ....cache_isolation import redact_cache_salt, validate_cache_salt
 from ....constants import XINFERENCE_MAX_TOKENS, XINFERENCE_TRUST_REMOTE_CODE
+from ....core.exceptions import InvalidModelRequestError
 from ....core.lifecycle import finish_before_cancelling
 from ....core.replica_load import EngineLoad
 from ....device_utils import is_npu_available, is_vacc_available
@@ -90,7 +91,7 @@ from ..llm_family import (
 )
 from ..media import materialize_messages_media, media_workspace, validate_messages_media
 from ..qwen4 import QWEN4_MOE_ARCHITECTURE, qwen4_chat_context, qwen4_prompt_ids
-from ..reasoning_controls import has_reasoning_controls
+from ..reasoning_controls import active_guided_constraints, has_reasoning_controls
 from ..tool_controls import (
     convert_forced_completion,
     is_deepseek_v41_forced_tool_choice,
@@ -642,33 +643,99 @@ class VLLMModel(WeightCachedModel, LLM):
     support_split_gguf = False
     supports_tool_controls = True
 
-    def _use_legacy_constraints(
-        self, config: Mapping[str, Any], anthropic: bool
-    ) -> bool:
-        constrained = (
-            (config.get("response_format") or {}).get("type")
-            in {"json_schema", "json_object"}
-            or config.get("guided_json") is not None
-            or any(
-                config.get(key)
-                for key in (
-                    "guided_choice",
-                    "guided_regex",
-                    "guided_grammar",
-                    "guided_json_object",
-                )
-            )
+    def _model_family_name(self) -> Optional[str]:
+        family = getattr(self, "model_family", None)
+        return getattr(family, "model_family", None) or getattr(
+            family, "model_name", None
         )
-        if anthropic or not constrained:
-            return False
-        structured = getattr(
+
+    def _prepare_openai_json_thinking(self, config: Dict, anthropic: bool) -> None:
+        if anthropic:
+            return
+        context = ChatModelMixin.get_deepseek_v41_json_thinking_context(
+            config, self._model_family_name()
+        )
+        parser = getattr(self, "reasoning_parser", None)
+        if (
+            context is None
+            or not parser
+            or not parser.reasoning_start_tag
+            or not parser.reasoning_end_tag
+        ):
+            return
+        # An effort changes the native reasoning level and respects the launch
+        # thinking mode, just as it does for requests without a schema.
+        if not context.get(
+            "enable_thinking", context.get("thinking", parser.enable_thinking)
+        ):
+            return
+        structured = self._structured_outputs_config()
+        if (
+            not getattr(structured, "reasoning_parser", None)
+            or getattr(structured, "enable_in_reasoning", False)
+            or (GuidedDecodingParams is None and StructuredOutputsParams is None)
+        ):
+            return
+        schema = config["response_format"].get("json_schema") or {}
+        if not isinstance(schema.get("schema_"), dict) and not isinstance(
+            schema.get("schema"), dict
+        ):
+            raise InvalidModelRequestError(
+                "JSON Schema with thinking requires a schema object"
+            )
+        if active_guided_constraints(config):
+            raise InvalidModelRequestError(
+                "JSON Schema with thinking cannot use other guided constraints"
+            )
+        config["chat_template_kwargs"] = {**context, "enable_thinking": True}
+        config["_structured_reasoning"] = True
+
+    def _structured_outputs_config(self):
+        return getattr(
             getattr(getattr(self, "_engine", None), "vllm_config", None),
             "structured_outputs_config",
             None,
         )
-        return str(getattr(structured, "reasoning_parser", "")).startswith(
-            "xinference_"
-        )
+
+    def _force_structured_reasoning_extraction(
+        self, config: Dict, context: Dict
+    ) -> bool:
+        if not config.get("_structured_reasoning") or context.get(
+            "reasoning_content",
+            getattr(self.reasoning_parser, "reasoning_content", False),
+        ):
+            return False
+        context["reasoning_content"] = True
+        chat_context_var.set(context)
+        return True
+
+    @staticmethod
+    def _remove_reasoning_content(completion: ChatCompletion) -> None:
+        for choice in completion["choices"]:
+            choice["message"].pop("reasoning_content", None)
+
+    @staticmethod
+    async def _stream_without_reasoning(
+        chunks: AsyncGenerator[ChatCompletionChunk, None],
+    ) -> AsyncGenerator[ChatCompletionChunk, None]:
+        async with contextlib.aclosing(chunks):
+            async for chunk in chunks:
+                for choice in chunk["choices"]:
+                    choice["delta"].pop("reasoning_content", None)
+                yield chunk
+
+    def _use_legacy_constraints(
+        self, config: Mapping[str, Any], anthropic: bool
+    ) -> bool:
+        constrained = (config.get("response_format") or {}).get("type") in {
+            "json_schema",
+            "json_object",
+        } or active_guided_constraints(config)
+        if anthropic or config.get("_structured_reasoning") or not constrained:
+            return False
+        return str(
+            getattr(self._structured_outputs_config(), "reasoning_parser", "")
+        ).startswith("xinference_")
 
     def _validate_forced_tools(self, config: Dict) -> None:
         forced = is_forced_tool_choice(config)
@@ -690,8 +757,7 @@ class VLLMModel(WeightCachedModel, LLM):
                     raise ValueError(
                         "Forced tool choice is incompatible with manual thinking"
                     )
-                engine_config = getattr(self._engine, "vllm_config", None)
-                structured = getattr(engine_config, "structured_outputs_config", None)
+                structured = self._structured_outputs_config()
                 if not getattr(structured, "reasoning_parser", None) or getattr(
                     structured, "enable_in_reasoning", False
                 ):
@@ -702,11 +768,7 @@ class VLLMModel(WeightCachedModel, LLM):
                     )
 
     def _deepseek_v41_forces_tools(self, config: Dict) -> bool:
-        family = getattr(self, "model_family", None)
-        name = getattr(family, "model_family", None) or getattr(
-            family, "model_name", ""
-        )
-        return is_deepseek_v41_forced_tool_choice(config, name)
+        return is_deepseek_v41_forced_tool_choice(config, self._model_family_name())
 
     def _prepare_openai_forced_tool_config(self, config: Dict) -> Dict:
         if config.get("_pd_kv_transfer_params") is not None:
@@ -717,18 +779,7 @@ class VLLMModel(WeightCachedModel, LLM):
         # A user guided_* option would replace it or make vLLM reject the
         # request. response_format applies only to text replies and is
         # replaced by prepare_forced_tools.
-        conflicts = [
-            key
-            for key in (
-                "guided_choice",
-                "guided_regex",
-                "guided_grammar",
-                "guided_json_object",
-            )
-            if config.get(key)
-        ]
-        if config.get("guided_json") is not None:
-            conflicts.insert(0, "guided_json")
+        conflicts = active_guided_constraints(config)
         if conflicts:
             raise ValueError(
                 "Forced tool choice cannot be combined with " + ", ".join(conflicts)
@@ -769,6 +820,8 @@ class VLLMModel(WeightCachedModel, LLM):
         config = super().prepare_reasoning_request(config)
         if self._deepseek_v41_forces_tools(config):
             config = self._prepare_openai_forced_tool_config(config)
+        else:
+            self._prepare_openai_json_thinking(dict(config), anthropic=False)
         return config
 
     async def _close_reasoning_input(
@@ -798,7 +851,9 @@ class VLLMModel(WeightCachedModel, LLM):
     ) -> Union[str, dict]:
         parser = getattr(self, "reasoning_parser", None)
         if (
-            not config.get("_anthropic_request")
+            not (
+                config.get("_anthropic_request") or config.get("_structured_reasoning")
+            )
             or (config.get("response_format") or {}).get("type")
             not in {"json_schema", "json_object"}
             or not context.get("enable_thinking")
@@ -928,6 +983,7 @@ class VLLMModel(WeightCachedModel, LLM):
             if has_reasoning_controls(config)
             else copy.deepcopy(config)
         )
+        self._prepare_openai_json_thinking(config, anthropic=False)
         self._normalize_tool_choice_for_prompt(config)
         prompt, _, context, config = await prepare_inputs(
             copy.deepcopy(messages), config
@@ -964,6 +1020,7 @@ class VLLMModel(WeightCachedModel, LLM):
             else:
                 validate_forced_tool_choice(config)
         config = config or {}
+        self._prepare_openai_json_thinking(config, anthropic)
         config.pop("parallel_tool_calls", None)
         self._normalize_tool_choice_for_prompt(config)
         prompt, _tools, context, config = await prepare_inputs(messages, config)
@@ -1268,8 +1325,7 @@ class VLLMModel(WeightCachedModel, LLM):
         completion = await self.async_chat(messages, config, request_id=request_id)  # type: ignore[attr-defined]
         completion = convert_forced_completion(completion, validators)
         if self.reasoning_parser and not expose_reasoning:
-            for choice in completion["choices"]:
-                choice["message"].pop("reasoning_content", None)
+            self._remove_reasoning_content(completion)
         if stream:
             return stream_forced_completion(completion, include_usage)
         return completion
@@ -3126,12 +3182,15 @@ class VLLMModel(WeightCachedModel, LLM):
 
                 SamplingParams = XavierSamplingParams
 
+        structured_reasoning = (generate_config or {}).pop(
+            "_structured_reasoning", False
+        )
         require_structured = (generate_config or {}).pop(
             "_require_structured_output", False
-        )
+        ) or structured_reasoning
         if require_structured and VLLM_VERSION < version.parse("0.6.3"):
             raise NotImplementedError(
-                "Forced tool choice requires vLLM structured decoding"
+                "Structured output requires vLLM structured decoding"
             )
         # When enable_thinking is True, don't skip special tokens
         # Check chat_template_kwargs or reasoning_parser for enable_thinking
@@ -3167,7 +3226,9 @@ class VLLMModel(WeightCachedModel, LLM):
         sanitized_generate_config = self._sanitize_generate_config(generate_config)
         if cache_salt is not None and not use_native_cache_salt:
             sanitized_generate_config["cache_salt"] = cache_salt
-        if self._use_legacy_constraints(sanitized_generate_config, anthropic):
+        if not structured_reasoning and self._use_legacy_constraints(
+            sanitized_generate_config, anthropic
+        ):
             prompt = await self._close_reasoning_input(prompt)
         logger.debug(
             "Enter generate, prompt: %s, generate config: %s",
@@ -3981,6 +4042,7 @@ class VLLMChatModel(VLLMModel, ChatModelMixin):
             return await self._forced_tool_chat(
                 messages, generate_config, request_id, anthropic=anthropic
             )
+        self._prepare_openai_json_thinking(generate_config, anthropic)
         plain_json = self._use_legacy_constraints(generate_config, anthropic)
         parallel_tool_calls = generate_config.pop("parallel_tool_calls", True)
         self._normalize_tool_choice_for_prompt(generate_config)
@@ -4005,6 +4067,9 @@ class VLLMChatModel(VLLMModel, ChatModelMixin):
             full_prompt, generate_config, chat_template_kwargs
         )
         stream = generate_config.get("stream", False)
+        hide_reasoning = self._force_structured_reasoning_extraction(
+            generate_config, chat_template_kwargs
+        )
         parse_harmony = (
             _is_gpt_oss_model(getattr(self, "model_family", None)) and not tools
         )
@@ -4045,11 +4110,15 @@ class VLLMChatModel(VLLMModel, ChatModelMixin):
                     agen, parser, stream_ctx
                 )
             if parallel_tool_calls is False:
-                return cast(
+                result_stream = cast(
                     AsyncGenerator[ChatCompletionChunk, None],
                     single_tool_stream(result_stream),
                 )
-            return result_stream
+            return (
+                self._stream_without_reasoning(result_stream)
+                if hide_reasoning
+                else result_stream
+            )
         else:
             c = await self.async_generate(
                 full_prompt, generate_config, tools, request_id=request_id
@@ -4070,6 +4139,8 @@ class VLLMChatModel(VLLMModel, ChatModelMixin):
                 )
             else:
                 result = self._to_chat_completion(c, parser)
+            if hide_reasoning:
+                self._remove_reasoning_content(result)
             if "_pd_kv_transfer_params" in c:
                 result["_pd_kv_transfer_params"] = cast(Dict[str, Any], c)[
                     "_pd_kv_transfer_params"
@@ -4666,6 +4737,7 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
             return await self._forced_tool_chat(
                 messages, generate_config, request_id, anthropic=anthropic
             )
+        self._prepare_openai_json_thinking(generate_config, anthropic)
         plain_json = self._use_legacy_constraints(generate_config, anthropic)
         parallel_tool_calls = generate_config.pop("parallel_tool_calls", True)
         self._normalize_tool_choice_for_prompt(generate_config)
@@ -4690,6 +4762,9 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
             inputs, generate_config, chat_template_kwargs
         )
         stream = generate_config.get("stream", False)
+        hide_reasoning = self._force_structured_reasoning_extraction(
+            generate_config, chat_template_kwargs
+        )
 
         if stream:
             agen = await self.async_generate(
@@ -4709,11 +4784,15 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                     agen, parser, stream_ctx
                 )
             if parallel_tool_calls is False:
-                return cast(
+                result_stream = cast(
                     AsyncGenerator[ChatCompletionChunk, None],
                     single_tool_stream(result_stream),
                 )
-            return result_stream
+            return (
+                self._stream_without_reasoning(result_stream)
+                if hide_reasoning
+                else result_stream
+            )
         else:
             c = await self.async_generate(
                 inputs,
@@ -4728,6 +4807,8 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                 )
             else:
                 result = self._to_chat_completion(c, parser)
+            if hide_reasoning:
+                self._remove_reasoning_content(result)
             if "_pd_kv_transfer_params" in c:
                 result["_pd_kv_transfer_params"] = cast(Dict[str, Any], c)[
                     "_pd_kv_transfer_params"

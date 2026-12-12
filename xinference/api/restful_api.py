@@ -4501,18 +4501,22 @@ class RESTfulAPI(CancelMixin):
         return cls._responses_error(status_code, message, code=code)
 
     @staticmethod
+    def _is_vllm_reasoning_backend(desc: Dict[str, Any], is_vllm_backend: bool) -> bool:
+        # The P/D router reports vLLM compatibility for non-vLLM engines too.
+        return (
+            is_vllm_backend and (desc.get("model_engine") or "vllm").lower() == "vllm"
+        )
+
+    @staticmethod
     def _needs_deepseek_forced_tool_preflight(
         desc: Dict[str, Any], kwargs: Dict[str, Any], is_vllm_backend: bool
     ) -> bool:
         """Whether a request forces a DeepSeek V4.1 tool call on a vLLM engine."""
         from ..model.llm.tool_controls import is_deepseek_v41_forced_tool_choice
 
-        # The P/D router reports vLLM compatibility for non-vLLM engines too.
-        return bool(
-            is_vllm_backend
-            and (desc.get("model_engine") or "vllm").lower() == "vllm"
-            and is_deepseek_v41_forced_tool_choice(kwargs, desc.get("model_family"))
-        )
+        return RESTfulAPI._is_vllm_reasoning_backend(
+            desc, is_vllm_backend
+        ) and is_deepseek_v41_forced_tool_choice(kwargs, desc.get("model_family"))
 
     @staticmethod
     def _load_reasoning_preflight(prepared: Any) -> Dict[str, Any]:
@@ -6792,7 +6796,7 @@ class RESTfulAPI(CancelMixin):
             has_reasoning_controls,
             normalize_reasoning_controls,
         )
-        from ..model.llm.utils import supports_chat_tools
+        from ..model.llm.utils import ChatModelMixin, supports_chat_tools
 
         try:
             controls_requested = has_reasoning_controls(raw_kwargs)
@@ -6969,12 +6973,20 @@ class RESTfulAPI(CancelMixin):
                     media_counts,
                 )
 
-        if self._needs_deepseek_forced_tool_preflight(
-            desc, kwargs, is_vllm_backend
-        ) or (
-            controls_requested
-            and (kwargs.get("chat_template_kwargs") or {}).get("thinking_budget")
-            is not None
+        if (
+            self._needs_deepseek_forced_tool_preflight(desc, kwargs, is_vllm_backend)
+            or (
+                controls_requested
+                and (kwargs.get("chat_template_kwargs") or {}).get("thinking_budget")
+                is not None
+            )
+            or (
+                self._is_vllm_reasoning_backend(desc, is_vllm_backend)
+                and ChatModelMixin.get_deepseek_v41_json_thinking_context(
+                    kwargs, model_family
+                )
+                is not None
+            )
         ):
             try:
                 prepared = self._load_reasoning_preflight(

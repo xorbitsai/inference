@@ -61,6 +61,7 @@ from ...utils import dependency_import_guard
 from .core import chat_context_var
 from .media import load_media_bytes
 from .reasoning_parser import ReasoningParser
+from .tool_controls import is_deepseek_v41_family
 from .tool_parsers.abstract_tool_parser import (
     ToolArgumentsDelta,
     request_tool_state_var,
@@ -826,6 +827,25 @@ class ChatModelMixin:
             if chat_template is None:
                 raise ValueError("chat_template is required when tokenizer is not set")
             return self._build_from_raw_template(messages, chat_template, **kwargs)
+
+    @staticmethod
+    def get_deepseek_v41_json_thinking_context(
+        config: Dict[str, Any], family: Optional[str]
+    ) -> Optional[dict]:
+        if (
+            not is_deepseek_v41_family(family)
+            or (config.get("response_format") or {}).get("type") != "json_schema"
+        ):
+            return None
+        # Read the caller's controls without the model's launch defaults.
+        context = (
+            ChatModelMixin._get_chat_template_kwargs_from_generate_config(config) or {}
+        )
+        thinking = context.get("enable_thinking", context.get("thinking"))
+        effort = context.get("reasoning_effort")
+        if thinking is False or effort == "none":
+            return None
+        return context if thinking is True or effort is not None else None
 
     @staticmethod
     def _get_chat_template_kwargs_from_generate_config(

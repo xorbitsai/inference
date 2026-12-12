@@ -4262,6 +4262,259 @@ async def test_native_effort_forwarded_before_stream(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "family,controls,runtime,error",
+    [
+        ("DeepSeek-V4.1-Flash", {"thinking": True}, "ready", None),
+        ("DeepSeek-V4.1-Flash-1017", {"reasoning_effort": "high"}, "ready", None),
+        (
+            "DeepSeek-V4.1-Flash",
+            {"enable_thinking": False, "reasoning_effort": "high"},
+            "ready",
+            None,
+        ),
+        ("DeepSeek-V4.1-Flash", {}, "ready", None),
+        ("DeepSeek-V4.1-Flash", {"reasoning_effort": "none"}, "ready", None),
+        ("DeepSeek-V4.1-Flash", {"reasoning_effort": "high"}, "thinking-off", None),
+        ("DeepSeek-V4.1-Flash", {"enable_thinking": True}, "no-tags", None),
+        ("DeepSeek-V4.1-Flash", {"enable_thinking": True}, "no-plugin", None),
+        (
+            "DeepSeek-V4.1-Flash",
+            {"enable_thinking": True},
+            "no-schema",
+            "requires a schema object",
+        ),
+        (
+            "DeepSeek-V4.1-Flash",
+            {"enable_thinking": True},
+            "guided-conflict",
+            "cannot use other guided constraints",
+        ),
+        ("qwen4-35b-a3b", {"reasoning_effort": "none"}, "no-plugin", None),
+        ("Hy-MT2-30B-A3B", {"reasoning_effort": "no_think"}, "no-tags", None),
+        ("gpt-oss", {"reasoning_effort": "medium"}, "no-plugin", None),
+        ("qwen2.5-instruct", {"enable_thinking": True}, "no-tags", None),
+    ],
+)
+async def test_json_schema_thinking_preflight(
+    monkeypatch, stream, family, controls, runtime, error
+):
+    from ...model.llm import BUILTIN_LLM_FAMILIES
+    from ...model.llm.reasoning_parser import ReasoningParser
+    from ...model.llm.utils import ChatModelMixin
+    from ...model.llm.vllm import core as vllm_core
+
+    api, model = _build_mock_chat_api(
+        monkeypatch, {"model_family": family, "model_engine": "vLLM"}
+    )
+    model.is_vllm_backend.return_value = True
+    backend = object.__new__(vllm_core.VLLMMultiModel)
+    backend.model_family = next(
+        (spec for spec in BUILTIN_LLM_FAMILIES if spec.model_name == family),
+        SimpleNamespace(model_name=family, reasoning_effort=None),
+    )
+    backend.reasoning_parser = (
+        None
+        if runtime == "no-tags"
+        else ReasoningParser(
+            reasoning_start_tag="<think>",
+            reasoning_end_tag="</think>",
+            enable_thinking=runtime != "thinking-off",
+        )
+    )
+    backend._engine = SimpleNamespace(
+        vllm_config=SimpleNamespace(
+            structured_outputs_config=SimpleNamespace(
+                reasoning_parser=None if runtime == "no-plugin" else "xinference_auto"
+            ),
+        )
+    )
+    monkeypatch.setattr(vllm_core, "StructuredOutputsParams", object)
+
+    async def preflight(config, **kwargs):
+        try:
+            return backend.prepare_reasoning_request(config)
+        except ValueError as exc:
+            return {"error": {"status": 400, "message": str(exc)}}
+
+    model.prepare_reasoning_request.side_effect = preflight
+    schema = {"name": "answer", "strict": True}
+    if runtime != "no-schema":
+        schema["schema"] = {"type": "object"}
+    request = _DummyRequest(
+        {
+            "model": "test",
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": stream,
+            "response_format": {"type": "json_schema", "json_schema": schema},
+            "chat_template_kwargs": controls,
+            **({"guided_regex": "x"} if runtime == "guided-conflict" else {}),
+        }
+    )
+    if error is not None:
+        with pytest.raises(HTTPException, match=error) as exc:
+            await api.create_chat_completion(request)
+        assert exc.value.status_code == 400
+        model.chat.assert_not_called()
+        return
+
+    response = await api.create_chat_completion(request)
+    assert response.status_code == 200
+    explicit_thinking = (
+        family.startswith("DeepSeek")
+        and (
+            controls.get("enable_thinking") is True
+            or controls.get("thinking") is True
+            or controls.get("reasoning_effort") == "high"
+        )
+        and controls.get("enable_thinking") is not False
+    )
+    if explicit_thinking:
+        model.prepare_reasoning_request.assert_awaited_once()
+    else:
+        model.prepare_reasoning_request.assert_not_called()
+    if stream:
+        model.chat.assert_not_called()
+    else:
+        config = dict(model.chat.call_args.args[1])
+        context = (
+            ChatModelMixin._get_chat_template_kwargs_from_generate_config(config) or {}
+        )
+        if family == "qwen4-35b-a3b":
+            assert context["reasoning_effort"] == "off"
+        if family == "Hy-MT2-30B-A3B":
+            assert context["reasoning_effort"] == "no_think"
+        backend._prepare_openai_json_thinking(config, anthropic=False)
+        assert bool(config.get("_structured_reasoning")) == (
+            explicit_thinking and runtime == "ready"
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "endpoint,variant",
+    [
+        ("chat", "missing-schema"),
+        ("chat", "guided-conflict"),
+        ("responses", "thinking-toggle"),
+        ("responses", "reasoning-effort"),
+    ],
+)
+async def test_deepseek_json_thinking_returns_specific_request_error(
+    monkeypatch, stream, endpoint, variant
+):
+    from inspect import unwrap
+
+    from ...model.llm import BUILTIN_LLM_FAMILIES
+    from ...model.llm.reasoning_parser import ReasoningParser
+    from ...model.llm.vllm import core as vllm_core
+    from ..model import ModelActor
+
+    family = "DeepSeek-V4.1-Flash"
+    api, model = _build_mock_chat_api(
+        monkeypatch, {"model_family": family, "model_engine": "vLLM"}
+    )
+    model.is_vllm_backend.return_value = True
+    monkeypatch.setattr(vllm_core, "StructuredOutputsParams", object)
+    backend = object.__new__(vllm_core.VLLMMultiModel)
+    backend.model_family = next(
+        spec for spec in BUILTIN_LLM_FAMILIES if spec.model_name == family
+    )
+    backend.reasoning_parser = ReasoningParser(
+        reasoning_start_tag="<think>",
+        reasoning_end_tag="</think>",
+        enable_thinking=True,
+    )
+    backend._engine = SimpleNamespace(
+        vllm_config=SimpleNamespace(
+            structured_outputs_config=SimpleNamespace(
+                reasoning_parser="xinference_auto"
+            )
+        )
+    )
+    backend._context_length = 4096
+    backend._prepare_chat_inputs = AsyncMock()
+
+    async def call_backend(method, *args):
+        return await method(*args)
+
+    actor = SimpleNamespace(
+        _model=backend,
+        _require_ready=lambda: None,
+        _call_wrapper_json=call_backend,
+        _safe_model_operation_error=ModelActor._safe_model_operation_error,
+    )
+
+    async def preflight(messages, config, **kwargs):
+        return await unwrap(ModelActor.preflight_multimodal_request)(
+            actor, messages, config
+        )
+
+    async def chat(messages, config, **kwargs):
+        return await unwrap(vllm_core.VLLMMultiModel.async_chat)(
+            backend, messages, config
+        )
+
+    model.preflight_multimodal_request.side_effect = preflight
+    model.chat.side_effect = chat
+    missing = "JSON Schema with thinking requires a schema object"
+    if endpoint == "chat":
+        config = {
+            "model": "test",
+            "stream": stream,
+            "enable_thinking": True,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": "https://example.com/a.png"},
+                        }
+                    ],
+                }
+            ],
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {"name": "answer", "strict": True},
+            },
+        }
+        detail = missing
+        if variant == "guided-conflict":
+            config["response_format"]["json_schema"]["schema"] = {"type": "object"}
+            config["guided_regex"] = "yes|no"
+            detail = "JSON Schema with thinking cannot use other guided constraints"
+        with pytest.raises(HTTPException) as exc:
+            await api.create_chat_completion(_DummyRequest(config))
+        assert exc.value.status_code == 400
+        assert exc.value.detail == detail
+        model.preflight_multimodal_request.assert_awaited_once()
+        model.chat.assert_not_awaited()
+    else:
+        controls = (
+            {"enable_thinking": True}
+            if variant == "thinking-toggle"
+            else {"reasoning": {"effort": "high"}}
+        )
+        response = await api.create_response(
+            _DummyRequest(
+                {
+                    "model": "test",
+                    "input": "hi",
+                    "stream": stream,
+                    "text": {"format": {"type": "json_schema", "name": "answer"}},
+                    **controls,
+                }
+            )
+        )
+        assert response.status_code == 400
+        assert json.loads(response.body)["error"]["message"] == missing
+    backend._prepare_chat_inputs.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
 async def test_glm_invalid_effort_fails_before_stream(monkeypatch, stream):
     api, model = _build_mock_chat_api(monkeypatch, {"model_family": "glm-5.3"})
     with pytest.raises(HTTPException) as exc:
