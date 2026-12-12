@@ -57,7 +57,8 @@ def test_get_pip_config_args_single_values_are_unchanged():
 def test_get_pip_config_args_keeps_local_find_links_dir_with_spaces(tmp_path):
     wheel_dir = tmp_path / "wheel mirror"
     wheel_dir.mkdir()
-    stdout = f"global.find-links='{wheel_dir}'\n"
+    # pip prints the value with repr, which doubles a Windows path's backslashes.
+    stdout = f"global.find-links={str(wheel_dir)!r}\n"
     with _pip_config_list(stdout):
         args = utils.get_pip_config_args()
     assert args == {"find_links": str(wheel_dir)}
@@ -68,7 +69,8 @@ def test_get_pip_config_args_splits_find_links_list(tmp_path):
     second = tmp_path / "wheels-b"
     first.mkdir()
     second.mkdir()
-    stdout = f"global.find-links='\\n{first}\\n{second}\\nhttps://d.example/wheels'\n"
+    value = f"\n{first}\n{second}\nhttps://d.example/wheels"
+    stdout = f"global.find-links={value!r}\n"
     with _pip_config_list(stdout):
         args = utils.get_pip_config_args()
     assert args == {
