@@ -3335,6 +3335,13 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             return get_engine_params_by_name_with_virtual_env(
                 model_type, model_name, enable_virtual_env=enable_virtual_env
             )
+        if model_type == "image":
+            return await asyncio.to_thread(
+                get_engine_params_by_name,
+                model_type,
+                model_name,
+                enable_virtual_env=enable_virtual_env,
+            )
         return get_engine_params_by_name(
             model_type, model_name, enable_virtual_env=enable_virtual_env
         )

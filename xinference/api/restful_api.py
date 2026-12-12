@@ -5934,6 +5934,10 @@ class RESTfulAPI(CancelMixin):
                 model_uid, selected_replica_uid=model_ref.uid.decode()
             )
             model_name = description.get("model_name", "").lower()
+            if mask is not None and description.get("model_family") == "ideogram46":
+                raise InvalidModelRequestError(
+                    "Ideogram-4.6-dev does not support masked editing"
+                )
             if (
                 mask is not None
                 and model_name == "minimax-h3-image"

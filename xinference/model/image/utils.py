@@ -45,6 +45,7 @@ if TYPE_CHECKING:
 
 MAX_IMAGE_SEED = 2**31 - 1
 OCRIA_MODEL_NAMES = ("OCRia-1", "OCRia-nano-1")
+IDEOGRAM46_MODEL_NAME = "Ideogram-4.6-dev"
 
 
 def parse_image_size(size: str) -> Tuple[int, int]:
@@ -89,7 +90,7 @@ def get_model_version(
 
     if image_model.model_name == MINIMAX_H3_IMAGE_NAME:
         return getattr(image_model, "cache_name", None) or image_model.model_name
-    if image_model.model_name in OCRIA_MODEL_NAMES:
+    if image_model.model_name in (*OCRIA_MODEL_NAMES, IDEOGRAM46_MODEL_NAME):
         model_format = getattr(image_model, "model_format", None)
         if model_format:
             parts = [image_model.model_name, image_model.model_hub, model_format]

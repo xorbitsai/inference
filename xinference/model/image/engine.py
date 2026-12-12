@@ -13,6 +13,8 @@
 # limitations under the License.
 
 import platform
+from functools import lru_cache
+from threading import Lock
 from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple, Union
 
 from ..utils import has_cuda_device
@@ -21,6 +23,7 @@ from .engine_family import SUPPORTED_ENGINES, ImageEngineModel
 from .fibo2 import Fibo2ImageModel
 from .flux3 import Flux3Model
 from .hidream_o1 import HIDREAM_O1_MODEL_NAMES, HiDreamO1Model
+from .ideogram46 import Ideogram46ImageModel
 from .iris import IrisModel
 from .ming_image import MingImageModel
 from .minimax_h3 import MiniMaxH3ImageModel
@@ -51,6 +54,7 @@ class DiffusersImageModel(DiffusionModel, ImageEngineModel):
             "moss_image",
             "fibo2",
             "flux3",
+            "ideogram46",
             "minimax_h3_image",
         )
 
@@ -86,6 +90,84 @@ class Flux3ImageModel(Flux3Model, ImageEngineModel):
     @classmethod
     def match(cls, model_family: "ImageModelFamilyV2") -> bool:
         return model_family.model_family == "flux3"
+
+
+class Ideogram46DiffusersImageModel(Ideogram46ImageModel, ImageEngineModel):
+    replica_autoscaling = "serialized"
+    engine_model_format = "diffusers"
+    required_libs = ("torch", "transformers")
+    _bf16_discovery_lock = Lock()
+
+    @classmethod
+    def match(cls, model_family: "ImageModelFamilyV2") -> bool:
+        return model_family.model_family == "ideogram46"
+
+    @classmethod
+    def get_discovery_runtime_failure(
+        cls, quantization: Optional[str]
+    ) -> Optional[Tuple[str, str]]:
+        if quantization not in (None, "BF16"):
+            return None
+
+        from subprocess import SubprocessError
+
+        try:
+            # lru_cache can compute the same cold entry on concurrent calls.
+            with cls._bf16_discovery_lock:
+                return cls._bf16_discovery_failure()
+        except (OSError, SubprocessError) as exc:
+            # A later discovery call can retry when starting the probe fails.
+            return "BF16", f"Could not check the Ideogram-4.6-dev BF16 runtime: {exc}"
+
+    @classmethod
+    @lru_cache(maxsize=1)
+    def _bf16_discovery_failure(cls) -> Optional[Tuple[str, str]]:
+        # Repeated discovery does not need to reimport model dependencies.
+        # Launch preflight still checks the selected model environment.
+        try:
+            cls.preflight(quantization="BF16")
+        except ValueError as exc:
+            return "BF16", str(exc)
+        return None
+
+    @classmethod
+    def preflight(
+        cls,
+        *,
+        quantization: Optional[str] = None,
+        python_executable: Optional[str] = None,
+        env: Optional[Dict[str, str]] = None,
+        **kwargs: Any,
+    ) -> None:
+        if quantization not in (None, "BF16"):
+            return
+
+        import os
+        import subprocess
+        import sys
+
+        process = subprocess.run(
+            [
+                python_executable or sys.executable,
+                "-c",
+                "from diffusers import AutoencoderKLFlux2, FlowMatchEulerDiscreteScheduler; "
+                "from transformers import Qwen2Tokenizer, Qwen3VLModel; "
+                "from xinference.thirdparty.ideogram46_diffusers import Ideogram46Pipeline",
+            ],
+            env={**os.environ, **(env or {})},
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if process.returncode:
+            errors = process.stderr.strip().splitlines()
+            detail = (
+                errors[-1] if errors else f"Python exited with {process.returncode}"
+            )
+            raise ValueError(
+                f"Ideogram-4.6-dev BF16 runtime preflight failed: {detail}. "
+                "Install diffusers==0.43.0 and transformers>=5.18.0 in the model environment."
+            )
 
 
 class MiniMaxH3DiffusersImageModel(MiniMaxH3ImageModel, ImageEngineModel):
@@ -305,6 +387,7 @@ def register_builtin_image_engines() -> None:
     SUPPORTED_ENGINES["diffusers"] = [
         MiniMaxH3DiffusersImageModel,
         Flux3ImageModel,
+        Ideogram46DiffusersImageModel,
         HiDreamO1ImageModel,
         MingImageEngineModel,
         MOSSDiffusersImageModel,

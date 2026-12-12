@@ -961,6 +961,54 @@ it('uses the available hub when the selected Decision quantization has a single 
   assert.equal(form.getFieldValue('download_hub'), 'huggingface');
 });
 
+it('shows the BF16 dependency error while allowing native Image quantizations', async () => {
+  const get = request.get;
+  const modelName = 'Ideogram-4.6-dev';
+  const reason = 'Ideogram-4.6-dev BF16 requires diffusers==0.43.0.';
+  request.get = (async (url: string) => {
+    if (url === `/v1/engines/image/${modelName}`) {
+      return {
+        diffusers: [
+          {
+            model_format: 'diffusers',
+            quantization: 'FP8',
+            unavailable_quantizations: { BF16: reason },
+          },
+          { model_format: 'diffusers', quantization: 'NF4' },
+        ],
+      };
+    }
+    return get(url);
+  }) as typeof request.get;
+  await renderDialog(
+    { ...model, model_name: modelName, abilities: ['text2image', 'image2image'] },
+    'en',
+    ModelType.Image
+  );
+  await act(async () => form.setFieldValue('quantization', 'BF16'));
+  assert.equal(form.getFieldValue('quantization'), undefined);
+  const label = Array.from(document.querySelectorAll('label')).find((node) =>
+    node.textContent?.startsWith('Quantization')
+  );
+  const trigger = label?.parentElement?.querySelector<HTMLElement>('.h-9');
+  assert.ok(trigger);
+  await act(async () => trigger.click());
+  const options = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('[data-slot="select-option"]')
+  );
+  const bf16 = options.find((option) => option.textContent?.startsWith('BF16'));
+  assert.ok(bf16?.disabled);
+  assert.equal(bf16.querySelector('.whitespace-normal')?.textContent, reason);
+  assert.deepEqual(
+    options.filter((option) => !option.disabled).map((option) => option.textContent?.trim()),
+    ['FP8', 'NF4']
+  );
+  const fp8 = options.find((option) => option.textContent?.startsWith('FP8'));
+  assert.ok(fp8);
+  await act(async () => fp8.click());
+  assert.equal(form.getFieldValue('quantization'), 'FP8');
+});
+
 for (const cachedHub of ['huggingface', 'modelscope']) {
   it(`shows the native image cache badge for ${cachedHub} and auto`, async () => {
     const get = request.get;

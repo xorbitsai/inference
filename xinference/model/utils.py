@@ -2279,13 +2279,12 @@ def _get_engine_params_by_name(
         from .image.custom import get_user_defined_images
         from .image.engine_family import IMAGE_ENGINES
         from .image.engine_family import SUPPORTED_ENGINES as IMAGE_SUPPORTED_ENGINES
+        from .image.engine_family import filter_image_engine_runtime_params
         from .image.ocr.ocr_family import OCR_ENGINES
         from .image.ocr.ocr_family import SUPPORTED_ENGINES as OCR_SUPPORTED_ENGINES
 
         def _get_image_families(model_name: str, is_ocr: bool) -> List[Any]:
-            families: List[Any] = []
-            if model_name in BUILTIN_IMAGE_MODELS:
-                families.extend(BUILTIN_IMAGE_MODELS[model_name])
+            families: List[Any] = list(BUILTIN_IMAGE_MODELS.get(model_name, ()))
             families.extend(
                 f for f in get_user_defined_images() if f.model_name == model_name
             )
@@ -2305,8 +2304,9 @@ def _get_engine_params_by_name(
                 )
             ]
 
-        if model_name in OCR_ENGINES:
-            available_engines = deepcopy(OCR_ENGINES[model_name])
+        ocr_engines = OCR_ENGINES.get(model_name)
+        if ocr_engines is not None:
+            available_engines = deepcopy(ocr_engines.copy())
             for engine, params in available_engines.items():
                 _append_available_engine(engine, params, "ocr_class")
             ocr_families = _get_image_families(model_name, is_ocr=True)
@@ -2318,12 +2318,19 @@ def _get_engine_params_by_name(
             _collect_supported_image_engines(ocr_families, OCR_SUPPORTED_ENGINES, "OCR")
             return engine_params
 
-        if model_name not in IMAGE_ENGINES:
+        image_engines = IMAGE_ENGINES.get(model_name)
+        if image_engines is None:
             return None
 
-        available_engines = deepcopy(IMAGE_ENGINES[model_name])
+        available_engines = deepcopy(image_engines.copy())
         for engine, params in available_engines.items():
-            _append_available_engine(engine, params, "image_class")
+            runtime_params = filter_image_engine_runtime_params(
+                params, enable_virtual_env=bool(enable_virtual_env)
+            )
+            if isinstance(runtime_params, str):
+                _append_unavailable_engine(engine, runtime_params, None, None)
+            else:
+                _append_available_engine(engine, runtime_params, "image_class")
         image_families = _get_image_families(model_name, is_ocr=False)
         _validate_available_image_engines(
             image_families,
@@ -2898,6 +2905,7 @@ def _get_engine_params_by_name_with_virtual_env(
         from .image.custom import get_user_defined_images
         from .image.engine_family import IMAGE_ENGINES
         from .image.engine_family import SUPPORTED_ENGINES as IMAGE_SUPPORTED_ENGINES
+        from .image.engine_family import filter_image_engine_runtime_params
         from .image.ocr.ocr_family import OCR_ENGINES
         from .image.ocr.ocr_family import SUPPORTED_ENGINES as OCR_SUPPORTED_ENGINES
 
@@ -2953,7 +2961,13 @@ def _get_engine_params_by_name_with_virtual_env(
 
         available_engines = deepcopy(IMAGE_ENGINES[model_name])
         for engine, params in available_engines.items():
-            _append_available_engine(engine, params, "image_class")
+            runtime_params = filter_image_engine_runtime_params(
+                params, enable_virtual_env=enable_virtual_env
+            )
+            if isinstance(runtime_params, str):
+                _append_unavailable_engine(engine, runtime_params, None, None)
+            else:
+                _append_available_engine(engine, runtime_params, "image_class")
         image_families = _get_image_families(model_name, is_ocr=False)
         image_engine_markers: Set[str] = set()
         for family in image_families:

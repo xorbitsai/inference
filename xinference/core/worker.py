@@ -4768,6 +4768,13 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             return get_engine_params_by_name_with_virtual_env(
                 model_type, model_name, enable_virtual_env=enable_virtual_env
             )
+        if model_type == "image":
+            return await asyncio.to_thread(
+                get_engine_params_by_name,
+                model_type,
+                model_name,
+                enable_virtual_env=enable_virtual_env,
+            )
         return get_engine_params_by_name(
             model_type, model_name, enable_virtual_env=enable_virtual_env
         )
@@ -7053,7 +7060,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                                         download_hub, model_path
                                     ),
                                 )
-                                family = match_image_diffusion(model_name, image_hub)
+                                family = match_image_diffusion(
+                                    model_name, image_hub, quantization=quantization
+                                )
                                 await prepare_model_environment(
                                     family, preflight_class.engine_model_format
                                 )
@@ -7070,6 +7079,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                                     python_executable=subpool_python_path
                                     or sys.executable,
                                     env=subpool_alloc_env,
+                                    quantization=getattr(family, "quantization", None),
                                     device=preflight_config.get("device"),
                                     cpu_offload=preflight_config.get(
                                         "cpu_offload", True
