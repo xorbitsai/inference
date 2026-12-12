@@ -17,6 +17,12 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Generated-By: Babel 2.14.0\n"
 
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "SGLang >= ``0.5.23``: TP>1, PP>1; DP=CP=1."
+msgstr "SGLang >= ``0.5.23``: TP>1, PP>1; DP=CP=1."
+
+
 #: ../../source/user_guide/vllm_enhancement.rst:5
 msgid "Xavier: KV Cache Sharing"
 msgstr "Xavier：KV 缓存共享"
@@ -57,9 +63,16 @@ msgstr "vLLM GPU 传输路径需要 NVIDIA GPU。"
 msgid "SGLang replicas"
 msgstr "SGLang 副本"
 
-#: source/user_guide/vllm_enhancement.rst
-msgid "SGLang >= ``0.5.21`` can share prefix KV cache through Xavier's HiCache storage backend. Launch multiple replicas with ``model_engine=\"SGLang\"`` and ``enable_xavier=True``. Each replica runs on one worker; PP, DP, context parallelism, LoRA and speculation are unsupported."
-msgstr "SGLang >= ``0.5.21`` 可通过 Xavier 的 HiCache 存储后端共享前缀 KV 缓存。启动多个副本时设置 ``model_engine=\"SGLang\"`` 和 ``enable_xavier=True``。每个副本运行在一个 worker 上；不支持 PP、DP、上下文并行、LoRA 和推测解码。"
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid ""
+"SGLang >= ``0.5.21`` can share prefix KV cache through Xavier's HiCache "
+"storage backend. Launch multiple replicas with ``model_engine=\"SGLang\"`` "
+"and ``enable_xavier=True``. Each replica runs on one worker; DP, context "
+"parallelism, LoRA and speculation are unsupported."
+msgstr ""
+"SGLang >= ``0.5.21`` 可通过 Xavier 的 HiCache 存储后端共享前缀 KV 缓存。启动多个副本时设置 "
+"``model_engine=\"SGLang\"`` 和 ``enable_xavier=True``。每个副本运行在一个 worker 上；不支持 "
+"DP、上下文并行、LoRA 和推测解码。"
 
 #: source/user_guide/vllm_enhancement.rst
 msgid "``xavier_cache_bytes`` sets the deployment's shared CPU cache budget (default: ``536870912``, 512 MiB). Each SGLang replica also allocates its own GPU and HiCache host pools. Eviction or unavailable storage becomes a cache miss for ordinary replicas. Cache namespaces include the actual weights, tokenizer, model configuration, KV geometry and engine format; for cross-engine reuse, use :ref:`xavier-cross-engine-sharing`."
@@ -318,18 +331,17 @@ msgstr ""
 msgid "TRT-LLM replicas"
 msgstr "TRT-LLM 副本"
 
-#: ../../source/user_guide/vllm_enhancement.rst:114
+#: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
-"TRT-LLM requires Linux/CUDA and ``tensorrt-llm==1.2.1``. Xavier supports "
-"unquantized BF16 dense Qwen3 text models, one worker and one GPU per replica"
-" (TP=PP=CP=1). Chunked prefill and overlap scheduling are disabled. "
-"Quantization, hybrid attention, multimodal input, LoRA and speculative "
-"decoding are unsupported with Xavier. See :ref:`trt_llm_backend` for the "
-"engine environment requirements."
+"``tensorrt-llm==1.2.1``: Xavier supports unquantized BF16 dense Qwen3 text "
+"models, one worker and one GPU per replica (TP=PP=CP=1). Chunked prefill and"
+" overlap scheduling are disabled. Quantization, hybrid attention, multimodal"
+" input, LoRA and speculative decoding are unsupported with Xavier. See "
+":ref:`trt_llm_backend` for the engine environment requirements."
 msgstr ""
-"TRT-LLM 要求 Linux/CUDA 和 ``tensorrt-llm==1.2.1``。Xavier 支持未量化的 BF16 稠密 Qwen3 "
-"文本模型，每个副本使用一个 worker 和一张 GPU（TP=PP=CP=1）。分块 prefill 和重叠调度会被禁用。Xavier "
-"不支持量化、混合注意力、多模态输入、LoRA 和投机解码。引擎环境要求请参见 :ref:`trt_llm_backend`。"
+"``tensorrt-llm==1.2.1``: Xavier 支持未量化的 BF16 稠密 Qwen3 文本模型，每个副本使用一个 worker "
+"和一张 GPU（TP=PP=CP=1）。分块 prefill 和重叠调度会被禁用。Xavier 不支持量化、混合注意力、多模态输入、LoRA "
+"和投机解码。引擎环境要求请参见 :ref:`trt_llm_backend`。"
 
 #: ../../source/user_guide/vllm_enhancement.rst:120
 msgid ""
@@ -345,20 +357,17 @@ msgstr ""
 "池和传输缓冲区额外占用内存。Xavier P/D 则通过 NIXL 传输请求中的 KV 页，详见 "
 ":ref:`user_guide_pd_separation`。"
 
-#: ../../source/user_guide/vllm_enhancement.rst:146
+#: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
-"With ``tensorrt-llm>=1.4.0rc3,<1.5``, ordinary replicas can use tensor "
-"parallelism. Give every replica the same ``n_gpu``; ``tensor_parallel_size`` "
-"defaults to it. Each rank stores and loads its own share of the KV heads, and"
-" a page is reused only once every rank has stored its share. "
-"``num_key_value_heads`` must be divisible by TP. P/D roles still require "
-"TP=1. Because chunked prefill is disabled, prompts must fit in "
-"``max_num_tokens``; raise it for long prompts."
+"With ``tensorrt-llm>=1.4.0rc3,<1.5``, ordinary sharing and Xavier P/D "
+"support TP>1 and PP>1. Each rank handles its local KV heads and layers; "
+"publication and completion require every rank. KV heads and TP must divide "
+"one another. Set ``n_gpu`` to TP times PP. Prompts must fit in "
+"``max_num_tokens`` because chunked prefill is disabled."
 msgstr ""
-"使用 ``tensorrt-llm>=1.4.0rc3,<1.5`` 时，普通副本可以使用张量并行。请为每个副本设置相同的 "
-"``n_gpu``；``tensor_parallel_size`` 默认取该值。每个 rank 只存取自己负责的那部分 KV head，只有所有 "
-"rank 都存入各自的分片后，该页才会被复用。``num_key_value_heads`` 必须能被 TP 整除。P/D 角色仍要求 "
-"TP=1。由于分块预填充被禁用，提示词长度不能超过 ``max_num_tokens``；处理长提示词时请调大该值。"
+"使用 ``tensorrt-llm>=1.4.0rc3,<1.5`` 时，普通共享和 Xavier P/D 支持 TP>1 和 PP>1。各 rank "
+"处理本地 KV head 和层，发布及完成均需等待所有 rank。KV head 数和 TP 必须能够互相整除。``n_gpu`` 设为 TP 乘 "
+"PP。由于禁用分块 prefill，提示长度必须小于等于 ``max_num_tokens``。"
 
 #: ../../source/user_guide/vllm_enhancement.rst:148
 msgid ""

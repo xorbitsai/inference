@@ -19,6 +19,12 @@ msgstr ""
 "Plural-Forms: nplurals=2; plural=(n > 1);\n"
 "Generated-By: Babel 2.18.0\n"
 
+
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid "SGLang >= ``0.5.23``: TP>1, PP>1; DP=CP=1."
+msgstr "SGLang >= ``0.5.23``: TP>1, PP>1; DP=CP=1."
+
+
 #: ../../source/user_guide/vllm_enhancement.rst:5
 msgid "Xavier: KV Cache Sharing"
 msgstr "Xavier: Compartilhamento de cache KV"
@@ -61,9 +67,18 @@ msgstr "O transporte GPU do vLLM requer GPUs NVIDIA."
 msgid "SGLang replicas"
 msgstr "Réplicas SGLang"
 
-#: source/user_guide/vllm_enhancement.rst
-msgid "SGLang >= ``0.5.21`` can share prefix KV cache through Xavier's HiCache storage backend. Launch multiple replicas with ``model_engine=\"SGLang\"`` and ``enable_xavier=True``. Each replica runs on one worker; PP, DP, context parallelism, LoRA and speculation are unsupported."
-msgstr "O SGLang >= ``0.5.21`` pode compartilhar o cache KV de prefixos por meio do backend de armazenamento HiCache do Xavier. Inicie várias réplicas com ``model_engine=\"SGLang\"`` e ``enable_xavier=True``. Cada réplica é executada em um worker; PP, DP, paralelismo de contexto, LoRA e decodificação especulativa não são suportados."
+#: ../../source/user_guide/vllm_enhancement.rst
+msgid ""
+"SGLang >= ``0.5.21`` can share prefix KV cache through Xavier's HiCache "
+"storage backend. Launch multiple replicas with ``model_engine=\"SGLang\"`` "
+"and ``enable_xavier=True``. Each replica runs on one worker; DP, context "
+"parallelism, LoRA and speculation are unsupported."
+msgstr ""
+"O SGLang >= ``0.5.21`` pode compartilhar o cache KV de prefixos por meio do "
+"backend de armazenamento HiCache do Xavier. Inicie várias réplicas com "
+"``model_engine=\"SGLang\"`` e ``enable_xavier=True``. Cada réplica é "
+"executada em um worker; DP, paralelismo de contexto, LoRA e decodificação "
+"especulativa não são suportados."
 
 #: source/user_guide/vllm_enhancement.rst
 msgid "``xavier_cache_bytes`` sets the deployment's shared CPU cache budget (default: ``536870912``, 512 MiB). Each SGLang replica also allocates its own GPU and HiCache host pools. Eviction or unavailable storage becomes a cache miss for ordinary replicas. Cache namespaces include the actual weights, tokenizer, model configuration, KV geometry and engine format; for cross-engine reuse, use :ref:`xavier-cross-engine-sharing`."
@@ -356,21 +371,20 @@ msgstr ""
 msgid "TRT-LLM replicas"
 msgstr "Réplicas TRT-LLM"
 
-#: ../../source/user_guide/vllm_enhancement.rst:114
+#: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
-"TRT-LLM requires Linux/CUDA and ``tensorrt-llm==1.2.1``. Xavier supports "
-"unquantized BF16 dense Qwen3 text models, one worker and one GPU per replica"
-" (TP=PP=CP=1). Chunked prefill and overlap scheduling are disabled. "
-"Quantization, hybrid attention, multimodal input, LoRA and speculative "
-"decoding are unsupported with Xavier. See :ref:`trt_llm_backend` for the "
-"engine environment requirements."
+"``tensorrt-llm==1.2.1``: Xavier supports unquantized BF16 dense Qwen3 text "
+"models, one worker and one GPU per replica (TP=PP=CP=1). Chunked prefill and"
+" overlap scheduling are disabled. Quantization, hybrid attention, multimodal"
+" input, LoRA and speculative decoding are unsupported with Xavier. See "
+":ref:`trt_llm_backend` for the engine environment requirements."
 msgstr ""
-"TRT-LLM exige Linux/CUDA e ``tensorrt-llm==1.2.1``. Xavier suporta modelos "
-"de texto Qwen3 densos BF16 não quantizados, com um worker e uma GPU por "
-"réplica (TP=PP=CP=1). Prefill em blocos e escalonamento sobreposto são "
-"desativados. Xavier não suporta quantização, atenção híbrida, entradas "
-"multimodais, LoRA nem decodificação especulativa. Consulte "
-":ref:`trt_llm_backend` para os requisitos do ambiente."
+"``tensorrt-llm==1.2.1``: Xavier suporta modelos de texto Qwen3 densos BF16 "
+"não quantizados, com um worker e uma GPU por réplica (TP=PP=CP=1). Prefill "
+"em blocos e escalonamento sobreposto são desativados. Xavier não suporta "
+"quantização, atenção híbrida, entradas multimodais, LoRA nem decodificação "
+"especulativa. Consulte :ref:`trt_llm_backend` para os requisitos do "
+"ambiente."
 
 #: ../../source/user_guide/vllm_enhancement.rst:120
 msgid ""
@@ -388,24 +402,19 @@ msgstr ""
 "buffers de transferência consomem memória adicional. Xavier P/D transfere "
 "páginas KV ativas via NIXL; consulte :ref:`user_guide_pd_separation`."
 
-#: ../../source/user_guide/vllm_enhancement.rst:146
+#: ../../source/user_guide/vllm_enhancement.rst
 msgid ""
-"With ``tensorrt-llm>=1.4.0rc3,<1.5``, ordinary replicas can use tensor "
-"parallelism. Give every replica the same ``n_gpu``; ``tensor_parallel_size`` "
-"defaults to it. Each rank stores and loads its own share of the KV heads, and"
-" a page is reused only once every rank has stored its share. "
-"``num_key_value_heads`` must be divisible by TP. P/D roles still require "
-"TP=1. Because chunked prefill is disabled, prompts must fit in "
-"``max_num_tokens``; raise it for long prompts."
+"With ``tensorrt-llm>=1.4.0rc3,<1.5``, ordinary sharing and Xavier P/D "
+"support TP>1 and PP>1. Each rank handles its local KV heads and layers; "
+"publication and completion require every rank. KV heads and TP must divide "
+"one another. Set ``n_gpu`` to TP times PP. Prompts must fit in "
+"``max_num_tokens`` because chunked prefill is disabled."
 msgstr ""
-"Com ``tensorrt-llm>=1.4.0rc3,<1.5``, réplicas comuns podem usar paralelismo "
-"de tensores. Atribua o mesmo ``n_gpu`` a todas as réplicas; "
-"``tensor_parallel_size`` usa esse valor por padrão. Cada rank armazena e "
-"carrega apenas sua parte das cabeças KV, e uma página só é reutilizada depois"
-" que todos os ranks armazenaram sua parte. ``num_key_value_heads`` deve ser "
-"divisível por TP. Papéis P/D continuam exigindo TP=1. Como o prefill em "
-"blocos está desativado, os prompts devem caber em ``max_num_tokens``; "
-"aumente-o para prompts longos."
+"Com ``tensorrt-llm>=1.4.0rc3,<1.5``, compartilhamento comum e Xavier P/D "
+"suportam TP>1 e PP>1. Cada rank trata suas cabeças KV e camadas; publicação "
+"e conclusão exigem todos os ranks. O número de cabeças KV e TP devem dividir"
+" um ao outro. Configure ``n_gpu`` como TP vezes PP. Sem prefill em blocos, "
+"os prompts devem caber em ``max_num_tokens``."
 
 #: ../../source/user_guide/vllm_enhancement.rst:148
 msgid ""

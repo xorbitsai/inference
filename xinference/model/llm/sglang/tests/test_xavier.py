@@ -738,7 +738,7 @@ def test_pd_rejects_decode_radix_cache_at_launch(model_path, role):
         )
 
 
-@pytest.mark.parametrize("option,value", [("tp_size", 2), ("quantization", "awq")])
+@pytest.mark.parametrize("option,value", [("quantization", "awq")])
 def test_pd_keeps_single_pool_requirements(model_path, option, value):
     # Replica sharing stores SGLang's own host pools; P/D still moves
     # canonical single-GPU pages and rejects what that contract cannot hold.
@@ -753,7 +753,6 @@ def test_pd_keeps_single_pool_requirements(model_path, option, value):
 @pytest.mark.parametrize(
     "option,value",
     [
-        ("pp_size", 2),
         ("dp_size", 2),
         ("nnodes", 2),
         ("attn_cp_size", 2),
@@ -1034,3 +1033,87 @@ async def test_lifecycle_binds_exact_salted_tokens_before_generation(monkeypatch
     args = model._non_stream_generate.call_args.kwargs
     assert args["_xavier_input_ids"] == tokens
     assert CACHE_SESSION_ARG not in args
+
+
+@pytest.mark.parametrize("dtype", ["float16", "bfloat16"])
+def test_parallel_host_pools_reassemble_and_restore_canonical_pages(
+    storage_class, monkeypatch, dtype
+):
+    from ...xavier.parallel import ParallelKV
+
+    monkeypatch.setitem(
+        sys.modules,
+        "sglang.srt.mem_cache.utils",
+        SimpleNamespace(
+            get_storage_hash_str=lambda tokens, page_size: prefix_keys(
+                tokens, page_size, getattr(tokens, "cache_salt", None)
+            )
+        ),
+    )
+    model = KVCacheContract("a" * 64, "b" * 64, "c" * 64, "d" * 64, 4, 4, 8, 4, dtype)
+    plan = ParallelKV(2, 2)
+    actor = XavierBytesCacheActor(8 * model.num_layers * model.layer_nbytes)
+    namespace = actor.configure(model.to_dict())["namespace"]
+    keys = prefix_keys(list(range(8)), 4, "customer-a")
+    full = (torch.arange(2 * 4 * 8 * 4 * 8).reshape(2, 4, 8, 4, 8) % 64).to(
+        getattr(torch, dtype)
+    )
+    adapters = []
+    try:
+        for shard in range(plan.size):
+            stage, rank = divmod(shard, 2)
+            data = full[
+                :, stage * 2 : (stage + 1) * 2, :, rank * 2 : (rank + 1) * 2
+            ].clone()
+            pool = SimpleNamespace(
+                data=data,
+                dtype=data.dtype,
+                page_size=4,
+                layer_num=2,
+                start_layer=stage * 2,
+                head_num=2,
+                head_dim=8,
+                layout="layer_first",
+            )
+            pool.get_data_page = lambda index, flat=True, data=data: data[
+                :, :, index : index + 4
+            ].flatten()
+            pool.set_from_flat_data_page = lambda index, page, data=data: data[
+                :, :, index : index + 4
+            ].copy_(page.reshape(2, 2, 4, 2, 8))
+            adapter = storage_class(
+                SimpleNamespace(
+                    tp_size=2,
+                    tp_rank=rank,
+                    pp_size=2,
+                    pp_rank=stage,
+                    attn_cp_size=1,
+                    is_mla_model=False,
+                    extra_config={
+                        "contract": model.to_dict(),
+                        "shared_prefix": True,
+                        "writer": "replica-a",
+                        "uid": "cache",
+                    },
+                )
+            )
+            adapter._rpc = lambda method, *args, **kwargs: getattr(actor, method)(
+                *args, **kwargs
+            )
+            adapter.register_mem_pool_host(pool)
+            adapters.append(adapter)
+            assert adapter.batch_set_v1(keys, torch.arange(8)) == [True, True]
+            if shard < plan.size - 1:
+                assert actor.get(namespace, keys) == []
+        assert len(actor.get(namespace, keys)) == 2
+        for shard, adapter in enumerate(adapters):
+            adapter.mem_pool_host.data.zero_()
+            assert adapter.batch_get_v1(keys, torch.arange(8)) == [True, True]
+            stage, rank = divmod(shard, 2)
+            assert torch.equal(
+                adapter.mem_pool_host.data,
+                full[:, stage * 2 : (stage + 1) * 2, :, rank * 2 : (rank + 1) * 2],
+            )
+    finally:
+        for adapter in adapters:
+            adapter.close()

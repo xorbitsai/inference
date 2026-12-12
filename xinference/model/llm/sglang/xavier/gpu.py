@@ -7,6 +7,7 @@ import atexit
 import ctypes
 import json
 import os
+import struct
 import threading
 import time
 from types import SimpleNamespace
@@ -27,6 +28,7 @@ from sglang.srt.disaggregation.base.conn import (
 from ...xavier.backends.torch.direct_handoff import DirectGPUTransfer
 from ...xavier.backends.torch.gpu_transfer import finish_before_cancel
 from ...xavier.contract import KVCacheContract, fingerprint_metadata
+from ...xavier.parallel import ParallelKV
 from ..gc_lifecycle import InitializationGCFreeze
 from .settings import GPU_CONFIG_ENV, transfer_timeout
 
@@ -39,6 +41,21 @@ class _CUDABytes:
             data=(pointer, False),
             version=3,
         )
+
+
+def _global_layers(args, contract, plan):
+    layers = getattr(args, "kv_layer_ids", ())
+    if layers:
+        # Hybrid pools list one owner per buffer, including duplicate K/V IDs.
+        return sorted(set(layers))
+    if plan.pp == 1:
+        return list(range(contract.num_layers))
+    # Plain full-attention pools use positional K/V buffers rather than layer
+    # IDs. Use SGLang's own partitioner, including custom/uneven partitions.
+    from sglang.srt.distributed.utils import get_pp_indices
+
+    start, end = get_pp_indices(contract.num_layers, args.pp_rank, plan.pp)
+    return list(range(start, end))
 
 
 def _buffers(args, contract):
@@ -121,6 +138,7 @@ class XavierGPUActor(xo.StatelessActor):
         self.rooms: dict[int, dict[str, Any]] = {}
         self.tasks: dict[int, asyncio.Task] = {}
         self._gc_freeze = InitializationGCFreeze()
+        self._ipc_pointers: list[int] = []
 
     async def __post_create__(self):
         if self.ipc_descriptors is None:
@@ -129,13 +147,27 @@ class XavierGPUActor(xo.StatelessActor):
             from torch.multiprocessing.reductions import rebuild_cuda_tensor
 
             torch.cuda.set_device(self.args.gpu_id)
-            self.caches = {
-                name: rebuild_cuda_tensor(*desc)
-                for name, desc in self.ipc_descriptors.items()
-            }
+            if all(isinstance(desc, dict) for desc in self.ipc_descriptors.values()):
+                from ...xavier.backends.torch.cuda_ipc import import_caches
+
+                self.caches, self._ipc_pointers = import_caches(
+                    self.ipc_descriptors, self.args.gpu_id
+                )
+            else:
+                self.caches = {
+                    name: rebuild_cuda_tensor(*desc)
+                    for name, desc in self.ipc_descriptors.items()
+                }
             # Raw CPU addresses are meaningful only in the engine process.
             # The manager commits metadata there after these GPU writes drain.
             self.aux = None
+        try:
+            self._initialize_transfer()
+        except BaseException:
+            self._close_ipc_imports()
+            raise
+
+    def _initialize_transfer(self):
         self._snapshot_store = SimpleNamespace(
             capacity=len(next(iter(self.caches.values())))
         )
@@ -162,7 +194,16 @@ class XavierGPUActor(xo.StatelessActor):
                 await self.abort(room)
             await self.transfer.close()
         finally:
+            self._close_ipc_imports()
             self._gc_freeze.close()
+
+    def _close_ipc_imports(self):
+        pointers, self._ipc_pointers = self._ipc_pointers, []
+        if pointers:
+            from ...xavier.backends.torch.cuda_ipc import close_imports
+
+            self.caches.clear()
+            close_imports(pointers)
 
     async def open(self, room):
         if room in self.rooms:
@@ -389,6 +430,18 @@ class XavierKVManager(BaseKVManager):
         self._thread = threading.Thread(target=self._loop.run_forever, daemon=True)
         self._thread.start()
         self.config = config
+        self.parallel = ParallelKV(*config.get("parallel_contract", (1, 1)))
+        self.shard = self.parallel.rank(
+            getattr(args, "engine_rank", 0) % self.parallel.tp,
+            getattr(args, "pp_rank", 0),
+        )
+        self._base_rooms = {}
+        self._global_contract = contract
+        if self.parallel.size > 1:
+            layers = _global_layers(args, contract, self.parallel)
+            contract, self._coverage = self.parallel.fragment(
+                contract, self.shard, layers
+            )
         self._closed = False
         self.pool = self.actor = None
         self.directory = None
@@ -419,21 +472,33 @@ class XavierKVManager(BaseKVManager):
                 aux_bytes=args.aux_item_lens,
             )
         )
+        if self.parallel.size > 1:
+            namespace = fingerprint_metadata(
+                {
+                    "contract": self._global_contract.to_dict(),
+                    "tp": self.parallel.tp,
+                    "pp": self.parallel.pp,
+                    "engine": "sglang",
+                    "version": version("sglang"),
+                    "layout": "sglang-pd-layer-k-v-v1",
+                }
+            )
         actor_class = XavierGPUActor
         if self.config.get("heterogeneous"):
             from ...xavier.backends.torch.pd import CrossEngineGPUActor
 
             actor_class = CrossEngineGPUActor
-            namespace = contract.fingerprint
+            namespace = self.parallel.namespace(self._global_contract)
         directory = await xo.actor_ref(
             address=self.config["address"], uid=self.config["uid"]
         )
-        if self.config.get("heterogeneous"):
-            await directory.configure(namespace, contract.to_dict())
+        if self.config.get("heterogeneous") or self.parallel.size > 1:
+            await directory.configure(namespace, self._global_contract.to_dict())
         else:
             await directory.configure(namespace)
-        from torch.multiprocessing.reductions import reduce_tensor
         from xoscar.backends.allocate_strategy import ProcessIndex
+
+        from ...xavier.backends.torch.cuda_ipc import export_caches
 
         # Preserve the exporting wrappers until the importing process stops.
         # Export the engine allocations once, as the vLLM connector does.
@@ -448,9 +513,7 @@ class XavierKVManager(BaseKVManager):
                 )
                 for name, cache in self._ipc_caches.items()
             }
-        descriptors = {
-            name: reduce_tensor(cache)[1] for name, cache in self._ipc_caches.items()
-        }
+        descriptors = export_caches(self._ipc_caches)
         torch.cuda.synchronize(args.gpu_id)
         self.directory = directory
         # Device-wide NIXL fences and Python GPU-copy dispatch must not run in
@@ -464,19 +527,34 @@ class XavierKVManager(BaseKVManager):
             auto_recover=False,
         )
         await self.pool.start()
+        rank = self.parallel.replica_rank(self.config["rank"], self.shard)
         self.actor = await xo.create_actor(
             actor_class,
             SimpleNamespace(gpu_id=args.gpu_id, aux_item_lens=args.aux_item_lens),
             contract,
             directory,
             namespace,
-            self.config["rank"],
+            rank,
             ipc_descriptors=descriptors,
             allocate_strategy=ProcessIndex(1),
             address=self.pool.external_address,
-            uid=f"{actor_class.default_uid()}-{self.config['rank']}",
+            uid=f"{actor_class.default_uid()}-{rank}",
         )
-        await directory.register_peer(self.config["rank"], self.actor.address)
+        if self.parallel.size > 1:
+            await directory.register_parallel_peer(
+                self.config["rank"],
+                self.shard,
+                (self.parallel.tp, self.parallel.pp),
+                self._coverage,
+                self.actor.address,
+            )
+        else:
+            await directory.register_peer(rank, self.actor.address)
+
+    def fragment_room(self, room):
+        fragment = self.parallel.room(room, self.shard)
+        self._base_rooms[fragment] = room
+        return fragment
 
     async def receive(self, room, destinations, aux_index):
         task = self._receive_tasks[room] = asyncio.create_task(
@@ -489,6 +567,13 @@ class XavierKVManager(BaseKVManager):
 
     async def _receive(self, room, destinations, aux_index):
         nbytes, payloads = await self.actor.receive(room, destinations, aux_index)
+        if self.parallel.size > 1:
+            # Native decode expects the original bootstrap marker, independent
+            # of the per-rank rendezvous room used by the transport.
+            payloads = list(payloads)
+            marker = bytearray(payloads[-1])
+            struct.pack_into("<Q", marker, 0, self._base_rooms[room])
+            payloads[-1] = bytes(marker)
         # The transfer actor validates all payload lengths before returning.
         # Publish completion only after the engine's actual CPU buffers update.
         for buf, payload in zip(self.aux, payloads):
@@ -536,7 +621,8 @@ class XavierKVManager(BaseKVManager):
                 if self.actor is not None:
                     if self.directory is not None:
                         await self.directory.unregister_peer(
-                            self.config["rank"], self.actor.address
+                            self.parallel.replica_rank(self.config["rank"], self.shard),
+                            self.actor.address,
                         )
                     await xo.destroy_actor(self.actor)
             finally:
@@ -561,11 +647,16 @@ class XavierKVSender(BaseKVSender):
         mgr,
         bootstrap_addr,
         bootstrap_room,
-        dest_tp_ranks,
-        pp_rank,
+        dest_tp_ranks=None,
+        pp_rank=None,
         req_has_disagg_prefill_dp_rank=False,
     ):
-        self.kv_mgr, self.room = mgr, bootstrap_room
+        self.kv_mgr = mgr
+        self.room = (
+            mgr.fragment_room(bootstrap_room)
+            if hasattr(mgr, "fragment_room")
+            else bootstrap_room
+        )
         self.inited = False
         self.aborted = False
         self.future = None
@@ -679,13 +770,19 @@ class XavierKVSender(BaseKVSender):
                     asyncio.wrap_future(self._operation), return_exceptions=True
                 )
             await self.kv_mgr.actor.clear(self.room)
+            getattr(self.kv_mgr, "_base_rooms", {}).pop(self.room, None)
 
         self.kv_mgr.submit(drain_and_clear())
 
 
 class XavierKVReceiver(BaseKVReceiver):
     def __init__(self, mgr, bootstrap_addr, bootstrap_room=None):
-        self.kv_mgr, self.room = mgr, bootstrap_room
+        self.kv_mgr = mgr
+        self.room = (
+            mgr.fragment_room(bootstrap_room)
+            if hasattr(mgr, "fragment_room")
+            else bootstrap_room
+        )
         self.require_staging = False
         self.abort_notified = False
         self.ready = False
@@ -737,6 +834,7 @@ class XavierKVReceiver(BaseKVReceiver):
 
     def clear(self):
         self.kv_mgr.submit(self.kv_mgr.actor.clear(self.room))
+        getattr(self.kv_mgr, "_base_rooms", {}).pop(self.room, None)
 
     def ensure_abort_notified(self, *, force_arm=False):
         self.abort()

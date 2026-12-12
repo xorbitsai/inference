@@ -68,6 +68,7 @@ class XavierCacheActor(xo.StatelessActor):
         self._sessions = SessionPrefixPolicy()
         self._session_warmup = None
         self._pools: Optional[Union[PoolPageStore, "LMCachePoolPageStore"]] = None
+        self._pipeline_pool_registration = None
 
     def get_cache_sessions(self, session_ids):
         return self._sessions.registry.get(session_ids)
@@ -186,6 +187,57 @@ class XavierCacheActor(xo.StatelessActor):
         self._pools = pools
         return namespace
 
+    def configure_pipeline_pools(self, identity, schema, stage, stages):
+        """Publish a host layout only after every pipeline stage agrees.
+
+        Stages may have different layers and page sizes. They share one byte
+        budget, including LMCache, but never the same physical pool name.
+        """
+        from ..bytes.pools import _require_schema
+
+        if (
+            type(stages) is not int
+            or not 1 < stages <= 4096
+            or type(stage) is not int
+            or not 0 <= stage < stages
+        ):
+            raise ValueError("Invalid Xavier pipeline stage")
+        _require_schema(schema)
+        fingerprint = fingerprint_metadata({"identity": identity, "stages": stages})
+        registration = self._pipeline_pool_registration
+        if registration is None:
+            if self._pools is not None or self._namespace is not None:
+                raise ValueError("Xavier cache already serves another layout")
+            registration = self._pipeline_pool_registration = {
+                "identity": fingerprint,
+                "schemas": {},
+                "ready": False,
+                "namespace": None,
+                "error": None,
+            }
+        if registration["identity"] != fingerprint:
+            raise ValueError("Xavier pipeline model identity differs between replicas")
+        schemas = registration["schemas"]
+        if stage in schemas and schemas[stage] != schema:
+            raise ValueError("Xavier pipeline stage layout differs between replicas")
+        schemas[stage] = schema
+        if len(schemas) == stages and not registration["ready"]:
+            try:
+                registration["namespace"] = self.configure_pools(
+                    {**identity, "pipeline_stages": stages},
+                    {
+                        f"{pool}@pp{index}": layout
+                        for index, pools in schemas.items()
+                        for pool, layout in pools.items()
+                    },
+                )
+            except Exception as error:
+                registration["error"] = str(error)
+            registration["ready"] = True
+        if registration["error"] is not None:
+            raise ValueError(registration["error"])
+        return registration["namespace"]
+
     def _require_pools(self) -> Union[PoolPageStore, "LMCachePoolPageStore"]:
         if self._pools is None:
             raise ValueError("Unregistered Xavier pool namespace")
@@ -198,7 +250,19 @@ class XavierCacheActor(xo.StatelessActor):
         return self._require_pools().get(namespace, entries)
 
     def contains_pool_pages(self, namespace, entries):
-        return self._require_pools().contains(namespace, entries)
+        pools = self._require_pools()
+        registration = self._pipeline_pool_registration
+        if registration is None:
+            return pools.contains(namespace, entries)
+        # The KV anchor establishes a model-wide prefix. A stage's local hit
+        # alone must not skip prefill while another stage has no matching KV.
+        results = []
+        for pool, key in entries:
+            selected = [[pool, key]]
+            if pool.startswith("kv@pp"):
+                selected = [[f"kv@pp{stage}", key] for stage in registration["schemas"]]
+            results.append(all(pools.contains(namespace, selected)))
+        return results
 
     def _keys(self, namespace, keys, limit=128):
         if self._namespace is None or namespace != self._namespace:

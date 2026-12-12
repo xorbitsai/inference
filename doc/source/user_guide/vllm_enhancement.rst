@@ -121,7 +121,9 @@ SGLang replicas
 
 .. versionadded:: v4.0.0
 
-SGLang >= ``0.5.21`` can share prefix KV cache through Xavier's HiCache storage backend. Launch multiple replicas with ``model_engine="SGLang"`` and ``enable_xavier=True``. Each replica runs on one worker; PP, DP, context parallelism, LoRA and speculation are unsupported.
+SGLang >= ``0.5.21`` can share prefix KV cache through Xavier's HiCache storage backend. Launch multiple replicas with ``model_engine="SGLang"`` and ``enable_xavier=True``. Each replica runs on one worker; DP, context parallelism, LoRA and speculation are unsupported.
+
+SGLang >= ``0.5.23``: TP>1, PP>1; DP=CP=1.
 
 Unquantized Qwen2, Qwen3 and Llama text models with full attention at TP=1 share canonical FP16 pages, which cross-engine sharing and P/D also use. Xavier loads BF16 checkpoints as FP16 for these pages and emits a warning.
 
@@ -142,11 +144,7 @@ TRT-LLM replicas
 
 .. versionadded:: v4.1.0
 
-TRT-LLM requires Linux/CUDA and ``tensorrt-llm==1.2.1``. Xavier supports
-unquantized BF16 dense Qwen3 text models, one worker and one GPU per replica
-(TP=PP=CP=1). Chunked prefill and overlap scheduling are disabled. Quantization,
-hybrid attention, multimodal input, LoRA and speculative decoding are unsupported
-with Xavier. See :ref:`trt_llm_backend` for the engine environment requirements.
+``tensorrt-llm==1.2.1``: Xavier supports unquantized BF16 dense Qwen3 text models, one worker and one GPU per replica (TP=PP=CP=1). Chunked prefill and overlap scheduling are disabled. Quantization, hybrid attention, multimodal input, LoRA and speculative decoding are unsupported with Xavier. See :ref:`trt_llm_backend` for the engine environment requirements.
 
 Ordinary TRT replicas publish complete 64-token KV pages to a shared CPU cache
 actor. ``xavier_cache_bytes`` sets the deployment budget (default: 512 MiB).
@@ -157,7 +155,7 @@ see :ref:`user_guide_pd_separation`.
 
 .. versionchanged:: v4.3.0
 
-   With ``tensorrt-llm>=1.4.0rc3,<1.5``, ordinary replicas can use tensor parallelism. Give every replica the same ``n_gpu``; ``tensor_parallel_size`` defaults to it. Each rank stores and loads its own share of the KV heads, and a page is reused only once every rank has stored its share. ``num_key_value_heads`` must be divisible by TP. P/D roles still require TP=1. Because chunked prefill is disabled, prompts must fit in ``max_num_tokens``; raise it for long prompts.
+   With ``tensorrt-llm>=1.4.0rc3,<1.5``, ordinary sharing and Xavier P/D support TP>1 and PP>1. Each rank handles its local KV heads and layers; publication and completion require every rank. KV heads and TP must divide one another. Set ``n_gpu`` to TP times PP. Prompts must fit in ``max_num_tokens`` because chunked prefill is disabled.
 
    With TRT-LLM 1.4, the cache actor keeps pages in a file under ``/dev/shm`` when that tmpfs can hold ``xavier_cache_bytes``. Ranks on the same host as the actor copy pages directly between GPU memory and this file, and each rank uses up to 512 MiB of GPU memory to stage new pages. Otherwise, pages travel through the actor, with at most 2 GiB per rank being uploaded at a time; restoring them this way can be slower than recomputing them for models with large KV caches. Give containers enough shared memory, for example with ``--shm-size``.
 

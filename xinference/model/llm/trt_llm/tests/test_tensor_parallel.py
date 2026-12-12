@@ -24,6 +24,10 @@ NEW = "1.4.0rc3"
 
 @pytest.fixture
 def connector(monkeypatch):
+    monkeypatch.setattr(
+        "xinference.model.llm.trt_llm.compat.initialize_pd_connector", lambda: None
+    )
+
     class Base:
         def __init__(self, args):
             self._metadata = None
@@ -91,9 +95,8 @@ def test_parallel_runtime_versions_are_accepted(version):
         },
     ],
 )
-def test_pd_keeps_its_validated_versions_on_the_parallel_runtime(config):
-    with pytest.raises(ValueError, match="Xavier shared caching and P/D require"):
-        validate_runtime_version(config, NEW)
+def test_pd_accepts_the_mpi_worker_runtime(config):
+    validate_runtime_version(config, NEW)
 
 
 @pytest.mark.parametrize("version", ["1.4.0rc2", "1.5.0", "1.3.0"])
@@ -112,7 +115,13 @@ def test_tensor_parallel_runtime_spawns_rank_workers(monkeypatch):
     assert "TLLM_WORKER_USE_SINGLE_PROCESS" not in os.environ
     prepare_runtime({}, engine_version=NEW)
     assert os.environ["TLLM_WORKER_USE_SINGLE_PROCESS"] == "1"
-    for options in ({"tensor_parallel_size": 0}, {"pipeline_parallel_size": 2}):
+    prepare_runtime({"pipeline_parallel_size": 2}, engine_version=NEW)
+    assert "TLLM_WORKER_USE_SINGLE_PROCESS" not in os.environ
+    for options in (
+        {"tensor_parallel_size": 0},
+        {"pipeline_parallel_size": 0},
+        {"context_parallel_size": 2},
+    ):
         with pytest.raises(ValueError):
             prepare_runtime(options, engine_version=NEW)
 
@@ -138,9 +147,8 @@ def test_ordinary_xavier_shards_the_contract_per_rank(monkeypatch, checkpoint):
     "options, cache, version, match",
     [
         ({"tensor_parallel_size": 2}, {}, "1.2.1", "TP>1"),
-        ({"tensor_parallel_size": 2}, {"role": "prefill", "rank": 0}, NEW, "TP>1"),
         ({"tensor_parallel_size": 3}, {}, NEW, "divisible"),
-        ({"pipeline_parallel_size": 2}, {}, NEW, "PP=CP=1"),
+        ({"context_parallel_size": 2}, {}, NEW, "CP=1"),
         ({"kv_cache_config": {"host_cache_size": 1}}, {}, NEW, "offload"),
     ],
 )
