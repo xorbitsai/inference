@@ -39,6 +39,19 @@ On Apple Silicon, Xinference installs ``mlx-vlm>=0.8.3`` in the model virtual
 environment for text and image inputs with the ``oQ4e`` checkpoint. Set
 ``XINFERENCE_MODEL_SRC=modelscope`` on the worker to download the checkpoint.
 
+Strata
+^^^^^^
+
+Prepare the ``UD-Q4_K_XL`` GGUF or ``Compact`` package with Strata on the worker.
+Stop the Strata instance used for preparation before launching the model in Xinference.
+Before starting Xinference, set ``XINFERENCE_STRATA_PROFILE_DIR`` to the directory
+containing the generated run config. The built-in model name
+``qwen4-35b-a3b`` can then be launched directly with the Strata engine.
+
+The run config controls the context window and image input. On Apple Silicon,
+Strata prepares a GGUF representation of the dense weights for the ``Compact``
+package.
+
 
 Specifications
 ^^^^^^^^^^^^^^
@@ -106,3 +119,32 @@ Execute the following command to launch the model, remember to replace ``${quant
 chosen quantization method from the options listed above::
 
    xinference launch --model-engine ${engine} --model-name qwen4-35b-a3b --size-in-billions 35 --model-format ggufv2 --quantization ${quantization} --download_hub modelscope
+
+
+Model Spec 5 (strata, 35 Billion)
+++++++++++++++++++++++++++++++++++++++++
+
+- **Model Format:** strata
+- **Model Size (in billions):** 35
+- **Quantizations:** UD-Q4_K_XL
+- **Engines**: Strata
+- **Strata run config:** ``strata-qwen4-35b-a3b-ud-q4_k_xl.json``
+
+.. code-block:: bash
+
+   xinference launch --model-engine Strata --model-name qwen4-35b-a3b --quantization UD-Q4_K_XL
+
+
+
+Model Spec 6 (strata, 35 Billion)
+++++++++++++++++++++++++++++++++++++++++
+
+- **Model Format:** strata
+- **Model Size (in billions):** 35
+- **Quantizations:** Compact
+- **Engines**: Strata
+- **Strata run config:** ``strata-qwen4-35b-a3b-compact.json``
+
+.. code-block:: bash
+
+   xinference launch --model-engine Strata --model-name qwen4-35b-a3b --quantization Compact

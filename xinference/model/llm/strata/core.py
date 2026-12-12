@@ -81,6 +81,13 @@ def resolve_strata_profile(filename: str) -> Path:
     return profile
 
 
+def _read_strata_profile(path: str) -> dict:
+    profile = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    if not isinstance(profile, dict):
+        raise ValueError("Strata run config must be a JSON object")
+    return profile
+
+
 def _check_profile_devices(profile: dict) -> None:
     backend = profile.get("backend") or (
         "metal" if sys.platform == "darwin" else "cuda"
@@ -149,6 +156,27 @@ class StrataChatModel(LLM):
                 "Install the Strata terminal command on a Linux or macOS worker"
             )
         self._executable = os.path.abspath(executable)
+        if model_family.is_builtin and self.model_spec.model_format == "strata":
+            profile = _read_strata_profile(model_path)
+            expected = self.model_spec.strata_profile.removeprefix(
+                "strata-"
+            ).removesuffix(".json")
+            if str(profile.get("model_name", "")).lower() != expected:
+                raise ValueError(
+                    f"Strata run config must identify the model build {expected!r}"
+                )
+            # Built-in models advertise architecture capabilities. Image input
+            # also needs a picture reader in this worker's installed run config.
+            if not profile.get("vision"):
+                self.model_family = model_family.copy(
+                    update={
+                        "model_ability": [
+                            ability
+                            for ability in model_family.model_ability
+                            if ability != "vision"
+                        ]
+                    }
+                )
         try:
             self._startup_timeout = float(
                 model_config.get("strata_startup_timeout", 600)
@@ -177,9 +205,7 @@ class StrataChatModel(LLM):
         return llm_spec.model_format == "strata" and "chat" in llm_family.model_ability
 
     def load(self) -> None:
-        profile = json.loads(Path(self.model_path).read_text(encoding="utf-8-sig"))
-        if not isinstance(profile, dict):
-            raise ValueError("Strata run config must be a JSON object")
+        profile = _read_strata_profile(self.model_path)
         _check_profile_devices(profile)
         if profile.get("lazy_load"):
             raise ValueError(

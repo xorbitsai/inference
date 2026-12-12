@@ -694,6 +694,8 @@ def create_llm_model_instance(
     with _xinference_llm_selection or nullcontext():
         if model_engine is None:
             raise ValueError("model_engine is required for LLM model")
+        if model_engine.lower() == "strata" and model_format is None:
+            model_format = "strata"
         # Validate early, but retain the per-request value while deriving YaRN.
         # llama.cpp's native n_ctx is the total capacity across all parallel slots.
         map_context_length(model_engine, kwargs)

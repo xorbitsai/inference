@@ -401,7 +401,11 @@ def _force_virtualenv_engine_params(
     if family is None or not engine_markers:
         return match_status
     param_builder = param_builder or _build_engine_params_from_specs
-    specs = getattr(family, "model_specs", []) or []
+    specs = [
+        spec
+        for spec in getattr(family, "model_specs", []) or []
+        if getattr(spec, "model_format", None) != "strata"
+    ]
     for engine_name, engine_classes in supported_engines.items():
         if engine_name.lower() not in engine_markers:
             continue
@@ -2814,7 +2818,11 @@ def _get_engine_params_by_name_with_virtual_env(
         allowed_engines = _collect_virtualenv_engine_markers(llm_family)
         if enable_virtual_env and allowed_engines:
             for engine_name in list(engine_params.keys()):
-                if engine_name.lower() in installable_engines:
+                if (
+                    engine_name.lower() in installable_engines
+                    or engine_name in available_engines
+                    and engine_name == "Strata"
+                ):
                     continue
                 engine_params[engine_name] = (
                     f"Engine {engine_name} is not listed in model virtualenv packages."

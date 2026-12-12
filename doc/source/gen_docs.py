@@ -321,6 +321,12 @@ def main():
                     model_spec['model_id'] = ms_src['model_id']
                     model_spec['quantizations'] = ms_src['quantizations']
                     quantizations = ms_src['quantizations']
+
+                if 'local' in model_spec['model_src']:
+                    local_src = model_spec['model_src']['local']
+                    model_spec['strata_profile'] = local_src['strata_profile']
+                    model_spec['quantizations'] = local_src['quantizations']
+                    quantizations = local_src['quantizations']
             else:
                 # Fallback for old format if still exists
                 model_spec['model_hubs'].append({

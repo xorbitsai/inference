@@ -197,3 +197,47 @@ msgstr "**模型 ID:** ggml-org/Qwen4-35B-A3B-GGUF"
 #: models/builtin/llm/qwen4-35b-a3b.rst:102
 msgid "**Model Hubs**:  `ModelScope <https://modelscope.cn/models/ggml-org/Qwen4-35B-A3B-GGUF>`__"
 msgstr "**模型儲存庫**:  `ModelScope <https://modelscope.cn/models/ggml-org/Qwen4-35B-A3B-GGUF>`__"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:43
+msgid "Strata"
+msgstr "Strata"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:45
+msgid "Prepare the ``UD-Q4_K_XL`` GGUF or ``Compact`` package with Strata on the worker. Stop the Strata instance used for preparation before launching the model in Xinference. Before starting Xinference, set ``XINFERENCE_STRATA_PROFILE_DIR`` to the directory containing the generated run config. The built-in model name ``qwen4-35b-a3b`` can then be launched directly with the Strata engine."
+msgstr "在 worker 上使用 Strata 準備 ``UD-Q4_K_XL`` GGUF 權重或 ``Compact`` 模型套件。透過 Xinference 啟動模型前，請先停止用來準備權重的 Strata 執行個體。啟動 Xinference 前，將 ``XINFERENCE_STRATA_PROFILE_DIR`` 設定為產生的執行設定檔所在目錄。之後即可透過 Strata 引擎直接啟動內建模型 ``qwen4-35b-a3b``。"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:51
+msgid "The run config controls the context window and image input. On Apple Silicon, Strata prepares a GGUF representation of the dense weights for the ``Compact`` package."
+msgstr "執行設定決定上下文視窗與影像輸入能力。在 Apple Silicon 上，Strata 會將 ``Compact`` 模型套件的密集權重轉換成 GGUF。"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:125
+msgid "Model Spec 5 (strata, 35 Billion)"
+msgstr "模型規格 5（strata，350 億）"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:127
+msgid "**Model Format:** strata"
+msgstr "**模型格式:** strata"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:129
+msgid "**Quantizations:** UD-Q4_K_XL"
+msgstr "**量化版本:** UD-Q4_K_XL"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:130
+msgid "**Engines**: Strata"
+msgstr "**引擎:** Strata"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:131
+msgid "**Strata run config:** ``strata-qwen4-35b-a3b-ud-q4_k_xl.json``"
+msgstr "**Strata 執行設定:** ``strata-qwen4-35b-a3b-ud-q4_k_xl.json``"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:140
+msgid "Model Spec 6 (strata, 35 Billion)"
+msgstr "模型規格 6（strata，350 億）"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:144
+msgid "**Quantizations:** Compact"
+msgstr "**量化版本:** Compact"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:146
+msgid "**Strata run config:** ``strata-qwen4-35b-a3b-compact.json``"
+msgstr "**Strata 執行設定:** ``strata-qwen4-35b-a3b-compact.json``"

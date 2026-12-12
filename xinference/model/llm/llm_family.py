@@ -718,10 +718,14 @@ def match_llm(
         # stay usable even when the selected hub does not host this variant.
         listed_hubs = {spec.model_hub for spec in _model_specs}
         for spec in _family.model_specs:
-            if spec.model_hub not in listed_hubs and (
-                model_path
-                or os.path.exists(
-                    LLMCacheManager.get_cache_dir_for_spec(_family.model_name, spec)
+            if (
+                spec.model_format != "strata"
+                and spec.model_hub not in listed_hubs
+                and (
+                    model_path
+                    or os.path.exists(
+                        LLMCacheManager.get_cache_dir_for_spec(_family.model_name, spec)
+                    )
                 )
             ):
                 yield spec
@@ -734,8 +738,12 @@ def match_llm(
         if family.model_name != model_name:
             continue
         # prepare possible quantization matching options
-        if all(spec.model_format == "strata" for spec in family.model_specs):
-            model_specs = family.model_specs
+        if model_format == "strata" or all(
+            spec.model_format == "strata" for spec in family.model_specs
+        ):
+            model_specs = [
+                spec for spec in family.model_specs if spec.model_format == "strata"
+            ]
         elif download_hub is not None:
             if download_hub == "huggingface":
                 model_specs = _get_model_specs(family.model_specs, download_hub)
@@ -867,6 +875,12 @@ def check_engine_by_spec_parameters_with_virtual_env(
     quantization: str,
     llm_family: Optional["LLMFamilyV2"] = None,
 ) -> Type[LLM]:
+    if model_engine.lower() == "strata":
+        # The model subprocess uses the worker's Strata executable.
+        return check_engine_by_spec_parameters(
+            model_engine, model_name, model_format, model_size_in_billions, quantization
+        )
+
     from ..utils import (
         _collect_virtualenv_engine_markers,
         _collect_virtualenv_installable_engines,

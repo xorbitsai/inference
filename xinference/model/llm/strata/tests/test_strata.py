@@ -164,15 +164,20 @@ def test_strata_respects_worker_gpu_allocation(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("mode", "error", "message"),
-    [("exit", RuntimeError, "status 17"), ("timeout", TimeoutError, "Timed out")],
+    ("mode", "timeout", "error", "message"),
+    [
+        ("exit", 10, RuntimeError, "status 17"),
+        ("timeout", 1, TimeoutError, "Timed out"),
+    ],
 )
-def test_failed_strata_start_reaps_process(strata_environment, mode, error, message):
+def test_failed_strata_start_reaps_process(
+    strata_environment, mode, timeout, error, message
+):
     profile, _ = strata_environment
     profile.write_text(json.dumps({"backend": "cpu", "mode": mode}), encoding="utf-8")
     family = CustomLLMFamilyV2.parse_raw(json.dumps(_REGISTRATION))
     model = StrataChatModel(
-        "strata-test-uid-0", family, str(profile), {"strata_startup_timeout": 1}
+        "strata-test-uid-0", family, str(profile), {"strata_startup_timeout": timeout}
     )
     with pytest.raises(error, match=message):
         model.load()
@@ -181,23 +186,44 @@ def test_failed_strata_start_reaps_process(strata_environment, mode, error, mess
     model.stop()
 
 
-def test_strata_rest_launch_chat_and_terminate(strata_environment, request):
-    _, record = strata_environment
+@pytest.mark.parametrize("builtin", [False, True], ids=["custom", "qwen4"])
+def test_strata_rest_launch_chat_and_terminate(strata_environment, request, builtin):
+    profile, record = strata_environment
+    if builtin:
+        for name in ("ud-q4_k_xl", "compact"):
+            profile_config = json.loads(profile.read_text(encoding="utf-8"))
+            profile_config["model_name"] = f"qwen4-35b-a3b-{name}"
+            if name != "compact":
+                profile_config["mode"] = "exit"
+            profile.with_name(f"strata-qwen4-35b-a3b-{name}.json").write_text(
+                json.dumps(profile_config), encoding="utf-8"
+            )
     endpoint, _ = request.getfixturevalue("setup_real_actor_pool")
     client = Client(endpoint)
-    name = _REGISTRATION["model_name"]
-    client.register_model("LLM", json.dumps(_REGISTRATION), persist=False)
+    model_name = "qwen4-35b-a3b" if builtin else _REGISTRATION["model_name"]
+    if not builtin:
+        client.register_model("LLM", json.dumps(_REGISTRATION), persist=False)
     try:
-        engines = client.query_engine_by_model_name(name)
-        assert engines["Strata"][0]["model_format"] == "strata"
+        engines = client.query_engine_by_model_name(model_name, enable_virtual_env=True)
+        strata = engines["Strata"][0]
+        assert strata["model_format"] == "strata"
+        if builtin:
+            assert strata["quantizations"] == ["UD-Q4_K_XL", "Compact"]
+            assert all(
+                spec["model_format"] != "strata"
+                for engine, specs in engines.items()
+                if engine != "Strata" and isinstance(specs, list)
+                for spec in specs
+            )
         model_uid = client.launch_model(
-            model_name=name,
+            model_name=model_name,
             model_uid="strata-test-uid",
             model_engine="Strata",
-            model_format="strata",
+            quantization="Compact" if builtin else None,
             n_gpu=None,
         )
         try:
+            assert "vision" not in client.describe_model(model_uid)["model_ability"]
             body = {
                 "model": model_uid,
                 "messages": [{"role": "user", "content": "hello"}],
@@ -241,4 +267,5 @@ def test_strata_rest_launch_chat_and_terminate(strata_environment, request):
         with pytest.raises(ProcessLookupError):
             os.kill(owned["pid"], 0)
     finally:
-        client.unregister_model("LLM", name)
+        if not builtin:
+            client.unregister_model("LLM", model_name)
