@@ -23,6 +23,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from packaging import version
 
+from .... import inference_diagnostics
 from ....constants import XINFERENCE_MAX_TOKENS
 from ....core.replica_load import BacklogTimer, EngineLoad
 from ....types import (
@@ -770,6 +771,7 @@ class XllamaCppModel(LLM, ChatModelMixin):
                 q.put(_Error(str(ex)))
             q.put(_Done)
 
+        diagnostics = inference_diagnostics.current_chat.get()
         native_task = self._submit_generation(_handle_chat_completion)
 
         if stream:
@@ -797,6 +799,8 @@ class XllamaCppModel(LLM, ChatModelMixin):
                         raise Exception(_error_message(r.msg))
                     last_chunk = r
                     if isinstance(r, dict):
+                        if diagnostics is not None:
+                            diagnostics.llama_output(r)
                         matched_stop_sequence = _annotate_stop_sequence(
                             r, stop_sequences, matched_stop_sequence
                         )
@@ -812,6 +816,8 @@ class XllamaCppModel(LLM, ChatModelMixin):
             if type(r) is _Error:
                 raise Exception(_error_message(r.msg))
             if isinstance(r, dict):
+                if diagnostics is not None:
+                    diagnostics.llama_output(r)
                 _annotate_stop_sequence(r, stop_sequences)
             r = self._normalize_disabled_thinking_reasoning_content(r, tools)
             return self._to_chat_completion(r, self.reasoning_parser)

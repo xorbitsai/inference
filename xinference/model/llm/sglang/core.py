@@ -38,6 +38,7 @@ from typing import (
 from packaging.version import InvalidVersion, Version
 from xoscar.utils import get_next_port
 
+from .... import inference_diagnostics
 from ....cache_isolation import redact_cache_salt, validate_cache_salt
 from ....constants import XINFERENCE_MAX_TOKENS, XINFERENCE_TRUST_REMOTE_CODE
 from ....core.replica_load import BacklogTimer, EngineLoad
@@ -1784,6 +1785,8 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                     await release_handoff(pending_handoff, failed=True)
         else:
 
+            diagnostics = inference_diagnostics.current_chat.get()
+
             async def stream_results() -> AsyncGenerator[CompletionChunk, None]:
                 prompt_tokens, completion_tokens, total_tokens = 0, 0, 0
                 usage = CompletionUsage(
@@ -1893,6 +1896,8 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                     completion_tokens=completion_tokens,
                     total_tokens=total_tokens,
                 )
+                if diagnostics is not None and chunk is not None:
+                    diagnostics.usage(usage)
                 final_chunk["usage"] = usage
                 yield final_chunk
 

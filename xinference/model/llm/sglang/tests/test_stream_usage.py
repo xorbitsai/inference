@@ -214,3 +214,27 @@ async def test_chat_streams_string_arguments_before_end(stream_model, parser_typ
         for call in choice["delta"].get("tool_calls", [])
     )
     assert json.loads("".join(fragments)) == {"body": "first second"}
+
+
+@pytest.mark.asyncio
+async def test_diagnostics_capture_terminal_usage_without_requesting_a_usage_chunk(
+    stream_model,
+):
+    from ..... import inference_diagnostics as diag
+
+    model, events = stream_model
+    events.extend([event("Hello", 1), event("Hello", 2, "stop")])
+    config = {"stream": True}
+    model._prepare_chat_inputs = AsyncMock(
+        return_value=("prompt", None, None, {}, config)
+    )
+    sample = diag.ChatDiagnostics("req", {"engine": "SGLang"}, config)
+    token = diag.current_chat.set(sample)
+    try:
+        stream = await model.async_chat([], config, request_id="req")
+    finally:
+        diag.current_chat.reset(token)
+    chunks = [chunk async for chunk in stream]
+    assert all(chunk["choices"] for chunk in chunks)
+    assert sample.fields["cached_tokens"] == 7
+    assert sample.fields["output_tokens"] == 2

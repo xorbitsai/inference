@@ -13,6 +13,7 @@ import uuid
 from copy import deepcopy
 from typing import Any, AsyncGenerator, Dict, Optional, Union, cast
 
+from .... import inference_diagnostics
 from ....constants import XINFERENCE_MAX_TOKENS
 from ....core.replica_load import EngineLoad
 from ....request_priority import (
@@ -532,6 +533,8 @@ class TRTLLMModel(LLM, ChatModelMixin):
             and self._pd.backend == "xavier"
         )
 
+        diagnostics = inference_diagnostics.current_chat.get()
+
         async def stream():
             request = None
             try:
@@ -570,6 +573,8 @@ class TRTLLMModel(LLM, ChatModelMixin):
                         }
                         chunk["choices"] = [{**c, "text": ""} for c in chunk["choices"]]
                     yield chunk
+                if diagnostics is not None:
+                    diagnostics.native_output(request)
                 if (config.get("stream_options") or {}).get("include_usage"):
                     yield CompletionChunk(
                         id=request_id,

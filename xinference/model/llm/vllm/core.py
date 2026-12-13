@@ -3522,6 +3522,7 @@ class VLLMModel(WeightCachedModel, LLM):
         )
 
         results_generator = self._track_engine_request(request_id, results_generator)
+        diagnostics = inference_diagnostics.current_chat.get()
 
         async def stream_results() -> AsyncGenerator[CompletionChunk, None]:
             previous_texts = [""] * sanitized_generate_config["n"]
@@ -3538,9 +3539,8 @@ class VLLMModel(WeightCachedModel, LLM):
             async for _request_output in results_generator:
                 if _request_output.finished:
                     self._log_pd_request_metrics(_request_output)
-                    inference_diagnostics.record_vllm(
-                        request_id, getattr(self, "rep_id", None), _request_output
-                    )
+                    if diagnostics is not None:
+                        diagnostics.native_output(_request_output, vllm=True)
                 chunk, finish_reason = self._convert_request_output_to_completion_chunk(
                     request_id=request_id,
                     model=self.model_uid,
@@ -3676,9 +3676,8 @@ class VLLMModel(WeightCachedModel, LLM):
             ):
                 raise RuntimeError(transfer["xavier_error"])
             self._log_pd_request_metrics(final_output)
-            inference_diagnostics.record_vllm(
-                request_id, getattr(self, "rep_id", None), final_output
-            )
+            if diagnostics is not None:
+                diagnostics.native_output(final_output, vllm=True)
             completion = self._convert_request_output_to_completion(
                 request_id,
                 model=self.model_uid,
@@ -4163,7 +4162,6 @@ class VLLMChatModel(VLLMModel, ChatModelMixin):
                 result = self._post_process_completion(
                     self.model_family, self.model_uid, c, tools
                 )
-                inference_diagnostics.record_reply(c.get("id", ""), result)
             elif parse_harmony:
                 from ..harmony import parse_harmony_chat_completion
 
@@ -4841,7 +4839,6 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                 result = self._post_process_completion(
                     self.model_family, self.model_uid, c, tools
                 )
-                inference_diagnostics.record_reply(c.get("id", ""), result)
             else:
                 result = self._to_chat_completion(c, parser)
             if hide_reasoning:

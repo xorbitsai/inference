@@ -183,3 +183,41 @@ async def test_chat_carries_stream_marker_to_empty_final_chunk():
     message_delta = next(event for event in events if event["type"] == "message_delta")
     assert message_delta["delta"]["stop_reason"] == "stop_sequence"
     assert message_delta["delta"]["stop_sequence"] == "5"
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_chat_diagnostics_capture_native_timings_before_conversion(stream):
+    from xinference import inference_diagnostics
+
+    response = {
+        "id": "chatcmpl-test",
+        "object": "chat.completion.chunk" if stream else "chat.completion",
+        "created": 123,
+        "model": "test-model",
+        "choices": [
+            {
+                "index": 0,
+                ("delta" if stream else "message"): {
+                    "role": "assistant",
+                    "content": "ok",
+                },
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {"prompt_tokens": 5, "completion_tokens": 1, "total_tokens": 6},
+        "timings": {"prompt_ms": 12.5, "predicted_ms": 0, "prompt_n": 3},
+    }
+    model = _new_fake_llamacpp_model([response])
+    sample = inference_diagnostics.ChatDiagnostics("req", {"engine": "llama.cpp"}, {})
+    token = inference_diagnostics.current_chat.set(sample)
+    try:
+        result = model.chat([{"role": "user", "content": "hi"}], {"stream": stream})
+    finally:
+        inference_diagnostics.current_chat.reset(token)
+    if stream:
+        list(result)
+    assert sample.fields["prefill_ms"] == 12.5
+    assert sample.fields["decode_ms"] == 0
+    assert sample.fields["input_tokens"] == 5
+    assert "cached_tokens" not in sample.fields
+    assert "verbose" not in model._llm.requests[0]

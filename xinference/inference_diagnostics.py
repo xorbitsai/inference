@@ -6,6 +6,8 @@ import hashlib
 import json
 import logging
 import math
+import time
+from contextvars import ContextVar
 from typing import Any, Optional, TypeGuard
 
 from .constants import parse_env_bool
@@ -27,22 +29,6 @@ def record(stage: str, **fields: Any) -> None:
         )
     except Exception:
         logger.debug("Skipped inference diagnostics")
-
-
-def record_reply(request_id: str, response: dict) -> None:
-    """Tool parsers may issue a fresh chatcmpl UUID instead of chat<request_id>."""
-    if not ENABLED:
-        return
-    try:
-        reply = response.get("id")
-        if isinstance(reply, str) and reply and reply != "chat" + request_id:
-            record(
-                "reply",
-                inference_id=correlation_id("chat" + request_id),
-                response_id=correlation_id(reply),
-            )
-    except Exception:
-        logger.debug("Skipped chat reply diagnostics")
 
 
 def _seconds(value: Any) -> TypeGuard[float]:
@@ -77,24 +63,125 @@ def engine_timings(metrics: Any) -> dict:
     return times
 
 
-def record_vllm(request_id: str, replica: Optional[int], output: Any) -> None:
-    if not ENABLED:
-        return
-    try:
-        fields = engine_timings(getattr(output, "metrics", None))
-        prompt = getattr(output, "prompt_token_ids", None)
-        cached = getattr(output, "num_cached_tokens", None)
-        if prompt is not None:
-            fields["input_tokens"] = len(prompt)
-            if type(cached) is int and 0 <= cached <= len(prompt):
-                fields["cached_tokens"] = cached
-        fields["output_tokens"] = sum(len(item.token_ids) for item in output.outputs)
-        record(
-            "engine",
-            inference_id=correlation_id("chat" + request_id),
-            replica=replica,
-            **fields,
+class ChatDiagnostics:
+    """One chat invocation. Retain scalar observations only, never response objects."""
+
+    def __init__(self, request_id: str, labels: dict, config: Any):
+        self.started = time.perf_counter()
+        self.key = correlation_id("chat" + request_id)
+        self.reply_key: Optional[str] = None
+        self.fields: dict = {"name": labels.get("engine", "unknown")}
+        replica = labels.get("replica_index")
+        if isinstance(replica, str) and replica.isdecimal():
+            self.fields["replica"] = int(replica)
+        transfer = (
+            config.get("_pd_kv_transfer_params") if isinstance(config, dict) else None
         )
+        self.stage = "engine"
+        if isinstance(transfer, dict):
+            # Both halves share the public ID. Only decode returns a client reply.
+            if transfer.get("do_remote_decode"):
+                self.stage = "pd_prefill"
+            elif transfer.get("do_remote_prefill"):
+                self.fields["pd_role"] = "decode"
+
+    def elapsed_ms(self) -> float:
+        return round((time.perf_counter() - self.started) * 1000, 3)
+
+    def usage(self, usage: Any) -> None:
+        if not isinstance(usage, dict):
+            return
+        prompt = usage.get("prompt_tokens")
+        generated = usage.get("completion_tokens")
+        if type(prompt) is int and prompt >= 0:
+            if prompt != self.fields.get("input_tokens"):
+                self.fields.pop("cached_tokens", None)
+            self.fields["input_tokens"] = prompt
+            details = usage.get("prompt_tokens_details")
+            cached = details.get("cached_tokens") if isinstance(details, dict) else None
+            if type(cached) is int and 0 <= cached <= prompt:
+                self.fields["cached_tokens"] = cached
+        if type(generated) is int and generated >= 0:
+            self.fields["output_tokens"] = generated
+
+    def llama_output(self, response: dict) -> None:
+        """Read xllamacpp timings before chat conversion strips native fields."""
+        self.usage(response.get("usage"))
+        timings = response.get("timings")
+        if isinstance(timings, dict):
+            for source, target in (
+                ("prompt_ms", "prefill_ms"),
+                ("predicted_ms", "decode_ms"),
+            ):
+                value = timings.get(source)
+                if (
+                    isinstance(value, (int, float))
+                    and not isinstance(value, bool)
+                    and 0 <= value < math.inf
+                ):
+                    self.fields[target] = round(value, 3)
+
+    def native_output(self, output: Any, *, vllm: bool = False) -> None:
+        """Capture native counters even when stream usage is hidden from the client."""
+        try:
+            if vllm:
+                self.fields.update(engine_timings(getattr(output, "metrics", None)))
+            cached = getattr(
+                output, "num_cached_tokens" if vllm else "cached_tokens", None
+            )
+            self.usage(
+                {
+                    "prompt_tokens": len(output.prompt_token_ids),
+                    "completion_tokens": sum(
+                        len(item.token_ids) for item in output.outputs
+                    ),
+                    "prompt_tokens_details": {"cached_tokens": cached},
+                }
+            )
+        except Exception:
+            logger.debug("Skipped native inference diagnostics")
+
+    def observe(self, response: Any, *, stream: bool) -> None:
+        if not isinstance(response, dict):
+            return
+        try:
+            if self.reply_key is None:
+                reply = response.get("id")
+                if isinstance(reply, str) and reply:
+                    self.reply_key = correlation_id(reply)
+            self.usage(response.get("usage"))
+            if stream and "actor_first_delta_ms" not in self.fields:
+                for choice in response.get("choices") or ():
+                    delta = choice.get("delta") or {}
+                    if (
+                        delta.get("content")
+                        or delta.get("reasoning_content")
+                        or delta.get("tool_calls")
+                    ):
+                        self.fields["actor_first_delta_ms"] = self.elapsed_ms()
+                        break
+        except Exception:
+            logger.debug("Skipped chat response diagnostics")
+
+    def finish(self) -> None:
+        self.fields["actor_ms"] = self.elapsed_ms()
+        record(self.stage, inference_id=self.key, **self.fields)
+        if self.stage == "engine" and self.reply_key and self.reply_key != self.key:
+            record("reply", inference_id=self.key, response_id=self.reply_key)
+
+
+# The adapter captures this during dispatch. Stream iteration may later move
+# to another task or worker thread, so explicitly carry the object on the stream.
+current_chat: ContextVar[Optional[ChatDiagnostics]] = ContextVar(
+    "chat_diagnostics", default=None
+)
+
+
+def start_chat(request_id: Any, labels: dict, config: Any) -> Optional[ChatDiagnostics]:
+    if not ENABLED or not isinstance(request_id, str) or not request_id:
+        return None
+    try:
+        return ChatDiagnostics(request_id, labels, config)
     except Exception:
-        # Optional engine diagnostics must never interrupt a generation.
-        logger.debug("Skipped vLLM request diagnostics")
+        logger.debug("Skipped chat diagnostics")
+        return None

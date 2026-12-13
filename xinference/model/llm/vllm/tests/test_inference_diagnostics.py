@@ -28,14 +28,18 @@ def test_final_snapshot_and_tool_reply_link(monkeypatch, caplog, cached):
         outputs=[SimpleNamespace(token_ids=[23])],
     )
     monkeypatch.setattr(diagnostics, "ENABLED", False)
-    diagnostics.record_vllm("private-id", 1, output)
-    assert not caplog.records
+    labels = {"engine": "vLLM", "replica_index": "1"}
+    assert diagnostics.start_chat("private-id", labels, {}) is None
     monkeypatch.setattr(diagnostics, "ENABLED", True)
-    diagnostics.record_vllm("private-id", 1, output)
-    diagnostics.record_reply("private-id", {"id": "chatprivate-id"})
-    diagnostics.record_reply("private-id", {"id": "chatcmpl-tool"})
+    sample = diagnostics.start_chat("private-id", labels, {})
+    assert sample is not None
+    sample.native_output(output, vllm=True)
+    sample.observe({"id": "chatcmpl-tool"}, stream=False)
+    sample.finish()
     event, link = [json.loads(r.getMessage().split(" ", 1)[1]) for r in caplog.records]
+    assert event.pop("actor_ms") >= 0
     assert event == {
+        "name": "vLLM",
         "inference_id": diagnostics.correlation_id("chatprivate-id"),
         "replica": 1,
         "stage": "engine",
