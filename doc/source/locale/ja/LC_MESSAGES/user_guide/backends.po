@@ -824,26 +824,26 @@ msgstr ""
 "``kv_connector_config`` は、Python クライアントや REST API ではオブジェクトとして渡し、CLI では "
 "``--kv_connector_config`` に JSON 文字列を指定します。Xavier を無効にした通常のレプリカを使用します。"
 
-#: ../../source/user_guide/backends.rst:112
+#: ../../source/user_guide/backends.rst:428
 msgid "Strata"
 msgstr "Strata"
 
-#: ../../source/user_guide/backends.rst:114
+#: ../../source/user_guide/backends.rst:432
 msgid "Strata can keep some of the expert weights of :ref:`Qwen4-35B-A3B <models_llm_qwen4-35b-a3b>` in system RAM when the model does not fit in GPU memory. See :ref:`launch_recommendations` for how Xinference checks both memory budgets."
 msgstr ":ref:`Qwen4-35B-A3B <models_llm_qwen4-35b-a3b>` が GPU メモリに収まらない場合、Strata は一部のエキスパートの重みをシステムメモリに保持できます。Xinference が両方のメモリの空き容量を確認する方法については :ref:`launch_recommendations` を参照してください。"
 
-#: ../../source/user_guide/backends.rst:119
+#: ../../source/user_guide/backends.rst:437
 msgid "After installing :ref:`Strata Terminal <installation_strata>` on the worker, start Xinference and launch the built-in model. Automatic setup supports text on Apple Silicon with Metal or on a single CUDA or HIP GPU per replica. Multi-token prediction (MTP) is disabled during automatic setup."
 msgstr "ワーカーに :ref:`Strata Terminal <installation_strata>` をインストールしたら、Xinference を起動し、組み込みモデルを起動します。自動設定では、Apple シリコンの Metal、またはレプリカごとに 1 基の CUDA または HIP 対応 GPU でテキスト推論を実行できます。自動設定では複数トークン予測（MTP）は無効になります。"
 
-#: ../../source/user_guide/backends.rst:129
+#: ../../source/user_guide/backends.rst:447
 msgid "For the GGUF build, replace ``Compact`` with ``UD-Q4_K_XL`` and keep ``--model-format strata``. Xinference reuses a matching Strata run config. If none exists, Strata downloads missing files on the worker and creates the config at launch. Requesting a recommendation downloads nothing."
 msgstr "GGUF 版を使うには、``--model-format strata`` はそのままにして ``Compact`` を ``UD-Q4_K_XL`` に変更します。Xinference は一致する Strata の実行設定を再利用します。該当する設定がなければ、起動時に Strata がワーカー上で不足しているファイルをダウンロードし、設定を作成します。推奨設定の取得時にはダウンロードは発生しません。"
 
-#: ../../source/user_guide/backends.rst:134
+#: ../../source/user_guide/backends.rst:452
 msgid "Use the returned model UID with ``/v1/chat/completions``. Xinference manages one local Strata server per replica. Strata handles batching and keeps its KV cache local. Xavier cache sharing and prefill/decode disaggregation are unavailable."
 msgstr "返されたモデル UID を使って ``/v1/chat/completions`` を呼び出します。Xinference はレプリカごとにローカルの Strata サーバーを 1 台管理します。Strata がバッチ処理を行い、KV キャッシュをローカルに保持します。Xavier によるキャッシュ共有とプリフィル・デコードの分離には対応していません。"
 
-#: ../../source/user_guide/backends.rst:139
+#: ../../source/user_guide/backends.rst:457
 msgid "To use only preconfigured models, set ``XINFERENCE_STRATA_PROFILE_DIR`` to an absolute directory on the worker before starting it. This disables automatic setup. The directory must contain the run config listed for the selected build. See :ref:`custom_strata` for custom registrations."
 msgstr "設定済みのモデルだけを使うには、ワーカーの起動前に ``XINFERENCE_STRATA_PROFILE_DIR`` にワーカー上のディレクトリの絶対パスを指定します。これにより自動設定は無効になります。このディレクトリには、選択したビルドに対応する実行設定ファイルが必要です。カスタムモデルの登録については :ref:`custom_strata` を参照してください。"
