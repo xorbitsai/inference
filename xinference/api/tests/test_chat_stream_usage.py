@@ -16,8 +16,10 @@
 """``/v1/chat/completions`` streams send usage once with ``include_usage``."""
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, Optional
+from unittest.mock import ANY, AsyncMock
 
 import pytest
 import sse_starlette
@@ -25,6 +27,9 @@ import sse_starlette
 from .. import restful_api
 from ..openai_stream_usage import null_choice_usage, nulls_choice_usage
 from .test_llm_request_abort import _new_api, _Request
+
+if TYPE_CHECKING:
+    from ...types import PytorchGenerateConfig
 
 USAGE = {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}
 
@@ -56,11 +61,23 @@ async def _stream(monkeypatch, chunks, stream_options):
         for chunk in chunks:
             yield _event(chunk)
 
+    return await _stream_chat(
+        monkeypatch, AsyncMock(return_value=generate()), stream_options
+    )
+
+
+async def _stream_chat(
+    monkeypatch: pytest.MonkeyPatch,
+    chat: Callable[..., Awaitable[AsyncIterator[bytes]]],
+    stream_options: Optional[dict],
+    **generate_options: Any,
+) -> list[bytes]:
     model = SimpleNamespace(
         uid=b"m-rep0",
         is_vllm_backend=AsyncMock(return_value=False),
         is_transformers_batching_enabled=AsyncMock(return_value=False),
-        chat=AsyncMock(return_value=generate()),
+        decrease_serve_count=AsyncMock(),
+        chat=chat,
     )
     supervisor = SimpleNamespace(
         get_model=AsyncMock(return_value=model),
@@ -73,6 +90,7 @@ async def _stream(monkeypatch, chunks, stream_options):
         "model": "m",
         "messages": [{"role": "user", "content": "hello"}],
         "stream": True,
+        **generate_options,
     }
     if stream_options is not None:
         body["stream_options"] = stream_options
@@ -115,6 +133,68 @@ async def test_other_modes_pass_chunks_through(monkeypatch, stream_options):
     assert items == [_event(chunk) for chunk in chunks]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stream_options",
+    [
+        None,
+        {"include_usage": True},
+        {"include_usage": True, "continuous_usage_stats": True},
+    ],
+    ids=["omitted", "final", "continuous"],
+)
+async def test_transformers_chat_stream_usage(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stream_options: Optional[dict]
+) -> None:
+    from ...core.model import ModelActor
+    from ...model.llm.transformers.core import PytorchChatModel
+    from ...model.llm.transformers.tests.test_batch_inference import (
+        _load_token_stream_model,
+    )
+
+    model = _load_token_stream_model(
+        monkeypatch, tmp_path, PytorchChatModel, {"enable_chunked_prefill": False}
+    )
+    actor = ModelActor.__new__(ModelActor)
+    actor._model = model
+    actor._metrics_labels = {}
+    metrics = AsyncMock()
+    monkeypatch.setattr(actor, "record_metrics", AsyncMock())
+    monkeypatch.setattr(actor, "_record_completion_metrics", metrics)
+
+    async def chat(
+        messages: list[dict], config: "PytorchGenerateConfig", **kwargs: Any
+    ) -> AsyncIterator[bytes]:
+        return actor._to_async_gen("json", await model.chat(messages, config))
+
+    try:
+        items = await _stream_chat(
+            monkeypatch,
+            chat,
+            stream_options,
+            max_tokens=5,
+            temperature=0,
+            repetition_penalty=1.0,
+        )
+    finally:
+        await model.stop_scheduler()
+
+    metrics.assert_awaited_once_with(ANY, prompt_tokens=14, completion_tokens=5)
+    chunks = [_parse(item) for item in items]
+    usage = {"prompt_tokens": 14, "completion_tokens": 5, "total_tokens": 19}
+    if stream_options:
+        summary = chunks.pop()
+        assert (summary["choices"], summary["usage"]) == ([], usage)
+    assert all(chunk["choices"] for chunk in chunks)
+    reasons = [chunk["choices"][0]["finish_reason"] for chunk in chunks]
+    assert reasons == [None] * (len(reasons) - 1) + ["length"]
+    if stream_options == {"include_usage": True}:
+        assert all(chunk["usage"] is None for chunk in chunks)
+    else:
+        assert all(chunk.get("usage") is None for chunk in chunks[:-1])
+        assert chunks[-1]["usage"] == usage
+
+
 @pytest.mark.parametrize(
     ("options", "expected"),
     [
@@ -147,31 +227,3 @@ def test_null_choice_usage_leaves_other_items_alone():
         assert null_choice_usage(item) is item
     text = _event({"choices": [_choice("Hi")], "usage": USAGE}).decode()
     assert json.loads(null_choice_usage(text)[5:])["usage"] is None
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("include_usage", [True, False])
-async def test_actor_metrics_still_read_engine_usage(include_usage):
-    # The API normalizes after the actor, so the actor's token metrics still
-    # see the engine's usage, including when include_usage is omitted and the
-    # finish_reason chunk is the last one.
-    from ...core.model import ModelActor
-
-    chunks = _chunks("engine")
-    if not include_usage:
-        chunks = chunks[:-1]
-
-    async def generate():
-        for chunk in chunks:
-            yield chunk
-
-    actor = ModelActor.__new__(ModelActor)
-    actor._model = SimpleNamespace()
-    actor._metrics_labels = {}
-    actor.record_metrics = AsyncMock()
-    actor._record_completion_metrics = AsyncMock()
-    items = [item async for item in actor._to_async_gen("json", generate())]
-    assert len(items) == len(chunks)
-    actor._record_completion_metrics.assert_awaited_once()
-    kwargs = actor._record_completion_metrics.await_args.kwargs
-    assert (kwargs["prompt_tokens"], kwargs["completion_tokens"]) == (3, 2)

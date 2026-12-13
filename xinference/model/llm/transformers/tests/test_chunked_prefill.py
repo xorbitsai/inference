@@ -277,7 +277,10 @@ async def test_chunked_matches_legacy_non_streaming(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_chunked_matches_legacy_streaming(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "include_usage", [False, True], ids=["omitted", "include_usage"]
+)
+async def test_chunked_matches_legacy_streaming(monkeypatch, tmp_path, include_usage):
     torch.manual_seed(1)
     legacy = _make_model(monkeypatch, tmp_path, _config(enable_chunked_prefill=False))
     torch.manual_seed(1)
@@ -290,18 +293,23 @@ async def test_chunked_matches_legacy_streaming(monkeypatch, tmp_path):
             max_num_batched_tokens=16,
         ),
     )
-    legacy_text, legacy_chunks = await _stream_text(
-        legacy, "stream me", {"max_tokens": 6, "temperature": 0.0}
-    )
-    chunked_text, chunked_chunks = await _stream_text(
-        chunked, "stream me", {"max_tokens": 6, "temperature": 0.0}
-    )
+    assert isinstance(chunked._batch_scheduler, ChunkedPrefillScheduler)
+    config = {"max_tokens": 6, "temperature": 0.0}
+    if include_usage:
+        config["stream_options"] = {"include_usage": True}
+    legacy_text, legacy_chunks = await _stream_text(legacy, "stream me", config)
+    chunked_text, chunked_chunks = await _stream_text(chunked, "stream me", config)
     assert legacy_text == chunked_text
     assert len(legacy_chunks) == len(chunked_chunks)
     assert legacy_chunks[-1]["usage"] == chunked_chunks[-1]["usage"]
+    if include_usage:
+        for chunks in (legacy_chunks, chunked_chunks):
+            summary = chunks.pop()
+            assert summary["choices"] == []
+            assert summary["usage"] == chunks[-1]["usage"]
     assert (
-        legacy_chunks[-2]["choices"][0]["finish_reason"]
-        == chunked_chunks[-2]["choices"][0]["finish_reason"]
+        legacy_chunks[-1]["choices"][0]["finish_reason"]
+        == chunked_chunks[-1]["choices"][0]["finish_reason"]
     )
 
 
