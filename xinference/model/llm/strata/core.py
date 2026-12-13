@@ -199,8 +199,7 @@ def prepare_strata_profile(
     ):
         return resolve_strata_profile(filename, root)
 
-    # The installer publishes the JSON before it exits. Wait for the owner to
-    # finish validating and marking it, even when the file is already visible.
+    # Serialize automatic setup and publication of the ownership digest.
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     with install_lock(lock_path):
         if os.path.lexists(root / filename):
@@ -248,22 +247,59 @@ def _prepare_new_build(
         env[mask] = gpu
         args.extend(["--backend", backend, "--gpu", gpu])
 
-    _install_strata_build(filename, args, env)
-    path = resolve_strata_profile(filename, root)
-    profile = _read_strata_profile(str(path))
-    _check_profile_model(profile, family)
-    if _profile_backend(profile) != backend:
-        raise ValueError(
-            "Strata setup selected a different backend from the allocated device"
-        )
-    if backend != "metal":
-        # Keep the original Strata file intact. Only a successful install by
-        # this worker grants permission to rebind its GPU at replica startup.
-        with tempfile.TemporaryDirectory(dir=root) as tmp:
-            marker = Path(tmp) / "digest"
+    # Terminal writes its GPU-pinned config before --no-start returns. Give
+    # this attempt a private install directory, beside the real one so the
+    # default sibling Strata-data folder (including partial downloads) is shared.
+    with tempfile.TemporaryDirectory(
+        dir=root.parent, prefix=".xinference-strata-"
+    ) as tmp:
+        stage = Path(tmp)
+        _stage_install(executable, stage, env)
+        _install_strata_build(filename, args, env)
+        check_install_cancelled()
+        config = resolve_strata_profile(filename, stage)
+        profile = _read_strata_profile(str(config))
+        _check_profile_model(profile, family)
+        if _profile_backend(profile) != backend:
+            raise ValueError(
+                "Strata setup selected a different backend from the allocated device"
+            )
+        path = root / filename
+        if profile.get("log") == str(config.with_suffix(".log")):
+            profile["log"] = str(path.with_suffix(".log"))
+            config.write_text(json.dumps(profile, indent=2), encoding="utf-8")
+        marker = stage / "digest"
+        if backend != "metal":
             marker.write_text(_profile_digest(profile), encoding="ascii")
+        try:
+            # Publish without overwriting or claiming a concurrently created
+            # operator profile. Only this attempt's files are ever cleaned up.
+            os.link(config, path)
+        except FileExistsError:
+            return resolve_strata_profile(filename, root)
+        if backend != "metal":
             marker.replace(_profile_marker(path))
-    return path
+        return path
+
+
+def _stage_install(executable: str, stage: Path, env: dict[str, str]) -> None:
+    # Terminal also looks for setup.py in STRATA_INSTALL_DIR. Link back to
+    # the original installer so it still finds its bundled modules and tools.
+    bundle = Path(executable).resolve().parent.parent
+    source = Path(env.get("STRATA_INSTALL_DIR") or bundle)
+    if (source / "setup.py").is_file():
+        (stage / "setup.py").symlink_to(source / "setup.py")
+    env["STRATA_INSTALL_DIR"] = str(stage)
+    env["STRATA_CONTROL_INSTALL"] = "1"
+
+    # Setup remembers the install directory before writing the config. Keep
+    # the private directory out of discovery, but reuse the existing data_dir.
+    default = Path(env.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    settings = Path(env.get("STRATA_SETTINGS_FILE") or default / "strata/settings.json")
+    private = stage / "settings.json"
+    if settings.is_file():
+        shutil.copyfile(settings, private)
+    env["STRATA_SETTINGS_FILE"] = str(private)
 
 
 def _read_strata_profile(path: str) -> dict:

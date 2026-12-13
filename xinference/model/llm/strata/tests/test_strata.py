@@ -244,7 +244,7 @@ if mask:
     assert os.environ[mask] == "2"
 with open({str(record)!r}, "x") as f:
     f.write("installed")
-(root / {filename!r}).write_text(json.dumps({{"model_name": "{model}-{quant.lower()}", "backend": "{backend}"}}))
+(Path(os.environ["STRATA_INSTALL_DIR"]) / {filename!r}).write_text(json.dumps({{"model_name": "{model}-{quant.lower()}", "backend": "{backend}"}}))
 """
     )
     device = "cuda" if mask else "mps"
@@ -303,8 +303,9 @@ def test_strata_shared_install_uses_each_replicas_gpu(
     monkeypatch.setattr(strata_core, "XINFERENCE_LOG_DIR", str(profile.parent))
     family = match_llm("qwen4-35b-a3b", "strata", 35, build)
     path = root / family.model_specs[0].strata_profile
-    # The native installer saves its GPU before it returns. A second worker
-    # thread can see the file while the first launch still holds the lock.
+    # The second worker starts after the native installer saves its GPU,
+    # while the first launch is still waiting for setup to finish.
+    ready = profile.parent / "ready"
     script = profile.parent / "server.py"
     script.write_text(
         f"""
@@ -317,8 +318,9 @@ if sys.argv[1] == "install":
                   model_name="qwen4-35b-a3b-{build.lower()}", record={str(record)!r})
     if config["backend"] == "hip":
         config["hip_ordinal"] = gpu
-    with open({str(path)!r}, "x") as out:
+    with open(Path(os.environ["STRATA_INSTALL_DIR"]) / {path.name!r}, "x") as out:
         json.dump(config, out)
+    Path({str(ready)!r}).touch()
     time.sleep(0.3)
     sys.exit(0)
 """
@@ -331,7 +333,7 @@ if sys.argv[1] == "install":
     with ThreadPoolExecutor(2) as pool:
         first = pool.submit(prepare, 0)
         for _ in range(500):
-            if path.exists() or first.done():
+            if ready.exists() or first.done():
                 break
             time.sleep(0.01)
         second = pool.submit(prepare, 1)
@@ -570,6 +572,112 @@ def test_strata_launch_and_inventory_use_managed_terminal(
     assert model._executable == terminal.find_terminal(str(tmp_path))
     assert placement() == {"device": "cpu"}
     get.assert_called_once()
+
+
+@pytest.mark.parametrize("operator", [False, True])
+def test_strata_cancel_after_config_write_then_retry_on_another_gpu(
+    strata_environment, monkeypatch, operator
+):
+    profile, ready = strata_environment
+    root = profile.parent / "native"
+    monkeypatch.delenv("XINFERENCE_STRATA_PROFILE_DIR")
+    monkeypatch.setattr(strata_core, "_profile_directory", lambda *_: root)
+    monkeypatch.setattr(strata_core, "_prepare_backend", lambda *_: "cuda")
+    mask = "CUDA_VISIBLE_DEVICES"
+    family = match_llm("qwen4-35b-a3b", "strata", 35, "Compact")
+    path = root / family.model_specs[0].strata_profile
+    (profile.parent / "server.py").write_text(
+        f"""
+import json, os, time
+from pathlib import Path
+gpu = int(os.environ[{mask!r}])
+path = Path(os.environ["STRATA_INSTALL_DIR"]) / {path.name!r}
+cfg = dict(model_name="qwen4-35b-a3b-compact", backend="cuda", gpu=gpu,
+           log=str(path.with_suffix(".log")))
+path.write_text(json.dumps(cfg))
+if gpu == 0:
+    Path({str(ready)!r}).write_text(str(path))
+    time.sleep(30)
+"""
+    )
+    cancel = threading.Event()
+
+    def install():
+        with CancellableDownloader(
+            cancelled_event=cancel, cancel_error_cls=RuntimeError
+        ):
+            strata_core.prepare_strata_profile(family, {mask: "0"})
+
+    with ThreadPoolExecutor(1) as pool:
+        first = pool.submit(install)
+        try:
+            for _ in range(500):
+                if first.done() or (ready.exists() and ready.read_text()):
+                    break
+                time.sleep(0.01)
+            staged = Path(ready.read_text())
+            assert json.loads(staged.read_text())["gpu"] == 0
+            assert not path.exists()
+            if operator:
+                manual = json.dumps(
+                    dict(model_name="qwen4-35b-a3b-compact", backend="cuda", gpu=0)
+                )
+                path.write_text(manual)
+        finally:
+            cancel.set()
+        with pytest.raises(RuntimeError, match="Download cancelled"):
+            first.result(timeout=5)
+
+    assert not staged.exists()
+    assert not strata_core._profile_marker(path).exists()
+    if operator:
+        assert strata_core.prepare_strata_profile(family, {mask: "1"}) == path
+        assert path.read_text() == manual
+        assert not strata_core._profile_marker(path).exists()
+        return
+
+    assert not path.exists()
+    placements = strata_core.get_strata_recommendation_placements
+    assert placements({(): family}, "cuda", mask)[()]["prepare"]
+    assert strata_core.prepare_strata_profile(family, {mask: "1"}) == path
+    cfg = json.loads(path.read_text())
+    assert cfg["gpu"] == 1
+    assert cfg["log"] == str(path.with_suffix(".log"))
+    assert strata_core._managed_gpu_profile(path, family, cfg)
+    assert placements({(): family}, "cuda", mask)[()]["single_gpu"]
+
+
+def test_strata_publish_preserves_concurrent_operator_config(
+    strata_environment, monkeypatch
+):
+    profile, _ = strata_environment
+    root = profile.parent / "native"
+    monkeypatch.delenv("XINFERENCE_STRATA_PROFILE_DIR")
+    monkeypatch.setattr(strata_core, "_profile_directory", lambda *_: root)
+    monkeypatch.setattr(strata_core, "_prepare_backend", lambda *_: "cuda")
+    family = match_llm("qwen4-35b-a3b", "strata", 35, "Compact")
+    path = root / family.model_specs[0].strata_profile
+    settings = profile.parent / "settings.json"
+    settings.write_text('{"data_dir": "/existing"}')
+    monkeypatch.setenv("STRATA_SETTINGS_FILE", str(settings))
+    manual = dict(model_name="qwen4-35b-a3b-compact", backend="cuda", gpu=1)
+
+    def install(filename, args, env):
+        private = Path(env["STRATA_SETTINGS_FILE"])
+        assert private.read_bytes() == settings.read_bytes()
+        private.write_text("{}")
+        stage = Path(env["STRATA_INSTALL_DIR"])
+        (stage / filename).write_text(json.dumps(dict(manual, gpu=0)))
+        path.write_text(json.dumps(manual))
+
+    monkeypatch.setattr(strata_core, "_install_strata_build", install)
+    assert (
+        strata_core.prepare_strata_profile(family, {"CUDA_VISIBLE_DEVICES": "0"})
+        == path
+    )
+    assert settings.read_text() == '{"data_dir": "/existing"}'
+    assert path.read_text() == json.dumps(manual)
+    assert not strata_core._profile_marker(path).exists()
 
 
 def test_strata_cancel_stops_the_installer(monkeypatch):
