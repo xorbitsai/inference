@@ -285,6 +285,16 @@ class MiniMaxM3ToolParser(ToolParser):
             )
             return [(model_output, None, None)]
 
+    def flush_streaming_content(self, text: str) -> Optional[str]:
+        # Streaming holds back an ending that may start a tool call. When the
+        # stream ends there, it was plain text.
+        held = self._partial_marker_length(
+            text, (NAMESPACED_START, self.tool_call_start_token)
+        )
+        if held and self._scan_blocks(text)[1] is None:
+            return text[-held:]
+        return None
+
     def extract_tool_calls_streaming(
         self, previous_text: List[str], current_text: str, delta_text: str
     ) -> Optional[Any]:

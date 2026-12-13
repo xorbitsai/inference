@@ -497,3 +497,30 @@ async def test_m3_block_cut_off_before_its_closing_tag_is_not_a_call_in_the_stre
 
     assert calls == []
     assert finish_reason == "length"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", ["[1]", "See [1]", "Use <minimax:tool", "x ]<]mini"])
+@pytest.mark.parametrize("same_chunk", [False, True])
+async def test_m3_text_ending_in_a_partial_start_tag_reaches_the_chat_stream(
+    text, same_chunk
+):
+    # Text that ends like the start of a tool call is held back while more
+    # may follow, and must be released when the stream ends.
+    async def chunks():
+        if same_chunk:
+            yield _completion(text, "stop")
+        else:
+            yield _completion(text, None)
+            yield _completion("", "stop")
+
+    content, calls, finish_reason = "", [], None
+    async for chunk in _m3_model()._async_to_tool_completion_chunks(chunks()):
+        for choice in chunk["choices"]:
+            content += choice["delta"].get("content") or ""
+            calls += choice["delta"].get("tool_calls") or []
+            finish_reason = choice["finish_reason"] or finish_reason
+
+    assert content == text
+    assert calls == []
+    assert finish_reason == "stop"
