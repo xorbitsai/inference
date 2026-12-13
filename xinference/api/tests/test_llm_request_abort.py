@@ -2091,27 +2091,45 @@ async def test_abort_route_rejects_json_decoder_recursion():
     api._get_supervisor_ref.assert_not_awaited()
 
 
+def test_short_chat_skips_credential_lookup_for_prefix_hint():
+    from fastapi import Request
+
+    request = Request({"type": "http", "headers": []})
+    with patch.object(restful_api, "_request_credential") as credential:
+        for config in ({}, {"tools": [{"description": "small"}]}):
+            assert (
+                restful_api._chat_prefix_hint(
+                    request, [{"role": "user", "content": "hi"}], config
+                )
+                is None
+            )
+    credential.assert_not_called()
+
+
 def test_prefix_hint_is_scoped_and_only_uses_leading_context():
+    from fastapi import Request
+
     hint = restful_api._chat_prefix_hint
+    alice = Request({"type": "http", "headers": [(b"authorization", b"Bearer alice")]})
+    bob = Request({"type": "http", "headers": [(b"authorization", b"Bearer bob")]})
     prefix = "long instructions " * 512
     messages: list[dict] = [
         {"role": "system", "content": prefix},
         {"role": "user", "content": "one"},
     ]
-    key = hint("alice", messages, {})
+    key = hint(alice, messages, {})
     assert key and len(key) == 64
     messages[1]["content"] = "two"
-    assert hint("alice", messages, {}) == key
+    assert hint(alice, messages, {}) == key
     messages[0]["content"] = [{"type": "text", "text": prefix}]
-    assert hint("alice", messages, {}) == key
-    assert hint("bob", messages, {}) != key
-    assert hint("alice", messages, {"cache_salt": "other"}) != key
-    assert hint("alice", messages, {"lora_name": "adapter"}) is None
+    assert hint(alice, messages, {}) == key
+    assert hint(bob, messages, {}) != key
+    assert hint(alice, messages, {"cache_salt": "other"}) != key
+    assert hint(alice, messages, {"lora_name": "adapter"}) is None
     messages[0]["content"] = "different " + prefix
-    assert hint("alice", messages, {}) != key
-    assert hint("alice", messages[1:], {}) is None
-    assert hint("alice", messages[1:], {"tools": [{"description": prefix}]})
+    assert hint(alice, messages, {}) != key
+    assert hint(alice, messages[1:], {}) is None
+    assert hint(alice, messages[1:], {"tools": [{"description": prefix}]})
     assert (
-        hint("alice", [{"role": "user", "content": [{"type": "image_url"}]}], {})
-        is None
+        hint(alice, [{"role": "user", "content": [{"type": "image_url"}]}], {}) is None
     )

@@ -1184,7 +1184,7 @@ _CHAT_PREFIX_SAMPLE_BYTES = 8192
 
 
 def _chat_prefix_hint(
-    credential: str, messages: Optional[list], config: dict
+    request: Request, messages: Optional[list], config: dict
 ) -> Optional[str]:
     """Group long text prompts for placement only. Engines own actual KV keys."""
     if (
@@ -1211,20 +1211,24 @@ def _chat_prefix_hint(
     ):
         return None
     instructions = leading.pop(0) if leading[0][0] in ("system", "developer") else None
-    scope = json.dumps([credential, config.get("cache_salt")]).encode()
-    digest = hashlib.sha256(scope)
-    remaining = _CHAT_PREFIX_SAMPLE_BYTES
+    sample = bytearray()
     try:
         parts = [instructions, config.get("tools"), leading]
         for chunk in json.JSONEncoder(ensure_ascii=False).iterencode(parts):
-            data = chunk[:remaining].encode()[:remaining]
-            digest.update(data)
-            remaining -= len(data)
-            if not remaining:
-                return digest.hexdigest()
+            remaining = _CHAT_PREFIX_SAMPLE_BYTES - len(sample)
+            sample.extend(chunk[:remaining].encode()[:remaining])
+            if len(sample) == _CHAT_PREFIX_SAMPLE_BYTES:
+                break
+        else:
+            return None
     except (TypeError, ValueError, RecursionError):
-        pass  # Unsupported tool metadata cannot prevent a normal request.
-    return None
+        return None  # Unsupported tool metadata cannot prevent a normal request.
+
+    # Only look up credentials for prompts that qualify for prefix placement.
+    scope = json.dumps([_request_credential(request), config.get("cache_salt")])
+    digest = hashlib.sha256(scope.encode())
+    digest.update(sample)
+    return digest.hexdigest()
 
 
 def _token_router_request_headers(
@@ -6737,7 +6741,7 @@ class RESTfulAPI(CancelMixin):
         # an explicit routing key establishes session affinity.
         prefix = None
         if not interactive and kwargs.get("priority") is None:
-            prefix = _chat_prefix_hint(_request_credential(request), messages, kwargs)
+            prefix = _chat_prefix_hint(request, messages, kwargs)
         if routing_key is not None or interactive or prefix is not None:
             reservation_id = uuid.uuid4().hex
             routing_request: Dict[str, Any] = {"interactive": interactive}
