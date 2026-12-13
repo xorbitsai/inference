@@ -4508,23 +4508,29 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             ret.sort(key=sort_helper)
             return ret
         elif model_type == "decision":
-            from ..model.decision.core import BUILTIN_DECISION_MODELS
+            from ..model.decision.core import BUILTIN_DECISION_MODELS, DecisionFamily
             from ..model.decision.custom import registry
 
-            families = [items[0] for items in BUILTIN_DECISION_MODELS.values()]
-            families.extend(registry.get_custom_models())
-            return [
-                (
-                    family.registration()
-                    if detailed
-                    else {
-                        "model_name": family.model_name,
-                        "is_builtin": family.is_builtin,
-                    }
+            # List by registry membership. A refreshed catalog family can have
+            # is_builtin=False for runtime trust checks.
+            decision_models: List[Tuple[DecisionFamily, bool]] = []
+            if is_builtin is not False:
+                decision_models.extend(
+                    (items[0], True) for items in BUILTIN_DECISION_MODELS.values()
                 )
-                for family in sorted(families, key=lambda family: family.model_name)
-                if is_builtin is None or family.is_builtin is is_builtin
-            ]
+            if is_builtin is not True:
+                decision_models.extend(
+                    (model, False) for model in registry.get_custom_models()
+                )
+            for model, builtin in decision_models:
+                row = (
+                    model.registration()
+                    if detailed
+                    else {"model_name": model.model_name}
+                )
+                row["is_builtin"] = builtin
+                ret.append(row)
+            return sorted(ret, key=lambda row: row["model_name"])
         elif model_type == "3d":
             from ..model.three_d.core import BUILTIN_THREE_D_MODELS, REGISTRY_LOCK
             from ..model.three_d.engine import create_three_d_cache_manager
