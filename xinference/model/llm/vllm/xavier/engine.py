@@ -313,6 +313,19 @@ class XavierEngine:
             engine_args.max_num_inflight_kv_loads = (
                 1 if use_lmcache else _ASYNC_KV_QUEUE_ENABLED
             )
+        if (
+            hasattr(engine_args, "max_num_inflight_kv_loads")
+            and engine_args.max_num_inflight_kv_loads is None
+            and not tensor_parallel
+            and not pipeline_parallel
+            and role not in {"prefill", "decode"}
+            and xavier_config.get("gpu_cache_bytes") is None
+            and not xavier_config.get("shared_prefix")
+            and not xavier_config.get("heterogeneous")
+        ):
+            # Ordinary CPU-snapshot replicas discover remote prefixes from the
+            # async KV queue instead of blocking the scheduler on the tracker.
+            engine_args.max_num_inflight_kv_loads = _ASYNC_KV_QUEUE_ENABLED
         if xavier_config.get("enforce_eager", recurrent) and not getattr(
             engine_args, "enforce_eager", False
         ):
