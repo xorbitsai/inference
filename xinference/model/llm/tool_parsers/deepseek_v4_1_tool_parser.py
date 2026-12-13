@@ -55,9 +55,7 @@ class DeepseekV41ToolParser(ToolParser):
     _INVOKE_START = "<｜DSML｜ invoke "
     _INVOKE_END = "</｜DSML｜ invoke>"
     _PARAMETER_PREFIX = "<｜DSML｜ parameter"
-    _PARAMETER_OPEN = (
-        r'<｜DSML｜ parameter\s+name="([^"]+)"\s+string="(true|false)"\s*>'
-    )
+    _PARAMETER_OPEN = r'<｜DSML｜ parameter\s+name="([^"]+)"\s+string="(true|false)"\s*>'
     _PARAMETER_END = "</｜DSML｜ parameter>"
     _BLOCK = re.compile(re.escape(_START) + r"(.*?)" + re.escape(_END), re.DOTALL)
     _OUTSIDE_TAGS = (_INVOKE_START, _END, _INVOKE_END, _PARAMETER_END)
@@ -70,8 +68,9 @@ class DeepseekV41ToolParser(ToolParser):
     _CODE_DELIMITER = re.compile(r"`+|~{3,}")
     # A tab in the first four columns reaches the Markdown code indentation.
     _CODE_INDENT = re.compile(r" {4}| {0,3}\t")
+    _INVOKE_HEADER = re.compile(r'<｜DSML｜ invoke\s+name="([^"]+)"\s*>')
     _INVOKE = re.compile(
-        r'<｜DSML｜ invoke\s+name="([^"]+)"\s*>(.*?)</｜DSML｜ invoke>',
+        _INVOKE_HEADER.pattern + r"(.*?)" + re.escape(_INVOKE_END),
         re.DOTALL,
     )
     _PARAMETER = re.compile(
@@ -316,16 +315,33 @@ class DeepseekV41ToolParser(ToolParser):
         if final:
             state.closer_whitespace = None
 
+    def _wrapped_calls(
+        self, text: str, start: int, end: int, previous_length: int = 0
+    ) -> List[ToolCall]:
+        calls: List[ToolCall] = []
+        while head := self._INVOKE_HEADER.search(text, start, end):
+            state = _ScanState(invoke_scan=head.end())
+            boundary = self._find_invoke_boundary(text, state, end)
+            if boundary is None:
+                break
+            if boundary[0] != self._INVOKE_END:
+                start = boundary.start()
+                continue
+            start = boundary.end()
+            if start > previous_length:
+                body = text[head.end() : boundary.start()]
+                calls.append((None, head[1], self._parse_parameters(body)))
+        return calls
+
     def extract_tool_calls(self, model_output: str) -> List[ToolCall]:
         results: List[ToolCall] = []
         state = _ScanState()
         for block in self._BLOCK.finditer(model_output):
             self._outside_calls(results, model_output, state, block.start(), final=True)
-            invokes = self._INVOKE.findall(block.group(1))
+            invokes = self._wrapped_calls(model_output, block.start(1), block.end(1))
             if invokes:
                 self._scan_code(model_output, state, block.start())
-                for name, body in invokes:
-                    results.append((None, name, self._parse_parameters(body)))
+                results.extend(invokes)
                 state.skip_to(model_output, block.end())
             else:
                 self._append_text(results, block.group())
@@ -399,12 +415,9 @@ class DeepseekV41ToolParser(ToolParser):
                 )
                 != -1
             ):
-                for invoke in self._INVOKE.finditer(text, body_start, end):
-                    if invoke.end() > previous_length:
-                        name, invoke_body = invoke.groups()
-                        results.append(
-                            (None, name, self._parse_parameters(invoke_body))
-                        )
+                results.extend(
+                    self._wrapped_calls(text, body_start, end, previous_length)
+                )
             if body_end == -1:
                 return
             state.skip_to(text, body_end + len(self._END))
