@@ -815,8 +815,12 @@ msgid "Strata can keep some of the expert weights of :ref:`Qwen4-35B-A3B <models
 msgstr "當 GPU 記憶體無法容納整個 :ref:`Qwen4-35B-A3B <models_llm_qwen4-35b-a3b>` 模型時，Strata 可以將部分專家權重保存在系統記憶體中。如需瞭解 Xinference 如何評估這兩種記憶體的可用容量，請參閱 :ref:`launch_recommendations`。"
 
 #: ../../source/user_guide/backends.rst:437
-msgid "After installing :ref:`Strata Terminal <installation_strata>` on the worker, start Xinference and launch the built-in model. Automatic setup supports text on Apple Silicon with Metal or on a single CUDA or HIP GPU per replica. Multi-token prediction (MTP) is disabled during automatic setup."
-msgstr "在 Worker 上安裝 :ref:`Strata Terminal <installation_strata>` 後，啟動 Xinference 並載入內建模型。自動設定支援在 Apple 晶片上使用 Metal，或為每個副本分配一張 CUDA 或 HIP 顯示卡來執行文字推論。自動設定會關閉多 Token 預測（MTP）。"
+msgid "With model virtual environments enabled (the default), launch the built-in model directly. Xinference installs :ref:`Strata Terminal <installation_strata>` in the model's virtual environment on the worker if needed."
+msgstr "模型虛擬環境預設為啟用，可直接啟動內建模型。必要時，Xinference 會在 Worker 上將 :ref:`Strata Terminal <installation_strata>` 安裝到該模型的虛擬環境中。"
+
+#: ../../source/user_guide/backends.rst:446
+msgid "Automatic setup supports text on Apple Silicon with Metal or on a single CUDA or HIP GPU per replica. It disables multi-token prediction (MTP)."
+msgstr "自動設定支援文字推論，可使用 Apple 晶片的 Metal 後端，或為每個副本分配一張 CUDA 或 HIP 顯示卡。自動設定會關閉多 Token 預測（MTP）。"
 
 #: ../../source/user_guide/backends.rst:447
 msgid "For the GGUF build, replace ``Compact`` with ``UD-Q4_K_XL`` and keep ``--model-format strata``. Xinference reuses a matching Strata run config. If none exists, Strata downloads missing files on the worker and creates the config at launch. Requesting a recommendation downloads nothing."

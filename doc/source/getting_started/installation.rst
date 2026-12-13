@@ -224,18 +224,19 @@ Strata Backend
 
 .. versionadded:: v5.1.0
 
-Install `Strata Terminal <https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md>`_
-on the Linux or macOS worker. Xinference's model virtual environment does
-not install this executable. Before starting the worker, check that its
-service account can run ``strata`` from its ``PATH``.
+On Linux (x86-64 or ARM64) and Apple Silicon, Xinference reuses ``strata``
+on the worker's ``PATH``. If it is missing, the first launch downloads
+Strata Terminal, verifies its SHA-256 checksum and installs it in the
+model's virtual environment. See :ref:`strata_backend` for a launch example.
+
+If model virtual environments are disabled or the worker is offline,
+install `Strata Terminal <https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md>`_
+in advance. Run these checks as the worker's service account.
 
 .. code-block:: bash
 
    strata --version
    strata models list --installed --output json
-
-An empty model list is fine for the first launch of Qwen4. See
-:ref:`strata_backend` for the launch command and supported hardware.
 
 SGLang Backend
 --------------

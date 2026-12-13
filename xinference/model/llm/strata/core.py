@@ -29,7 +29,6 @@ from typing import TYPE_CHECKING, AsyncIterator, Optional, Union
 
 import aiohttp
 import requests
-from filelock import FileLock, Timeout
 
 from ....client.common import async_streaming_response_iterator
 from ....constants import XINFERENCE_LOG_DIR
@@ -37,6 +36,12 @@ from ....core.exceptions import InvalidModelRequestError, RequestQueueFullError
 from ..context_length import normalize_runtime_positive_int
 from ..core import LLM
 from .memory import qwen4_memory
+from .terminal import (
+    can_install_terminal,
+    check_install_cancelled,
+    find_terminal,
+    install_lock,
+)
 
 if TYPE_CHECKING:
     from ..llm_family import LLMFamilyV2, LLMSpecV1
@@ -154,22 +159,14 @@ def _managed_gpu_profile(path: Path, family: "LLMFamilyV2", profile: dict) -> bo
         return False
 
 
-def _check_install_cancelled() -> None:
-    from ...utils import _cancellable_downloaders_var
-
-    downloaders = _cancellable_downloaders_var.get()
-    if downloaders and downloaders[-1].cancelled:
-        downloaders[-1].raise_error()
-
-
 def _install_strata_build(filename: str, args: list[str], env: dict[str, str]) -> None:
-    _check_install_cancelled()
+    check_install_cancelled()
     with subprocess.Popen(
         args, stdin=subprocess.DEVNULL, env=env, start_new_session=True
     ) as process:
         try:
             while process.poll() is None:
-                _check_install_cancelled()
+                check_install_cancelled()
                 with suppress(subprocess.TimeoutExpired):
                     process.wait(timeout=0.5)
         except BaseException:
@@ -184,10 +181,12 @@ def _install_strata_build(filename: str, args: list[str], env: dict[str, str]) -
 
 
 def prepare_strata_profile(
-    family: "LLMFamilyV2", model_env: Optional[dict[str, str]] = None
+    family: "LLMFamilyV2",
+    model_env: Optional[dict[str, str]] = None,
+    executable: Optional[str] = None,
 ) -> Path:
     """Resolve an existing config or prepare a built-in build at launch only."""
-    executable = shutil.which("strata")
+    executable = executable or shutil.which("strata")
     if os.name != "posix" or not executable:
         raise ValueError(
             "Install the Strata terminal command on a Linux or macOS worker"
@@ -203,20 +202,10 @@ def prepare_strata_profile(
     # The installer publishes the JSON before it exits. Wait for the owner to
     # finish validating and marking it, even when the file is already visible.
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    lock = FileLock(str(lock_path))
-    while True:
-        _check_install_cancelled()
-        try:
-            lock.acquire(timeout=0.5)
-            break
-        except Timeout:
-            continue
-    try:
+    with install_lock(lock_path):
         if os.path.lexists(root / filename):
             return resolve_strata_profile(filename, root)
         return _prepare_new_build(executable, root, family, model_env)
-    finally:
-        lock.release()
 
 
 def _prepare_new_build(
@@ -361,19 +350,31 @@ def get_strata_recommendation_placements(
     specs: dict[tuple, "LLMFamilyV2"],
     worker_device: str,
     worker_gpu_mask: Optional[str],
+    virtual_env_path: Optional[str] = None,
 ) -> dict[tuple, dict]:
     """Read the local inventory once. Never run the installer during Recommend."""
-    executable = shutil.which("strata")
-    if not specs or os.name != "posix" or not executable:
+    if not specs or os.name != "posix":
+        return {}
+    executable = find_terminal(virtual_env_path)
+    if not executable and not can_install_terminal(virtual_env_path):
         return {}
     try:
-        root = _profile_directory(executable, next(iter(specs.values())))
+        # Only Terminal knows its default data directory. On a fresh worker,
+        # estimate automatic setup without creating a venv or fetching files.
+        family = next(iter(specs.values()))
+        root = None
+        if executable:
+            root = _profile_directory(executable, family)
+        elif not _can_prepare(family):
+            root = _absolute_directory(os.environ.get(_PROFILE_DIR_ENV))
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
         return {}
     placements = {}
     for key, family in specs.items():
         filename = family.model_specs[0].strata_profile
-        if _can_prepare(family) and not os.path.lexists(root / filename):
+        if _can_prepare(family) and (
+            root is None or not os.path.lexists(root / filename)
+        ):
             backend = _prepare_backend(worker_device, worker_gpu_mask)
             if backend:
                 placements[key] = {
@@ -382,9 +383,14 @@ def get_strata_recommendation_placements(
                     "memory": qwen4_memory(family.model_specs[0].quantization, backend),
                 }
             continue
+        if root is None:
+            continue
         placement = _profile_placement(root, family, worker_device, worker_gpu_mask)
         if placement is not None:
             placements[key] = placement
+    if not executable:
+        for placement in placements.values():
+            placement["install_terminal"] = True
     return placements
 
 
@@ -448,7 +454,9 @@ class StrataChatModel(LLM):
         model_config: dict,
     ) -> None:
         super().__init__(replica_model_uid, model_family, model_path)
-        executable = shutil.which("strata")
+        executable = model_config.get("_xinference_strata_executable") or shutil.which(
+            "strata"
+        )
         if os.name != "posix" or executable is None:
             raise ValueError(
                 "Install the Strata terminal command on a Linux or macOS worker"

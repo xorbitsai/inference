@@ -904,8 +904,12 @@ msgid "Strata can keep some of the expert weights of :ref:`Qwen4-35B-A3B <models
 msgstr "Si :ref:`Qwen4-35B-A3B <models_llm_qwen4-35b-a3b>` no cabe en la memoria de la GPU, Strata puede mantener parte de los pesos de los expertos en la RAM del sistema. Consulte :ref:`launch_recommendations` para saber cómo evalúa Xinference la memoria disponible en ambos casos."
 
 #: ../../source/user_guide/backends.rst:437
-msgid "After installing :ref:`Strata Terminal <installation_strata>` on the worker, start Xinference and launch the built-in model. Automatic setup supports text on Apple Silicon with Metal or on a single CUDA or HIP GPU per replica. Multi-token prediction (MTP) is disabled during automatic setup."
-msgstr "Tras instalar :ref:`Strata Terminal <installation_strata>` en el worker, inicie Xinference y ejecute el modelo integrado. La configuración automática admite texto en Apple Silicon con Metal o en una sola GPU CUDA o HIP por réplica. La predicción de múltiples tokens (MTP) queda desactivada en la configuración automática."
+msgid "With model virtual environments enabled (the default), launch the built-in model directly. Xinference installs :ref:`Strata Terminal <installation_strata>` in the model's virtual environment on the worker if needed."
+msgstr "Con los entornos virtuales de modelos activados (opción predeterminada), puede iniciar el modelo integrado directamente. Si es necesario, Xinference instala :ref:`Strata Terminal <installation_strata>` en el entorno virtual del modelo en el worker."
+
+#: ../../source/user_guide/backends.rst:446
+msgid "Automatic setup supports text on Apple Silicon with Metal or on a single CUDA or HIP GPU per replica. It disables multi-token prediction (MTP)."
+msgstr "La configuración automática admite texto en Apple Silicon con Metal o en una sola GPU CUDA o HIP por réplica. Desactiva la predicción de múltiples tokens (MTP)."
 
 #: ../../source/user_guide/backends.rst:447
 msgid "For the GGUF build, replace ``Compact`` with ``UD-Q4_K_XL`` and keep ``--model-format strata``. Xinference reuses a matching Strata run config. If none exists, Strata downloads missing files on the worker and creates the config at launch. Requesting a recommendation downloads nothing."

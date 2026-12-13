@@ -882,10 +882,10 @@ msgstr "助理啟動時，Xinference 會自動載入專用的 Qwen3.5 0.8B（Q4_
 msgid "Strata Backend"
 msgstr "Strata 引擎"
 
-#: ../../source/getting_started/installation.rst:225
-msgid "Install `Strata Terminal <https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md>`_ on the Linux or macOS worker. Xinference's model virtual environment does not install this executable. Before starting the worker, check that its service account can run ``strata`` from its ``PATH``."
-msgstr "在 Linux 或 macOS Worker 上安裝 `Strata Terminal <https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md>`_。Xinference 的模型虛擬環境不會安裝這個執行檔。啟動 Worker 前，請確認執行服務的帳號能透過 ``PATH`` 找到並執行 ``strata``。"
+#: ../../source/getting_started/installation.rst:227
+msgid "On Linux (x86-64 or ARM64) and Apple Silicon, Xinference reuses ``strata`` on the worker's ``PATH``. If it is missing, the first launch downloads Strata Terminal, verifies its SHA-256 checksum and installs it in the model's virtual environment. See :ref:`strata_backend` for a launch example."
+msgstr "在 Linux（x86-64 或 ARM64）和搭載 Apple 晶片的 Mac 上，Xinference 會優先使用 Worker 的 ``PATH`` 中已有的 ``strata`` 指令。若找不到，首次啟動模型時會下載 Strata Terminal，驗證 SHA-256 後安裝到模型的虛擬環境中。啟動範例請參閱 :ref:`strata_backend`。"
 
-#: ../../source/getting_started/installation.rst:235
-msgid "An empty model list is fine for the first launch of Qwen4. See :ref:`strata_backend` for the launch command and supported hardware."
-msgstr "首次啟動 Qwen4 時，模型清單可以是空的。啟動指令與硬體需求請參閱 :ref:`strata_backend`。"
+#: ../../source/getting_started/installation.rst:232
+msgid "If model virtual environments are disabled or the worker is offline, install `Strata Terminal <https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md>`_ in advance. Run these checks as the worker's service account."
+msgstr "若已停用模型虛擬環境，或 Worker 無法連上網路，請事先安裝 `Strata Terminal <https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md>`_，並以執行 Worker 的帳號執行下列指令來檢查安裝結果。"

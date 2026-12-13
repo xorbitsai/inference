@@ -434,15 +434,17 @@ Strata can keep some of the expert weights of
 does not fit in GPU memory. See :ref:`launch_recommendations` for how
 Xinference checks both memory budgets.
 
-After installing :ref:`Strata Terminal <installation_strata>` on the worker,
-start Xinference and launch the built-in model. Automatic setup supports
-text on Apple Silicon with Metal or on a single CUDA or HIP GPU per replica.
-Multi-token prediction (MTP) is disabled during automatic setup.
+With model virtual environments enabled (the default), launch the built-in
+model directly. Xinference installs :ref:`Strata Terminal <installation_strata>`
+in the model's virtual environment on the worker if needed.
 
 .. code-block:: bash
 
    xinference launch --model-engine Strata --model-name qwen4-35b-a3b \
        --size-in-billions 35 --model-format strata --quantization Compact
+
+Automatic setup supports text on Apple Silicon with Metal or on a single
+CUDA or HIP GPU per replica. It disables multi-token prediction (MTP).
 
 For the GGUF build, replace ``Compact`` with ``UD-Q4_K_XL`` and keep
 ``--model-format strata``. Xinference reuses a matching Strata run config.

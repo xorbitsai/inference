@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import hashlib
+import io
 import json
 import os
 import select
@@ -19,8 +21,10 @@ import shlex
 import signal
 import subprocess
 import sys
+import tarfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -41,6 +45,7 @@ from ...cache_manager import LLMCacheManager
 from ...core import create_llm_model_instance
 from ...llm_family import CustomLLMFamilyV2, match_llm
 from .. import core as strata_core
+from .. import terminal
 from ..core import StrataChatModel, _check_profile_devices, resolve_strata_profile
 
 pytestmark = pytest.mark.skipif(
@@ -467,6 +472,106 @@ def test_strata_cold_start_fails_closed(strata_environment, monkeypatch):
     )
 
 
+@pytest.fixture
+def terminal_bundle(tmp_path, monkeypatch):
+    launcher = tmp_path / "launcher"
+    launcher.write_text("#!/bin/sh\nexit 0\n")
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        tar.add(launcher, arcname="bin/strata")
+    data = buffer.getvalue()
+    digest = hashlib.sha256(data).hexdigest()
+    monkeypatch.setattr(terminal, "_bundle", lambda: ("strata-test", digest))
+    monkeypatch.setattr(terminal, "XINFERENCE_VIRTUAL_ENV_OFFLINE_INSTALL", False)
+    monkeypatch.setattr(terminal, "shutil", SimpleNamespace(which=lambda _: None))
+    response = Mock(headers={"Content-Length": str(len(data))})
+    response.iter_content.return_value = [data]
+    get = Mock(return_value=nullcontext(response))
+    monkeypatch.setattr(terminal, "requests", SimpleNamespace(get=get))
+    return get, response
+
+
+def test_strata_managed_terminal_installs_once_and_reuses_offline(
+    tmp_path, terminal_bundle, monkeypatch
+):
+    get, _ = terminal_bundle
+    venv = str(tmp_path)
+    with pytest.raises(ValueError, match="PATH"):
+        terminal.ensure_terminal(None)
+    assert terminal.find_terminal(venv) is None
+    get.assert_not_called()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(terminal.ensure_terminal, [venv, venv]))
+    binary = tmp_path / "strata-test" / "bin" / "strata"
+    assert results == [str(binary)] * 2
+    assert os.access(binary, os.X_OK)
+    monkeypatch.setattr(terminal, "XINFERENCE_VIRTUAL_ENV_OFFLINE_INSTALL", True)
+    assert terminal.ensure_terminal(venv) == str(binary)
+    get.assert_called_once()
+    assert terminal.find_terminal(None) is None
+
+
+def test_strata_managed_terminal_rejects_invalid_or_cancelled_download(
+    tmp_path, terminal_bundle, monkeypatch
+):
+    get, response = terminal_bundle
+    venv = str(tmp_path)
+    response.iter_content.return_value = [b"truncated"]
+    with pytest.raises(RuntimeError, match="checksum mismatch"):
+        terminal.ensure_terminal(venv)
+    assert terminal.find_terminal(venv) is None
+    cancel = threading.Event()
+
+    def chunks():
+        cancel.set()
+        yield b"interrupted"
+
+    response.iter_content.return_value = chunks()
+    with (
+        CancellableDownloader(cancelled_event=cancel, cancel_error_cls=RuntimeError),
+        pytest.raises(RuntimeError, match="cancel"),
+    ):
+        terminal.ensure_terminal(venv)
+    assert not list(tmp_path.glob(".strata-*/*"))
+    assert terminal.find_terminal(venv) is None
+    monkeypatch.setattr(terminal, "XINFERENCE_VIRTUAL_ENV_OFFLINE_INSTALL", True)
+    with pytest.raises(ValueError, match="PATH"):
+        terminal.ensure_terminal(venv)
+    assert get.call_count == 2
+
+
+def test_strata_launch_and_inventory_use_managed_terminal(
+    tmp_path, monkeypatch, terminal_bundle
+):
+    get, _ = terminal_bundle
+    family = match_llm("qwen4-35b-a3b", "strata", 35, "Compact")
+    profile = tmp_path / family.model_specs[0].strata_profile
+    profile.write_text(
+        json.dumps({"model_name": "qwen4-35b-a3b-compact", "backend": "cpu"})
+    )
+    monkeypatch.setenv("XINFERENCE_STRATA_PROFILE_DIR", str(tmp_path))
+
+    def placement():
+        return strata_core.get_strata_recommendation_placements(
+            {(): family}, "cpu", None, str(tmp_path)
+        )[()]
+
+    assert placement()["install_terminal"]
+    get.assert_not_called()
+    model = create_llm_model_instance(
+        "strata-test-uid",
+        family.model_name,
+        "Strata",
+        quantization="Compact",
+        enable_virtual_env=True,
+        _xinference_strata_venv=str(tmp_path),
+        _xinference_strata_executable="/untrusted/path",
+    )
+    assert model._executable == terminal.find_terminal(str(tmp_path))
+    assert placement() == {"device": "cpu"}
+    get.assert_called_once()
+
+
 def test_strata_cancel_stops_the_installer(monkeypatch):
     processes = []
     popen = subprocess.Popen
@@ -828,6 +933,7 @@ def test_strata_rest_launch_chat_and_terminate(strata_environment, request, buil
             model_uid="strata-test-uid",
             model_engine="Strata",
             quantization="Compact" if builtin else None,
+            enable_virtual_env=None if builtin else False,
             n_gpu=None,
         )
         try:
@@ -877,6 +983,14 @@ def test_strata_rest_launch_chat_and_terminate(strata_environment, request, buil
         finally:
             client.terminate_model(model_uid)
         owned = json.loads(record.read_text(encoding="utf-8"))
+        if builtin:
+            environments = requests.get(
+                f"{endpoint}/v1/virtualenvs",
+                params={"model_name": model_name, "model_engine": "strata"},
+                timeout=10,
+            )
+            environments.raise_for_status()
+            assert environments.json()["list"]
         with pytest.raises(ProcessLookupError):
             os.kill(owned["pid"], 0)
     finally:

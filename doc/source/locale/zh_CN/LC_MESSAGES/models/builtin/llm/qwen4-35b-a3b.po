@@ -202,9 +202,9 @@ msgstr "**模型仓库**:  `ModelScope <https://modelscope.cn/models/ggml-org/Qw
 msgid "Strata"
 msgstr "Strata"
 
-#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:45
-msgid "Install Strata Terminal on the worker and leave ``XINFERENCE_STRATA_PROFILE_DIR`` unset to let Xinference prepare ``Compact`` or ``UD-Q4_K_XL`` at launch. See :ref:`strata_backend` for setup instructions."
-msgstr "在 Worker 上安装 Strata Terminal，保持 ``XINFERENCE_STRATA_PROFILE_DIR`` 未设置，Xinference 就会在启动时准备 ``Compact`` 或 ``UD-Q4_K_XL``。具体步骤见 :ref:`strata_backend`。"
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:47
+msgid "Keep the model virtual environment enabled and leave ``XINFERENCE_STRATA_PROFILE_DIR`` unset. Xinference prepares :ref:`strata_backend` and the selected build (``Compact`` or ``UD-Q4_K_XL``) at launch."
+msgstr "保持模型虚拟环境开启，不设置 ``XINFERENCE_STRATA_PROFILE_DIR``。启动时，Xinference 会自动准备 :ref:`strata_backend` 和所选的模型版本（``Compact`` 或 ``UD-Q4_K_XL``）。"
 
 #: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:49
 msgid "If you supply your own run config, use the filename listed below and set ``model_name`` to ``qwen4-35b-a3b-compact`` or ``qwen4-35b-a3b-ud-q4_k_xl`` to match the build. Stop any Strata server using the model before launch."

@@ -862,9 +862,9 @@ msgid ""
 "the selected native engine and model. See :ref:`image` and :ref:`video`."
 msgstr ""
 
-#: ../../source/user_guide/launch.rst:127
-msgid "With Strata Terminal on the worker’s ``PATH``, Recommend can select the built-in Qwen4 model before a run config exists. Launch prepares the selected build and downloads missing files on the worker."
-msgstr "只要 Worker 的 ``PATH`` 中有 Strata Terminal，即使還沒有執行設定，推薦功能也可以為內建的 Qwen4 模型選擇 Strata。啟動時，Worker 會準備選定的版本並下載缺少的檔案。"
+#: ../../source/user_guide/launch.rst:129
+msgid "With model virtual environments enabled, Recommend can select :ref:`strata_backend` for the built-in Qwen4 model before the worker has Strata Terminal or a run config. Only launch installs missing components and downloads model files."
+msgstr "啟用模型虛擬環境後，即使 Worker 尚未安裝 Strata Terminal，也沒有執行設定檔，推薦功能仍可為內建 Qwen4 模型選擇 :ref:`strata_backend`。只有啟動模型時才會安裝缺少的元件並下載模型檔案。"
 
 #: ../../source/user_guide/launch.rst:131
 msgid "For text on one CUDA or HIP GPU, Recommend prefers a full GPU fit at the same model size. If GPU memory is limited, Strata ranks ahead of options with unknown memory needs when both its GPU and host memory estimates fit. Automatic setup assumes a 131,072-token context."

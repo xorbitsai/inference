@@ -764,6 +764,7 @@ def create_llm_model_instance(
     spec = llm_family.model_specs[0]
     if spec.model_format == "strata":
         from .strata.core import prepare_strata_profile
+        from .strata.terminal import ensure_terminal
 
         if cache_only:
             raise ValueError(
@@ -773,11 +774,15 @@ def create_llm_model_instance(
             raise ValueError(
                 "Configure Strata model files and adapters in its run config"
             )
+        venv = kwargs.pop("_xinference_strata_venv", None)
+        executable = ensure_terminal(venv if enable_virtual_env else None)
         resolved_model_path = str(
             prepare_strata_profile(
-                llm_family, kwargs.pop("_xinference_model_env", None)
+                llm_family, kwargs.pop("_xinference_model_env", None), executable
             )
         )
+        # The replica must serve with the same binary the worker used for setup.
+        kwargs["_xinference_strata_executable"] = executable
     elif model_path:
         resolved_model_path = model_path
     else:

@@ -126,9 +126,9 @@ estimated concurrency; the launch layer maps the unified budget to each engine.
 
 .. versionadded:: v5.1.0
 
-With Strata Terminal on the worker’s ``PATH``, Recommend can select the built-in
-Qwen4 model before a run config exists. Launch prepares the selected build and
-downloads missing files on the worker.
+With model virtual environments enabled, Recommend can select :ref:`strata_backend`
+for the built-in Qwen4 model before the worker has Strata Terminal or a run
+config. Only launch installs missing components and downloads model files.
 
 For text on one CUDA or HIP GPU, Recommend prefers a full GPU fit at the
 same model size. If GPU memory is limited, Strata ranks ahead of options with

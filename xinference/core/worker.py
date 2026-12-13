@@ -380,6 +380,13 @@ def _make_fingerprint(
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
 
+def _model_virtual_env_path(model_name: str, engine_name: str) -> str:
+    python_version = ".".join(map(str, sys.version_info[:3]))
+    return os.path.join(
+        XINFERENCE_VIRTUAL_ENV_DIR, "v4", model_name, engine_name, python_version
+    )
+
+
 def _read_venv_setup_marker(venv_path: str) -> Optional[Dict[str, Any]]:
     marker_path = os.path.join(venv_path, ".xinference_setup_done")
     try:
@@ -4909,6 +4916,11 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 strata_specs,
                 device,
                 get_available_device_env_name(),
+                (
+                    _model_virtual_env_path(model_name, "strata")
+                    if effective_venv
+                    else None
+                ),
             )
             launch_specs.update(strata_placements)
         return {
@@ -6757,18 +6769,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                         validate_relaunch_options(model_python_executable)
                         enable_virtual_env = False
                     virtual_env_name = kwargs.pop("virtual_env_name", None)
-                    # Use v4 structure: .xinference/virtualenv/v4/model_name/model_engine/python_version
-                    python_version = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
                     engine_name = (model_engine or "default").lower()
-                    if model_type == "LLM" and engine_name == "strata":
-                        enable_virtual_env = False
-                    virtual_env_path = os.path.join(
-                        XINFERENCE_VIRTUAL_ENV_DIR,
-                        "v4",
-                        model_name,
-                        engine_name,
-                        python_version,
-                    )
+                    virtual_env_path = _model_virtual_env_path(model_name, engine_name)
                     create_task = asyncio.create_task(
                         asyncio.to_thread(
                             self._create_virtual_env_manager,
@@ -6889,6 +6891,14 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                         )
                         model_kwargs = kwargs.copy()
                         model_kwargs["enable_virtual_env"] = enable_virtual_env
+                        if model_type == "LLM" and engine_name == "strata":
+                            # The native installer runs on the worker before model
+                            # download. Never take its destination from launch args.
+                            model_kwargs["_xinference_strata_venv"] = (
+                                str(virtual_env_manager.env_path)
+                                if virtual_env_manager is not None
+                                else None
+                            )
                         if (
                             model_type.lower() == "video"
                             and model_engine

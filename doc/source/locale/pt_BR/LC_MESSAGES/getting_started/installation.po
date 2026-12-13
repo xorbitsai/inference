@@ -1016,10 +1016,10 @@ msgstr ""
 msgid "Strata Backend"
 msgstr "Backend Strata"
 
-#: ../../source/getting_started/installation.rst:225
-msgid "Install `Strata Terminal <https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md>`_ on the Linux or macOS worker. Xinference's model virtual environment does not install this executable. Before starting the worker, check that its service account can run ``strata`` from its ``PATH``."
-msgstr "Instale o `Strata Terminal <https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md>`_ no worker Linux ou macOS. O ambiente virtual do modelo do Xinference não instala esse executável. Antes de iniciar o worker, verifique se a conta de serviço consegue executar ``strata`` a partir do seu ``PATH``."
+#: ../../source/getting_started/installation.rst:227
+msgid "On Linux (x86-64 or ARM64) and Apple Silicon, Xinference reuses ``strata`` on the worker's ``PATH``. If it is missing, the first launch downloads Strata Terminal, verifies its SHA-256 checksum and installs it in the model's virtual environment. See :ref:`strata_backend` for a launch example."
+msgstr "No Linux (x86-64 ou ARM64) e no Apple Silicon, o Xinference reutiliza o executável ``strata`` disponível no ``PATH`` do worker. Se ele não estiver disponível, na primeira inicialização o Xinference baixa o Strata Terminal, verifica a soma de verificação SHA-256 e o instala no ambiente virtual do modelo. Consulte um exemplo de inicialização em :ref:`strata_backend`."
 
-#: ../../source/getting_started/installation.rst:235
-msgid "An empty model list is fine for the first launch of Qwen4. See :ref:`strata_backend` for the launch command and supported hardware."
-msgstr "A lista de modelos pode estar vazia na primeira inicialização do Qwen4. Consulte :ref:`strata_backend` para ver o comando de inicialização e o hardware compatível."
+#: ../../source/getting_started/installation.rst:232
+msgid "If model virtual environments are disabled or the worker is offline, install `Strata Terminal <https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md>`_ in advance. Run these checks as the worker's service account."
+msgstr "Se os ambientes virtuais de modelos estiverem desativados ou o worker estiver offline, instale o `Strata Terminal <https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md>`_ com antecedência. Execute estas verificações com a conta de serviço do worker."

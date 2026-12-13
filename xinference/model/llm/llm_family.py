@@ -877,7 +877,7 @@ def check_engine_by_spec_parameters_with_virtual_env(
     llm_family: Optional["LLMFamilyV2"] = None,
 ) -> Type[LLM]:
     if model_engine.lower() == "strata":
-        # The model subprocess uses the worker's Strata executable.
+        # Terminal is a native distribution. Only registered Strata specs apply.
         return check_engine_by_spec_parameters(
             model_engine, model_name, model_format, model_size_in_billions, quantization
         )

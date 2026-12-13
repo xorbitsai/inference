@@ -176,8 +176,12 @@ msgid "Strata can keep some of the expert weights of :ref:`Qwen4-35B-A3B <models
 msgstr ":ref:`Qwen4-35B-A3B <models_llm_qwen4-35b-a3b>` が GPU メモリに収まらない場合、Strata は一部のエキスパートの重みをシステムメモリに保持できます。Xinference が両方のメモリの空き容量を確認する方法については :ref:`launch_recommendations` を参照してください。"
 
 #: ../../source/user_guide/backends.rst:437
-msgid "After installing :ref:`Strata Terminal <installation_strata>` on the worker, start Xinference and launch the built-in model. Automatic setup supports text on Apple Silicon with Metal or on a single CUDA or HIP GPU per replica. Multi-token prediction (MTP) is disabled during automatic setup."
-msgstr "ワーカーに :ref:`Strata Terminal <installation_strata>` をインストールしたら、Xinference を起動し、組み込みモデルを起動します。自動設定では、Apple シリコンの Metal、またはレプリカごとに 1 基の CUDA または HIP 対応 GPU でテキスト推論を実行できます。自動設定では複数トークン予測（MTP）は無効になります。"
+msgid "With model virtual environments enabled (the default), launch the built-in model directly. Xinference installs :ref:`Strata Terminal <installation_strata>` in the model's virtual environment on the worker if needed."
+msgstr "モデルの仮想環境が有効な場合（既定）、組み込みモデルをそのまま起動できます。必要に応じて Xinference がワーカー上のモデルの仮想環境に :ref:`Strata Terminal <installation_strata>` をインストールします。"
+
+#: ../../source/user_guide/backends.rst:446
+msgid "Automatic setup supports text on Apple Silicon with Metal or on a single CUDA or HIP GPU per replica. It disables multi-token prediction (MTP)."
+msgstr "自動設定では、Apple シリコンの Metal、またはレプリカごとに 1 基の CUDA または HIP 対応 GPU でテキスト推論を実行できます。複数トークン予測（MTP）は無効になります。"
 
 #: ../../source/user_guide/backends.rst:447
 msgid "For the GGUF build, replace ``Compact`` with ``UD-Q4_K_XL`` and keep ``--model-format strata``. Xinference reuses a matching Strata run config. If none exists, Strata downloads missing files on the worker and creates the config at launch. Requesting a recommendation downloads nothing."

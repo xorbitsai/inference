@@ -438,6 +438,10 @@ def select_recommendation(
                         continue
                     cached = key in worker["cached_specs"]
                     installed = (engine, key) in ready
+                    if is_strata and worker["strata_placements"][key].get(
+                        "install_terminal"
+                    ):
+                        installed = False
                     if not worker["enable_virtual_env"] and not installed:
                         continue
                     estimate = worker.get("engine_memory_estimates", {}).get(
@@ -635,7 +639,7 @@ def select_recommendation(
                 "The worker will prepare this model with Strata at launch. Missing files will be downloaded then.",
             )
         )
-    if worker["enable_virtual_env"] and engine.lower() != "strata":
+    if worker["enable_virtual_env"] and (engine.lower() != "strata" or not installed):
         warnings.append(
             message(
                 "virtual_env_not_verified",

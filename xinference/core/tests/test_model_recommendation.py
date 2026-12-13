@@ -181,9 +181,7 @@ async def test_worker_reports_unprepared_builtin_strata_profile(
         lambda: "CUDA_VISIBLE_DEVICES",
     )
     monkeypatch.setattr(strata_core, "sys", SimpleNamespace(platform="linux"))
-    monkeypatch.setattr(
-        strata_core, "shutil", SimpleNamespace(which=lambda name: "/bin/strata")
-    )
+    monkeypatch.setattr(strata_core, "find_terminal", lambda _: "/bin/strata")
     inventory = json.dumps({"ok": True, "install_dir": str(tmp_path / "absent")})
     run = Mock(return_value=SimpleNamespace(stdout=inventory))
     monkeypatch.setattr(strata_core.subprocess, "run", run)
@@ -241,6 +239,73 @@ async def test_worker_reports_unprepared_builtin_strata_profile(
         assert result["config"]["model_engine"] == "llama.cpp"
     else:
         assert result["status"] == "no_recommendation"
+
+
+@pytest.mark.asyncio
+async def test_worker_recommends_strata_before_terminal_install(tmp_path, monkeypatch):
+    from xinference.core.worker import WorkerActor
+    from xinference.model.llm.strata import core, terminal
+
+    worker = SimpleNamespace(
+        _total_gpu_devices=[0],
+        get_model_registration=AsyncMock(return_value=object()),
+        query_engines_by_model_name=AsyncMock(
+            return_value={
+                "Strata": [
+                    {
+                        "model_format": "strata",
+                        "model_size_in_billions": 35,
+                        "quantizations": ["Compact"],
+                    }
+                ]
+            }
+        ),
+    )
+    monkeypatch.setattr("xinference.core.worker.gpu_count", lambda: 1)
+    monkeypatch.setattr(
+        "xinference.core.worker.XINFERENCE_VIRTUAL_ENV_DIR", str(tmp_path)
+    )
+    monkeypatch.setattr("xinference.device_utils.get_available_device", lambda: "cuda")
+    monkeypatch.setattr(
+        "xinference.core.worker.get_available_device_env_name",
+        lambda: "CUDA_VISIBLE_DEVICES",
+    )
+    monkeypatch.setattr(core, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(core, "find_terminal", lambda _: None)
+    monkeypatch.setattr(terminal, "_bundle", lambda: ("test", "sha256"))
+    monkeypatch.setattr(terminal, "XINFERENCE_VIRTUAL_ENV_OFFLINE_INSTALL", False)
+    monkeypatch.delenv("XINFERENCE_STRATA_PROFILE_DIR", raising=False)
+    monkeypatch.setattr(
+        terminal,
+        "_unpack_terminal",
+        lambda *_: pytest.fail("installed during recommendation"),
+    )
+
+    async def discover(enabled):
+        info = await WorkerActor.get_model_recommendation_info(
+            worker, "qwen4-35b-a3b", enabled
+        )
+        info.update(
+            platform="Linux",
+            worker_ip="host:1",
+            memory={"gpu_available_mib": {"gpu-0": 8192}, "host_available_mib": 32768},
+        )
+        return recommend([info])
+
+    monkeypatch.setattr("xinference.core.worker.XINFERENCE_ENABLE_VIRTUAL_ENV", True)
+    assert (await discover(False))["config"] is None
+    choice = await discover(None)
+    assert choice["config"] == (await discover(True))["config"]
+    assert choice["config"]["model_engine"] == "Strata"
+    assert choice["config"]["enable_virtual_env"]
+    assert "virtual_env_candidate" in {r["code"] for r in choice["reasons"]}
+    assert "virtual_env_not_verified" in {w["code"] for w in choice["warnings"]}
+    monkeypatch.setenv("XINFERENCE_STRATA_PROFILE_DIR", str(tmp_path))
+    assert (await discover(True))["config"] is None
+    monkeypatch.delenv("XINFERENCE_STRATA_PROFILE_DIR")
+    monkeypatch.setattr(terminal, "XINFERENCE_VIRTUAL_ENV_OFFLINE_INSTALL", True)
+    assert (await discover(True))["config"] is None
+    assert not list(tmp_path.iterdir())
 
 
 def test_strata_checks_independent_budgets_and_gpu_placement():
