@@ -208,6 +208,7 @@ def _install(*, restore_custom: bool = True):
     from .llama_cpp.embeddinggemma2 import XllamaCppEmbeddingGemma2Model
     from .nemotron import TransformersNemotronEmbeddingModel
     from .sentence_transformers.core import SentenceTransformerEmbeddingModel
+    from .transformers.mistral import MistralEmbeddingModel
     from .transformers.ovis_omni import OvisOmniEmbeddingModel
     from .vllm.adapters.nemotron import VLLMNemotronEmbeddingModel
     from .vllm.core import VLLMEmbeddingModel
@@ -233,6 +234,7 @@ def _install(*, restore_custom: bool = True):
     SUPPORTED_ENGINES["transformers"] = [
         TransformersEmbeddingGemma2Model,
         TransformersNemotronEmbeddingModel,
+        MistralEmbeddingModel,
         OvisOmniEmbeddingModel,
     ]
 

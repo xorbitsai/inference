@@ -32,7 +32,12 @@ from ....core.exceptions import InvalidModelRequestError
 from ....types import Embedding, EmbeddingData, EmbeddingUsage
 from ....utils import dependency_import_guard
 from ...batch import BatchMixin
-from ..core import EmbeddingModel, EmbeddingModelFamilyV2, EmbeddingSpecV1
+from ..core import (
+    EmbeddingModel,
+    EmbeddingModelFamilyV2,
+    EmbeddingSpecV1,
+    _get_sentence_batch_ranges,
+)
 from ..multimodal import EmbeddingInput
 from .adapters import get_adapter_class, match_adapter
 
@@ -44,41 +49,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 SENTENCE_TRANSFORMER_MODEL_LIST: List[str] = []
-# Keep short queries together to avoid extra model-forward overhead.
-_SENTENCE_BATCH_MIN_SPLIT_CHARS = 256
-
-
-def _get_sentence_batch_ranges(
-    sentences: List[Any], batch_size: int, *, split_by_length: bool
-) -> List[Tuple[int, int]]:
-    """Split length-sorted text without padding short inputs to long outliers.
-
-    Character length is the same inexpensive estimate used for encode sorting.
-    Short inputs stay together even when their relative lengths differ widely.
-    Structured inputs and non-sentence outputs retain fixed-size batches.
-    """
-    if batch_size <= 0:
-        raise ValueError("batch_size must be greater than 0")
-    if not split_by_length or not all(isinstance(s, str) for s in sentences):
-        return [
-            (start, min(start + batch_size, len(sentences)))
-            for start in range(0, len(sentences), batch_size)
-        ]
-
-    batches = []
-    start = 0
-    while start < len(sentences):
-        longest = max(1, len(sentences[start]))
-        end = start + 1
-        while end < min(start + batch_size, len(sentences)):
-            if longest > _SENTENCE_BATCH_MIN_SPLIT_CHARS and longest > 2 * max(
-                1, len(sentences[end])
-            ):
-                break
-            end += 1
-        batches.append((start, end))
-        start = end
-    return batches
 
 
 def _resolve_sentence_transformer_device(model: Any, device: Any) -> Any:

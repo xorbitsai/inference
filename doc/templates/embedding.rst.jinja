@@ -1,3 +1,4 @@
+{% set is_mistral = model_name == 'Mistral-Multimodal-Embed-1B' -%}
 .. _models_builtin_{{ model_name|lower }}:
 
 {{ "=" * model_name|length }}
@@ -6,13 +7,13 @@
 
 - **Model Name:** {{ model_name }}
 - **Languages:** {{ ', '.join(language) }}
-- **Abilities:** embed
+- **Abilities:** embed{% if is_mistral %}, {{ ', '.join(model_ability) }}{% endif %}
 
 Specifications
 ^^^^^^^^^^^^^^
 
 - **Dimensions:** {{ dimensions }}
-- **Max Tokens:** {{ max_tokens }}
+- **{{ 'Truncation budget (tokens)' if is_mistral else 'Max Tokens' }}:** {{ max_tokens }}
 - **Model ID:** {{ model_id }}
 - **Model Hubs**: {% for hub in model_hubs -%}`{{ hub.name }} <{{ hub.url }}>`__{% if not loop.last %}, {% endif %} {%- endfor %}
 
@@ -98,4 +99,44 @@ This request body embeds one input of each type.
 Both engines return the L2-normalized vector of the final ``<embedding>`` token.
 The vLLM pooling engine defaults to ``max_model_len=16384``. Override this limit
 with ``--max_model_len`` at launch.
+{% elif is_mistral %} \
+     --model-engine sentence_transformers --model-uid mistral-embed \
+     --download_hub modelscope
+
+Multimodal retrieval
+^^^^^^^^^^^^^^^^^^^^
+
+Use ``--model-engine`` to select ``sentence_transformers`` or ``transformers``.
+Both engines run the model's custom code and require Python 3.11 or later.
+Use ``--download_hub modelscope`` for the ``master`` revision or
+``--download_hub huggingface`` for ``main``.
+
+Send one text, image, or video per item to ``POST /v1/embeddings``. You can mix
+modalities in a batch. Combining text and an image in one item raises an error.
+The SDK returns one L2-normalized float32 vector per item in input order.
+The dot product gives the cosine similarity between any two vectors.
+
+.. code-block:: python
+
+   from xinference.client import Client
+
+   model = Client("http://localhost:9997").get_model("mistral-embed")
+   assets = "https://raw.githubusercontent.com/mistral/mistral-multimodal-embed/main/assets"
+   result = model.create_embedding([
+       "a windmill",
+       {"image": f"{assets}/images/image_00.jpg"},
+       {"video": f"{assets}/videos/video_02.mp4"},
+   ])
+   text, image, video = [item["embedding"] for item in result["data"]]
+   for candidate in (image, video):
+       print(sum(a * b for a, b in zip(text, candidate)))
+
+Images retain their aspect ratio with ``keep_ratio`` at 448 px. The video
+encoder processes 16 evenly spaced frames in chronological order at 224 px.
+You can also pass an image as a base64 data URL.
+
+The model has no fixed text limit. By default, Xinference keeps the entire
+text. A positive ``truncate_prompt_tokens`` value must be at least ``2`` to
+include both BOS and EOS. Xinference rejects ``1``. Use ``0`` for empty text
+or ``-1`` for the Xinference budget of {{ max_tokens }} tokens.
 {% endif %}
