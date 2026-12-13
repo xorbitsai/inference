@@ -102,6 +102,16 @@ _HOST_SHARD_CLEANUP_TIMEOUT = 5.0
 _HOST_SHARD_DRAIN_WARNING_INTERVAL = 30.0
 # vLLM's load budget applies after discovery. Limit concurrent tracker probes.
 _MAX_PENDING_PREFETCH_LOOKUPS = 4
+# Dispatched lookups are coalesced into one tracker call for a short window so
+# requests entering the scheduler together share a single RPC. The timeout
+# bounds a stalled tracker; the backoff stops a failing batch from being
+# recreated for every poll.
+_LOOKUP_BATCH_WINDOW = 0.001
+_LOOKUP_BATCH_TIMEOUT = 10.0
+_LOOKUP_BATCH_BACKOFF = 0.05
+# A parked request keeps its positive match this long, so the scheduler does not
+# release and re-reserve its snapshot lease on every polling interval.
+_ASYNC_LOOKUP_CACHE_TTL = 5.0
 # The scheduler pumps the actor loop. Long model steps do not use this budget.
 _MAX_PREFETCH_LOOKUP_POLLS = 512
 # Suffix that qualifies a layer name with the TP rank owning that shard.
@@ -497,6 +507,32 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         self._is_producer = self._kv_transfer_config.is_kv_producer
         self._is_consumer = self._kv_transfer_config.is_kv_consumer
         self._init_grouped_direct(vllm_config, kv_cache_config)
+        # Ordinary CPU-snapshot replicas can discover a remote prefix from a
+        # background task while the scheduler keeps stepping. vLLM exposes this
+        # only when its async KV queue has a positive in-flight budget.
+        scheduler_config = getattr(vllm_config, "scheduler_config", None)
+        self._async_snapshot_lookup = (
+            not self._prefetch_shards
+            and self._shared_snapshots
+            and not self._direct_handoff
+            and self._gpu_budget is None
+            and self._is_consumer
+            and bool(getattr(scheduler_config, "max_num_inflight_kv_loads", None))
+        )
+        self._batch_lookup = self._prefetch_shards or self._async_snapshot_lookup
+        self._lookup_batch_queue: List[Tuple[Any, bool, Dict[int, int], Any]] = []
+        self._lookup_batch_task: Optional[asyncio.Task] = None
+        self._lookup_batch_tasks: set[asyncio.Task] = set()
+        self._batch_lookup_backoff_until = 0.0
+        self._snapshot_lookup_cache: Dict[str, _PrefetchLookup] = {}
+        self._tracker_compact: Optional[bool] = None
+        if self._is_consumer:
+            logger.debug(
+                "Xavier V1 lookup mode: async_snapshot=%s batch=%s prefetch_shards=%s",
+                self._async_snapshot_lookup,
+                self._batch_lookup,
+                self._prefetch_shards,
+            )
         self._history_enabled = (
             self._direct_handoff
             and bool(self._gpu_budget)
@@ -1087,6 +1123,16 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             self._call(asyncio.gather(task, return_exceptions=True))
         for request_id in list(getattr(self, "_pending_prefetch_lookups", ())):
             self._cancel_prefetch_lookup(request_id)
+        for task in self.__dict__.get("_lookup_batch_tasks", ()):
+            if not task.done():
+                task.cancel()
+        batch_task = self.__dict__.pop("_lookup_batch_task", None)
+        if batch_task is not None and not batch_task.done():
+            batch_task.cancel()
+        self.__dict__.pop("_lookup_batch_tasks", None)
+        for entry in self.__dict__.pop("_lookup_batch_queue", []):
+            if not entry[3].done():
+                entry[3].cancel()
         XavierConnector._close_shard_stage(self)
         directory = getattr(self, "_local_directory", None)
         if directory is not None:
@@ -1601,20 +1647,28 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         self._call(self._register_blocks(pending))
 
     def may_load_async(self, request: "Request") -> bool:
-        if not getattr(self, "_prefetch_shards", False):
-            hook = getattr(super(), "may_load_async", None)
-            if hook is not None:
-                return hook(request)
-            params = getattr(request, "kv_transfer_params", None)
-            return bool(params and params.get("do_remote_prefill"))
-        return (
-            self._is_consumer
-            and request.num_computed_tokens == 0
-            and not self._has_shard_prefetch_attempt(request)
-            and not getattr(request, "resumable", False)
-            and _can_read_prefix(request)
-            and request.num_prompt_tokens > self._block_size
-        )
+        if getattr(self, "_prefetch_shards", False):
+            return (
+                self._is_consumer
+                and request.num_computed_tokens == 0
+                and not self._has_shard_prefetch_attempt(request)
+                and not getattr(request, "resumable", False)
+                and _can_read_prefix(request)
+                and request.num_prompt_tokens > self._block_size
+            )
+        if getattr(self, "_async_snapshot_lookup", False):
+            return (
+                self._is_consumer
+                and request.num_computed_tokens == 0
+                and not getattr(request, "resumable", False)
+                and _can_read_prefix(request)
+                and request.num_prompt_tokens > self._block_size
+            )
+        hook = getattr(super(), "may_load_async", None)
+        if hook is not None:
+            return hook(request)
+        params = getattr(request, "kv_transfer_params", None)
+        return bool(params and params.get("do_remote_prefill"))
 
     def _has_shard_prefetch_attempt(self, request: "Request") -> bool:
         return self._shard_prefetch_attempted.get(request.request_id) == getattr(
@@ -1766,6 +1820,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             )
             return tokens - num_computed_tokens, True
         prefetch_shards = False
+        async_lookup = False
         if getattr(self, "_prefetch_shards", False):
             prefetch_shards = self.may_load_async(request)
             if not prefetch_shards:
@@ -1783,15 +1838,48 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             ):
                 return lookup.external_tokens, lookup.external_tokens > 0
             self._shard_prefetch_lookups.pop(request.request_id, None)
+        elif getattr(self, "_async_snapshot_lookup", False):
+            async_lookup = self.may_load_async(request)
+            if async_lookup:
+                cached = self._snapshot_lookup_cache.get(request.request_id)
+                if cached is not None:
+                    if (
+                        cached.local_tokens == num_computed_tokens
+                        and time.monotonic() < cached.retry_at
+                    ):
+                        return cached.external_tokens, False
+                    self._snapshot_lookup_cache.pop(request.request_id, None)
+            else:
+                # Resumable or prefix-skipping requests keep the synchronous
+                # probe, matching the TP prefetch path.
+                self._cancel_prefetch_lookup(request.request_id)
+                self._snapshot_lookup_cache.pop(request.request_id, None)
 
         external_tokens, asynchronous = self._match_snapshot_prefix(
-            request, num_computed_tokens, mm_keys, prefetch_shards=prefetch_shards
+            request,
+            num_computed_tokens,
+            mm_keys,
+            prefetch_shards=prefetch_shards,
+            async_lookup=async_lookup,
         )
         if prefetch_shards and external_tokens is not None:
             self._shard_prefetch_lookups[request.request_id] = _PrefetchLookup(
                 num_computed_tokens,
                 external_tokens,
                 time.monotonic() + _PREFETCH_LOOKUP_INTERVAL,
+            )
+        elif async_lookup and external_tokens is not None:
+            # Keep a positive match while the request is parked waiting for KV
+            # blocks; a miss keeps the short revalidation interval.
+            ttl = (
+                _ASYNC_LOOKUP_CACHE_TTL
+                if external_tokens > 0
+                else _PREFETCH_LOOKUP_INTERVAL
+            )
+            self._snapshot_lookup_cache[request.request_id] = _PrefetchLookup(
+                num_computed_tokens,
+                external_tokens,
+                time.monotonic() + ttl,
             )
         return external_tokens, asynchronous
 
@@ -1802,6 +1890,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         mm_keys: tuple,
         *,
         prefetch_shards: bool,
+        async_lookup: bool = False,
     ) -> tuple[int | None, bool]:
         self._requests_need_load.pop(request.request_id, None)
         previous = self._leased_requests.pop(request.request_id, None)
@@ -1818,7 +1907,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 live_shards=prefetch_shards and getattr(self, "_live_shards", False),
             )
 
-        if prefetch_shards:
+        if prefetch_shards or async_lookup:
             ready, match = self._poll_prefetch_lookup(
                 request.request_id, num_computed_tokens, lookup
             )
@@ -1826,7 +1915,15 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 return None, False
         else:
             self._cancel_prefetch_lookup(request.request_id)
-            match = self._call(lookup())
+            depth = self.__dict__.get("_sync_lookup_active", 0) + 1
+            self.__dict__["_sync_lookup_active"] = depth
+            try:
+                match = self._call(lookup())
+            finally:
+                if depth <= 1:
+                    self.__dict__.pop("_sync_lookup_active", None)
+                else:
+                    self.__dict__["_sync_lookup_active"] = depth - 1
         if match is None:
             return 0, False
 
@@ -1906,10 +2003,11 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             return await self._query_remote_blocks(request.request_id, hashes)
 
         remote = await query(query_hashes)
+        by_placeholder = self._remote_by_placeholder(remote)
         # A remote prefix must contain the first uncached block. Cold requests
         # need neither hashes nor a directory RPC payload for the whole prompt.
         # Positive probes still use authoritative queries and snapshot leases.
-        if not self._build_contiguous_transfers(query_hashes, remote)[1]:
+        if not self._contiguous_transfers(query_hashes, by_placeholder)[1]:
             return None
         if probe_tokens < external_token_count:
             hashes = self._build_xavier_hashes(
@@ -1919,10 +2017,9 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             )
             query_hashes = hashes[local_hit_blocks:]
             remainder = await query(query_hashes[1:])
-            for rank, blocks in remainder.items():
-                remote.setdefault(rank, set()).update(blocks)
-        transfers, matched_blocks = self._build_contiguous_transfers(
-            query_hashes, remote
+            by_placeholder.update(self._remote_by_placeholder(remainder))
+        transfers, matched_blocks = self._contiguous_transfers(
+            query_hashes, by_placeholder
         )
         if matched_blocks == 0:
             return None
@@ -1936,6 +2033,9 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
     def update_state_after_alloc(
         self, request: "Request", blocks: "KVCacheBlocks", num_external_tokens: int
     ):
+        if getattr(self, "_async_snapshot_lookup", False):
+            self._cancel_prefetch_lookup(request.request_id)
+            self._snapshot_lookup_cache.pop(request.request_id, None)
         if getattr(self, "_prefetch_shards", False):
             self._cancel_prefetch_lookup(request.request_id)
             self._shard_prefetch_lookups.pop(request.request_id, None)
@@ -2075,6 +2175,9 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
     ) -> tuple[bool, dict[str, Any] | None]:
         getattr(self, "_request_cache_salts", {}).pop(request.request_id, None)
         getattr(self, "_request_mm_keys", {}).pop(request.request_id, None)
+        if getattr(self, "_async_snapshot_lookup", False):
+            self._cancel_prefetch_lookup(request.request_id)
+            self._snapshot_lookup_cache.pop(request.request_id, None)
         # A TP drain took what it needs in request_finished_all_groups.
         self.__dict__.get("_store_hashes", {}).pop(request.request_id, None)
         self.__dict__.get("_drain_from", {}).pop(request.request_id, None)
@@ -2589,7 +2692,10 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         query_hashes: List[Tuple[int, int]],
         *,
         live_fallback_sources: Optional[Dict[int, int]] = None,
-    ) -> Dict[int, set[Tuple[int, int, int]]]:
+    ) -> Union[
+        Dict[int, set[Tuple[int, int, int]]],
+        Dict[int, Tuple[Any, Any]],
+    ]:
         tracker_ref = await self._get_tracker_ref()
         if (
             sys.platform == "linux"
@@ -2615,6 +2721,32 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 and self._local_directory.contains(query_hashes[0][0]) is False
             ):
                 return {}
+        if (
+            not self.__dict__.get("_sync_lookup_active")
+            and self.__dict__.get("_batch_lookup")
+            and self.__dict__.get("_tracker_compact") is not False
+            and time.monotonic()
+            >= self.__dict__.get("_batch_lookup_backoff_until", 0.0)
+        ):
+            remote = await self._query_remote_blocks_batched(
+                query_hashes, live_fallback_sources
+            )
+            if remote is not None:
+                logger.debug(
+                    "Xavier V1 batched query result for request %s: %s",
+                    request_id,
+                    remote,
+                )
+                return remote
+        if self.__dict__.get("_tracker_compact") is not False:
+            remote = await self._query_remote_blocks_compact(
+                tracker_ref, query_hashes, live_fallback_sources
+            )
+            if remote is not None:
+                logger.debug(
+                    "Xavier V1 query result for request %s: %s", request_id, remote
+                )
+                return remote
         if live_fallback_sources is not None:
             remote, sources = await tracker_ref.query_live_shard_blocks(
                 self._rank, query_hashes
@@ -2630,6 +2762,162 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         )
         logger.debug("Xavier V1 query result for request %s: %s", request_id, remote)
         return remote
+
+    async def _query_remote_blocks_compact(
+        self,
+        tracker_ref,
+        query_hashes: List[Tuple[int, int]],
+        live_fallback_sources: Optional[Dict[int, int]],
+    ):
+        """Use the tracker's compact query format, or fall back to the legacy one.
+
+        The compact methods return per-rank arrays instead of a set of 3-tuples
+        per query. An older tracker (for example during a rolling upgrade) does
+        not implement them; AttributeError switches this connector to the
+        legacy protocol for its lifetime.
+        """
+        if self.__dict__.get("_tracker_compact") is False:
+            return None
+        try:
+            if live_fallback_sources is not None:
+                remote, sources = await tracker_ref.query_live_shard_blocks_compact(
+                    self._rank, query_hashes
+                )
+                live_fallback_sources.update(sources)
+            else:
+                remote = await tracker_ref.query_blocks_compact(
+                    0,
+                    query_hashes,
+                    exclude_rank=(
+                        None
+                        if getattr(self, "_reuse_own_snapshots", False)
+                        else self._rank
+                    ),
+                )
+        except AttributeError:
+            self.__dict__["_tracker_compact"] = False
+            logger.debug("Xavier tracker has no compact query format", exc_info=True)
+            return None
+        self.__dict__["_tracker_compact"] = True
+        return remote
+
+    async def _query_remote_blocks_batched(
+        self,
+        query_hashes: List[Tuple[int, int]],
+        live_fallback_sources: Optional[Dict[int, int]],
+    ):
+        """Join the pending lookup window and share one tracker RPC.
+
+        Requests entering the scheduler together would otherwise issue one
+        tracker round trip each. The window is advanced by the connector's own
+        actor loop, which is pumped while deferred lookups wait.
+        """
+        loop = asyncio.get_running_loop()
+        future = loop.create_future()
+        queue = self.__dict__.setdefault("_lookup_batch_queue", [])
+        queue.append(
+            (
+                query_hashes,
+                live_fallback_sources is not None,
+                live_fallback_sources if live_fallback_sources is not None else {},
+                future,
+            )
+        )
+        task = self.__dict__.get("_lookup_batch_task")
+        if task is None or task.done():
+            task = asyncio.create_task(self._flush_lookup_batch())
+            self.__dict__["_lookup_batch_task"] = task
+            tasks = self.__dict__.setdefault("_lookup_batch_tasks", set())
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+        return await future
+
+    @staticmethod
+    def _resolve_lookup(future, result=None, error=None) -> None:
+        if future.done():
+            return
+        if error is not None:
+            future.set_exception(error)
+        else:
+            future.set_result(result)
+
+    def _fail_pending_batch_lookups(self, error) -> None:
+        for entry in self.__dict__.pop("_lookup_batch_queue", []):
+            if not entry[3].done():
+                entry[3].set_exception(error)
+
+    async def _flush_lookup_batch(self) -> None:
+        try:
+            await asyncio.sleep(_LOOKUP_BATCH_WINDOW)
+        except asyncio.CancelledError:
+            self._fail_pending_batch_lookups(asyncio.CancelledError())
+            raise
+        pending = self.__dict__.pop("_lookup_batch_queue", [])
+        # Futures whose waiting task already gave up do not need an RPC.
+        pending = [entry for entry in pending if not entry[3].cancelled()]
+        if not pending:
+            return
+        normal = [entry for entry in pending if not entry[1]]
+        live = [entry for entry in pending if entry[1]]
+        logger.debug(
+            "Xavier V1 tracker batch lookup: normal=%d live=%d", len(normal), len(live)
+        )
+        try:
+            tracker_ref = await self._get_tracker_ref()
+            if normal:
+                results = await asyncio.wait_for(
+                    tracker_ref.query_blocks_compact_many(
+                        0,
+                        [entry[0] for entry in normal],
+                        exclude_rank=(
+                            None
+                            if getattr(self, "_reuse_own_snapshots", False)
+                            else self._rank
+                        ),
+                    ),
+                    _LOOKUP_BATCH_TIMEOUT,
+                )
+                if len(results) != len(normal):
+                    raise RuntimeError(
+                        f"Xavier tracker returned {len(results)} batch results "
+                        f"for {len(normal)} requests"
+                    )
+                self.__dict__["_tracker_compact"] = True
+                for entry, result in zip(normal, results):
+                    self._resolve_lookup(entry[3], result=result)
+            if live:
+                results = await asyncio.wait_for(
+                    tracker_ref.query_live_shard_blocks_compact_many(
+                        self._rank, [entry[0] for entry in live]
+                    ),
+                    _LOOKUP_BATCH_TIMEOUT,
+                )
+                if len(results) != len(live):
+                    raise RuntimeError(
+                        f"Xavier tracker returned {len(results)} live results "
+                        f"for {len(live)} requests"
+                    )
+                self.__dict__["_tracker_compact"] = True
+                for entry, (remote, sources) in zip(live, results):
+                    entry[2].update(sources)
+                    self._resolve_lookup(entry[3], result=remote)
+        except AttributeError:
+            # An older tracker. The caller falls back to the legacy per-request
+            # protocol once the compact-format probe fails.
+            self.__dict__["_tracker_compact"] = False
+            for entry in pending:
+                self._resolve_lookup(entry[3], result=None)
+        except BaseException as error:
+            self.__dict__["_batch_lookup_backoff_until"] = (
+                time.monotonic() + _LOOKUP_BATCH_BACKOFF
+            )
+            for entry in pending:
+                self._resolve_lookup(entry[3], error=error)
+            if isinstance(error, asyncio.CancelledError):
+                raise
+        finally:
+            if self.__dict__.get("_lookup_batch_task") is asyncio.current_task():
+                self.__dict__["_lookup_batch_task"] = None
 
     async def _filter_store_requests(
         self, requests: List[XavierStoreRequest], ready: Optional[set[int]] = None
@@ -4951,15 +5239,48 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         return hashes
 
     @staticmethod
-    def _build_contiguous_transfers(
-        query_hashes: List[Tuple[int, int]],
-        remote: Dict[int, set[Tuple[int, int, int]]],
-    ) -> Tuple[Dict[int, Dict[int, int]], int]:
+    def _remote_by_placeholder(remote) -> Dict[int, Tuple[int, int]]:
+        """Map request-local placeholder ids to ``(source rank, block id)``.
+
+        Handles both the legacy ``{rank: {(hash, block_id, placeholder)}}``
+        protocol and the compact ``{rank: (block_ids, placeholders)}`` arrays.
+        A payload that is neither raises instead of silently mis-mapping.
+        """
         by_placeholder: Dict[int, Tuple[int, int]] = {}
+        if not remote:
+            return by_placeholder
+        first = next(iter(remote.values()))
+        compact = (
+            isinstance(first, tuple)
+            and len(first) == 2
+            and getattr(first[0], "typecode", None) == "Q"
+            and getattr(first[1], "typecode", None) == "i"
+        )
+        if compact:
+            for from_rank, (block_ids, placeholders) in remote.items():
+                for remote_block_id, placeholder_block_id in zip(
+                    block_ids, placeholders
+                ):
+                    by_placeholder[placeholder_block_id] = (
+                        from_rank,
+                        remote_block_id,
+                    )
+            return by_placeholder
         for from_rank, remote_details in remote.items():
+            if not isinstance(remote_details, (set, frozenset)):
+                raise ValueError(
+                    "Unsupported Xavier remote block payload: expected compact "
+                    "arrays or a set of block tuples"
+                )
             for _, remote_block_id, placeholder_block_id in remote_details:
                 by_placeholder[placeholder_block_id] = (from_rank, remote_block_id)
+        return by_placeholder
 
+    @staticmethod
+    def _contiguous_transfers(
+        query_hashes: List[Tuple[int, int]],
+        by_placeholder: Dict[int, Tuple[int, int]],
+    ) -> Tuple[Dict[int, Dict[int, int]], int]:
         transfers: Dict[int, Dict[int, int]] = {}
         matched_blocks = 0
         for _, placeholder_block_id in query_hashes:

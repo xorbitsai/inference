@@ -733,27 +733,9 @@ msgid "With vLLM >= ``0.34.0``, multiple replicas using direct GPU sharing can a
 msgstr "Con vLLM >= ``0.34.0``, più repliche che usano la condivisione diretta tra GPU possono precaricare automaticamente i prefissi remoti delle richieste in attesa quando tutti gli slot di esecuzione sono occupati. vLLM ammette questi caricamenti in base ai blocchi KV liberi e alle prenotazioni esistenti. Questo può ridurre il tempo di attesa del primo token nei carichi di lavoro che riutilizzano spesso prefissi tra repliche. I trasferimenti condividono la larghezza di banda della GPU con la decodifica in corso e possono rallentarla. Nelle distribuzioni con fallback su CPU, per impostazione predefinita i caricamenti iniziano quando si libera uno slot di esecuzione."
 
 #: ../../source/user_guide/vllm_enhancement.rst
-msgid ""
-"With vLLM >= ``0.34.0``, ordinary snapshot replicas support TP>1 and PP>1 "
-"with either native storage or LMCache. Xavier prefetches asynchronously for "
-"ordinary LMCache replicas with TP>1 or PP>1, and for TP>1 multi-replica "
-"deployments using native CPU snapshots or live GPU blocks. vLLM admits loads"
-" using available KV blocks. LMCache defaults to one in-flight load. A "
-"request at the head of the queue can delay later requests if it cannot "
-"allocate blocks. A request uses the restored prefix after every tensor rank "
-"in every pipeline stage finishes loading. Set "
-"``max_num_inflight_kv_loads=0`` at launch to disable asynchronous prefetch."
+#, fuzzy
+msgid "With vLLM >= ``0.34.0``, ordinary snapshot replicas support TP>1 and PP>1 with either native storage or LMCache. Xavier prefetches asynchronously for ordinary LMCache replicas with TP>1 or PP>1, for native CPU-snapshot replicas including TP=1 multi-replica deployments, and for TP>1 deployments using live GPU blocks. A deferred lookup discovers a remote prefix from a background task while the scheduler keeps stepping, and lookups that arrive together share one directory RPC. vLLM admits loads using available KV blocks. LMCache defaults to one in-flight load. A request at the head of the queue can delay later requests if it cannot allocate blocks. A request uses the restored prefix after every tensor rank in every pipeline stage finishes loading. Set ``max_num_inflight_kv_loads=0`` at launch to disable asynchronous prefetch."
 msgstr ""
-"Con vLLM >= ``0.34.0``, le repliche snapshot ordinarie supportano TP>1 e "
-"PP>1 con storage nativo o LMCache. Con vLLM >= ``0.34.0``, Xavier precarica "
-"in modo asincrono le normali repliche LMCache con TP>1 o PP>1 e le "
-"distribuzioni TP>1 con più repliche e snapshot CPU nativi o blocchi "
-"residenti su GPU. vLLM ammette le richieste in base ai blocchi KV liberi. "
-"LMCache consente un caricamento in corso per impostazione predefinita. Se la"
-" prima richiesta in coda non trova blocchi, le successive possono attendere."
-" Il prefisso è disponibile dopo il completamento di tutti i rank TP di tutte"
-" le fasi della pipeline. Impostare ``max_num_inflight_kv_loads=0`` all’avvio"
-" per disattivare il precaricamento asincrono."
 
 #: user_guide/vllm_enhancement.rst:88
 msgid "Native CPU snapshot reservations have a five-second deadline. LMCache reserves up to its ``read_timeout`` per source plus five seconds for RPCs. Once the worker starts a host transfer, five seconds without a completed batch or thirty seconds total triggers local prefill."

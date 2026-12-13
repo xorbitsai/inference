@@ -398,6 +398,36 @@ def test_tensor_parallel_prefetch_default(
     assert hasattr(args, "max_num_inflight_kv_loads") == bool(scheduler_args)
 
 
+@pytest.mark.parametrize(
+    ("scheduler_args", "role", "gpu_cache_bytes", "expected"),
+    [
+        ({"max_num_inflight_kv_loads": None}, "hybrid", None, sys.maxsize),
+        ({"max_num_inflight_kv_loads": 4}, "hybrid", None, 4),
+        ({"max_num_inflight_kv_loads": 0}, "hybrid", None, None),
+        ({}, "hybrid", None, None),
+        ({"max_num_inflight_kv_loads": None}, "prefill", None, None),
+        ({"max_num_inflight_kv_loads": None}, "hybrid", 1024, None),
+    ],
+)
+def test_ordinary_replica_prefetch_default(
+    engine, scheduler_args, role, gpu_cache_bytes, expected
+):
+    module, factory = engine
+    module.VLLM_VERSION = "0.34.0" if scheduler_args else "0.32.0"
+    args = SimpleNamespace(
+        tensor_parallel_size=1,
+        create_model_config=lambda: SimpleNamespace(is_hybrid=False),
+        **scheduler_args,
+    )
+    config = {"role": role, "rank": 1, "world_size": 2}
+    if gpu_cache_bytes is not None:
+        config["gpu_cache_bytes"] = gpu_cache_bytes
+    module.XavierEngine.from_engine_args(args, xavier_config=config)
+    factory.assert_called_once()
+    assert getattr(args, "max_num_inflight_kv_loads", None) == expected
+    assert hasattr(args, "max_num_inflight_kv_loads") == bool(scheduler_args)
+
+
 def test_gpu_path_rejects_legacy_before_engine_start(engine):
     module, factory = engine
     module.VLLM_VERSION = "0.7.3"

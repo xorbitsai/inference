@@ -101,6 +101,10 @@ KV or reserving GPU capacity. Omit `xavier_gpu_cache_bytes` and
 
 The PD router issues a one-output-token prefill subrequest without changing the decoder's generation settings. Routing becomes available only after the replicas and transfer components are ready. Aborts reach both roles. Deployment termination also removes the PD router and Xavier's rank-zero coordinator, collective manager and block tracker.
 
+### Snapshot discovery and the block tracker
+
+One `BlockTracker` actor per Xavier deployment holds the shared snapshot directory, GPU-prefix offers, live TP-shard locations and routing prefixes. Snapshot locations are stored as per-rank bitmasks, and the tracker answers ordinary queries as per-rank `(block id, placeholder)` arrays. The compact protocol picks a source rank deterministically from the block content hash, so blocks spread uniformly over the available replicas while repeated reads of one block prefer the same replica. A connector uses this compact format when the tracker implements it and falls back to the older tuple protocol for the rest of its lifetime otherwise, so a rolling upgrade can mix versions. When vLLM exposes its async KV queue (`max_num_inflight_kv_loads`), ordinary CPU-snapshot replicas discover a remote prefix from a background lookup instead of blocking the scheduler thread, and lookups arriving in the same scheduling window are coalesced into one tracker call. Without the async queue the connector keeps the synchronous probe. In async mode `may_load_async` answers true while discovery is deferred even though the KV load itself stays synchronous; this parks the request in vLLM's async KV queue so the scheduler keeps polling it, which also means those requests bypass cache-aware admission reordering.
+
 Native NIXL routes are owned by the supervisor, so worker restart requires deployment relaunch; model-subprocess recovery on a live worker re-registers its PD route. Each native replica receives a dynamically allocated side-channel port, including after recovery. Host discovery and explicit interface configuration are documented in the user guide.
 
 ## Profiling
