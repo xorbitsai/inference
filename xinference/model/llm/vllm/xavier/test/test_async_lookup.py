@@ -26,9 +26,13 @@ def _caches():
     )
 
 
-def _connector(connector_module, connector_config, *, async_queue):
+def _connector(connector_module, connector_config, *, async_queue, role="hybrid"):
     if async_queue:
         connector_config.scheduler_config = SimpleNamespace(max_num_inflight_kv_loads=1)
+        base = connector_config.kv_transfer_config.get_from_extra_config
+        connector_config.kv_transfer_config.get_from_extra_config = (
+            lambda *args, **kwargs: {**base(*args, **kwargs), "role": role}
+        )
     else:
         connector_config.scheduler_config = SimpleNamespace()
     return connector_module.XavierConnector(connector_config, None, _caches())
@@ -332,6 +336,26 @@ def test_lookup_during_inflight_batch_starts_a_new_flush(
         assert connector.get_num_new_matched_tokens(second, 0) == (0, False)
     finally:
         gate.set()
+        connector.shutdown()
+
+
+@pytest.mark.parametrize("role", ["prefill", "decode"])
+def test_async_lookup_is_disabled_for_pd_roles(
+    connector_module, connector_config, role
+):
+    connector = _connector(
+        connector_module, connector_config, async_queue=True, role=role
+    )
+    tracker = _compact_tracker()
+    _wire(connector, tracker)
+    try:
+        assert connector._async_snapshot_lookup is False
+        request = _request(f"pd-{role}")
+        assert connector.get_num_new_matched_tokens(request, 0) == (64, False)
+        assert not connector._pending_prefetch_lookups
+        assert tracker.query_blocks_compact.await_count == 2
+        tracker.query_blocks_compact_many.assert_not_awaited()
+    finally:
         connector.shutdown()
 
 

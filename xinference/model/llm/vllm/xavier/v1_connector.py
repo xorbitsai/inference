@@ -515,6 +515,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             not self._prefetch_shards
             and self._shared_snapshots
             and not self._direct_handoff
+            and self._xavier_config.get("role") not in {"prefill", "decode"}
             and self._gpu_budget is None
             and self._is_consumer
             and bool(getattr(scheduler_config, "max_num_inflight_kv_loads", None))
