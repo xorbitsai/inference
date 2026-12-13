@@ -50,6 +50,7 @@ from packaging.utils import canonicalize_name
 from typing_extensions import NotRequired
 from xoscar.utils import get_next_port
 
+from .... import inference_diagnostics
 from ....cache_isolation import redact_cache_salt, validate_cache_salt
 from ....constants import XINFERENCE_MAX_TOKENS, XINFERENCE_TRUST_REMOTE_CODE
 from ....core.exceptions import InvalidModelRequestError
@@ -3521,6 +3522,7 @@ class VLLMModel(WeightCachedModel, LLM):
         )
 
         results_generator = self._track_engine_request(request_id, results_generator)
+        diagnostics = inference_diagnostics.current_chat.get()
 
         async def stream_results() -> AsyncGenerator[CompletionChunk, None]:
             previous_texts = [""] * sanitized_generate_config["n"]
@@ -3558,6 +3560,8 @@ class VLLMModel(WeightCachedModel, LLM):
                     complete_response += delta
 
                 usage = self._get_completion_usage(_request_output)
+                if diagnostics is not None and _request_output.finished:
+                    diagnostics.vllm_output(_request_output, usage)
                 prompt_tokens = usage["prompt_tokens"]
                 completion_tokens = usage["completion_tokens"]
                 total_tokens = usage["total_tokens"]
@@ -3678,6 +3682,8 @@ class VLLMModel(WeightCachedModel, LLM):
                 request_output=final_output,
                 include_stop_sequence=anthropic,
             )
+            if diagnostics is not None:
+                diagnostics.vllm_output(final_output, completion["usage"])
             from .xavier.transport import uses_direct_handoff
 
             if (

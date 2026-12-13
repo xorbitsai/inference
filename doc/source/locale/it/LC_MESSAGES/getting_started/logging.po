@@ -183,3 +183,31 @@ msgstr "Aprire **Gestione monitoraggio > Centro log > Log di esecuzione** per ve
 #: ../../source/getting_started/logging.rst
 msgid "The runtime view shows the latest part of the active file and keeps a bounded amount of text in the browser. Search filters only loaded text. Output written directly to stdout or stderr outside Xinference logging, and failures before the API starts, may require the terminal or ``docker logs``. Log access uses the ``logs:list`` permission when authentication is enabled."
 msgstr "La vista di esecuzione mostra la parte più recente del file attivo e limita il testo conservato nel browser. La ricerca filtra solo il testo già caricato. L'output scritto direttamente su stdout o stderr fuori dal sistema di log di Xinference e gli errori precedenti all'avvio dell'API possono richiedere il terminale o ``docker logs``. Con l'autenticazione attiva serve il permesso ``logs:list``."
+
+#: ../../source/getting_started/logging.rst
+msgid "Agent inference diagnostics"
+msgstr "Diagnostica dell’inferenza degli agenti"
+
+#: ../../source/getting_started/logging.rst
+msgid "``agent_inference`` JSON records are logged at ``INFO`` by default. A chat can produce several lines without prompts or raw IDs. To disable them, set ``XINFERENCE_AGENT_DIAGNOSTICS=0`` on the API server, supervisor and workers before startup."
+msgstr "Per impostazione predefinita i record JSON ``agent_inference`` vengono registrati a livello ``INFO``. Ogni chat può generare più righe senza prompt o ID originali. Per disattivarli, impostare ``XINFERENCE_AGENT_DIAGNOSTICS=0`` sul server API, sul supervisore e sui worker prima dell’avvio."
+
+#: ../../source/getting_started/logging.rst
+msgid "Only ``/v1/chat/completions`` supports correlation by public response ``id``. Compute the key below. If a ``reply`` record has this ``response_id``, use its ``inference_id`` instead. The public IDs of ``/v1/messages`` and ``/v1/responses`` have no such mapping."
+msgstr "Solo ``/v1/chat/completions`` consente di correlare i record tramite il campo ``id`` pubblico della risposta. Calcolare la chiave come indicato sotto. Se coincide con il campo ``response_id`` di un record ``reply``, usare il relativo ``inference_id``. Gli ID pubblici di ``/v1/messages`` e ``/v1/responses`` non hanno questa corrispondenza."
+
+#: ../../source/getting_started/logging.rst
+msgid "``stage`` identifies each record. Under ``routing``, ``loads`` lists replica loads and is empty if all probes fail. ``resident_tokens`` estimates the prefix available per replica out of ``probe_tokens`` examined."
+msgstr "``stage`` indica il tipo di record. In ``routing``, ``loads`` mostra il carico per replica e rimane vuoto se tutte le verifiche falliscono. ``resident_tokens`` stima la lunghezza del prefisso disponibile per ciascuna replica tra i ``probe_tokens`` esaminati."
+
+#: ../../source/getting_started/logging.rst
+msgid "``engine`` and ``pd_prefill`` identify the serving and separate prefill workers by ``name`` and ``replica``. A request that fails, is cancelled or disconnects before completion can lack an ``engine`` record."
+msgstr "``engine`` e ``pd_prefill`` identificano tramite ``name`` e ``replica`` il worker che gestisce la richiesta e quello separato di prefill. Il record ``engine`` può mancare in caso di errore, annullamento o disconnessione prima del completamento."
+
+#: ../../source/getting_started/logging.rst
+msgid "``actor_wait_ms``, ``actor_first_delta_ms`` and ``actor_ms`` measure time from chat dispatch to adapter invocation, first streamed content and completion. Native ``queue_ms``, ``prefill_ms``, ``decode_ms`` and ``engine_ttft_ms`` measure queueing, prefill, decoding and time to first token."
+msgstr "``actor_wait_ms``, ``actor_first_delta_ms`` e ``actor_ms`` misurano il tempo dall’invio della chat alla chiamata dell’adattatore, al primo contenuto in streaming e al completamento. Le metriche native ``queue_ms``, ``prefill_ms``, ``decode_ms`` ed ``engine_ttft_ms`` misurano l’attesa, il prefill, la decodifica e il tempo fino al primo token."
+
+#: ../../source/getting_started/logging.rst
+msgid "``cached_tokens`` counts reused ``input_tokens``. ``output_tokens`` counts generated tokens. For split serving use ``pd_prefill`` for cache hits because ``pd_role=decode`` can include transferred tokens. Missing values are unknown. Zero is a measurement."
+msgstr "``cached_tokens`` conta gli ``input_tokens`` riutilizzati e ``output_tokens`` i token generati. Con le fasi separate usare ``pd_prefill`` per i riscontri nella cache, perché ``pd_role=decode`` può includere token trasferiti. I valori mancanti sono sconosciuti. Zero è una misura."

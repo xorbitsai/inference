@@ -1605,3 +1605,40 @@ async def test_interrupted_serial_cache_is_discarded_before_next_request(
     finally:
         await chunks.aclose()
         model.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("batch", [False, True])
+async def test_mlx_stream_diagnostics_keep_reuse_without_extra_chunks(batch):
+    from ..... import inference_diagnostics as diag
+
+    model = control_model()
+    usage = {
+        "prompt_tokens": 9,
+        "completion_tokens": 1,
+        "prompt_tokens_details": {"cached_tokens": 4},
+    }
+    chunk = {"choices": [{"text": "x", "finish_reason": "stop"}], "usage": usage}
+
+    async def generate_stream(**kwargs):
+        yield chunk
+
+    def generate(*args):
+        yield chunk, usage
+
+    model._batch_model = (
+        SimpleNamespace(generate_stream=generate_stream) if batch else None
+    )
+    model._generate_stream = generate
+    config = {"stream": True, "max_tokens": 1}
+    sample = diag.ChatDiagnostics("req", {"engine": "MLX"}, config)
+    token = diag.current_chat.set(sample)
+    try:
+        stream = await model.async_generate("prompt", config, request_id="req")
+    finally:
+        diag.current_chat.reset(token)
+    try:
+        assert [item async for item in stream] == [chunk]
+        assert sample.fields["cached_tokens"] == 4
+    finally:
+        model.stop()

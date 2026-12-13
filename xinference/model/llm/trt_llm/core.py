@@ -13,6 +13,7 @@ import uuid
 from copy import deepcopy
 from typing import Any, AsyncGenerator, Dict, Optional, Union, cast
 
+from .... import inference_diagnostics
 from ....constants import XINFERENCE_MAX_TOKENS
 from ....core.replica_load import EngineLoad
 from ....request_priority import (
@@ -532,6 +533,8 @@ class TRTLLMModel(LLM, ChatModelMixin):
             and self._pd.backend == "xavier"
         )
 
+        diagnostics = inference_diagnostics.current_chat.get()
+
         async def stream():
             request = None
             try:
@@ -579,6 +582,11 @@ class TRTLLMModel(LLM, ChatModelMixin):
                         choices=[],
                         usage=self._usage(request),
                     )
+                elif diagnostics is not None:
+                    try:
+                        diagnostics.usage(self._usage(request))
+                    except Exception:
+                        logger.debug("Skipped TRT-LLM usage diagnostics")
             finally:
                 if request is not None:
                     finish(request)

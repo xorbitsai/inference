@@ -45,6 +45,7 @@ import sse_starlette.sse
 import xoscar as xo
 from xoscar.api import IteratorWrapper
 
+from .. import inference_diagnostics
 from ..constants import (
     XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
     XINFERENCE_LAUNCH_MODEL_RETRY,
@@ -1492,7 +1493,13 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         )
         os._exit(1)
 
-    def _to_generator(self, output_type: str, gen: Any, close_on_exit: bool = False):
+    def _to_generator(
+        self,
+        output_type: str,
+        gen: Any,
+        close_on_exit: bool = False,
+        diagnostics: Optional[inference_diagnostics.ChatDiagnostics] = None,
+    ):
         start_time = time.time()
         time_to_first_token = None
         final_usage = None
@@ -1502,6 +1509,8 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             if XINFERENCE_TEST_OUT_OF_MEMORY_ERROR:
                 raise OutOfMemoryError("Test Out of Memory Error")
             for v in gen:
+                if diagnostics is not None:
+                    diagnostics.observe(v, stream=True)
                 if time_to_first_token is None:
                     time_to_first_token = (time.time() - start_time) * 1000
                 if output_type == "json":
@@ -1512,6 +1521,8 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                         output_type == "binary"
                     ), f"Unknown output type '{output_type}'"
                 yield sse_starlette.sse.ensure_bytes(v, None)
+            if diagnostics is not None:
+                diagnostics.finish()
         except OutOfMemoryError as ex:
             assert self._loop is not None
             asyncio.run_coroutine_threadsafe(
@@ -1543,6 +1554,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         output_type: str,
         gen: Any,
         close_on_exit: bool = False,
+        diagnostics: Optional[inference_diagnostics.ChatDiagnostics] = None,
     ):
         start_time = time.time()
         time_to_first_token = None
@@ -1553,6 +1565,8 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             if XINFERENCE_TEST_OUT_OF_MEMORY_ERROR:
                 raise OutOfMemoryError("Test Out of Memory Error")
             async for v in gen:
+                if diagnostics is not None:
+                    diagnostics.observe(v, stream=True)
                 if time_to_first_token is None:
                     time_to_first_token = (time.time() - start_time) * 1000
                 final_usage = v.get("usage", None) if isinstance(v, dict) else None
@@ -1564,6 +1578,8 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                         output_type == "binary"
                     ), f"Unknown output type '{output_type}'"
                 yield await asyncio.to_thread(sse_starlette.sse.ensure_bytes, v, None)
+            if diagnostics is not None:
+                diagnostics.finish()
         except OutOfMemoryError as ex:
             await self._handle_oom_error(ex)
         finally:
@@ -1703,11 +1719,12 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                     logger.exception("Failed to close an abandoned stream.")
 
     def _queue_realtime_file_stream(self, output_type: str, raw, request_id):
+        diagnostics = inference_diagnostics.current_chat.get()
         lease = _RealtimeFileStream(raw, request_id)
         stop = object()
         stream_out: Union[queue.Queue, asyncio.Queue]
         if _is_sync_stream(raw):
-            gen = self._to_generator(output_type, raw)
+            gen = self._to_generator(output_type, raw, diagnostics=diagnostics)
             stream_out = queue.Queue()
 
             def outputs():
@@ -1724,7 +1741,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
 
             result = outputs()
         else:
-            gen = self._to_async_gen(output_type, raw)
+            gen = self._to_async_gen(output_type, raw, diagnostics=diagnostics)
             stream_out = asyncio.Queue()
 
             async def async_outputs():
@@ -1950,7 +1967,11 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             or autoscaled
         )
 
+        diagnostics = inference_diagnostics.current_chat.get()
+
         async def _invoke():
+            if diagnostics is not None:
+                diagnostics.fields["actor_wait_ms"] = diagnostics.elapsed_ms()
             if inspect.iscoroutinefunction(fn):
                 if autoscaled:
                     return await _await_owned_task(
@@ -2018,12 +2039,22 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             )
 
             if _is_sync_stream(ret):
-                gen = self._to_generator(output_type, ret, close_on_exit=close_on_exit)
+                gen = self._to_generator(
+                    output_type,
+                    ret,
+                    close_on_exit=close_on_exit,
+                    diagnostics=diagnostics,
+                )
                 if close_on_exit:
                     next(gen)
                 return gen
             if _is_async_stream(ret):
-                gen = self._to_async_gen(output_type, ret, close_on_exit=close_on_exit)
+                gen = self._to_async_gen(
+                    output_type,
+                    ret,
+                    close_on_exit=close_on_exit,
+                    diagnostics=diagnostics,
+                )
                 if close_on_exit:
                     await gen.__anext__()
                 return gen
@@ -2034,7 +2065,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 stream_out: Union[queue.Queue, asyncio.Queue]
 
                 if _is_sync_stream(ret):
-                    gen = self._to_generator(output_type, ret)
+                    gen = self._to_generator(output_type, ret, diagnostics=diagnostics)
                     stream_out = queue.Queue()
                     stop = object()
                     cancelled = threading.Event()
@@ -2061,7 +2092,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                     return out
 
                 if _is_async_stream(ret):
-                    gen = self._to_async_gen(output_type, ret)
+                    gen = self._to_async_gen(output_type, ret, diagnostics=diagnostics)
                     stream_out = asyncio.Queue()
                     stop = object()
                     cancelled = threading.Event()
@@ -2088,7 +2119,11 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                     return out
 
         if output_type == "json":
-            return await asyncio.to_thread(json_dumps, ret)
+            result = await asyncio.to_thread(json_dumps, ret)
+            if diagnostics is not None:
+                diagnostics.observe(ret, stream=False)
+                diagnostics.finish()
+            return result
         else:
             assert output_type == "binary", f"Unknown output type '{output_type}'"
             return ret
@@ -2247,6 +2282,13 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         )
         start_time = time.time()
         response = None
+        token = inference_diagnostics.current_chat.set(
+            inference_diagnostics.start_chat(
+                kwargs.get("request_id") or kwargs.get("_priority_request_id"),
+                self._metrics_labels,
+                args[0] if args else kwargs.get("generate_config"),
+            )
+        )
         try:
             # Directly delegate to model, let model decide how to handle (batching or not)
             kwargs.pop("raw_params", None)
@@ -2275,6 +2317,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 return response
             raise AttributeError(f"Model {self._model.model_spec} is not for chat.")
         finally:
+            inference_diagnostics.current_chat.reset(token)
             await self._record_non_stream_completion_metrics(response, start_time)
 
     async def _record_non_stream_completion_metrics(

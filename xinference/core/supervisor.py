@@ -53,6 +53,7 @@ from typing import (
 
 import xoscar as xo
 
+from .. import inference_diagnostics
 from ..constants import (
     XINFERENCE_CANCEL_LAUNCH_TIMEOUT,
     XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
@@ -9179,12 +9180,15 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             for replica, (_, load) in zip(replicas, snapshots)
             if type(load) is int
         }
-        if not loads:
-            return sorted(replicas, key=lambda replica: replica not in models), models
         cached, prompt_length = {}, 0
         tracker = getattr(self, "_block_tracker_mapping", {}).get(model_uid)
         model = next((model for model, _ in snapshots if model is not None), None)
-        if tracker is not None and "messages" in request and model is not None:
+        if (
+            loads
+            and tracker is not None
+            and "messages" in request
+            and model is not None
+        ):
 
             async def match():
                 config = request["config"]
@@ -9212,6 +9216,22 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             tokens = cached.get(replica + 1, 0)
             return load - 2 * tokens / max(1, prompt_length)
 
+        if inference_diagnostics.ENABLED and request.get("diagnostic_id"):
+            fields: Dict[str, Any] = {
+                "inference_id": request["diagnostic_id"],
+                "loads": loads,
+            }
+            # Missing probe data is unknown. Never tokenize or issue RPCs for tracing.
+            if prompt_length:
+                fields["resident_tokens"] = {
+                    replica: cached[replica + 1]
+                    for replica in loads
+                    if replica + 1 in cached
+                }
+                fields["probe_tokens"] = prompt_length
+            inference_diagnostics.record("routing", **fields)
+        if not loads:
+            return sorted(replicas, key=lambda replica: replica not in models), models
         return sorted(replicas, key=score), models
 
     async def _get_affinity_model(

@@ -76,6 +76,7 @@ from starlette.types import Message, Receive, Scope, Send
 from uvicorn import Config, Server
 from xoscar.utils import get_next_port
 
+from .. import inference_diagnostics
 from .._compat import ValidationError
 from ..constants import (
     XINFERENCE_ALLOWED_IPS,
@@ -6689,6 +6690,10 @@ class RESTfulAPI(CancelMixin):
         if routing_options or interactive:
             reservation_id = uuid.uuid4().hex
             routing_request: Dict[str, Any] = {"interactive": interactive}
+            if inference_diagnostics.ENABLED:
+                routing_request["diagnostic_id"] = (
+                    inference_diagnostics.chat_inference_id(request_id)
+                )
             # Reuse normalized, tenant-scoped prompt settings. Bulk prefill
             # requests with explicit priority keep their requested placement.
             if routing_options and not interactive and not kwargs.get("priority"):
