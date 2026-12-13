@@ -64,6 +64,20 @@ class _WordTokenizer:
         return " ".join(str(token) for token in tokens)
 
 
+class _PiecesTokenizer(_WordTokenizer):
+    """Decode the n-th generated token to the n-th piece, whatever its id,
+    and clean up tokenization spaces like Hugging Face tokenizers do."""
+
+    def __init__(self, pieces):
+        self._pieces = pieces
+
+    def decode(self, tokens, **kwargs):
+        text = "".join(self._pieces[: len(tokens)])
+        return (
+            text.replace(" !", "!") if kwargs["clean_up_tokenization_spaces"] else text
+        )
+
+
 def _family():
     return types.SimpleNamespace(
         model_name="test",
@@ -155,7 +169,9 @@ def _mistral_config():
     )
 
 
-def _make_model(monkeypatch, tmp_path, model_config, hybrid=False, sliding=False):
+def _make_model(
+    monkeypatch, tmp_path, model_config, hybrid=False, sliding=False, tokenizer=None
+):
     from ..core import PytorchChatModel
 
     model = PytorchChatModel("test-0", _family(), str(tmp_path), model_config)
@@ -192,7 +208,7 @@ def _make_model(monkeypatch, tmp_path, model_config, hybrid=False, sliding=False
 
         inner = LlamaForCausalLM(_llama_config()).eval()
 
-    tokenizer = _WordTokenizer()
+    tokenizer = tokenizer or _WordTokenizer()
 
     def _load(**kwargs):
         return inner, tokenizer
@@ -1243,6 +1259,60 @@ async def test_stream_does_not_send_partial_stop_string(
 
     stream = await _stream_text_and_reason(model, prompt, dict(config, stop=[stop_str]))
     assert stream == (text[: -len(stop_str)], "stop")
+    await model.stop_scheduler()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enable_chunked_prefill", [False, True])
+async def test_stream_sends_role_once_while_stop_prefix_is_held(
+    monkeypatch, tmp_path, enable_chunked_prefill
+):
+    """Holding a stop prefix from the first token on must not repeat the
+    opening role delta."""
+    torch.manual_seed(63)
+    model = _make_model(
+        monkeypatch,
+        tmp_path,
+        _config(enable_chunked_prefill=enable_chunked_prefill),
+        tokenizer=_PiecesTokenizer(["5", "2", "2", "2", "2", "2"]),
+    )
+    config = {"max_tokens": 6, "temperature": 0.0, "stream_interval": 1}
+    text, chunks = await _stream_text(model, "role prompt", dict(config, stop=["522"]))
+    roles = [
+        chunk["choices"][0]["delta"]["role"]
+        for chunk in chunks
+        if chunk["choices"] and "role" in chunk["choices"][0]["delta"]
+    ]
+    assert roles == ["assistant"]
+    assert text == ""
+    assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
+    await model.stop_scheduler()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enable_chunked_prefill", [False, True])
+async def test_stream_holds_stop_prefix_through_space_cleanup(
+    monkeypatch, tmp_path, enable_chunked_prefill
+):
+    """GPT-2 decodes "Hello world", "Hello world " and then "Hello world!":
+    cleanup drops the space before "!", so " world" must stay held until the
+    stop string " world!" completes."""
+    torch.manual_seed(63)
+    model = _make_model(
+        monkeypatch,
+        tmp_path,
+        _config(enable_chunked_prefill=enable_chunked_prefill),
+        tokenizer=_PiecesTokenizer(["Hello", " world", " ", "!", " Bye", "."]),
+    )
+    config = {"max_tokens": 6, "temperature": 0.0, "stop": [" world!"]}
+    content = (await _chat(model, "cleanup prompt", config))["choices"][0]["message"][
+        "content"
+    ]
+    assert content == "Hello"
+    stream = await _stream_text_and_reason(
+        model, "cleanup prompt", dict(config, stream_interval=1)
+    )
+    assert stream == ("Hello", "stop")
     await model.stop_scheduler()
 
 

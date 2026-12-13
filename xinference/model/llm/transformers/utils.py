@@ -177,20 +177,41 @@ def _find_stop_sequence(text: str, stop_strings: List[str]) -> Optional[str]:
     return min(matches)[1] if matches else None
 
 
-def _hold_stop_prefix(text: str, stop_strings: Union[str, List[str]]) -> str:
-    """Drop the end of streamed text that could still grow into a stop string.
+# Endings that ``clean_up_tokenization_spaces`` may still change: the space
+# before them is removed once the next characters complete " .", " n't", " 's"
+# and the other patterns it replaces.
+_CLEANUP_PENDING_ENDINGS = ("", "'", "n", "n'", "'v", "'r")
 
-    The held characters are sent with a later chunk once the next tokens show
-    they are not a stop string, or dropped with the stop string itself.
-    """
-    stops = [stop_strings] if isinstance(stop_strings, str) else stop_strings
+
+def _stop_prefix_length(text: str, stops: List[str]) -> int:
+    """Return the length of the longest end of ``text`` that starts a stop."""
     held = 0
     for stop in stops:
         for size in range(min(len(stop) - 1, len(text)), held, -1):
             if text.endswith(stop[:size]):
                 held = size
                 break
-    return text[: len(text) - held]
+    return held
+
+
+def _hold_stop_prefix(text: str, stop_strings: Union[str, List[str]]) -> str:
+    """Drop the end of streamed text that could still grow into a stop string.
+
+    The held characters are sent with a later chunk once the next tokens show
+    they are not a stop string, or dropped with the stop string itself.
+    Tokenization space cleanup can remove a space near the end when the next
+    token arrives, so that space and the text after it are held too, and stop
+    prefixes are also looked for in the text as it reads without that space.
+    """
+    stops = [stop_strings] if isinstance(stop_strings, str) else stop_strings
+    keep = len(text) - _stop_prefix_length(text, stops)
+    for start in range(max(0, len(text) - 3), len(text)):
+        if text[start] == " " and text[start + 1 :] in _CLEANUP_PENDING_ENDINGS:
+            cleaned = text[:start] + text[start + 1 :]
+            held = _stop_prefix_length(cleaned, stops)
+            keep = min(keep, start, len(cleaned) - held)
+            break
+    return text[:keep]
 
 
 class _IncrementalDecoder:
@@ -563,7 +584,8 @@ def _batch_inference_one_step_internal(
                     if output is None:
                         output = _decode_visible_tokens(r, tokenizer)
 
-                    if r.last_output_length == 0:
+                    if not r.stream_started:
+                        r.stream_started = True
                         r.completion.append(bos_flag)
 
                     # this special character is mainly for qwen

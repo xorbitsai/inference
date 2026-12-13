@@ -1364,7 +1364,8 @@ class ChunkedPrefillEngine:
                 if stop_output is not None:
                     output = stop_output
                 assert output is not None
-                if req.last_output_length == 0:
+                if not req.stream_started:
+                    req.stream_started = True
                     req.completion.append("<bos_stream>")
                 output = output.strip("\ufffd")
                 if stop_str and not req.stopped:

@@ -456,6 +456,19 @@ def test_stream_holds_back_partial_stop_strings(
     assert request.finish_reason == finish_reason
 
 
+def test_stream_opens_once_while_stop_prefix_is_held(monkeypatch):
+    # "5", "52" and "522" are all held as prefixes of the stop string, so no
+    # text is sent before it completes; the stream must still open only once.
+    request = _make_token_limit_request(4, stream=True, stop="522")
+
+    _run_step(monkeypatch, request, decode_round=5)
+
+    assert request.completion.count("<bos_stream>") == 1
+    chunks = [chunk for chunk in request.completion if isinstance(chunk, dict)]
+    assert "".join(chunk["choices"][0]["text"] for chunk in chunks) == ""
+    assert request.finish_reason == "stop"
+
+
 def _chunk(text):
     return {
         "id": "test",
