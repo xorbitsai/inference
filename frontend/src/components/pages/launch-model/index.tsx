@@ -49,6 +49,8 @@ const LaunchModel = ({ routeType, initialCustomType }: LaunchModelProps) => {
   const { hasVirtualEnvList } = useMenuAuth();
   const router = useRouter();
   const isCustomRoute = routeType === ModelType.Custom;
+  // The Decision tab lists both built-in and custom registrations.
+  const allowCloudApi = (model?: CatalogModel) => !isCustomRoute && model?.is_builtin === true;
   const launchTargetRef = useRef(peekPendingLaunchModelTarget());
   const launchTarget = launchTargetRef.current;
   const targetModelName = launchTarget?.modelName;
@@ -346,7 +348,7 @@ const LaunchModel = ({ routeType, initialCustomType }: LaunchModelProps) => {
         </div>
 
         <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
-          {!isCustomRoute && (
+          {allowCloudApi(model) && (
             <CloudModelApiLink modelType={requestType} modelName={model.model_name} />
           )}
           <Button
@@ -499,7 +501,7 @@ const LaunchModel = ({ routeType, initialCustomType }: LaunchModelProps) => {
         modelType={requestType}
         gpuAvailable={gpuAvailable}
         allowDownloadOnly={!isCustomRoute}
-        allowCloudApi={!isCustomRoute}
+        allowCloudApi={allowCloudApi(selectedModel)}
         onCacheCompleted={() => fetchModels(requestType)}
         onOpenChange={(open) => !open && setSelectedModel(undefined)}
       />

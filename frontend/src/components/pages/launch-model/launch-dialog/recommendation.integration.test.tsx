@@ -216,18 +216,19 @@ it('hides Cloud API for unsupported models and custom launches', async () => {
   assert.equal(document.querySelector('a[href*="hosted-models?"]'), null);
 });
 
-for (const [type, name, id] of [
+for (const [type, name, id, label = name] of [
   [ModelType.Embedding, 'Qwen3-Embedding-0.6B', 'qwen3-embedding-0.6b'],
   [ModelType.Embedding, 'Qwen3-Embedding-8B', 'qwen3-embedding-8b'],
   [ModelType.Image, 'DeepDoc', 'deepdoc'],
   [ModelType.Video, 'MiniMax-H3', 'minimax-h3'],
+  [ModelType.Decision, 'd3-flash', 'd3-flash', 'D3 Flash'],
 ]) {
   it(`offers the correct Cloud API in the ${name} dialog`, async () => {
     await render({ ...model, model_name: name }, type);
     const cloud = document.querySelector<HTMLAnchorElement>('a[href*="hosted-models?"]')!;
     assert.ok(cloud);
     assert.equal(new URL(cloud.href).searchParams.get('model'), id);
-    assert.match(cloud.getAttribute('aria-label')!, new RegExp(name));
+    assert.match(cloud.getAttribute('aria-label')!, new RegExp(label));
     assert.equal(cloud.target, '_blank');
     assert.equal(posts.length, 0);
     await render({ ...model, model_name: name }, type, 4, false);

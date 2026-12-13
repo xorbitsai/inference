@@ -180,6 +180,7 @@ it('maps exact hosted model releases and rejects unrelated families, variants an
     [ModelType.Embedding, 'Qwen3-Embedding-8B', 'qwen3-embedding-8b'],
     [ModelType.Image, 'DeepDoc', 'deepdoc'],
     [ModelType.Video, 'MiniMax-H3', 'minimax-h3'],
+    [ModelType.Decision, 'd3-flash', 'd3-flash'],
   ]) {
     const cloud = getCloudModelApi(type, registered)!;
     const url = new URL(cloud.href);
@@ -195,6 +196,7 @@ it('maps exact hosted model releases and rejects unrelated families, variants an
   assert.equal(getCloudModelApi(ModelType.Image, 'MiniMax-H3'), undefined);
   assert.equal(getCloudModelApi(ModelType.Embedding, 'Qwen3-Embedding-4B'), undefined);
   assert.equal(getCloudModelApi(ModelType.Image, 'MiniMax-H3-Image'), undefined);
+  assert.equal(getCloudModelApi(ModelType.LLM, 'd3-flash'), undefined);
 });
 
 for (const { type, name, id, unsupported } of [
@@ -212,6 +214,7 @@ for (const { type, name, id, unsupported } of [
   },
   { type: ModelType.Image, name: 'DeepDoc', id: 'deepdoc', unsupported: 'PaddleOCR-VL' },
   { type: ModelType.Video, name: 'MiniMax-H3', id: 'minimax-h3', unsupported: 'Wan2.2-A14B' },
+  { type: ModelType.Decision, name: 'd3-flash', id: 'd3-flash', unsupported: 'd3-edge' },
 ] as const) {
   it(`offers Cloud API for the built-in ${name} and hides it for custom registrations`, async () => {
     catalog = [name, unsupported].map((model_name) => ({ model_name, is_builtin: true }));
@@ -232,7 +235,11 @@ for (const { type, name, id, unsupported } of [
     catalog = [{ model_name: name, is_builtin: false }];
     await act(async () =>
       root.render(
-        <LaunchModel key="custom" routeType={ModelType.Custom} initialCustomType={type} />
+        <LaunchModel
+          key="custom"
+          routeType={type === ModelType.Decision ? ModelType.Decision : ModelType.Custom}
+          initialCustomType={type}
+        />
       )
     );
     assert.equal(host.querySelector('a[href*="hosted-models?"]'), null);
