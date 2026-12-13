@@ -1463,11 +1463,7 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
                         results.append(parsed_chunk)
 
         if req.stopped and req.include_usage:
-            usage_chunk = req.completion[-1]
-            if parse_tools:
-                results.append(self._get_usage_chat_completion_chunk(usage_chunk))
-            else:
-                results.append(self._get_final_chat_completion_chunk(usage_chunk))
+            results.append(self._get_usage_chat_completion_chunk(req.completion[-1]))
         req.completion = results
 
     def handle_batch_inference_results(self, req_list: List[InferenceRequest]):
