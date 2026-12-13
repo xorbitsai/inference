@@ -531,10 +531,12 @@ def main():
         rendered_index = env.get_template('image_index.rst.jinja').render(models=sorted_models)
         file.write(rendered_index)
 
+    from xinference.model.audio import iter_audio_engine_specs
+
     models = load_model_catalog('../../xinference/model/audio/models')
 
     models_by_name = {}
-    for model in models:
+    for model in iter_audio_engine_specs(models):
         model_name = model['model_name']
         rendered_model = models_by_name.setdefault(
             model_name, {**model, 'engine_specs': []}
@@ -571,7 +573,7 @@ def main():
                 '^^^^^^^^^^^^^^^^^\n\n'
                 + '\n'.join(f"* ``{engine}``" for engine in engines)
                 + '\n\nAvailable quantizations by engine\n'
-                '^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\n'
+                '^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\n'
                 + '\n'.join(
                     f"* ``{engine}``: " + ', '.join(
                         f"``{spec['quantization'] or 'none'}``"

@@ -58,7 +58,7 @@ const FISH_SPEECH_RESPONSE_FORMAT_OPTIONS = ['mp3', 'wav', 'pcm'].map((value) =>
   value,
 }));
 
-const MUSIC_RESPONSE_FORMAT_OPTIONS = ['mp3', 'wav', 'flac', 'ogg'].map((value) => ({
+const ACE_MUSIC_RESPONSE_FORMAT_OPTIONS = ['mp3', 'wav', 'flac', 'pcm'].map((value) => ({
   label: value.toUpperCase(),
   value,
 }));
@@ -1003,10 +1003,8 @@ export function SpeechPanel({ form, model }: CapabilityFormProps) {
   const { t } = useI18n();
   const isMusicGeneration = model.model_ability.includes(ModelAbility.Text2music);
   const format = useWatch('response_format', form);
-  const { acceptsLanguage, canStream, isZonos3, offerPcm, responseFormat } = getSpeechOptions(
-    model,
-    format
-  );
+  const { acceptsLanguage, canStream, isAceMusic, isZonos3, offerPcm, responseFormat } =
+    getSpeechOptions(model, format);
   const stream = useWatch('stream', form);
   useEffect(() => {
     if (format === 'pcm' && responseFormat !== 'pcm') {
@@ -1043,6 +1041,18 @@ export function SpeechPanel({ form, model }: CapabilityFormProps) {
     isIndexTTSEmotionModel(model.model_family, model.model_name) &&
     model.model_ability.includes(ModelAbility.Text2audioEmotionControl);
   const emotionVectorEnabled = Boolean(useWatch('use_emo_vector', form));
+  const streamControl = canStream && (
+    <FormField
+      name="stream"
+      label={t('runningModels.detail.streaming')}
+      valuePropName="checked"
+      layout="horizontal"
+      className={isAceMusic ? 'flex h-9 items-center self-end' : 'flex h-full items-center'}
+      tooltip={t('runningModels.detail.streamingTooltip')}
+    >
+      <Switch />
+    </FormField>
+  );
 
   return (
     <>
@@ -1051,11 +1061,13 @@ export function SpeechPanel({ form, model }: CapabilityFormProps) {
         label={
           isMusicGeneration ? t('runningModels.detail.lyrics') : t('runningModels.detail.textInput')
         }
-        rules={[{ required: true }]}
+        rules={[{ required: !isAceMusic }]}
       >
         <Textarea
           className="min-h-32"
-          placeholder={t('runningModels.detail.speechTextPlaceholder')}
+          placeholder={
+            isAceMusic ? '[Instrumental]' : t('runningModels.detail.speechTextPlaceholder')
+          }
         />
       </FormField>
       {!isMusicGeneration && (
@@ -1076,18 +1088,7 @@ export function SpeechPanel({ form, model }: CapabilityFormProps) {
               <Input type="number" min={0.5} max={2} step={0.1} />
             </FormField>
           )}
-          {canStream && (
-            <FormField
-              name="stream"
-              label={t('runningModels.detail.streaming')}
-              valuePropName="checked"
-              layout="horizontal"
-              className="flex h-full items-center"
-              tooltip={t('runningModels.detail.streamingTooltip')}
-            >
-              <Switch />
-            </FormField>
-          )}
+          {streamControl}
           {acceptsLanguage && supportedLanguages.length > 0 && (
             <FormField name="language" label={t('runningModels.detail.language')}>
               <Select options={languageOptions} placeholder={t('runningModels.detail.optional')} />
@@ -1103,7 +1104,10 @@ export function SpeechPanel({ form, model }: CapabilityFormProps) {
             label={t('runningModels.detail.durationSeconds')}
             normalize={normalizeNumberInput}
           >
-            <Input type="number" />
+            <Input
+              type="number"
+              placeholder={isAceMusic ? t('runningModels.detail.optional') : undefined}
+            />
           </FormField>
         ) : (
           <FormField name="response_format" label={t('runningModels.detail.outputFormat')}>
@@ -1112,9 +1116,17 @@ export function SpeechPanel({ form, model }: CapabilityFormProps) {
         )}
       </div>
       {isMusicGeneration && (
-        <FormField name="response_format" label={t('runningModels.detail.outputFormat')}>
-          <Select options={MUSIC_RESPONSE_FORMAT_OPTIONS} allowClear={false} />
-        </FormField>
+        <div className={isAceMusic ? 'grid grid-cols-2 gap-3' : undefined}>
+          <FormField name="response_format" label={t('runningModels.detail.outputFormat')}>
+            <Select
+              options={
+                isAceMusic ? ACE_MUSIC_RESPONSE_FORMAT_OPTIONS : SPEECH_RESPONSE_FORMAT_OPTIONS
+              }
+              allowClear={false}
+            />
+          </FormField>
+          {streamControl}
+        </div>
       )}
       {showPromptSpeech && (
         <FormField name="prompt_speech">
@@ -1133,6 +1145,19 @@ export function SpeechPanel({ form, model }: CapabilityFormProps) {
       {showInstruct && (
         <FormField name="instruct" label={instructLabel} rules={[{ required: isMusicGeneration }]}>
           <Textarea placeholder={instructPlaceholder} />
+        </FormField>
+      )}
+      {isAceMusic && (
+        <FormField
+          name="model_kwargs"
+          label={t('runningModels.detail.advancedModelKwargs')}
+          rules={[jsonObjectRule(t('runningModels.detail.jsonObjectValidation'))]}
+        >
+          <Textarea
+            className="font-mono text-xs"
+            placeholder='{"bpm": 120, "abc": true}'
+            spellCheck={false}
+          />
         </FormField>
       )}
       {supportsEmotionVector && (

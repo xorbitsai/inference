@@ -113,8 +113,9 @@ export function canPlayPcmStream(): boolean {
   );
 }
 
-export function pcmAudioToWav(pcm: Blob, sampleRate: number): Blob {
-  if (pcm.size % PCM_BYTES_PER_SAMPLE) throw new Error('Incomplete PCM audio sample.');
+export function pcmAudioToWav(pcm: Blob, sampleRate: number, channels = 1): Blob {
+  const bytesPerFrame = channels * PCM_BYTES_PER_SAMPLE;
+  if (pcm.size % bytesPerFrame) throw new Error('Incomplete PCM audio sample.');
 
   const header = new DataView(new ArrayBuffer(44));
   header.setUint32(0, 0x52494646); // RIFF
@@ -123,10 +124,10 @@ export function pcmAudioToWav(pcm: Blob, sampleRate: number): Blob {
   header.setUint32(12, 0x666d7420); // fmt chunk
   header.setUint32(16, 16, true);
   header.setUint16(20, 1, true); // Linear PCM
-  header.setUint16(22, 1, true); // Mono
+  header.setUint16(22, channels, true);
   header.setUint32(24, sampleRate, true);
-  header.setUint32(28, sampleRate * PCM_BYTES_PER_SAMPLE, true);
-  header.setUint16(32, PCM_BYTES_PER_SAMPLE, true);
+  header.setUint32(28, sampleRate * bytesPerFrame, true);
+  header.setUint16(32, bytesPerFrame, true);
   header.setUint16(34, 16, true);
   header.setUint32(36, 0x64617461); // data
   header.setUint32(40, pcm.size, true);
@@ -135,18 +136,18 @@ export function pcmAudioToWav(pcm: Blob, sampleRate: number): Blob {
 
 class PcmAudioPlayback {
   private readonly destination: MediaStreamAudioDestinationNode;
-  private pendingByte?: number;
+  private pendingBytes = new Uint8Array(0);
   private nextTime = 0;
   private lastSource?: AudioBufferSourceNode;
   private onFinished?: () => void;
 
   constructor(
     private readonly context: AudioContext,
-    private readonly sampleRate: number
+    private readonly sampleRate: number,
+    private readonly channels: number
   ) {
     this.destination = context.createMediaStreamDestination();
-    // Web Audio defaults to stereo, including when the supplied PCM is mono.
-    this.destination.channelCount = 1;
+    this.destination.channelCount = channels;
   }
 
   get stream() {
@@ -155,22 +156,27 @@ class PcmAudioPlayback {
 
   append(chunk: Uint8Array<ArrayBuffer>) {
     let bytes = chunk;
-    if (this.pendingByte !== undefined) {
-      bytes = new Uint8Array(chunk.byteLength + 1);
-      bytes[0] = this.pendingByte;
-      bytes.set(chunk, 1);
+    if (this.pendingBytes.length) {
+      bytes = new Uint8Array(this.pendingBytes.length + chunk.length);
+      bytes.set(this.pendingBytes);
+      bytes.set(chunk, this.pendingBytes.length);
     }
 
-    const sampleCount = Math.floor(bytes.byteLength / PCM_BYTES_PER_SAMPLE);
-    const audioByteLength = sampleCount * PCM_BYTES_PER_SAMPLE;
-    this.pendingByte = bytes[audioByteLength];
-    if (!sampleCount) return;
+    // Network boundaries can split a sample or an interleaved stereo frame.
+    const bytesPerFrame = this.channels * PCM_BYTES_PER_SAMPLE;
+    const frames = Math.floor(bytes.byteLength / bytesPerFrame);
+    const audioByteLength = frames * bytesPerFrame;
+    this.pendingBytes = bytes.slice(audioByteLength);
+    if (!frames) return;
 
     const view = new DataView(bytes.buffer, bytes.byteOffset, audioByteLength);
-    const buffer = this.context.createBuffer(1, sampleCount, this.sampleRate);
-    const channel = buffer.getChannelData(0);
-    for (let index = 0; index < sampleCount; index++) {
-      channel[index] = view.getInt16(index * PCM_BYTES_PER_SAMPLE, true) / 32768;
+    const buffer = this.context.createBuffer(this.channels, frames, this.sampleRate);
+    for (let channel = 0; channel < this.channels; channel++) {
+      const data = buffer.getChannelData(channel);
+      for (let frame = 0; frame < frames; frame++) {
+        const offset = frame * bytesPerFrame + channel * PCM_BYTES_PER_SAMPLE;
+        data[frame] = view.getInt16(offset, true) / 32768;
+      }
     }
 
     const source = this.context.createBufferSource();
@@ -215,7 +221,8 @@ export class AudioStreamSession {
 
   constructor(
     responseFormat: string,
-    private readonly pcmSampleRate?: number
+    private readonly pcmSampleRate?: number,
+    private readonly pcmChannels = 1
   ) {
     this.mimeType = audioMimeType(responseFormat);
     this.mediaSourceMimeType = findMediaSourceMimeType(responseFormat);
@@ -224,7 +231,7 @@ export class AudioStreamSession {
       let context: AudioContext | undefined;
       try {
         context = new window.AudioContext();
-        this.pcmPlayback = new PcmAudioPlayback(context, pcmSampleRate);
+        this.pcmPlayback = new PcmAudioPlayback(context, pcmSampleRate, pcmChannels);
         void context.resume().catch(() => this.disablePcmPlayback());
       } catch {
         void context?.close().catch(() => undefined);
@@ -349,7 +356,7 @@ export class AudioStreamSession {
       const audio = new Blob(chunks, { type: this.mimeType });
       if (!this.pcmSampleRate) return audio;
 
-      const wav = pcmAudioToWav(audio, this.pcmSampleRate);
+      const wav = pcmAudioToWav(audio, this.pcmSampleRate, this.pcmChannels);
       this.pcmPlayback?.finish(() => this.disablePcmPlayback());
       return wav;
     } finally {

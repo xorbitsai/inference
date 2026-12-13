@@ -2714,7 +2714,9 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         **kwargs,
     ):
         self._require_ready()
-        kwargs.pop("request_id", None)
+        request_id = kwargs.pop("request_id", None)
+        if request_id and getattr(self._model, "realtime_native_async", False):
+            kwargs["_priority_request_id"] = request_id
         if hasattr(self._model, "speech"):
             from ..model.utils import resolve_media_seed
 

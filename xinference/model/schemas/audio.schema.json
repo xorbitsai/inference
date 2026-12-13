@@ -187,10 +187,39 @@
         }
       },
       "else": {
-        "properties": {
-          "model_src": {
-            "additionalProperties": {
-              "$ref": "#/$defs/source"
+        "if": {
+          "properties": {
+            "model_family": {
+              "const": "ace_music_v1_flash"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "quantization": false,
+            "cache_name": false,
+            "model_src": {
+              "additionalProperties": {
+                "$ref": "common.schema.json#/$defs/source",
+                "properties": {
+                  "quantizations": {
+                    "$ref": "common.schema.json#/$defs/quantizations"
+                  }
+                },
+                "required": [
+                  "quantizations"
+                ],
+                "unevaluatedProperties": false
+              }
+            }
+          }
+        },
+        "else": {
+          "properties": {
+            "model_src": {
+              "additionalProperties": {
+                "$ref": "#/$defs/source"
+              }
             }
           }
         }

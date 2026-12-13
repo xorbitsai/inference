@@ -866,6 +866,44 @@ it('shows the full reason when a Decision engine is unavailable', async () => {
   assert.equal(option.querySelector('.whitespace-normal')?.textContent, reason);
 });
 
+it('defaults ACE-Music to PyTorch and removes vLLM-only quantizations when cleared', async () => {
+  const get = request.get;
+  const name = 'ACE-Music-V1-Flash';
+  const engines = { PyTorch: ['bf16'], vLLM: ['bf16', 'fp8', 'int8', 'int4', 'mxfp8'] };
+  request.get = (async (url: string) => {
+    if (url === `/v1/engines/audio/${name}`) {
+      return Object.fromEntries(
+        Object.entries(engines).map(([engine, quantizations]) => [
+          engine,
+          [{ model_format: 'pytorch', quantizations }],
+        ])
+      );
+    }
+    return get(url);
+  }) as typeof request.get;
+  const modelSpecs = Object.entries(engines).flatMap(([model_engine, options]) =>
+    options.map((quantization) => ({
+      model_engine,
+      quantization,
+      model_uri: '',
+      model_format: 'pytorch',
+      model_size_in_billions: '',
+    }))
+  );
+  await renderDialog(
+    { ...model, model_name: name, abilities: ['text2music'], modelSpecs },
+    'en',
+    ModelType.Audio
+  );
+  assert.equal(form.getFieldValue('model_engine'), 'PyTorch');
+  assert.equal(form.getFieldValue('quantization'), 'bf16');
+  await act(async () => form.setFieldsValue({ model_engine: 'vLLM', quantization: 'fp8' }));
+  assert.equal(form.getFieldValue('quantization'), 'fp8');
+  await act(async () => form.setFieldValue('model_engine', undefined));
+  assert.equal(form.getFieldValue('model_engine'), 'PyTorch');
+  assert.equal(form.getFieldValue('quantization'), 'bf16');
+});
+
 it('launches a Decision checkpoint with the selected quantization', async () => {
   const get = request.get;
   const post = request.post;

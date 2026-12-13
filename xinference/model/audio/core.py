@@ -20,6 +20,8 @@ from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Type, Unio
 from ...utils import get_model_python_version
 from ..core import CacheableModelSpec, VirtualEnvSettings
 from ..utils import ModelInstanceInfoMixin
+from .ace_music_cache import FAMILY as ACE_MUSIC_FAMILY
+from .ace_music_cache import AceMusicCacheManager
 
 if TYPE_CHECKING:
     from ..cache_manager import CacheManager
@@ -131,6 +133,8 @@ def get_audio_cache_manager(model_family: AudioModelFamilyV2) -> CacheManager:
     from ..cache_manager import CacheManager
     from .confucius4_r2t2_cache import GGUF_MODEL, R2T2GGUFCacheManager
 
+    if model_family.model_family == ACE_MUSIC_FAMILY:
+        return AceMusicCacheManager(model_family)
     if model_family.model_name == GGUF_MODEL:
         return R2T2GGUFCacheManager(model_family)
     return CacheManager(model_family)
@@ -209,6 +213,15 @@ def match_audio(
             ]
             if engine_families:
                 model_families = engine_families
+            elif model_families[0].model_family == ACE_MUSIC_FAMILY:
+                raise ValueError(
+                    f"{model_name} cannot be run on engine {model_engine}."
+                )
+        if (
+            model_families[0].model_family == ACE_MUSIC_FAMILY
+            and (quantization or "none").lower() == "none"
+        ):
+            quantization = "bf16"
         # GGUF defaults to the first quantization listed by the selected hub.
         if quantization is not None or any(
             family.quantization is not None and family.model_format != "ggufv2"
@@ -536,7 +549,28 @@ def create_audio_model_instance(
                 model_spec.is_builtin = False
             TransformersZonos3MiniModel.check_model_trust(model_spec)
 
-    if model_spec.model_name == GGUF_MODEL:
+    if model_spec.model_family == ACE_MUSIC_FAMILY:
+        from .ace_music import _flag
+
+        if audio_cls is None:
+            raise ValueError(f"Unsupported ACE-Music engine: {model_engine}")
+        if not cache_only:
+            host = audio_cls.check_host()
+            if isinstance(host, tuple):
+                raise ValueError(host[1])
+            version = get_model_python_version(
+                model_python_executable, model_name=model_spec.model_name
+            )
+            if version < (3, 12):
+                raise ValueError(
+                    "ACE-Music-V1-Flash requires Python 3.12 or newer "
+                    f"(found {version[0]}.{version[1]})."
+                )
+        kwargs["use_drafter"] = _flag("use_drafter", kwargs.get("use_drafter", False))
+        model_path = AceMusicCacheManager(model_spec).cache(
+            model_path, use_drafter=kwargs["use_drafter"]
+        )
+    elif model_spec.model_name == GGUF_MODEL:
         model_path = R2T2GGUFCacheManager(model_spec).cache(model_path, kwargs)
     elif model_path is None:
         model_path = get_audio_cache_manager(model_spec).cache()
