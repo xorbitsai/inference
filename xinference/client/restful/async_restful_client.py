@@ -1413,12 +1413,16 @@ class AsyncRESTfulAudioModelHandle(AsyncRESTfulModelHandle):
             # fails every later read with "Connection closed".
             async def stream_content():
                 try:
+                    # Enter the cleanup scope without reading any audio.
+                    yield None
                     async for chunk in response.content.iter_chunked(1024):
                         yield chunk
                 finally:
                     await _release_response(response)
 
-            return stream_content()
+            chunks = stream_content()
+            await anext(chunks)
+            return chunks
 
         # Read content before releasing connection
         content = await response.read()

@@ -64,12 +64,17 @@ def _get_error_string(response: requests.Response) -> str:
     return "Unknown error"
 
 
-def _streaming_response(response: requests.Response) -> Iterator[Any]:
+def _streaming_response(
+    response: requests.Response, *, chunk_size: Optional[int] = None
+) -> Iterator[Any]:
     def iterate():
         try:
             # Enter the cleanup scope before returning an unconsumed stream.
             yield None
-            yield from streaming_response_iterator(response.iter_lines())
+            if chunk_size is None:
+                yield from streaming_response_iterator(response.iter_lines())
+            else:
+                yield from response.iter_content(chunk_size=chunk_size)
         finally:
             response.close()
 
@@ -1272,7 +1277,7 @@ class RESTfulAudioModelHandle(RESTfulModelHandle):
             )
 
         if stream:
-            return response.iter_content(chunk_size=1024)
+            return _streaming_response(response, chunk_size=1024)
 
         return response.content
 

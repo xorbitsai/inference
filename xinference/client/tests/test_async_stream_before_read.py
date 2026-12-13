@@ -21,6 +21,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 from ..restful.async_restful_client import (
+    AsyncRESTfulAudioModelHandle,
     AsyncRESTfulChatModelHandle,
     AsyncRESTfulGenerateModelHandle,
 )
@@ -71,7 +72,12 @@ async def test_async_stream_releases_response_once(handle_type, finish):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "handle_type", [AsyncRESTfulGenerateModelHandle, AsyncRESTfulChatModelHandle]
+    "handle_type",
+    [
+        AsyncRESTfulGenerateModelHandle,
+        AsyncRESTfulChatModelHandle,
+        AsyncRESTfulAudioModelHandle,
+    ],
 )
 async def test_close_before_read_releases_async_connection(handle_type):
     finish = asyncio.Event()
@@ -105,7 +111,9 @@ async def test_close_before_read_releases_async_connection(handle_type):
             connector=aiohttp.TCPConnector(limit=1), trace_configs=[trace]
         )
         try:
-            if handle_type is AsyncRESTfulChatModelHandle:
+            if handle_type is AsyncRESTfulAudioModelHandle:
+                stream = await handle.speech("hello", stream=True)
+            elif handle_type is AsyncRESTfulChatModelHandle:
                 stream = await handle.chat(
                     [{"role": "user", "content": "hello"}],
                     generate_config={"stream": True},
