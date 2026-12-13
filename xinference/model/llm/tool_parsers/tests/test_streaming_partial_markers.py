@@ -1,4 +1,5 @@
 # CI: linux
+import asyncio
 import gc
 import json
 import tracemalloc
@@ -12,6 +13,8 @@ from ..deepseek_v3_1_tool_parser import DeepseekV3_1ToolParser
 from ..deepseek_v3_2_tool_parser import DeepseekV3_2ToolParser
 from ..deepseek_v4_tool_parser import DeepseekV4ToolParser
 from ..glm5_tool_parser import Glm5ToolParser
+from ..kimi_k3_tool_parser import KimiK3ToolParser
+from ..minicpm5_tool_parser import MiniCPM5ToolParser
 from ..seed_oss_tool_parser import SeedOssToolParser
 
 # Plain text that keeps ending a chunk on "<" or on a longer prefix of a tool
@@ -1404,3 +1407,56 @@ def test_a_slice_scan_does_not_leave_progress_for_the_next_invoke():
         arguments = [json.loads(args) for _, args in calls if args.strip()]
         assert len(arguments) == 2
         assert arguments[1] == {"location": second}, (size, arguments)
+
+
+@pytest.mark.parametrize(
+    "parser_cls,text",
+    [
+        (Glm5ToolParser, "Use <"),
+        (Glm5ToolParser, "Use <tool"),
+        (MiniCPM5ToolParser, "Use <"),
+        (MiniCPM5ToolParser, "Use <func"),
+        (KimiK3ToolParser, "Use <"),
+        (KimiK3ToolParser, "Use <|open|>tools"),
+    ],
+)
+@pytest.mark.parametrize("same_chunk", [False, True])
+def test_text_ending_in_a_partial_start_tag_reaches_the_chat_stream(
+    parser_cls, text, same_chunk
+):
+    # Text that ends like the start of a tool call is held back while more
+    # may follow, and must be released when the stream ends.
+    model = ChatModelMixin()
+    model.tool_parser = parser_cls()
+    model.reasoning_parser = None
+    model.model_family = None
+    model.model_uid = "test-model"
+
+    def completion(delta, finish_reason):
+        return {
+            "id": "test",
+            "object": "text_completion",
+            "created": 0,
+            "model": "test-model",
+            "choices": [{"index": 0, "text": delta, "finish_reason": finish_reason}],
+        }
+
+    async def chunks():
+        if same_chunk:
+            yield completion(text, "stop")
+        else:
+            yield completion(text, None)
+            yield completion("", "stop")
+
+    async def collect():
+        return [c async for c in model._async_to_tool_completion_chunks(chunks())]
+
+    choices = [c["choices"][0] for c in asyncio.run(collect())]
+    content = "".join(c["delta"].get("content") or "" for c in choices)
+    calls = [call for c in choices for call in c["delta"].get("tool_calls") or []]
+
+    assert content == text
+    assert calls == []
+    assert choices[-1]["finish_reason"] == "stop"
+    # The non-streaming path reports the same text.
+    assert parser_cls().extract_tool_calls(text) == [(text, None, None)]

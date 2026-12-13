@@ -187,6 +187,14 @@ class Glm5ToolParser(ToolParser):
             return events[0] if len(events) == 1 else events
         return (str(current_text), None, None)
 
+    def flush_streaming_content(self, text: str) -> Optional[str]:
+        # Streaming holds back an ending that may start the tool call tag.
+        # When the stream ends there, it was plain text.
+        settled = self._settled_length(text)
+        if text.startswith(self.tool_call_start_token, settled):
+            return None
+        return text[settled:] or None
+
     def _settled_length(self, text: str) -> int:
         """Return the length of the prefix of ``text`` that holds no unclosed
         tool call block and no trailing piece of a start tag."""
