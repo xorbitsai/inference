@@ -607,6 +607,9 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         ]
         self._handoff_backoff = 1
         self._anchor_group = 0
+        # Groups a claimed handoff restores, by request. vLLM asks again once
+        # the async receive finishes, after the load left _requests_need_load.
+        self._grouped_loaded_groups: Dict[str, Tuple[int, ...]] = {}
         if not self._grouped_direct:
             return
         transfer = getattr(kv_cache_config, "transfer_group_ids", None)
@@ -724,15 +727,12 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
 
     def get_loaded_kv_cache_group_ids(self, request: "Request") -> tuple[int, ...]:
         if getattr(self, "_grouped_direct", False):
-            load = self._requests_need_load.get(request.request_id)
-            if (
-                load is not None
-                and load.remote_blocks_by_group
-                and not load.lease.startswith("history:")
-            ):
+            loaded = self._grouped_loaded_groups.get(request.request_id)
+            if loaded is not None:
                 # The request's own blocks of every transferred group: vLLM
-                # must neither zero them nor replay the sliding window.
-                return tuple(sorted(self._transfer_groups))
+                # must neither zero them nor replay the sliding window, at
+                # allocation and again when the async receive finishes.
+                return loaded
         hook = getattr(super(), "get_loaded_kv_cache_group_ids", None)
         if hook is not None:
             return hook(request)
@@ -807,7 +807,11 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 self._release_direct_quietly(rank, ticket)
             params["do_remote_prefill"] = False
             self._requests_need_load.pop(request.request_id, None)
+            self._grouped_loaded_groups.pop(request.request_id, None)
             return 0, False
+        self._grouped_loaded_groups[request.request_id] = tuple(
+            sorted(self._transfer_groups)
+        )
         self._requests_need_load[request.request_id] = XavierLoadRequest(
             request.request_id,
             {rank: {}},
@@ -1936,6 +1940,9 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             if not hasattr(self, "_request_mm_keys"):
                 self._request_mm_keys = {}
             self._request_mm_keys[request.request_id] = mm_keys
+        if num_external_tokens <= 0:
+            # vLLM took no external tokens: nothing is loaded.
+            getattr(self, "_grouped_loaded_groups", {}).pop(request.request_id, None)
         if not self._is_consumer or num_external_tokens <= 0:
             return
 
@@ -2206,6 +2213,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             params = getattr(request, "kv_transfer_params", None) or {}
             if self._is_producer and params.get("do_remote_decode"):
                 return self._finish_grouped_direct(request, block_ids)
+            self._grouped_loaded_groups.pop(request.request_id, None)
             anchor = self._anchor_group
             return self.request_finished(
                 request, block_ids[anchor] if anchor < len(block_ids) else []
@@ -4395,6 +4403,10 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 torch.cuda.synchronize()
                 budget = 0 if self._has_recurrent_cache else self._gpu_budget
                 direct = self._direct_handoff or self._shared_recurrent_prefix
+                if direct and getattr(self, "_grouped_direct", False):
+                    # Grouped handoff maps the shared 64 MiB slab and views;
+                    # single-group P/D keeps its slab sizes across upgrades.
+                    direct = "grouped"
                 if self._snapshot_shards > 1:
                     from ...xavier.backends.torch.parallel_gpu import GPUShardRef
 

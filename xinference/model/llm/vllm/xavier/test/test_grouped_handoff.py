@@ -153,7 +153,14 @@ def handoff(**changes):
     return value
 
 
-def test_decode_maps_each_group_by_position(grouped):
+def test_decode_maps_each_group_by_position(grouped, monkeypatch):
+    # vLLM's default reports only prefix-cacheable groups as loaded.
+    monkeypatch.setattr(
+        type(grouped).__mro__[1],
+        "get_loaded_kv_cache_group_ids",
+        lambda self, request: (1,),
+        raising=False,
+    )
     grouped._is_producer = False
     claim = AsyncMock(return_value=True)
     grouped._get_transfer_ref = AsyncMock(
@@ -182,6 +189,37 @@ def test_decode_maps_each_group_by_position(grouped):
         2: {0: {7: 14}},
     }
     assert request.kv_transfer_params["do_remote_prefill"] is False
+
+    # The load leaves _requests_need_load for the worker, but vLLM asks again
+    # when the async receive finishes: the window must not be replayed.
+    meta = SimpleNamespace(load_requests=[])
+    grouped._build_load_meta(
+        SimpleNamespace(
+            scheduled_new_reqs=[],
+            scheduled_cached_reqs=SimpleNamespace(req_ids=["d"]),
+        ),
+        meta,
+    )
+    assert [load.request_id for load in meta.load_requests] == ["d"]
+    assert "d" not in grouped._requests_need_load
+    assert grouped.get_loaded_kv_cache_group_ids(request) == (0, 1, 2)
+    grouped.request_finished_all_groups(request, ([0, 12, 13], [10, 11], [14]))
+    assert "d" not in grouped._grouped_loaded_groups
+
+
+def test_decode_without_external_tokens_reports_no_loaded_window(grouped):
+    grouped._is_producer = False
+    grouped._get_transfer_ref = AsyncMock(
+        return_value=SimpleNamespace(
+            claim_remote_direct_gpu_v1=AsyncMock(return_value=True)
+        )
+    )
+    request = decode_request(handoff())
+    assert grouped.get_num_new_matched_tokens(request, 32) == (7, True)
+    grouped.update_state_after_alloc(
+        request, SimpleNamespace(get_block_ids=lambda: (), blocks=()), 0
+    )
+    assert "d" not in grouped._grouped_loaded_groups
 
 
 @pytest.mark.parametrize(
@@ -212,6 +250,7 @@ def test_incompatible_grouped_handoff_recomputes_before_claim(
     assert grouped.get_num_new_matched_tokens(request, local_hit) == (0, False)
     assert request.kv_transfer_params["do_remote_prefill"] is False
     assert "d" not in grouped._requests_need_load
+    assert "d" not in grouped._grouped_loaded_groups
     claim.assert_not_awaited()
 
 

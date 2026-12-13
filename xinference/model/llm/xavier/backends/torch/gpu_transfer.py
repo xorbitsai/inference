@@ -524,13 +524,14 @@ class GPUTransferMixin:
         caches = {
             name: rebuild_cuda_tensor(*desc) for name, desc in descriptors.items()
         }
-        if direct_handoff:
+        if direct_handoff == "grouped":
             from .direct_handoff import DirectGPUTransfer
 
             # As the SGLang and cross-engine P/D actors do: one slab carries a
             # typical prompt's KV for this rank, so a handoff needs few copies.
             # Persistent prefix views keep small transfers from padding to the
-            # slab without registering new buffers.
+            # slab without registering new buffers. Only grouped handoff uses
+            # them; both of its roles size the slab alike.
             page = max(
                 cache[0].numel() * cache.element_size() for cache in caches.values()
             )
@@ -538,6 +539,12 @@ class GPUTransferMixin:
                 self, caches, budget, slab_bytes=max(DIRECT_SLAB_BYTES, page)
             )
             runtime.add_slab_views(DIRECT_SLAB_VIEWS)
+        elif direct_handoff:
+            from .direct_handoff import DirectGPUTransfer
+
+            # Single-group P/D keeps its slab sizes, so peers of different
+            # releases agree on them during a staggered upgrade.
+            runtime = DirectGPUTransfer(self, caches, budget)
         else:
             runtime = GPUTransfer(self, caches, budget)
         self._gpu_transfer = runtime

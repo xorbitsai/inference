@@ -802,6 +802,7 @@ jobs:
             xinference/model/llm/vllm/xavier/test/test_cache_salt.py
             xinference/model/llm/vllm/xavier/test/test_legacy_cache_salt.py
             xinference/model/llm/vllm/xavier/test/test_direct_handoff.py
+            xinference/model/llm/vllm/xavier/test/test_grouped_handoff.py
             xinference/model/llm/vllm/xavier/test/test_direct_history.py
             xinference/model/llm/vllm/xavier/test/test_tiered_snapshot.py
             xinference/model/llm/vllm/xavier/test/test_request_transfer.py
