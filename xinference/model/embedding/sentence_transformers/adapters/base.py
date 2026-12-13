@@ -29,8 +29,8 @@ import torch
 
 from .....core.exceptions import InvalidModelRequestError
 from ....utils import allow_trust_remote_code, check_dependency_available
-from ...core import EmbeddingSpecV1
-from ...multimodal import EmbeddingInput
+from ...core import _EMBEDDING_TRUNCATE_CHAR_PER_TOKEN, EmbeddingSpecV1
+from ...multimodal import EmbeddingInput, truncate_embedding_message_text
 
 if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
@@ -206,6 +206,82 @@ class SentenceTransformerAdapter:
         if isinstance(sentences, str):
             embeddings = [embeddings]
         return embeddings, total_tokens, token_counts
+
+
+class StructuredInputAdapter(SentenceTransformerAdapter):
+    """Sentence Transformers adapters that accept structured chat inputs."""
+
+    def _empty_input_placeholder(self, sample: Dict[str, Any]) -> str:
+        return ""
+
+    def truncate_value(
+        self, value: Any, n_tokens: int, fallback: Callable[[Any, int], Any]
+    ) -> Any:
+        if not isinstance(value, dict) or not {"content", "messages"}.intersection(
+            value
+        ):
+            return fallback(value, n_tokens)
+
+        tokenizer: Any = self.engine._tokenizer
+        chars_per_token = _EMBEDDING_TRUNCATE_CHAR_PER_TOKEN
+        chars_left = n_tokens * chars_per_token
+        placeholder = self._empty_input_placeholder(value) if n_tokens == 0 else ""
+
+        def tokenize(text: str) -> Any:
+            return tokenizer(
+                text,
+                add_special_tokens=False,
+                truncation=True,
+                max_length=chars_left // chars_per_token + 1,
+            )
+
+        def truncate_text(text: str) -> str:
+            nonlocal chars_left, placeholder
+            if not chars_left:
+                if text and placeholder:
+                    text, placeholder = placeholder, ""
+                    return text
+                return ""
+            if tokenizer is not None:
+                try:
+                    remaining = chars_left // chars_per_token
+                    encoded = tokenize(text)
+                    count = len(encoded.input_ids)
+                    if count <= remaining:
+                        chars_left -= count * chars_per_token
+                        return text
+
+                    left = getattr(tokenizer, "truncation_side", "right") == "left"
+                    source = text
+                    if remaining and getattr(encoded, "is_fast", False):
+                        edge = count - remaining if left else remaining - 1
+                        span = encoded.token_to_chars(edge)
+                        if span is not None:
+                            source = text[span.start :] if left else text[: span.end]
+
+                    # A token boundary may split a character. Keep verified source text.
+                    low, high = 0, len(source)
+                    size = high
+                    while low < high:
+                        part = source[len(source) - size :] if left else source[:size]
+                        if len(tokenize(part).input_ids) <= remaining:
+                            low = size
+                        else:
+                            high = size - 1
+                        size = (low + high + 1) // 2
+                    chars_left = 0
+                    return source[len(source) - low :] if left else source[:low]
+                except Exception:
+                    logger.debug(
+                        "Cannot truncate structured text with the tokenizer",
+                        exc_info=True,
+                    )
+
+            text = text[:chars_left]
+            chars_left -= len(text)
+            return text
+
+        return truncate_embedding_message_text(value, truncate_text)
 
 
 def version_error(

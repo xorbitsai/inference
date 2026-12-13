@@ -21,9 +21,22 @@ input length before encoding, using a mock tokenizer so these tests
 require no GPU, no model download, and no network.
 """
 
-from unittest.mock import MagicMock
+import asyncio
+from types import SimpleNamespace
+from typing import Any, Dict, List
+from unittest.mock import MagicMock, Mock
 
+import numpy as np
+import pytest
+from tokenizers import Tokenizer, decoders, models, pre_tokenizers
+from transformers import PreTrainedTokenizerFast
+
+from .....core.exceptions import InvalidModelRequestError
 from ...core import _EMBEDDING_TRUNCATE_CHAR_PER_TOKEN, EmbeddingModel
+from ...embed_family import match_embedding
+from ...multimodal import iter_message_media
+from ..adapters import wemm
+from ..core import SentenceTransformerEmbeddingModel
 
 
 class _StrTokenizer:
@@ -307,3 +320,195 @@ def test_truncate_zero_yields_empty_with_tokenizer():
     -> ''. Matches vLLM (xinference/model/llm/vllm/core.py::_tokenize)."""
     model = _DummyEmbeddingModel(tokenizer=_StrTokenizer(), max_tokens=8192)
     assert model._truncate_sentences(LONG_TEXT, 0) == ""
+
+
+_MODELS = ["WeMM-Embedding-2B", "Ovis-VL-Embedding-2B", "Qwen3-VL-Embedding-2B"]
+
+
+@pytest.fixture
+async def structured_model(request, monkeypatch):
+    family = match_embedding(
+        getattr(request, "param", "Qwen3-VL-Embedding-2B"), "pytorch", "none"
+    )
+    family.max_tokens = 4
+    model = SentenceTransformerEmbeddingModel("structured", "unused", family)
+    model.batch_interval = 0
+    words = "[UNK] NULL one two three four five six seven".split()
+    tokenizer = Tokenizer(
+        models.WordLevel({word: i for i, word in enumerate(words)}, unk_token="[UNK]")
+    )
+    tokenizer.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
+    model._tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=tokenizer, unk_token="[UNK]"
+    )
+    model._model = SimpleNamespace(
+        encode=Mock(
+            side_effect=lambda inputs, **kwargs: np.ones(
+                (len(inputs), 2), dtype=np.float32
+            )
+        )
+    )
+    monkeypatch.setattr(wemm, "ensure_wemm_video_reader", lambda: None)
+
+    yield model
+
+    task = model._process_batch_task
+    if task is not None:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+def _encoder_texts(messages: List[Dict[str, Any]]) -> List[str]:
+    texts = []
+    for message in messages:
+        content = message["content"]
+        if isinstance(content, str):
+            texts.append(content)
+        else:
+            texts.extend(item["text"] for item in content if item["type"] == "text")
+    return texts
+
+
+@pytest.mark.parametrize(
+    "limit, expected",
+    [(0, "NULL"), (-1, "one two three four"), (5, "one two three four five")],
+)
+async def test_structured_strings_get_per_input_limits_in_one_batch(
+    structured_model, limit, expected
+):
+    text = "one two three four five six"
+    create = structured_model.create_embedding
+    await asyncio.gather(
+        create(
+            [text, {"text": text}, {"role": "user", "content": text}],
+            truncate_prompt_tokens=limit,
+        ),
+        create({"content": text}, truncate_prompt_tokens=limit),
+    )
+    encode = structured_model._model.encode
+    encode.assert_called_once()
+    assert [_encoder_texts(row) for row in encode.call_args.args[0]] == [[expected]] * 4
+
+
+@pytest.mark.parametrize("structured_model", _MODELS, indirect=True)
+@pytest.mark.parametrize(
+    "form, limit, expected",
+    [
+        ("content", 0, ["", "", ""]),
+        ("role-content", -1, ["one two", "three four", ""]),
+        ("messages", 3, ["one two", "three", ""]),
+    ],
+)
+async def test_structured_items_share_a_budget_and_keep_media_order(
+    structured_model, monkeypatch, tmp_path, limit, expected, form
+):
+    monkeypatch.setenv("XINFERENCE_MEDIA_ALLOW_LOCAL_PATH", "true")
+    image = str(tmp_path / "first.png")
+    video = str(tmp_path / "clip.mp4")
+    second_image = str(tmp_path / "last.png")
+    parts = [
+        {"text": "one two"},
+        {"type": "image_url", "image_url": {"url": image}},
+        {"type": "text", "text": "three four five"},
+        {"type": "video_url", "video_url": {"url": video}},
+        {"type": "text", "text": "six seven"},
+        {"type": "image", "image": second_image},
+    ]
+    roles = ["user"]
+    if form == "messages":
+        roles = ["system", "user"]
+        sample = {
+            "messages": [
+                {"role": "system", "content": "one two"},
+                {"role": "user", "content": parts[1:]},
+            ]
+        }
+    else:
+        sample = {"content": parts}
+        if form == "role-content":
+            sample["role"] = "user"
+    instruction = "Represent the visible details."
+    sample["instruction"] = instruction
+    await structured_model.create_embedding(
+        sample, truncate_prompt_tokens=limit, prompt="Fallback prompt"
+    )
+    call = structured_model._model.encode.call_args
+    (messages,) = call.args[0]
+    assert [msg["role"] for msg in messages] == roles
+    assert list(iter_message_media(messages)) == [
+        ("image", image),
+        ("video", video),
+        ("image", second_image),
+    ]
+    tail_types = ["image", "text", "video", "text", "image"]
+    assert [item["type"] for item in messages[-1]["content"]] == (
+        tail_types if form == "messages" else ["text", *tail_types]
+    )
+    if structured_model.model_family.model_name.startswith("Qwen3-VL"):
+        assert call.kwargs["prompt"] == instruction
+    assert _encoder_texts(messages) == expected
+
+
+async def test_structured_zero_limit_keeps_media_only_input(structured_model):
+    image = (
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAA"
+        "DElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+    )
+    inputs = [
+        {"messages": [{"content": [{"image": image}]}]},
+        {"content": [{"text": "one two"}, {"text": "three four"}]},
+    ]
+    await structured_model.create_embedding(inputs, truncate_prompt_tokens=0)
+    media, text = structured_model._model.encode.call_args.args[0]
+    assert media == [{"role": "user", "content": [{"type": "image", "image": image}]}]
+    assert _encoder_texts(text) == ["NULL", ""]
+
+
+@pytest.mark.parametrize(
+    "tokenizer", [None, _NoneTokenizer()], ids=["missing", "broken"]
+)
+async def test_structured_text_shares_character_fallback(structured_model, tokenizer):
+    structured_model._tokenizer = tokenizer
+    chars_per_token = _EMBEDDING_TRUNCATE_CHAR_PER_TOKEN
+    first = "a"
+    second = "b" * (3 * chars_per_token)
+    await structured_model.create_embedding(
+        {"messages": [{"content": first}, {"content": second}]},
+        truncate_prompt_tokens=2,
+    )
+    (messages,) = structured_model._model.encode.call_args.args[0]
+    assert _encoder_texts(messages) == [
+        first,
+        second[: 2 * chars_per_token - len(first)],
+    ]
+
+
+async def test_structured_text_retokenizes_within_budget(structured_model):
+    tokenizer = Tokenizer(
+        models.BPE(
+            {char: i for i, char in enumerate(pre_tokenizers.ByteLevel.alphabet())}, []
+        )
+    )
+    tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    tokenizer.decoder = decoders.ByteLevel()
+    structured_model._tokenizer = PreTrainedTokenizerFast(tokenizer_object=tokenizer)
+    await structured_model.create_embedding({"content": "aé"}, truncate_prompt_tokens=2)
+    (messages,) = structured_model._model.encode.call_args.args[0]
+    # Decoding the first two bytes would yield "a�", which takes four tokens.
+    assert _encoder_texts(messages) == ["a"]
+
+
+async def test_truncation_keeps_source_text_for_unknown_tokens(structured_model):
+    invalid = {"content": [{"text": "one"}, {"text": 7}]}
+    error, result = await asyncio.gather(
+        structured_model.create_embedding(invalid, truncate_prompt_tokens=1),
+        structured_model.create_embedding(
+            {"content": "unlisted words"}, truncate_prompt_tokens=1
+        ),
+        return_exceptions=True,
+    )
+    assert isinstance(error, InvalidModelRequestError)
+    assert "text input must be a string" in error.client_message
+    assert len(result["data"]) == 1
+    (messages,) = structured_model._model.encode.call_args.args[0]
+    assert _encoder_texts(messages) == ["unlisted"]

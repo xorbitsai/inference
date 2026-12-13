@@ -31,10 +31,10 @@ from ....utils import virtual_env_allows_missing_engine
 from ...core import EmbeddingSpecV1
 from ...multimodal import EmbeddingInput, normalize_embedding_inputs
 from ...ovis_vl import validate_ovis_dimensions
-from .base import EncodedEmbeddings, EngineMatch, SentenceTransformerAdapter
+from .base import EncodedEmbeddings, EngineMatch, StructuredInputAdapter
 
 
-class OvisVLAdapter(SentenceTransformerAdapter):
+class OvisVLAdapter(StructuredInputAdapter):
     @classmethod
     def match_spec(cls, model_name: str, model_spec: EmbeddingSpecV1) -> EngineMatch:
         if model_spec.model_format != "pytorch":
