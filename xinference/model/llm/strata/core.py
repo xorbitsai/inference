@@ -23,7 +23,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import asynccontextmanager, suppress
+from contextlib import ExitStack, asynccontextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, AsyncIterator, Optional, Union
 
@@ -35,6 +35,13 @@ from ....constants import XINFERENCE_LOG_DIR
 from ....core.exceptions import InvalidModelRequestError, RequestQueueFullError
 from ..context_length import normalize_runtime_positive_int
 from ..core import LLM
+from .memory import qwen4_memory
+from .terminal import (
+    can_install_terminal,
+    check_install_cancelled,
+    find_terminal,
+    install_lock,
+)
 
 if TYPE_CHECKING:
     from ..llm_family import LLMFamilyV2, LLMSpecV1
@@ -48,6 +55,11 @@ _GPU_MASKS = {
     "hip": "HIP_VISIBLE_DEVICES",
     "sycl": "ZE_AFFINITY_MASK",
 }
+_GPU_VISIBILITY_KEYS = (
+    *_GPU_MASKS.values(),
+    "ROCR_VISIBLE_DEVICES",
+    "ONEAPI_DEVICE_SELECTOR",
+)
 _CHAT_FIELDS = {
     "chat_template_kwargs",
     "frequency_penalty",
@@ -69,19 +81,225 @@ _CHAT_FIELDS = {
 }
 
 
-def resolve_strata_profile(filename: str) -> Path:
+def _can_prepare(family: "LLMFamilyV2") -> bool:
+    # A configured directory is an operator-managed allowlist. Never install
+    # into it, or use a custom registration to supply installer arguments.
+    return (
+        _PROFILE_DIR_ENV not in os.environ
+        and family.is_builtin
+        and family.model_name == "qwen4-35b-a3b"
+        and family.model_specs[0].quantization in ("Compact", "UD-Q4_K_XL")
+    )
+
+
+def _profile_directory(executable: str, family: "LLMFamilyV2") -> Path:
     directory = os.environ.get(_PROFILE_DIR_ENV)
-    if not directory or not Path(directory).is_absolute():
+    if _can_prepare(family):
+        # The terminal knows its own install location even on a fresh worker.
+        result = subprocess.run(
+            [executable, "models", "list", "--installed", "--output", "json"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=True,
+            timeout=10,
+        )
+        inventory = json.loads(result.stdout)
+        if not isinstance(inventory, dict) or inventory.get("ok") is not True:
+            raise ValueError("Cannot discover the Strata installation directory")
+        directory = inventory.get("install_dir")
+    return _absolute_directory(directory)
+
+
+def _absolute_directory(directory: Optional[str]) -> Path:
+    if not isinstance(directory, str) or not Path(directory).is_absolute():
         raise ValueError(
             f"Set {_PROFILE_DIR_ENV} to an absolute directory on the worker"
         )
-    root = Path(directory).resolve()
+    return Path(directory).resolve()
+
+
+def resolve_strata_profile(filename: str, root: Optional[Path] = None) -> Path:
+    if root is None:
+        root = _absolute_directory(os.environ.get(_PROFILE_DIR_ENV))
     profile = (root / filename).resolve()
     if profile.parent != root or not profile.is_file():
-        raise ValueError(
-            f"Strata run config {filename!r} was not found in {_PROFILE_DIR_ENV}"
-        )
+        raise ValueError(f"Strata run config {filename!r} was not found in {root}")
     return profile
+
+
+def _prepare_backend(device: str, mask: Optional[str]) -> Optional[str]:
+    if device == "mps" and sys.platform == "darwin":
+        return "metal"
+    if device == "cuda" and sys.platform.startswith("linux"):
+        for backend in ("cuda", "hip"):
+            if mask == _GPU_MASKS[backend]:
+                return backend
+    return None
+
+
+def _profile_marker(path: Path) -> Path:
+    return path.with_name(f".xinference-{path.name}.sha256")
+
+
+def _profile_digest(profile: dict) -> str:
+    data = json.dumps(profile, sort_keys=True).encode()
+    return hashlib.sha256(data).hexdigest()
+
+
+def _managed_gpu_profile(path: Path, family: "LLMFamilyV2", profile: dict) -> bool:
+    # Never infer ownership from a filename or GPU pin. A manual edit returns
+    # control to the operator, even in the default Strata installation.
+    if not _can_prepare(family) or _profile_backend(profile) not in ("cuda", "hip"):
+        return False
+    try:
+        return _profile_marker(path).read_text(encoding="ascii") == _profile_digest(
+            profile
+        )
+    except (OSError, UnicodeError):
+        return False
+
+
+def _install_strata_build(filename: str, args: list[str], env: dict[str, str]) -> None:
+    check_install_cancelled()
+    with subprocess.Popen(
+        args, stdin=subprocess.DEVNULL, env=env, start_new_session=True
+    ) as process:
+        try:
+            while process.poll() is None:
+                check_install_cancelled()
+                with suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=0.5)
+        except BaseException:
+            # The terminal spawns setup.py, which owns the actual download.
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            raise
+        if process.returncode:
+            raise RuntimeError(
+                f"Strata setup failed for {filename} (exit code {process.returncode}). See the worker log."
+            )
+
+
+def prepare_strata_profile(
+    family: "LLMFamilyV2",
+    model_env: Optional[dict[str, str]] = None,
+    executable: Optional[str] = None,
+) -> Path:
+    """Resolve an existing config or prepare a built-in build at launch only."""
+    executable = executable or shutil.which("strata")
+    if os.name != "posix" or not executable:
+        raise ValueError(
+            "Install the Strata terminal command on a Linux or macOS worker"
+        )
+    root = _profile_directory(executable, family)
+    filename = family.model_specs[0].strata_profile
+    lock_path = root / ".xinference-strata.lock"
+    if not _can_prepare(family) or (
+        os.path.lexists(root / filename) and not lock_path.exists()
+    ):
+        return resolve_strata_profile(filename, root)
+
+    # Serialize automatic setup and publication of the ownership digest.
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with install_lock(lock_path):
+        if os.path.lexists(root / filename):
+            return resolve_strata_profile(filename, root)
+        return _prepare_new_build(executable, root, family, model_env)
+
+
+def _prepare_new_build(
+    executable: str,
+    root: Path,
+    family: "LLMFamilyV2",
+    model_env: Optional[dict[str, str]],
+) -> Path:
+    from ....device_utils import get_available_device, get_available_device_env_name
+
+    spec = family.model_specs[0]
+    filename = spec.strata_profile
+    backend = _prepare_backend(get_available_device(), get_available_device_env_name())
+    if backend is None:
+        raise ValueError("Automatic Strata setup requires Metal, CUDA or HIP")
+    args = [
+        executable,
+        "install",
+        "--",
+        "--yes",
+        "--no-start",
+        "--family",
+        family.model_name,
+        "--model",
+        spec.quantization,
+        "--vision",
+        "no",
+        "--mtp",
+        "off",
+    ]
+    env = os.environ.copy()
+    if backend == "metal":
+        if model_env and model_env.get("CUDA_VISIBLE_DEVICES") == "-1":
+            raise ValueError("Automatic Strata setup requires Metal, CUDA or HIP")
+    else:
+        mask = _GPU_MASKS[backend]
+        gpu = (model_env if model_env is not None else os.environ).get(mask, "")
+        if not gpu.isdecimal():
+            raise ValueError("Automatic Strata setup requires one allocated GPU")
+        env[mask] = gpu
+        args.extend(["--backend", backend, "--gpu", gpu])
+
+    # Terminal writes its GPU-pinned config before --no-start returns. Give
+    # this attempt a private install directory, beside the real one so the
+    # default sibling Strata-data folder (including partial downloads) is shared.
+    with tempfile.TemporaryDirectory(
+        dir=root.parent, prefix=".xinference-strata-"
+    ) as tmp:
+        stage = Path(tmp)
+        _stage_install(executable, stage, env)
+        _install_strata_build(filename, args, env)
+        check_install_cancelled()
+        config = resolve_strata_profile(filename, stage)
+        profile = _read_strata_profile(str(config))
+        _check_profile_model(profile, family)
+        if _profile_backend(profile) != backend:
+            raise ValueError(
+                "Strata setup selected a different backend from the allocated device"
+            )
+        path = root / filename
+        if profile.get("log") == str(config.with_suffix(".log")):
+            profile["log"] = str(path.with_suffix(".log"))
+            config.write_text(json.dumps(profile, indent=2), encoding="utf-8")
+        marker = stage / "digest"
+        if backend != "metal":
+            marker.write_text(_profile_digest(profile), encoding="ascii")
+        try:
+            # Publish without overwriting or claiming a concurrently created
+            # operator profile. Only this attempt's files are ever cleaned up.
+            os.link(config, path)
+        except FileExistsError:
+            return resolve_strata_profile(filename, root)
+        if backend != "metal":
+            marker.replace(_profile_marker(path))
+        return path
+
+
+def _stage_install(executable: str, stage: Path, env: dict[str, str]) -> None:
+    # Terminal also looks for setup.py in STRATA_INSTALL_DIR. Link back to
+    # the original installer so it still finds its bundled modules and tools.
+    bundle = Path(executable).resolve().parent.parent
+    source = Path(env.get("STRATA_INSTALL_DIR") or bundle)
+    if (source / "setup.py").is_file():
+        (stage / "setup.py").symlink_to(source / "setup.py")
+    env["STRATA_INSTALL_DIR"] = str(stage)
+    env["STRATA_CONTROL_INSTALL"] = "1"
+
+    # Setup remembers the install directory before writing the config. Keep
+    # the private directory out of discovery, but reuse the existing data_dir.
+    default = Path(env.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    settings = Path(env.get("STRATA_SETTINGS_FILE") or default / "strata/settings.json")
+    private = stage / "settings.json"
+    if settings.is_file():
+        shutil.copyfile(settings, private)
+    env["STRATA_SETTINGS_FILE"] = str(private)
 
 
 def _read_strata_profile(path: str) -> dict:
@@ -91,25 +309,22 @@ def _read_strata_profile(path: str) -> dict:
     return profile
 
 
-def _check_profile_devices(profile: dict) -> None:
+def _check_profile_mode(profile: dict) -> None:
     if profile.get("replicas", 1) not in (None, 1) or profile.get("split_serve"):
         raise ValueError(
             "Disable split_serve and use one Strata process per Xinference replica"
         )
-    backend = profile.get("backend") or (
-        "metal" if sys.platform == "darwin" else "cuda"
-    )
-    mask_name = _GPU_MASKS.get(backend)
-    if mask_name is None:
-        return
-    mask = os.environ.get(mask_name)
-    if mask is None:
-        if os.environ.get("CUDA_VISIBLE_DEVICES") == "-1":
-            raise ValueError(f"The Strata {backend} profile requires an allocated GPU")
-        return
-    if mask in ("", "-1"):
-        raise ValueError(f"The Strata {backend} profile requires an allocated GPU")
+    if profile.get("lazy_load"):
+        raise ValueError(
+            "Strata lazy_load must be disabled for a Xinference deployment"
+        )
 
+
+def _profile_backend(profile: dict) -> str:
+    return profile.get("backend") or ("metal" if sys.platform == "darwin" else "cuda")
+
+
+def _profile_gpu_selection(profile: dict, backend: str) -> set[str]:
     gpu = profile.get("gpu")
     explicit = (
         gpu if isinstance(gpu, list) else str(gpu).split(",") if gpu is not None else []
@@ -127,18 +342,135 @@ def _check_profile_devices(profile: dict) -> None:
         and len(selected) <= 1
     ):
         selected = {str(profile["hip_ordinal"])}
+    return selected
+
+
+def _check_profile_devices(profile: dict) -> None:
+    _check_profile_mode(profile)
+    backend = _profile_backend(profile)
+    mask_name = _GPU_MASKS.get(backend)
+    if mask_name is None:
+        return
+    mask = os.environ.get(mask_name)
+    if mask is None:
+        if os.environ.get("CUDA_VISIBLE_DEVICES") == "-1":
+            raise ValueError(f"The Strata {backend} profile requires an allocated GPU")
+        return
+    if mask in ("", "-1"):
+        raise ValueError(f"The Strata {backend} profile requires an allocated GPU")
+
     env = profile.get("env") or {}
-    if not selected.issubset(mask.split(",")) or any(
+    if not _profile_gpu_selection(profile, backend).issubset(mask.split(",")) or any(
         key in env and str(env[key]) != os.environ.get(key)
-        for key in (
-            *_GPU_MASKS.values(),
-            "ROCR_VISIBLE_DEVICES",
-            "ONEAPI_DEVICE_SELECTOR",
-        )
+        for key in _GPU_VISIBILITY_KEYS
     ):
         raise ValueError(
             "Strata run config GPU selection must match the worker's allocated GPUs"
         )
+
+
+def _check_profile_model(profile: dict, model_family: "LLMFamilyV2") -> None:
+    if model_family.is_builtin:
+        expected = (
+            model_family.model_specs[0]
+            .strata_profile.removeprefix("strata-")
+            .removesuffix(".json")
+        )
+        if str(profile.get("model_name", "")).lower() != expected:
+            raise ValueError(
+                f"Strata run config must identify the model build {expected!r}"
+            )
+
+
+def get_strata_recommendation_placements(
+    specs: dict[tuple, "LLMFamilyV2"],
+    worker_device: str,
+    worker_gpu_mask: Optional[str],
+    virtual_env_path: Optional[str] = None,
+) -> dict[tuple, dict]:
+    """Read the local inventory once. Never run the installer during Recommend."""
+    if not specs or os.name != "posix":
+        return {}
+    executable = find_terminal(virtual_env_path)
+    if not executable and not can_install_terminal(virtual_env_path):
+        return {}
+    try:
+        # Only Terminal knows its default data directory. On a fresh worker,
+        # estimate automatic setup without creating a venv or fetching files.
+        family = next(iter(specs.values()))
+        root = None
+        if executable:
+            root = _profile_directory(executable, family)
+        elif not _can_prepare(family):
+            root = _absolute_directory(os.environ.get(_PROFILE_DIR_ENV))
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        return {}
+    placements = {}
+    for key, family in specs.items():
+        filename = family.model_specs[0].strata_profile
+        if _can_prepare(family) and (
+            root is None or not os.path.lexists(root / filename)
+        ):
+            backend = _prepare_backend(worker_device, worker_gpu_mask)
+            if backend:
+                placements[key] = {
+                    "device": worker_device,
+                    "prepare": True,
+                    "memory": qwen4_memory(family.model_specs[0].quantization, backend),
+                }
+            continue
+        if root is None:
+            continue
+        placement = _profile_placement(root, family, worker_device, worker_gpu_mask)
+        if placement is not None:
+            placements[key] = placement
+    if not executable:
+        for placement in placements.values():
+            placement["install_terminal"] = True
+    return placements
+
+
+def _profile_placement(
+    root: Path,
+    model_family: "LLMFamilyV2",
+    worker_device: str,
+    worker_gpu_mask: Optional[str],
+) -> Optional[dict]:
+    try:
+        path = resolve_strata_profile(model_family.model_specs[0].strata_profile, root)
+        profile = _read_strata_profile(str(path))
+        _check_profile_model(profile, model_family)
+        _check_profile_mode(profile)
+        backend = _profile_backend(profile)
+        if backend == "cpu":
+            return {"device": "cpu"}
+        if backend == "metal":
+            return {"device": "mps"} if worker_device == "mps" else None
+        if worker_gpu_mask is None or worker_gpu_mask != _GPU_MASKS.get(backend):
+            return None
+        memory = None
+        if model_family.is_builtin and model_family.model_name == "qwen4-35b-a3b":
+            memory = qwen4_memory(
+                model_family.model_specs[0].quantization, backend, profile
+            )
+        if _managed_gpu_profile(path, model_family, profile):
+            return {"device": worker_device, "single_gpu": True, "memory": memory}
+        env = profile.get("env") or {}
+        if any(
+            key != worker_gpu_mask
+            and key in env
+            and str(env[key]) != os.environ.get(key)
+            for key in _GPU_VISIBILITY_KEYS
+        ):
+            return None
+        return {
+            "device": worker_device,
+            "memory": memory,
+            "gpu_indices": _profile_gpu_selection(profile, backend),
+            "gpu_mask": str(env[worker_gpu_mask]) if worker_gpu_mask in env else None,
+        }
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
+        return None
 
 
 class StrataChatModel(LLM):
@@ -158,7 +490,9 @@ class StrataChatModel(LLM):
         model_config: dict,
     ) -> None:
         super().__init__(replica_model_uid, model_family, model_path)
-        executable = shutil.which("strata")
+        executable = model_config.get("_xinference_strata_executable") or shutil.which(
+            "strata"
+        )
         if os.name != "posix" or executable is None:
             raise ValueError(
                 "Install the Strata terminal command on a Linux or macOS worker"
@@ -166,13 +500,7 @@ class StrataChatModel(LLM):
         self._executable = os.path.abspath(executable)
         if model_family.is_builtin:
             profile = _read_strata_profile(model_path)
-            expected = self.model_spec.strata_profile.removeprefix(
-                "strata-"
-            ).removesuffix(".json")
-            if str(profile.get("model_name", "")).lower() != expected:
-                raise ValueError(
-                    f"Strata run config must identify the model build {expected!r}"
-                )
+            _check_profile_model(profile, model_family)
             # Built-in models advertise architecture capabilities. Image input
             # also needs a picture reader in this worker's installed run config.
             if not profile.get("vision"):
@@ -198,6 +526,7 @@ class StrataChatModel(LLM):
                 "strata_startup_timeout must be a positive number of seconds"
             )
         self._process: Optional[subprocess.Popen] = None
+        self._runtime: Optional[ExitStack] = None
         self._url: Optional[str] = None
         self._api_key: Optional[str] = None
         # Model UIDs can contain path separators and other filename characters.
@@ -215,19 +544,44 @@ class StrataChatModel(LLM):
     ) -> bool:
         return llm_spec.model_format == "strata" and "chat" in llm_family.model_ability
 
-    def load(self) -> None:
+    def _runtime_profile(self, runtime: Path) -> str:
+        path = Path(self.model_path)
         profile = _read_strata_profile(self.model_path)
-        _check_profile_devices(profile)
-        if profile.get("lazy_load"):
-            raise ValueError(
-                "Strata lazy_load must be disabled for a Xinference deployment"
-            )
+        if not _managed_gpu_profile(path, self.model_family, profile):
+            _check_profile_devices(profile)
+            return self.model_path
 
+        # The replica process has the final worker allocation. Strata derives
+        # its child environment from the profile, overriding inherited masks.
+        backend = _profile_backend(profile)
+        gpu = os.environ.get(_GPU_MASKS[backend], "")
+        if not gpu.isdecimal():
+            raise ValueError("Automatic Strata setup requires one allocated GPU")
+        profile["gpu"] = int(gpu)
+        profile.pop("gpu_roles", None)
+        profile.pop("hip_ordinal", None)
+        if profile.get("env"):
+            for key in _GPU_VISIBILITY_KEYS:
+                profile["env"].pop(key, None)
+        if "log" in profile:
+            profile["log"] = str(self._log_path.with_suffix(".engine.log"))
+        _check_profile_devices(profile)
+        replica = runtime / path.name
+        replica.write_text(json.dumps(profile), encoding="utf-8")
+        return str(replica)
+
+    def load(self) -> None:
         key = secrets.token_hex(32)
         env = {**os.environ, "STRATA_API_KEY": key, "STRATA_EXIT_WITH_PARENT": "1"}
         os.makedirs(XINFERENCE_LOG_DIR, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix="xinference-strata-") as runtime:
-            ready = Path(runtime) / "ready.json"
+        with ExitStack() as stack:
+            runtime = Path(
+                stack.enter_context(
+                    tempfile.TemporaryDirectory(prefix="xinference-strata-")
+                )
+            )
+            profile_path = self._runtime_profile(runtime)
+            ready = runtime / "ready.json"
             log_fd = os.open(
                 self._log_path,
                 os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW,
@@ -239,7 +593,7 @@ class StrataChatModel(LLM):
                         self._executable,
                         "serve",
                         "--profile",
-                        self.model_path,
+                        profile_path,
                         "--host",
                         _LOOPBACK,
                         "--port",
@@ -268,6 +622,7 @@ class StrataChatModel(LLM):
                 )
                 self._api_key = key
                 self._url = url
+                self._runtime = stack.pop_all()
             except BaseException as exc:
                 self.stop()
                 if isinstance(exc, (ValueError, RuntimeError, TimeoutError)):
@@ -347,6 +702,9 @@ class StrataChatModel(LLM):
         with suppress(ProcessLookupError):
             os.killpg(process.pid, signal.SIGKILL)
         process.wait()
+        if self._runtime is not None:
+            self._runtime.close()
+            self._runtime = None
 
     def _check_process(self, process: subprocess.Popen) -> None:
         status = process.poll()

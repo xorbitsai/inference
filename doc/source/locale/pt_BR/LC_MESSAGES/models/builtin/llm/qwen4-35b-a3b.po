@@ -210,13 +210,13 @@ msgstr "**Repositórios do modelo**:  `ModelScope <https://modelscope.cn/models/
 msgid "Strata"
 msgstr "Strata"
 
-#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:45
-msgid "Prepare the ``UD-Q4_K_XL`` GGUF or ``Compact`` package with Strata on the worker. Stop the Strata instance used for preparation before launching the model in Xinference. Before starting Xinference, set ``XINFERENCE_STRATA_PROFILE_DIR`` to the absolute directory containing the generated run config. The built-in model name ``qwen4-35b-a3b`` can then be launched directly with the Strata engine."
-msgstr "Prepare no worker o GGUF ``UD-Q4_K_XL`` ou o pacote ``Compact`` com o Strata. Encerre a instância do Strata usada na preparação antes de iniciar o modelo no Xinference. Antes de iniciar o Xinference, defina ``XINFERENCE_STRATA_PROFILE_DIR`` com o caminho absoluto para o diretório que contém a configuração de execução gerada. Depois, é possível iniciar diretamente o modelo integrado ``qwen4-35b-a3b`` com o motor Strata."
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:47
+msgid "Choose ``Compact`` or ``UD-Q4_K_XL``. Follow the :ref:`Strata launch example <strata_backend>`. Xinference creates the configuration file automatically."
+msgstr "Escolha ``Compact`` ou ``UD-Q4_K_XL`` conforme o :ref:`exemplo de inicialização do Strata <strata_backend>`. O Xinference cria o arquivo de configuração automaticamente."
 
-#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:51
-msgid "Set the run config's ``model_name`` to ``qwen4-35b-a3b-ud-q4_k_xl`` or ``qwen4-35b-a3b-compact`` to match the installed variant."
-msgstr "Na configuração de execução, defina ``model_name`` como ``qwen4-35b-a3b-ud-q4_k_xl`` ou ``qwen4-35b-a3b-compact``, conforme a variante instalada."
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:49
+msgid "If you supply your own run config, use the filename listed below and set ``model_name`` to ``qwen4-35b-a3b-compact`` or ``qwen4-35b-a3b-ud-q4_k_xl`` to match the build. Stop any Strata server using the model before launch."
+msgstr "Se você fornecer sua própria configuração de execução, use o nome de arquivo indicado abaixo e defina ``model_name`` como ``qwen4-35b-a3b-compact`` ou ``qwen4-35b-a3b-ud-q4_k_xl`` de acordo com a variante. Antes de iniciar o modelo, pare qualquer servidor Strata que esteja usando o modelo."
 
 #: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:51
 msgid "The run config controls the context window and image input. On Apple Silicon, Strata prepares a GGUF representation of the dense weights for the ``Compact`` package."

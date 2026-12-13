@@ -595,6 +595,9 @@ const zhTW = {
     enableWeightCacheTip:
       '預設自動：模型環境與設定支援時保留 GPU 權重，否則正常啟動。需要 vLLM 0.31.0+ 或 SGLang 0.5.21+、Linux GPU，每個副本位於一個 Worker。選擇開啟會強制檢查條件，選擇關閉則不啟用。',
     recommendSetup: '可能需要準備執行環境。',
+    recommendStrataMemory:
+      '顯示記憶體不足時，Strata 可將部分專家權重放在系統記憶體中。推薦結果依目前的可用容量估算，啟動時可能會有變化。',
+    recommendStrataSetup: '啟動時，Strata 會在所選的 Worker 上準備模型並下載缺少的檔案。',
     recommendMemory: '尚未驗證可用記憶體。',
     recommendConfiguration: '推薦配置',
     recommendUnavailable: '自訂引擎參數、自訂模型路徑、多 Worker 或副本部署配置暫不支援推薦。',

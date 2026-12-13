@@ -880,3 +880,15 @@ msgid ""
 "with ``enable_image_batching=0``. For video models, batching depends on "
 "the selected native engine and model. See :ref:`image` and :ref:`video`."
 msgstr ""
+
+#: ../../source/user_guide/launch.rst:129
+msgid "Xinference can recommend :ref:`strata_backend` for Qwen4 before installation. Downloads start only when you launch the model."
+msgstr "Xinference はインストール前でも Qwen4 に :ref:`strata_backend` を推奨できます。ダウンロードはモデルの起動時に始まります。"
+
+#: ../../source/user_guide/launch.rst:132
+msgid "For text on one CUDA or HIP GPU, Xinference first looks for a model of the same size that fits entirely in GPU memory. If none fits, it prefers Strata over options with unknown requirements when both GPU memory and system RAM are sufficient."
+msgstr "1 枚の CUDA／HIP GPU でテキスト推論を行う場合、同じサイズの候補のうち、モデル全体が GPU メモリに収まるものを優先します。どれも収まらず、Strata に必要な GPU メモリとシステムメモリが確保できる場合は、必要量が不明な候補よりも Strata を優先します。"
+
+#: ../../source/user_guide/launch.rst:137
+msgid "The estimate assumes a 131,072-token context for a new configuration. Xinference skips the estimate if ``user_args`` is nonempty."
+msgstr "新規設定ではコンテキスト長を 131,072 トークンとしてメモリ使用量を見積もります。``user_args`` が空でない場合は見積もりません。"

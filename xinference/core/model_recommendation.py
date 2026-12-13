@@ -7,6 +7,8 @@ from typing import Any, Dict, List, Literal, Optional, Union
 
 from .._compat import BaseModel, Field, validator
 
+_MEMORY_BUDGET_FRACTION = 0.8
+
 MEMORY_WORKLOAD_LIMITS = {
     "context_length": 2**31 - 1,
     "concurrency": 65535,
@@ -192,6 +194,10 @@ def recommendation_memory_snapshot() -> dict:
     return snapshot
 
 
+def _valid_memory_reading(value: Any) -> bool:
+    return isinstance(value, (float, int)) and math.isfinite(value) and value >= 0
+
+
 def recommendation_memory_budget(
     worker: dict, constraints: RecommendationConstraints, device: str
 ) -> Optional[float]:
@@ -211,12 +217,9 @@ def recommendation_memory_budget(
             memory.get("gpu_available_mib", {}).get(f"gpu-{index}")
             for index in (indices if indices is not None else worker["gpu_indices"])
         ]
-    if not values or any(
-        not isinstance(value, (float, int)) or not math.isfinite(value) or value < 0
-        for value in values
-    ):
+    if not values or not all(_valid_memory_reading(value) for value in values):
         return None
-    return min(values) * 0.8
+    return min(values) * _MEMORY_BUDGET_FRACTION
 
 
 def recommendation_reservation_fits(
@@ -253,6 +256,72 @@ def recommendation_reservation_fits(
         if reserved > free:
             return False
     return True
+
+
+def _strata_placement_fits(
+    placement: Optional[dict],
+    device: str,
+    available: List[int],
+    indices: Optional[List[int]],
+    constraints: RecommendationConstraints,
+) -> bool:
+    if placement is None or placement["device"] != device:
+        return False
+    if constraints.vision_tokens or constraints.concurrency > 1:
+        # The profile owns the image reader and batch slots. Discovery does not
+        # start Strata to check the effective settings for either workload.
+        return False
+    if placement.get("prepare") or placement.get("single_gpu"):
+        return (
+            len(indices) == 1
+            if indices is not None
+            else constraints.n_gpu in ("auto", 1)
+        )
+    pinned, mask = placement.get("gpu_indices", set()), placement.get("gpu_mask")
+    if not pinned and mask is None:
+        return True
+    if indices is None:
+        count = 1 if constraints.n_gpu == "auto" else constraints.n_gpu
+        if count != len(available) or (mask is not None and len(available) > 1):
+            return False
+        indices = available
+    allocation = [str(index) for index in indices]
+    return pinned.issubset(allocation) and (
+        mask is None or mask == ",".join(allocation)
+    )
+
+
+def _strata_memory_fit(
+    memory: dict,
+    gpu_budget: Optional[float],
+    host_available: Optional[float],
+    prefix_cache_bytes: int,
+) -> tuple[bool, Optional[Dict[str, str]]]:
+    """Check each pool separately. Missing counters cannot establish a fit."""
+    prefix = math.ceil(prefix_cache_bytes / 1024**2)
+    if gpu_budget is not None and memory["min_gpu_mib"] + prefix > gpu_budget:
+        return False, None
+    resident = memory["resident_mib"] + prefix
+    spill = max(0, resident - math.floor(gpu_budget)) if gpu_budget is not None else 0
+    host = memory["host_mib"] + spill
+    if host_available is None or not _valid_memory_reading(host_available):
+        return True, None
+    # Keep the larger of the usual 20% margin and Strata's system reserve.
+    host_budget = min(
+        host_available * _MEMORY_BUDGET_FRACTION, host_available - memory["reserve_mib"]
+    )
+    if host > host_budget:
+        return False, None
+    if gpu_budget is None:
+        return True, None
+    return True, message(
+        "strata_memory_fit",
+        f"At {memory['context']} tokens with {memory['kv']} KV, Strata estimates "
+        f"{resident} MiB before offload against a {gpu_budget:.0f} MiB GPU budget. "
+        f"Host RAM needs at least {host + memory['reserve_mib']} MiB including "
+        f"{spill} MiB of overflow and a {memory['reserve_mib']} MiB system reserve "
+        f"({host_available:.0f} MiB available).",
+    )
 
 
 def select_recommendation(
@@ -314,7 +383,12 @@ def select_recommendation(
                 and engine.lower() not in CONTEXT_LENGTH_KEYS
             ):
                 continue
-            if device == "cpu" and engine.lower() not in ("transformers", "llama.cpp"):
+            is_strata = engine.lower() == "strata"
+            if device == "cpu" and engine.lower() not in (
+                "transformers",
+                "llama.cpp",
+                "strata",
+            ):
                 continue
             if engine.lower() == "mlx" and device != "mps":
                 continue
@@ -354,8 +428,20 @@ def select_recommendation(
                     key = spec_key(param, quant)
                     if key not in worker["launch_specs"]:
                         continue
+                    if is_strata and not _strata_placement_fits(
+                        worker.get("strata_placements", {}).get(key),
+                        device,
+                        devices,
+                        indices,
+                        constraints,
+                    ):
+                        continue
                     cached = key in worker["cached_specs"]
                     installed = (engine, key) in ready
+                    if is_strata and worker["strata_placements"][key].get(
+                        "install_terminal"
+                    ):
+                        installed = False
                     if not worker["enable_virtual_env"] and not installed:
                         continue
                     estimate = worker.get("engine_memory_estimates", {}).get(
@@ -374,6 +460,19 @@ def select_recommendation(
                     verified = budget is not None and estimate is not None
                     if verified and estimate > budget:
                         continue
+                    strata_fit = None
+                    if is_strata and device == "cuda":
+                        memory = worker["strata_placements"][key].get("memory")
+                        if memory is not None:
+                            fits, strata_fit = _strata_memory_fit(
+                                memory,
+                                budget,
+                                worker.get("memory", {}).get("host_available_mib"),
+                                constraints.prefix_cache_bytes,
+                            )
+                            if not fits:
+                                continue
+                            verified = strata_fit is not None
                     quant_order = [
                         "q4_k_m",
                         "4bit",
@@ -399,8 +498,13 @@ def select_recommendation(
                     rank = (
                         not verified,
                         -size if verified else size,
+                        # Prefer a conventional fit, then an estimated Strata
+                        # placement, then the existing unverified ordering.
+                        strata_fit is not None,
                         not installed,
                         erank,
+                        is_strata
+                        and worker["strata_placements"][key].get("prepare", False),
                         qrank,
                         not cached,
                         engine,
@@ -419,6 +523,7 @@ def select_recommendation(
                             cached,
                             estimate if verified else None,
                             budget,
+                            strata_fit,
                         )
                     )
     warnings.append(
@@ -439,8 +544,8 @@ def select_recommendation(
             ],
             "warnings": warnings,
         }
-    _, worker, param, engine, quant, installed, cached, estimate, budget = min(
-        candidates, key=lambda c: c[0]
+    _, worker, param, engine, quant, installed, cached, estimate, budget, strata_fit = (
+        min(candidates, key=lambda c: c[0])
     )
     config = {
         "model_engine": engine,
@@ -472,10 +577,11 @@ def select_recommendation(
         if engine.lower() == "llama.cpp":
             # Match the number of KV slots included in the workload estimate.
             config["n_parallel"] = constraints.concurrency
+    estimated = estimate is not None or strata_fit is not None
     reasons = [
         message(
             "selection_policy",
-            "Prefer the largest estimated memory fit; otherwise use the smallest unverified size. Then prefer installed engines, platform engine order, quantization, exact worker-local cache, and stable lexical ties.",
+            "Prefer the largest estimated fit, with full device fits ahead of hybrid placements at the same size. Fall back to the smallest unverified size. Break ties by installation, platform engine order, quantization, worker-local cache and lexical order.",
         ),
         message(
             "worker_platform",
@@ -495,24 +601,22 @@ def select_recommendation(
             (
                 "size_constraint"
                 if constraints.model_size_in_billions is not None
-                else (
-                    "memory_fit_size"
-                    if estimate is not None
-                    else "smallest_size_default"
-                )
+                else ("memory_fit_size" if estimated else "smallest_size_default")
             ),
             (
                 "Preserved the requested model size."
                 if constraints.model_size_in_billions is not None
                 else (
                     "Selected the largest size estimated to fit the memory budget."
-                    if estimate is not None
+                    if estimated
                     else "Used the smallest unverified size because no candidate had a usable memory-fit estimate."
                 )
             ),
         )
     )
-    if estimate is not None:
+    if strata_fit is not None:
+        reasons.append(strata_fit)
+    elif estimate is not None:
         reasons.append(
             message(
                 "memory_estimate",
@@ -526,7 +630,16 @@ def select_recommendation(
                 "The exact launch spec is cached on the selected worker.",
             )
         )
-    if worker["enable_virtual_env"]:
+    if engine.lower() == "strata" and worker["strata_placements"][
+        spec_key(param, quant)
+    ].get("prepare"):
+        warnings.append(
+            message(
+                "strata_prepare_on_launch",
+                "The worker will prepare this model with Strata at launch. Missing files will be downloaded then.",
+            )
+        )
+    if worker["enable_virtual_env"] and (engine.lower() != "strata" or not installed):
         warnings.append(
             message(
                 "virtual_env_not_verified",

@@ -434,6 +434,46 @@ it('shows no recommendation and reasons without changing the form', async () => 
   assert.doesNotMatch(document.body.textContent!, /Not enough memory/);
 });
 
+it('applies the Strata launch config on the first recommendation before setup', async () => {
+  const strata = { model_format: 'strata', model_size_in_billions: 35, quantizations: ['Compact'] };
+  const available = {
+    Transformers: [{ ...engines.Transformers[0], model_size_in_billions: 35 }],
+    Strata: [strata],
+  };
+  request.get = (async (url: string) =>
+    url.startsWith('/v1/engines/') ? available : []) as typeof request.get;
+  await render({ ...model, model_name: 'qwen4-35b-a3b' });
+  await act(async () => {
+    form.setFieldsValue({ model_engine: 'Transformers', model_size_in_billions: 35 });
+  });
+  const config = {
+    ...recommended.config!,
+    model_engine: 'Strata',
+    model_format: 'strata',
+    model_size_in_billions: 35,
+    quantization: 'Compact',
+  };
+  await start();
+  await finish({
+    ...recommended,
+    config,
+    reasons: [{ code: 'strata_memory_fit', message: 'Raw Strata estimate' }],
+    warnings: [
+      { code: 'memory_not_verified', message: 'Estimate only' },
+      { code: 'strata_prepare_on_launch', message: 'Raw Strata setup detail' },
+    ],
+  });
+  assert.equal(posts.filter(({ url }) => url === '/v1/models/recommend').length, 1);
+  const payload = transformFormToFetch(form.getFieldsValue());
+  for (const [key, value] of Object.entries(config)) assert.equal(payload[key], value, key);
+  assert.match(document.body.textContent!, /Strata will prepare the model at launch/);
+  assert.match(document.body.textContent!, /Strata can keep some experts in system RAM/);
+  assert.doesNotMatch(
+    document.body.textContent!,
+    /Raw Strata|Available memory has not been verified/
+  );
+});
+
 it('rejects results absent from refreshed engine options or violating selected size', async () => {
   await start();
   await finish({ ...recommended, config: { ...recommended.config!, model_engine: 'unknown' } });

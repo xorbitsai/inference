@@ -124,6 +124,19 @@ Recommendation configs expose ``context_length`` as the total per-request budget
 including encoded image tokens. llama.cpp also returns ``n_parallel`` to match the
 estimated concurrency; the launch layer maps the unified budget to each engine.
 
+.. versionadded:: v5.1.0
+
+Xinference can recommend :ref:`strata_backend` for Qwen4 before installation.
+Downloads start only when you launch the model.
+
+For text on one CUDA or HIP GPU, Xinference first looks for a model of
+the same size that fits entirely in GPU memory. If none fits, it prefers
+Strata over options with unknown requirements when both GPU memory and
+system RAM are sufficient.
+
+The estimate assumes a 131,072-token context for a new configuration.
+Xinference skips the estimate if ``user_args`` is nonempty.
+
 .. code-block:: bash
 
     curl -X POST http://127.0.0.1:9997/v1/models/recommend \

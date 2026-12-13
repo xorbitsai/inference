@@ -707,3 +707,11 @@ msgid ""
 "Xinference automatically launches the dedicated Qwen3.5 0.8B (Q4_K_M) model "
 "when the assistant starts."
 msgstr "어시스턴트를 시작하면 Xinference가 전용 Qwen3.5 0.8B(Q4_K_M) 모델을 자동으로 로드합니다."
+
+#: ../../source/getting_started/using_xinference.rst:130
+msgid ":ref:`strata_backend`"
+msgstr ":ref:`strata_backend`"
+
+#: ../../source/getting_started/using_xinference.rst:189
+msgid "For **Qwen4-35B-A3B**, consider **Strata** when GPU memory is limited and the worker has enough free system RAM to hold some of the expert weights."
+msgstr "GPU 메모리가 부족하지만 워커의 시스템 RAM에 일부 전문가 가중치를 저장할 여유가 있다면 **Qwen4-35B-A3B** 실행에 **Strata** 를 고려하세요."

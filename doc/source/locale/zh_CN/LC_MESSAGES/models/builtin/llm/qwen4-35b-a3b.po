@@ -202,13 +202,13 @@ msgstr "**模型仓库**:  `ModelScope <https://modelscope.cn/models/ggml-org/Qw
 msgid "Strata"
 msgstr "Strata"
 
-#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:45
-msgid "Prepare the ``UD-Q4_K_XL`` GGUF or ``Compact`` package with Strata on the worker. Stop the Strata instance used for preparation before launching the model in Xinference. Before starting Xinference, set ``XINFERENCE_STRATA_PROFILE_DIR`` to the absolute directory containing the generated run config. The built-in model name ``qwen4-35b-a3b`` can then be launched directly with the Strata engine."
-msgstr "在 worker 上使用 Strata 准备 ``UD-Q4_K_XL`` GGUF 权重或 ``Compact`` 模型包。通过 Xinference 启动模型之前，先停止用于准备权重的 Strata 实例。启动 Xinference 前，将 ``XINFERENCE_STRATA_PROFILE_DIR`` 设置为生成的运行配置文件所在目录的绝对路径。随后可以通过 Strata 引擎直接启动内置模型 ``qwen4-35b-a3b``。"
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:47
+msgid "Choose ``Compact`` or ``UD-Q4_K_XL``. Follow the :ref:`Strata launch example <strata_backend>`. Xinference creates the configuration file automatically."
+msgstr "参照 :ref:`Strata 启动示例 <strata_backend>`，选择 ``Compact`` 或 ``UD-Q4_K_XL``。Xinference 会自动生成配置文件。"
 
-#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:51
-msgid "Set the run config's ``model_name`` to ``qwen4-35b-a3b-ud-q4_k_xl`` or ``qwen4-35b-a3b-compact`` to match the installed variant."
-msgstr "根据已安装的权重版本，将运行配置中的 ``model_name`` 设为 ``qwen4-35b-a3b-ud-q4_k_xl`` 或 ``qwen4-35b-a3b-compact``。"
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:49
+msgid "If you supply your own run config, use the filename listed below and set ``model_name`` to ``qwen4-35b-a3b-compact`` or ``qwen4-35b-a3b-ud-q4_k_xl`` to match the build. Stop any Strata server using the model before launch."
+msgstr "如果自行提供运行配置，请使用下方列出的文件名，并按所选版本将 ``model_name`` 设为 ``qwen4-35b-a3b-compact`` 或 ``qwen4-35b-a3b-ud-q4_k_xl``。启动前请先停止正在使用该模型的 Strata 服务。"
 
 #: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:51
 msgid "The run config controls the context window and image input. On Apple Silicon, Strata prepares a GGUF representation of the dense weights for the ``Compact`` package."
