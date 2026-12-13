@@ -558,3 +558,105 @@ async def test_diagnostics_reuse_chat_probe_without_a_second_lookup(
             **({"resident_tokens": {1: 900}, "probe_tokens": 1000} if probe else {}),
         }
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mapping", ["_block_tracker_mapping", "_xavier_cache_mapping"])
+@pytest.mark.parametrize("count", [2, 3])
+async def test_group_prefixes_only_across_concurrent_new_sessions(mapping, count):
+    models = [_chat_actor(8) for _ in range(count)]
+    supervisor, info = _reservation_supervisor(*models)
+    setattr(supervisor, mapping, {"demo": object()})
+
+    async def route(i, hint):
+        key = f"job-{i}"
+        model, reserved = await supervisor.get_chat_model(
+            "demo", key, key, {"interactive": False, "prefix_hint": hint}
+        )
+        assert reserved
+        model.release_chat_reservation(key)
+        return models.index(model)
+
+    # AABB / AABBCC gets the same number of slots per replica as round robin.
+    result = await asyncio.gather(*(route(i, str(i // 2)) for i in range(count * 2)))
+    assert result == [i // 2 for i in range(count * 2)]
+    assert not info.prefix_probes
+    # Existing routing keys remain sticky, even for a different new grouping.
+    assert (
+        await asyncio.gather(*(route(i, str(i % 2)) for i in range(count * 2)))
+        == result
+    )
+    # One shared prefix cannot consume an otherwise idle peer's slots.
+    assert await asyncio.gather(route(20, "one"), route(21, "one")) == [0, 1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reason", ["load", "interactive", "warm", "no-xavier", "unknown"]
+)
+async def test_prefix_hint_respects_normal_routing(reason):
+    models = [
+        SimpleNamespace(
+            get_chat_routing_load=AsyncMock(return_value=load),
+            get_chat_routing_tokens=AsyncMock(return_value=[1] * 1000),
+            reserve_chat_request=AsyncMock(return_value=True),
+        )
+        for load in [{"load": 1, "unknown": None}.get(reason, 0), 0]
+    ]
+    supervisor, info = _reservation_supervisor(*models)
+    if reason != "no-xavier":
+        supervisor._block_tracker_mapping = {
+            "demo": SimpleNamespace(
+                match_routing_prefixes=AsyncMock(
+                    return_value={2: 900} if reason == "warm" else {}
+                )
+            )
+        }
+
+    async def route(i):
+        request = {
+            "interactive": reason == "interactive",
+            "prefix_hint": str(i // 2),
+            "messages": [],
+            "config": {},
+        }
+        model, _ = await supervisor.get_chat_model("demo", str(i), str(i), request)
+        return models.index(model)
+
+    result = await asyncio.gather(*(route(i) for i in range(4)))
+    assert result == (
+        [0, 1, 0, 1] if reason in ("interactive", "no-xavier") else [1] * 4
+    )
+    assert not info.prefix_probes
+
+
+def test_grouping_does_not_scatter_existing_prefix_or_move_unique_requests():
+    from ..supervisor import _group_chat_prefixes, _PrefixProbe
+
+    probes = [
+        _PrefixProbe(key, replica) for key, replica in zip("aabbc", [1, 1, 0, 1, 0])
+    ]
+    _group_chat_prefixes(probes)
+    assert [p.replica for p in probes] == [1, 1, 0, 1, 0]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_prefix_probe_does_not_keep_a_slot():
+    started = asyncio.Event()
+
+    async def stalled():
+        started.set()
+        await asyncio.Event().wait()
+
+    models = [SimpleNamespace(get_chat_routing_load=stalled) for _ in range(2)]
+    supervisor, info = _reservation_supervisor(*models)
+    supervisor._xavier_cache_mapping = {"demo": object()}
+    pending = asyncio.create_task(
+        supervisor.get_chat_model("demo", "new", "id", {"prefix_hint": "common"})
+    )
+    await asyncio.wait_for(started.wait(), 2)
+    assert info.prefix_probes
+    pending.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    assert not info.prefix_probes

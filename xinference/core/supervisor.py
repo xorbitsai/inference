@@ -280,9 +280,42 @@ class ReplicaInfo:
     )
     active_replica_ids: List[int] = field(default_factory=list)
     routing_keys: OrderedDict[str, int] = field(default_factory=OrderedDict)
+    prefix_probes: Optional[List["_PrefixProbe"]] = None
+
+
+@dataclass(eq=False)
+class _PrefixProbe:
+    prefix: str
+    replica: int
+
+
+def _group_chat_prefixes(probes: List[_PrefixProbe]) -> None:
+    """Permute existing round-robin slots only when fewer copies are needed."""
+    groups: DefaultDict[str, List[_PrefixProbe]] = defaultdict(list)
+    for probe in probes:
+        groups[probe.prefix].append(probe)
+    # Leave unrelated requests alone. Keep the original per-replica counts
+    # and reject a plan that would scatter any one prefix more widely.
+    repeated = [group for group in groups.values() if len(group) > 1]
+    if len(repeated) < 2:
+        return
+    slots = sorted(probe.replica for group in repeated for probe in group)
+    offset = 0
+    improved = False
+    for group in repeated:
+        before = len({probe.replica for probe in group})
+        after = len(set(slots[offset : offset + len(group)]))
+        if after > before:
+            return
+        improved |= after < before
+        offset += len(group)
+    if improved:
+        for probe, replica in zip(itertools.chain.from_iterable(repeated), slots):
+            probe.replica = replica
 
 
 _MAX_ROUTING_KEYS_PER_MODEL = 4096
+_MAX_CHAT_PREFIX_PROBES = 128
 _AFFINITY_CAPACITY_TIMEOUT = 1
 _CHAT_ROUTING_PROBE_TIMEOUT = 0.1
 
@@ -618,6 +651,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         replica_info.active_replica_ids = sorted(replica_info.active_replica_ids)
         replica_info.replica = len(replica_info.active_replica_ids)
         replica_info.scheduler = itertools.cycle(replica_info.active_replica_ids)
+        replica_info.prefix_probes = None
 
     def _get_model_replica_lock(self, model_uid: str) -> asyncio.Lock:
         lock = self._model_replica_locks.get(model_uid)
@@ -9148,7 +9182,13 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         )
 
     async def _rank_chat_replicas(
-        self, model_uid: str, info: ReplicaInfo, preferred: int, request: dict
+        self,
+        model_uid: str,
+        info: ReplicaInfo,
+        preferred: int,
+        request: dict,
+        *,
+        prefix: Optional[str] = None,
     ) -> tuple[list[int], dict[int, Any]]:
         replicas = (preferred, *(r for r in info.active_replica_ids if r != preferred))
 
@@ -9166,10 +9206,30 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 # affinity and reservation path available.
                 return model, None
 
+        # Only group new sessions whose load probes already overlap. The
+        # first completed probe closes the group without waiting for peers.
+        slot = None
+        if prefix:
+            if info.prefix_probes is None:
+                info.prefix_probes = []
+            pending = info.prefix_probes
+            if len(pending) < _MAX_CHAT_PREFIX_PROBES:
+                slot = _PrefixProbe(prefix, preferred)
+                pending.append(slot)
         # Worker lookup already bounds each RPC. Keep load deadlines local too:
         # cancelling a group can wait forever for an actor's CancelMessage reply
         # and discards useful snapshots from healthy replicas.
-        snapshots = await asyncio.gather(*(probe(replica) for replica in replicas))
+        try:
+            snapshots = await asyncio.gather(*(probe(replica) for replica in replicas))
+        except BaseException:
+            if slot is not None and info.prefix_probes is pending:
+                pending.remove(slot)
+                if not pending:
+                    info.prefix_probes = None
+            raise
+        if slot is not None and info.prefix_probes is pending:
+            info.prefix_probes = None
+            _group_chat_prefixes(pending)
         models = {
             replica: model
             for replica, (model, _) in zip(replicas, snapshots)
@@ -9232,7 +9292,16 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             inference_diagnostics.record("routing", **fields)
         if not loads:
             return sorted(replicas, key=lambda replica: replica not in models), models
-        return sorted(replicas, key=score), models
+        ranked = sorted(replicas, key=score)
+        if (
+            slot is not None
+            and not any(cached.values())
+            and len(loads) == len(replicas)
+            and loads.get(slot.replica) == loads[ranked[0]] == loads[preferred]
+        ):
+            ranked.remove(slot.replica)
+            ranked.insert(0, slot.replica)
+        return ranked, models
 
     async def _get_affinity_model(
         self,
@@ -9248,7 +9317,21 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             return SupervisorActor._replica_is_draining(self, model_uid, replica)
 
         preferred = routes.get(routing_key) if routing_key is not None else None
+        prefix = None
         if preferred is None or preferred not in info.active_replica_ids:
+            # A hint can only break ties for new, ordinary Xavier chats. Load,
+            # resident prefixes, draining and reservation checks still win.
+            if (
+                routing_key is not None
+                and routing_request
+                and not routing_request.get("interactive")
+                and len(info.active_replica_ids) > 1
+                and (
+                    model_uid in getattr(self, "_block_tracker_mapping", {})
+                    or model_uid in getattr(self, "_xavier_cache_mapping", {})
+                )
+            ):
+                prefix = routing_request.get("prefix_hint")
             preferred = next(info.scheduler)
             # Publish the first choice before awaiting a worker so concurrent
             # requests for a new key start with the same replica.
@@ -9278,7 +9361,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         if routing_request and len(info.active_replica_ids) > 1:
             try:
                 ranked, models = await self._rank_chat_replicas(
-                    model_uid, info, preferred, routing_request
+                    model_uid, info, preferred, routing_request, prefix=prefix
                 )
                 candidates = iter(ranked)
             except asyncio.TimeoutError:

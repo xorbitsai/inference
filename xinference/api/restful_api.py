@@ -1180,6 +1180,53 @@ def _request_credential(request: Request) -> str:
     return headers.get("x-api-key", "").strip()
 
 
+_CHAT_PREFIX_SAMPLE_BYTES = 8192
+
+
+def _chat_prefix_hint(
+    credential: str, messages: Optional[list], config: dict
+) -> Optional[str]:
+    """Group long text prompts for placement only. Engines own actual KV keys."""
+    if (
+        not messages
+        or config.get("lora_name")
+        or config.get("truncate_prompt_tokens") is not None
+    ):
+        return None
+    # Use an ordered, bounded sample of the leading instructions, tools and
+    # text. Never fetch media, render templates or tokenize in the API process.
+    leading = []
+    for message in messages[:2]:
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(content, list) and len(content) == 1:
+            part = content[0]
+            if isinstance(part, dict) and part.get("type") == "text":
+                content = part.get("text")
+        if not isinstance(content, str):
+            return None
+        leading.append((message.get("role"), content[:_CHAT_PREFIX_SAMPLE_BYTES]))
+    if (
+        not config.get("tools")
+        and sum(len(text) for _, text in leading) < _CHAT_PREFIX_SAMPLE_BYTES // 4
+    ):
+        return None
+    instructions = leading.pop(0) if leading[0][0] in ("system", "developer") else None
+    scope = json.dumps([credential, config.get("cache_salt")]).encode()
+    digest = hashlib.sha256(scope)
+    remaining = _CHAT_PREFIX_SAMPLE_BYTES
+    try:
+        parts = [instructions, config.get("tools"), leading]
+        for chunk in json.JSONEncoder(ensure_ascii=False).iterencode(parts):
+            data = chunk[:remaining].encode()[:remaining]
+            digest.update(data)
+            remaining -= len(data)
+            if not remaining:
+                return digest.hexdigest()
+    except (TypeError, ValueError, RecursionError):
+        pass  # Unsupported tool metadata cannot prevent a normal request.
+    return None
+
+
 def _token_router_request_headers(
     request: Request,
     request_id: str,
@@ -6698,6 +6745,11 @@ class RESTfulAPI(CancelMixin):
             # requests with explicit priority keep their requested placement.
             if routing_options and not interactive and not kwargs.get("priority"):
                 routing_request.update(messages=messages, config=kwargs)
+                prefix = _chat_prefix_hint(
+                    _request_credential(request), messages, kwargs
+                )
+                if prefix is not None:
+                    routing_request["prefix_hint"] = prefix
             model, reserved = await require_chat_model(
                 self._get_supervisor_ref,
                 model_uid,

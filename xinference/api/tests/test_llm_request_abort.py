@@ -366,6 +366,18 @@ async def test_chat_routing_key_is_scoped_to_the_credential(monkeypatch):
     keys = [call.args[1] for call in supervisor.get_chat_model.await_args_list]
     assert keys[0] == keys[1] != keys[2]
     assert "task-1" not in keys
+    assert (
+        "prefix_hint"
+        not in supervisor.get_chat_model.await_args.kwargs["routing_request"]
+    )
+
+    long_request = dict(
+        body, routing_key="new", messages=[{"role": "user", "content": "x" * 9000}]
+    )
+    await api.create_chat_completion(_Request(long_request))
+    assert supervisor.get_chat_model.await_args.kwargs["routing_request"]["prefix_hint"]
+    assert "prefix_hint" not in model.chat.await_args.args[1]
+    assert "prefix_hint" not in model.chat.await_args.kwargs["raw_params"]
 
     await api.create_chat_completion(_Request(body))
     supervisor.get_model.assert_awaited_with("affinity-model")
@@ -2063,3 +2075,29 @@ async def test_abort_route_rejects_json_decoder_recursion():
     assert caught.value.status_code == 400
     assert caught.value.detail == "Request body must be valid JSON"
     api._get_supervisor_ref.assert_not_awaited()
+
+
+def test_prefix_hint_is_scoped_and_only_uses_leading_context():
+    hint = restful_api._chat_prefix_hint
+    prefix = "long instructions " * 512
+    messages: list[dict] = [
+        {"role": "system", "content": prefix},
+        {"role": "user", "content": "one"},
+    ]
+    key = hint("alice", messages, {})
+    assert key and len(key) == 64
+    messages[1]["content"] = "two"
+    assert hint("alice", messages, {}) == key
+    messages[0]["content"] = [{"type": "text", "text": prefix}]
+    assert hint("alice", messages, {}) == key
+    assert hint("bob", messages, {}) != key
+    assert hint("alice", messages, {"cache_salt": "other"}) != key
+    assert hint("alice", messages, {"lora_name": "adapter"}) is None
+    messages[0]["content"] = "different " + prefix
+    assert hint("alice", messages, {}) != key
+    assert hint("alice", messages[1:], {}) is None
+    assert hint("alice", messages[1:], {"tools": [{"description": prefix}]})
+    assert (
+        hint("alice", [{"role": "user", "content": [{"type": "image_url"}]}], {})
+        is None
+    )
