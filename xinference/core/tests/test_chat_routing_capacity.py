@@ -563,7 +563,10 @@ async def test_diagnostics_reuse_chat_probe_without_a_second_lookup(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mapping", ["_block_tracker_mapping", "_xavier_cache_mapping"])
 @pytest.mark.parametrize("count", [2, 3])
-async def test_group_prefixes_only_across_concurrent_new_sessions(mapping, count):
+@pytest.mark.parametrize("keyed", [True, False])
+async def test_group_prefixes_only_across_concurrent_new_sessions(
+    mapping, count, keyed
+):
     models = [_chat_actor(8) for _ in range(count)]
     supervisor, info = _reservation_supervisor(*models)
     setattr(supervisor, mapping, {"demo": object()})
@@ -571,7 +574,10 @@ async def test_group_prefixes_only_across_concurrent_new_sessions(mapping, count
     async def route(i, hint):
         key = f"job-{i}"
         model, reserved = await supervisor.get_chat_model(
-            "demo", key, key, {"interactive": False, "prefix_hint": hint}
+            "demo",
+            key if keyed else None,
+            key,
+            {"interactive": False, "prefix_hint": hint},
         )
         assert reserved
         model.release_chat_reservation(key)
@@ -581,11 +587,14 @@ async def test_group_prefixes_only_across_concurrent_new_sessions(mapping, count
     result = await asyncio.gather(*(route(i, str(i // 2)) for i in range(count * 2)))
     assert result == [i // 2 for i in range(count * 2)]
     assert not info.prefix_probes
-    # Existing routing keys remain sticky, even for a different new grouping.
-    assert (
-        await asyncio.gather(*(route(i, str(i % 2)) for i in range(count * 2)))
-        == result
-    )
+    if keyed:
+        # Existing routing keys remain sticky, even for a different new grouping.
+        assert (
+            await asyncio.gather(*(route(i, str(i % 2)) for i in range(count * 2)))
+            == result
+        )
+    else:
+        assert info.routing_keys == {"task": 0}
     # One shared prefix cannot consume an otherwise idle peer's slots.
     assert await asyncio.gather(route(20, "one"), route(21, "one")) == [0, 1]
 
@@ -594,7 +603,8 @@ async def test_group_prefixes_only_across_concurrent_new_sessions(mapping, count
 @pytest.mark.parametrize(
     "reason", ["load", "interactive", "warm", "no-xavier", "unknown"]
 )
-async def test_prefix_hint_respects_normal_routing(reason):
+@pytest.mark.parametrize("keyed", [True, False])
+async def test_prefix_hint_respects_normal_routing(reason, keyed):
     models = [
         SimpleNamespace(
             get_chat_routing_load=AsyncMock(return_value=load),
@@ -620,7 +630,11 @@ async def test_prefix_hint_respects_normal_routing(reason):
             "messages": [],
             "config": {},
         }
-        model, _ = await supervisor.get_chat_model("demo", str(i), str(i), request)
+        model, reserved = await supervisor.get_chat_model(
+            "demo", str(i) if keyed else None, str(i), request
+        )
+        if not keyed and reason == "no-xavier":
+            assert not reserved
         return models.index(model)
 
     result = await asyncio.gather(*(route(i) for i in range(4)))
@@ -628,6 +642,26 @@ async def test_prefix_hint_respects_normal_routing(reason):
         [0, 1, 0, 1] if reason in ("interactive", "no-xavier") else [1] * 4
     )
     assert not info.prefix_probes
+    if not keyed:
+        assert info.routing_keys == {"task": 0}
+        if reason == "no-xavier":
+            for model in models:
+                model.get_chat_routing_load.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_keyless_prefix_skips_single_replica_probes():
+    model = SimpleNamespace(
+        get_chat_routing_load=AsyncMock(), reserve_chat_request=AsyncMock()
+    )
+    supervisor, info = _reservation_supervisor(model)
+    supervisor._block_tracker_mapping = {"demo": object()}
+    assert await supervisor.get_chat_model(
+        "demo", None, "id", {"prefix_hint": "common"}
+    ) == (model, False)
+    model.get_chat_routing_load.assert_not_awaited()
+    model.reserve_chat_request.assert_not_awaited()
+    assert info.routing_keys == {"task": 0}
 
 
 def test_grouping_does_not_scatter_existing_prefix_or_move_unique_requests():

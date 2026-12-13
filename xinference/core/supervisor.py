@@ -9035,15 +9035,31 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         if not replica_info.active_replica_ids:
             raise ValueError(f"Model not found in the model list, uid: {model_uid}")
 
-        if for_inference and (
-            routing_key is not None
-            or (
-                routing_request is not None and len(replica_info.active_replica_ids) > 1
-            )
-        ):
-            return await self._get_affinity_model(
-                model_uid, replica_info, routing_key, reservation_id, routing_request
-            )
+        if for_inference:
+            multi = len(replica_info.active_replica_ids) > 1
+            interactive = routing_request and routing_request.get("interactive")
+            prefix = None
+            if (
+                multi
+                and routing_request
+                and not interactive
+                and (
+                    model_uid in getattr(self, "_block_tracker_mapping", {})
+                    or model_uid in getattr(self, "_xavier_cache_mapping", {})
+                )
+            ):
+                prefix = routing_request.get("prefix_hint")
+            # Keyless prefix hints must not trigger load probes or reservations
+            # on single replicas or models without Xavier.
+            if routing_key is not None or (multi and interactive) or prefix:
+                return await self._get_affinity_model(
+                    model_uid,
+                    replica_info,
+                    routing_key,
+                    reservation_id,
+                    routing_request,
+                    prefix=prefix,
+                )
         state = getattr(self, "_replica_autoscalers", {}).get(model_uid)
         if not for_inference:
             # One full cycle preserves the next turn for every iterator holder.
@@ -9310,6 +9326,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         routing_key: Optional[str],
         reservation_id: Optional[str] = None,
         routing_request: Optional[dict] = None,
+        *,
+        prefix: Optional[str] = None,
     ) -> Tuple[xo.ActorRefType["ModelActor"], bool]:
         routes = info.routing_keys
 
@@ -9317,26 +9335,15 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             return SupervisorActor._replica_is_draining(self, model_uid, replica)
 
         preferred = routes.get(routing_key) if routing_key is not None else None
-        prefix = None
         if preferred is None or preferred not in info.active_replica_ids:
-            # A hint can only break ties for new, ordinary Xavier chats. Load,
-            # resident prefixes, draining and reservation checks still win.
-            if (
-                routing_key is not None
-                and routing_request
-                and not routing_request.get("interactive")
-                and len(info.active_replica_ids) > 1
-                and (
-                    model_uid in getattr(self, "_block_tracker_mapping", {})
-                    or model_uid in getattr(self, "_xavier_cache_mapping", {})
-                )
-            ):
-                prefix = routing_request.get("prefix_hint")
             preferred = next(info.scheduler)
             # Publish the first choice before awaiting a worker so concurrent
             # requests for a new key start with the same replica.
             if routing_key is not None:
                 routes[routing_key] = preferred
+        else:
+            # An existing session retains its own tie-breaker.
+            prefix = None
         if routing_key is not None:
             routes.move_to_end(routing_key)
             if len(routes) > _MAX_ROUTING_KEYS_PER_MODEL:

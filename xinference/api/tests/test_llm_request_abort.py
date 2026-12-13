@@ -371,18 +371,27 @@ async def test_chat_routing_key_is_scoped_to_the_credential(monkeypatch):
         not in supervisor.get_chat_model.await_args.kwargs["routing_request"]
     )
 
-    long_request = dict(
-        body, routing_key="new", messages=[{"role": "user", "content": "x" * 9000}]
-    )
-    await api.create_chat_completion(_Request(long_request))
-    assert supervisor.get_chat_model.await_args.kwargs["routing_request"]["prefix_hint"]
-    assert "prefix_hint" not in model.chat.await_args.args[1]
-    assert "prefix_hint" not in model.chat.await_args.kwargs["raw_params"]
+    long_request = dict(body, messages=[{"role": "user", "content": "x" * 9000}])
+    hints = []
+    for options in ({"routing_key": "new"}, {}):
+        await api.create_chat_completion(_Request(dict(long_request, **options)))
+        call = supervisor.get_chat_model.await_args
+        assert (call.args[1] is not None) == bool(options)
+        hints.append(call.kwargs["routing_request"]["prefix_hint"])
+        assert "prefix_hint" not in model.chat.await_args.args[1]
+        assert "prefix_hint" not in model.chat.await_args.kwargs["raw_params"]
+    assert hints[0] == hints[1]
 
+    supervisor.get_chat_model.reset_mock()
     await api.create_chat_completion(_Request(body))
     supervisor.get_model.assert_awaited_with("affinity-model")
+    for priority in (0, 1):
+        await api.create_chat_completion(
+            _Request(dict(long_request, priority=priority))
+        )
+    supervisor.get_chat_model.assert_not_awaited()
 
-    await api.create_chat_completion(_Request(dict(body, priority_hint=-1)))
+    await api.create_chat_completion(_Request(dict(long_request, priority_hint=-1)))
     call = supervisor.get_chat_model.await_args
     assert call.args[1] is None
     assert call.kwargs["routing_request"] == {"interactive": True}
@@ -626,9 +635,14 @@ async def _create_streaming_response(
 
 
 @pytest.mark.asyncio
-async def test_chat_releases_reservation_if_stream_never_starts(monkeypatch):
+@pytest.mark.parametrize(
+    "options",
+    [{"routing_key": "task"}, {"messages": [{"role": "user", "content": "x" * 9000}]}],
+    ids=["keyed", "keyless-prefix"],
+)
+async def test_chat_releases_reservation_if_stream_never_starts(monkeypatch, options):
     response, model, _ = await _create_streaming_response(
-        monkeypatch, "chat", None, extra_body={"routing_key": "task"}
+        monkeypatch, "chat", None, extra_body=options
     )
     reservation_id = restful_api.require_chat_model.await_args.kwargs["reservation_id"]
     await response.background()

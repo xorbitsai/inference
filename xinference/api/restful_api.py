@@ -6666,7 +6666,6 @@ class RESTfulAPI(CancelMixin):
         if has_pdf:
             messages = raw_body["messages"] = expanded_messages
         self._apply_cache_salt(request, raw_body, kwargs, raw_kwargs)
-        routing_options = {}
         if routing_key is not None:
             if (
                 not isinstance(routing_key, str)
@@ -6679,7 +6678,7 @@ class RESTfulAPI(CancelMixin):
                     reason="invalid_routing_key",
                 )
             scope = json.dumps([_request_credential(request), routing_key])
-            routing_options["routing_key"] = hashlib.sha256(scope.encode()).hexdigest()
+            routing_key = hashlib.sha256(scope.encode()).hexdigest()
 
         supervisor_ref = await self._get_supervisor_ref()
         token_router_runtime = None
@@ -6734,7 +6733,12 @@ class RESTfulAPI(CancelMixin):
         interactive = kwargs.get("priority") is None and is_interactive_priority_hint(
             priority_hint
         )
-        if routing_options or interactive:
+        # Long prompts can share a prefix across independent requests. Only
+        # an explicit routing key establishes session affinity.
+        prefix = None
+        if not interactive and kwargs.get("priority") is None:
+            prefix = _chat_prefix_hint(_request_credential(request), messages, kwargs)
+        if routing_key is not None or interactive or prefix is not None:
             reservation_id = uuid.uuid4().hex
             routing_request: Dict[str, Any] = {"interactive": interactive}
             if inference_diagnostics.ENABLED:
@@ -6743,18 +6747,15 @@ class RESTfulAPI(CancelMixin):
                 )
             # Reuse normalized, tenant-scoped prompt settings. Bulk prefill
             # requests with explicit priority keep their requested placement.
-            if routing_options and not interactive and not kwargs.get("priority"):
+            if not interactive and not kwargs.get("priority"):
                 routing_request.update(messages=messages, config=kwargs)
-                prefix = _chat_prefix_hint(
-                    _request_credential(request), messages, kwargs
-                )
                 if prefix is not None:
                     routing_request["prefix_hint"] = prefix
             model, reserved = await require_chat_model(
                 self._get_supervisor_ref,
                 model_uid,
                 self._report_error_event,
-                routing_key=routing_options.get("routing_key"),
+                routing_key=routing_key,
                 reservation_id=reservation_id,
                 routing_request=(
                     routing_request
@@ -6840,7 +6841,7 @@ class RESTfulAPI(CancelMixin):
                 if (
                     has_tools
                     or has_tool_message
-                    or not (routing_options or interactive)
+                    or (routing_key is None and not interactive)
                 ):
                     raise
                 # Scaling may remove the selected replica after lookup. Model
