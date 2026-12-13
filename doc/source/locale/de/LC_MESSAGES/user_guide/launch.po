@@ -1017,3 +1017,7 @@ msgstr ""
 #: ../../source/user_guide/launch.rst:127
 msgid "Strata candidates require the Strata command and a matching run config on the selected worker. The run config supplies context length and batching. Memory fit remains unverified."
 msgstr "Strata-Kandidaten benötigen den Strata-Befehl und eine passende Startkonfiguration auf dem ausgewählten Worker. Die Startkonfiguration bestimmt die Kontextlänge und die Stapelverarbeitung. Ob der verfügbare Speicher ausreicht, bleibt ungeprüft."
+
+#: ../../source/user_guide/launch.rst:131
+msgid "When memory-fit estimates yield no suitable configuration, Recommend can suggest preparing the model with Strata on a compatible worker. After preparing it, set ``XINFERENCE_STRATA_PROFILE_DIR`` on that worker and run Recommend again."
+msgstr "Wenn die Speicherschätzung keine geeignete Konfiguration ergibt, kann die Empfehlung vorschlagen, das Modell mit Strata auf einem kompatiblen Worker vorzubereiten. Setzen Sie danach ``XINFERENCE_STRATA_PROFILE_DIR`` auf diesem Worker und starten Sie die Empfehlung erneut."

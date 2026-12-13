@@ -597,6 +597,8 @@ const ja = {
     enableWeightCacheTip:
       '自動では、モデルの環境と設定が対応する場合に重みを保持し、それ以外は通常どおり起動します。vLLM 0.31.0+ または SGLang 0.5.21+、Linux GPU が必要で、各レプリカは単一ワーカーに配置します。有効を選ぶと対応を必須とし、無効を選ぶと使用しません。',
     recommendSetup: '実行環境の準備が必要な場合があります。',
+    recommendStrataSetup:
+      'Strata も選択肢です。対応するワーカーで Strata を使ってモデルを準備し、起動前に XINFERENCE_STRATA_PROFILE_DIR を設定してください。',
     recommendMemory: '利用可能なメモリは未検証です。',
     recommendConfiguration: '構成を推奨',
     recommendUnavailable:

@@ -128,6 +128,10 @@ Strata candidates require the Strata command and a matching run config on the
 selected worker. The run config supplies context length and batching.
 Memory fit remains unverified.
 
+When memory-fit estimates yield no suitable configuration, Recommend can suggest
+preparing the model with Strata on a compatible worker. After preparing it, set
+``XINFERENCE_STRATA_PROFILE_DIR`` on that worker and run Recommend again.
+
 .. code-block:: bash
 
     curl -X POST http://127.0.0.1:9997/v1/models/recommend \

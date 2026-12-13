@@ -4832,6 +4832,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         memory_estimates, engine_memory_estimates = {}, {}
         model_context_lengths = {}
         strata_placements = {}
+        strata_setup_specs = set()
         options = dict(memory_options or {})
         requested_context = options.pop("context_length", None)
         device = get_available_device()
@@ -4855,12 +4856,19 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                             get_strata_recommendation_placement,
                         )
 
+                        gpu_mask = get_available_device_env_name()
                         placement = get_strata_recommendation_placement(
-                            matched, device, get_available_device_env_name()
+                            matched, device, gpu_mask
                         )
                         if placement is not None:
                             launch_specs.add(key)
                             strata_placements[key] = placement
+                        elif matched.is_builtin and (
+                            device == "mps"
+                            or gpu_mask
+                            in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES")
+                        ):
+                            strata_setup_specs.add(key)
                         continue
                     launch_specs.add(key)
                     model_max = getattr(matched, "context_length", None)
@@ -4919,6 +4927,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             "installed_engines": installed or {},
             "model_context_lengths": model_context_lengths,
             "strata_placements": strata_placements,
+            "strata_setup_specs": strata_setup_specs,
             "engines": engines or {},
             "launch_specs": launch_specs,
             "cached_specs": cached_specs,

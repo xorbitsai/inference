@@ -90,6 +90,67 @@ def test_strata_recommendation_requires_compatible_local_placement(device):
         assert recommend([worker], gpu_idx=1)["config"]["gpu_idx"] == 1
 
 
+def test_unprepared_strata_is_shown_as_setup_only_when_needed():
+    worker = snapshot(engine="Strata", sizes=(35,))
+    param = worker["engines"]["Strata"][0]
+    param.update(model_format="strata", quantizations=["Compact"])
+    key = spec_key(param, "Compact")
+    worker["launch_specs"] = set()
+    worker["strata_setup_specs"] = {key}
+
+    result = recommend([worker])
+    assert result["config"] is None
+    assert any(w["code"] == "strata_setup_required" for w in result["warnings"])
+    assert all(
+        w["code"] != "strata_setup_required"
+        for w in recommend([worker], n_gpu=None)["warnings"]
+    )
+
+    other = memory_worker()
+    assert all(
+        w["code"] != "strata_setup_required"
+        for w in recommend([worker, other])["warnings"]
+    )
+    other["memory_estimates"] = {}
+    result = recommend([worker, other])
+    assert result["config"]["model_engine"] == "transformers"
+    assert any(w["code"] == "strata_setup_required" for w in result["warnings"])
+
+    worker["launch_specs"] = {key}
+    worker["strata_placements"] = {key: {"device": "cuda"}}
+    result = recommend([worker])
+    assert result["config"]["model_engine"] == "Strata"
+    assert all(w["code"] != "strata_setup_required" for w in result["warnings"])
+
+
+@pytest.mark.asyncio
+async def test_worker_reports_unprepared_builtin_strata_profile(monkeypatch):
+    from xinference.core.worker import WorkerActor
+    from xinference.model.llm import llm_family
+    from xinference.model.llm.strata import core as strata_core
+
+    options = {
+        "model_format": "strata",
+        "model_size_in_billions": 35,
+        "quantizations": ["Compact"],
+    }
+    worker = SimpleNamespace(
+        _total_gpu_devices=[],
+        get_model_registration=AsyncMock(return_value=object()),
+        query_engines_by_model_name=AsyncMock(return_value={"Strata": [options]}),
+    )
+    monkeypatch.setattr("xinference.device_utils.get_available_device", lambda: "mps")
+    monkeypatch.setattr(
+        llm_family, "match_llm", lambda *_: SimpleNamespace(is_builtin=True)
+    )
+    monkeypatch.setattr(
+        strata_core, "get_strata_recommendation_placement", lambda *_: None
+    )
+    info = await WorkerActor.get_model_recommendation_info(worker, "test", False)
+    assert not info["launch_specs"]
+    assert info["strata_setup_specs"] == {spec_key(options, "Compact")}
+
+
 def memory_worker(device="cuda"):
     worker = snapshot(sizes=(4, 8, 14), device=device)
     worker["memory"] = {

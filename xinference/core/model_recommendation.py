@@ -291,6 +291,7 @@ def select_recommendation(
 
     constraints = request.constraints
     candidates = []
+    strata_setup_workers = set()
     warnings = list(warnings)
     for worker in workers:
         indices = constraints.gpu_idx
@@ -385,6 +386,14 @@ def select_recommendation(
                         continue
                     key = spec_key(param, quant)
                     if key not in worker["launch_specs"]:
+                        if (
+                            is_strata
+                            and device == worker["device"]
+                            and not constraints.vision_tokens
+                            and constraints.concurrency == 1
+                            and key in worker.get("strata_setup_specs", ())
+                        ):
+                            strata_setup_workers.add(worker["worker_ip"])
                         continue
                     if is_strata and not _strata_placement_fits(
                         worker.get("strata_placements", {}).get(key),
@@ -461,6 +470,17 @@ def select_recommendation(
                             budget,
                         )
                     )
+    if strata_setup_workers and not any(
+        engine.lower() == "strata" or estimate is not None
+        for _, _, _, engine, _, _, _, estimate, _ in candidates
+    ):
+        worker_list = ", ".join(sorted(strata_setup_workers))
+        warnings.append(
+            message(
+                "strata_setup_required",
+                f"Strata is a setup option on {worker_list}. Prepare this model with Strata and configure its run profile on the worker. Memory fit is unverified.",
+            )
+        )
     warnings.append(
         message(
             "memory_not_verified",

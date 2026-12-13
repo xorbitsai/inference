@@ -434,6 +434,20 @@ it('shows no recommendation and reasons without changing the form', async () => 
   assert.doesNotMatch(document.body.textContent!, /Not enough memory/);
 });
 
+it('shows the Strata setup option without changing the launch form', async () => {
+  await start();
+  await finish({
+    status: 'no_recommendation',
+    config: null,
+    reasons: [],
+    warnings: [{ code: 'strata_setup_required', message: 'Raw Strata setup detail' }],
+  });
+  assert.equal(form.getFieldValue('model_engine'), 'Transformers');
+  assert.match(document.body.textContent!, /Strata is another option/);
+  assert.match(document.body.textContent!, /XINFERENCE_STRATA_PROFILE_DIR/);
+  assert.doesNotMatch(document.body.textContent!, /Raw Strata setup detail/);
+});
+
 it('rejects results absent from refreshed engine options or violating selected size', async () => {
   await start();
   await finish({ ...recommended, config: { ...recommended.config!, model_engine: 'unknown' } });

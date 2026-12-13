@@ -170,6 +170,7 @@ export function recommendationWarningKeys(response: RecommendationResponse) {
   const codes = new Set([...response.reasons, ...response.warnings].map((item) => item.code));
   const keys: string[] = [];
   if (codes.has('memory_not_verified')) keys.push('launchModel.recommendMemory');
+  if (codes.has('strata_setup_required')) keys.push('launchModel.recommendStrataSetup');
   if (codes.has('virtual_env_candidate') || codes.has('virtual_env_not_verified'))
     keys.push('launchModel.recommendSetup');
   return keys;
