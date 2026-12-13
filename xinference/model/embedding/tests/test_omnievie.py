@@ -201,6 +201,14 @@ def test_st_multimodal(st_model, image, monkeypatch):
     assert call.kwargs["prompt"] == "Find"
 
 
+@pytest.fixture
+def mock_video_tools(monkeypatch):
+    # These tests stub encode_document, so no external decoder is invoked.
+    tools = {"ffmpeg": "/usr/bin/ffmpeg", "ffprobe": "/usr/bin/ffprobe"}
+    monkeypatch.setattr(native, "shutil", SimpleNamespace(which=tools.get))
+
+
+@pytest.mark.usefixtures("mock_video_tools")
 def test_native_compression_and_gate(native_model, image):
     result = native_model._create_embedding(
         [
@@ -337,6 +345,7 @@ def test_video_without_frame_count(monkeypatch):
     container.__exit__.assert_called_once()
 
 
+@pytest.mark.usefixtures("mock_video_tools")
 def test_native_missing_duration(native_model):
     native_model._model.encode_document.side_effect = KeyError("duration")
     with pytest.raises(InvalidModelRequestError, match="duration"):
