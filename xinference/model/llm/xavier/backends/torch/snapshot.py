@@ -295,6 +295,33 @@ class KVSnapshotStore:
             if lease.startswith(f"{rank}:"):
                 self.release(lease)
 
+    def contiguous_layer_rows(
+        self, layer: str, keys: List[int], shape: Tuple[int, ...], dtype: torch.dtype
+    ) -> Optional[np.ndarray]:
+        """Borrow one layer across consecutive rows of the same immutable slab."""
+        if not keys:
+            return None
+        first = self.blocks[keys[0]]
+        if not isinstance(first, _PackedKVBlock) or first._row is None:
+            return None
+        start = first._row
+        for index, key in enumerate(keys, start):
+            block = self.blocks[key]
+            if (
+                not isinstance(block, _PackedKVBlock)
+                or block._packed is not first._packed
+                or block._schema is not first._schema
+                or block._row != index
+                or block._overrides
+                or block._removed
+            ):
+                return None
+        stored_shape, logical, offset, width = first._schema[layer]
+        carrier = torch.float16 if logical == torch.bfloat16 else logical
+        if shape != stored_shape or dtype != carrier:
+            raise ValueError("KV snapshot layout does not match the receiver")
+        return first._packed.numpy()[start : start + len(keys), offset : offset + width]
+
     def read(self, layer: str, keys: List[int]) -> torch.Tensor:
         blocks = [self.blocks[key] for key in keys]
         rows = []

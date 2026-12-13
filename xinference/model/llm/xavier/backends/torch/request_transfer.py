@@ -91,11 +91,21 @@ def collect_reads(store, reads):
     expects block by block; ``pack_reads`` handles those stores.
     """
     sources = []
+    rows_for_layer = getattr(store, "contiguous_layer_rows", None)
     for read in reads:
         if not store.has_layer(read.layer, read.keys):
             raise KeyError("Requested KV snapshots are not published")
         if not store.has_layer(read.layer, read.keys, read.logical_dtype or read.dtype):
             raise ValueError("Xavier logical KV dtype does not match the receiver")
+        # A strided byte view keeps the whole slab alive until the writer
+        # finishes. Avoid building a Tensor and issuing a memcpy per block.
+        if rows_for_layer is not None:
+            rows = rows_for_layer(read.layer, read.keys, read.block_shape, read.dtype)
+            if rows is not None:
+                if rows.nbytes != read.nbytes:
+                    raise ValueError("Invalid Xavier packed row size")
+                sources.append(rows)
+                continue
         blocks = [store.blocks[key][read.layer] for key in read.keys]
         for block in blocks:
             if block.device.type != "cpu":
@@ -212,6 +222,7 @@ def write_reads(sources, reads, out):
     if (
         out.device.type == "cpu"
         and out.is_contiguous()
+        and not any(isinstance(part, np.ndarray) for part in sources)
         and all(block.is_contiguous() for blocks in sources for block in blocks)
     ):
         # TP rows are often strided slices of LMCache pages. Copy each row
@@ -225,10 +236,14 @@ def write_reads(sources, reads, out):
     offset = 0
     for read, blocks in zip(reads, sources):
         end = offset + read.nbytes
-        torch.stack(
-            blocks,
-            out=out[offset:end].view(read.dtype).view(len(blocks), *read.block_shape),
-        )
+        target = out[offset:end]
+        if isinstance(blocks, np.ndarray):
+            np.copyto(target.numpy().reshape(blocks.shape), blocks)
+        else:
+            torch.stack(
+                blocks,
+                out=target.view(read.dtype).view(len(blocks), *read.block_shape),
+            )
         offset = end
 
 
