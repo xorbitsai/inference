@@ -725,7 +725,7 @@ def test_local_components_migrate_on_demand_and_keep_local_semantics(
                 if "multiprocessing.resource_tracker" not in " ".join(child.cmdline())
             }
             assert control_pids == {initial_pid}
-            executor.submit(poll)
+            poll_future = executor.submit(poll)
             stream_future = executor.submit(stream)
             assert stream_started.wait(10)
 
@@ -799,6 +799,10 @@ def test_local_components_migrate_on_demand_and_keep_local_semantics(
                     for child in psutil.Process(process.pid).children(recursive=True)
                 )
             )
+            # Windows terminates the host immediately. Finish any in-flight
+            # status check before teardown so it only observes the migrations.
+            stop_polling.set()
+            poll_future.result(timeout=15)
         except BaseException:
             print((tmp_path / "service.log").read_text()[-12000:], file=sys.stderr)
             raise
