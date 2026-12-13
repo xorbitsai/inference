@@ -101,15 +101,23 @@ def test_zero_durations_are_valid_but_zero_timestamps_are_unset():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stream", [True, False])
 async def test_async_generate_records_final_engine_metrics(monkeypatch, stream):
+    # The adapter filters kwargs by signature. SimpleNamespace exposes
+    # different constructor parameters across Python versions.
+    class SamplingParams:
+        def __init__(self, *, max_tokens, n):
+            self.max_tokens = max_tokens
+            self.n = n
+
     monkeypatch.setitem(
         sys.modules,
         "vllm.sampling_params",
-        SimpleNamespace(SamplingParams=SimpleNamespace),
+        SimpleNamespace(SamplingParams=SamplingParams),
     )
     monkeypatch.setattr(core, "VLLM_INSTALLED", True)
     monkeypatch.setattr(core, "VLLM_VERSION", core.version.parse("0.34.0"))
 
     async def generate(prompt, sampling, request_id, **kwargs):
+        assert (sampling.max_tokens, sampling.n) == (8, 1)
         yield SimpleNamespace(
             prompt_token_ids=[1, 2],
             num_cached_tokens=1,

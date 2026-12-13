@@ -181,7 +181,7 @@ async def unsupported_salt_api(monkeypatch, request):
     error, after_first = getattr(request, "param", (None, False))
     pool = await xo.create_actor_pool("127.0.0.1", n_process=0)
     async with pool:
-        await xo.create_actor(
+        worker = await xo.create_actor(
             _SaltTestWorker, uid=b"worker", address=pool.external_address
         )
         model = await xo.create_actor(
@@ -223,7 +223,11 @@ async def unsupported_salt_api(monkeypatch, request):
             ) as client:
                 yield client, model.address
         finally:
-            await xo.destroy_actor(model)
+            # A retained pool can expose a stale local worker after port reuse.
+            try:
+                await xo.destroy_actor(model)
+            finally:
+                await xo.destroy_actor(worker)
 
 
 def _salt_request_body(endpoint, **kwargs):
