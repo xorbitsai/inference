@@ -15,6 +15,7 @@ from xinference.api.protocols.openai_responses import (
     parse_responses_request,
     responses_stream_events,
 )
+from xinference.api.responses import JSONResponse
 from xinference.api.restful_api import RESTfulAPI
 from xinference.core.exceptions import ModelNotReadyError
 from xinference.model.llm import BUILTIN_LLM_FAMILIES
@@ -1262,3 +1263,57 @@ def test_parallel_tool_calls_is_forwarded_with_tools():
     assert "parallel_tool_calls" not in body(
         tools=[{"type": "web_search"}], parallel_tool_calls=False
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_responses_echoes_integers_outside_64bit_range(responses_effort, stream):
+    post, _, _ = responses_effort
+    upper = 2**64
+    lower = -(2**63) - 1
+    tools = [
+        {
+            "type": "function",
+            "name": "lookup",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "integer",
+                        "exclusiveMaximum": upper,
+                        "exclusiveMinimum": lower,
+                    }
+                },
+            },
+        }
+    ]
+
+    response = await post(tools=tools, stream=stream)
+    assert response.status_code == 200, response.text
+
+    if stream:
+        events = [
+            json.loads(line[6:])
+            for line in response.text.splitlines()
+            if line.startswith("data: ") and line != "data: [DONE]"
+        ]
+        payload = events[-1]["response"]
+    else:
+        payload = response.json()
+
+    id_schema = payload["tools"][0]["parameters"]["properties"]["id"]
+    assert id_schema["exclusiveMaximum"] == upper
+    assert id_schema["exclusiveMinimum"] == lower
+
+
+def test_json_response_large_int_fallback():
+    upper = 2**64
+    lower = -(2**63) - 1
+    rendered = JSONResponse({"object": "response", "bounds": [upper, lower]}).body
+    assert json.loads(rendered) == {"object": "response", "bounds": [upper, lower]}
+
+    with pytest.raises(TypeError):
+        JSONResponse({"object": "other", "n": upper})
+
+    with pytest.raises(TypeError):
+        JSONResponse({"object": "response", "bad": object()})
