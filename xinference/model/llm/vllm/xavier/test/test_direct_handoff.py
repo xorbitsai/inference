@@ -689,3 +689,32 @@ def test_full_local_hit_releases_unused_direct_ticket(connector):
     actor.release_remote_direct_gpu_v1.assert_awaited_once_with(0, "ticket")
     assert request.kv_transfer_params["do_remote_prefill"] is False
     assert not connector._requests_need_load
+
+
+@pytest.mark.parametrize("page_rows", [8, 9 * 1024**2])
+def test_direct_mapping_uses_shared_slab_and_views(monkeypatch, page_rows):
+    """P and D size their slabs alike, whatever the model, so a receiver's
+    prefix view always exists on the sender; a page never exceeds the slab."""
+    import torch.multiprocessing.reductions as reductions
+
+    from .. import gpu_transfer
+    from ..snapshot import KVSnapshotStore
+
+    monkeypatch.setattr(gpu_transfer, "version", lambda name: "0.11.1")
+    monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda self: True))
+    monkeypatch.setattr(xo, "buffer_ref", lambda address, buffer: buffer)
+    cache = torch.ones(4, page_rows, dtype=torch.uint8)
+    monkeypatch.setattr(reductions, "rebuild_cuda_tensor", lambda *desc: cache)
+    actor = SimpleNamespace(
+        address="nixl://127.0.0.1:1234", _snapshot_store=KVSnapshotStore(4)
+    )
+    GPUTransferMixin.map_gpu_caches_v1(
+        actor, {"K": ("descriptor",)}, 0, direct_handoff=True
+    )
+    r = actor._gpu_transfer
+    assert isinstance(r, DirectGPUTransfer)
+    assert r.slab_bytes == max(gpu_transfer.DIRECT_SLAB_BYTES, page_rows)
+    expected = {
+        size for size in gpu_transfer.DIRECT_SLAB_VIEWS if size < r.slab_bytes
+    } | {256 * 1024, r.slab_bytes}
+    assert set(r.recv_refs) == set(r.send_buffers) == expected
