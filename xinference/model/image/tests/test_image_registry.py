@@ -24,8 +24,8 @@ from functools import partial
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
-from typing import List, Literal, Optional, Type, Union
-from unittest.mock import Mock
+from typing import Any, List, Literal, Optional, Type, Union
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -35,6 +35,7 @@ from ...utils import (
     get_engine_params_by_name,
     get_engine_params_by_name_with_virtual_env,
 )
+from ..batching.config import ImageBatchingConfig
 from ..cache_manager import ImageCacheManager
 from ..core import (
     BUILTIN_IMAGE_MODELS,
@@ -927,6 +928,136 @@ def test_create_ocr_model_instance_caches_only_without_model_path(
     else:
         cache.assert_called_once_with()
     gguf_cache.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "model_name,key,value,message",
+    [
+        ("sd-turbo", "batching_max_size", 0, "must be >= 1, got 0"),
+        ("Fibo-2.0-dev", "batching_delay_ms", -1, "must be >= 0.0, got -1.0"),
+        (
+            "MOSS-Image-SFT",
+            "enable_image_batching",
+            "maybe",
+            "must be a boolean, got 'maybe'",
+        ),
+    ],
+)
+def test_create_image_model_instance_rejects_invalid_batching_before_cache(
+    monkeypatch: pytest.MonkeyPatch,
+    model_name: str,
+    key: str,
+    value: Any,
+    message: str,
+) -> None:
+    cache = Mock(return_value="/cache/model")
+    monkeypatch.setattr(ImageCacheManager, "cache", cache)
+    with pytest.raises(ValueError) as exc_info:
+        create_image_model_instance(
+            "test",
+            model_name,
+            model_engine="diffusers",
+            download_hub="huggingface",
+            enable_virtual_env=False,
+            **{key: value},
+        )
+    assert str(exc_info.value) == f"{key} {message}"
+    cache.assert_not_called()
+
+
+def test_create_image_model_instance_validates_merged_batching_options(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    defaults = {"batching_max_size": 0, "batching_delay_ms": "2.5"}
+    spec = match_diffusion("sd-turbo", "huggingface").copy(
+        update={"default_model_config": defaults}
+    )
+    monkeypatch.setitem(BUILTIN_IMAGE_MODELS, "sd-turbo", [spec])
+    cache = Mock(return_value="/cache/model")
+    monkeypatch.setattr(ImageCacheManager, "cache", cache)
+    launch = partial(
+        create_image_model_instance,
+        "test",
+        "sd-turbo",
+        model_engine="diffusers",
+        download_hub="huggingface",
+        enable_virtual_env=False,
+    )
+    with patch.object(
+        DiffusersImageModel,
+        "__init__",
+        autospec=True,
+        side_effect=DiffusersImageModel.__init__,
+    ) as constructor:
+        model = launch(batching_max_size="3")
+
+    cache.assert_called_once_with()
+    assert isinstance(model, DiffusersImageModel)
+    assert constructor.call_args.kwargs["batching_max_size"] == "3"
+    assert constructor.call_args.kwargs["batching_delay_ms"] == "2.5"
+    assert model._batching_config == ImageBatchingConfig(max_num_seqs=3, delay_ms=2.5)
+
+    cache.reset_mock()
+    error = "^batching_max_size must be >= 1, got 0$"
+    with pytest.raises(ValueError, match=error):
+        launch(_xinference_skip_runtime_preflight=True)
+    cache.assert_called_once_with()
+
+    cache.reset_mock()
+    with pytest.raises(ValueError, match=error):
+        launch()
+    cache.assert_not_called()
+
+
+@pytest.mark.parametrize("enable_virtual_env", [False, True])
+@pytest.mark.asyncio
+async def test_diffusers_worker_rejects_invalid_batching_before_cache(
+    monkeypatch: pytest.MonkeyPatch,
+    launch_worker: SimpleNamespace,
+    enable_virtual_env: bool,
+) -> None:
+    from ....core.worker import WorkerActor
+    from ...core import create_model_instance
+
+    if not enable_virtual_env:
+        launch_worker._create_virtual_env_manager.return_value = None
+        monkeypatch.setattr(
+            "xinference.core.worker.resolve_virtualenv_python_path", lambda env: None
+        )
+    cache = Mock(return_value="/cache/model")
+    monkeypatch.setattr(ImageCacheManager, "cache", cache)
+
+    async def download(**kwargs: Any):
+        model = create_model_instance(
+            kwargs["operation_uid"],
+            kwargs["model_type"],
+            kwargs["model_name"],
+            model_engine=kwargs["model_engine"],
+            model_format=kwargs["model_format"],
+            quantization=kwargs["quantization"],
+            download_hub=kwargs["download_hub"],
+            model_path=kwargs["model_path"],
+            **kwargs["model_kwargs"],
+        )
+        return model, SimpleNamespace(cancelled=False)
+
+    launch_worker._download_model_files.side_effect = download
+    with pytest.raises(ValueError, match="^batching_max_size must be >= 1, got 0$"):
+        await inspect.unwrap(WorkerActor.launch_builtin_model)(
+            launch_worker,
+            model_uid="test",
+            model_name="sd-turbo",
+            model_size_in_billions=None,
+            model_format="diffusers",
+            quantization="none",
+            model_engine="diffusers",
+            model_type="image",
+            n_gpu=None,
+            download_hub="huggingface",
+            enable_virtual_env=enable_virtual_env,
+            batching_max_size=0,
+        )
+    cache.assert_not_called()
 
 
 @pytest.mark.parametrize("enable_virtual_env", [False, True])

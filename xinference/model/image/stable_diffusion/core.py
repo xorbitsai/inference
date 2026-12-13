@@ -172,6 +172,10 @@ def prepare_latents_with_noise(raw_prepare_latents: Callable, noise: torch.Tenso
 class DiffusionModel(SDAPIDiffusionModelMixin):
     _LIGHTNING_ADAPTER_NAME = "xinference_lightning"
 
+    @staticmethod
+    def preflight_batching(kwargs: Dict[str, Any]) -> None:
+        ImageBatchingConfig.from_launch_kwargs(kwargs.copy())
+
     def __init__(
         self,
         model_uid: str,
