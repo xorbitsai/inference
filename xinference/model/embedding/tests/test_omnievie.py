@@ -16,6 +16,8 @@
 
 import asyncio
 import base64
+import shutil
+import subprocess
 import sys
 from io import BytesIO
 from types import SimpleNamespace
@@ -339,3 +341,86 @@ def test_native_missing_duration(native_model):
     native_model._model.encode_document.side_effect = KeyError("duration")
     with pytest.raises(InvalidModelRequestError, match="duration"):
         native_model._create_embedding({"video": "data:video/mp4;base64,YWJj"})
+
+
+@pytest.mark.skipif(
+    not (shutil.which("ffmpeg") and shutil.which("ffprobe")),
+    reason="Native video decoding requires FFmpeg",
+)
+def test_native_short_video_end_seek(tmp_path):
+    from ....thirdparty.omnievie import media
+
+    encoders = subprocess.check_output(["ffmpeg", "-v", "error", "-encoders"])
+    if b" libx264 " not in encoders:
+        pytest.skip("FFmpeg was built without libx264")
+    clip = tmp_path / "clip.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=320x240:r=10",
+            "-t",
+            "1",
+            "-c:v",
+            "libx264",
+            str(clip),
+        ],
+        check=True,
+    )
+    # The last frame is at 0.9 s, before the final sample at 0.953125 s.
+    (frames,) = media.iter_segments(clip)
+    assert len(frames) == 16
+    assert frames[-1].getpixel((0, 0))[2] > 240
+
+
+def test_native_video_end_seek_uses_last_presentation_time(monkeypatch):
+    from ....thirdparty.omnievie import media
+
+    # Packets may be out of presentation order, with a nonzero container start.
+    tail = (
+        b'{"packets":[{"pts_time":"3.9009"},{"pts_time":"3.8"}],'
+        b'"format":{"start_time":"3"}}'
+    )
+    buffer = BytesIO()
+    Image.new("RGB", (32, 32)).save(buffer, "JPEG")
+    run = Mock(
+        side_effect=[
+            subprocess.CompletedProcess([], 0, stdout=data, stderr=b"")
+            for data in (b"", tail, buffer.getvalue())
+        ]
+    )
+    monkeypatch.setattr(subprocess, "run", run)
+    media.extract_frame("clip.mp4", 0.953)
+    retry = run.call_args.args[0]
+    assert retry[retry.index("-ss") + 1] == "0.900"
+
+
+@pytest.mark.parametrize("status", [0, 1])
+def test_native_video_decode_errors_do_not_retry(monkeypatch, status):
+    from ....thirdparty.omnievie import media
+
+    run = Mock(return_value=subprocess.CompletedProcess([], status, b"", b"bad input"))
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(RuntimeError, match="bad input"):
+        media.extract_frame("clip.mp4", 0.953)
+    run.assert_called_once()
+
+
+def test_native_video_query_bounds_decoding(monkeypatch):
+    from ....thirdparty.omnievie import media
+
+    duration = 3600.0
+    monkeypatch.setattr(media, "probe_duration", lambda _: duration)
+    monkeypatch.setattr(media, "keyframe_times", lambda _: [0.0])
+    extract = Mock(return_value=Image.new("RGB", (32, 32)))
+    monkeypatch.setattr(media, "extract_frame", extract)
+    config = omnievie.options({}, {"input_type": "query"}, native=True)
+    frames = native._encode_video(None, b"clip", config, "deploy")
+    times = [call.args[1] for call in extract.call_args_list]
+    assert len(times) == len(frames) == 16
+    assert all(i <= t * 16 / duration < i + 1 for i, t in enumerate(times))
+    assert not extract.call_args.args[0].exists()

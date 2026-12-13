@@ -98,6 +98,11 @@ The native encoder keeps the first 32768 tokens of compressed text documents
 and the first 512 characters of query text by default. Send ``max_chars=null``
 to keep the entire query.
 
+With the default ``deploy`` protocol, the ``transformers`` engine selects up to
+16 frames across the entire video file before decoding them for a query.
+This limit does not apply to pre-sampled frames. The engine processes video
+documents one 60-second segment at a time.
+
 .. code-block:: python
 
    import torch

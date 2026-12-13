@@ -145,3 +145,13 @@ msgid ""
 msgstr ""
 "原生编码器默认保留压缩模式下文本文档的前 32768 个 Token，以及查询文本的前 512 个字符。发送 ``max_chars=null`` "
 "可保留完整查询。"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:101
+msgid ""
+"With the default ``deploy`` protocol, the ``transformers`` engine selects up"
+" to 16 frames across the entire video file before decoding them for a query."
+" This limit does not apply to pre-sampled frames. The engine processes video"
+" documents one 60-second segment at a time."
+msgstr ""
+"在默认的 ``deploy`` 协议下，``transformers`` 引擎处理视频文件查询时，会在解码前从整个视频中选取最多 16 "
+"帧。此限制不适用于预采样帧。视频文档仍按 60 秒分段，逐段处理。"

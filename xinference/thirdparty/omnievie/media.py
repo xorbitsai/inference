@@ -51,9 +51,9 @@ class TokenizerAdapter:
         return self._tokenizer.decode(list(ids))
 
 
-def _run(cmd: list[str]) -> bytes:
+def _run(cmd: list[str], *, allow_empty: bool = False) -> bytes:
     proc = subprocess.run(cmd, capture_output=True, check=False)
-    if proc.returncode != 0 or not proc.stdout:
+    if proc.returncode != 0 or (not proc.stdout and (not allow_empty or proc.stderr)):
         raise RuntimeError(f"{cmd[0]} failed on {cmd[-1]}: {proc.stderr.decode('utf-8', 'ignore')[:200]}")
     return proc.stdout
 
@@ -97,9 +97,28 @@ def select_frame_times(path: str | Path, duration: float) -> list[float]:
     return sorted(selected)
 
 
+# Modified by Xinference to handle seeks between the final frame and end of stream.
 def extract_frame(path: str | Path, t: float) -> Image.Image:
-    data = _run(["ffmpeg", "-v", "error", "-ss", f"{t:.3f}", "-i", str(path), "-frames:v", "1",
-                 "-f", "image2pipe", "-vcodec", "mjpeg", "-"])
+    def read(timestamp: float, *, allow_empty: bool = False) -> bytes:
+        return _run(["ffmpeg", "-v", "error", "-ss", f"{timestamp:.3f}", "-i", str(path),
+                     "-frames:v", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "-"],
+                    allow_empty=allow_empty)
+
+    data = read(t, allow_empty=True)
+    if not data:
+        # A clean EOF can occur before the container ends. Probe only the tail,
+        # using the largest presentation timestamp since B-frames reorder packets.
+        tail = json.loads(_run([
+            "ffprobe", "-v", "error", "-select_streams", "v:0", "-read_intervals", f"{t:.3f}%",
+            "-show_entries", "packet=pts_time:format=start_time", "-of", "json", str(path),
+        ]))
+        times = [float(p["pts_time"]) for p in tail.get("packets", []) if "pts_time" in p]
+        if not times:
+            raise ValueError("No video frame timestamps found.")
+        start = float(tail.get("format", {}).get("start_time", 0))
+        # Input -ss is relative to the container start. Never round past the frame.
+        last = max(0.0, max(times) - start)
+        data = read(math.floor(last * 1000) / 1000)
     with Image.open(io.BytesIO(data)) as image:
         return image.convert("RGB")
 

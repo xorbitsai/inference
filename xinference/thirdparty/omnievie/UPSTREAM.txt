@@ -6,7 +6,8 @@ Upstream directory: omnievie
 License: Apache-2.0 (see LICENSE.txt and NOTICE)
 
 Xinference includes the Python inference and retrieval modules, excluding
-the CLI. Only __init__.py was changed to defer imports of the encoder
-and QueryGate for clients that use ThreeStageIndex with PyTorch alone.
+the CLI. The package initializer defers imports of the encoder and QueryGate
+for clients that use ThreeStageIndex with PyTorch alone. In media.py, a seek
+that reaches a clean EOF retries at the last video presentation timestamp.
 Trailing whitespace and blank lines at the end of LICENSE.txt were stripped.
 Model weights are downloaded separately from the selected model hub.

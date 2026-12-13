@@ -52,15 +52,25 @@ def _encode_video(
     with media_workspace() as workspace:
         path = Path(workspace) / "clip.mp4"
         path.write_bytes(source)
-        if config.compressed and not config.query:
+        if config.query:
+            if protocol == "mmeb":
+                return media.mmeb_frames(path)
+            # A query is a single clip. Limit it to one segment's frame budget
+            # before decoding, even if keyframes cluster near the beginning.
+            duration = media.probe_duration(path)
+            if duration > media.SEGMENT_SECONDS:
+                count = media.FRAMES_PER_MINUTE
+                times = [duration * (i + 0.5) / count for i in range(count)]
+            else:
+                times = media.select_frame_times(path, duration)
+            return [media.scale_frame(media.extract_frame(path, t)) for t in times]
+        if config.compressed:
             return model.encode_document(path, protocol=protocol)[1]
         segments = (
             [media.mmeb_frames(path)]
             if protocol == "mmeb"
             else media.iter_segments(path)
         )
-        if config.query:
-            return [frame for segment in segments for frame in segment]
         parts = [
             model.video_tokens(segment, token_cap=settings["token_cap"])[0]
             for segment in segments
