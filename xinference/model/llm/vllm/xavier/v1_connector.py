@@ -821,6 +821,25 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         )
         return tokens - num_computed_tokens, True
 
+    def _decline_grouped_load(self, request: "Request") -> None:
+        """vLLM took no external tokens, e.g. it kept a local partial-block
+        hit: D reads nothing, so release P's claimed ticket now rather than
+        when D finishes generating."""
+        self._grouped_loaded_groups.pop(request.request_id, None)
+        load = self._requests_need_load.get(request.request_id)
+        if (
+            load is None
+            or load.local_transfers_by_group
+            or not load.remote_blocks_by_group
+        ):
+            return
+        del self._requests_need_load[request.request_id]
+        for rank in load.transfers:
+            self._release_direct_quietly(rank, load.lease)
+        params = getattr(request, "kv_transfer_params", None)
+        if params is not None:
+            params["do_remote_prefill"] = False
+
     def _grouped_local_transfers(
         self,
         load_request: XavierLoadRequest,
@@ -1940,9 +1959,8 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             if not hasattr(self, "_request_mm_keys"):
                 self._request_mm_keys = {}
             self._request_mm_keys[request.request_id] = mm_keys
-        if num_external_tokens <= 0:
-            # vLLM took no external tokens: nothing is loaded.
-            getattr(self, "_grouped_loaded_groups", {}).pop(request.request_id, None)
+        if num_external_tokens <= 0 and getattr(self, "_grouped_direct", False):
+            self._decline_grouped_load(request)
         if not self._is_consumer or num_external_tokens <= 0:
             return
 

@@ -207,11 +207,15 @@ def test_decode_maps_each_group_by_position(grouped, monkeypatch):
     assert "d" not in grouped._grouped_loaded_groups
 
 
-def test_decode_without_external_tokens_reports_no_loaded_window(grouped):
+def test_declined_grouped_load_releases_ticket_at_once(grouped):
+    """vLLM may keep a local partial-block hit and take no external tokens
+    after the ticket was claimed: P's blocks must not stay pinned."""
     grouped._is_producer = False
+    release = AsyncMock()
     grouped._get_transfer_ref = AsyncMock(
         return_value=SimpleNamespace(
-            claim_remote_direct_gpu_v1=AsyncMock(return_value=True)
+            claim_remote_direct_gpu_v1=AsyncMock(return_value=True),
+            release_remote_direct_gpu_v1=release,
         )
     )
     request = decode_request(handoff())
@@ -220,6 +224,12 @@ def test_decode_without_external_tokens_reports_no_loaded_window(grouped):
         request, SimpleNamespace(get_block_ids=lambda: (), blocks=()), 0
     )
     assert "d" not in grouped._grouped_loaded_groups
+    assert "d" not in grouped._requests_need_load
+    assert request.kv_transfer_params["do_remote_prefill"] is False
+    release.assert_awaited_once_with(0, "t")
+    # Finishing later releases nothing again.
+    grouped.request_finished_all_groups(request, ([], [], []))
+    release.assert_awaited_once()
 
 
 @pytest.mark.parametrize(
