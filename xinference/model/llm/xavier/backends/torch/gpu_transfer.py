@@ -25,6 +25,12 @@ from .tiered_snapshot import TieredKVSnapshotStore
 logger = logging.getLogger(__name__)
 
 
+# Slab and prefix views of direct (P/D) handoff runtimes. Both roles use the
+# same sizes, so a receiver's slab choice always exists on the sender.
+DIRECT_SLAB_BYTES = 64 * 1024**2
+DIRECT_SLAB_VIEWS = (1024**2, 4 * 1024**2, 8 * 1024**2, 16 * 1024**2, 32 * 1024**2)
+
+
 async def gpu_peer(actor, rank):
     resolver = getattr(actor, "gpu_peer", None)
     if resolver is not None:
@@ -518,12 +524,29 @@ class GPUTransferMixin:
         caches = {
             name: rebuild_cuda_tensor(*desc) for name, desc in descriptors.items()
         }
-        runtime_type = GPUTransfer
-        if direct_handoff:
+        if direct_handoff == "grouped":
             from .direct_handoff import DirectGPUTransfer
 
-            runtime_type = DirectGPUTransfer
-        runtime = runtime_type(self, caches, budget)
+            # As the SGLang and cross-engine P/D actors do: one slab carries a
+            # typical prompt's KV for this rank, so a handoff needs few copies.
+            # Persistent prefix views keep small transfers from padding to the
+            # slab without registering new buffers. Only grouped handoff uses
+            # them; both of its roles size the slab alike.
+            page = max(
+                cache[0].numel() * cache.element_size() for cache in caches.values()
+            )
+            runtime = DirectGPUTransfer(
+                self, caches, budget, slab_bytes=max(DIRECT_SLAB_BYTES, page)
+            )
+            runtime.add_slab_views(DIRECT_SLAB_VIEWS)
+        elif direct_handoff:
+            from .direct_handoff import DirectGPUTransfer
+
+            # Single-group P/D keeps its slab sizes, so peers of different
+            # releases agree on them during a staggered upgrade.
+            runtime = DirectGPUTransfer(self, caches, budget)
+        else:
+            runtime = GPUTransfer(self, caches, budget)
         self._gpu_transfer = runtime
         self._snapshot_store = runtime.store
 
