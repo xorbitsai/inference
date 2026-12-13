@@ -2,6 +2,7 @@
 # Licensed under the Apache License, Version 2.0.
 # CI: linux
 import json
+from contextlib import AsyncExitStack
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -180,10 +181,12 @@ async def unsupported_salt_api(monkeypatch, request):
     monkeypatch.setattr(restful_api, "XINFERENCE_TOKEN_ROUTER_ENABLED", False)
     error, after_first = getattr(request, "param", (None, False))
     pool = await xo.create_actor_pool("127.0.0.1", n_process=0)
-    async with pool:
+    async with pool, AsyncExitStack() as cleanup:
         worker = await xo.create_actor(
             _SaltTestWorker, uid=b"worker", address=pool.external_address
         )
+        # Retained pools can expose stale actors after port reuse, even if setup fails.
+        cleanup.push_async_callback(xo.destroy_actor, worker)
         model = await xo.create_actor(
             ModelActor,
             pool.external_address,
@@ -193,6 +196,7 @@ async def unsupported_salt_api(monkeypatch, request):
             uid=b"m-rep0",
             address=pool.external_address,
         )
+        cleanup.push_async_callback(xo.destroy_actor, model)
         await model.load()
         await model.wait_for_load()
         api = object.__new__(RESTfulAPI)
@@ -217,17 +221,10 @@ async def unsupported_salt_api(monkeypatch, request):
             ("messages", api.create_message),
         ):
             app.add_api_route("/v1/" + endpoint, handler, methods=["POST"])
-        try:
-            async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=app), base_url="http://test"
-            ) as client:
-                yield client, model.address
-        finally:
-            # A retained pool can expose a stale local worker after port reuse.
-            try:
-                await xo.destroy_actor(model)
-            finally:
-                await xo.destroy_actor(worker)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            yield client, model.address
 
 
 def _salt_request_body(endpoint, **kwargs):
