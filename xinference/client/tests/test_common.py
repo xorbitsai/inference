@@ -11,8 +11,8 @@ from ..common import (
     is_http_url,
     streaming_response_iterator,
 )
-from ..restful.async_restful_client import AsyncClient
-from ..restful.restful_client import Client
+from ..restful.async_restful_client import AsyncClient, AsyncRESTfulEmbeddingModelHandle
+from ..restful.restful_client import Client, RESTfulEmbeddingModelHandle
 
 _ENDPOINTS = [
     ("http://localhost:9997", "http://localhost:9997"),
@@ -103,6 +103,43 @@ async def test_async_client_normalizes_endpoint(monkeypatch, endpoint, base_url)
             json={"model": "model", "input": "hello"},
             headers=headers,
         )
+
+
+@pytest.mark.asyncio
+async def test_embedding_clients_preserve_multi_vector_results(monkeypatch):
+    inputs = ["query", {"image": "photo.jpg", "text": "caption"}]
+    options = dict(
+        input_type="query", mode="compressed", target_modality="image", dimensions=2
+    )
+    payload = {"model": "model", "input": inputs, **options}
+    result = {
+        "data": [
+            {"index": 0, "embedding": [[0.0, 1.0]], "weights": [1.0]},
+            {"index": 1, "embedding": [[1.0, 0.0], [0.0, 1.0]], "weights": [0.2, 0.8]},
+        ]
+    }
+    endpoint = "http://localhost:9997"
+    url = f"{endpoint}/v1/embeddings"
+
+    sync_response = MagicMock(status_code=200)
+    sync_response.json.return_value = result
+    sync_post = MagicMock(return_value=sync_response)
+    monkeypatch.setattr(requests.Session, "post", sync_post)
+    with closing(RESTfulEmbeddingModelHandle("model", endpoint, {})) as handle:
+        assert handle.create_embedding(inputs, **options) == result
+        sync_post.assert_called_once_with(url, json=payload, headers={})
+
+    async_response = MagicMock(status=200)
+    async_response.json = AsyncMock(return_value=result)
+    async_response.wait_for_close = AsyncMock()
+    async_post = AsyncMock(return_value=async_response)
+    monkeypatch.setattr(aiohttp.ClientSession, "post", async_post)
+    async_handle = AsyncRESTfulEmbeddingModelHandle("model", endpoint, {})
+    try:
+        assert await async_handle.create_embedding(inputs, **options) == result
+        async_post.assert_awaited_once_with(url, json=payload, headers={})
+    finally:
+        await async_handle.close()
 
 
 class _FakeContent:

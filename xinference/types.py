@@ -108,8 +108,9 @@ class EmbeddingUsage(TypedDict):
 class EmbeddingData(TypedDict):
     index: int
     object: str
-    # support sparse embedding
-    embedding: Union[List[float], Dict[str, float]]
+    # Dense, sparse or token-level. Base64 encodes each dense row separately.
+    embedding: Union[List[float], Dict[str, float], List[List[float]], str, List[str]]
+    weights: NotRequired[List[float]]
 
 
 class Embedding(TypedDict):

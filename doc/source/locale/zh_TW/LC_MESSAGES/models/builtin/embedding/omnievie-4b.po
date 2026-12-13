@@ -1,0 +1,147 @@
+# Copyright (C) 2026, XINFERENCE HOLDINGS PTE. LTD.
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-13 20:54+0800\n"
+"PO-Revision-Date: 2026-12-13 20:54+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: zh_TW\n"
+"Language: zh_TW\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"Generated-By: Babel 2.19.0\n"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:5
+msgid "OmniEVIE-4B"
+msgstr "OmniEVIE-4B"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:7
+msgid "**Model Name:** OmniEVIE-4B"
+msgstr "**模型名稱:** OmniEVIE-4B"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:8
+msgid "**Languages:** multilingual"
+msgstr "**語言:** 多語言"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:9
+msgid "**Abilities:** embed, embed_vision, embed_video"
+msgstr "**能力:** embed, embed_vision, embed_video"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:12
+msgid "Specifications"
+msgstr "規格"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:14
+msgid "**Dimensions:** 2048"
+msgstr "**維度:** 2048"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:15
+msgid "**Max Tokens:** 262144"
+msgstr "**最大 Token 數:** 262144"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:16
+msgid "**Model ID:** tencent/OmniEVIE-4B"
+msgstr "**模型 ID:** tencent/OmniEVIE-4B"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:17
+msgid ""
+"**Model Hubs**: `Hugging Face "
+"<https://huggingface.co/tencent/OmniEVIE-4B>`__, `ModelScope "
+"<https://modelscope.cn/models/tencent-community/OmniEVIE-4B>`__"
+msgstr ""
+"**模型儲存庫**: `Hugging Face <https://huggingface.co/tencent/OmniEVIE-4B>`__, "
+"`ModelScope <https://modelscope.cn/models/tencent-community/OmniEVIE-4B>`__"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:19
+msgid "Execute the following command to launch the model::"
+msgstr "執行下列命令來啟動模型::"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:26
+msgid "Multi-vector retrieval"
+msgstr "多向量檢索"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:28
+msgid ""
+"Both engines use the BF16 checkpoint from ModelScope (``master``) or Hugging"
+" Face (``main``). The default ``sentence_transformers`` engine uses "
+"``MultiVectorEncoder`` and supports only ``mode=\"full\"``."
+msgstr ""
+"兩個引擎均使用 ModelScope（``master``）或 Hugging Face（``main``）的 BF16 權重。預設引擎 "
+"``sentence_transformers`` 使用 ``MultiVectorEncoder``，僅支援 ``mode=\"full\"``。"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:32
+msgid ""
+"Send text, an image (including a scanned page), a video or a list of video "
+"frames to ``POST /v1/embeddings``. A query can combine an image and text. "
+"The server encodes each item separately to avoid padding effects. Each "
+"``data[i].embedding`` is a float matrix in input order with one row per "
+"token or cluster. Row counts can differ within a batch."
+msgstr ""
+"向 ``POST /v1/embeddings`` "
+"傳送文字、圖片（含掃描頁面）、影片或影格清單。查詢可同時包含圖片與文字。伺服器逐筆編碼，避免填補影響結果。``data[i].embedding`` "
+"依輸入順序傳回浮點數矩陣，每列對應一個 Token 或一個叢集。同一批次中各矩陣的列數可以不同。"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:50
+msgid ""
+"Use ``input_type=\"query\"`` or ``input_type=\"document\"`` (default). For "
+"queries, set ``target_modality`` to ``text``, ``image`` (default) or "
+"``video``. Use ``video`` for text-to-video retrieval. To override the query "
+"instruction, pass ``prompt``."
+msgstr ""
+"透過 ``input_type=\"query\"`` 或 ``input_type=\"document\"`` （預設）選擇查詢或文件。查詢的 "
+"``target_modality`` 可設為 ``text``、``image`` （預設）或 ``video``。以文字檢索影片時請選擇 "
+"``video``。透過 ``prompt`` 可自訂查詢指令。"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:55
+msgid ""
+"In full mode, choose ``dimensions`` or ``truncate_dim`` from 64, 128, 256, "
+"512, 1024 and 2048 (default). Prefix-MRL renormalizes each truncated row. "
+"Use the same width for queries and documents when scoring with MaxSim."
+msgstr ""
+"完整模式下，``dimensions`` 或 ``truncate_dim`` 可選 64、128、256、512、1024 或 "
+"2048（預設）。Prefix-MRL 截斷後會逐列重新正規化。使用 MaxSim 評分時，查詢與文件的向量維度必須相同。"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:77
+msgid "Compressed retrieval"
+msgstr "壓縮檢索"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:79
+msgid ""
+"Xinference bundles Tencent's official `omnievie "
+"<https://github.com/Tencent/OmniEVIE>`__ implementation for the "
+"``transformers`` engine. No separate installation from GitHub is needed. Use"
+" a CUDA GPU with BF16 support, PyTorch 2.6 or later, Transformers 5.13.1, "
+"scikit-learn 1.5 or later and a compatible FlashAttention 2 build (2.7 or "
+"later). Install ``ffmpeg`` and ``ffprobe`` for video files. Set ``protocol``"
+" to ``deploy`` (default) or ``mmeb`` for video sampling."
+msgstr ""
+"Xinference 已為 ``transformers`` 引擎內建騰訊官方 `omnievie "
+"<https://github.com/Tencent/OmniEVIE>`__ 實作，無須從 GitHub 另行安裝。執行時需要支援 BF16 的 "
+"CUDA GPU、PyTorch 2.6 以上版本、Transformers 5.13.1、scikit-learn 1.5 以上版本及相容的 "
+"FlashAttention 2（2.7 以上版本）。處理影片檔案須安裝 ``ffmpeg`` 和 ``ffprobe``。影片取樣參數 "
+"``protocol`` 可選 ``deploy`` （預設）或 ``mmeb``。"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:92
+msgid ""
+"This engine also supports ``mode=\"full\"``. Its default "
+"``mode=\"compressed\"`` uses ST-HAC to produce up to 128 floating-point "
+"vectors of 64 dimensions per document. QueryGate supplies one ``weights`` "
+"entry per query token. Only ``ThreeStageIndex.add`` quantizes document "
+"vectors to INT8."
+msgstr ""
+"此引擎也支援 ``mode=\"full\"``。預設的 ``mode=\"compressed\"`` 透過 ST-HAC 將每份文件壓縮為最多 "
+"128 個 64 維浮點數向量。QueryGate 為每個查詢 Token 傳回一個權重，存放於 ``weights`` 陣列中。只有 "
+"``ThreeStageIndex.add`` 會將文件向量量化為 INT8。"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:97
+msgid ""
+"The native encoder keeps the first 32768 tokens of compressed text documents"
+" and the first 512 characters of query text by default. Send "
+"``max_chars=null`` to keep the entire query."
+msgstr ""
+"原生編碼器預設保留壓縮模式下文字文件的前 32768 個 Token 及查詢文字的前 512 個字元。傳送 ``max_chars=null`` "
+"可保留完整查詢。"

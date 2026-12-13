@@ -1,0 +1,12 @@
+OmniEVIE 1.0.0
+
+Repository: https://github.com/Tencent/OmniEVIE
+Revision: af998169e5c5edd50ab1f2b6aa21d2c47e21654a
+Upstream directory: omnievie
+License: Apache-2.0 (see LICENSE.txt and NOTICE)
+
+Xinference includes the Python inference and retrieval modules, excluding
+the CLI. Only __init__.py was changed to defer imports of the encoder
+and QueryGate for clients that use ThreeStageIndex with PyTorch alone.
+Trailing whitespace and blank lines at the end of LICENSE.txt were stripped.
+Model weights are downloaded separately from the selected model hub.

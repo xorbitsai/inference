@@ -157,7 +157,10 @@ class AsyncRESTfulEmbeddingModelHandle(AsyncRESTfulModelHandle):
         Returns
         -------
         Embedding
-           The resulted Embedding vector that can be easily consumed by machine learning models and algorithms.
+            Each input has one data item. Its embedding is a dense vector, a
+            sparse mapping, or a matrix with one row per token. Multi-vector
+            queries may also return a weight per row in ``weights``. With
+            ``encoding_format="base64"``, each dense row is a base64 string.
 
         Raises
         ------

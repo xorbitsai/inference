@@ -87,6 +87,8 @@ The following is a list of built-in embedding models in Xinference:
 
    nemotron-3.5-embed-8b-nvfp4
   
+   omnievie-4b
+
    openembed-0.8b
 
    openembed-2b

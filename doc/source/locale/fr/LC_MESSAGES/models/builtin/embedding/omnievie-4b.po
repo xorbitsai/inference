@@ -1,0 +1,163 @@
+# Copyright (C) 2026, XINFERENCE HOLDINGS PTE. LTD.
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-13 20:54+0800\n"
+"PO-Revision-Date: 2026-12-13 20:54+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: fr\n"
+"Language: fr\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=3; plural=(n == 0 || n == 1) ? 0 : n != 0 && n % 1000000 == 0 ? 1 : 2;\n"
+"Generated-By: Babel 2.19.0\n"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:5
+msgid "OmniEVIE-4B"
+msgstr "OmniEVIE-4B"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:7
+msgid "**Model Name:** OmniEVIE-4B"
+msgstr "**Nom du modèle:** OmniEVIE-4B"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:8
+msgid "**Languages:** multilingual"
+msgstr "**Langues:** multilingue"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:9
+msgid "**Abilities:** embed, embed_vision, embed_video"
+msgstr "**Fonctionnalités:** embed, embed_vision, embed_video"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:12
+msgid "Specifications"
+msgstr "Spécifications"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:14
+msgid "**Dimensions:** 2048"
+msgstr "**Dimensions:** 2048"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:15
+msgid "**Max Tokens:** 262144"
+msgstr "**Nombre maximal de jetons :** 262144"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:16
+msgid "**Model ID:** tencent/OmniEVIE-4B"
+msgstr "**ID du modèle:** tencent/OmniEVIE-4B"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:17
+msgid ""
+"**Model Hubs**: `Hugging Face "
+"<https://huggingface.co/tencent/OmniEVIE-4B>`__, `ModelScope "
+"<https://modelscope.cn/models/tencent-community/OmniEVIE-4B>`__"
+msgstr ""
+"**Dépôts du modèle**: `Hugging Face "
+"<https://huggingface.co/tencent/OmniEVIE-4B>`__, `ModelScope "
+"<https://modelscope.cn/models/tencent-community/OmniEVIE-4B>`__"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:19
+msgid "Execute the following command to launch the model::"
+msgstr "Exécutez la commande suivante pour lancer le modèle::"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:26
+msgid "Multi-vector retrieval"
+msgstr "Recherche multivectorielle"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:28
+msgid ""
+"Both engines use the BF16 checkpoint from ModelScope (``master``) or Hugging"
+" Face (``main``). The default ``sentence_transformers`` engine uses "
+"``MultiVectorEncoder`` and supports only ``mode=\"full\"``."
+msgstr ""
+"Les deux moteurs utilisent les poids BF16 de ModelScope (``master``) ou de "
+"Hugging Face (``main``). Le moteur par défaut ``sentence_transformers`` "
+"utilise ``MultiVectorEncoder`` et ne prend en charge que ``mode=\"full\"``."
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:32
+msgid ""
+"Send text, an image (including a scanned page), a video or a list of video "
+"frames to ``POST /v1/embeddings``. A query can combine an image and text. "
+"The server encodes each item separately to avoid padding effects. Each "
+"``data[i].embedding`` is a float matrix in input order with one row per "
+"token or cluster. Row counts can differ within a batch."
+msgstr ""
+"Envoyez du texte, une image (y compris une page numérisée), une vidéo ou une"
+" liste d’images vidéo à ``POST /v1/embeddings``. Une requête peut combiner "
+"image et texte. Le serveur encode chaque élément séparément pour éviter que "
+"le remplissage ne modifie le résultat. Chaque entrée ``data[i].embedding`` "
+"contient une matrice de nombres à virgule flottante, avec une ligne par "
+"jeton ou groupe. Les matrices suivent l’ordre des entrées et peuvent avoir "
+"des nombres de lignes différents dans un même lot."
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:50
+msgid ""
+"Use ``input_type=\"query\"`` or ``input_type=\"document\"`` (default). For "
+"queries, set ``target_modality`` to ``text``, ``image`` (default) or "
+"``video``. Use ``video`` for text-to-video retrieval. To override the query "
+"instruction, pass ``prompt``."
+msgstr ""
+"Utilisez ``input_type=\"query\"`` ou ``input_type=\"document\"`` (par "
+"défaut). Pour les requêtes, définissez ``target_modality`` sur ``text``, "
+"``image`` (par défaut) ou ``video``. Choisissez ``video`` pour rechercher "
+"des vidéos à partir de texte. Utilisez ``prompt`` pour remplacer "
+"l’instruction de la requête."
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:55
+msgid ""
+"In full mode, choose ``dimensions`` or ``truncate_dim`` from 64, 128, 256, "
+"512, 1024 and 2048 (default). Prefix-MRL renormalizes each truncated row. "
+"Use the same width for queries and documents when scoring with MaxSim."
+msgstr ""
+"En mode complet, choisissez 64, 128, 256, 512, 1024 ou 2048 (par défaut) "
+"pour ``dimensions`` ou ``truncate_dim``. Prefix-MRL normalise à nouveau "
+"chaque ligne tronquée. Utilisez la même dimension pour les requêtes et les "
+"documents lors du calcul des scores avec MaxSim."
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:77
+msgid "Compressed retrieval"
+msgstr "Recherche avec compression"
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:79
+msgid ""
+"Xinference bundles Tencent's official `omnievie "
+"<https://github.com/Tencent/OmniEVIE>`__ implementation for the "
+"``transformers`` engine. No separate installation from GitHub is needed. Use"
+" a CUDA GPU with BF16 support, PyTorch 2.6 or later, Transformers 5.13.1, "
+"scikit-learn 1.5 or later and a compatible FlashAttention 2 build (2.7 or "
+"later). Install ``ffmpeg`` and ``ffprobe`` for video files. Set ``protocol``"
+" to ``deploy`` (default) or ``mmeb`` for video sampling."
+msgstr ""
+"Xinference intègre l’implémentation officielle de `omnievie "
+"<https://github.com/Tencent/OmniEVIE>`__ de Tencent pour le moteur "
+"``transformers``. Aucune installation distincte depuis GitHub n’est "
+"nécessaire. Utilisez un GPU CUDA compatible BF16, PyTorch 2.6 ou ultérieur, "
+"Transformers 5.13.1, scikit-learn 1.5 ou ultérieur et une version compatible"
+" de FlashAttention 2 (2.7 ou ultérieure). Installez ``ffmpeg`` et "
+"``ffprobe`` pour traiter les fichiers vidéo. Pour l’échantillonnage vidéo, "
+"définissez ``protocol`` sur ``deploy`` (par défaut) ou ``mmeb``."
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:92
+msgid ""
+"This engine also supports ``mode=\"full\"``. Its default "
+"``mode=\"compressed\"`` uses ST-HAC to produce up to 128 floating-point "
+"vectors of 64 dimensions per document. QueryGate supplies one ``weights`` "
+"entry per query token. Only ``ThreeStageIndex.add`` quantizes document "
+"vectors to INT8."
+msgstr ""
+"Ce moteur prend également en charge ``mode=\"full\"``. Le mode par défaut "
+"``mode=\"compressed\"`` utilise ST-HAC pour produire jusqu’à 128 vecteurs de"
+" 64 dimensions en virgule flottante par document. QueryGate fournit une "
+"entrée dans ``weights`` pour chaque jeton de la requête. Seule la méthode "
+"``ThreeStageIndex.add`` quantifie les vecteurs des documents en INT8."
+
+#: ../../source/models/builtin/embedding/omnievie-4b.rst:97
+msgid ""
+"The native encoder keeps the first 32768 tokens of compressed text documents"
+" and the first 512 characters of query text by default. Send "
+"``max_chars=null`` to keep the entire query."
+msgstr ""
+"Par défaut, l’encodeur natif conserve les 32768 premiers jetons des "
+"documents texte compressés et les 512 premiers caractères des requêtes. "
+"Envoyez ``max_chars=null`` pour conserver toute la requête."

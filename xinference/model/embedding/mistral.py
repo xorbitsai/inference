@@ -19,7 +19,6 @@ from collections import defaultdict
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
 from importlib.util import find_spec
-from io import BytesIO
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -30,7 +29,11 @@ from urllib3.exceptions import HTTPError
 from ...core.exceptions import InvalidModelRequestError
 from ..llm.media import load_media_bytes, media_workspace
 from .core import _get_sentence_batch_ranges, _is_token_array
-from .multimodal import EmbeddingInput, normalize_embedding_messages
+from .multimodal import (
+    EmbeddingInput,
+    load_embedding_image,
+    normalize_embedding_messages,
+)
 
 MODEL_NAME = "Mistral-Multimodal-Embed-1B"
 DIMENSIONS = 1024
@@ -155,13 +158,6 @@ def truncate_value(value: Any, n_tokens: int, decode: Callable[[Any], Any]) -> A
     return parse_sample(value, n_tokens)
 
 
-def _load_image(source: str) -> Any:
-    from PIL import Image, ImageOps
-
-    with Image.open(BytesIO(load_media_bytes(source))) as image:
-        return ImageOps.exif_transpose(image).convert("RGB")
-
-
 def _frame_indices(count: int) -> List[int]:
     if count <= 0:
         raise ValueError("Video has no decodable frames.")
@@ -176,7 +172,8 @@ def _load_video(source: Any) -> torch.Tensor:
     if isinstance(source, list):
         indices = _frame_indices(len(source))
         decoded = {
-            i: np.asarray(_load_image(source[i])) for i in dict.fromkeys(indices)
+            i: np.asarray(load_embedding_image(source[i]))
+            for i in dict.fromkeys(indices)
         }
         frames = [decoded[i] for i in indices]
     else:
@@ -202,7 +199,7 @@ def _load_media(modality: str, values: List[Any]) -> List[Any]:
     import cv2
     from PIL import Image
 
-    loader = _load_image if modality == "image" else _load_video
+    loader = load_embedding_image if modality == "image" else _load_video
     try:
         return [loader(value) for value in values]
     except (

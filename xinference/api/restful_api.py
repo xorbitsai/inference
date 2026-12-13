@@ -1275,15 +1275,22 @@ def _audio_response_media_type(response_format: Optional[str]) -> str:
 def _encode_embeddings_base64(embedding: Union[bytes, str]) -> str:
     """Encode dense vectors as base64 little-endian float32, as OpenAI does.
 
-    Sparse embeddings (token -> weight dicts) have no base64 form and are
-    returned unchanged.
+    Preserve token boundaries by encoding each row of a multi-vector embedding
+    separately. Sparse embeddings and optional query weights stay unchanged.
     """
+
+    def encode_row(row: List[float]) -> str:
+        packed = struct.pack(f"<{len(row)}f", *row)
+        return base64.b64encode(packed).decode("ascii")
+
     result = json.loads(embedding)
     for item in result.get("data") or []:
         vector = item.get("embedding")
         if isinstance(vector, list):
-            packed = struct.pack(f"<{len(vector)}f", *vector)
-            item["embedding"] = base64.b64encode(packed).decode("ascii")
+            if vector and isinstance(vector[0], list):
+                item["embedding"] = [encode_row(row) for row in vector]
+            else:
+                item["embedding"] = encode_row(vector)
     return json.dumps(result)
 
 
