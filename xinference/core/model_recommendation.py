@@ -255,6 +255,33 @@ def recommendation_reservation_fits(
     return True
 
 
+def _strata_placement_fits(
+    placement: Optional[dict],
+    device: str,
+    available: List[int],
+    indices: Optional[List[int]],
+    constraints: RecommendationConstraints,
+) -> bool:
+    if placement is None or placement["device"] != device:
+        return False
+    if constraints.vision_tokens or constraints.concurrency > 1:
+        # The profile owns the image reader and batch slots. Discovery does not
+        # start Strata to check the effective settings for either workload.
+        return False
+    pinned, mask = placement.get("gpu_indices", set()), placement.get("gpu_mask")
+    if not pinned and mask is None:
+        return True
+    if indices is None:
+        count = 1 if constraints.n_gpu == "auto" else constraints.n_gpu
+        if count != len(available) or (mask is not None and len(available) > 1):
+            return False
+        indices = available
+    allocation = [str(index) for index in indices]
+    return pinned.issubset(allocation) and (
+        mask is None or mask == ",".join(allocation)
+    )
+
+
 def select_recommendation(
     request: ModelRecommendationRequest, workers: List[dict], warnings: List[dict]
 ) -> dict:
@@ -314,7 +341,12 @@ def select_recommendation(
                 and engine.lower() not in CONTEXT_LENGTH_KEYS
             ):
                 continue
-            if device == "cpu" and engine.lower() not in ("transformers", "llama.cpp"):
+            is_strata = engine.lower() == "strata"
+            if device == "cpu" and engine.lower() not in (
+                "transformers",
+                "llama.cpp",
+                "strata",
+            ):
                 continue
             if engine.lower() == "mlx" and device != "mps":
                 continue
@@ -353,6 +385,14 @@ def select_recommendation(
                         continue
                     key = spec_key(param, quant)
                     if key not in worker["launch_specs"]:
+                        continue
+                    if is_strata and not _strata_placement_fits(
+                        worker.get("strata_placements", {}).get(key),
+                        device,
+                        devices,
+                        indices,
+                        constraints,
+                    ):
                         continue
                     cached = key in worker["cached_specs"]
                     installed = (engine, key) in ready
@@ -526,7 +566,7 @@ def select_recommendation(
                 "The exact launch spec is cached on the selected worker.",
             )
         )
-    if worker["enable_virtual_env"]:
+    if worker["enable_virtual_env"] and engine.lower() != "strata":
         warnings.append(
             message(
                 "virtual_env_not_verified",

@@ -56,6 +56,40 @@ def recommend(workers, **constraints):
     )
 
 
+@pytest.mark.parametrize("device", ["cpu", "mps", "cuda"])
+def test_strata_recommendation_requires_compatible_local_placement(device):
+    worker = snapshot(engine="Strata", sizes=(35,), device=device, venv=True)
+    if device in ("cpu", "mps"):
+        worker.update(gpu_count=0, gpu_indices=[])
+    param = worker["engines"]["Strata"][0]
+    param.update(model_format="strata", quantizations=["Compact"])
+    key = spec_key(param, "Compact")
+    worker["launch_specs"] = {key}
+    assert recommend([worker])["status"] == "no_recommendation"
+
+    worker["strata_placements"] = {key: {"device": device}}
+    result = recommend([worker])
+    assert result["config"]["model_engine"] == "Strata"
+    assert result["config"]["quantization"] == "Compact"
+    assert "context_length" not in result["config"]
+    assert all(w["code"] != "virtual_env_not_verified" for w in result["warnings"])
+    assert recommend([worker], context_length=8192)["config"] is None
+    assert recommend([worker], concurrency=2)["config"] is None
+    assert recommend([worker], vision_tokens=128)["config"] is None
+    if device != "cpu":
+        assert recommend([worker], n_gpu=None)["config"] is None
+
+    if device == "cuda":
+        worker["strata_placements"][key]["gpu_indices"] = {"1"}
+        assert recommend([worker])["config"] is None
+        assert recommend([worker], gpu_idx=0)["config"] is None
+        assert recommend([worker], gpu_idx=1)["config"]["gpu_idx"] == 1
+        assert recommend([worker], n_gpu=2)["config"]["n_gpu"] == 2
+        worker["strata_placements"][key]["gpu_mask"] = "1"
+        assert recommend([worker], n_gpu=2)["config"] is None
+        assert recommend([worker], gpu_idx=1)["config"]["gpu_idx"] == 1
+
+
 def memory_worker(device="cuda"):
     worker = snapshot(sizes=(4, 8, 14), device=device)
     worker["memory"] = {

@@ -880,3 +880,7 @@ msgid ""
 "with ``enable_image_batching=0``. For video models, batching depends on "
 "the selected native engine and model. See :ref:`image` and :ref:`video`."
 msgstr ""
+
+#: ../../source/user_guide/launch.rst:127
+msgid "Strata candidates require the Strata command and a matching run config on the selected worker. The run config supplies context length and batching. Memory fit remains unverified."
+msgstr "Strata を候補に含めるには、選択したワーカーに Strata コマンドと対応する実行設定が必要です。コンテキスト長とバッチ処理は実行設定で決まります。使用可能なメモリに収まるかどうかは未検証です。"

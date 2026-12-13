@@ -501,6 +501,20 @@ def test_strata_rest_launch_chat_and_terminate(strata_environment, request, buil
                     client.launch_model(
                         model_name=model_name, model_engine="Strata", **placement
                     )
+        if not builtin:
+            recommend_url = f"{endpoint}/v1/models/recommend"
+            payload = {"model_name": model_name, "constraints": {"n_gpu": None}}
+            response = requests.post(recommend_url, json=payload, timeout=10)
+            response.raise_for_status()
+            assert response.json()["config"]["model_engine"] == "Strata"
+            assert response.json()["config"]["quantization"] == "Q4"
+            missing = profile.rename(profile.with_suffix(".disabled"))
+            try:
+                response = requests.post(recommend_url, json=payload, timeout=10)
+                response.raise_for_status()
+                assert response.json()["status"] == "no_recommendation"
+            finally:
+                missing.rename(profile)
         model_uid = client.launch_model(
             model_name=model_name,
             model_uid="strata-test-uid",

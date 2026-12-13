@@ -4831,6 +4831,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         launch_specs, cached_specs = set(), set()
         memory_estimates, engine_memory_estimates = {}, {}
         model_context_lengths = {}
+        strata_placements = {}
         options = dict(memory_options or {})
         requested_context = options.pop("context_length", None)
         device = get_available_device()
@@ -4849,6 +4850,18 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     if matched is None:
                         continue
                     key = spec_key(param, quant)
+                    if param["model_format"] == "strata":
+                        from ..model.llm.strata.core import (
+                            get_strata_recommendation_placement,
+                        )
+
+                        placement = get_strata_recommendation_placement(
+                            matched, device, get_available_device_env_name()
+                        )
+                        if placement is not None:
+                            launch_specs.add(key)
+                            strata_placements[key] = placement
+                        continue
                     launch_specs.add(key)
                     model_max = getattr(matched, "context_length", None)
                     model_context_lengths[key] = model_max
@@ -4905,6 +4918,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             "enable_virtual_env": effective_venv,
             "installed_engines": installed or {},
             "model_context_lengths": model_context_lengths,
+            "strata_placements": strata_placements,
             "engines": engines or {},
             "launch_specs": launch_specs,
             "cached_specs": cached_specs,

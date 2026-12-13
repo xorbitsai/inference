@@ -124,6 +124,10 @@ Recommendation configs expose ``context_length`` as the total per-request budget
 including encoded image tokens. llama.cpp also returns ``n_parallel`` to match the
 estimated concurrency; the launch layer maps the unified budget to each engine.
 
+Strata candidates require the Strata command and a matching run config on the
+selected worker. The run config supplies context length and batching.
+Memory fit remains unverified.
+
 .. code-block:: bash
 
     curl -X POST http://127.0.0.1:9997/v1/models/recommend \

@@ -48,6 +48,11 @@ _GPU_MASKS = {
     "hip": "HIP_VISIBLE_DEVICES",
     "sycl": "ZE_AFFINITY_MASK",
 }
+_GPU_VISIBILITY_KEYS = (
+    *_GPU_MASKS.values(),
+    "ROCR_VISIBLE_DEVICES",
+    "ONEAPI_DEVICE_SELECTOR",
+)
 _CHAT_FIELDS = {
     "chat_template_kwargs",
     "frequency_penalty",
@@ -91,24 +96,22 @@ def _read_strata_profile(path: str) -> dict:
     return profile
 
 
-def _check_profile_devices(profile: dict) -> None:
+def _check_profile_mode(profile: dict) -> None:
     if profile.get("replicas", 1) not in (None, 1) or profile.get("split_serve"):
         raise ValueError(
             "Disable split_serve and use one Strata process per Xinference replica"
         )
-    backend = profile.get("backend") or (
-        "metal" if sys.platform == "darwin" else "cuda"
-    )
-    mask_name = _GPU_MASKS.get(backend)
-    if mask_name is None:
-        return
-    mask = os.environ.get(mask_name)
-    if mask is None:
-        if os.environ.get("CUDA_VISIBLE_DEVICES") == "-1":
-            raise ValueError(f"The Strata {backend} profile requires an allocated GPU")
-        return
-    if mask in ("", "-1"):
-        raise ValueError(f"The Strata {backend} profile requires an allocated GPU")
+    if profile.get("lazy_load"):
+        raise ValueError(
+            "Strata lazy_load must be disabled for a Xinference deployment"
+        )
+
+
+def _profile_backend(profile: dict) -> str:
+    return profile.get("backend") or ("metal" if sys.platform == "darwin" else "cuda")
+
+
+def _profile_gpu_selection(profile: dict, backend: str) -> set[str]:
 
     gpu = profile.get("gpu")
     explicit = (
@@ -127,18 +130,79 @@ def _check_profile_devices(profile: dict) -> None:
         and len(selected) <= 1
     ):
         selected = {str(profile["hip_ordinal"])}
+    return selected
+
+
+def _check_profile_devices(profile: dict) -> None:
+    _check_profile_mode(profile)
+    backend = _profile_backend(profile)
+    mask_name = _GPU_MASKS.get(backend)
+    if mask_name is None:
+        return
+    mask = os.environ.get(mask_name)
+    if mask is None:
+        if os.environ.get("CUDA_VISIBLE_DEVICES") == "-1":
+            raise ValueError(f"The Strata {backend} profile requires an allocated GPU")
+        return
+    if mask in ("", "-1"):
+        raise ValueError(f"The Strata {backend} profile requires an allocated GPU")
+
     env = profile.get("env") or {}
-    if not selected.issubset(mask.split(",")) or any(
+    if not _profile_gpu_selection(profile, backend).issubset(mask.split(",")) or any(
         key in env and str(env[key]) != os.environ.get(key)
-        for key in (
-            *_GPU_MASKS.values(),
-            "ROCR_VISIBLE_DEVICES",
-            "ONEAPI_DEVICE_SELECTOR",
-        )
+        for key in _GPU_VISIBILITY_KEYS
     ):
         raise ValueError(
             "Strata run config GPU selection must match the worker's allocated GPUs"
         )
+
+
+def _check_profile_model(profile: dict, model_family: "LLMFamilyV2") -> None:
+    if model_family.is_builtin:
+        expected = (
+            model_family.model_specs[0]
+            .strata_profile.removeprefix("strata-")
+            .removesuffix(".json")
+        )
+        if str(profile.get("model_name", "")).lower() != expected:
+            raise ValueError(
+                f"Strata run config must identify the model build {expected!r}"
+            )
+
+
+def get_strata_recommendation_placement(
+    model_family: "LLMFamilyV2", worker_device: str, worker_gpu_mask: Optional[str]
+) -> Optional[dict]:
+    """Discover the installed profile and its placement requirements without launching."""
+    if os.name != "posix" or shutil.which("strata") is None:
+        return None
+    try:
+        path = resolve_strata_profile(model_family.model_specs[0].strata_profile)
+        profile = _read_strata_profile(str(path))
+        _check_profile_model(profile, model_family)
+        _check_profile_mode(profile)
+        backend = _profile_backend(profile)
+        if backend == "cpu":
+            return {"device": "cpu"}
+        if backend == "metal":
+            return {"device": "mps"} if worker_device == "mps" else None
+        if worker_gpu_mask is None or worker_gpu_mask != _GPU_MASKS.get(backend):
+            return None
+        env = profile.get("env") or {}
+        if any(
+            key != worker_gpu_mask
+            and key in env
+            and str(env[key]) != os.environ.get(key)
+            for key in _GPU_VISIBILITY_KEYS
+        ):
+            return None
+        return {
+            "device": worker_device,
+            "gpu_indices": _profile_gpu_selection(profile, backend),
+            "gpu_mask": str(env[worker_gpu_mask]) if worker_gpu_mask in env else None,
+        }
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
+        return None
 
 
 class StrataChatModel(LLM):
@@ -166,13 +230,7 @@ class StrataChatModel(LLM):
         self._executable = os.path.abspath(executable)
         if model_family.is_builtin:
             profile = _read_strata_profile(model_path)
-            expected = self.model_spec.strata_profile.removeprefix(
-                "strata-"
-            ).removesuffix(".json")
-            if str(profile.get("model_name", "")).lower() != expected:
-                raise ValueError(
-                    f"Strata run config must identify the model build {expected!r}"
-                )
+            _check_profile_model(profile, model_family)
             # Built-in models advertise architecture capabilities. Image input
             # also needs a picture reader in this worker's installed run config.
             if not profile.get("vision"):
@@ -218,10 +276,6 @@ class StrataChatModel(LLM):
     def load(self) -> None:
         profile = _read_strata_profile(self.model_path)
         _check_profile_devices(profile)
-        if profile.get("lazy_load"):
-            raise ValueError(
-                "Strata lazy_load must be disabled for a Xinference deployment"
-            )
 
         key = secrets.token_hex(32)
         env = {**os.environ, "STRATA_API_KEY": key, "STRATA_EXIT_WITH_PARENT": "1"}
