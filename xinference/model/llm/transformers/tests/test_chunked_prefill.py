@@ -21,12 +21,15 @@ the same model and sampling code.
 
 import asyncio
 import types
+from concurrent.futures import Future
 from typing import List
 
 import pytest
+import pytest_asyncio
 import torch
 from transformers.cache_utils import DynamicCache
 
+from .....core.replica_load import EngineLoad, ReplicaLoad
 from ....scheduler.batch import BatchScheduler
 from ....scheduler.chunked import ChunkedPrefillScheduler
 
@@ -226,6 +229,91 @@ async def _stream_text(model, prompt, config):
         if chunk["choices"]
     )
     return text, chunks
+
+
+@pytest_asyncio.fixture
+async def chunked_backlog_model(monkeypatch, tmp_path):
+    torch.manual_seed(1)
+    model = _make_model(
+        monkeypatch,
+        tmp_path,
+        _config(enable_chunked_prefill=True, max_num_seqs=1, max_num_batched_tokens=3),
+    )
+    assert isinstance(model._batch_scheduler, ChunkedPrefillScheduler)
+    try:
+        yield model
+    finally:
+        await model.stop_scheduler()
+
+
+@pytest.mark.asyncio
+async def test_chunked_backlog_allows_replica_drain(chunked_backlog_model):
+    from .....core.model import ModelActor
+
+    model = chunked_backlog_model
+    await _chat(model, "hello", {"max_tokens": 1, "temperature": 0.0})
+    assert model.get_engine_load() == EngineLoad()
+
+    actor = ModelActor.__new__(ModelActor)
+    actor._model = actor._engine_load_reporter = model
+    actor._model_state = "ready"
+    actor._replica_concurrency = 1
+    actor._serve_count = 0
+    actor._replica_idle_since = 0.0
+    load = await actor.get_replica_load()
+    assert load == ReplicaLoad(queued=0, oldest_wait=0.0, spare=1)
+    assert await actor.begin_replica_drain(0.0)
+
+
+@pytest.mark.asyncio
+async def test_chunked_backlog_tracks_waiting_queue(chunked_backlog_model, monkeypatch):
+    model = chunked_backlog_model
+    scheduler = model._batch_scheduler
+    now = 10.0
+    monkeypatch.setattr(
+        "xinference.model.scheduler.batch.time",
+        types.SimpleNamespace(monotonic=lambda: now),
+    )
+    messages = [{"role": "user", "content": "hello"}]
+
+    async def enqueue(**overrides):
+        future: Future[object] = Future()
+        config = {"max_tokens": 1, "temperature": 0.0, **overrides}
+        await scheduler.add_request(messages, future, "chat", config)
+        return future
+
+    original_prefetch = scheduler._prefetch_request
+
+    async def prefetch(req):
+        nonlocal now
+        now += 5
+        assert model.get_engine_load() == EngineLoad()
+        await original_prefetch(req)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(scheduler, "_prefetch_request", prefetch)
+        await enqueue()
+    now += 1
+    assert model.get_engine_load() == EngineLoad(waiting=1, backlog_seconds=1.0)
+    second = await enqueue()
+    for age in (2.0, 3.0, 4.0):
+        now += 1
+        assert await scheduler.step()
+        load = model.get_engine_load()
+        assert (load.waiting, load.backlog_seconds) == (1, age)
+
+    # Finish the second request without sampling load during the idle interval.
+    for _ in range(3):
+        assert await scheduler.step()
+    assert second.done()
+    now += 10
+    await enqueue(request_id="last")
+    now += 2
+    assert model.get_engine_load() == EngineLoad(waiting=1, backlog_seconds=2.0)
+
+    assert await scheduler.abort_request("last") == "DONE"
+    assert not await scheduler.step()
+    assert model.get_engine_load() == EngineLoad()
 
 
 @pytest.mark.asyncio

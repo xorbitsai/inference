@@ -152,7 +152,7 @@ class BatchScheduler:
 
     async def step(self):
         req_list = self._handle_request()
-        self._backlog.update(len(self._waiting_queue), time.monotonic())
+        self._update_backlog()
         if not req_list:
             return
         self._in_flight = len(req_list)
@@ -160,6 +160,9 @@ class BatchScheduler:
             await self._step_requests(req_list)
         finally:
             self._in_flight = 0
+
+    def _update_backlog(self) -> None:
+        self._backlog.update(len(self._waiting_queue), time.monotonic())
 
     def get_engine_load(self) -> EngineLoad:
         waiting = len(self._waiting_queue)
@@ -281,7 +284,7 @@ class BatchScheduler:
                 raise KeyError(f"Request id: {rid} has already existed!")
             self._id_to_req[rid] = req
         self._waiting_queue.append(req)
-        self._backlog.update(len(self._waiting_queue), time.monotonic())
+        self._update_backlog()
 
     async def abort_request(self, req_id: str) -> str:
         """
