@@ -326,6 +326,7 @@ async def test_unrelated_actor_value_error_keeps_status(admission_api, stream):
 
 @pytest.mark.asyncio
 async def test_chat_routing_key_is_scoped_to_the_credential(monkeypatch):
+    monkeypatch.setattr(restful_api.inference_diagnostics, "ENABLED", False)
     model = SimpleNamespace(
         uid=b"affinity-model-rep1",
         chat=AsyncMock(return_value=b'{"choices": []}'),

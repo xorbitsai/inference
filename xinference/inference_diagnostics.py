@@ -1,15 +1,16 @@
 # Copyright 2022-2026 Xinference Holdings Pte. Ltd
 # Licensed under the Apache License, Version 2.0.
-"""Opt-in, content-free records for joining chat diagnostics across processes."""
+"""Content-free records for joining chat diagnostics across processes."""
 
 import hashlib
 import json
 import logging
 import math
-import os
 from typing import Any, Optional, TypeGuard
 
-ENABLED = os.environ.get("XINFERENCE_AGENT_DIAGNOSTICS") == "1"
+from .constants import parse_env_bool
+
+ENABLED = parse_env_bool("XINFERENCE_AGENT_DIAGNOSTICS", default=True)
 logger = logging.getLogger(__name__)
 
 
