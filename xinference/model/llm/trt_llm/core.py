@@ -573,8 +573,6 @@ class TRTLLMModel(LLM, ChatModelMixin):
                         }
                         chunk["choices"] = [{**c, "text": ""} for c in chunk["choices"]]
                     yield chunk
-                if diagnostics is not None:
-                    diagnostics.native_output(request)
                 if (config.get("stream_options") or {}).get("include_usage"):
                     yield CompletionChunk(
                         id=request_id,
@@ -584,6 +582,11 @@ class TRTLLMModel(LLM, ChatModelMixin):
                         choices=[],
                         usage=self._usage(request),
                     )
+                elif diagnostics is not None:
+                    try:
+                        diagnostics.usage(self._usage(request))
+                    except Exception:
+                        logger.debug("Skipped TRT-LLM usage diagnostics")
             finally:
                 if request is not None:
                     finish(request)

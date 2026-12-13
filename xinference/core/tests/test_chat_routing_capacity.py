@@ -523,13 +523,17 @@ async def test_affinity_checks_all_replicas_during_concurrent_round_robin(unavai
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("probe", [True, False])
-async def test_diagnostics_reuse_chat_probe_without_a_second_lookup(monkeypatch, probe):
+@pytest.mark.parametrize("probe,failed", [(True, False), (False, False), (True, True)])
+async def test_diagnostics_reuse_chat_probe_without_a_second_lookup(
+    monkeypatch, probe, failed
+):
     from ... import inference_diagnostics as diag
 
     models = [
         SimpleNamespace(
-            get_chat_routing_load=AsyncMock(return_value=0),
+            get_chat_routing_load=AsyncMock(
+                return_value=0, side_effect=TimeoutError if failed else None
+            ),
             get_chat_routing_tokens=AsyncMock(return_value=[1] * 1000),
             reserve_chat_request=AsyncMock(return_value=True),
         )
@@ -545,11 +549,12 @@ async def test_diagnostics_reuse_chat_probe_without_a_second_lookup(monkeypatch,
     if probe:
         request.update(messages=["private"], config={"cache_salt": "secret"})
     await supervisor.get_chat_model("demo", "task", "chat", request)
+    probe = probe and not failed
     assert tracker.match_routing_prefixes.await_count == int(probe)
     assert events == [
         {
             "inference_id": "abc",
-            "loads": {0: 0, 1: 0},
+            "loads": {} if failed else {0: 0, 1: 0},
             **({"resident_tokens": {1: 900}, "probe_tokens": 1000} if probe else {}),
         }
     ]

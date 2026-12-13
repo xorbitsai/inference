@@ -26,11 +26,11 @@ def events(monkeypatch):
     return result
 
 
-def actor_for(name, **methods):
+def actor_for(name, *, allow_batch=True, **methods):
     model = SimpleNamespace(
         model_uid="test",
         model_family=SimpleNamespace(to_description=lambda: {"model_type": "LLM"}),
-        allow_batch=True,
+        allow_batch=allow_batch,
         **methods,
     )
     actor = ModelActor(
@@ -47,8 +47,17 @@ def actor_for(name, **methods):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("sync", [True, False])
-@pytest.mark.parametrize("stream", [True, False])
-async def test_chat_diagnostics_follow_actor_output(events, sync, stream):
+@pytest.mark.parametrize(
+    "stream,mode",
+    [
+        (False, "batch"),
+        (True, "batch"),
+        (True, "serial"),
+        (True, "realtime"),
+        (True, "priority"),
+    ],
+)
+async def test_chat_diagnostics_follow_actor_output(events, sync, stream, mode):
     usage = {
         "prompt_tokens": 10,
         "completion_tokens": 3,
@@ -78,19 +87,37 @@ async def test_chat_diagnostics_follow_actor_output(events, sync, stream):
             return (frame for frame in frames)
         return answer
 
-    actor = (
-        actor_for("llama.cpp", chat=sync_infer)
-        if sync
-        else actor_for("Strata", async_chat=infer)
+    methods = {"chat": sync_infer} if sync else {"async_chat": infer}
+    actor = actor_for(
+        "llama.cpp" if sync else "Strata", allow_batch=mode == "batch", **methods
     )
-    result = await actor.chat([], {"stream": stream}, request_id="private")
+    if mode == "realtime":
+        actor._realtime_runtime = SimpleNamespace(active_count=0)
+    options = {}
+    if mode == "priority":
+        actor._model.get_request_priority_capacity = lambda: 1
+        options = {"_request_priority": -1, "_request_priority_capacity": 1}
+    result = await actor.chat([], {"stream": stream}, request_id="private", **options)
     assert diagnostics.current_chat.get() is None
     if stream:
         assert not events
         result._actor_ref = actor
-        items = [
-            json.loads(chunk.decode().removeprefix("data: ")) async for chunk in result
-        ]
+        queued = mode in ("serial", "realtime")
+        assert actor._pending_requests.qsize() == int(queued)
+        handler = (
+            asyncio.create_task(actor._handle_pending_requests()) if queued else None
+        )
+        try:
+            items = [
+                json.loads(chunk.decode().removeprefix("data: "))
+                async for chunk in result
+            ]
+        finally:
+            if handler:
+                handler.cancel()
+                await asyncio.gather(handler, return_exceptions=True)
+            if mode == "priority":
+                actor._shutdown_request_priority_executor()
         assert items == frames
     else:
         assert json.loads(result) == answer

@@ -1798,6 +1798,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                 chunk = None
                 finish_reason = None
                 handoff_checked = False
+                saw_usage = False
                 async for meta_info, out in self._stream_generate(
                     prompt,
                     image_data,
@@ -1823,6 +1824,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                     completion_tokens = meta_info["completion_tokens"]
                     total_tokens = prompt_tokens + completion_tokens
                     usage = new_chunk["usage"]
+                    saw_usage = True
                     if not out:
                         # Keep terminal metadata without replacing buffered tool text.
                         continue
@@ -1896,7 +1898,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                     completion_tokens=completion_tokens,
                     total_tokens=total_tokens,
                 )
-                if diagnostics is not None and chunk is not None:
+                if diagnostics is not None and saw_usage:
                     diagnostics.usage(usage)
                 final_chunk["usage"] = usage
                 yield final_chunk

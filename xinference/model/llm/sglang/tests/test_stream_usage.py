@@ -217,13 +217,17 @@ async def test_chat_streams_string_arguments_before_end(stream_model, parser_typ
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("text", ["Hello", ""])
 async def test_diagnostics_capture_terminal_usage_without_requesting_a_usage_chunk(
     stream_model,
+    text,
 ):
     from ..... import inference_diagnostics as diag
 
     model, events = stream_model
-    events.extend([event("Hello", 1), event("Hello", 2, "stop")])
+    if text:
+        events.append(event(text, 1))
+    events.append(event(text, 2, "stop"))
     config = {"stream": True}
     model._prepare_chat_inputs = AsyncMock(
         return_value=("prompt", None, None, {}, config)

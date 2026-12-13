@@ -21,6 +21,10 @@ def correlation_id(value: str) -> str:
     return hashlib.sha256(value.encode(errors="replace")).hexdigest()[:32]
 
 
+def chat_inference_id(request_id: str) -> str:
+    return correlation_id("chat" + request_id)
+
+
 def record(stage: str, **fields: Any) -> None:
     try:
         logger.info(
@@ -31,8 +35,8 @@ def record(stage: str, **fields: Any) -> None:
         logger.debug("Skipped inference diagnostics")
 
 
-def _seconds(value: Any) -> TypeGuard[float]:
-    return type(value) in (int, float) and math.isfinite(value) and value > 0
+def _duration(value: Any) -> TypeGuard[float]:
+    return type(value) in (int, float) and 0 <= value < math.inf
 
 
 def engine_timings(metrics: Any) -> dict:
@@ -46,19 +50,14 @@ def engine_timings(metrics: Any) -> dict:
         ("decode_ms", "first_token_time", "finished_time"),
     ):
         a, b = getattr(metrics, start, None), getattr(metrics, end, None)
-        if _seconds(a) and _seconds(b) and b >= a:
+        if _duration(a) and _duration(b) and 0 < a <= b:
             times[name] = round((b - a) * 1000, 3)
     # In V1 arrival_time is wall clock, while first_token_ts is monotonic.
     latency = getattr(metrics, "first_token_latency", None)
-    if _seconds(latency):
+    if _duration(latency):
         times["engine_ttft_ms"] = round(latency * 1000, 3)
     queued = getattr(metrics, "time_in_queue", None)
-    if (
-        isinstance(queued, (int, float))
-        and not isinstance(queued, bool)
-        and math.isfinite(queued)
-        and queued >= 0
-    ):
+    if _duration(queued):
         times.setdefault("queue_ms", round(queued * 1000, 3))
     return times
 
@@ -68,7 +67,7 @@ class ChatDiagnostics:
 
     def __init__(self, request_id: str, labels: dict, config: Any):
         self.started = time.perf_counter()
-        self.key = correlation_id("chat" + request_id)
+        self.key = chat_inference_id(request_id)
         self.reply_key: Optional[str] = None
         self.fields: dict = {"name": labels.get("engine", "unknown")}
         replica = labels.get("replica_index")
@@ -114,32 +113,15 @@ class ChatDiagnostics:
                 ("predicted_ms", "decode_ms"),
             ):
                 value = timings.get(source)
-                if (
-                    isinstance(value, (int, float))
-                    and not isinstance(value, bool)
-                    and 0 <= value < math.inf
-                ):
+                if _duration(value):
                     self.fields[target] = round(value, 3)
 
-    def native_output(self, output: Any, *, vllm: bool = False) -> None:
-        """Capture native counters even when stream usage is hidden from the client."""
+    def vllm_output(self, output: Any, usage: dict) -> None:
+        self.usage(usage)
         try:
-            if vllm:
-                self.fields.update(engine_timings(getattr(output, "metrics", None)))
-            cached = getattr(
-                output, "num_cached_tokens" if vllm else "cached_tokens", None
-            )
-            self.usage(
-                {
-                    "prompt_tokens": len(output.prompt_token_ids),
-                    "completion_tokens": sum(
-                        len(item.token_ids) for item in output.outputs
-                    ),
-                    "prompt_tokens_details": {"cached_tokens": cached},
-                }
-            )
+            self.fields.update(engine_timings(getattr(output, "metrics", None)))
         except Exception:
-            logger.debug("Skipped native inference diagnostics")
+            logger.debug("Skipped vLLM timings")
 
     def observe(self, response: Any, *, stream: bool) -> None:
         if not isinstance(response, dict):
@@ -180,8 +162,4 @@ current_chat: ContextVar[Optional[ChatDiagnostics]] = ContextVar(
 def start_chat(request_id: Any, labels: dict, config: Any) -> Optional[ChatDiagnostics]:
     if not ENABLED or not isinstance(request_id, str) or not request_id:
         return None
-    try:
-        return ChatDiagnostics(request_id, labels, config)
-    except Exception:
-        logger.debug("Skipped chat diagnostics")
-        return None
+    return ChatDiagnostics(request_id, labels, config)

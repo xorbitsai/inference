@@ -6691,8 +6691,8 @@ class RESTfulAPI(CancelMixin):
             reservation_id = uuid.uuid4().hex
             routing_request: Dict[str, Any] = {"interactive": interactive}
             if inference_diagnostics.ENABLED:
-                routing_request["diagnostic_id"] = inference_diagnostics.correlation_id(
-                    "chat" + request_id
+                routing_request["diagnostic_id"] = (
+                    inference_diagnostics.chat_inference_id(request_id)
                 )
             # Reuse normalized, tenant-scoped prompt settings. Bulk prefill
             # requests with explicit priority keep their requested placement.

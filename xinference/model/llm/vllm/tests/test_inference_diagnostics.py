@@ -3,11 +3,13 @@
 # CI: linux
 import json
 import logging
+import sys
 from types import SimpleNamespace
 
 import pytest
 
 from ..... import inference_diagnostics as diagnostics
+from .. import core
 
 
 @pytest.mark.parametrize("cached", [None, -1, 0, 1, 3])
@@ -33,7 +35,7 @@ def test_final_snapshot_and_tool_reply_link(monkeypatch, caplog, cached):
     monkeypatch.setattr(diagnostics, "ENABLED", True)
     sample = diagnostics.start_chat("private-id", labels, {})
     assert sample is not None
-    sample.native_output(output, vllm=True)
+    sample.vllm_output(output, core.VLLMModel._get_completion_usage(output))
     sample.observe({"id": "chatcmpl-tool"}, stream=False)
     sample.finish()
     event, link = [json.loads(r.getMessage().split(" ", 1)[1]) for r in caplog.records]
@@ -77,3 +79,61 @@ def test_partial_and_legacy_timings():
         "prefill_ms": 500,
         "decode_ms": 0,
     }
+
+
+def test_zero_durations_are_valid_but_zero_timestamps_are_unset():
+    metrics = SimpleNamespace(
+        queued_ts=0,
+        scheduled_ts=1,
+        first_token_ts=1,
+        first_token_latency=0,
+        time_in_queue=0,
+    )
+    assert diagnostics.engine_timings(metrics) == {
+        "prefill_ms": 0,
+        "engine_ttft_ms": 0,
+        "queue_ms": 0,
+    }
+    metrics.time_in_queue = -1
+    assert "queue_ms" not in diagnostics.engine_timings(metrics)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [True, False])
+async def test_async_generate_records_final_engine_metrics(monkeypatch, stream):
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm.sampling_params",
+        SimpleNamespace(SamplingParams=SimpleNamespace),
+    )
+    monkeypatch.setattr(core, "VLLM_INSTALLED", True)
+    monkeypatch.setattr(core, "VLLM_VERSION", core.version.parse("0.34.0"))
+
+    async def generate(prompt, sampling, request_id, **kwargs):
+        yield SimpleNamespace(
+            prompt_token_ids=[1, 2],
+            num_cached_tokens=1,
+            finished=True,
+            metrics=SimpleNamespace(first_token_latency=0.012),
+            outputs=[
+                SimpleNamespace(index=0, text="ok", token_ids=[3], finish_reason="stop")
+            ],
+        )
+
+    model = object.__new__(core.VLLMModel)
+    model.model_uid = "demo"
+    model.reasoning_parser = None
+    model._nixl_config = model._xavier_config = None
+    model._engine = SimpleNamespace(generate=generate)
+    model._track_engine_request = lambda _, outputs: outputs
+    config = {"stream": stream, "max_tokens": 8, "n": 1}
+    sample = diagnostics.ChatDiagnostics("req", {"engine": "vLLM"}, config)
+    token = diagnostics.current_chat.set(sample)
+    try:
+        result = await model.async_generate("test", config, request_id="req")
+    finally:
+        diagnostics.current_chat.reset(token)
+    if stream:
+        assert [chunk async for chunk in result]
+    assert sample.fields["cached_tokens"] == 1
+    assert sample.fields["engine_ttft_ms"] == 12

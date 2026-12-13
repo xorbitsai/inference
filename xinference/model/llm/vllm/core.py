@@ -3539,8 +3539,6 @@ class VLLMModel(WeightCachedModel, LLM):
             async for _request_output in results_generator:
                 if _request_output.finished:
                     self._log_pd_request_metrics(_request_output)
-                    if diagnostics is not None:
-                        diagnostics.native_output(_request_output, vllm=True)
                 chunk, finish_reason = self._convert_request_output_to_completion_chunk(
                     request_id=request_id,
                     model=self.model_uid,
@@ -3562,6 +3560,8 @@ class VLLMModel(WeightCachedModel, LLM):
                     complete_response += delta
 
                 usage = self._get_completion_usage(_request_output)
+                if diagnostics is not None and _request_output.finished:
+                    diagnostics.vllm_output(_request_output, usage)
                 prompt_tokens = usage["prompt_tokens"]
                 completion_tokens = usage["completion_tokens"]
                 total_tokens = usage["total_tokens"]
@@ -3676,14 +3676,14 @@ class VLLMModel(WeightCachedModel, LLM):
             ):
                 raise RuntimeError(transfer["xavier_error"])
             self._log_pd_request_metrics(final_output)
-            if diagnostics is not None:
-                diagnostics.native_output(final_output, vllm=True)
             completion = self._convert_request_output_to_completion(
                 request_id,
                 model=self.model_uid,
                 request_output=final_output,
                 include_stop_sequence=anthropic,
             )
+            if diagnostics is not None:
+                diagnostics.vllm_output(final_output, completion["usage"])
             from .xavier.transport import uses_direct_handoff
 
             if (
