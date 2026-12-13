@@ -194,3 +194,27 @@ async def test_async_streaming_response_iterator_accepts_initial_utf8_bom():
     ]
     assert response.released is True
     assert response.closed is True
+
+
+def test_streaming_response_iterator_skips_empty_data():
+    lines = iter(
+        [b"data:", b"", b'data: {"text": "first"}', b"data:  ", b"data: [DONE]"]
+    )
+    assert list(streaming_response_iterator(lines)) == [{"text": "first"}]
+
+
+@pytest.mark.asyncio
+async def test_async_streaming_response_iterator_skips_empty_data():
+    response = _FakeResponse(
+        [
+            b"data:\r\n",
+            b"\r\n",
+            b'data: {"text": "first"}\r\n',
+            b"data:  \r\n",
+            b"data: [DONE]\r\n",
+        ]
+    )
+    result = [chunk async for chunk in async_streaming_response_iterator(response)]
+    assert result == [{"text": "first"}]
+    assert response.released is True
+    assert response.closed is True
