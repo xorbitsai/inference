@@ -1547,6 +1547,58 @@ async def _post_concurrently(api_client, engine, inputs, **options):
     return await _post_embedding_requests(api_client, engine, requests)
 
 
+@pytest.mark.asyncio
+async def test_sentence_transformers_unknown_prompt_name_does_not_fail_concurrent_requests(
+    api_client,
+):
+    import torch
+    from sentence_transformers import SentenceTransformer, models
+    from sentence_transformers.models.tokenizer import WhitespaceTokenizer
+
+    from ...model.embedding.embed_family import match_embedding
+    from ...model.embedding.sentence_transformers.core import (
+        SentenceTransformerEmbeddingModel,
+    )
+
+    family = match_embedding("bge-small-en-v1.5", "pytorch", "none")
+    engine = SentenceTransformerEmbeddingModel(
+        "test-rep0", "unused", family, batch_size=4, batch_interval=1
+    )
+    tokenizer = WhitespaceTokenizer(["hello", "query"])
+    words = models.WordEmbeddings(tokenizer, torch.eye(2, 32))
+    engine._model = SentenceTransformer(
+        modules=[words, models.Pooling(32)],
+        prompts={"query": "query ", "document": "document "},
+        device="cpu",
+    )
+    with patch.object(engine._func, "batch", wraps=engine._func.batch) as batch:
+        responses = await _post_embedding_requests(
+            api_client,
+            engine,
+            [
+                {"input": "hello", "prompt_name": "query"},
+                {"input": "query hello", "prompt_name": "nope", "prompt": ""},
+                {"input": "hello", "prompt_name": "nope"},
+                {"input": "hello", "dimensions": 16},
+            ],
+        )
+
+    batch.assert_called_once()
+    assert [response.status_code for response in responses] == [200, 200, 400, 200], [
+        response.text for response in responses
+    ]
+    named, explicit, bad, reduced = responses
+    assert bad.json()["detail"] == (
+        "Prompt name 'nope' not found in the configured prompts dictionary "
+        "with keys ['query', 'document']."
+    )
+    vector = named.json()["data"][0]["embedding"]
+    assert len(vector) == 32
+    assert vector == pytest.approx(explicit.json()["data"][0]["embedding"])
+    assert reduced.json()["data"][0]["embedding"] == [1.0] + [0.0] * 15
+    api_client.api._report_error_event.assert_not_awaited()
+
+
 @pytest.fixture
 def ovis_vl_sentence_transformers(monkeypatch):
     import numpy as np

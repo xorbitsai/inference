@@ -28,6 +28,7 @@ from typing import (
 
 import numpy as np
 
+from ....core.exceptions import InvalidModelRequestError
 from ....types import Embedding, EmbeddingData, EmbeddingUsage
 from ....utils import dependency_import_guard
 from ...batch import BatchMixin
@@ -251,7 +252,7 @@ class SentenceTransformerEmbeddingModel(EmbeddingModel, BatchMixin):
                 try:
                     prompt = model.prompts[prompt_name]
                 except KeyError:
-                    raise ValueError(
+                    raise InvalidModelRequestError(
                         f"Prompt name '{prompt_name}' not found in the configured prompts dictionary with keys {list(model.prompts.keys())!r}."
                     )
             elif model.default_prompt_name is not None:
