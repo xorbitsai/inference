@@ -1014,3 +1014,7 @@ msgstr "Para texto em uma única GPU CUDA ou HIP, com modelos do mesmo tamanho, 
 #: ../../source/user_guide/launch.rst:136
 msgid "Automatic setup supports text on Metal or a single CUDA or HIP GPU with MTP off. Strata reuses existing run configs. Custom models and workers with ``XINFERENCE_STRATA_PROFILE_DIR`` set require a matching config in that directory."
 msgstr "A configuração automática oferece suporte a texto no Metal ou em uma única GPU CUDA ou HIP com o MTP desativado. O Strata reutiliza as configurações existentes. Modelos personalizados e workers com ``XINFERENCE_STRATA_PROFILE_DIR`` definido exigem uma configuração compatível nesse diretório."
+
+#: ../../source/user_guide/launch.rst:141
+msgid "Replicas share the files installed by Xinference. Each GPU replica uses a private copy of the generated run config for its assigned GPU. Existing or manually edited configs keep their GPU settings. Memory estimates are unavailable for configs with nonempty ``user_args``."
+msgstr "As réplicas compartilham os arquivos instalados pelo Xinference. Cada réplica de GPU usa uma cópia privada da configuração gerada para a GPU atribuída. As configurações existentes ou editadas manualmente mantêm suas opções de GPU. Se ``user_args`` não estiver vazio, não haverá estimativa de uso de memória."

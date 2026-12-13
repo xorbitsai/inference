@@ -123,7 +123,12 @@ def test_cold_strata_recommendation_applies_without_a_second_request():
         assert recommend([worker], **constraints)["config"] is None
 
     # Ready profiles win within Strata. Other fitting engines still win overall.
-    worker["strata_placements"][ud] = {"device": "cuda"}
+    worker["strata_placements"][ud] = {"device": "cuda", "single_gpu": True}
+    assert recommend([worker], n_gpu=2)["config"] is None
+    for gpu in (0, 1):
+        assert (
+            recommend([worker], gpu_idx=gpu)["config"]["quantization"] == "UD-Q4_K_XL"
+        )
     result = recommend([worker])
     assert result["config"]["quantization"] == "UD-Q4_K_XL"
     assert all(w["code"] != "strata_prepare_on_launch" for w in result["warnings"])

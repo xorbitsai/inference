@@ -20,7 +20,9 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -150,7 +152,7 @@ class Handler(BaseHTTPRequestHandler):
 server = ThreadingHTTPServer((args.host, args.port), Handler)
 record = {"schema_version": 1, "pid": os.getpid(), "bound_port": server.server_port,
           "bound_host": args.host, "api_state": "ready", "model_state": "ready"}
-Path(profile["record"]).write_text(json.dumps(record))
+Path(profile["record"]).write_text(json.dumps({**record, "profile": str(args.profile)}))
 args.ready_file.write_text(json.dumps(record))
 server.serve_forever()
 """
@@ -277,6 +279,105 @@ with open({str(record)!r}, "x") as f:
 
 
 @pytest.mark.parametrize(
+    "backend,mask,build",
+    [
+        ("cuda", "CUDA_VISIBLE_DEVICES", "Compact"),
+        ("hip", "HIP_VISIBLE_DEVICES", "UD-Q4_K_XL"),
+    ],
+)
+def test_strata_shared_install_uses_each_replicas_gpu(
+    strata_environment, monkeypatch, backend, mask, build
+):
+    from concurrent.futures import ThreadPoolExecutor
+
+    profile, record = strata_environment
+    root = profile.parent / "native"
+    monkeypatch.delenv("XINFERENCE_STRATA_PROFILE_DIR")
+    monkeypatch.setattr(strata_core, "_profile_directory", lambda *_: root)
+    monkeypatch.setattr(strata_core, "_prepare_backend", lambda *_: backend)
+    monkeypatch.setattr(strata_core, "XINFERENCE_LOG_DIR", str(profile.parent))
+    family = match_llm("qwen4-35b-a3b", "strata", 35, build)
+    path = root / family.model_specs[0].strata_profile
+    # The native installer saves its GPU before it returns. A second worker
+    # thread can see the file while the first launch still holds the lock.
+    script = profile.parent / "server.py"
+    script.write_text(
+        f"""
+import json, os, sys, time
+from pathlib import Path
+if sys.argv[1] == "install":
+    gpu = int(sys.argv[sys.argv.index("--gpu")+1])
+    assert os.environ[{mask!r}] == str(gpu)
+    config = dict(backend={backend!r}, gpu=gpu, gpus_asked=True,
+                  model_name="qwen4-35b-a3b-{build.lower()}", record={str(record)!r})
+    if config["backend"] == "hip":
+        config["hip_ordinal"] = gpu
+    with open({str(path)!r}, "x") as out:
+        json.dump(config, out)
+    time.sleep(0.3)
+    sys.exit(0)
+"""
+        + _SERVER
+    )
+
+    def prepare(gpu):
+        return strata_core.prepare_strata_profile(family, {mask: str(gpu)})
+
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(prepare, 0)
+        for _ in range(500):
+            if path.exists() or first.done():
+                break
+            time.sleep(0.01)
+        second = pool.submit(prepare, 1)
+        assert second.result(timeout=10) == first.result(timeout=10) == path
+
+    original = path.read_bytes()
+    assert json.loads(original)["gpu"] == 0
+    placement = strata_core.get_strata_recommendation_placements(
+        {(): family}, "cuda", mask
+    )[()]
+    assert not placement.get("prepare")
+    assert not placement.get("gpu_indices")
+    assert placement["single_gpu"]
+
+    models = []
+    configs = []
+    try:
+        for replica, gpu in enumerate((0, 1, 1)):
+            if replica == 2:
+                assert prepare(gpu) == path
+            monkeypatch.setenv(mask, str(gpu))
+            instance = StrataChatModel(f"test-{replica}", family, str(path), {})
+            models.append(instance)
+            instance.load()
+            runtime = Path(json.loads(record.read_text())["profile"])
+            assert runtime != path and runtime not in configs
+            configs.append(runtime)
+            cfg = json.loads(runtime.read_text())
+            assert cfg["gpu"] == gpu
+            if backend == "hip":
+                assert cfg.get("hip_ordinal", gpu) == gpu
+            assert path.read_bytes() == original
+    finally:
+        for model in models:
+            model.stop()
+    assert not any(p.exists() for p in configs)
+
+    # Explicit directories and edits to a generated profile are operator-owned.
+    monkeypatch.setenv("XINFERENCE_STRATA_PROFILE_DIR", str(root))
+    with pytest.raises(ValueError, match="allocated GPUs"):
+        StrataChatModel("explicit", family, str(path), {}).load()
+    monkeypatch.delenv("XINFERENCE_STRATA_PROFILE_DIR")
+    path.write_text(json.dumps({**json.loads(original), "gpu": 2, "hip_ordinal": 2}))
+    edited = path.read_bytes()
+    assert prepare(1) == path
+    with pytest.raises(ValueError, match="allocated GPUs"):
+        StrataChatModel("edited", family, str(path), {}).load()
+    assert path.read_bytes() == edited
+
+
+@pytest.mark.parametrize(
     "build,ctx_arg", [("Compact", "--max-ctx"), ("UD-Q4_K_XL", "--max-context")]
 )
 def test_strata_prepared_memory_uses_profile_settings(
@@ -307,6 +408,8 @@ def test_strata_prepared_memory_uses_profile_settings(
     small = memory()
     assert small["context"] == 32768
     assert small["kv"] == "q4_0"
+    assert memory(user_args=[]) == small
+    assert memory(user_args=[ctx_arg, "1048576", "--kv", "fp16"]) is None
     args[-1] = "fp16"
     full = memory()
     assert full["resident_mib"] > small["resident_mib"]
@@ -364,7 +467,7 @@ def test_strata_cold_start_fails_closed(strata_environment, monkeypatch):
     )
 
 
-def test_strata_cancel_stops_the_installer(tmp_path, monkeypatch):
+def test_strata_cancel_stops_the_installer(monkeypatch):
     processes = []
     popen = subprocess.Popen
     with CancellableDownloader(cancel_error_cls=RuntimeError) as downloader:
@@ -378,7 +481,6 @@ def test_strata_cancel_stops_the_installer(tmp_path, monkeypatch):
         monkeypatch.setattr(strata_core.subprocess, "Popen", start)
         with pytest.raises(RuntimeError, match="Download cancelled"):
             strata_core._install_strata_build(
-                tmp_path,
                 "unused.json",
                 [sys.executable, "-c", "import time; time.sleep(10)"],
                 os.environ.copy(),

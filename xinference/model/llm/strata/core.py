@@ -23,7 +23,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import asynccontextmanager, suppress
+from contextlib import ExitStack, asynccontextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, AsyncIterator, Optional, Union
 
@@ -132,51 +132,55 @@ def _prepare_backend(device: str, mask: Optional[str]) -> Optional[str]:
     return None
 
 
-def _install_strata_build(
-    root: Path, filename: str, args: list[str], env: dict[str, str]
-) -> None:
+def _profile_marker(path: Path) -> Path:
+    return path.with_name(f".xinference-{path.name}.sha256")
+
+
+def _profile_digest(profile: dict) -> str:
+    data = json.dumps(profile, sort_keys=True).encode()
+    return hashlib.sha256(data).hexdigest()
+
+
+def _managed_gpu_profile(path: Path, family: "LLMFamilyV2", profile: dict) -> bool:
+    # Never infer ownership from a filename or GPU pin. A manual edit returns
+    # control to the operator, even in the default Strata installation.
+    if not _can_prepare(family) or _profile_backend(profile) not in ("cuda", "hip"):
+        return False
+    try:
+        return _profile_marker(path).read_text(encoding="ascii") == _profile_digest(
+            profile
+        )
+    except (OSError, UnicodeError):
+        return False
+
+
+def _check_install_cancelled() -> None:
     from ...utils import _cancellable_downloaders_var
 
     downloaders = _cancellable_downloaders_var.get()
+    if downloaders and downloaders[-1].cancelled:
+        downloaders[-1].raise_error()
 
-    def check_cancelled() -> None:
-        if downloaders and downloaders[-1].cancelled:
-            downloaders[-1].raise_error()
 
-    # Both builds can write shared model data. Recheck after acquiring the
-    # worker-local lock so concurrent launches never install the same build twice.
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    lock = FileLock(str(root / ".xinference-strata.lock"))
-    while True:
-        check_cancelled()
+def _install_strata_build(filename: str, args: list[str], env: dict[str, str]) -> None:
+    _check_install_cancelled()
+    with subprocess.Popen(
+        args, stdin=subprocess.DEVNULL, env=env, start_new_session=True
+    ) as process:
         try:
-            lock.acquire(timeout=0.5)
-            break
-        except Timeout:
-            continue
-    try:
-        if os.path.lexists(root / filename):
-            return
-        check_cancelled()
-        with subprocess.Popen(
-            args, stdin=subprocess.DEVNULL, env=env, start_new_session=True
-        ) as process:
-            try:
-                while process.poll() is None:
-                    check_cancelled()
-                    with suppress(subprocess.TimeoutExpired):
-                        process.wait(timeout=0.5)
-            except BaseException:
-                # The terminal spawns setup.py, which owns the actual download.
-                with suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGKILL)
-                raise
-            if process.returncode:
-                raise RuntimeError(
-                    f"Strata setup failed for {filename} (exit code {process.returncode}). See the worker log."
-                )
-    finally:
-        lock.release()
+            while process.poll() is None:
+                _check_install_cancelled()
+                with suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=0.5)
+        except BaseException:
+            # The terminal spawns setup.py, which owns the actual download.
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            raise
+        if process.returncode:
+            raise RuntimeError(
+                f"Strata setup failed for {filename} (exit code {process.returncode}). See the worker log."
+            )
 
 
 def prepare_strata_profile(
@@ -189,13 +193,42 @@ def prepare_strata_profile(
             "Install the Strata terminal command on a Linux or macOS worker"
         )
     root = _profile_directory(executable, family)
-    spec = family.model_specs[0]
-    filename = spec.strata_profile
-    if not _can_prepare(family) or os.path.lexists(root / filename):
+    filename = family.model_specs[0].strata_profile
+    lock_path = root / ".xinference-strata.lock"
+    if not _can_prepare(family) or (
+        os.path.lexists(root / filename) and not lock_path.exists()
+    ):
         return resolve_strata_profile(filename, root)
 
+    # The installer publishes the JSON before it exits. Wait for the owner to
+    # finish validating and marking it, even when the file is already visible.
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lock = FileLock(str(lock_path))
+    while True:
+        _check_install_cancelled()
+        try:
+            lock.acquire(timeout=0.5)
+            break
+        except Timeout:
+            continue
+    try:
+        if os.path.lexists(root / filename):
+            return resolve_strata_profile(filename, root)
+        return _prepare_new_build(executable, root, family, model_env)
+    finally:
+        lock.release()
+
+
+def _prepare_new_build(
+    executable: str,
+    root: Path,
+    family: "LLMFamilyV2",
+    model_env: Optional[dict[str, str]],
+) -> Path:
     from ....device_utils import get_available_device, get_available_device_env_name
 
+    spec = family.model_specs[0]
+    filename = spec.strata_profile
     backend = _prepare_backend(get_available_device(), get_available_device_env_name())
     if backend is None:
         raise ValueError("Automatic Strata setup requires Metal, CUDA or HIP")
@@ -226,13 +259,21 @@ def prepare_strata_profile(
         env[mask] = gpu
         args.extend(["--backend", backend, "--gpu", gpu])
 
-    _install_strata_build(root, filename, args, env)
+    _install_strata_build(filename, args, env)
     path = resolve_strata_profile(filename, root)
     profile = _read_strata_profile(str(path))
+    _check_profile_model(profile, family)
     if _profile_backend(profile) != backend:
         raise ValueError(
             "Strata setup selected a different backend from the allocated device"
         )
+    if backend != "metal":
+        # Keep the original Strata file intact. Only a successful install by
+        # this worker grants permission to rebind its GPU at replica startup.
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            marker = Path(tmp) / "digest"
+            marker.write_text(_profile_digest(profile), encoding="ascii")
+            marker.replace(_profile_marker(path))
     return path
 
 
@@ -365,6 +406,13 @@ def _profile_placement(
             return {"device": "mps"} if worker_device == "mps" else None
         if worker_gpu_mask is None or worker_gpu_mask != _GPU_MASKS.get(backend):
             return None
+        memory = None
+        if model_family.is_builtin and model_family.model_name == "qwen4-35b-a3b":
+            memory = qwen4_memory(
+                model_family.model_specs[0].quantization, backend, profile
+            )
+        if _managed_gpu_profile(path, model_family, profile):
+            return {"device": worker_device, "single_gpu": True, "memory": memory}
         env = profile.get("env") or {}
         if any(
             key != worker_gpu_mask
@@ -375,12 +423,7 @@ def _profile_placement(
             return None
         return {
             "device": worker_device,
-            "memory": (
-                qwen4_memory(model_family.model_specs[0].quantization, backend, profile)
-                if model_family.is_builtin
-                and model_family.model_name == "qwen4-35b-a3b"
-                else None
-            ),
+            "memory": memory,
             "gpu_indices": _profile_gpu_selection(profile, backend),
             "gpu_mask": str(env[worker_gpu_mask]) if worker_gpu_mask in env else None,
         }
@@ -439,6 +482,7 @@ class StrataChatModel(LLM):
                 "strata_startup_timeout must be a positive number of seconds"
             )
         self._process: Optional[subprocess.Popen] = None
+        self._runtime: Optional[ExitStack] = None
         self._url: Optional[str] = None
         self._api_key: Optional[str] = None
         # Model UIDs can contain path separators and other filename characters.
@@ -456,15 +500,44 @@ class StrataChatModel(LLM):
     ) -> bool:
         return llm_spec.model_format == "strata" and "chat" in llm_family.model_ability
 
-    def load(self) -> None:
+    def _runtime_profile(self, runtime: Path) -> str:
+        path = Path(self.model_path)
         profile = _read_strata_profile(self.model_path)
-        _check_profile_devices(profile)
+        if not _managed_gpu_profile(path, self.model_family, profile):
+            _check_profile_devices(profile)
+            return self.model_path
 
+        # The replica process has the final worker allocation. Strata derives
+        # its child environment from the profile, overriding inherited masks.
+        backend = _profile_backend(profile)
+        gpu = os.environ.get(_GPU_MASKS[backend], "")
+        if not gpu.isdecimal():
+            raise ValueError("Automatic Strata setup requires one allocated GPU")
+        profile["gpu"] = int(gpu)
+        profile.pop("gpu_roles", None)
+        profile.pop("hip_ordinal", None)
+        if profile.get("env"):
+            for key in _GPU_VISIBILITY_KEYS:
+                profile["env"].pop(key, None)
+        if "log" in profile:
+            profile["log"] = str(self._log_path.with_suffix(".engine.log"))
+        _check_profile_devices(profile)
+        replica = runtime / path.name
+        replica.write_text(json.dumps(profile), encoding="utf-8")
+        return str(replica)
+
+    def load(self) -> None:
         key = secrets.token_hex(32)
         env = {**os.environ, "STRATA_API_KEY": key, "STRATA_EXIT_WITH_PARENT": "1"}
         os.makedirs(XINFERENCE_LOG_DIR, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix="xinference-strata-") as runtime:
-            ready = Path(runtime) / "ready.json"
+        with ExitStack() as stack:
+            runtime = Path(
+                stack.enter_context(
+                    tempfile.TemporaryDirectory(prefix="xinference-strata-")
+                )
+            )
+            profile_path = self._runtime_profile(runtime)
+            ready = runtime / "ready.json"
             log_fd = os.open(
                 self._log_path,
                 os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW,
@@ -476,7 +549,7 @@ class StrataChatModel(LLM):
                         self._executable,
                         "serve",
                         "--profile",
-                        self.model_path,
+                        profile_path,
                         "--host",
                         _LOOPBACK,
                         "--port",
@@ -505,6 +578,7 @@ class StrataChatModel(LLM):
                 )
                 self._api_key = key
                 self._url = url
+                self._runtime = stack.pop_all()
             except BaseException as exc:
                 self.stop()
                 if isinstance(exc, (ValueError, RuntimeError, TimeoutError)):
@@ -584,6 +658,9 @@ class StrataChatModel(LLM):
         with suppress(ProcessLookupError):
             os.killpg(process.pid, signal.SIGKILL)
         process.wait()
+        if self._runtime is not None:
+            self._runtime.close()
+            self._runtime = None
 
     def _check_process(self, process: subprocess.Popen) -> None:
         status = process.poll()

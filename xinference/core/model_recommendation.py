@@ -271,7 +271,7 @@ def _strata_placement_fits(
         # The profile owns the image reader and batch slots. Discovery does not
         # start Strata to check the effective settings for either workload.
         return False
-    if placement.get("prepare"):
+    if placement.get("prepare") or placement.get("single_gpu"):
         return (
             len(indices) == 1
             if indices is not None

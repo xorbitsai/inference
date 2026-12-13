@@ -138,6 +138,11 @@ Strata reuses existing run configs. Custom models and workers with
 ``XINFERENCE_STRATA_PROFILE_DIR`` set require a matching config in that
 directory.
 
+Replicas share the files installed by Xinference. Each GPU replica uses a
+private copy of the generated run config for its assigned GPU. Existing or
+manually edited configs keep their GPU settings. Memory estimates are unavailable
+for configs with nonempty ``user_args``.
+
 .. code-block:: bash
 
     curl -X POST http://127.0.0.1:9997/v1/models/recommend \

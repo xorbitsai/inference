@@ -919,3 +919,7 @@ msgstr "在单张 CUDA 或 HIP 显卡上运行文本模型时，若模型大小�
 #: ../../source/user_guide/launch.rst:136
 msgid "Automatic setup supports text on Metal or a single CUDA or HIP GPU with MTP off. Strata reuses existing run configs. Custom models and workers with ``XINFERENCE_STRATA_PROFILE_DIR`` set require a matching config in that directory."
 msgstr "自动准备支持 Metal 或单张 CUDA、HIP 显卡上的文本推理，默认关闭 MTP。Strata 会复用已有的运行配置。自定义模型必须设置 ``XINFERENCE_STRATA_PROFILE_DIR``。设置了此变量的 Worker 只使用该目录中匹配的配置。"
+
+#: ../../source/user_guide/launch.rst:141
+msgid "Replicas share the files installed by Xinference. Each GPU replica uses a private copy of the generated run config for its assigned GPU. Existing or manually edited configs keep their GPU settings. Memory estimates are unavailable for configs with nonempty ``user_args``."
+msgstr "各副本共享 Xinference 自动安装的文件。每个 GPU 副本使用一份独立的运行配置副本，绑定到分配给它的 GPU。已有配置或手动修改过的配置会保留各自的 GPU 设置。如果 ``user_args`` 非空，推荐时不估算该配置的内存需求。"

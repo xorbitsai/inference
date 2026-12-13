@@ -28,7 +28,9 @@ def _profile_cache(profile: dict) -> Optional[tuple[int, str, int]]:
     # Estimate one text request. Strata can grow KV and choose batch slots
     # dynamically. Leave explicit multi-slot and nonstandard recipes unverified.
     if (
-        profile.get("parallel", 1) != 1
+        # Strata merges user_args over generated args at serve time.
+        profile.get("user_args")
+        or profile.get("parallel", 1) != 1
         or profile.get("drafting") not in (None, False, "off")
         or any(profile.get(k) for k in ("vision", "mtp", "qwen4_mtp", "qwen4_loop"))
     ):
