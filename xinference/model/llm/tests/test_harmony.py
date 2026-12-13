@@ -246,6 +246,94 @@ def test_parser_keeps_literal_analysis_after_final_channel():
     )
 
 
+@pytest.mark.parametrize("chunk_size", [1, 7, 100])
+def test_parser_keeps_literal_assistantfinal_in_raw_analysis(chunk_size):
+    text = (
+        "<|channel|>analysis<|message|>quote assistantfinal draft."
+        "<|end|><|start|>assistant<|channel|>final<|message|>OK<|return|>"
+    )
+    parser = HarmonyStreamParser()
+    segments = []
+    for i in range(0, len(text), chunk_size):
+        segments.extend(parser.feed(text[i : i + chunk_size]))
+    segments.extend(parser.flush())
+
+    assert (
+        "".join(s["content"] for s in segments if s["channel"] == "analysis")
+        == "quote assistantfinal draft."
+    )
+    assert "".join(s["content"] for s in segments if s["channel"] == "final") == "OK"
+
+
+async def test_raw_harmony_completion_does_not_leak_literal_assistantfinal():
+    raw_content = (
+        "<|channel|>analysis<|message|>quote assistantfinal draft."
+        "<|end|><|start|>assistant<|channel|>final<|message|>REAL_ANS<|return|>"
+    )
+    completion = {
+        "id": "raw-assistantfinal",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "gpt-oss",
+        "choices": [
+            {
+                "index": 0,
+                "message": {"content": raw_content, "reasoning_content": ""},
+            }
+        ],
+        "usage": {},
+    }
+
+    async for parsed in async_stream_harmony_chat_completion(
+        completion, expose_reasoning=False
+    ):
+        message = parsed["choices"][0]["message"]
+        assert message["content"] == "REAL_ANS"
+        assert "reasoning_content" not in message
+
+    async for parsed in async_stream_harmony_chat_completion(
+        completion, expose_reasoning=True
+    ):
+        message = parsed["choices"][0]["message"]
+        assert message["content"] == "REAL_ANS"
+        assert message["reasoning_content"] == "quote assistantfinal draft."
+
+
+def test_raw_analysis_structured_output_and_prefix_streaming():
+    # Structured output in raw analysis must not treat analysis JSON as final.
+    parser = HarmonyStreamParser(structured_output=True)
+    segments = (
+        parser.feed(
+            '<|channel|>analysis<|message|>{"draft": 1}'
+            '<|end|><|start|>assistant<|channel|>final<|message|>{"answer": 2}<|return|>'
+        )
+        + parser.flush()
+    )
+    assert (
+        "".join(s["content"] for s in segments if s["channel"] == "analysis")
+        == '{"draft": 1}'
+    )
+    assert (
+        "".join(s["content"] for s in segments if s["channel"] == "final")
+        == '{"answer": 2}'
+    )
+
+    # Raw analysis chunks ending in prefixes of 'assistantfinal' emit immediately.
+    stream_parser = HarmonyStreamParser()
+    first = stream_parser.feed("<|channel|>analysis<|message|>consider assistant")
+    assert first == [{"channel": "analysis", "content": "consider assistant"}]
+    rest = (
+        stream_parser.feed(
+            "final<|end|><|start|>assistant<|channel|>final<|message|>done<|return|>"
+        )
+        + stream_parser.flush()
+    )
+    assert rest == [
+        {"channel": "analysis", "content": "final"},
+        {"channel": "final", "content": "done"},
+    ]
+
+
 async def test_harmony_flushes_partial_marker_and_preserves_stream_metadata():
     partial_content = (
         "<|channel|>analysis<|message|>thinking<|end|>"
@@ -582,9 +670,7 @@ stream_chunks = [
         "model": "gpt-oss",
         "created": 1755090510,
         "object": "chat.completion.chunk",
-        "choices": [
-            {"index": 0, "delta": {"content": ' "你好'}, "finish_reason": None}
-        ],
+        "choices": [{"index": 0, "delta": {"content": ' "你好'}, "finish_reason": None}],
     },
     {
         "id": "chat6",
@@ -674,27 +760,21 @@ stream_chunks = [
         "model": "gpt-oss",
         "created": 1755090511,
         "object": "chat.completion.chunk",
-        "choices": [
-            {"index": 0, "delta": {"content": ' "你好'}, "finish_reason": None}
-        ],
+        "choices": [{"index": 0, "delta": {"content": ' "你好'}, "finish_reason": None}],
     },
     {
         "id": "chat16",
         "model": "gpt-oss",
         "created": 1755090511,
         "object": "chat.completion.chunk",
-        "choices": [
-            {"index": 0, "delta": {"content": "！有什么"}, "finish_reason": None}
-        ],
+        "choices": [{"index": 0, "delta": {"content": "！有什么"}, "finish_reason": None}],
     },
     {
         "id": "chat17",
         "model": "gpt-oss",
         "created": 1755090511,
         "object": "chat.completion.chunk",
-        "choices": [
-            {"index": 0, "delta": {"content": "可以帮"}, "finish_reason": None}
-        ],
+        "choices": [{"index": 0, "delta": {"content": "可以帮"}, "finish_reason": None}],
     },
     {
         "id": "chat18",
@@ -782,27 +862,21 @@ stream_chunks = [
         "model": "gpt-oss",
         "created": 1755090513,
         "object": "chat.completion.chunk",
-        "choices": [
-            {"index": 0, "delta": {"content": "有什么我"}, "finish_reason": None}
-        ],
+        "choices": [{"index": 0, "delta": {"content": "有什么我"}, "finish_reason": None}],
     },
     {
         "id": "chat30",
         "model": "gpt-oss",
         "created": 1755090513,
         "object": "chat.completion.chunk",
-        "choices": [
-            {"index": 0, "delta": {"content": "可以帮助"}, "finish_reason": None}
-        ],
+        "choices": [{"index": 0, "delta": {"content": "可以帮助"}, "finish_reason": None}],
     },
     {
         "id": "chat31",
         "model": "gpt-oss",
         "created": 1755090513,
         "object": "chat.completion.chunk",
-        "choices": [
-            {"index": 0, "delta": {"content": "你的？"}, "finish_reason": None}
-        ],
+        "choices": [{"index": 0, "delta": {"content": "你的？"}, "finish_reason": None}],
     },
     {
         "id": "chat32",
