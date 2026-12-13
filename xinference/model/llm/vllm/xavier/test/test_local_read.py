@@ -97,6 +97,8 @@ async def test_receive_failure_or_cancel_fences_native_write_before_release(canc
             raise RuntimeError("receive failed")
 
     actor = SimpleNamespace(
+        _rank=1,
+        _shared_pack_ranks_v1={0: False},
         _local_read_buffer_v1=owner,
         _local_read_tasks_v1=set(),
         read_request_blocks_v1=receive,
@@ -184,7 +186,7 @@ def test_shared_receive_unavailable_uses_normal_tensor_rpc(connector, monkeypatc
     monkeypatch.setattr(
         local_read,
         "SharedReadBuffer",
-        lambda: (_ for _ in ()).throw(OSError("no shared memory")),
+        lambda **kwargs: (_ for _ in ()).throw(OSError("no shared memory")),
     )
     assert TransferActor.get_local_read_metadata_v1(SimpleNamespace()) is None
     expected = torch.arange(8, dtype=torch.uint8)
@@ -242,3 +244,122 @@ def test_busy_receive_lease_warns_once_until_released(caplog):
         del payload
     finally:
         owner.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("old_peer", [False, True])
+async def test_plain_shared_read_fallback_requires_definite_refusal(
+    monkeypatch, old_peer
+):
+    from .. import transfer as module
+
+    peer = SimpleNamespace()
+    if not old_peer:
+        peer.pack_request_blocks_shared_v1 = AsyncMock(return_value=None)
+    monkeypatch.setattr(module.xo, "actor_ref", AsyncMock(return_value=peer))
+    actor = SimpleNamespace(
+        _rank=1, _world_addresses=["peer"], read_request_blocks_v1=AsyncMock()
+    )
+    for name in ("_read_request_blocks_shared_v1", "_retire_local_read_buffer_v1"):
+        setattr(actor, name, MethodType(getattr(TransferActor, name), actor))
+    meta = TransferActor.get_local_read_metadata_v1(actor)
+    try:
+        job = TransferActor.read_request_blocks_local_v1(
+            actor, 0, [LayerRead("K", [1], [2], (8,), torch.uint8)], meta["token"]
+        )
+        if old_peer:
+            lease = await job
+            actor.read_request_blocks_v1.assert_awaited_once()
+            TransferActor.release_local_read_v1(actor, lease)
+        else:
+            with pytest.raises(RuntimeError, match="acknowledgement"):
+                await job
+            actor.read_request_blocks_v1.assert_not_awaited()
+            assert actor._local_read_buffer_v1 is None
+    finally:
+        for owner in module._local_read_owners(actor):
+            owner.close()
+
+
+@pytest.mark.asyncio
+async def test_active_shared_writer_survives_cache_shutdown(monkeypatch):
+    from ....xavier.backends.torch.local_read import SharedReadBuffer
+
+    owner = SharedReadBuffer(64)
+    entered, finish = asyncio.Event(), asyncio.Event()
+    actor = SimpleNamespace()
+
+    async def write(self, reads, target, to_rank):
+        entered.set()
+        await finish.wait()
+        target.fill_(23)
+
+    monkeypatch.setattr(TransferActor, "_write_request_blocks_v1", write)
+    lease, data = owner.acquire(8)
+    task = asyncio.create_task(
+        TransferActor.pack_request_blocks_shared_v1(
+            actor,
+            1,
+            owner.metadata(),
+            lease,
+            [LayerRead("K", [1], [2], (8,), torch.uint8)],
+        )
+    )
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        assert not actor.__dict__.pop("_shared_pack_writers_v1")
+        finish.set()
+        assert await task
+        assert data.tolist() == [23] * 8
+    finally:
+        finish.set()
+        await asyncio.gather(task, return_exceptions=True)
+        del data
+        owner.close()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_waits_for_shared_read_falling_back_to_gloo():
+    from unittest.mock import Mock
+
+    probing, declined = asyncio.Event(), asyncio.Event()
+    receiving, drained = asyncio.Event(), asyncio.Event()
+
+    async def probe(*args):
+        probing.set()
+        await declined.wait()
+        return False
+
+    async def receive(*args, **kwargs):
+        receiving.set()
+        await drained.wait()
+
+    actor = SimpleNamespace(
+        _rank=1,
+        _read_request_blocks_shared_v1=probe,
+        read_request_blocks_v1=receive,
+        close_gpu_caches_v1=AsyncMock(),
+        _layer_send_tasks_v1=set(),
+        _snapshot_store=None,
+        _context=Mock(),
+    )
+    meta = TransferActor.get_local_read_metadata_v1(actor)
+    owner = actor._local_read_buffer_v1
+    read = asyncio.create_task(
+        TransferActor.read_request_blocks_local_v1(
+            actor, 0, [LayerRead("K", [1], [2], (8,), torch.uint8)], meta["token"]
+        )
+    )
+    await asyncio.wait_for(probing.wait(), 5)
+    shutdown = asyncio.create_task(TransferActor.__pre_destroy__(actor))
+    try:
+        await asyncio.sleep(0)
+        declined.set()
+        await asyncio.wait_for(receiving.wait(), 5)
+        assert not shutdown.done()
+        assert owner._payload is not None
+    finally:
+        declined.set()
+        drained.set()
+        await asyncio.gather(read, shutdown)
+    assert owner._payload is None

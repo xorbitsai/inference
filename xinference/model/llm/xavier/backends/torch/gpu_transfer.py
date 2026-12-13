@@ -4,6 +4,7 @@
 
 import asyncio
 import logging
+from contextlib import asynccontextmanager
 from importlib.metadata import version
 from typing import Dict, Iterable
 
@@ -343,8 +344,35 @@ class GPUTransfer:
                 result[key] = self.store.tiers[key]
         return result
 
+    _slab_fence_failed = False
+
+    @asynccontextmanager
+    async def _fence_slab(self):
+        """Keep the direction lock until even partially queued CUDA work drains."""
+        failed = False
+        try:
+            yield
+        except BaseException:
+            failed = True
+            raise
+        finally:
+            # Cancelling to_thread alone would unlock a still-active slab.
+            fence = asyncio.create_task(
+                asyncio.to_thread(torch.cuda.synchronize, self.device)
+            )
+            try:
+                await finish_before_cancel(fence)
+            except BaseException:
+                if fence.cancelled() or fence.exception() is not None:
+                    self._slab_fence_failed = True
+                if not failed:
+                    raise
+                logger.warning("Xavier slab cleanup failed", exc_info=True)
+
     async def send(self, reads, remote_ref, slab_bytes):
         async with self.send_lock:
+            if self._slab_fence_failed:
+                raise RuntimeError("Xavier CUDA slab synchronization failed")
             if slab_bytes not in self.send_buffers:
                 raise ValueError("Xavier peer transfer slab sizes differ")
             locations = self.locations(reads)
@@ -353,20 +381,20 @@ class GPUTransfer:
             size = sum(read.nbytes for read in reads)
             if size > slab_bytes:
                 raise ValueError("Xavier GPU batch exceeds transfer slab")
-            offset = 0
-            for read in reads:
-                end = offset + read.nbytes
-                target = (
-                    self.send_buffer[offset:end]
-                    .view(read.dtype)
-                    .reshape(len(read.keys), *read.block_shape)
-                )
-                torch.stack(
-                    [self.store.blocks[key][read.layer] for key in read.keys],
-                    out=target,
-                )
-                offset = end
-            await asyncio.to_thread(torch.cuda.synchronize, self.device)
+            async with self._fence_slab():
+                offset = 0
+                for read in reads:
+                    end = offset + read.nbytes
+                    target = (
+                        self.send_buffer[offset:end]
+                        .view(read.dtype)
+                        .reshape(len(read.keys), *read.block_shape)
+                    )
+                    torch.stack(
+                        [self.store.blocks[key][read.layer] for key in read.keys],
+                        out=target,
+                    )
+                    offset = end
             await xo.copy_to([self.send_buffers[slab_bytes]], [remote_ref])
             self.metrics["wire_bytes"] += slab_bytes
             self.metrics["useful_bytes"] += size
@@ -416,6 +444,8 @@ class GPUTransfer:
         self.metrics["load_calls"] += 1
         self.metrics["load_requests"] += len(requests)
         async with self.recv_lock:
+            if self._slab_fence_failed:
+                raise RuntimeError("Xavier CUDA slab synchronization failed")
             for rank, layers in ranks.items():
                 sender = await xo.actor_ref(
                     address=self.actor._world_addresses[rank],
@@ -472,18 +502,18 @@ class GPUTransfer:
                             payload = await self.actor.read_request_blocks_v1(
                                 rank, batch
                             )
-                        for read, blocks in unpack_reads(payload, batch):
-                            cache = self.caches[read.layer]
-                            cache[
-                                torch.tensor(
-                                    read.destinations,
-                                    dtype=torch.long,
-                                    device=cache.device,
-                                )
-                            ] = blocks.to(cache.device, non_blocking=True)
-                        # Both producer's IPC ownership and receiver slab reuse
-                        # require the cache writes to finish before acknowledging.
-                        await asyncio.to_thread(torch.cuda.synchronize, self.device)
+                        async with self._fence_slab():
+                            for read, blocks in unpack_reads(payload, batch):
+                                cache = self.caches[read.layer]
+                                cache[
+                                    torch.tensor(
+                                        read.destinations,
+                                        dtype=torch.long,
+                                        device=cache.device,
+                                    )
+                                ] = blocks.to(cache.device, non_blocking=True)
+                            # Both producer's IPC ownership and receiver slab reuse
+                            # require the cache writes to finish before acknowledging.
                         self.metrics[tier + "_batches"] += 1
 
 

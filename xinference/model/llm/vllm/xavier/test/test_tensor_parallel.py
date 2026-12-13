@@ -1986,7 +1986,8 @@ def test_copies_that_no_longer_fit_the_surviving_pool_use_actor_rpcs(
 
 @pytest.mark.skipif(sys.platform != "linux", reason="requires /dev/shm")
 @pytest.mark.asyncio
-async def test_same_host_peer_fills_a_shard_buffer_directly(monkeypatch):
+@pytest.mark.parametrize("shard", [None, 0])
+async def test_same_host_peer_fills_receive_buffer_directly(monkeypatch, shard):
     from ....xavier.backends.torch.local_read import LocalReadBuffer
     from .. import transfer as transfer_module
 
@@ -2017,7 +2018,7 @@ async def test_same_host_peer_fills_a_shard_buffer_directly(monkeypatch):
     reads = [LayerRead("K@tp0", [6, 5], [0, 1], (2,), torch.float32)]
     local = None
     try:
-        metadata = TransferActor.get_local_read_metadata_v1(consumer, 0)
+        metadata = TransferActor.get_local_read_metadata_v1(consumer, shard)
         local = LocalReadBuffer.attach(metadata)
         lease = await TransferActor.read_request_blocks_local_v1(
             consumer, 1, reads, metadata["token"]
@@ -2047,13 +2048,13 @@ async def test_same_host_peer_fills_a_shard_buffer_directly(monkeypatch):
             await TransferActor.read_request_blocks_local_v1(
                 consumer, 1, reads, metadata["token"]
             )
-        assert not consumer._local_read_shard_buffers_v1
+        assert not transfer_module._local_read_owners(consumer)
         assert not local.valid()
-        assert TransferActor.get_local_read_metadata_v1(consumer, 0) != metadata
+        assert TransferActor.get_local_read_metadata_v1(consumer, shard) != metadata
     finally:
         if local is not None:
             local.close()
-        for owner in getattr(consumer, "_local_read_shard_buffers_v1", {}).values():
+        for owner in transfer_module._local_read_owners(consumer):
             owner.close()
         for writer in producer.__dict__.get("_shared_pack_writers_v1", {}).values():
             writer.close()
