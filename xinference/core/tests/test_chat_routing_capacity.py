@@ -520,3 +520,36 @@ async def test_affinity_checks_all_replicas_during_concurrent_round_robin(unavai
         release.set()
     assert await sticky is models[2]
     assert info.routing_keys["task"] == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("probe", [True, False])
+async def test_diagnostics_reuse_chat_probe_without_a_second_lookup(monkeypatch, probe):
+    from ... import inference_diagnostics as diag
+
+    models = [
+        SimpleNamespace(
+            get_chat_routing_load=AsyncMock(return_value=0),
+            get_chat_routing_tokens=AsyncMock(return_value=[1] * 1000),
+            reserve_chat_request=AsyncMock(return_value=True),
+        )
+        for _ in range(2)
+    ]
+    supervisor, _ = _reservation_supervisor(*models)
+    tracker = SimpleNamespace(match_routing_prefixes=AsyncMock(return_value={2: 900}))
+    supervisor._block_tracker_mapping = {"demo": tracker}
+    events = []
+    monkeypatch.setattr(diag, "ENABLED", True)
+    monkeypatch.setattr(diag, "record", lambda stage, **row: events.append(row))
+    request = {"diagnostic_id": "abc", "interactive": not probe}
+    if probe:
+        request.update(messages=["private"], config={"cache_salt": "secret"})
+    await supervisor.get_chat_model("demo", "task", "chat", request)
+    assert tracker.match_routing_prefixes.await_count == int(probe)
+    assert events == [
+        {
+            "inference_id": "abc",
+            "loads": {0: 0, 1: 0},
+            **({"resident_tokens": {1: 900}, "probe_tokens": 1000} if probe else {}),
+        }
+    ]

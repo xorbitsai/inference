@@ -50,6 +50,7 @@ from packaging.utils import canonicalize_name
 from typing_extensions import NotRequired
 from xoscar.utils import get_next_port
 
+from .... import inference_diagnostics
 from ....cache_isolation import redact_cache_salt, validate_cache_salt
 from ....constants import XINFERENCE_MAX_TOKENS, XINFERENCE_TRUST_REMOTE_CODE
 from ....core.exceptions import InvalidModelRequestError
@@ -3537,6 +3538,9 @@ class VLLMModel(WeightCachedModel, LLM):
             async for _request_output in results_generator:
                 if _request_output.finished:
                     self._log_pd_request_metrics(_request_output)
+                    inference_diagnostics.record_vllm(
+                        request_id, getattr(self, "rep_id", None), _request_output
+                    )
                 chunk, finish_reason = self._convert_request_output_to_completion_chunk(
                     request_id=request_id,
                     model=self.model_uid,
@@ -3672,6 +3676,9 @@ class VLLMModel(WeightCachedModel, LLM):
             ):
                 raise RuntimeError(transfer["xavier_error"])
             self._log_pd_request_metrics(final_output)
+            inference_diagnostics.record_vllm(
+                request_id, getattr(self, "rep_id", None), final_output
+            )
             completion = self._convert_request_output_to_completion(
                 request_id,
                 model=self.model_uid,
@@ -4156,6 +4163,7 @@ class VLLMChatModel(VLLMModel, ChatModelMixin):
                 result = self._post_process_completion(
                     self.model_family, self.model_uid, c, tools
                 )
+                inference_diagnostics.record_reply(c.get("id", ""), result)
             elif parse_harmony:
                 from ..harmony import parse_harmony_chat_completion
 
@@ -4833,6 +4841,7 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                 result = self._post_process_completion(
                     self.model_family, self.model_uid, c, tools
                 )
+                inference_diagnostics.record_reply(c.get("id", ""), result)
             else:
                 result = self._to_chat_completion(c, parser)
             if hide_reasoning:

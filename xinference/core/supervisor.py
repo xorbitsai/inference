@@ -53,6 +53,7 @@ from typing import (
 
 import xoscar as xo
 
+from .. import inference_diagnostics
 from ..constants import (
     XINFERENCE_CANCEL_LAUNCH_TIMEOUT,
     XINFERENCE_DEFAULT_CANCEL_BLOCK_DURATION,
@@ -9212,6 +9213,26 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             tokens = cached.get(replica + 1, 0)
             return load - 2 * tokens / max(1, prompt_length)
 
+        if inference_diagnostics.ENABLED and request.get("diagnostic_id"):
+            inference_diagnostics.record(
+                "routing",
+                inference_id=request["diagnostic_id"],
+                loads=loads,
+                # A missing probe is not a cache miss. Only report already
+                # observed residency, never tokenize or issue RPCs for tracing.
+                **(
+                    {
+                        "resident_tokens": {
+                            replica: cached[replica + 1]
+                            for replica in loads
+                            if replica + 1 in cached
+                        },
+                        "probe_tokens": prompt_length,
+                    }
+                    if prompt_length
+                    else {}
+                ),
+            )
         return sorted(replicas, key=score), models
 
     async def _get_affinity_model(
