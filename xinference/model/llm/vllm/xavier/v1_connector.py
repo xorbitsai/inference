@@ -2829,8 +2829,24 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             self.__dict__["_lookup_batch_task"] = task
             tasks = self.__dict__.setdefault("_lookup_batch_tasks", set())
             tasks.add(task)
-            task.add_done_callback(tasks.discard)
+
+            def batch_task_done(done: asyncio.Task) -> None:
+                self._discard_batch_task(done, tasks)
+
+            task.add_done_callback(batch_task_done)
         return await future
+
+    @staticmethod
+    def _discard_batch_task(task: asyncio.Task, tasks: set) -> None:
+        tasks.discard(task)
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is not None:
+            logger.warning(
+                "Xavier tracker batch lookup task failed",
+                exc_info=(type(error), error, error.__traceback__),
+            )
 
     @staticmethod
     def _resolve_lookup(future, result=None, error=None) -> None:
@@ -2841,16 +2857,16 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         else:
             future.set_result(result)
 
-    def _fail_pending_batch_lookups(self, error) -> None:
+    def _cancel_pending_batch_lookups(self) -> None:
         for entry in self.__dict__.pop("_lookup_batch_queue", []):
             if not entry[3].done():
-                entry[3].set_exception(error)
+                entry[3].cancel()
 
     async def _flush_lookup_batch(self) -> None:
         try:
             await asyncio.sleep(_LOOKUP_BATCH_WINDOW)
         except asyncio.CancelledError:
-            self._fail_pending_batch_lookups(asyncio.CancelledError())
+            self._cancel_pending_batch_lookups()
             raise
         pending = self.__dict__.pop("_lookup_batch_queue", [])
         # Futures whose waiting task already gave up do not need an RPC.
@@ -2864,8 +2880,11 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         )
         try:
             tracker_ref = await self._get_tracker_ref()
+            # asyncio.wait_for cannot reliably bound an xoscar actor call: its
+            # timeout waits for the remote CancelMessage. xo.wait_for cancels
+            # the local wait even if the tracker never acknowledges it.
             if normal:
-                results = await asyncio.wait_for(
+                results = await xo.wait_for(
                     tracker_ref.query_blocks_compact_many(
                         0,
                         [entry[0] for entry in normal],
@@ -2886,7 +2905,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 for entry, result in zip(normal, results):
                     self._resolve_lookup(entry[3], result=result)
             if live:
-                results = await asyncio.wait_for(
+                results = await xo.wait_for(
                     tracker_ref.query_live_shard_blocks_compact_many(
                         self._rank, [entry[0] for entry in live]
                     ),
@@ -2911,10 +2930,13 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             self.__dict__["_batch_lookup_backoff_until"] = (
                 time.monotonic() + _LOOKUP_BATCH_BACKOFF
             )
+            if isinstance(error, asyncio.CancelledError):
+                for entry in pending:
+                    if not entry[3].done():
+                        entry[3].cancel()
+                raise
             for entry in pending:
                 self._resolve_lookup(entry[3], error=error)
-            if isinstance(error, asyncio.CancelledError):
-                raise
         finally:
             if self.__dict__.get("_lookup_batch_task") is asyncio.current_task():
                 self.__dict__["_lookup_batch_task"] = None
