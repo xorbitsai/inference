@@ -902,3 +902,27 @@ msgstr ""
 "Python ou l’API REST, ou sous forme de chaîne JSON avec "
 "``--kv_connector_config`` dans la CLI. Utilisez une réplique ordinaire "
 "avec Xavier désactivé."
+
+#: ../../source/user_guide/backends.rst:112
+msgid "Strata"
+msgstr "Strata"
+
+#: ../../source/user_guide/backends.rst:114
+msgid "Strata can keep some of the expert weights of :ref:`Qwen4-35B-A3B <models_llm_qwen4-35b-a3b>` in system RAM when the model does not fit in GPU memory. See :ref:`launch_recommendations` for how Xinference checks both memory budgets."
+msgstr "Si :ref:`Qwen4-35B-A3B <models_llm_qwen4-35b-a3b>` ne tient pas dans la mémoire du GPU, Strata peut conserver une partie des poids des experts dans la mémoire vive du système. La section :ref:`launch_recommendations` décrit comment Xinference vérifie les deux capacités disponibles."
+
+#: ../../source/user_guide/backends.rst:119
+msgid "After installing :ref:`Strata Terminal <installation_strata>` on the worker, start Xinference and launch the built-in model. Automatic setup supports text on Apple Silicon with Metal or on a single CUDA or HIP GPU per replica. Multi-token prediction (MTP) is disabled during automatic setup."
+msgstr "Après avoir installé :ref:`Strata Terminal <installation_strata>` sur le worker, démarrez Xinference et lancez le modèle intégré. La configuration automatique prend en charge le texte sur Apple Silicon avec Metal ou sur un seul GPU CUDA ou HIP par réplique. Elle désactive la prédiction de plusieurs tokens (MTP)."
+
+#: ../../source/user_guide/backends.rst:129
+msgid "For the GGUF build, replace ``Compact`` with ``UD-Q4_K_XL`` and keep ``--model-format strata``. Xinference reuses a matching Strata run config. If none exists, Strata downloads missing files on the worker and creates the config at launch. Requesting a recommendation downloads nothing."
+msgstr "Pour la variante GGUF, remplacez ``Compact`` par ``UD-Q4_K_XL`` et conservez ``--model-format strata``. Xinference réutilise la configuration d’exécution Strata correspondante. Si elle est absente, Strata télécharge les fichiers manquants sur le worker et crée la configuration au lancement. Demander une recommandation ne déclenche aucun téléchargement."
+
+#: ../../source/user_guide/backends.rst:134
+msgid "Use the returned model UID with ``/v1/chat/completions``. Xinference manages one local Strata server per replica. Strata handles batching and keeps its KV cache local. Xavier cache sharing and prefill/decode disaggregation are unavailable."
+msgstr "Utilisez l’UID du modèle renvoyé pour appeler ``/v1/chat/completions``. Xinference gère un serveur Strata local par réplique. Strata traite les requêtes par lots et conserve le cache KV en local. Le partage du cache via Xavier et la séparation des phases de préremplissage et de décodage ne sont pas pris en charge."
+
+#: ../../source/user_guide/backends.rst:139
+msgid "To use only preconfigured models, set ``XINFERENCE_STRATA_PROFILE_DIR`` to an absolute directory on the worker before starting it. This disables automatic setup. The directory must contain the run config listed for the selected build. See :ref:`custom_strata` for custom registrations."
+msgstr "Pour utiliser uniquement des modèles préconfigurés, définissez ``XINFERENCE_STRATA_PROFILE_DIR`` sur le chemin absolu d’un répertoire du worker avant de le démarrer. Cela désactive la configuration automatique. Ce répertoire doit contenir la configuration d’exécution indiquée pour la variante choisie. Pour enregistrer des modèles personnalisés, consultez :ref:`custom_strata`."

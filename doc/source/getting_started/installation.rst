@@ -217,6 +217,24 @@ selects the matching ``xllamacpp`` GPU wheel for supported CUDA versions; see
 :ref:`user_guide_backends`. For a manual installation into the process
 environment, refer to https://github.com/xorbitsai/xllamacpp.
 
+.. _installation_strata:
+
+Strata Backend
+--------------
+
+Install `Strata Terminal <https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md>`_
+on the Linux or macOS worker. Xinference's model virtual environment does
+not install this executable. Before starting the worker, check that its
+service account can run ``strata`` from its ``PATH``.
+
+.. code-block:: bash
+
+   strata --version
+   strata models list --installed --output json
+
+An empty model list is fine for the first launch of Qwen4. See
+:ref:`strata_backend` for the launch command and supported hardware.
+
 SGLang Backend
 --------------
 SGLang has a high-performance inference runtime with RadixAttention. It significantly accelerates the execution of complex LLM programs by automatic KV cache reuse across multiple calls. And it also supports other common techniques like continuous batching and tensor parallelism.

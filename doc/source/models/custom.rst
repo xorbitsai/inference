@@ -439,6 +439,8 @@ Or via CLI:
 
    xinference unregister --model-type <model_type> --model-name custom-llama-2
 
+.. _custom_strata:
+
 Run a Strata model
 ~~~~~~~~~~~~~~~~~~
 

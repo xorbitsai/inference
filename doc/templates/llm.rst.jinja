@@ -42,14 +42,13 @@ environment for text and image inputs with the ``oQ4e`` checkpoint. Set
 Strata
 ^^^^^^
 
-Prepare the ``UD-Q4_K_XL`` GGUF or ``Compact`` package with Strata on the worker.
-Stop the Strata instance used for preparation before launching the model in Xinference.
-Before starting Xinference, set ``XINFERENCE_STRATA_PROFILE_DIR`` to the absolute directory
-containing the generated run config. The built-in model name
-``qwen4-35b-a3b`` can then be launched directly with the Strata engine.
+Install Strata Terminal on the worker and leave ``XINFERENCE_STRATA_PROFILE_DIR``
+unset to let Xinference prepare ``Compact`` or ``UD-Q4_K_XL`` at launch.
+See :ref:`strata_backend` for setup instructions.
 
-Set the run config's ``model_name`` to ``qwen4-35b-a3b-ud-q4_k_xl`` or
-``qwen4-35b-a3b-compact`` to match the installed variant.
+If you supply your own run config, use the filename listed below and set
+``model_name`` to ``qwen4-35b-a3b-compact`` or ``qwen4-35b-a3b-ud-q4_k_xl``
+to match the build. Stop any Strata server using the model before launch.
 
 The run config controls the context window and image input. On Apple Silicon,
 Strata prepares a GGUF representation of the dense weights for the ``Compact``

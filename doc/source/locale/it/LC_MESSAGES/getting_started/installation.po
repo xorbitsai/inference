@@ -1022,3 +1022,15 @@ msgid ""
 msgstr ""
 "All’avvio dell’assistente, Xinference carica automaticamente il modello "
 "dedicato Qwen3.5 0.8B (Q4_K_M)."
+
+#: ../../source/getting_started/installation.rst:223
+msgid "Strata Backend"
+msgstr "Motore Strata"
+
+#: ../../source/getting_started/installation.rst:225
+msgid "Install `Strata Terminal <https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md>`_ on the Linux or macOS worker. Xinference's model virtual environment does not install this executable. Before starting the worker, check that its service account can run ``strata`` from its ``PATH``."
+msgstr "Installa `Strata Terminal <https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md>`_ sul worker Linux o macOS. L’ambiente virtuale del modello di Xinference non installa questo eseguibile. Prima di avviare il worker, verifica che l’account del servizio possa eseguire ``strata`` tramite il proprio ``PATH``."
+
+#: ../../source/getting_started/installation.rst:235
+msgid "An empty model list is fine for the first launch of Qwen4. See :ref:`strata_backend` for the launch command and supported hardware."
+msgstr "Al primo avvio di Qwen4 l’elenco dei modelli può essere vuoto. Per il comando di avvio e l’hardware supportato, consulta :ref:`strata_backend`."

@@ -203,12 +203,12 @@ msgid "Strata"
 msgstr "Strata"
 
 #: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:45
-msgid "Prepare the ``UD-Q4_K_XL`` GGUF or ``Compact`` package with Strata on the worker. Stop the Strata instance used for preparation before launching the model in Xinference. Before starting Xinference, set ``XINFERENCE_STRATA_PROFILE_DIR`` to the absolute directory containing the generated run config. The built-in model name ``qwen4-35b-a3b`` can then be launched directly with the Strata engine."
-msgstr "在 worker 上使用 Strata 準備 ``UD-Q4_K_XL`` GGUF 權重或 ``Compact`` 模型套件。透過 Xinference 啟動模型前，請先停止用來準備權重的 Strata 執行個體。啟動 Xinference 前，將 ``XINFERENCE_STRATA_PROFILE_DIR`` 設定為產生的執行設定檔所在目錄的絕對路徑。之後即可透過 Strata 引擎直接啟動內建模型 ``qwen4-35b-a3b``。"
+msgid "Install Strata Terminal on the worker and leave ``XINFERENCE_STRATA_PROFILE_DIR`` unset to let Xinference prepare ``Compact`` or ``UD-Q4_K_XL`` at launch. See :ref:`strata_backend` for setup instructions."
+msgstr "在 Worker 上安裝 Strata Terminal，並讓 ``XINFERENCE_STRATA_PROFILE_DIR`` 保持未設定，Xinference 就會在啟動時準備 ``Compact`` 或 ``UD-Q4_K_XL``。詳細步驟請參閱 :ref:`strata_backend`。"
 
-#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:51
-msgid "Set the run config's ``model_name`` to ``qwen4-35b-a3b-ud-q4_k_xl`` or ``qwen4-35b-a3b-compact`` to match the installed variant."
-msgstr "依照已安裝的權重版本，將執行設定中的 ``model_name`` 設為 ``qwen4-35b-a3b-ud-q4_k_xl`` 或 ``qwen4-35b-a3b-compact``。"
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:49
+msgid "If you supply your own run config, use the filename listed below and set ``model_name`` to ``qwen4-35b-a3b-compact`` or ``qwen4-35b-a3b-ud-q4_k_xl`` to match the build. Stop any Strata server using the model before launch."
+msgstr "若自行提供執行設定檔，請使用下方列出的檔名，並依所選版本將 ``model_name`` 設為 ``qwen4-35b-a3b-compact`` 或 ``qwen4-35b-a3b-ud-q4_k_xl``。啟動前請先停止正在使用該模型的 Strata 服務。"
 
 #: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:51
 msgid "The run config controls the context window and image input. On Apple Silicon, Strata prepares a GGUF representation of the dense weights for the ``Compact`` package."

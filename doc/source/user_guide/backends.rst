@@ -106,6 +106,41 @@ Common Issues
   ``n_ctx`` or increasing ``n_parallel``, or loading a partial model onto the GPU by adjusting ``n_gpu_layers``. Be aware
   that if you are handling inference requests serially, increasing ``n_parallel`` can't improve the latency or throughput.
 
+.. _strata_backend:
+
+Strata
+======
+
+Strata can keep some of the expert weights of
+:ref:`Qwen4-35B-A3B <models_llm_qwen4-35b-a3b>` in system RAM when the model
+does not fit in GPU memory. See :ref:`launch_recommendations` for how
+Xinference checks both memory budgets.
+
+After installing :ref:`Strata Terminal <installation_strata>` on the worker,
+start Xinference and launch the built-in model. Automatic setup supports
+text on Apple Silicon with Metal or on a single CUDA or HIP GPU per replica.
+Multi-token prediction (MTP) is disabled during automatic setup.
+
+.. code-block:: bash
+
+   xinference launch --model-engine Strata --model-name qwen4-35b-a3b \
+       --size-in-billions 35 --model-format strata --quantization Compact
+
+For the GGUF build, replace ``Compact`` with ``UD-Q4_K_XL`` and keep
+``--model-format strata``. Xinference reuses a matching Strata run config.
+If none exists, Strata downloads missing files on the worker and creates
+the config at launch. Requesting a recommendation downloads nothing.
+
+Use the returned model UID with ``/v1/chat/completions``. Xinference manages
+one local Strata server per replica. Strata handles batching and keeps its
+KV cache local. Xavier cache sharing and prefill/decode disaggregation are
+unavailable.
+
+To use only preconfigured models, set ``XINFERENCE_STRATA_PROFILE_DIR`` to
+an absolute directory on the worker before starting it. This disables
+automatic setup. The directory must contain the run config listed for the
+selected build. See :ref:`custom_strata` for custom registrations.
+
 transformers
 ============
 Transformers supports the inference of most state-of-art models. It is the default backend for models in PyTorch format.
