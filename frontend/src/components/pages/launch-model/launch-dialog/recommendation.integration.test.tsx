@@ -457,13 +457,21 @@ it('applies the Strata launch config on the first recommendation before setup', 
   await finish({
     ...recommended,
     config,
-    warnings: [{ code: 'strata_prepare_on_launch', message: 'Raw Strata setup detail' }],
+    reasons: [{ code: 'strata_memory_fit', message: 'Raw Strata estimate' }],
+    warnings: [
+      { code: 'memory_not_verified', message: 'Estimate only' },
+      { code: 'strata_prepare_on_launch', message: 'Raw Strata setup detail' },
+    ],
   });
   assert.equal(posts.filter(({ url }) => url === '/v1/models/recommend').length, 1);
   const payload = transformFormToFetch(form.getFieldsValue());
   for (const [key, value] of Object.entries(config)) assert.equal(payload[key], value, key);
   assert.match(document.body.textContent!, /Strata will prepare the model at launch/);
-  assert.doesNotMatch(document.body.textContent!, /Raw Strata setup detail/);
+  assert.match(document.body.textContent!, /Strata can keep some experts in system RAM/);
+  assert.doesNotMatch(
+    document.body.textContent!,
+    /Raw Strata|Available memory has not been verified/
+  );
 });
 
 it('rejects results absent from refreshed engine options or violating selected size', async () => {

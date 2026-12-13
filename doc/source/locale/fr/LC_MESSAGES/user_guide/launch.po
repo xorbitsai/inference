@@ -1018,9 +1018,13 @@ msgid ""
 msgstr ""
 
 #: ../../source/user_guide/launch.rst:127
-msgid "With Strata Terminal on the worker’s ``PATH``, Recommend can select the built-in Qwen4 model before a run config exists. Launch prepares the selected build and downloads missing files on the worker. Memory fit remains unverified."
-msgstr "Si Strata Terminal figure dans le ``PATH`` du worker, Recommend peut choisir Strata pour le modèle Qwen4 intégré avant même que la configuration d’exécution existe. Au lancement, le worker prépare la variante choisie et télécharge les fichiers manquants. La disponibilité de mémoire suffisante reste à vérifier."
+msgid "With Strata Terminal on the worker’s ``PATH``, Recommend can select the built-in Qwen4 model before a run config exists. Launch prepares the selected build and downloads missing files on the worker."
+msgstr "Si Strata Terminal figure dans le ``PATH`` du worker, Recommend peut choisir Strata pour le modèle Qwen4 intégré avant même que la configuration d’exécution existe. Au lancement, le worker prépare la variante choisie et télécharge les fichiers manquants."
 
 #: ../../source/user_guide/launch.rst:131
+msgid "For text on one CUDA or HIP GPU, Recommend prefers a full GPU fit at the same model size. If GPU memory is limited, Strata ranks ahead of options with unknown memory needs when both its GPU and host memory estimates fit. Automatic setup assumes a 131,072-token context."
+msgstr "Pour le texte sur un seul GPU CUDA ou HIP, à taille de modèle égale, Recommend privilégie les solutions qui tiennent entièrement en mémoire GPU. Si la mémoire GPU est limitée et que les mémoires GPU et système suffisent selon les estimations, Strata passe avant les solutions dont les besoins sont inconnus. La configuration automatique suppose un contexte de 131 072 jetons."
+
+#: ../../source/user_guide/launch.rst:136
 msgid "Automatic setup supports text on Metal or a single CUDA or HIP GPU with MTP off. Strata reuses existing run configs. Custom models and workers with ``XINFERENCE_STRATA_PROFILE_DIR`` set require a matching config in that directory."
 msgstr "La préparation automatique prend en charge le texte sur Metal ou sur un seul GPU CUDA ou HIP avec MTP désactivé. Strata réutilise les configurations existantes. Les modèles personnalisés et les workers où ``XINFERENCE_STRATA_PROFILE_DIR`` est défini nécessitent une configuration compatible dans ce répertoire."

@@ -909,9 +909,13 @@ msgid ""
 msgstr ""
 
 #: ../../source/user_guide/launch.rst:127
-msgid "With Strata Terminal on the worker’s ``PATH``, Recommend can select the built-in Qwen4 model before a run config exists. Launch prepares the selected build and downloads missing files on the worker. Memory fit remains unverified."
-msgstr "只要 Worker 的 ``PATH`` 中有 Strata Terminal，即使还没有运行配置，推荐功能也可以为内置 Qwen4 模型选择 Strata。启动时，Worker 会准备选定的版本并下载缺失的文件。推荐结果不保证内存或显存充足。"
+msgid "With Strata Terminal on the worker’s ``PATH``, Recommend can select the built-in Qwen4 model before a run config exists. Launch prepares the selected build and downloads missing files on the worker."
+msgstr "只要 Worker 的 ``PATH`` 中有 Strata Terminal，即使还没有运行配置，推荐功能也可以为内置 Qwen4 模型选择 Strata。启动时，Worker 会准备选定的版本并下载缺失的文件。"
 
 #: ../../source/user_guide/launch.rst:131
+msgid "For text on one CUDA or HIP GPU, Recommend prefers a full GPU fit at the same model size. If GPU memory is limited, Strata ranks ahead of options with unknown memory needs when both its GPU and host memory estimates fit. Automatic setup assumes a 131,072-token context."
+msgstr "在单张 CUDA 或 HIP 显卡上运行文本模型时，若模型大小相同，优先推荐能完全装入显存的方案。显存不足时，如果估算所需的显存和主存都够用，Strata 会排在内存需求未知的方案之前。自动准备时按 131,072 个 token 的上下文估算。"
+
+#: ../../source/user_guide/launch.rst:136
 msgid "Automatic setup supports text on Metal or a single CUDA or HIP GPU with MTP off. Strata reuses existing run configs. Custom models and workers with ``XINFERENCE_STRATA_PROFILE_DIR`` set require a matching config in that directory."
 msgstr "自动准备支持 Metal 或单张 CUDA、HIP 显卡上的文本推理，默认关闭 MTP。Strata 会复用已有的运行配置。自定义模型必须设置 ``XINFERENCE_STRATA_PROFILE_DIR``。设置了此变量的 Worker 只使用该目录中匹配的配置。"

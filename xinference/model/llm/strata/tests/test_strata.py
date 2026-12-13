@@ -276,6 +276,51 @@ with open({str(record)!r}, "x") as f:
     assert not placements({(): family}, device, mask)[()].get("prepare")
 
 
+@pytest.mark.parametrize(
+    "build,ctx_arg", [("Compact", "--max-ctx"), ("UD-Q4_K_XL", "--max-context")]
+)
+def test_strata_prepared_memory_uses_profile_settings(
+    strata_environment, build, ctx_arg
+):
+    profile, _ = strata_environment
+    family = match_llm("qwen4-35b-a3b", "strata", 35, build)
+    path = profile.with_name(family.model_specs[0].strata_profile)
+    args = [ctx_arg, "32768", "--kv", "q4_0"]
+
+    def memory(**overrides):
+        path.write_text(
+            json.dumps(
+                dict(
+                    model_name=f"qwen4-35b-a3b-{build.lower()}",
+                    backend="cuda",
+                    drafting="off",
+                    args=args,
+                    **overrides,
+                )
+            )
+        )
+        placements = strata_core.get_strata_recommendation_placements(
+            {(): family}, "cuda", "CUDA_VISIBLE_DEVICES"
+        )
+        return placements[()]["memory"]
+
+    small = memory()
+    assert small["context"] == 32768
+    assert small["kv"] == "q4_0"
+    args[-1] = "fp16"
+    full = memory()
+    assert full["resident_mib"] > small["resident_mib"]
+    if build == "UD-Q4_K_XL":
+        args.extend(["--kv-resident", "16384"])
+        assert memory()["host_mib"] > full["host_mib"]
+        assert memory()["resident_mib"] < full["resident_mib"]
+    assert memory(vision=True) is None
+    assert memory(qwen4_mtp="draft") is None
+    assert memory(parallel=2) is None
+    args.extend(["--vram-budget", "2048"])
+    assert memory() is None
+
+
 def test_strata_never_prepares_custom_or_operator_profiles(
     strata_environment, monkeypatch
 ):

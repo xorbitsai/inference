@@ -1015,9 +1015,13 @@ msgid ""
 msgstr ""
 
 #: ../../source/user_guide/launch.rst:127
-msgid "With Strata Terminal on the worker’s ``PATH``, Recommend can select the built-in Qwen4 model before a run config exists. Launch prepares the selected build and downloads missing files on the worker. Memory fit remains unverified."
-msgstr "Wenn Strata Terminal im ``PATH`` des Workers liegt, kann Recommend Strata für das integrierte Qwen4-Modell bereits ohne Startkonfiguration auswählen. Beim Start bereitet der Worker die gewählte Variante vor und lädt fehlende Dateien herunter. Ob der Speicher ausreicht, bleibt ungeprüft."
+msgid "With Strata Terminal on the worker’s ``PATH``, Recommend can select the built-in Qwen4 model before a run config exists. Launch prepares the selected build and downloads missing files on the worker."
+msgstr "Wenn Strata Terminal im ``PATH`` des Workers liegt, kann Recommend Strata für das integrierte Qwen4-Modell bereits ohne Startkonfiguration auswählen. Beim Start bereitet der Worker die gewählte Variante vor und lädt fehlende Dateien herunter."
 
 #: ../../source/user_guide/launch.rst:131
+msgid "For text on one CUDA or HIP GPU, Recommend prefers a full GPU fit at the same model size. If GPU memory is limited, Strata ranks ahead of options with unknown memory needs when both its GPU and host memory estimates fit. Automatic setup assumes a 131,072-token context."
+msgstr "Bei Text auf einer einzelnen CUDA- oder HIP-GPU bevorzugt Recommend bei gleicher Modellgröße eine Variante, die vollständig in den GPU-Speicher passt. Ist der GPU-Speicher knapp, erhält Strata Vorrang vor Varianten mit unbekanntem Speicherbedarf, sofern der geschätzte GPU- und Arbeitsspeicher ausreicht. Die automatische Einrichtung geht von einem Kontext mit 131.072 Token aus."
+
+#: ../../source/user_guide/launch.rst:136
 msgid "Automatic setup supports text on Metal or a single CUDA or HIP GPU with MTP off. Strata reuses existing run configs. Custom models and workers with ``XINFERENCE_STRATA_PROFILE_DIR`` set require a matching config in that directory."
 msgstr "Die automatische Einrichtung unterstützt Text auf Metal oder einer einzelnen CUDA- oder HIP-GPU bei deaktiviertem MTP. Strata verwendet vorhandene Startkonfigurationen erneut. Für benutzerdefinierte Modelle und für Worker mit gesetztem ``XINFERENCE_STRATA_PROFILE_DIR`` muss in diesem Verzeichnis eine passende Konfiguration vorliegen."

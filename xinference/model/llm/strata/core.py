@@ -36,6 +36,7 @@ from ....constants import XINFERENCE_LOG_DIR
 from ....core.exceptions import InvalidModelRequestError, RequestQueueFullError
 from ..context_length import normalize_runtime_positive_int
 from ..core import LLM
+from .memory import qwen4_memory
 
 if TYPE_CHECKING:
     from ..llm_family import LLMFamilyV2, LLMSpecV1
@@ -332,8 +333,13 @@ def get_strata_recommendation_placements(
     for key, family in specs.items():
         filename = family.model_specs[0].strata_profile
         if _can_prepare(family) and not os.path.lexists(root / filename):
-            if _prepare_backend(worker_device, worker_gpu_mask):
-                placements[key] = {"device": worker_device, "prepare": True}
+            backend = _prepare_backend(worker_device, worker_gpu_mask)
+            if backend:
+                placements[key] = {
+                    "device": worker_device,
+                    "prepare": True,
+                    "memory": qwen4_memory(family.model_specs[0].quantization, backend),
+                }
             continue
         placement = _profile_placement(root, family, worker_device, worker_gpu_mask)
         if placement is not None:
@@ -369,6 +375,12 @@ def _profile_placement(
             return None
         return {
             "device": worker_device,
+            "memory": (
+                qwen4_memory(model_family.model_specs[0].quantization, backend, profile)
+                if model_family.is_builtin
+                and model_family.model_name == "qwen4-35b-a3b"
+                else None
+            ),
             "gpu_indices": _profile_gpu_selection(profile, backend),
             "gpu_mask": str(env[worker_gpu_mask]) if worker_gpu_mask in env else None,
         }

@@ -596,6 +596,8 @@ const ko = {
     enableWeightCacheTip:
       '자동 모드에서는 모델 환경과 구성이 지원할 때 가중치를 유지하며, 지원하지 않으면 정상적으로 시작합니다. vLLM 0.31.0+ 또는 SGLang 0.5.21+, Linux GPU가 필요하며 각 복제본은 단일 워커에 배치합니다. 사용을 선택하면 지원 조건을 필수로 검사하고, 사용 안 함을 선택하면 비활성화합니다.',
     recommendSetup: '실행 환경 준비가 필요할 수 있습니다.',
+    recommendStrataMemory:
+      'GPU 메모리가 부족하면 Strata가 일부 전문가 가중치를 시스템 메모리에 저장할 수 있습니다. 현재 가용 메모리를 기준으로 추정하므로 시작 시 달라질 수 있습니다.',
     recommendStrataSetup:
       '시작할 때 Strata가 선택한 워커에서 모델을 준비하고 누락된 파일을 다운로드합니다。',
     recommendMemory: '사용 가능한 메모리가 확인되지 않았습니다.',

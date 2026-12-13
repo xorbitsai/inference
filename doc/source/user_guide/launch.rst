@@ -126,7 +126,12 @@ estimated concurrency; the launch layer maps the unified budget to each engine.
 
 With Strata Terminal on the worker’s ``PATH``, Recommend can select the built-in
 Qwen4 model before a run config exists. Launch prepares the selected build and
-downloads missing files on the worker. Memory fit remains unverified.
+downloads missing files on the worker.
+
+For text on one CUDA or HIP GPU, Recommend prefers a full GPU fit at the
+same model size. If GPU memory is limited, Strata ranks ahead of options with
+unknown memory needs when both its GPU and host memory estimates fit.
+Automatic setup assumes a 131,072-token context.
 
 Automatic setup supports text on Metal or a single CUDA or HIP GPU with MTP off.
 Strata reuses existing run configs. Custom models and workers with
