@@ -222,6 +222,8 @@ environment, refer to https://github.com/xorbitsai/xllamacpp.
 Strata Backend
 --------------
 
+.. versionadded:: v5.1.0
+
 Install `Strata Terminal <https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md>`_
 on the Linux or macOS worker. Xinference's model virtual environment does
 not install this executable. Before starting the worker, check that its

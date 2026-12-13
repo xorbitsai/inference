@@ -124,6 +124,8 @@ Recommendation configs expose ``context_length`` as the total per-request budget
 including encoded image tokens. llama.cpp also returns ``n_parallel`` to match the
 estimated concurrency; the launch layer maps the unified budget to each engine.
 
+.. versionadded:: v5.1.0
+
 With Strata Terminal on the worker’s ``PATH``, Recommend can select the built-in
 Qwen4 model before a run config exists. Launch prepares the selected build and
 downloads missing files on the worker.

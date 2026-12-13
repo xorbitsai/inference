@@ -42,6 +42,8 @@ environment for text and image inputs with the ``oQ4e`` checkpoint. Set
 Strata
 ^^^^^^
 
+.. versionadded:: v5.1.0
+
 Install Strata Terminal on the worker and leave ``XINFERENCE_STRATA_PROFILE_DIR``
 unset to let Xinference prepare ``Compact`` or ``UD-Q4_K_XL`` at launch.
 See :ref:`strata_backend` for setup instructions.

@@ -444,6 +444,8 @@ Or via CLI:
 Run a Strata model
 ~~~~~~~~~~~~~~~~~~
 
+.. versionadded:: v5.1.0
+
 Install the `Strata Terminal <https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md>`_
 on the Linux or macOS worker and prepare a model in Strata. Use
 ``strata models list --installed --output json`` to find its run config. Before

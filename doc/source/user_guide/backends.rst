@@ -111,6 +111,8 @@ Common Issues
 Strata
 ======
 
+.. versionadded:: v5.1.0
+
 Strata can keep some of the expert weights of
 :ref:`Qwen4-35B-A3B <models_llm_qwen4-35b-a3b>` in system RAM when the model
 does not fit in GPU memory. See :ref:`launch_recommendations` for how
