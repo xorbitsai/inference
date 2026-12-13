@@ -863,17 +863,13 @@ msgid ""
 msgstr ""
 
 #: ../../source/user_guide/launch.rst:129
-msgid "With model virtual environments enabled, Recommend can select :ref:`strata_backend` for the built-in Qwen4 model before the worker has Strata Terminal or a run config. Only launch installs missing components and downloads model files."
-msgstr "啟用模型虛擬環境後，即使 Worker 尚未安裝 Strata Terminal，也沒有執行設定檔，推薦功能仍可為內建 Qwen4 模型選擇 :ref:`strata_backend`。只有啟動模型時才會安裝缺少的元件並下載模型檔案。"
+msgid "Xinference can recommend :ref:`strata_backend` for Qwen4 before installation. Downloads start only when you launch the model."
+msgstr "即使還沒安裝 :ref:`strata_backend`，Xinference 也能為 Qwen4 推薦此引擎。啟動模型時才會下載檔案。"
 
-#: ../../source/user_guide/launch.rst:131
-msgid "For text on one CUDA or HIP GPU, Recommend prefers a full GPU fit at the same model size. If GPU memory is limited, Strata ranks ahead of options with unknown memory needs when both its GPU and host memory estimates fit. Automatic setup assumes a 131,072-token context."
-msgstr "在單張 CUDA 或 HIP 顯示卡上執行文字模型時，若模型大小相同，優先推薦能完整載入顯示記憶體的方案。顯示記憶體不足時，如果預估所需的顯示記憶體和系統記憶體都足夠，Strata 會排在記憶體需求未知的方案之前。自動準備時以 131,072 個 token 的上下文估算。"
+#: ../../source/user_guide/launch.rst:132
+msgid "For text on one CUDA or HIP GPU, Xinference first looks for a model of the same size that fits entirely in GPU memory. If none fits, it prefers Strata over options with unknown requirements when both GPU memory and system RAM are sufficient."
+msgstr "在單張 CUDA 或 HIP 顯示卡上執行文字推論時，對於相同大小的模型，優先推薦能完全載入顯示記憶體的方案。若放不下整個模型，但顯示記憶體和系統記憶體都夠 Strata 使用，就先推薦 Strata，再考慮無法估算記憶體用量的方案。"
 
-#: ../../source/user_guide/launch.rst:136
-msgid "Automatic setup supports text on Metal or a single CUDA or HIP GPU with MTP off. Strata reuses existing run configs. Custom models and workers with ``XINFERENCE_STRATA_PROFILE_DIR`` set require a matching config in that directory."
-msgstr "自動準備支援在 Metal 或單張 CUDA、HIP 顯示卡上進行文字推論，預設關閉 MTP。Strata 會重複使用現有的執行設定。自訂模型必須設定 ``XINFERENCE_STRATA_PROFILE_DIR``。設定此變數的 Worker 只會使用該目錄中相符的設定。"
-
-#: ../../source/user_guide/launch.rst:141
-msgid "Replicas share the files installed by Xinference. Each GPU replica uses a private copy of the generated run config for its assigned GPU. Existing or manually edited configs keep their GPU settings. Memory estimates are unavailable for configs with nonempty ``user_args``."
-msgstr "各副本共用 Xinference 自動安裝的檔案。每個 GPU 副本會使用獨立的執行設定複本，綁定到分配給它的 GPU。現有或手動修改過的設定會保留原本的 GPU 選項。如果 ``user_args`` 非空，推薦時不會估算該設定的記憶體需求。"
+#: ../../source/user_guide/launch.rst:137
+msgid "The estimate assumes a 131,072-token context for a new configuration. Xinference skips the estimate if ``user_args`` is nonempty."
+msgstr "首次設定時，Xinference 以 131,072 個 token 的上下文估算記憶體用量。若 ``user_args`` 不為空，則略過估算。"

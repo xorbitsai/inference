@@ -211,8 +211,8 @@ msgid "Strata"
 msgstr "Strata"
 
 #: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:47
-msgid "Keep the model virtual environment enabled and leave ``XINFERENCE_STRATA_PROFILE_DIR`` unset. Xinference prepares :ref:`strata_backend` and the selected build (``Compact`` or ``UD-Q4_K_XL``) at launch."
-msgstr "Lassen Sie die virtuelle Modellumgebung aktiviert und ``XINFERENCE_STRATA_PROFILE_DIR`` ungesetzt. Xinference bereitet beim Start :ref:`strata_backend` und die gewählte Variante (``Compact`` oder ``UD-Q4_K_XL``) vor."
+msgid "Choose ``Compact`` or ``UD-Q4_K_XL``. Follow the :ref:`Strata launch example <strata_backend>`. Xinference creates the configuration file automatically."
+msgstr "Wählen Sie wie im :ref:`Startbeispiel für Strata <strata_backend>` entweder ``Compact`` oder ``UD-Q4_K_XL``. Xinference erstellt die Konfigurationsdatei automatisch."
 
 #: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:49
 msgid "If you supply your own run config, use the filename listed below and set ``model_name`` to ``qwen4-35b-a3b-compact`` or ``qwen4-35b-a3b-ud-q4_k_xl`` to match the build. Stop any Strata server using the model before launch."

@@ -1010,17 +1010,13 @@ msgid ""
 msgstr ""
 
 #: ../../source/user_guide/launch.rst:129
-msgid "With model virtual environments enabled, Recommend can select :ref:`strata_backend` for the built-in Qwen4 model before the worker has Strata Terminal or a run config. Only launch installs missing components and downloads model files."
-msgstr "Con gli ambienti virtuali dei modelli abilitati, Xinference può consigliare :ref:`strata_backend` per il modello Qwen4 integrato anche se il worker non dispone ancora di Strata Terminal o di una configurazione di esecuzione. L’installazione dei componenti mancanti e il download dei file del modello avvengono solo all’avvio."
+msgid "Xinference can recommend :ref:`strata_backend` for Qwen4 before installation. Downloads start only when you launch the model."
+msgstr "Xinference può consigliare :ref:`strata_backend` per Qwen4 prima dell’installazione. I download iniziano solo all’avvio del modello."
 
-#: ../../source/user_guide/launch.rst:131
-msgid "For text on one CUDA or HIP GPU, Recommend prefers a full GPU fit at the same model size. If GPU memory is limited, Strata ranks ahead of options with unknown memory needs when both its GPU and host memory estimates fit. Automatic setup assumes a 131,072-token context."
-msgstr "Per il testo su una sola GPU CUDA o HIP, a parità di dimensioni del modello, Recommend preferisce le opzioni che rientrano interamente nella memoria della GPU. Se la memoria della GPU è limitata e le stime indicano che sia la memoria della GPU sia la RAM sono sufficienti, Strata ha la precedenza sulle opzioni con requisiti sconosciuti. La configurazione automatica presuppone un contesto di 131.072 token."
+#: ../../source/user_guide/launch.rst:132
+msgid "For text on one CUDA or HIP GPU, Xinference first looks for a model of the same size that fits entirely in GPU memory. If none fits, it prefers Strata over options with unknown requirements when both GPU memory and system RAM are sufficient."
+msgstr "Per l’inferenza di testo su una GPU CUDA o HIP, a parità di dimensioni, Xinference privilegia i modelli che entrano interamente nella memoria della GPU. Se nessuno vi entra e la memoria della GPU e la RAM sono sufficienti per Strata, preferisce Strata alle opzioni con requisiti di memoria sconosciuti."
 
-#: ../../source/user_guide/launch.rst:136
-msgid "Automatic setup supports text on Metal or a single CUDA or HIP GPU with MTP off. Strata reuses existing run configs. Custom models and workers with ``XINFERENCE_STRATA_PROFILE_DIR`` set require a matching config in that directory."
-msgstr "La configurazione automatica supporta il testo su Metal o su una sola GPU CUDA o HIP con MTP disattivato. Strata riutilizza le configurazioni esistenti. I modelli personalizzati e i worker con ``XINFERENCE_STRATA_PROFILE_DIR`` impostata richiedono una configurazione corrispondente in quella directory."
-
-#: ../../source/user_guide/launch.rst:141
-msgid "Replicas share the files installed by Xinference. Each GPU replica uses a private copy of the generated run config for its assigned GPU. Existing or manually edited configs keep their GPU settings. Memory estimates are unavailable for configs with nonempty ``user_args``."
-msgstr "Le repliche condividono i file installati da Xinference. Ogni replica GPU utilizza una copia privata della configurazione generata per la GPU assegnata. Le configurazioni esistenti o modificate manualmente mantengono le proprie impostazioni GPU. Se ``user_args`` non è vuoto, il consumo di memoria non viene stimato."
+#: ../../source/user_guide/launch.rst:137
+msgid "The estimate assumes a 131,072-token context for a new configuration. Xinference skips the estimate if ``user_args`` is nonempty."
+msgstr "Per le nuove configurazioni la stima si basa su un contesto di 131.072 token. Xinference salta la stima se ``user_args`` non è vuoto."

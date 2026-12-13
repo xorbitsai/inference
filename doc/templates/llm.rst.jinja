@@ -44,9 +44,9 @@ Strata
 
 .. versionadded:: v5.1.0
 
-Keep the model virtual environment enabled and leave ``XINFERENCE_STRATA_PROFILE_DIR``
-unset. Xinference prepares :ref:`strata_backend` and the selected build
-(``Compact`` or ``UD-Q4_K_XL``) at launch.
+Choose ``Compact`` or ``UD-Q4_K_XL``. Follow the
+:ref:`Strata launch example <strata_backend>`. Xinference creates the
+configuration file automatically.
 
 If you supply your own run config, use the filename listed below and set
 ``model_name`` to ``qwen4-35b-a3b-compact`` or ``qwen4-35b-a3b-ud-q4_k_xl``

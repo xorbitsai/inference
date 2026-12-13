@@ -882,17 +882,13 @@ msgid ""
 msgstr ""
 
 #: ../../source/user_guide/launch.rst:129
-msgid "With model virtual environments enabled, Recommend can select :ref:`strata_backend` for the built-in Qwen4 model before the worker has Strata Terminal or a run config. Only launch installs missing components and downloads model files."
-msgstr "モデルの仮想環境が有効であれば、ワーカーに Strata Terminal や実行設定がなくても、組み込みの Qwen4 に :ref:`strata_backend` を推奨できます。不足するコンポーネントのインストールとモデルファイルのダウンロードは起動時にのみ行われます。"
+msgid "Xinference can recommend :ref:`strata_backend` for Qwen4 before installation. Downloads start only when you launch the model."
+msgstr "Xinference はインストール前でも Qwen4 に :ref:`strata_backend` を推奨できます。ダウンロードはモデルの起動時に始まります。"
 
-#: ../../source/user_guide/launch.rst:131
-msgid "For text on one CUDA or HIP GPU, Recommend prefers a full GPU fit at the same model size. If GPU memory is limited, Strata ranks ahead of options with unknown memory needs when both its GPU and host memory estimates fit. Automatic setup assumes a 131,072-token context."
-msgstr "CUDA または HIP の GPU 1 枚でテキストを生成する場合、同じモデルサイズなら GPU メモリに全体が収まる構成を優先します。GPU メモリが限られている場合、GPU とメインメモリの両方で推定必要量を確保できる Strata を、必要量が不明な構成より優先します。自動セットアップではコンテキスト長を 131,072 トークンとして見積もります。"
+#: ../../source/user_guide/launch.rst:132
+msgid "For text on one CUDA or HIP GPU, Xinference first looks for a model of the same size that fits entirely in GPU memory. If none fits, it prefers Strata over options with unknown requirements when both GPU memory and system RAM are sufficient."
+msgstr "1 枚の CUDA／HIP GPU でテキスト推論を行う場合、同じサイズの候補のうち、モデル全体が GPU メモリに収まるものを優先します。どれも収まらず、Strata に必要な GPU メモリとシステムメモリが確保できる場合は、必要量が不明な候補よりも Strata を優先します。"
 
-#: ../../source/user_guide/launch.rst:136
-msgid "Automatic setup supports text on Metal or a single CUDA or HIP GPU with MTP off. Strata reuses existing run configs. Custom models and workers with ``XINFERENCE_STRATA_PROFILE_DIR`` set require a matching config in that directory."
-msgstr "自動セットアップでは Metal または 1 枚の CUDA または HIP GPU でのテキスト推論に対応し、MTP はオフです。Strata は既存の実行設定を再利用します。カスタムモデルや ``XINFERENCE_STRATA_PROFILE_DIR`` を設定したワーカーでは、そのディレクトリに対応する実行設定が必要です。"
-
-#: ../../source/user_guide/launch.rst:141
-msgid "Replicas share the files installed by Xinference. Each GPU replica uses a private copy of the generated run config for its assigned GPU. Existing or manually edited configs keep their GPU settings. Memory estimates are unavailable for configs with nonempty ``user_args``."
-msgstr "各レプリカは Xinference がインストールしたファイルを共有します。GPU レプリカごとに生成済みの実行設定をコピーし、割り当てられた GPU を指定します。既存の設定や手動で編集した設定では、元の GPU 指定を維持します。``user_args`` が空でない場合、メモリ使用量は推定しません。"
+#: ../../source/user_guide/launch.rst:137
+msgid "The estimate assumes a 131,072-token context for a new configuration. Xinference skips the estimate if ``user_args`` is nonempty."
+msgstr "新規設定ではコンテキスト長を 131,072 トークンとしてメモリ使用量を見積もります。``user_args`` が空でない場合は見積もりません。"

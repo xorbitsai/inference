@@ -842,25 +842,17 @@ msgid "Strata"
 msgstr "Strata"
 
 #: ../../source/user_guide/backends.rst:432
-msgid "Strata can keep some of the expert weights of :ref:`Qwen4-35B-A3B <models_llm_qwen4-35b-a3b>` in system RAM when the model does not fit in GPU memory. See :ref:`launch_recommendations` for how Xinference checks both memory budgets."
-msgstr "当显存无法容纳整个 :ref:`Qwen4-35B-A3B <models_llm_qwen4-35b-a3b>` 模型时，Strata 可以将部分专家权重保存在系统内存中。Xinference 如何评估可用显存和内存，详见 :ref:`launch_recommendations`。"
+msgid "When GPU memory is limited, Strata can keep some of the :ref:`Qwen4-35B-A3B <models_llm_qwen4-35b-a3b>` expert weights in system RAM. By default, Xinference installs :ref:`Strata Terminal <installation_strata>` and downloads missing model files on first launch."
+msgstr "显存不足时，Strata 可以把 :ref:`Qwen4-35B-A3B <models_llm_qwen4-35b-a3b>` 的部分专家权重放在系统内存中。首次启动时，Xinference 会自动安装 :ref:`Strata Terminal <installation_strata>` 并下载缺少的模型文件。"
 
-#: ../../source/user_guide/backends.rst:437
-msgid "With model virtual environments enabled (the default), launch the built-in model directly. Xinference installs :ref:`Strata Terminal <installation_strata>` in the model's virtual environment on the worker if needed."
-msgstr "默认开启模型虚拟环境，可以直接启动内置模型。需要时，Xinference 会在 Worker 上将 :ref:`Strata Terminal <installation_strata>` 安装到该模型的虚拟环境中。"
+#: ../../source/user_guide/backends.rst:442
+msgid "For GGUF, change only ``Compact`` to ``UD-Q4_K_XL``."
+msgstr "要用 GGUF 版本，只需把 ``Compact`` 改成 ``UD-Q4_K_XL``。"
 
-#: ../../source/user_guide/backends.rst:446
-msgid "Automatic setup supports text on Apple Silicon with Metal or on a single CUDA or HIP GPU per replica. It disables multi-token prediction (MTP)."
-msgstr "自动配置支持文本推理，可使用 Apple 芯片的 Metal 后端，也可为每个副本分配一张 CUDA 或 HIP 显卡。自动配置会关闭多 Token 预测（MTP）。"
+#: ../../source/user_guide/backends.rst:444
+msgid "Automatic setup supports text on Apple Silicon (Metal) or one CUDA or HIP GPU per replica. Multi-token prediction (MTP) is off."
+msgstr "文本推理支持 Apple 芯片（Metal）和单张 CUDA 或 HIP 显卡。默认关闭多 Token 预测（MTP）。"
 
 #: ../../source/user_guide/backends.rst:447
-msgid "For the GGUF build, replace ``Compact`` with ``UD-Q4_K_XL`` and keep ``--model-format strata``. Xinference reuses a matching Strata run config. If none exists, Strata downloads missing files on the worker and creates the config at launch. Requesting a recommendation downloads nothing."
-msgstr "要使用 GGUF 版本，请将 ``Compact`` 替换为 ``UD-Q4_K_XL``，保留 ``--model-format strata``。Xinference 会复用匹配的 Strata 运行配置。如果没有匹配项，Strata 会在启动时在 Worker 上下载缺失的文件并生成配置。请求推荐时不会下载文件。"
-
-#: ../../source/user_guide/backends.rst:452
-msgid "Use the returned model UID with ``/v1/chat/completions``. Xinference manages one local Strata server per replica. Strata handles batching and keeps its KV cache local. Xavier cache sharing and prefill/decode disaggregation are unavailable."
-msgstr "使用返回的模型 UID 调用 ``/v1/chat/completions``。Xinference 为每个副本管理一个本地 Strata 服务。Strata 负责批处理，KV 缓存保存在本地。目前不支持通过 Xavier 共享缓存，也不支持预填充与解码分离。"
-
-#: ../../source/user_guide/backends.rst:457
-msgid "To use only preconfigured models, set ``XINFERENCE_STRATA_PROFILE_DIR`` to an absolute directory on the worker before starting it. This disables automatic setup. The directory must contain the run config listed for the selected build. See :ref:`custom_strata` for custom registrations."
-msgstr "如果只允许运行预先配置好的模型，请在启动 Worker 前将 ``XINFERENCE_STRATA_PROFILE_DIR`` 设为该 Worker 上的绝对目录路径。这会禁用自动配置。该目录必须包含所选版本对应的运行配置文件。自定义模型的注册方法见 :ref:`custom_strata`。"
+msgid ":ref:`Engine selection <launch_recommendations>` · :ref:`Custom Strata models <custom_strata>`"
+msgstr ":ref:`如何选择引擎 <launch_recommendations>` · :ref:`注册自定义 Strata 模型 <custom_strata>`"

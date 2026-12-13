@@ -446,49 +446,56 @@ Run a Strata model
 
 .. versionadded:: v5.1.0
 
-Install the `Strata Terminal <https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md>`_
-on the Linux or macOS worker and prepare a model in Strata. Use
-``strata models list --installed --output json`` to find its run config. Before
-starting the worker, put ``strata`` on its ``PATH`` and set
-``XINFERENCE_STRATA_PROFILE_DIR`` to the absolute directory containing the run
-configs. Use a directory managed by the worker operator. A Strata run config
-can specify executable paths and startup commands.
+For the built-in Qwen4 model, :ref:`launch it directly <strata_backend>`.
 
-Save the registration below as ``strata-model.json``. Use the filename of the run
-config as ``strata_profile`` and set the size and quantization to match the
-installed model. Keep ``lazy_load`` disabled in the run config to load the model
-when Xinference starts the replica.
+1. Prepare the model with :ref:`Strata Terminal <installation_strata>` on the
+   worker. Find the model's ``source_config`` in the command output.
 
-.. code-block:: json
+   .. code-block:: bash
 
-   {
-     "version": 2,
-     "model_name": "strata-qwen4",
-     "model_lang": ["en", "zh"],
-     "model_ability": ["chat"],
-     "model_specs": [{
-       "model_format": "strata",
-       "model_size_in_billions": 35,
-       "quantization": "compact",
-       "strata_profile": "strata-qwen4.json"
-     }]
-   }
+      strata models list --installed --output json
 
-Register and launch it with the Xinference CLI. On GPU workers, select a GPU
-placement that matches the run config. The Strata run config controls the
-context window and the engine's own batching settings.
+2. If ``source_config`` is ``/srv/strata/strata-qwen4-35b-a3b-compact.json``,
+   set the directory before starting the worker.
 
-.. code-block:: bash
+   .. code-block:: bash
 
-   xinference register --model-type LLM --file strata-model.json --persist
-   xinference launch --model-name strata-qwen4 --model-engine Strata --model-format strata
+      export XINFERENCE_STRATA_PROFILE_DIR=/srv/strata
 
-Use the returned model UID with ``/v1/chat/completions``. Both streaming and
-non-streaming requests are supported. To advertise tool calling or image input,
-add ``tools`` or ``vision`` to the registration when the Strata model and run
-config support the capability.
+   This worker loads Strata configurations only from that directory.
+   Models with missing files cannot start. Use trusted files only, as
+   they can specify startup commands.
 
-Xinference starts and stops a Strata server on loopback for each replica.
-Strata manages its model files and KV cache locally. The integration supports
-one worker per replica. Xavier sharing and prefill/decode disaggregation are
-unavailable for Strata.
+3. Save the registration as ``strata-model.json``. Use just the filename
+   for ``strata_profile``. Match the model size and quantization to your
+   files and disable ``lazy_load`` in the Strata configuration.
+
+   .. code-block:: json
+
+      {
+        "version": 2,
+        "model_name": "strata-qwen4",
+        "model_lang": ["en", "zh"],
+        "model_ability": ["chat"],
+        "model_specs": [{
+          "model_format": "strata",
+          "model_size_in_billions": 35,
+          "quantization": "Compact",
+          "strata_profile": "strata-qwen4-35b-a3b-compact.json"
+        }]
+      }
+
+4. Register and launch the model. If the configuration specifies a GPU,
+   use the same GPU in Xinference.
+
+   .. code-block:: bash
+
+      xinference register --model-type LLM --file strata-model.json --persist
+      xinference launch --model-name strata-qwen4 --model-engine Strata --model-format strata
+
+Use the model UID with ``/v1/chat/completions``. Add ``tools`` or ``vision``
+only if the model and configuration support them.
+
+Strata batches requests and keeps the KV cache on each replica.
+Each replica runs on one worker. Xavier cache sharing and prefill/decode
+disaggregation are unavailable.

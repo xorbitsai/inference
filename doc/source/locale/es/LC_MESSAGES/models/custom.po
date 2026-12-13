@@ -548,22 +548,34 @@ msgstr ""
 msgid "Run a Strata model"
 msgstr "Ejecutar un modelo de Strata"
 
-#: ../../source/models/custom.rst:445
-msgid "Install the `Strata Terminal <https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md>`_ on the Linux or macOS worker and prepare a model in Strata. Use ``strata models list --installed --output json`` to find its run config. Before starting the worker, put ``strata`` on its ``PATH`` and set ``XINFERENCE_STRATA_PROFILE_DIR`` to the absolute directory containing the run configs. Use a directory managed by the worker operator. A Strata run config can specify executable paths and startup commands."
-msgstr "Instale `Strata Terminal <https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md>`_ en el worker Linux o macOS y prepare un modelo en Strata. Use ``strata models list --installed --output json`` para encontrar su configuración de ejecución. Antes de iniciar el worker, incluya ``strata`` en su ``PATH`` y defina ``XINFERENCE_STRATA_PROFILE_DIR`` como la ruta absoluta del directorio de configuraciones. Use un directorio administrado por el operador del worker. Una configuración de Strata puede indicar rutas a ejecutables y comandos de inicio."
+#: ../../source/models/custom.rst:449
+msgid "For the built-in Qwen4 model, :ref:`launch it directly <strata_backend>`."
+msgstr "El modelo Qwen4 integrado se puede :ref:`iniciar directamente <strata_backend>`."
 
-#: ../../source/models/custom.rst:453
-msgid "Save the registration below as ``strata-model.json``. Use the filename of the run config as ``strata_profile`` and set the size and quantization to match the installed model. Keep ``lazy_load`` disabled in the run config to load the model when Xinference starts the replica."
-msgstr "Guarde el registro siguiente como ``strata-model.json``. Use el nombre del archivo de configuración como ``strata_profile`` e indique el tamaño y la cuantización del modelo instalado. Mantenga ``lazy_load`` desactivado en la configuración para cargar el modelo cuando Xinference inicie la réplica."
+#: ../../source/models/custom.rst:451
+msgid "Prepare the model with :ref:`Strata Terminal <installation_strata>` on the worker. Find the model's ``source_config`` in the command output."
+msgstr "Prepare el modelo con :ref:`Strata Terminal <installation_strata>` en el worker. Busque el campo ``source_config`` del modelo en la salida del siguiente comando."
 
-#: ../../source/models/custom.rst:473
-msgid "Register and launch it with the Xinference CLI. On GPU workers, select a GPU placement that matches the run config. The Strata run config controls the context window and the engine's own batching settings."
-msgstr "Registre e inicie el modelo con la CLI de Xinference. En los workers con GPU, seleccione una asignación de GPU que coincida con la configuración de ejecución. La configuración de Strata determina la ventana de contexto y los ajustes de procesamiento por lotes del motor."
+#: ../../source/models/custom.rst:458
+msgid "If ``source_config`` is ``/srv/strata/strata-qwen4-35b-a3b-compact.json``, set the directory before starting the worker."
+msgstr "Si ``source_config`` es ``/srv/strata/strata-qwen4-35b-a3b-compact.json``, indique el directorio que contiene el archivo antes de iniciar el worker."
 
-#: ../../source/models/custom.rst:482
-msgid "Use the returned model UID with ``/v1/chat/completions``. Both streaming and non-streaming requests are supported. To advertise tool calling or image input, add ``tools`` or ``vision`` to the registration when the Strata model and run config support the capability."
-msgstr "Use el UID de modelo devuelto con ``/v1/chat/completions``. Se admiten solicitudes con y sin streaming. Si el modelo y la configuración de Strata admiten llamadas a herramientas o imágenes de entrada, declare la capacidad con ``tools`` o ``vision`` en el registro."
+#: ../../source/models/custom.rst:465
+msgid "This worker loads Strata configurations only from that directory. Models with missing files cannot start. Use trusted files only, as they can specify startup commands."
+msgstr "El worker solo lee las configuraciones de Strata de ese directorio. Si falta el archivo, el modelo no se inicia. Use solo archivos de confianza, ya que pueden incluir comandos de inicio."
 
-#: ../../source/models/custom.rst:487
-msgid "Xinference starts and stops a Strata server on loopback for each replica. Strata manages its model files and KV cache locally. The integration supports one worker per replica. Xavier sharing and prefill/decode disaggregation are unavailable for Strata."
-msgstr "Xinference inicia y detiene un servidor Strata en la interfaz de loopback por cada réplica. Strata administra localmente los archivos del modelo y la caché KV. La integración admite un worker por réplica. Strata no admite el uso compartido con Xavier ni la separación de prefill y decode."
+#: ../../source/models/custom.rst:469
+msgid "Save the registration as ``strata-model.json``. Use just the filename for ``strata_profile``. Match the model size and quantization to your files and disable ``lazy_load`` in the Strata configuration."
+msgstr "Guarde el registro como ``strata-model.json``. En ``strata_profile`` indique solo el nombre del archivo. Ajuste el tamaño y la cuantización a los archivos del modelo y desactive ``lazy_load`` en la configuración de Strata."
+
+#: ../../source/models/custom.rst:488
+msgid "Register and launch the model. If the configuration specifies a GPU, use the same GPU in Xinference."
+msgstr "Registre e inicie el modelo. Si la configuración especifica una GPU, seleccione la misma en Xinference."
+
+#: ../../source/models/custom.rst:496
+msgid "Use the model UID with ``/v1/chat/completions``. Add ``tools`` or ``vision`` only if the model and configuration support them."
+msgstr "Use el UID del modelo con ``/v1/chat/completions``. Añada ``tools`` o ``vision`` solo si el modelo y la configuración lo admiten."
+
+#: ../../source/models/custom.rst:499
+msgid "Strata batches requests and keeps the KV cache on each replica. Each replica runs on one worker. Xavier cache sharing and prefill/decode disaggregation are unavailable."
+msgstr "Strata agrupa las solicitudes y guarda la caché KV en cada réplica. Cada réplica se ejecuta en un solo worker. No se admite compartir la caché con Xavier ni separar las fases de prefill y decodificación."

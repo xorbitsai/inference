@@ -126,24 +126,16 @@ estimated concurrency; the launch layer maps the unified budget to each engine.
 
 .. versionadded:: v5.1.0
 
-With model virtual environments enabled, Recommend can select :ref:`strata_backend`
-for the built-in Qwen4 model before the worker has Strata Terminal or a run
-config. Only launch installs missing components and downloads model files.
+Xinference can recommend :ref:`strata_backend` for Qwen4 before installation.
+Downloads start only when you launch the model.
 
-For text on one CUDA or HIP GPU, Recommend prefers a full GPU fit at the
-same model size. If GPU memory is limited, Strata ranks ahead of options with
-unknown memory needs when both its GPU and host memory estimates fit.
-Automatic setup assumes a 131,072-token context.
+For text on one CUDA or HIP GPU, Xinference first looks for a model of
+the same size that fits entirely in GPU memory. If none fits, it prefers
+Strata over options with unknown requirements when both GPU memory and
+system RAM are sufficient.
 
-Automatic setup supports text on Metal or a single CUDA or HIP GPU with MTP off.
-Strata reuses existing run configs. Custom models and workers with
-``XINFERENCE_STRATA_PROFILE_DIR`` set require a matching config in that
-directory.
-
-Replicas share the files installed by Xinference. Each GPU replica uses a
-private copy of the generated run config for its assigned GPU. Existing or
-manually edited configs keep their GPU settings. Memory estimates are unavailable
-for configs with nonempty ``user_args``.
+The estimate assumes a 131,072-token context for a new configuration.
+Xinference skips the estimate if ``user_args`` is nonempty.
 
 .. code-block:: bash
 

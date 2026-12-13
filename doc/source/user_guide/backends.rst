@@ -429,34 +429,19 @@ Strata
 
 .. versionadded:: v5.1.0
 
-Strata can keep some of the expert weights of
-:ref:`Qwen4-35B-A3B <models_llm_qwen4-35b-a3b>` in system RAM when the model
-does not fit in GPU memory. See :ref:`launch_recommendations` for how
-Xinference checks both memory budgets.
-
-With model virtual environments enabled (the default), launch the built-in
-model directly. Xinference installs :ref:`Strata Terminal <installation_strata>`
-in the model's virtual environment on the worker if needed.
+When GPU memory is limited, Strata can keep some of the
+:ref:`Qwen4-35B-A3B <models_llm_qwen4-35b-a3b>` expert weights in system RAM.
+By default, Xinference installs :ref:`Strata Terminal <installation_strata>`
+and downloads missing model files on first launch.
 
 .. code-block:: bash
 
    xinference launch --model-engine Strata --model-name qwen4-35b-a3b \
        --size-in-billions 35 --model-format strata --quantization Compact
 
-Automatic setup supports text on Apple Silicon with Metal or on a single
-CUDA or HIP GPU per replica. It disables multi-token prediction (MTP).
+For GGUF, change only ``Compact`` to ``UD-Q4_K_XL``.
 
-For the GGUF build, replace ``Compact`` with ``UD-Q4_K_XL`` and keep
-``--model-format strata``. Xinference reuses a matching Strata run config.
-If none exists, Strata downloads missing files on the worker and creates
-the config at launch. Requesting a recommendation downloads nothing.
+Automatic setup supports text on Apple Silicon (Metal) or one CUDA or HIP
+GPU per replica. Multi-token prediction (MTP) is off.
 
-Use the returned model UID with ``/v1/chat/completions``. Xinference manages
-one local Strata server per replica. Strata handles batching and keeps its
-KV cache local. Xavier cache sharing and prefill/decode disaggregation are
-unavailable.
-
-To use only preconfigured models, set ``XINFERENCE_STRATA_PROFILE_DIR`` to
-an absolute directory on the worker before starting it. This disables
-automatic setup. The directory must contain the run config listed for the
-selected build. See :ref:`custom_strata` for custom registrations.
+:ref:`Engine selection <launch_recommendations>` · :ref:`Custom Strata models <custom_strata>`
