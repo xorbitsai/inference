@@ -67,6 +67,7 @@ class LLM(abc.ABC):
     supports_cache_salt = False
     allow_batch = False
     supports_tool_controls = False
+    supports_parallel_tool_controls = True
     supports_native_request_priority = False
     supports_request_priority_fallback = True
     # Opt in only when coroutine cancellation waits for native request cleanup.
@@ -271,9 +272,8 @@ class LLM(abc.ABC):
             raise NotImplementedError(
                 f"Structured JSON output is not supported by the {engine} engine"
             )
-        if (
-            config.get("parallel_tool_calls") is False
-            and not self.supports_tool_controls
+        if config.get("parallel_tool_calls") is False and not (
+            self.supports_tool_controls and self.supports_parallel_tool_controls
         ):
             raise NotImplementedError(
                 f"disable_parallel_tool_use is not supported by the {engine} engine"
@@ -357,7 +357,9 @@ class LLM(abc.ABC):
             tools=SupportLevel.NATIVE if tools else SupportLevel.UNSUPPORTED,
             parallel_tools=(
                 SupportLevel.NATIVE
-                if tools and self.supports_tool_controls
+                if tools
+                and self.supports_tool_controls
+                and self.supports_parallel_tool_controls
                 else SupportLevel.UNSUPPORTED
             ),
             reasoning=(SupportLevel.NATIVE if reasoning else SupportLevel.UNSUPPORTED),
@@ -694,6 +696,8 @@ def create_llm_model_instance(
     with _xinference_llm_selection or nullcontext():
         if model_engine is None:
             raise ValueError("model_engine is required for LLM model")
+        if model_engine.lower() == "strata" and model_format is None:
+            model_format = "strata"
         # Validate early, but retain the per-request value while deriving YaRN.
         # llama.cpp's native n_ctx is the total capacity across all parallel slots.
         map_context_length(model_engine, kwargs)
@@ -710,6 +714,10 @@ def create_llm_model_instance(
                 f"Model not found, name: {model_name}, format: {model_format}, "
                 f"size: {model_size_in_billions}, quantization: {quantization}"
             )
+        if (model_engine.lower() == "strata") != (
+            llm_family.model_specs[0].model_format == "strata"
+        ):
+            raise ValueError("The Strata engine requires a Strata model registration")
 
     cache_only = kwargs.pop("_xinference_cache_only", False)
     enable_virtual_env = kwargs.pop("enable_virtual_env", None)
@@ -753,8 +761,22 @@ def create_llm_model_instance(
             virtualenv_discovery_var.reset(token)
 
     multimodal_projector = kwargs.get("multimodal_projector")
-    if not model_path:
-        spec = llm_family.model_specs[0]
+    spec = llm_family.model_specs[0]
+    if spec.model_format == "strata":
+        from .strata.core import resolve_strata_profile
+
+        if cache_only:
+            raise ValueError(
+                "Strata model files are managed by the Strata installation"
+            )
+        if model_path or multimodal_projector or peft_model_config:
+            raise ValueError(
+                "Configure Strata model files and adapters in its run config"
+            )
+        resolved_model_path = str(resolve_strata_profile(spec.strata_profile))
+    elif model_path:
+        resolved_model_path = model_path
+    else:
         if (
             isinstance(spec, LlamaCppLLMSpecV2)
             and spec.quantization in (spec.quantization_parts or {})
@@ -767,7 +789,7 @@ def create_llm_model_instance(
                 "and provide `model_path` with the merged file."
             )
         cache_manager = LLMCacheManager(llm_family, multimodal_projector)
-        model_path = cache_manager.cache()
+        resolved_model_path = cache_manager.cache()
 
     # Hy-MT3 recommends an 8K inference context, while its checkpoint
     # config advertises a 256K positional limit.
@@ -781,7 +803,7 @@ def create_llm_model_instance(
             kwargs["context_length"] = llm_family.context_length
 
     kwargs, context_env = configure_auto_yarn(
-        llm_family, model_engine, kwargs, model_path
+        llm_family, model_engine, kwargs, resolved_model_path
     )
     kwargs = map_context_length(model_engine, kwargs)
 
@@ -814,7 +836,7 @@ def create_llm_model_instance(
             model = llm_cls(
                 model_uid,
                 llm_family,
-                model_path,
+                resolved_model_path,
                 kwargs,
                 peft_model,
             )
@@ -823,8 +845,8 @@ def create_llm_model_instance(
                 f"Model not supported with lora, name: {model_name}, format: {model_format}, engine: {model_engine}. "
                 f"Load this without lora."
             )
-            model = llm_cls(model_uid, llm_family, model_path, kwargs)
+            model = llm_cls(model_uid, llm_family, resolved_model_path, kwargs)
     else:
-        model = llm_cls(model_uid, llm_family, model_path, kwargs)
+        model = llm_cls(model_uid, llm_family, resolved_model_path, kwargs)
     model._auto_yarn_env = context_env
     return model

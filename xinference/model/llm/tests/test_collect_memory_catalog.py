@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# CI: linux
 import io
 import json
 import struct
@@ -64,6 +65,13 @@ def test_gguf_reader_stops_before_weights():
 def test_catalog_collects_each_quantization_and_reports_missing(tmp_path, monkeypatch):
     catalog = tmp_path / "catalog"
     catalog.mkdir()
+    local_spec = {
+        "model_format": "strata",
+        "model_size_in_billions": 8,
+        "model_src": {
+            "local": {"quantizations": ["Compact"], "strata_profile": "demo.json"}
+        },
+    }
     (catalog / "test.json").write_text(
         json.dumps(
             [
@@ -80,7 +88,8 @@ def test_catalog_collects_each_quantization_and_reports_missing(tmp_path, monkey
                                     quantizations=["4bit", "8bit"],
                                 )
                             },
-                        )
+                        ),
+                        local_spec,
                     ],
                 )
             ]
@@ -108,9 +117,11 @@ def test_catalog_collects_each_quantization_and_reports_missing(tmp_path, monkey
     monkeypatch.setattr(collector, "collect_config", collect)
     output = tmp_path / "output"
     collector.collect_catalog(catalog, output, tmp_path / "cache", 2, 1)
-    source = json.loads((output / "models/test.json").read_text())[0]["model_specs"][0][
-        "model_src"
-    ]["huggingface"]
+    remote, local = json.loads((output / "models/test.json").read_text())[0][
+        "model_specs"
+    ]
+    source = remote["model_src"]["huggingface"]
+    assert local == local_spec
     assert set(source["model_metadata_by_quantization"]) == {"4bit"}
     assert len(calls) == 2
     report = json.loads((output / "coverage.json").read_text())

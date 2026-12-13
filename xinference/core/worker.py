@@ -4958,6 +4958,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             typed = []
             try:
                 for version in versions:
+                    if version.get("model_format") == "strata":
+                        # Strata owns these local artifacts outside the Xinference cache.
+                        continue
                     if (
                         is_batch
                         and model_type in (None, "image")
@@ -6738,6 +6741,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     # Use v4 structure: .xinference/virtualenv/v4/model_name/model_engine/python_version
                     python_version = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
                     engine_name = (model_engine or "default").lower()
+                    if model_type == "LLM" and engine_name == "strata":
+                        enable_virtual_env = False
                     virtual_env_path = os.path.join(
                         XINFERENCE_VIRTUAL_ENV_DIR,
                         "v4",

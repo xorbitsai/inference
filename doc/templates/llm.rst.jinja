@@ -39,6 +39,22 @@ On Apple Silicon, Xinference installs ``mlx-vlm>=0.8.3`` in the model virtual
 environment for text and image inputs with the ``oQ4e`` checkpoint. Set
 ``XINFERENCE_MODEL_SRC=modelscope`` on the worker to download the checkpoint.
 
+Strata
+^^^^^^
+
+Prepare the ``UD-Q4_K_XL`` GGUF or ``Compact`` package with Strata on the worker.
+Stop the Strata instance used for preparation before launching the model in Xinference.
+Before starting Xinference, set ``XINFERENCE_STRATA_PROFILE_DIR`` to the absolute directory
+containing the generated run config. The built-in model name
+``qwen4-35b-a3b`` can then be launched directly with the Strata engine.
+
+Set the run config's ``model_name`` to ``qwen4-35b-a3b-ud-q4_k_xl`` or
+``qwen4-35b-a3b-compact`` to match the installed variant.
+
+The run config controls the context window and image input. On Apple Silicon,
+Strata prepares a GGUF representation of the dense weights for the ``Compact``
+package.
+
 {% endif %}
 Specifications
 ^^^^^^^^^^^^^^
@@ -55,6 +71,14 @@ Model Spec {{ loop.index }} ({{ spec.model_format }}, {{ spec.model_size_in_bill
 {%- else -%}
 - **Engines**: {{ spec.engines | join(', ') }}
 {%- endif %}
+{% if spec.model_format == 'strata' -%}
+- **Strata run config:** ``{{ spec.strata_profile }}``
+
+.. code-block:: bash
+
+   xinference launch --model-engine Strata --model-name {{ model_name }} --quantization {{ spec.quantizations[0] }}{% if not loop.last %}
+
+{% endif %}{% else -%}
 - **Model ID:** {{ spec.model_id }}
 - **Model Hubs**:  {% for hub in spec.model_hubs -%}`{{ hub.name }} <{{ hub.url }}>`__{% if not loop.last %}, {% endif %} {%- endfor %}
 
@@ -62,5 +86,5 @@ Execute the following command to launch the model, remember to replace ``${{ '{'
 chosen quantization method from the options listed above::
 
    xinference launch --model-engine ${{ '{' }}engine{{ '}' }} --model-name {{ model_name }} --size-in-billions {{ spec.model_size_in_billions }} --model-format {{ spec.model_format }} --quantization ${{ '{' }}quantization{{ '}' }}{% if model_name == "qwen4-35b-a3b" and spec.model_format == "ggufv2" %} --download_hub modelscope{% endif %}
-
+{% endif %}
 {% endfor %}

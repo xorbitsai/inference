@@ -205,3 +205,51 @@ msgstr "**ID del modello:** ggml-org/Qwen4-35B-A3B-GGUF"
 #: models/builtin/llm/qwen4-35b-a3b.rst:102
 msgid "**Model Hubs**:  `ModelScope <https://modelscope.cn/models/ggml-org/Qwen4-35B-A3B-GGUF>`__"
 msgstr "**Repository del modello**:  `ModelScope <https://modelscope.cn/models/ggml-org/Qwen4-35B-A3B-GGUF>`__"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:43
+msgid "Strata"
+msgstr "Strata"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:45
+msgid "Prepare the ``UD-Q4_K_XL`` GGUF or ``Compact`` package with Strata on the worker. Stop the Strata instance used for preparation before launching the model in Xinference. Before starting Xinference, set ``XINFERENCE_STRATA_PROFILE_DIR`` to the absolute directory containing the generated run config. The built-in model name ``qwen4-35b-a3b`` can then be launched directly with the Strata engine."
+msgstr "Prepara sul worker il GGUF ``UD-Q4_K_XL`` o il pacchetto ``Compact`` con Strata. Arresta l’istanza di Strata usata per la preparazione prima di avviare il modello in Xinference. Prima di avviare Xinference, imposta ``XINFERENCE_STRATA_PROFILE_DIR`` sul percorso assoluto della directory che contiene la configurazione di avvio generata. Potrai quindi avviare direttamente il modello integrato ``qwen4-35b-a3b`` con il motore Strata."
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:51
+msgid "Set the run config's ``model_name`` to ``qwen4-35b-a3b-ud-q4_k_xl`` or ``qwen4-35b-a3b-compact`` to match the installed variant."
+msgstr "Nella configurazione di avvio, imposta ``model_name`` su ``qwen4-35b-a3b-ud-q4_k_xl`` o ``qwen4-35b-a3b-compact`` in base alla variante installata."
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:51
+msgid "The run config controls the context window and image input. On Apple Silicon, Strata prepares a GGUF representation of the dense weights for the ``Compact`` package."
+msgstr "La configurazione di avvio controlla la finestra di contesto e le immagini in ingresso. Su Apple Silicon, Strata prepara una rappresentazione GGUF dei pesi densi del pacchetto ``Compact``."
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:125
+msgid "Model Spec 5 (strata, 35 Billion)"
+msgstr "Specifica del modello 5 (strata, 35 miliardi)"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:127
+msgid "**Model Format:** strata"
+msgstr "**Formato del modello:** strata"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:129
+msgid "**Quantizations:** UD-Q4_K_XL"
+msgstr "**Quantizzazioni:** UD-Q4_K_XL"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:130
+msgid "**Engines**: Strata"
+msgstr "**Motori:** Strata"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:131
+msgid "**Strata run config:** ``strata-qwen4-35b-a3b-ud-q4_k_xl.json``"
+msgstr "**Configurazione di avvio Strata:** ``strata-qwen4-35b-a3b-ud-q4_k_xl.json``"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:140
+msgid "Model Spec 6 (strata, 35 Billion)"
+msgstr "Specifica del modello 6 (strata, 35 miliardi)"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:144
+msgid "**Quantizations:** Compact"
+msgstr "**Quantizzazioni:** Compact"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:146
+msgid "**Strata run config:** ``strata-qwen4-35b-a3b-compact.json``"
+msgstr "**Configurazione di avvio Strata:** ``strata-qwen4-35b-a3b-compact.json``"

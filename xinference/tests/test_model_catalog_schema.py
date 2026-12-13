@@ -222,6 +222,23 @@ def test_gguf_requires_file_template_for_every_hub(tmp_path, kind):
     validate(tmp_path, kind, [record])
 
 
+def test_strata_catalog_requires_a_local_run_config(tmp_path):
+    record = model_record("llm")
+    sources = {"local": {"quantizations": ["Compact"], "strata_profile": "demo.json"}}
+    record["model_specs"].append(
+        {"model_format": "strata", "model_size_in_billions": 35, "model_src": sources}
+    )
+    validate(tmp_path, "llm", [record])
+
+    del sources["local"]["strata_profile"]
+    with pytest.raises(ValueError, match=r"model_src/local:.*strata_profile"):
+        validate(tmp_path, "llm", [record])
+    sources["local"]["strata_profile"] = "demo.json"
+    sources["huggingface"] = record["model_specs"][0]["model_src"]["huggingface"]
+    with pytest.raises(ValueError, match=r"model_src:.*huggingface"):
+        validate(tmp_path, "llm", [record])
+
+
 @pytest.mark.parametrize(
     "field,value",
     [

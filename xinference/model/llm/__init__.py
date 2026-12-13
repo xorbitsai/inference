@@ -79,6 +79,8 @@ def register_builtin_model():
 
 
 def check_format_with_engine(model_format, engine):
+    if model_format == "strata" or engine == "Strata":
+        return model_format == "strata" and engine == "Strata"
     # only llama-cpp-python support and only support ggufv2
     if model_format in ["ggufv2"] and engine not in ["llama.cpp", "vLLM"]:
         return False
@@ -356,6 +358,7 @@ def _install(*, restore_custom: bool = True):
     from .llama_cpp.core import XllamaCppModel
     from .mlx.core import MLXChatModel, MLXModel, MLXVisionModel
     from .sglang.core import SGLANGChatModel, SGLANGModel, SGLANGVisionModel
+    from .strata.core import StrataChatModel
     from .transformers.core import PytorchChatModel, PytorchModel
     from .trt_llm.core import TRTLLMModel
     from .vllm.core import VLLMChatModel, VLLMModel, VLLMMultiModel
@@ -377,6 +380,7 @@ def _install(*, restore_custom: bool = True):
     SUPPORTED_ENGINES["llama.cpp"] = LLAMA_CLASSES
     SUPPORTED_ENGINES["MLX"] = MLX_CLASSES
     SUPPORTED_ENGINES["TRT-LLM"] = TRTLLM_CLASSES
+    SUPPORTED_ENGINES["Strata"] = [StrataChatModel]
 
     # Distribution-specific engines are appended after the built-ins.
     _run_engine_registration_hooks(MODEL_TYPE_LLM, SUPPORTED_ENGINES)

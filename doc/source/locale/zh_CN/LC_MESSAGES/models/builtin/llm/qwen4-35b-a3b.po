@@ -197,3 +197,51 @@ msgstr "**模型 ID:** ggml-org/Qwen4-35B-A3B-GGUF"
 #: models/builtin/llm/qwen4-35b-a3b.rst:102
 msgid "**Model Hubs**:  `ModelScope <https://modelscope.cn/models/ggml-org/Qwen4-35B-A3B-GGUF>`__"
 msgstr "**模型仓库**:  `ModelScope <https://modelscope.cn/models/ggml-org/Qwen4-35B-A3B-GGUF>`__"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:43
+msgid "Strata"
+msgstr "Strata"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:45
+msgid "Prepare the ``UD-Q4_K_XL`` GGUF or ``Compact`` package with Strata on the worker. Stop the Strata instance used for preparation before launching the model in Xinference. Before starting Xinference, set ``XINFERENCE_STRATA_PROFILE_DIR`` to the absolute directory containing the generated run config. The built-in model name ``qwen4-35b-a3b`` can then be launched directly with the Strata engine."
+msgstr "在 worker 上使用 Strata 准备 ``UD-Q4_K_XL`` GGUF 权重或 ``Compact`` 模型包。通过 Xinference 启动模型之前，先停止用于准备权重的 Strata 实例。启动 Xinference 前，将 ``XINFERENCE_STRATA_PROFILE_DIR`` 设置为生成的运行配置文件所在目录的绝对路径。随后可以通过 Strata 引擎直接启动内置模型 ``qwen4-35b-a3b``。"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:51
+msgid "Set the run config's ``model_name`` to ``qwen4-35b-a3b-ud-q4_k_xl`` or ``qwen4-35b-a3b-compact`` to match the installed variant."
+msgstr "根据已安装的权重版本，将运行配置中的 ``model_name`` 设为 ``qwen4-35b-a3b-ud-q4_k_xl`` 或 ``qwen4-35b-a3b-compact``。"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:51
+msgid "The run config controls the context window and image input. On Apple Silicon, Strata prepares a GGUF representation of the dense weights for the ``Compact`` package."
+msgstr "运行配置决定上下文窗口和图像输入能力。在 Apple Silicon 上，Strata 会将 ``Compact`` 模型包的稠密权重转换为 GGUF。"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:125
+msgid "Model Spec 5 (strata, 35 Billion)"
+msgstr "模型规格 5（strata，350 亿）"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:127
+msgid "**Model Format:** strata"
+msgstr "**模型格式:** strata"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:129
+msgid "**Quantizations:** UD-Q4_K_XL"
+msgstr "**量化版本:** UD-Q4_K_XL"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:130
+msgid "**Engines**: Strata"
+msgstr "**引擎:** Strata"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:131
+msgid "**Strata run config:** ``strata-qwen4-35b-a3b-ud-q4_k_xl.json``"
+msgstr "**Strata 运行配置:** ``strata-qwen4-35b-a3b-ud-q4_k_xl.json``"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:140
+msgid "Model Spec 6 (strata, 35 Billion)"
+msgstr "模型规格 6（strata，350 亿）"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:144
+msgid "**Quantizations:** Compact"
+msgstr "**量化版本:** Compact"
+
+#: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:146
+msgid "**Strata run config:** ``strata-qwen4-35b-a3b-compact.json``"
+msgstr "**Strata 运行配置:** ``strata-qwen4-35b-a3b-compact.json``"

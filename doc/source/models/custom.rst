@@ -301,15 +301,16 @@ Define a custom model based on the following templates:
 * model_ability: A list of strings defining the abilities of the model. It could include options like "embed", "generate", and "chat". In this case, the model has the ability to "generate".
 * model_family: A required string representing the family of the model you want to register. This parameter must not conflict with any builtin model names.
 * model_specs: An array of objects defining the specifications of the model. These include:
-   * model_format: A string that defines the model format, like "pytorch" or "ggufv2".
-   * ``quantization_method``: An optional field in ``model_specs`` for an already quantized checkpoint's method; currently only ``compressed-tensors`` is supported. vLLM detects the checkpoint's quantization configuration when loading. Omit this field when quantization is performed at runtime.
-* model_size_in_billions: An integer defining the size of the model in billions of parameters.
-* quantizations: A list of strings defining the available quantizations for the model. For PyTorch models, it could be "4-bit", "8-bit", or "none". For ggufv2 models, the quantizations should correspond to values that work with the ``model_file_name_template``.
-  Some engines also support ``fp4`` / ``fp8`` / ``bnb`` formats (see :ref:`installation` for backend support details).
-   * model_id: A string representing the model ID, possibly referring to an identifier used by Hugging Face. **If model_uri is missing, Xinference will try to download the model from the huggingface repository specified here.**.
-   * model_hub: A string representing where to download the model from, like "Huggingface" or "modelscope"
-   * model_uri: A string representing the URI where the model can be loaded from, such as "file:///path/to/llama-2-7b". **When the model format is ggufv2, model_uri must be the specific file path. When the model format is pytorch, model_uri must be the path to the directory containing the model files.** If model URI is absent, Xinference will try to download the model from Hugging Face with the model ID.
-   * model_revision: A string representing the specific version or commit hash of the model files to use from the repository.
+
+  * model_format: A string that defines the model format, like "pytorch" or "ggufv2".
+  * ``quantization_method``: An optional field in ``model_specs`` for an already quantized checkpoint's method; currently only ``compressed-tensors`` is supported. vLLM detects the checkpoint's quantization configuration when loading. Omit this field when quantization is performed at runtime.
+  * model_size_in_billions: An integer defining the size of the model in billions of parameters.
+  * quantizations: A list of strings defining the available quantizations for the model. For PyTorch models, it could be "4-bit", "8-bit", or "none". For ggufv2 models, the quantizations should correspond to values that work with the ``model_file_name_template``.
+    Some engines also support ``fp4`` / ``fp8`` / ``bnb`` formats (see :ref:`installation` for backend support details).
+  * model_id: A string representing the model ID, possibly referring to an identifier used by Hugging Face. **If model_uri is missing, Xinference will try to download the model from the huggingface repository specified here.**.
+  * model_hub: A string representing where to download the model from, like "Huggingface" or "modelscope"
+  * model_uri: A string representing the URI where the model can be loaded from, such as "file:///path/to/llama-2-7b". **When the model format is ggufv2, model_uri must be the specific file path. When the model format is pytorch, model_uri must be the path to the directory containing the model files.** If model URI is absent, Xinference will try to download the model from Hugging Face with the model ID.
+  * model_revision: A string representing the specific version or commit hash of the model files to use from the repository.
 * chat_template: If ``model_ability`` includes ``chat`` , you must configure this option to generate the correct full prompt during chat. This is a Jinja template string. Usually, you can find it in the ``tokenizer_config.json`` file within the model directory.
 * stop_token_ids: If ``model_ability`` includes ``chat`` , you can configure this option to control when the model stops during chat. This is a list of integers, and you can typically extract the corresponding values from the ``generation_config.json`` or ``tokenizer_config.json`` file in the model directory.
 * stop: If ``model_ability`` includes ``chat`` , you can configure this option to control when the model stops during chat. This is a list of strings, and you can typically extract the corresponding values from the ``generation_config.json`` or ``tokenizer_config.json`` file in the model directory.
@@ -437,3 +438,53 @@ Or via CLI:
 .. code-block:: bash
 
    xinference unregister --model-type <model_type> --model-name custom-llama-2
+
+Run a Strata model
+~~~~~~~~~~~~~~~~~~
+
+Install the `Strata Terminal <https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md>`_
+on the Linux or macOS worker and prepare a model in Strata. Use
+``strata models list --installed --output json`` to find its run config. Before
+starting the worker, put ``strata`` on its ``PATH`` and set
+``XINFERENCE_STRATA_PROFILE_DIR`` to the absolute directory containing the run
+configs. Use a directory managed by the worker operator. A Strata run config
+can specify executable paths and startup commands.
+
+Save the registration below as ``strata-model.json``. Use the filename of the run
+config as ``strata_profile`` and set the size and quantization to match the
+installed model. Keep ``lazy_load`` disabled in the run config to load the model
+when Xinference starts the replica.
+
+.. code-block:: json
+
+   {
+     "version": 2,
+     "model_name": "strata-qwen4",
+     "model_lang": ["en", "zh"],
+     "model_ability": ["chat"],
+     "model_specs": [{
+       "model_format": "strata",
+       "model_size_in_billions": 35,
+       "quantization": "compact",
+       "strata_profile": "strata-qwen4.json"
+     }]
+   }
+
+Register and launch it with the Xinference CLI. On GPU workers, select a GPU
+placement that matches the run config. The Strata run config controls the
+context window and the engine's own batching settings.
+
+.. code-block:: bash
+
+   xinference register --model-type LLM --file strata-model.json --persist
+   xinference launch --model-name strata-qwen4 --model-engine Strata --model-format strata
+
+Use the returned model UID with ``/v1/chat/completions``. Both streaming and
+non-streaming requests are supported. To advertise tool calling or image input,
+add ``tools`` or ``vision`` to the registration when the Strata model and run
+config support the capability.
+
+Xinference starts and stops a Strata server on loopback for each replica.
+Strata manages its model files and KV cache locally. The integration supports
+one worker per replica. Xavier sharing and prefill/decode disaggregation are
+unavailable for Strata.
