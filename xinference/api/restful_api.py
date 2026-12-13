@@ -5738,6 +5738,20 @@ class RESTfulAPI(CancelMixin):
                     # not a server fault.
                     raise HTTPException(status_code=400, detail=str(ve))
                 return Response(content=result, media_type="application/json")
+
+            async def ocr_page(page: Image.Image) -> Response:
+                # An RPC can still be sending the image when the client leaves.
+                # Abort by a per-call ID, independent of reusable caller IDs.
+                call_id = f"ocr-{uuid.uuid4().hex}"
+                page_kwargs = dict(parsed_kwargs, _ocr_call_id=call_id)
+                return await _run_non_streaming_request(
+                    request,
+                    model_ref,
+                    call_id,
+                    "ocr",
+                    model_ref.ocr(image=page, **page_kwargs),
+                )
+
             if is_pdf:
                 pages = parsed_kwargs.pop("pages", None)
                 dpi = parsed_kwargs.pop("dpi", DEFAULT_PDF_OCR_DPI)
@@ -5757,27 +5771,18 @@ class RESTfulAPI(CancelMixin):
                             break
                         page_number, page_image = item
                         try:
-                            result = await model_ref.ocr(
-                                image=page_image,
-                                **parsed_kwargs,
-                            )
+                            response = await ocr_page(page_image)
                         finally:
                             page_image.close()
-                        page_results.append((page_number, json.loads(result)))
+                        if response.status_code != 200:
+                            return response
+                        page_results.append((page_number, json.loads(response.body)))
                 finally:
                     page_iter.close()
                 body = merge_ocr_page_results(page_results)
                 return Response(content=body, media_type="application/json")
-            im = Image.open(image.file)
-            result = await model_ref.ocr(
-                image=im,
-                **parsed_kwargs,
-            )
-            # ModelActor.ocr always serializes the model's return value to
-            # JSON bytes (_call_wrapper_json), and both REST clients parse
-            # the body with response.json() — declaring text/plain here
-            # breaks aiohttp's content-type check on the async client.
-            return Response(content=result, media_type="application/json")
+            with Image.open(image.file) as im:
+                return await ocr_page(im)
         except asyncio.CancelledError:
             err_str = f"The request has been cancelled: {request_id}"
             logger.error(err_str)

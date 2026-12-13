@@ -2917,7 +2917,17 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         **kwargs,
     ):
         self._require_ready()
+        # A disconnect targets this call, even when the public request ID
+        # is absent or shared by all pages of a document.
+        self._add_running_task(kwargs.pop("_ocr_call_id", None))
+        if hasattr(self._model, "async_ocr"):
+            kwargs["_cancel_async_on_abort"] = True
+            return await self._call_wrapper_json(
+                self._model.async_ocr, image, *args, **kwargs
+            )
         if hasattr(self._model, "ocr"):
+            # Synchronous adapters still own the image and model until they exit.
+            kwargs["_wait_for_sync_on_cancel"] = True
             return await self._call_wrapper_json(
                 self._model.ocr,
                 image,
