@@ -225,7 +225,7 @@ def test_shutdown_cancels_inflight_batch_lookup(connector_module, connector_conf
         # Run the batch window and let the flush task enter the tracker call.
         connector._call(asyncio.sleep(0))
         connector._call(asyncio.sleep(0.01))
-        assert connector._lookup_batch_task is not None
+        assert connector._lookup_batch_tasks
         connector.shutdown()
         connector._call(asyncio.sleep(0))
         assert getattr(connector, "_lookup_batch_task", None) is None
@@ -280,6 +280,59 @@ def test_resumable_request_keeps_synchronous_lookup(connector_module, connector_
 def test_malformed_remote_payload_raises(connector_module):
     with pytest.raises(ValueError, match="payload"):
         connector_module.XavierConnector._remote_by_placeholder({1: ([101], [0])})
+
+
+def test_lookup_during_inflight_batch_starts_a_new_flush(
+    connector_module, connector_config, monkeypatch
+):
+    monkeypatch.setattr(connector_module, "_LOOKUP_BATCH_WINDOW", 0.0)
+    connector = _connector(connector_module, connector_config, async_queue=True)
+    gate = asyncio.Event()
+    calls = []
+
+    async def compact_many(engine, queries, exclude_rank=None):
+        calls.append(len(queries))
+        if len(calls) == 1:
+            await gate.wait()
+        return [{} for _ in queries]
+
+    tracker = SimpleNamespace(
+        get_snapshot_directory=AsyncMock(return_value=None),
+        query_blocks_compact_many=AsyncMock(side_effect=compact_many),
+        query_blocks_compact=AsyncMock(return_value={}),
+        query_blocks=AsyncMock(return_value={}),
+    )
+    _wire(connector, tracker)
+    first = _request("inflight-first")
+    second = _request("inflight-second")
+    try:
+        assert connector.get_num_new_matched_tokens(first, 0) == (None, False)
+        for _ in range(50):
+            if calls:
+                break
+            connector._call(asyncio.sleep(0.001))
+        assert calls == [1]
+        # The first RPC is in flight, but its window is already detached.
+        assert getattr(connector, "_lookup_batch_task", None) is None
+
+        assert connector.get_num_new_matched_tokens(second, 0) == (None, False)
+        for _ in range(50):
+            if len(calls) >= 2:
+                break
+            connector._call(asyncio.sleep(0.001))
+        assert len(calls) == 2, "a lookup in a new window must flush its own RPC"
+
+        gate.set()
+        pending = [
+            lookup.task for lookup in connector._pending_prefetch_lookups.values()
+        ]
+        if pending:
+            connector._call(asyncio.gather(*pending, return_exceptions=True))
+        assert connector.get_num_new_matched_tokens(first, 0) == (0, False)
+        assert connector.get_num_new_matched_tokens(second, 0) == (0, False)
+    finally:
+        gate.set()
+        connector.shutdown()
 
 
 def test_compact_tracker_protocol_matches_legacy_tracker(connector_module):

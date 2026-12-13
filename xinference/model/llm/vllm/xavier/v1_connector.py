@@ -2869,6 +2869,12 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             self._cancel_pending_batch_lookups()
             raise
         pending = self.__dict__.pop("_lookup_batch_queue", [])
+        # Detach this window before awaiting the tracker. A lookup that arrives
+        # while this RPC is in flight must be able to start a new flush for the
+        # fresh queue; the in-flight task stays in _lookup_batch_tasks for
+        # shutdown tracking, but must no longer block new windows.
+        if self.__dict__.get("_lookup_batch_task") is asyncio.current_task():
+            self.__dict__["_lookup_batch_task"] = None
         # Futures whose waiting task already gave up do not need an RPC.
         pending = [entry for entry in pending if not entry[3].cancelled()]
         if not pending:
