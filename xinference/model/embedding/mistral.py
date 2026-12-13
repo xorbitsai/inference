@@ -29,7 +29,7 @@ from urllib3.exceptions import HTTPError
 
 from ...core.exceptions import InvalidModelRequestError
 from ..llm.media import load_media_bytes, media_workspace
-from .core import _get_sentence_batch_ranges
+from .core import _get_sentence_batch_ranges, _is_token_array
 from .multimodal import EmbeddingInput, normalize_embedding_messages
 
 MODEL_NAME = "Mistral-Multimodal-Embed-1B"
@@ -139,6 +139,20 @@ def parse_sample(sample: Any, max_length: Optional[int] = None) -> Sample:
             f"{MODEL_NAME} requires a non-empty {modality} source."
         )
     return Sample(modality, value)
+
+
+def truncate_value(value: Any, n_tokens: int, decode: Callable[[Any], Any]) -> Any:
+    """Keep the native text budget even when the input uses OpenAI token IDs."""
+    if isinstance(value, list):
+        items = [value] if _is_token_array(value) else value
+        # Decode only the cl100k_base prefix checked by validate_input. Its
+        # length can differ from the Mistral token count including BOS and EOS.
+        value = decode(
+            [item[:n_tokens] if _is_token_array(item) else item for item in items]
+        )
+        if isinstance(value, list):
+            return [parse_sample(item, n_tokens) for item in value]
+    return parse_sample(value, n_tokens)
 
 
 def _load_image(source: str) -> Any:
@@ -255,9 +269,16 @@ def encode_batches(
                 # BOS and EOS are inserted by the official tokenizer. The
                 # model pools at EOS, so never slice off the final token.
                 if limit is not None:
-                    if limit <= 2:
+                    if limit == 1:
+                        raise InvalidModelRequestError(
+                            f"{MODEL_NAME} requires a positive truncate_prompt_tokens "
+                            "budget of at least 2 to fit BOS and EOS."
+                        )
+                    # Zero explicitly requests empty text. A budget of two
+                    # leaves room only for the special tokens.
+                    if limit in (0, 2):
                         values = [""] * len(values)
-                    options = {"truncation": True, "max_length": max(2, limit)}
+                    options = {"truncation": True, "max_length": limit or 2}
                 try:
                     tokens = tokenizer(
                         values, padding=True, return_tensors="pt", **options

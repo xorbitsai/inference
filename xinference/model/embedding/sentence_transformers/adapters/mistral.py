@@ -81,15 +81,18 @@ class MistralAdapter(SentenceTransformerAdapter):
             trust_remote_code=allow_trust_remote_code(engine.model_family),
             model_kwargs={"dtype": dtype},
         )
-        engine._tokenizer = engine._model[0].processor.tokenizer
-        engine._tokenizer.padding_side = "right"
+        tokenizer = getattr(engine._model[0].processor, "tokenizer", None)
+        if tokenizer is None:
+            raise ValueError(f"{mistral.MODEL_NAME} requires a processor tokenizer.")
+        tokenizer.padding_side = "right"
+        engine._tokenizer = tokenizer
 
     def truncate_value(
         self, value: Any, n_tokens: int, fallback: Callable[[Any, int], Any]
     ) -> Any:
-        if isinstance(value, (str, dict)):
-            return mistral.parse_sample(value, n_tokens)
-        return fallback(value, n_tokens)
+        return mistral.truncate_value(
+            value, n_tokens, self.engine._fix_langchain_openai_inputs
+        )
 
     def prepare_batch_inputs(self, sentences: List[Any], **kwargs: Any) -> List[Any]:
         return mistral.prepare_batch_inputs(sentences, kwargs)

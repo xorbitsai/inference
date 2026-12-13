@@ -89,9 +89,9 @@ class MistralEmbeddingModel(EmbeddingModel, BatchMixin):
         return mistral.prepare_batch_inputs(sentences, kwargs)
 
     def _truncate_value(self, value: Any, n_tokens: int) -> Any:
-        if isinstance(value, (str, dict)):
-            return mistral.parse_sample(value, n_tokens)
-        return super()._truncate_value(value, n_tokens)
+        return mistral.truncate_value(
+            value, n_tokens, self._fix_langchain_openai_inputs
+        )
 
     def _encode_batch(
         self, modality: str, values: List[Any], options: Dict[str, Any], tokens: Any

@@ -220,7 +220,7 @@ def test_native_modalities_and_restored_order(model, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "limit,expected", [(None, 302), (-1, 302), (0, 2), (1, 2), (2, 2), (6, 6)]
+    "limit,expected", [(None, 302), (-1, 302), (0, 2), (2, 2), (6, 6)]
 )
 def test_truncation_preserves_eos_and_padding(model, limit, expected):
     result = model._create_embedding_with_truncation(
@@ -229,6 +229,50 @@ def test_truncation_preserves_eos_and_padding(model, limit, expected):
     )
     assert _indices(result) == [min(expected, 3), expected]
     assert result["usage"]["total_tokens"] == expected + min(expected, 3)
+
+
+@pytest.fixture
+def openai_tokens(monkeypatch):
+    # cl100k_base encodes "Hello world" as two IDs, unlike the model tokenizer.
+    decoder = Mock()
+    decoder.decode_single_token_bytes.side_effect = {
+        9906: b"Hello",
+        1917: b" world",
+    }.__getitem__
+    monkeypatch.setitem(
+        sys.modules, "tiktoken", SimpleNamespace(get_encoding=lambda name: decoder)
+    )
+    return [9906, 1917]
+
+
+@pytest.mark.parametrize("limit,expected", [(0, 2), (2, 2), (3, 3), (6, 6)])
+def test_token_arrays_keep_native_truncation_budget(
+    model, openai_tokens, limit, expected
+):
+    # An invalid ID outside the selected prefix must never reach the decoder.
+    ids = openai_tokens + [151000] if limit == 2 else openai_tokens
+    result = model._create_embedding_with_truncation(
+        [ids, "Hello world", []], truncate_prompt_tokens=limit
+    )
+    assert _indices(result) == [expected, expected, 2]
+    assert result.token_counts == [expected, expected, 2]
+    assert result["usage"]["total_tokens"] == expected * 2 + 2
+
+
+def test_budget_must_fit_bos_and_eos(model, openai_tokens):
+    for text in ("Hello world", {"text": "Hello world"}, [openai_tokens], [[]]):
+        with pytest.raises(InvalidModelRequestError, match="truncate_prompt_tokens"):
+            model._create_embedding_with_truncation(text, truncate_prompt_tokens=1)
+
+
+def test_st_requires_processor_tokenizer(tmp_path):
+    engine = SentenceTransformerEmbeddingModel(
+        "uid", str(tmp_path), match_embedding(NAME), device="cpu"
+    )
+    constructor = MagicMock()
+    constructor.return_value[0].processor.tokenizer = None
+    with pytest.raises(ValueError, match="tokenizer"):
+        engine._adapter.load(constructor)
 
 
 @pytest.mark.parametrize(

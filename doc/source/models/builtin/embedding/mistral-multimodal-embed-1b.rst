@@ -55,5 +55,6 @@ encoder processes 16 evenly spaced frames in chronological order at 224 px.
 You can also pass an image as a base64 data URL.
 
 The model has no fixed text limit. By default, Xinference keeps the entire
-text. Set ``truncate_prompt_tokens`` to a positive token budget or use ``-1``
-for the Xinference budget of 32768 tokens.
+text. A positive ``truncate_prompt_tokens`` value must be at least ``2`` to
+include both BOS and EOS. Xinference rejects ``1``. Use ``0`` for empty text
+or ``-1`` for the Xinference budget of 32768 tokens.
