@@ -339,10 +339,12 @@
         "model_specs": {
           "type": "array",
           "items": {
-            "oneOf": [
-              { "$ref": "#/$defs/spec" },
-              { "$ref": "#/$defs/strataSpec" }
-            ]
+            "if": {
+              "properties": { "model_format": { "const": "strata" } },
+              "required": ["model_format"]
+            },
+            "then": { "$ref": "#/$defs/strataSpec" },
+            "else": { "$ref": "#/$defs/spec" }
           },
           "minItems": 1
         }
