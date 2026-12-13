@@ -434,17 +434,35 @@ it('shows no recommendation and reasons without changing the form', async () => 
   assert.doesNotMatch(document.body.textContent!, /Not enough memory/);
 });
 
-it('shows the Strata setup option without changing the launch form', async () => {
+it('applies the Strata launch config on the first recommendation before setup', async () => {
+  const strata = { model_format: 'strata', model_size_in_billions: 35, quantizations: ['Compact'] };
+  const available = {
+    Transformers: [{ ...engines.Transformers[0], model_size_in_billions: 35 }],
+    Strata: [strata],
+  };
+  request.get = (async (url: string) =>
+    url.startsWith('/v1/engines/') ? available : []) as typeof request.get;
+  await render({ ...model, model_name: 'qwen4-35b-a3b' });
+  await act(async () => {
+    form.setFieldsValue({ model_engine: 'Transformers', model_size_in_billions: 35 });
+  });
+  const config = {
+    ...recommended.config!,
+    model_engine: 'Strata',
+    model_format: 'strata',
+    model_size_in_billions: 35,
+    quantization: 'Compact',
+  };
   await start();
   await finish({
-    status: 'no_recommendation',
-    config: null,
-    reasons: [],
-    warnings: [{ code: 'strata_setup_required', message: 'Raw Strata setup detail' }],
+    ...recommended,
+    config,
+    warnings: [{ code: 'strata_prepare_on_launch', message: 'Raw Strata setup detail' }],
   });
-  assert.equal(form.getFieldValue('model_engine'), 'Transformers');
-  assert.match(document.body.textContent!, /Strata is another option/);
-  assert.match(document.body.textContent!, /XINFERENCE_STRATA_PROFILE_DIR/);
+  assert.equal(posts.filter(({ url }) => url === '/v1/models/recommend').length, 1);
+  const payload = transformFormToFetch(form.getFieldsValue());
+  for (const [key, value] of Object.entries(config)) assert.equal(payload[key], value, key);
+  assert.match(document.body.textContent!, /Strata will prepare the model at launch/);
   assert.doesNotMatch(document.body.textContent!, /Raw Strata setup detail/);
 });
 

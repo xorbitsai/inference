@@ -583,8 +583,7 @@ const zh = {
     enableWeightCacheTip:
       '默认自动：模型环境和配置支持时保留 GPU 权重，否则正常启动。需要 vLLM 0.31.0+ 或 SGLang 0.5.21+、Linux GPU，每个副本位于一个 Worker。选择开启会强制检查条件，选择关闭则不启用。',
     recommendSetup: '可能需要准备运行环境。',
-    recommendStrataSetup:
-      '也可以考虑 Strata。请先在兼容的 Worker 上用 Strata 准备此模型，并设置 XINFERENCE_STRATA_PROFILE_DIR。',
+    recommendStrataSetup: '启动时，Strata 会在所选 Worker 上准备模型并下载缺失的文件。',
     recommendMemory: '尚未验证可用内存。',
     recommendConfiguration: '推荐配置',
     recommendUnavailable: '自定义引擎参数、自定义模型路径、多 Worker 或副本部署配置暂不支持推荐。',

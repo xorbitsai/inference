@@ -4832,7 +4832,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
         memory_estimates, engine_memory_estimates = {}, {}
         model_context_lengths = {}
         strata_placements = {}
-        strata_setup_specs = set()
+        strata_specs = {}
         options = dict(memory_options or {})
         requested_context = options.pop("context_length", None)
         device = get_available_device()
@@ -4852,23 +4852,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                         continue
                     key = spec_key(param, quant)
                     if param["model_format"] == "strata":
-                        from ..model.llm.strata.core import (
-                            get_strata_recommendation_placement,
-                        )
-
-                        gpu_mask = get_available_device_env_name()
-                        placement = get_strata_recommendation_placement(
-                            matched, device, gpu_mask
-                        )
-                        if placement is not None:
-                            launch_specs.add(key)
-                            strata_placements[key] = placement
-                        elif matched.is_builtin and (
-                            device == "mps"
-                            or gpu_mask
-                            in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES")
-                        ):
-                            strata_setup_specs.add(key)
+                        strata_specs[key] = matched
                         continue
                     launch_specs.add(key)
                     model_max = getattr(matched, "context_length", None)
@@ -4917,6 +4901,16 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     # Do not instantiate CacheManager: its constructor mkdirs.
                     if os.path.exists(path):
                         cached_specs.add(key)
+        if strata_specs:
+            from ..model.llm.strata.core import get_strata_recommendation_placements
+
+            strata_placements = await asyncio.to_thread(
+                get_strata_recommendation_placements,
+                strata_specs,
+                device,
+                get_available_device_env_name(),
+            )
+            launch_specs.update(strata_placements)
         return {
             "model_exists": True,
             "platform": platform.system(),
@@ -4927,7 +4921,6 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             "installed_engines": installed or {},
             "model_context_lengths": model_context_lengths,
             "strata_placements": strata_placements,
-            "strata_setup_specs": strata_setup_specs,
             "engines": engines or {},
             "launch_specs": launch_specs,
             "cached_specs": cached_specs,
@@ -6147,6 +6140,9 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 **model_kwargs,
                 "_xinference_llm_selection": llm_selection(),
             }
+            if (model_engine or "").lower() == "strata":
+                # Preparation runs here, before the allocated replica process exists.
+                model_kwargs["_xinference_model_env"] = model_env
         upload_progress_task: Optional[asyncio.Task] = None
         succeeded_event = threading.Event()
         downloader = CancellableDownloader(cancelled_event=download_info.cancel_event)

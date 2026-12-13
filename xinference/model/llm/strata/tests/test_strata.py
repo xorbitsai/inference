@@ -16,9 +16,14 @@ import json
 import os
 import select
 import shlex
+import signal
 import subprocess
 import sys
+import threading
+from contextlib import nullcontext
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 
 import aiohttp
 import pytest
@@ -28,9 +33,11 @@ from .....client import Client
 from .....core.exceptions import RequestQueueFullError
 from .....core.supervisor import SupervisorActor
 from .....core.utils import build_replica_model_uid
+from .....core.worker import WorkerActor
+from ....utils import CancellableDownloader
 from ...cache_manager import LLMCacheManager
 from ...core import create_llm_model_instance
-from ...llm_family import CustomLLMFamilyV2
+from ...llm_family import CustomLLMFamilyV2, match_llm
 from .. import core as strata_core
 from ..core import StrataChatModel, _check_profile_devices, resolve_strata_profile
 
@@ -178,6 +185,160 @@ def test_profile_resolution_rejects_symlink_outside_worker_directory(
     link.symlink_to(sys.executable)
     with pytest.raises(ValueError, match="not found"):
         resolve_strata_profile(link.name)
+
+
+@pytest.mark.parametrize(
+    "backend,mask,quant",
+    [
+        ("cuda", "CUDA_VISIBLE_DEVICES", "Compact"),
+        ("hip", "HIP_VISIBLE_DEVICES", "UD-Q4_K_XL"),
+        ("metal", None, "UD-Q4_K_XL"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_strata_prepares_once_at_launch(
+    strata_environment, monkeypatch, backend, mask, quant
+):
+    profile, record = strata_environment
+    monkeypatch.delenv("XINFERENCE_STRATA_PROFILE_DIR")
+    monkeypatch.setattr(
+        strata_core, "sys", SimpleNamespace(platform="linux" if mask else "darwin")
+    )
+    monkeypatch.setattr(
+        "xinference.device_utils.get_available_device",
+        lambda: "cuda" if mask else "mps",
+    )
+    monkeypatch.setattr(
+        "xinference.device_utils.get_available_device_env_name", lambda: mask
+    )
+    if mask:
+        monkeypatch.setenv(mask, "0,1,2")
+    root = profile.parent / "native"
+    model = "qwen4-35b-a3b"
+    family = match_llm(model, "strata", 35, quant)
+    filename = family.model_specs[0].strata_profile
+    script = profile.parent / "server.py"
+    script.write_text(
+        f"""
+import json, os, sys
+from pathlib import Path
+root = Path({str(root)!r})
+args = sys.argv[1:]
+if args == ["models", "list", "--installed", "--output", "json"]:
+    print(json.dumps({{"ok": True, "install_dir": str(root)}}))
+    sys.exit(0)
+assert args[:3] == ["install", "--", "--yes"]
+assert "--no-start" in args
+assert args[args.index("--family") + 1] == {model!r}
+assert args[args.index("--model") + 1] == {quant!r}
+mask = {mask!r}
+if mask:
+    assert args[-4:] == ["--backend", {backend!r}, "--gpu", "2"]
+    assert os.environ[mask] == "2"
+with open({str(record)!r}, "x") as f:
+    f.write("installed")
+(root / {filename!r}).write_text(json.dumps({{"model_name": "{model}-{quant.lower()}", "backend": "{backend}"}}))
+"""
+    )
+    device = "cuda" if mask else "mps"
+    placements = strata_core.get_strata_recommendation_placements
+    assert placements({(): family}, device, mask)[()]["prepare"]
+    assert not root.exists()
+    worker = SimpleNamespace(
+        _upload_download_progress=Mock(), update_cache_status=AsyncMock()
+    )
+    for _ in range(2):
+        instance, _ = await WorkerActor._download_model_files(
+            worker,
+            operation_uid="strata-test-uid",
+            request_id="test",
+            download_info=SimpleNamespace(cancel_event=threading.Event()),
+            progressor=nullcontext(),
+            model_type="LLM",
+            model_name=model,
+            model_engine="Strata",
+            model_format="strata",
+            model_size_in_billions=35,
+            quantization=quant,
+            peft_model_config=None,
+            download_hub=None,
+            model_path=None,
+            model_kwargs={
+                "enable_virtual_env": True,
+                "_xinference_model_env": {"CUDA_VISIBLE_DEVICES": "0"},
+            },
+            completion_stage="loading",
+            model_env={mask: "2"} if mask else {},
+        )
+        assert instance.model_path == str(root / filename)
+        assert "vision" not in instance.model_family.model_ability
+    assert record.read_text() == "installed"
+    assert not placements({(): family}, device, mask)[()].get("prepare")
+
+
+def test_strata_never_prepares_custom_or_operator_profiles(
+    strata_environment, monkeypatch
+):
+    builtin = match_llm("qwen4-35b-a3b", "strata", 35, "Compact")
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("unexpected Strata command")
+
+    monkeypatch.setattr(strata_core.subprocess, "run", unexpected)
+    with pytest.raises(ValueError, match="not found"):
+        strata_core.prepare_strata_profile(builtin)
+    monkeypatch.delenv("XINFERENCE_STRATA_PROFILE_DIR")
+    custom = CustomLLMFamilyV2.parse_obj(_REGISTRATION)
+    with pytest.raises(ValueError, match="XINFERENCE_STRATA_PROFILE_DIR"):
+        strata_core.prepare_strata_profile(custom)
+
+
+def test_strata_cold_start_fails_closed(strata_environment, monkeypatch):
+    profile, _ = strata_environment
+    family = match_llm("qwen4-35b-a3b", "strata", 35, "Compact")
+    monkeypatch.delenv("XINFERENCE_STRATA_PROFILE_DIR")
+    monkeypatch.setattr(strata_core, "_profile_directory", lambda *_: profile.parent)
+    monkeypatch.setattr(strata_core, "_prepare_backend", lambda *_: "cuda")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "-1")
+    with pytest.raises(ValueError, match="one allocated GPU"):
+        strata_core.prepare_strata_profile(family)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+    (profile.parent / "server.py").write_text("raise SystemExit(9)")
+    with pytest.raises(RuntimeError, match="Strata setup failed.*exit code 9"):
+        strata_core.prepare_strata_profile(family)
+    path = profile.with_name(family.model_specs[0].strata_profile)
+    path.write_text("invalid")
+    assert not strata_core.get_strata_recommendation_placements(
+        {(): family}, "cuda", "CUDA_VISIBLE_DEVICES"
+    )
+    assert path.read_text() == "invalid"
+    monkeypatch.setattr(strata_core.shutil, "which", lambda _: None)
+    path.unlink()
+    assert not strata_core.get_strata_recommendation_placements(
+        {(): family}, "cuda", "CUDA_VISIBLE_DEVICES"
+    )
+
+
+def test_strata_cancel_stops_the_installer(tmp_path, monkeypatch):
+    processes = []
+    popen = subprocess.Popen
+    with CancellableDownloader(cancel_error_cls=RuntimeError) as downloader:
+
+        def start(*args, **kwargs):
+            process = popen(*args, **kwargs)
+            processes.append(process)
+            downloader.cancel()
+            return process
+
+        monkeypatch.setattr(strata_core.subprocess, "Popen", start)
+        with pytest.raises(RuntimeError, match="Download cancelled"):
+            strata_core._install_strata_build(
+                tmp_path,
+                "unused.json",
+                [sys.executable, "-c", "import time; time.sleep(10)"],
+                os.environ.copy(),
+            )
+    assert processes[0].returncode == -signal.SIGKILL
 
 
 def test_strata_respects_worker_gpu_allocation(monkeypatch):

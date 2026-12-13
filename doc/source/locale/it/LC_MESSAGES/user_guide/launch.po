@@ -1010,9 +1010,9 @@ msgid ""
 msgstr ""
 
 #: ../../source/user_guide/launch.rst:127
-msgid "Strata candidates require the Strata command and a matching run config on the selected worker. The run config supplies context length and batching. Memory fit remains unverified."
-msgstr "I candidati Strata richiedono il comando Strata e una configurazione di avvio corrispondente sul worker selezionato. La configurazione di avvio determina la lunghezza del contesto e l'elaborazione in batch. La disponibilità di memoria rimane da verificare."
+msgid "With Strata Terminal on the worker’s ``PATH``, Recommend can select the built-in Qwen4 model before a run config exists. Launch prepares the selected build and downloads missing files on the worker. Memory fit remains unverified."
+msgstr "Se Strata Terminal si trova nel ``PATH`` del worker, Recommend può scegliere Strata per il modello Qwen4 integrato anche in assenza di una configurazione di esecuzione. All’avvio, il worker prepara la variante selezionata e scarica i file mancanti. La disponibilità di memoria sufficiente resta da verificare."
 
 #: ../../source/user_guide/launch.rst:131
-msgid "When memory-fit estimates yield no suitable configuration, Recommend can suggest preparing the model with Strata on a compatible worker. After preparing it, set ``XINFERENCE_STRATA_PROFILE_DIR`` on that worker and run Recommend again."
-msgstr "Se le stime della memoria non individuano una configurazione adeguata, la funzione di raccomandazione può suggerire di preparare il modello con Strata su un worker compatibile. Dopo la preparazione, imposta ``XINFERENCE_STRATA_PROFILE_DIR`` su quel worker ed esegui di nuovo la raccomandazione."
+msgid "Automatic setup supports text on Metal or a single CUDA or HIP GPU with MTP off. Strata reuses existing run configs. Custom models and workers with ``XINFERENCE_STRATA_PROFILE_DIR`` set require a matching config in that directory."
+msgstr "La configurazione automatica supporta il testo su Metal o su una sola GPU CUDA o HIP con MTP disattivato. Strata riutilizza le configurazioni esistenti. I modelli personalizzati e i worker con ``XINFERENCE_STRATA_PROFILE_DIR`` impostata richiedono una configurazione corrispondente in quella directory."

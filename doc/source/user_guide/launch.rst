@@ -124,13 +124,14 @@ Recommendation configs expose ``context_length`` as the total per-request budget
 including encoded image tokens. llama.cpp also returns ``n_parallel`` to match the
 estimated concurrency; the launch layer maps the unified budget to each engine.
 
-Strata candidates require the Strata command and a matching run config on the
-selected worker. The run config supplies context length and batching.
-Memory fit remains unverified.
+With Strata Terminal on the worker’s ``PATH``, Recommend can select the built-in
+Qwen4 model before a run config exists. Launch prepares the selected build and
+downloads missing files on the worker. Memory fit remains unverified.
 
-When memory-fit estimates yield no suitable configuration, Recommend can suggest
-preparing the model with Strata on a compatible worker. After preparing it, set
-``XINFERENCE_STRATA_PROFILE_DIR`` on that worker and run Recommend again.
+Automatic setup supports text on Metal or a single CUDA or HIP GPU with MTP off.
+Strata reuses existing run configs. Custom models and workers with
+``XINFERENCE_STRATA_PROFILE_DIR`` set require a matching config in that
+directory.
 
 .. code-block:: bash
 

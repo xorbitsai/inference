@@ -610,7 +610,7 @@ const en = {
       'Auto enables weight retention when the model environment and configuration support it; otherwise the model starts normally. Requires vLLM 0.31.0+ or SGLang 0.5.21+ and Linux GPU, with each replica on one worker. Enable explicitly to require it, or disable to opt out.',
     recommendSetup: 'Environment setup may be required.',
     recommendStrataSetup:
-      'Strata is another option. Prepare this model with Strata on a compatible worker and set XINFERENCE_STRATA_PROFILE_DIR before launch.',
+      'Strata will prepare the model at launch and download any missing files on the selected worker.',
     recommendMemory: 'Available memory has not been verified.',
     recommendConfiguration: 'Recommend configuration',
     recommendUnavailable:

@@ -268,6 +268,12 @@ def _strata_placement_fits(
         # The profile owns the image reader and batch slots. Discovery does not
         # start Strata to check the effective settings for either workload.
         return False
+    if placement.get("prepare"):
+        return (
+            len(indices) == 1
+            if indices is not None
+            else constraints.n_gpu in ("auto", 1)
+        )
     pinned, mask = placement.get("gpu_indices", set()), placement.get("gpu_mask")
     if not pinned and mask is None:
         return True
@@ -291,7 +297,6 @@ def select_recommendation(
 
     constraints = request.constraints
     candidates = []
-    strata_setup_workers = set()
     warnings = list(warnings)
     for worker in workers:
         indices = constraints.gpu_idx
@@ -386,14 +391,6 @@ def select_recommendation(
                         continue
                     key = spec_key(param, quant)
                     if key not in worker["launch_specs"]:
-                        if (
-                            is_strata
-                            and device == worker["device"]
-                            and not constraints.vision_tokens
-                            and constraints.concurrency == 1
-                            and key in worker.get("strata_setup_specs", ())
-                        ):
-                            strata_setup_workers.add(worker["worker_ip"])
                         continue
                     if is_strata and not _strata_placement_fits(
                         worker.get("strata_placements", {}).get(key),
@@ -450,6 +447,8 @@ def select_recommendation(
                         -size if verified else size,
                         not installed,
                         erank,
+                        is_strata
+                        and worker["strata_placements"][key].get("prepare", False),
                         qrank,
                         not cached,
                         engine,
@@ -470,17 +469,6 @@ def select_recommendation(
                             budget,
                         )
                     )
-    if strata_setup_workers and not any(
-        engine.lower() == "strata" or estimate is not None
-        for _, _, _, engine, _, _, _, estimate, _ in candidates
-    ):
-        worker_list = ", ".join(sorted(strata_setup_workers))
-        warnings.append(
-            message(
-                "strata_setup_required",
-                f"Strata is a setup option on {worker_list}. Prepare this model with Strata and configure its run profile on the worker. Memory fit is unverified.",
-            )
-        )
     warnings.append(
         message(
             "memory_not_verified",
@@ -584,6 +572,15 @@ def select_recommendation(
             message(
                 "exact_spec_cached",
                 "The exact launch spec is cached on the selected worker.",
+            )
+        )
+    if engine.lower() == "strata" and worker["strata_placements"][
+        spec_key(param, quant)
+    ].get("prepare"):
+        warnings.append(
+            message(
+                "strata_prepare_on_launch",
+                "The worker will prepare this model with Strata at launch. Missing files will be downloaded then.",
             )
         )
     if worker["enable_virtual_env"] and engine.lower() != "strata":

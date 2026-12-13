@@ -909,9 +909,9 @@ msgid ""
 msgstr ""
 
 #: ../../source/user_guide/launch.rst:127
-msgid "Strata candidates require the Strata command and a matching run config on the selected worker. The run config supplies context length and batching. Memory fit remains unverified."
-msgstr "要将 Strata 纳入推荐候选，所选 worker 上必须安装 Strata 命令并提供匹配的运行配置。上下文长度和批处理由该配置决定。显存和内存是否足够仍需验证。"
+msgid "With Strata Terminal on the worker’s ``PATH``, Recommend can select the built-in Qwen4 model before a run config exists. Launch prepares the selected build and downloads missing files on the worker. Memory fit remains unverified."
+msgstr "只要 Worker 的 ``PATH`` 中有 Strata Terminal，即使还没有运行配置，推荐功能也可以为内置 Qwen4 模型选择 Strata。启动时，Worker 会准备选定的版本并下载缺失的文件。推荐结果不保证内存或显存充足。"
 
 #: ../../source/user_guide/launch.rst:131
-msgid "When memory-fit estimates yield no suitable configuration, Recommend can suggest preparing the model with Strata on a compatible worker. After preparing it, set ``XINFERENCE_STRATA_PROFILE_DIR`` on that worker and run Recommend again."
-msgstr "如果内存估算没有找到合适的配置，Recommend 可以提示用户在兼容的 Worker 上用 Strata 准备模型。准备完成后，在该 Worker 上设置 ``XINFERENCE_STRATA_PROFILE_DIR``，再运行 Recommend。"
+msgid "Automatic setup supports text on Metal or a single CUDA or HIP GPU with MTP off. Strata reuses existing run configs. Custom models and workers with ``XINFERENCE_STRATA_PROFILE_DIR`` set require a matching config in that directory."
+msgstr "自动准备支持 Metal 或单张 CUDA、HIP 显卡上的文本推理，默认关闭 MTP。Strata 会复用已有的运行配置。自定义模型必须设置 ``XINFERENCE_STRATA_PROFILE_DIR``。设置了此变量的 Worker 只使用该目录中匹配的配置。"

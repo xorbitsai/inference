@@ -887,9 +887,9 @@ msgid ""
 msgstr ""
 
 #: ../../source/user_guide/launch.rst:127
-msgid "Strata candidates require the Strata command and a matching run config on the selected worker. The run config supplies context length and batching. Memory fit remains unverified."
-msgstr "Strata가 추천 후보가 되려면 선택한 워커에 Strata 명령과 해당 모델의 실행 설정이 있어야 합니다. 컨텍스트 길이와 배치 처리는 실행 설정에서 결정합니다. 메모리가 충분한지는 아직 검증되지 않습니다."
+msgid "With Strata Terminal on the worker’s ``PATH``, Recommend can select the built-in Qwen4 model before a run config exists. Launch prepares the selected build and downloads missing files on the worker. Memory fit remains unverified."
+msgstr "워커의 ``PATH`` 에 Strata Terminal이 있으면 실행 설정이 없어도 내장 Qwen4 모델에 Strata를 추천할 수 있습니다. 시작 시 워커가 선택한 빌드를 준비하고 누락된 파일을 다운로드합니다. 메모리 용량이 충분한지는 검증되지 않습니다."
 
 #: ../../source/user_guide/launch.rst:131
-msgid "When memory-fit estimates yield no suitable configuration, Recommend can suggest preparing the model with Strata on a compatible worker. After preparing it, set ``XINFERENCE_STRATA_PROFILE_DIR`` on that worker and run Recommend again."
-msgstr "메모리 추정에서 적합한 구성을 찾지 못하면 추천 기능에서 호환 워커에 Strata로 모델을 준비하도록 안내할 수 있습니다. 준비한 뒤 해당 워커에 ``XINFERENCE_STRATA_PROFILE_DIR``을 설정하고 추천을 다시 실행합니다."
+msgid "Automatic setup supports text on Metal or a single CUDA or HIP GPU with MTP off. Strata reuses existing run configs. Custom models and workers with ``XINFERENCE_STRATA_PROFILE_DIR`` set require a matching config in that directory."
+msgstr "자동 설정은 Metal 또는 CUDA나 HIP GPU 한 개에서 텍스트 추론을 지원하며 MTP는 꺼집니다. Strata는 기존 실행 설정을 재사용합니다. 사용자 지정 모델과 ``XINFERENCE_STRATA_PROFILE_DIR`` 이 설정된 워커에는 해당 디렉터리에 일치하는 설정이 있어야 합니다."
