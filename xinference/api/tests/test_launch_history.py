@@ -622,6 +622,10 @@ async def test_create_handler_requires_model_name(mock_api):
         ({"model_name": "llama", "data": None}, "data must be a JSON object"),
         ({"model_name": "llama", "data": []}, "data must be a JSON object"),
         ({"model_name": "llama", "data": "vllm"}, "data must be a JSON object"),
+        ({"model_name": ["ok"]}, "model_name must be a string"),
+        ({"model_name": 1}, "model_name must be a string"),
+        ({"model_name": "ok", "model_uid": {}}, "model_uid must be a string"),
+        ({"model_name": "ok", "model_uid": 7}, "model_uid must be a string"),
     ],
 )
 async def test_create_handler_rejects_non_object_body_and_data(mock_api, body, detail):
@@ -631,6 +635,18 @@ async def test_create_handler_rejects_non_object_body_and_data(mock_api, body, d
     assert exc.value.status_code == 400
     assert exc.value.detail == detail
     mock_api._launch_history_store.upsert.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body", [{"model_name": "ok"}, {"model_name": "ok", "model_uid": None}]
+)
+async def test_create_handler_defaults_a_missing_model_uid_to_empty(mock_api, body):
+    response = await launch_history.create_launch_history(
+        request=_request_with_json(body), api=mock_api
+    )
+    assert _json_body(response) == {"status": "ok"}
+    assert mock_api._launch_history_store.upsert.call_args.kwargs["model_uid"] == ""
 
 
 @pytest.mark.asyncio
