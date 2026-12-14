@@ -1,3 +1,5 @@
+# CI: linux
+
 import pytest
 
 from .. import TOOL_PARSERS
