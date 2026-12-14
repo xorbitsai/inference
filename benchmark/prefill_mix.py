@@ -78,7 +78,12 @@ async def chat(client, args, group, index):
                     finished = True
                     break
                 item = json.loads(line)
-                if item.get("error"):
+                error = item.get("error")
+                if error:
+                    # Queue admission can reject a stream after HTTP 200.
+                    message = error.get("message") if isinstance(error, dict) else error
+                    if isinstance(message, str) and "Rate limit reached" in message:
+                        return Result(group, "stream_rate_limited")
                     return Result(group, "stream_error")
                 usage = item.get("usage") or usage
                 for choice in item.get("choices") or ():
@@ -114,7 +119,9 @@ def summarize(rows, elapsed):
         report[group] = {
             "status": dict(Counter(r.status for r in results)),
             "rate_limited_fraction": round(
-                sum(r.status == "429" for r in results) / len(results), 4
+                sum(r.status in ("429", "stream_rate_limited") for r in results)
+                / len(results),
+                4,
             ),
             **{
                 f"ttft_p{percentile}_seconds": (

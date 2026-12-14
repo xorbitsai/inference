@@ -2313,25 +2313,17 @@ class VLLMModel(WeightCachedModel, LLM):
             waiting = 0
         config = getattr(self._engine, "vllm_config", None)
         cache = getattr(config, "cache_config", None)
-        blocks = getattr(cache, "num_gpu_blocks", None)
-        block_size = getattr(cache, "block_size", None)
-        capacity = None
-        if (
-            type(blocks) is int
-            and blocks > 0
-            and type(block_size) is int
-            and block_size > 0
-        ):
-            capacity = blocks * block_size * cores
+        blocks = normalize_runtime_positive_int(getattr(cache, "num_gpu_blocks", None))
+        block_size = normalize_runtime_positive_int(getattr(cache, "block_size", None))
         scheduler = getattr(config, "scheduler_config", None)
-        sequences = getattr(scheduler, "max_num_seqs", None)
+        sequences = normalize_runtime_positive_int(
+            getattr(scheduler, "max_num_seqs", None)
+        )
         return EnginePressure(
             waiting=waiting,
             kv_usage=usage,
-            kv_tokens=capacity,
-            max_sequences=(
-                sequences * cores if type(sequences) is int and sequences > 0 else None
-            ),
+            kv_tokens=blocks * block_size * cores if blocks and block_size else None,
+            max_sequences=sequences * cores if sequences else None,
         )
 
     def limit_prefill_capacity(self, request_limit: int) -> None:
@@ -3688,9 +3680,9 @@ class VLLMModel(WeightCachedModel, LLM):
                         text,
                         dict(sanitized_generate_config),
                     )
-                except (AttributeError, TypeError, NotImplementedError):
-                    # Some native renderers have no callable Python tokenizer.
-                    # Charge one long prompt and let the engine validate it.
+                except Exception:
+                    # The estimate is optional. The engine still validates the
+                    # original prompt if the shared tokenizer is busy or unavailable.
                     logger.debug("Prefill token estimate unavailable", exc_info=True)
             keys = []
             resident = 0

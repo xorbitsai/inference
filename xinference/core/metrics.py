@@ -118,8 +118,8 @@ PREFILL_GAUGES = {
         "waiting_long_prefills": "Large uncached prefills waiting for admission.",
         "oldest_prefill_wait_seconds": "Age of the oldest prompt awaiting admission.",
         "prefill_tokens_per_second": "Uncached prompt tokens reaching first output per second over 30s.",
-        "short_prompt_ttft_seconds": "Last small uncached prefill admission to first token in seconds.",
-        "long_prompt_ttft_seconds": "Last large uncached prefill admission to first token in seconds.",
+        "short_prompt_ttft_seconds": "Seconds from the last small uncached prefill submission to first token, including queue time.",
+        "long_prompt_ttft_seconds": "Seconds from the last large uncached prefill submission to first token, including queue time.",
     }.items()
 }
 _VLLM_SCHEDULER_GAUGES = {

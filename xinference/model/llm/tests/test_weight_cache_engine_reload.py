@@ -24,9 +24,11 @@ from ..vllm import core as vllm_core
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("backend", ["vllm", "sglang"])
+@pytest.mark.parametrize(
+    "backend,multimodal", [("vllm", False), ("vllm", True), ("sglang", False)]
+)
 async def test_real_model_class_reloads_on_same_instance(
-    monkeypatch, tmp_path, backend
+    monkeypatch, tmp_path, backend, multimodal
 ):
     family = match_llm("qwen3", "pytorch", "0_6", "none", "huggingface")
     engines = []
@@ -49,8 +51,18 @@ async def test_real_model_class_reloads_on_same_instance(
         return construct(**args.config)
 
     class EngineArgs:
-        def __init__(self, **config):
-            self.config = config
+        def __init__(
+            self,
+            *,
+            long_prefill_token_threshold=None,
+            long_prefill_token_threshold_adaptive=False,
+            **config,
+        ):
+            self.config = dict(
+                config,
+                long_prefill_token_threshold=long_prefill_token_threshold,
+                long_prefill_token_threshold_adaptive=long_prefill_token_threshold_adaptive,
+            )
             self.disable_log_stats = config.get("disable_log_stats", False)
 
         def create_engine_config(self):
@@ -86,7 +98,8 @@ async def test_real_model_class_reloads_on_same_instance(
         )
         monkeypatch.setattr(vllm_core, "_init_guided_decoding_classes", lambda: None)
         monkeypatch.setattr(vllm_core, "_update_vllm_supported_lists", lambda: None)
-        model = vllm_core.VLLMChatModel(
+        cls = vllm_core.VLLMMultiModel if multimodal else vllm_core.VLLMChatModel
+        model = cls(
             "test",
             family,
             "/models/test",
@@ -144,6 +157,12 @@ async def test_real_model_class_reloads_on_same_instance(
         await asyncio.to_thread(model.wait_for_load)
         await asyncio.sleep(0)
         if backend == "vllm":
+            assert constructors[0]["long_prefill_token_threshold_adaptive"] is (
+                not multimodal
+            )
+            assert constructors[0]["long_prefill_token_threshold"] == (
+                None if multimodal else 2048
+            )
             # vLLM v1: one scheduler stat logger per engine core.
             (factory,) = seen_stat_loggers[0]
             factory(None, 0).record(

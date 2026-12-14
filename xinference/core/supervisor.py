@@ -8930,7 +8930,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             )
 
     async def get_model_prefill_metrics(self, model_uid: str) -> list[dict[str, float]]:
-        """Best effort for internal capacity consumers, without reserving a turn."""
+        """Let batch schedulers check online prefill pressure without reserving a turn."""
         info = self._model_uid_to_replica_info.get(model_uid)
         if info is None:
             return []

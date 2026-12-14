@@ -109,6 +109,16 @@ async def test_waiter_wakes_with_fresh_signals_without_arrivals_or_output():
     assert not gate._running and not gate._service
 
 
+def test_short_baseline_needs_a_sample_without_long_traffic():
+    gate = PrefillAdmission(PrefillPolicy())
+    gate._claim(b"a", 40000, 1)
+    gate._record_short(2, 3)
+    assert gate._target() == 0
+    gate._release(b"a", 40000)
+    gate._record_short(0.1, 4)
+    assert gate._target() == pytest.approx(0.2)
+
+
 def test_short_latency_feedback_uses_measured_cold_work_and_decays():
     gate = PrefillAdmission(PrefillPolicy())
     gate._record_short(0.1, 10.0)
@@ -283,7 +293,12 @@ async def test_same_length_charged_by_uncached_remainder(cached, expected):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "estimated,hit,bucket",
-    [(0, 36000, "short"), (36000, 704, "long"), (0, 40001, "long")],
+    [
+        (0, 36000, "short"),
+        (36000, 36000, "short"),
+        (36000, 704, "long"),
+        (0, 40001, "long"),
+    ],
 )
 async def test_observed_cache_reclassifies_feedback(estimated, hit, bucket):
     gate = PrefillAdmission(PrefillPolicy())
@@ -294,7 +309,8 @@ async def test_observed_cache_reclassifies_feedback(estimated, hit, bucket):
     async for _ in gate.submit("r", 40000, [], engine, resident=estimated):
         pass
     assert gate.last_ttft[bucket] > 0
-    assert bool(gate._baseline) == (bucket == "short")
+    # A surprise hit still held a long claim during this sample.
+    assert bool(gate._baseline) == (bucket == "short" and estimated == 36000)
     assert not gate._service and not gate.active and not gate.short_pending
 
 
@@ -439,14 +455,19 @@ async def test_prefill_load_routing_and_mixed_worker_fallback(monkeypatch):
         return ranked
 
     assert await rank() == [1, 0]
-    del b.get_chat_prefill_load
+    b.get_chat_prefill_load.side_effect = AttributeError("bad scheduler data")
     b.get_chat_routing_load = AsyncMock(return_value=5)
+    await rank()
+    b.get_chat_routing_load.assert_not_awaited()
+    del b.get_chat_prefill_load
     assert await rank() == [0, 1]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("source", ["ids", "text", "native", "xavier"])
+@pytest.mark.parametrize(
+    "source", ["ids", "text", "native", "xavier", "busy_tokenizer"]
+)
 async def test_vllm_defers_submission_and_preserves_usage(monkeypatch, stream, source):
     import sys
 
@@ -495,6 +516,8 @@ async def test_vllm_defers_submission_and_preserves_usage(monkeypatch, stream, s
         model._engine.get_tokenizer = lambda: lambda text, **kwargs: SimpleNamespace(
             input_ids=[1] * len(text)
         )
+    if source == "busy_tokenizer":
+        model._get_tokenizer = AsyncMock(side_effect=RuntimeError("Already borrowed"))
     model._prefill = PrefillAdmission(PrefillPolicy(max_long=1, long_tokens=3))
     if source == "xavier":
         model._xavier_config = {
@@ -677,6 +700,45 @@ async def test_batch_metrics_probe_skips_unsupported_replicas():
     )
     assert await supervisor.get_model_prefill_metrics("demo") == [sample]
     assert await supervisor.get_model_prefill_metrics("missing") == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "limit,replica,expected",
+    [(None, None, None), (1, None, 1), (4, None, 3), (5, 3, 2)],
+)
+async def test_actor_prefill_capacity_and_combined_load(
+    tmp_path, limit, replica, expected
+):
+    from ...core.model import ModelActor
+    from ..llm.llm_family import match_llm
+    from ..llm.vllm.core import VLLMChatModel
+
+    model = VLLMChatModel(
+        "demo-rep0",
+        match_llm("glm-4.5", "fp8", 106, "FP8", "huggingface"),
+        str(tmp_path),
+        {},
+    )
+    actor = ModelActor(
+        "supervisor",
+        "worker",
+        model,
+        "demo-rep0",
+        request_limits=limit,
+        replica_admission={"concurrency_per_replica": replica} if replica else None,
+    )
+    assert model._prefill._actor_limit == expected
+    actor._model_state = "ready"
+    model._prefill.pending = 40960
+    actor._routing_timings = SimpleNamespace(snapshot=lambda: (0.1, 0.2))
+    for include in (False, True):
+        load, metrics, timings = await actor.get_chat_prefill_load(
+            include_timings=include
+        )
+        assert load == 0
+        assert metrics["pending_prefill_tokens"] == 40960
+        assert timings == ((0.1, 0.2) if include else None)
 
 
 @pytest.mark.asyncio

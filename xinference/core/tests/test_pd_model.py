@@ -1281,6 +1281,34 @@ async def test_pd_request_validators_raise_client_errors(router, config, detail)
 
 
 @pytest.mark.asyncio
+async def test_sglang_releases_pressure_before_decode_completes(router, monkeypatch):
+    monkeypatch.setattr("xinference.core.pd_model.XINFERENCE_PD_LOAD_ROUTING", True)
+    actor, prefill, decode = router
+    actor._model_engine = "sglang"
+    decode_started = asyncio.Event()
+    prefill_finished = asyncio.Event()
+
+    async def run_prefill(*args, **kwargs):
+        await decode_started.wait()
+        assert actor._pd_load["r"] == (prefill, decode, 1)
+        prefill_finished.set()
+        return {}
+
+    async def run_decode(*args, **kwargs):
+        decode_started.set()
+        await prefill_finished.wait()
+        assert actor._pd_load["r"] == (prefill, decode, 0)
+        return {"choices": []}
+
+    prefill.generate.side_effect = run_prefill
+    decode.generate.side_effect = run_decode
+    await asyncio.wait_for(
+        actor._infer("generate", "prompt", {"max_tokens": 32}, request_id="r"), 2
+    )
+    assert not actor._pd_load
+
+
+@pytest.mark.asyncio
 async def test_role_pressure_is_independent_and_cleared_on_release(monkeypatch):
     monkeypatch.setattr("xinference.core.pd_model.XINFERENCE_PD_LOAD_ROUTING", True)
     router = PDModelActor("pair")

@@ -96,7 +96,6 @@ class PrefillAdmission:
         self.pressure = pressure or EnginePressure
         self.waiting: OrderedDict[str, _Waiter] = OrderedDict()
         self.max_long = policy.max_long
-        self.queue_capacity = policy.queue_capacity
         self._actor_limit: Optional[int] = None
         self._max_sequences: Optional[int] = None
         self.active = 0
@@ -135,7 +134,7 @@ class PrefillAdmission:
         target = self._target()
         if target and elapsed > target:
             self._slow_until = now + target
-        if not self._baseline or (not self.active and not self.waiting):
+        if not self.active and not self.waiting:
             self._baseline = (
                 0.9 * self._baseline + 0.1 * elapsed if self._baseline else elapsed
             )
@@ -329,7 +328,7 @@ class PrefillAdmission:
         if not queued and self._fits(cost, self._window(now)):
             self._claim(scope, cost, now)
             return cost
-        if queued >= self.queue_capacity:
+        if queued >= self.policy.queue_capacity:
             raise RequestQueueFullError("Long prefill queue full")
         future = asyncio.get_running_loop().create_future()
         waiter = _Waiter(now, cost, scope, future, tokens, keys)

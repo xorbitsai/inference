@@ -62,3 +62,26 @@ async def test_stream_outcomes_and_unknown_cache(monkeypatch):
     assert report["uncached_tokens_per_second"] == 5
     assert report["output_tokens_per_second"] == 1
     assert mix.summarize(rows, 2)["short"]["cache_fraction"] is None
+
+
+@pytest.mark.asyncio
+async def test_sse_admission_errors_count_as_rate_limited():
+    args = SimpleNamespace(seed=41, model="test", url="http://test/chat", output=32)
+    errors = iter(
+        [
+            "Rate limit reached",
+            {"message": "Rate limit reached for the model"},
+            "engine stopped",
+        ]
+    )
+
+    def handler(request):
+        return httpx.Response(
+            200, text="data: " + json.dumps({"error": next(errors)}) + "\n\n"
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        rows = [await mix.chat(client, args, "short", i) for i in range(3)]
+    report = mix.summarize(rows, 2)["short"]
+    assert report["status"] == {"stream_rate_limited": 2, "stream_error": 1}
+    assert report["rate_limited_fraction"] == 0.6667
