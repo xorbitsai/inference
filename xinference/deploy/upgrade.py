@@ -281,13 +281,20 @@ def runtime_dependencies():
 
     protected = set()
     for name, dist in installed.items():
-        base = {constraint(dep) for dep in requirements(dist, '')}
+        # Xinference's own extras select inference engines and integrations, so
+        # everything they declare stays pinned, even when the base requirements
+        # repeat it. Only a dependency's extra (e.g. modelscope[hub]) that
+        # repeats one of its base requirements leaves that requirement movable.
+        base = set(requirements(dist, ''))
+        repeats = (
+            set() if name == 'xinference' else {constraint(dep) for dep in base}
+        )
         for extra in dist.metadata.get_all('Provides-Extra', []):
             if (name, extra) not in visited:
                 protected.update(
                     canonicalize_name(dep.name)
-                    for dep in requirements(dist, extra)
-                    if constraint(dep) not in base
+                    for dep in set(requirements(dist, extra)) - base
+                    if constraint(dep) not in repeats
                 )
     return sorted({name for name, _ in visited} - protected - {'xinference', 'pip'})
 

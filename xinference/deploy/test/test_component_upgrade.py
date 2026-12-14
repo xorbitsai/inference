@@ -882,11 +882,9 @@ def test_torch_backend_follows_the_installed_build(version, expected):
 
 @pytest.mark.asyncio
 @pytest.mark.platform_slow
-@pytest.mark.parametrize(
-    "repeated_in_extra", [False, True], ids=["plain", "extra-repeats-core"]
-)
+@pytest.mark.parametrize("repeat", ["none", "dependency-extra", "engine-extra"])
 async def test_worker_upgrade_updates_only_required_runtime_dependencies(
-    tmp_path, monkeypatch, package_index, repeated_in_extra
+    tmp_path, monkeypatch, package_index, repeat
 ):
     from ... import constants
 
@@ -921,9 +919,9 @@ async def test_worker_upgrade_updates_only_required_runtime_dependencies(
     for version in ("1.0", "2.0"):
         add_wheel("upgrade_test_transport", version)
         add_wheel("upgrade_test_stable", version)
-    if repeated_in_extra:
-        # An unvisited extra that only repeats a core requirement must not
-        # protect that requirement's source pin.
+    if repeat == "dependency-extra":
+        # An unvisited extra of a dependency that only repeats a core
+        # requirement must not protect that requirement's source pin.
         add_wheel(
             "modelscope",
             "1.36.3",
@@ -951,7 +949,13 @@ async def test_worker_upgrade_updates_only_required_runtime_dependencies(
                 modelscope,
                 "upgrade-test-stable>=1.0",
                 engine,
-                'upgrade-test-engine; extra == "engine"',
+                # An engine extra that repeats the base requirement exactly must
+                # still keep the installed engine pinned.
+                (
+                    f'{engine}; extra == "engine"'
+                    if repeat == "engine-extra"
+                    else 'upgrade-test-engine; extra == "engine"'
+                ),
             ],
             ("engine",),
         )
