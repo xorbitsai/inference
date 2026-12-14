@@ -1,6 +1,7 @@
 # Copyright 2022-2026 Xinference Holdings Pte. Ltd
 # Licensed under the Apache License, Version 2.0.
 # CI: linux
+import copy
 import sys
 from types import SimpleNamespace
 
@@ -30,14 +31,16 @@ ONE_SAMPLE_PER_OUTPUT = [
     [_sample(1, "Hello")],
     [_sample(0, "Hi there", "stop")],
     [_sample(1, "Hello world")],
-    [_sample(1, "Hello world!", "stop")],
+    [_sample(1, "Hello world!", "length")],
 ]
 MERGED_OUT_OF_ORDER = [
     [_sample(1, "Hello"), _sample(0, "Hi")],
     [_sample(1, "Hello world"), _sample(0, "Hi there", "stop")],
-    [_sample(1, "Hello world!", "stop")],
+    [_sample(1, "Hello world!", "length")],
 ]
 EXPECTED = {0: "Hi there", 1: "Hello world!"}
+# Every sample ends exactly once, with its own reason.
+EXPECTED_TERMINAL = [(0, "stop"), (1, "length")]
 
 
 def _model(monkeypatch, steps):
@@ -83,7 +86,7 @@ async def test_completion_returns_every_sample(monkeypatch, steps):
     completion = await model.async_generate("prompt", {"n": 2, "max_tokens": 16})
 
     assert {c["index"]: c["text"] for c in completion["choices"]} == EXPECTED
-    assert [c["finish_reason"] for c in completion["choices"]] == ["stop", "stop"]
+    assert [c["finish_reason"] for c in completion["choices"]] == ["stop", "length"]
     assert completion["usage"]["completion_tokens"] == 20
 
 
@@ -99,18 +102,53 @@ async def test_stream_keeps_samples_apart(monkeypatch, steps):
     }
 
     texts: dict = {}
+    terminal = []
     usage = None
     async for chunk in await model.async_generate("prompt", config):
         for choice in chunk["choices"]:
             texts[choice["index"]] = texts.get(choice["index"], "") + choice["text"]
+            if choice["finish_reason"] is not None:
+                terminal.append((choice["index"], choice["finish_reason"]))
         usage = chunk.get("usage") or usage
     assert texts == EXPECTED
+    assert terminal == EXPECTED_TERMINAL
     assert usage["completion_tokens"] == 20
 
-    texts = {}
-    stream = await _model(monkeypatch, steps).async_generate("prompt", config)
-    async for chunk in ChatModelMixin._async_to_chat_completion_chunks(stream):
+    raw_chunks = [
+        chunk
+        async for chunk in await _model(monkeypatch, steps).async_generate(
+            "prompt", config
+        )
+    ]
+
+    async def replay():
+        for chunk in copy.deepcopy(raw_chunks):
+            yield chunk
+
+    _check_chat_chunks(
+        [c async for c in ChatModelMixin._async_to_chat_completion_chunks(replay())]
+    )
+    _check_chat_chunks(
+        list(ChatModelMixin._to_chat_completion_chunks(iter(copy.deepcopy(raw_chunks))))
+    )
+
+
+def _check_chat_chunks(chunks):
+    texts: dict = {}
+    terminal = []
+    roles: dict = {}
+    for chunk in chunks:
         for choice in chunk["choices"]:
+            index = choice["index"]
             content = choice["delta"].get("content") or ""
-            texts[choice["index"]] = texts.get(choice["index"], "") + content
+            texts[index] = texts.get(index, "") + content
+            # The role is on the first delta of each choice, and only there.
+            roles.setdefault(index, []).append(choice["delta"].get("role"))
+            if choice["finish_reason"] is not None:
+                terminal.append((index, choice["finish_reason"]))
     assert texts == EXPECTED
+    assert terminal == EXPECTED_TERMINAL
+    assert sorted(roles) == [0, 1]
+    for index_roles in roles.values():
+        assert index_roles[0] == "assistant"
+        assert set(index_roles[1:]) <= {None}

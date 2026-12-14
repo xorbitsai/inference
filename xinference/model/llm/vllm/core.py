@@ -3655,22 +3655,39 @@ class VLLMModel(WeightCachedModel, LLM):
                 total_tps,
             )
 
-            # match OpenAI API stream
-            final_chunk = generate_completion_chunk(
-                chunk_text="",
-                finish_reason=finish_reason,
-                chunk_id=request_id,
-                model_uid=self.model_uid,
-                prompt_tokens=prompt_tokens,
-                completion_tokens=completion_tokens,
-                total_tokens=total_tokens,
-            )
-            final_chunk["usage"] = usage
-            if chunk and chunk["choices"] and "stop_sequence" in chunk["choices"][0]:
-                final_chunk["choices"][0]["stop_sequence"] = chunk["choices"][0][
-                    "stop_sequence"
-                ]
-            yield final_chunk
+            # match OpenAI API stream: one terminal chunk per sample
+            terminal: List[Tuple[int, Optional[str], Optional[str]]] = []
+            if sanitized_generate_config["n"] > 1 and latest_outputs:
+                # Each sample finishes on its own, with its own reason.
+                for index in sorted(latest_outputs):
+                    output = latest_outputs[index]
+                    stop_sequence = getattr(output, "stop_reason", None)
+                    if not (
+                        anthropic
+                        and output.finish_reason == "stop"
+                        and isinstance(stop_sequence, str)
+                    ):
+                        stop_sequence = None
+                    terminal.append((index, output.finish_reason, stop_sequence))
+            else:
+                last_choice: Dict[str, Any] = (
+                    dict(chunk["choices"][0]) if chunk and chunk["choices"] else {}
+                )
+                terminal.append((0, finish_reason, last_choice.get("stop_sequence")))
+            for index, reason, stop_sequence in terminal:
+                final_chunk = generate_completion_chunk(
+                    chunk_text="",
+                    finish_reason=reason,
+                    chunk_id=request_id,
+                    model_uid=self.model_uid,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    total_tokens=total_tokens,
+                    stop_sequence=stop_sequence,
+                )
+                final_chunk["choices"][0]["index"] = index
+                final_chunk["usage"] = usage
+                yield final_chunk
 
             if include_usage:
                 chunk = CompletionChunk(

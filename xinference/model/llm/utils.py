@@ -986,7 +986,11 @@ class ChatModelMixin:
         reasoning_parser: Optional[ReasoningParser] = None,
         previous_texts: Optional[List[str]] = None,
         ensure_role: bool = False,
+        started_indices: Optional[Set[int]] = None,
     ) -> ChatCompletionChunk:
+        """``started_indices``, when given, replaces ``ensure_role``: the first
+        delta of every choice index not in the set gets the assistant role,
+        and the index is added to the set."""
         choices = chunk.get("choices")
         if (
             chunk.get("object") == "chat.completion.chunk"
@@ -1013,6 +1017,10 @@ class ChatModelMixin:
                     delta["content"] = ""
                 if reasoning_parser and reasoning_parser.check_content_parser():
                     delta["reasoning_content"] = None
+            if started_indices is not None:
+                index = first_choice.get("index", 0)
+                ensure_role = index not in started_indices
+                started_indices.add(index)
             if ensure_role:
                 if delta.get("role") is None:
                     delta["role"] = "assistant"
@@ -1073,12 +1081,20 @@ class ChatModelMixin:
             "choices": choices_list,
             "usage": usage,
         }
-        if ensure_role and choices_list:
-            first_delta: ChatCompletionChunkDelta = choices_list[0]["delta"]
-            if first_delta.get("role") is None:
-                first_delta["role"] = "assistant"
-            if "content" not in first_delta:
-                first_delta["content"] = None
+        if started_indices is not None:
+            # With n > 1 every choice index starts its own message.
+            role_choices = [
+                c for c in choices_list if c["index"] not in started_indices
+            ]
+            started_indices.update(c["index"] for c in choices_list)
+        else:
+            role_choices = choices_list[:1] if ensure_role else []
+        for role_choice in role_choices:
+            role_delta: ChatCompletionChunkDelta = role_choice["delta"]
+            if role_delta.get("role") is None:
+                role_delta["role"] = "assistant"
+            if "content" not in role_delta:
+                role_delta["content"] = None
         return cast(ChatCompletionChunk, chat_chunk)
 
     @classmethod
@@ -1185,6 +1201,7 @@ class ChatModelMixin:
     ) -> Iterator[ChatCompletionChunk]:
         previous_texts = [""]
         is_first_chunk = True
+        started_indices: Set[int] = set()
         fallback_chunk: Optional[CompletionChunk] = None
         tracker = _UsageTracker.from_context(ctx)
         if tracker is not None:
@@ -1225,7 +1242,7 @@ class ChatModelMixin:
                         chunk,
                         reasoning_parse,
                         previous_texts,
-                        ensure_role=is_first_chunk,
+                        started_indices=started_indices,
                     )
                     if is_first_chunk and ctx and ctx.get("_anthropic_request"):
                         first_usage = cls._sanitize_usage(chunk.get("usage"))
@@ -1281,6 +1298,7 @@ class ChatModelMixin:
         previous_texts = [""]
         full_text = ""
         is_first_chunk = True
+        started_indices: Set[int] = set()
         fallback_chunk: Optional[CompletionChunk] = None
         tracker = _UsageTracker.from_context(ctx)
         if tracker is not None:
@@ -1312,7 +1330,7 @@ class ChatModelMixin:
                         chunk,
                         reasoning_parser,
                         previous_texts,
-                        ensure_role=is_first_chunk,
+                        started_indices=started_indices,
                     )
                     if is_first_chunk and ctx and ctx.get("_anthropic_request"):
                         first_usage = cls._sanitize_usage(chunk.get("usage"))
