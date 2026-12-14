@@ -2502,7 +2502,7 @@ class AsyncClient:
         """
         await self._ensure_initialized()
         url = self.base_url + _model_instance_path(
-            model_uid, f"/requests/{request_id}/abort"
+            model_uid, f"/requests/{quote(request_id, safe='')}/abort"
         )
         response = await self.session.post(
             url, headers=self._headers, json={"block_duration": block_duration}
@@ -2590,7 +2590,7 @@ class AsyncClient:
 
     async def get_progress(self, request_id: str):
         await self._ensure_initialized()
-        url = f"{self.base_url}/v1/requests/{request_id}/progress"
+        url = f"{self.base_url}/v1/requests/{quote(request_id, safe='')}/progress"
         response = await self.session.get(url, headers=self._headers)
         if response.status != 200:
             raise RuntimeError(
