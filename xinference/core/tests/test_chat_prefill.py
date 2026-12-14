@@ -2,7 +2,9 @@
 # Licensed under the Apache License, Version 2.0.
 # CI: linux
 
+import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -59,9 +61,6 @@ def test_bounded_flights_and_late_cleanup(monkeypatch):
 )
 @pytest.mark.asyncio
 async def test_only_follow_active_work_with_capacity(monkeypatch, route, case):
-    import asyncio
-    from unittest.mock import AsyncMock
-
     from .test_chat_routing_capacity import _reservation_supervisor
 
     now = 0.0
@@ -143,6 +142,157 @@ async def test_only_follow_active_work_with_capacity(monkeypatch, route, case):
         owner=case in ("other", "finish", "refresh"),
     )
     assert follower is models[0 if case in ("join", "new_key") else 1]
+
+
+@pytest.mark.parametrize("route", ["block_tracker", "xavier_cache"])
+@pytest.mark.asyncio
+async def test_overlapping_cold_bursts_follow_producers_without_extra_slots(
+    route, monkeypatch
+):
+    from .test_chat_routing_capacity import _reservation_supervisor
+
+    monkeypatch.setattr(prefill, "time", SimpleNamespace(monotonic=lambda: 0))
+    models = [
+        SimpleNamespace(
+            get_chat_routing_cost=AsyncMock(return_value=(load, None)),
+            get_chat_routing_tokens=AsyncMock(return_value=None),
+            reserve_chat_request=AsyncMock(return_value=True),
+        )
+        for load in (2, 3)
+    ]
+    supervisor, info = _reservation_supervisor(*models)
+    setattr(supervisor, "_" + route + "_mapping", {"demo": object()})
+    info.flights.settle("a", "producer-a", 1)
+    info.flights.settle("b", "producer-b", 0)
+
+    async def route_one(i, prefix):
+        model, reserved, owner = await supervisor.get_chat_model(
+            "demo",
+            None,
+            str(i),
+            {
+                "prefix_hint": prefix,
+                "messages": [i],
+                "config": {},
+                "return_prefill_status": True,
+            },
+        )
+        assert reserved and not owner
+        return models.index(model)
+
+    # Deliberately reverse the first wave's placement. A load-only decision
+    # would send every request to replica 0 and compute A a second time.
+    selected = await asyncio.gather(
+        *(route_one(i, key) for i, key in enumerate("aabb" * 16))
+    )
+    assert selected == [1, 1, 0, 0] * 16
+    assert info.prefix_probes is None
+    for model in models:
+        model.get_chat_routing_cost.assert_awaited_once()
+        assert model.reserve_chat_request.await_count == 32
+        assert model.get_chat_routing_tokens.await_count == (
+            32 if route == "block_tracker" else 0
+        )
+
+
+def test_burst_requires_live_balanced_producers(monkeypatch):
+    now = 0.0
+    monkeypatch.setattr(prefill, "time", SimpleNamespace(monotonic=lambda: now))
+    flights = prefill.PrefillFlights()
+    loads = {0: 2, 1: 1}
+    slots = [("a", 0), ("b", 1)]
+    flights.settle("a", "first", 1)
+    assert not flights.match_burst(slots, loads)
+    flights.settle("b", "second", 0)
+    assert flights.match_burst(slots, loads) == {"a": (1, "first"), "b": (0, "second")}
+    assert not flights.match_burst(slots, {0: 1, 1: 0})
+    assert not flights.match_burst(slots, {0: 1, 1: 3})
+    assert not flights.match_burst(slots + [("a", 0)], loads)
+    assert not flights.match_burst([("a", 1)] * 2, loads)
+    now = flights.LEASE_SECONDS
+    assert not flights.match_burst(slots, loads)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["resident", "finished", "declined", "spread"])
+async def test_burst_rechecks_tokens_ownership_and_capacity(case):
+    from .test_chat_routing_capacity import _reservation_supervisor
+
+    models = [
+        SimpleNamespace(
+            get_chat_routing_load=AsyncMock(return_value=load),
+            get_chat_routing_tokens=AsyncMock(return_value=[1] * 100),
+            reserve_chat_request=AsyncMock(return_value=not (case == "declined" and i)),
+        )
+        for i, load in enumerate((1, 2))
+    ]
+    supervisor, info = _reservation_supervisor(*models)
+    info.flights.settle("a", "first", 1)
+    info.flights.settle("b", "second", 0)
+
+    async def match(tokens, salt):
+        if case == "finished":
+            info.flights.finish("a", "first")
+        return {1: 100} if case == "resident" else {}
+
+    supervisor._block_tracker_mapping = {
+        "demo": SimpleNamespace(match_routing_prefixes=match)
+    }
+    keys = "aaaa" if case == "spread" else "aabb"
+    routes = await asyncio.gather(
+        *(
+            supervisor.get_chat_model(
+                "demo", None, str(i), {"prefix_hint": key, "messages": [], "config": {}}
+            )
+            for i, key in enumerate(keys)
+        )
+    )
+    assert [models.index(model) for model, _ in routes] == (
+        [0, 1, 0, 1] if case == "spread" else [0] * 4
+    )
+    if case == "declined":
+        assert models[1].reserve_chat_request.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_cancelled_leader_does_not_cancel_shared_load_probes():
+    from .test_chat_routing_capacity import _reservation_supervisor
+
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def load():
+        entered.set()
+        await release.wait()
+        return 0
+
+    models = [
+        SimpleNamespace(get_chat_routing_load=AsyncMock(side_effect=load))
+        for _ in range(2)
+    ]
+    supervisor, info = _reservation_supervisor(*models)
+
+    async def rank(preferred):
+        ranked, _ = await supervisor._rank_chat_replicas(
+            "demo", info, preferred, {}, prefix="doc"
+        )
+        return ranked
+
+    first = asyncio.create_task(rank(0))
+    await asyncio.wait_for(entered.wait(), 1)
+    second = asyncio.create_task(rank(1))
+    await asyncio.sleep(0)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    release.set()
+    assert await asyncio.wait_for(second, 1) == [1, 0]
+    assert info.prefix_probes is None
+    for model in models:
+        model.get_chat_routing_load.assert_awaited_once()
+    # The next request must get a fresh load snapshot.
+    models[1].get_chat_routing_load.side_effect = None
+    models[1].get_chat_routing_load.return_value = 2
+    assert await rank(1) == [0, 1]
 
 
 @pytest.mark.asyncio

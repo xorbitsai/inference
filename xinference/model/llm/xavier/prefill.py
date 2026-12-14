@@ -3,7 +3,7 @@
 """Short-lived, per-deployment coordination of competing cold chat prefills."""
 
 import time
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from dataclasses import dataclass
 
 
@@ -46,12 +46,39 @@ class PrefillFlights:
             self._pending[prefix] = _Producer(reservation, replica, now)
 
     def owns(self, prefix: str, reservation: str) -> bool:
+        self._expire(time.monotonic())
         current = self._pending.get(prefix)
         return current is not None and current.reservation == reservation
 
     def finish(self, prefix: str, reservation: str) -> None:
         if self.owns(prefix, reservation):
             del self._pending[prefix]
+
+    def match_burst(
+        self, slots: list[tuple[str, int]], loads: dict[int, int]
+    ) -> dict[str, tuple[int, str]]:
+        """Reuse concurrent producers only when the burst keeps the slot budget."""
+        if (
+            len(slots) < 2
+            or not loads
+            or min(loads.values()) <= 0
+            or max(loads.values()) - min(loads.values()) > 1
+        ):
+            return {}
+        self._expire(time.monotonic())
+        owners = {}
+        for prefix, _ in slots:
+            producer = self._pending.get(prefix)
+            if producer is None or producer.replica not in loads:
+                return {}
+            owners[prefix] = (producer.replica, producer.reservation)
+        # A single popular document must never serialize a batch on one GPU.
+        assigned = Counter(owners[p][0] for p, _ in slots)
+        if len(assigned) < 2:
+            return {}
+        if assigned != Counter(r for _, r in slots):
+            return {}
+        return owners
 
     def join(self, prefix: str, loads: dict[int, int], reservation: str) -> int | None:
         now = time.monotonic()
