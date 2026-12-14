@@ -2757,7 +2757,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 return remote
         if live_fallback_sources is not None:
             remote, sources = await tracker_ref.query_live_shard_blocks(
-                self._rank, query_hashes
+                self._rank, query_hashes, **self._live_query_scope()
             )
             live_fallback_sources.update(sources)
             return remote
@@ -2783,6 +2783,15 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             return {"exclude_rank": self._rank, "own_snapshots": True}
         return {"exclude_rank": self._rank}
 
+    def _live_query_scope(self) -> Dict[str, Any]:
+        """Live-shard query arguments: own snapshots may be the host source.
+
+        Live GPU offers and resident engine blocks still come from peers only.
+        """
+        if getattr(self, "_restore_own_snapshots", False):
+            return {"own_snapshots": True}
+        return {}
+
     async def _query_remote_blocks_compact(
         self,
         tracker_ref,
@@ -2801,7 +2810,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         try:
             if live_fallback_sources is not None:
                 remote, sources = await tracker_ref.query_live_shard_blocks_compact(
-                    self._rank, query_hashes
+                    self._rank, query_hashes, **self._live_query_scope()
                 )
                 live_fallback_sources.update(sources)
             else:
@@ -2925,7 +2934,9 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             if live:
                 results = await xo.wait_for(
                     tracker_ref.query_live_shard_blocks_compact_many(
-                        self._rank, [entry[0] for entry in live]
+                        self._rank,
+                        [entry[0] for entry in live],
+                        **self._live_query_scope(),
                     ),
                     _LOOKUP_BATCH_TIMEOUT,
                 )

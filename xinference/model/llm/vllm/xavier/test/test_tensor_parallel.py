@@ -783,6 +783,36 @@ async def test_lmcache_snapshot_lookup_restores_own_snapshots(
     tracker.query_blocks.assert_awaited_once_with(0, queries, **scope)
 
 
+@pytest.mark.parametrize("world_size", [2, 3])
+@pytest.mark.asyncio
+async def test_lmcache_live_shard_lookup_restores_own_snapshots(
+    world_size, connector_module, shared_config
+):
+    shared_config.parallel_config.tensor_parallel_size = 2
+    shared_config.kv_transfer_config.get_from_extra_config = lambda *args: {
+        "rank": 1,
+        "role": "hybrid",
+        "world_size": world_size,
+        "cache_backend": {"name": "lmcache"},
+    }
+    connector = connector_module.XavierConnector(shared_config, None, _groups())
+    tracker = SimpleNamespace(
+        query_live_shard_blocks=AsyncMock(return_value=({2: set()}, {17: 1}))
+    )
+    connector._get_tracker_ref = AsyncMock(return_value=tracker)
+    connector._directory_disabled = True
+    queries = [(17, 0)]
+    sources = {}
+    assert await connector._query_remote_blocks(
+        "r", queries, live_fallback_sources=sources
+    ) == {2: set()}
+    assert sources == {17: 1}
+    # With a peer replica, the live query may use this replica's own
+    # snapshots as host sources and fallbacks.
+    scope = {} if world_size == 2 else {"own_snapshots": True}
+    tracker.query_live_shard_blocks.assert_awaited_once_with(1, queries, **scope)
+
+
 def test_single_worker_layer_names_are_unchanged(connector):
     connector.register_kv_caches({"layer": torch.zeros(8, 2, 4)})
     assert list(connector.get_handshake_metadata().layers) == ["layer"]
@@ -2264,5 +2294,8 @@ def test_existing_transport_and_local_only_export_boundary(
         else:
             scope = {"exclude_rank": 1}
         assert instance._snapshot_query_scope() == scope
+        assert instance._live_query_scope() == (
+            {"own_snapshots": True} if instance._restore_own_snapshots else {}
+        )
     finally:
         instance.shutdown()

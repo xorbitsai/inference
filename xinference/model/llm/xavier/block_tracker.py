@@ -211,9 +211,15 @@ class BlockTracker(xo.StatelessActor):
         for ticket in tickets:
             self.revoke_live_shard_rows(rank, ticket)
 
-    def query_live_shard_blocks(self, rank, hashes):
-        """Return preferred sources and the CPU fallback for each live hit."""
-        remote = self.query_blocks(0, hashes, exclude_rank=rank)
+    def query_live_shard_blocks(self, rank, hashes, own_snapshots: bool = False):
+        """Return preferred sources and the CPU fallback for each live hit.
+
+        ``own_snapshots`` lets the caller's CPU snapshots serve as the host
+        source or fallback. Live GPU offers always come from peers.
+        """
+        remote = self.query_blocks(
+            0, hashes, exclude_rank=rank, own_snapshots=own_snapshots
+        )
         host_sources = {
             key: source for source, matches in remote.items() for key, _, _ in matches
         }
@@ -508,17 +514,22 @@ class BlockTracker(xo.StatelessActor):
         ]
 
     def query_live_shard_blocks_compact(
-        self, rank: int, hash_contents: List[Tuple[int, int]]
+        self,
+        rank: int,
+        hash_contents: List[Tuple[int, int]],
+        own_snapshots: bool = False,
     ) -> Tuple[Dict[int, Tuple[array, array]], Dict[int, int]]:
         """Single-pass variant of ``query_live_shard_blocks`` with arrays."""
         snapshots = self._snapshot_ranks.get(0, {})
         physical = self._hash_to_rank_and_block_id.get(0, {})
         blocked = self._blocked_mask(rank)
+        # Only the host snapshot lookup may use the caller's own copies.
+        snapshot_blocked = self._unavailable_mask if own_snapshots else blocked
         mask_ranks = self._mask_ranks
         remote: Dict[int, Tuple[List[int], List[int]]] = {}
         live_fallbacks: Dict[int, int] = {}
         for key, placeholder in hash_contents:
-            snapshot_mask = snapshots.get(key, 0) & ~blocked
+            snapshot_mask = snapshots.get(key, 0) & ~snapshot_blocked
             host = None
             host_block_id = key
             if snapshot_mask:
@@ -564,10 +575,14 @@ class BlockTracker(xo.StatelessActor):
         return self._compact_result(remote), live_fallbacks
 
     def query_live_shard_blocks_compact_many(
-        self, rank: int, queries: List[List[Tuple[int, int]]]
+        self,
+        rank: int,
+        queries: List[List[Tuple[int, int]]],
+        own_snapshots: bool = False,
     ) -> List[Tuple[Dict[int, Tuple[array, array]], Dict[int, int]]]:
         return [
-            self.query_live_shard_blocks_compact(rank, hashes) for hashes in queries
+            self.query_live_shard_blocks_compact(rank, hashes, own_snapshots)
+            for hashes in queries
         ]
 
     def unregister_block(self, virtual_engine: int, rank: int, block_id: int):
