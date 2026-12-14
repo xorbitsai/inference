@@ -133,7 +133,7 @@ def get_audio_cache_manager(model_family: AudioModelFamilyV2) -> CacheManager:
     from ..cache_manager import CacheManager
     from .confucius4_r2t2_cache import GGUF_MODEL, R2T2GGUFCacheManager
 
-    if model_family.model_family == ACE_MUSIC_FAMILY:
+    if getattr(model_family, "model_family", None) == ACE_MUSIC_FAMILY:
         return AceMusicCacheManager(model_family)
     if model_family.model_name == GGUF_MODEL:
         return R2T2GGUFCacheManager(model_family)
@@ -213,12 +213,12 @@ def match_audio(
             ]
             if engine_families:
                 model_families = engine_families
-            elif model_families[0].model_family == ACE_MUSIC_FAMILY:
+            elif getattr(model_families[0], "model_family", None) == ACE_MUSIC_FAMILY:
                 raise ValueError(
                     f"{model_name} cannot be run on engine {model_engine}."
                 )
         if (
-            model_families[0].model_family == ACE_MUSIC_FAMILY
+            getattr(model_families[0], "model_family", None) == ACE_MUSIC_FAMILY
             and (quantization or "none").lower() == "none"
         ):
             quantization = "bf16"

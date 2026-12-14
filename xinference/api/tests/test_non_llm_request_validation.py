@@ -782,7 +782,7 @@ async def test_speech_forwards_uploaded_reference_audio(api_client, task, media_
                 "model": "test",
                 "input": "hello",
                 "response_format": "wav",
-                "kwargs": json.dumps({"task": task}),
+                "kwargs": json.dumps({"task": task, "request_id": "speech-upload"}),
             },
             files={"prompt_speech": ("reference.wav", reference, "audio/wav")},
             headers={"content-type": "multipart/form-data; boundary=SpeechBoundary"},
@@ -797,6 +797,7 @@ async def test_speech_forwards_uploaded_reference_audio(api_client, task, media_
         response_format="wav",
         speed=1.0,
         stream=False,
+        request_id="speech-upload",
         prompt_speech=reference,
         task=task,
     )

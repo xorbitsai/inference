@@ -14,6 +14,7 @@
 
 import asyncio
 import io
+import json
 import os
 import pickle
 import subprocess
@@ -22,7 +23,7 @@ import threading
 from importlib import metadata
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import numpy as np
 import pytest
@@ -364,16 +365,28 @@ def test_single_stream_container(fmt):
         assert 48000 <= frames <= 48000 + (2304 if fmt == "mp3" else 0)
 
 
+@pytest.fixture
+def music_actor(official):
+    from ....core.model import ModelActor
+
+    model = official[0]
+    model.model_family.to_description = lambda: {"model_type": "audio"}
+    actor = ModelActor("127.0.0.1:1", "127.0.0.1:2", model, "music-rep0")
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
+    return actor
+
+
 @pytest.mark.asyncio
-async def test_actor_tracks_speech_request_without_passing_id_to_inference(official):
+async def test_actor_tracks_speech_request_without_passing_id_to_inference(
+    official, music_actor
+):
     import inspect
 
     from ....core.model import ModelActor
 
     model, pipeline, *_ = official
-    model.model_family.to_description = lambda: {"model_type": "audio"}
-    actor = ModelActor("127.0.0.1:1", "127.0.0.1:2", model, "music-rep0")
-    actor._model_state = "ready"
+    actor = music_actor
     started = threading.Event()
 
     def run(song):
@@ -391,6 +404,81 @@ async def test_actor_tracks_speech_request_without_passing_id_to_inference(offic
     await actor._request_streams["song"].abort(model, "song")
     assert await reading is None
     assert not actor._request_streams and model._active is None
+
+
+@pytest.mark.asyncio
+async def test_non_streaming_disconnect_cancels_song_and_allows_next(
+    official, music_actor, monkeypatch
+):
+    from fastapi import Request
+
+    from ....api import restful_api
+
+    model, pipeline, *_ = official
+    started = threading.Event()
+    samples = _stereo(32)
+
+    def run(song):
+        assert "request_id" not in song.options
+        if not started.is_set():
+            started.set()
+            assert song.cancelled.wait(5)
+            assert song.directory.is_dir()
+            song.status = "paused"
+        else:
+            song.append(0, samples)
+            song.status = "complete"
+
+    pipeline.run.side_effect = run
+    request_ids = []
+
+    async def speech(**kwargs):
+        request_ids.append(kwargs["request_id"])
+        # Cancelling the HTTP caller alone must not stop the remote actor.
+        return await asyncio.shield(music_actor.speech(**kwargs))
+
+    async def abort(request_id):
+        return await music_actor.abort_request(request_id, block_duration=0)
+
+    ref = SimpleNamespace(speech=speech, abort_request=AsyncMock(side_effect=abort))
+    monkeypatch.setattr(restful_api, "require_model", AsyncMock(return_value=ref))
+    api = Mock(spec=restful_api.RESTfulAPI)
+
+    async def post(disconnect):
+        body = json.dumps(
+            dict(
+                model="music",
+                input="",
+                response_format="pcm",
+                kwargs='{"instruct":"rock"}',
+            )
+        ).encode()
+        messages = [{"type": "http.request", "body": body}]
+
+        async def receive():
+            if messages:
+                return messages.pop()
+            if disconnect:
+                assert await asyncio.to_thread(started.wait, 3)
+                return {"type": "http.disconnect"}
+            await asyncio.Event().wait()
+
+        request = Request(
+            {"type": "http", "headers": [(b"x-request-id", b"same")]}, receive
+        )
+        return await restful_api.RESTfulAPI.create_speech(api, request, None, None)
+
+    response = await asyncio.wait_for(post(True), 4)
+    assert response.status_code == 499
+    ref.abort_request.assert_awaited_once_with(request_ids[0])
+    response = await asyncio.wait_for(post(False), 4)
+    assert request_ids[0] and request_ids[0] != request_ids[1]
+    assert response.status_code == 200 and response.media_type == "audio/pcm"
+    assert response.body == (samples * 32768).astype("<i2").tobytes()
+    first = pipeline.run.call_args_list[0].args[0]
+    assert first.cancelled.is_set() and first.status == "paused"
+    assert not first.directory.exists()
+    assert model._active is None and music_actor._serve_count == 0
 
 
 @pytest.mark.asyncio

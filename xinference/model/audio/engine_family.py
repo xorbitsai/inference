@@ -195,7 +195,8 @@ def generate_engine_config_by_model_name(model_family: "AudioModelFamilyV2") -> 
                 if projectors:
                     engine_params[0]["multimodal_projectors"] = list(projectors)
                 if (
-                    projectors or model_family.model_family == ACE_MUSIC_FAMILY
+                    projectors
+                    or getattr(model_family, "model_family", None) == ACE_MUSIC_FAMILY
                 ) and model_family.quantization:
                     quantizations = engine_params[0].setdefault("quantizations", [])
                     if model_family.quantization not in quantizations:

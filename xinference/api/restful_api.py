@@ -5330,21 +5330,38 @@ class RESTfulAPI(CancelMixin):
                 parsed_kwargs["prompt_speech"] = await prompt_speech.read()
             if prompt_latent is not None:
                 parsed_kwargs["prompt_latent"] = await prompt_latent.read()
-            out = await model.speech(
-                input=body.input,
-                voice=body.voice,
-                response_format=body.response_format,
-                speed=body.speed,
-                stream=body.stream,
-                **parsed_kwargs,
-            )
-            if body.stream:
-                return _SpeechStreamResponse(request, model, out)
-            else:
+
+            async def generate() -> Response:
+                out = await model.speech(
+                    input=body.input,
+                    voice=body.voice,
+                    response_format=body.response_format,
+                    speed=body.speed,
+                    stream=body.stream,
+                    **parsed_kwargs,
+                )
+                if body.stream:
+                    return _SpeechStreamResponse(request, model, out)
                 return Response(
                     media_type=_audio_response_media_type(body.response_format),
                     content=out,
                 )
+
+            if body.stream:
+                return await generate()
+
+            # HTTP correlation IDs can be shared by concurrent speech calls.
+            request_id = str(
+                parsed_kwargs.get("request_id") or f"speech-{uuid.uuid4().hex}"
+            )
+            parsed_kwargs["request_id"] = request_id
+            return await _run_non_streaming_request(
+                request, model, request_id, "speech", generate()
+            )
+        except RequestIdConflictError as e:
+            raise InferenceRequestRejected(
+                409, e.client_message, reason="request_id_conflict"
+            ) from e
         except (InvalidAudioInputError, InvalidModelRequestError) as e:
             logger.warning("Invalid speech request for model %s: %s", model_uid, e)
             raise HTTPException(status_code=400, detail=e.client_message) from e
