@@ -104,6 +104,33 @@ class TestCompactSnapshotQueries:
         # registers them again.
         assert 2 not in restored
 
+    def test_own_snapshots_match_but_own_engine_blocks_do_not(self):
+        tracker = VLLMBlockTracker()
+        tracker.register_snapshot_blocks(0, [101], 1)
+        tracker.register_blocks(0, [(202, 7)], rank=1)
+        tracker.unregister_rank(3)
+        tracker.register_snapshot_blocks(0, [303], 3)
+        hashes = [(101, 0), (202, 1), (303, 2)]
+
+        # Without own_snapshots the caller sees neither of its own entries.
+        assert _legacy(tracker, hashes, exclude_rank=1) == {}
+        assert _compact(tracker, hashes, exclude_rank=1) == {}
+
+        # With it, the caller's snapshot matches; its resident engine block and
+        # the unavailable rank stay excluded.
+        expected = {1: {(101, 101, 0)}}
+        assert tracker.query_blocks(0, hashes, exclude_rank=1, own_snapshots=True) == (
+            expected
+        )
+        compact = tracker.query_blocks_compact(
+            0, hashes, exclude_rank=1, own_snapshots=True
+        )
+        assert _expand_compact(hashes, compact) == expected
+        batched = tracker.query_blocks_compact_many(
+            0, [hashes], exclude_rank=1, own_snapshots=True
+        )
+        assert _expand_compact(hashes, batched[0]) == expected
+
     def test_compact_physical_blocks_keep_block_ids(self):
         tracker = VLLMBlockTracker()
         tracker.register_blocks(0, [(101, 7), (202, 8)], rank=1)

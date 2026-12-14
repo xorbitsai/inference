@@ -365,12 +365,20 @@ class BlockTracker(xo.StatelessActor):
         virtual_engine: int,
         hash_contents: List[Tuple[int, int]],
         exclude_rank: Optional[int] = None,
+        own_snapshots: bool = False,
     ) -> Dict[int, Set[Tuple[int, int, int]]]:
+        """Find where each hash can be loaded from.
+
+        ``exclude_rank`` is the caller. Its resident engine blocks are always
+        skipped: the caller's own prefix cache already covers them. With
+        ``own_snapshots`` the caller's CPU snapshots still match, so a replica
+        can restore prefixes it stored after they left its GPU cache.
+        """
         hash_to_rank_and_block_id = self._hash_to_rank_and_block_id.get(
             virtual_engine, {}
         )
         snapshots = self._snapshot_ranks.get(virtual_engine, {})
-        blocked = self._blocked_mask(exclude_rank)
+        blocked = self._blocked_mask(None if own_snapshots else exclude_rank)
         remote: Dict[int, Set[Tuple[int, int, int]]] = {}
         for hash_content, _id in hash_contents:
             snapshot_mask = snapshots.get(hash_content, 0) & ~blocked
@@ -435,6 +443,7 @@ class BlockTracker(xo.StatelessActor):
         virtual_engine: int,
         hash_contents: List[Tuple[int, int]],
         exclude_rank: Optional[int] = None,
+        own_snapshots: bool = False,
     ) -> Dict[int, Tuple[array, array]]:
         """Return transfers as per-rank ``(block ids, placeholder ids)`` arrays.
 
@@ -447,7 +456,7 @@ class BlockTracker(xo.StatelessActor):
             virtual_engine, {}
         )
         snapshots = self._snapshot_ranks.get(virtual_engine, {})
-        blocked = self._blocked_mask(exclude_rank)
+        blocked = self._blocked_mask(None if own_snapshots else exclude_rank)
         mask_ranks = self._mask_ranks
         remote: Dict[int, Tuple[List[int], List[int]]] = {}
         for hash_content, placeholder in hash_contents:
@@ -488,10 +497,13 @@ class BlockTracker(xo.StatelessActor):
         virtual_engine: int,
         queries: List[List[Tuple[int, int]]],
         exclude_rank: Optional[int] = None,
+        own_snapshots: bool = False,
     ) -> List[Dict[int, Tuple[array, array]]]:
         """Answer several requests in one actor call."""
         return [
-            self.query_blocks_compact(virtual_engine, hashes, exclude_rank)
+            self.query_blocks_compact(
+                virtual_engine, hashes, exclude_rank, own_snapshots
+            )
             for hashes in queries
         ]
 

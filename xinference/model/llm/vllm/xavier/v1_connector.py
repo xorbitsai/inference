@@ -431,6 +431,13 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             and use_lmcache
             and self._xavier_config.get("world_size") == 2
         )
+        self._restore_own_snapshots = (
+            self._shared_snapshots
+            and use_lmcache
+            and self._xavier_config.get("world_size", 0) > 2
+            # A GPU snapshot tier is read over the peer transport.
+            and self._gpu_budget is None
+        )
         self._export_snapshots = not (
             self._shared_snapshots
             and not use_lmcache
@@ -2757,12 +2764,24 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         remote = await tracker_ref.query_blocks(
             0,
             query_hashes,
-            exclude_rank=(
-                None if getattr(self, "_reuse_own_snapshots", False) else self._rank
-            ),
+            **self._snapshot_query_scope(),
         )
         logger.debug("Xavier V1 query result for request %s: %s", request_id, remote)
         return remote
+
+    def _snapshot_query_scope(self) -> Dict[str, Any]:
+        """Tracker query arguments that decide whether own snapshots match.
+
+        A single replica reuses everything it published. Several replicas
+        still skip their own resident engine blocks, but restore their own
+        LMCache snapshots: once a prefix leaves the GPU, the snapshot this
+        replica stored is often the only copy.
+        """
+        if getattr(self, "_reuse_own_snapshots", False):
+            return {"exclude_rank": None}
+        if getattr(self, "_restore_own_snapshots", False):
+            return {"exclude_rank": self._rank, "own_snapshots": True}
+        return {"exclude_rank": self._rank}
 
     async def _query_remote_blocks_compact(
         self,
@@ -2789,11 +2808,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 remote = await tracker_ref.query_blocks_compact(
                     0,
                     query_hashes,
-                    exclude_rank=(
-                        None
-                        if getattr(self, "_reuse_own_snapshots", False)
-                        else self._rank
-                    ),
+                    **self._snapshot_query_scope(),
                 )
         except AttributeError:
             self.__dict__["_tracker_compact"] = False
@@ -2895,11 +2910,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                     tracker_ref.query_blocks_compact_many(
                         0,
                         [entry[0] for entry in normal],
-                        exclude_rank=(
-                            None
-                            if getattr(self, "_reuse_own_snapshots", False)
-                            else self._rank
-                        ),
+                        **self._snapshot_query_scope(),
                     ),
                     _LOOKUP_BATCH_TIMEOUT,
                 )
