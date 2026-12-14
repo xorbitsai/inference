@@ -2563,7 +2563,10 @@ def _mock_decoder_reasoning_preflight(decode, backend, family):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("engine", ["SGLang", "vLLM"])
-@pytest.mark.parametrize("family", ["DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash-1017"])
+@pytest.mark.parametrize(
+    "family",
+    ["DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash-1017", "DeepSeek-V4.1-Flash-1214"],
+)
 @pytest.mark.parametrize(
     "choice",
     ["required", {"type": "function", "function": {"name": "time"}}],
@@ -2612,7 +2615,10 @@ async def test_pd_deepseek_v41_openai_forced_tool_routing(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stream", [False, True], ids=["json", "sse"])
 @pytest.mark.parametrize("engine", ["SGLang", "vLLM"])
-@pytest.mark.parametrize("family", ["DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash-1017"])
+@pytest.mark.parametrize(
+    "family",
+    ["DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash-1017", "DeepSeek-V4.1-Flash-1214"],
+)
 @pytest.mark.parametrize(
     "choice",
     ["required", {"type": "function", "name": "time"}, "auto"],
@@ -4267,6 +4273,7 @@ async def test_native_effort_forwarded_before_stream(
     [
         ("DeepSeek-V4.1-Flash", {"thinking": True}, "ready", None),
         ("DeepSeek-V4.1-Flash-1017", {"reasoning_effort": "high"}, "ready", None),
+        ("DeepSeek-V4.1-Flash-1214", {"reasoning_effort": "high"}, "ready", None),
         (
             "DeepSeek-V4.1-Flash",
             {"enable_thinking": False, "reasoning_effort": "high"},

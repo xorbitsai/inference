@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 from packaging.version import Version
 
+from ...llm_family import match_llm
 from ...reasoning_parser import ReasoningParser
 from .. import core
 from ..core import SGLANGVisionModel, _prompt_payload
@@ -31,8 +32,8 @@ class FakeRecipe:
         return [1, 2, 3]
 
 
-@pytest.fixture
-def model(monkeypatch):
+@pytest.fixture(params=["DeepSeek-V4.1-Flash-1017", "DeepSeek-V4.1-Flash-1214"])
+def model(monkeypatch, request):
     FakeRecipe.calls = []
     monkeypatch.setitem(
         sys.modules,
@@ -44,14 +45,8 @@ def model(monkeypatch):
     )
     instance = object.__new__(SGLANGVisionModel)
     instance.model_uid = "dsv41"
-    instance.model_family = SimpleNamespace(
-        model_name="DeepSeek-V4.1-Flash-1017",
-        model_family=None,
-        stop=None,
-        chat_template="",
-        model_ability=["chat", "vision", "reasoning", "tools"],
-        has_architecture=lambda *names: "DeepseekV41ForCausalLM" in names,
-    )
+    instance.model_family = match_llm(request.param, model_format="fp8")
+    assert instance.model_family is not None
     instance.reasoning_parser = ReasoningParser(
         reasoning_content=True,
         enable_thinking=True,
@@ -146,14 +141,9 @@ def test_vision_engine_requires_sglang_with_deepseek_v41(monkeypatch, installed,
     monkeypatch.setattr(core, "_virtual_env_allows_missing_sglang", lambda: False)
     monkeypatch.setattr(core, "_get_sglang_version", lambda: Version(installed))
     monkeypatch.setattr(core, "SGLANG_INSTALLED", True)
-    family = SimpleNamespace(
-        model_ability=["chat", "vision"],
-        architectures=["DeepseekV41ForCausalLM"],
-        has_architecture=lambda *names: "DeepseekV41ForCausalLM" in names,
-        matches_supported_architectures=lambda names: "DeepseekV41ForCausalLM" in names,
-    )
-    spec = SimpleNamespace(model_format="fp8", quantization_method=None)
-    result = SGLANGVisionModel.match_json(family, spec, "fp8")
+    family = match_llm("DeepSeek-V4.1-Flash-1214", model_format="fp8")
+    assert family is not None
+    result = SGLANGVisionModel.match_json(family, family.model_specs[0], "fp8")
     assert (result is True) is ok
     if not ok:
         assert "0.5.23" in result[1]

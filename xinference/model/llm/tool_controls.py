@@ -26,7 +26,9 @@ if TYPE_CHECKING:
     from jsonschema.protocols import Validator
 
 _CompletionT = TypeVar("_CompletionT", bound=Mapping[str, Any])
-_DEEPSEEK_V41_FAMILIES = frozenset({"deepseek-v4.1-flash", "deepseek-v4.1-flash-1017"})
+_DEEPSEEK_V41_FAMILIES = frozenset(
+    {"deepseek-v4.1-flash", "deepseek-v4.1-flash-1017", "deepseek-v4.1-flash-1214"}
+)
 _ToolValidators = Dict[str, Optional["Validator"]]
 
 

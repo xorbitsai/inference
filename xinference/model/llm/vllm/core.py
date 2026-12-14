@@ -840,8 +840,8 @@ class VLLMModel(WeightCachedModel, LLM):
             }
         if not parser or not parser.reasoning_end_tag:
             return prompt
-        # Use the registered token ID, since the Qwen4 tokenizer distinguishes
-        # control tokens from literal user text with the same spelling.
+        # Native tokenizers distinguish control tokens from literal user text
+        # with the same spelling.
         tokenizer = await self._get_tokenizer(None)
         end = tokenizer.convert_tokens_to_ids(parser.reasoning_end_tag)
         ids = prompt["prompt_token_ids"]
@@ -864,7 +864,7 @@ class VLLMModel(WeightCachedModel, LLM):
         ):
             return prompt
         if isinstance(prompt, dict) and "prompt_token_ids" in prompt:
-            # The Qwen4 tokenizer already opens the reasoning block.
+            # The native tokenizer already opens the reasoning block.
             return prompt
         text = prompt["prompt"] if isinstance(prompt, dict) else prompt
         if text.rfind(parser.reasoning_start_tag) <= text.rfind(
@@ -4582,6 +4582,7 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
         is_minicpmv47 = model_family == "MiniCPM-V-4.7"
         generate_config = dict(generate_config or {})
         is_qwen4 = self.model_family.has_architecture(QWEN4_MOE_ARCHITECTURE)
+        is_deepseek_v41 = self.model_family.has_architecture("DeepseekV41ForCausalLM")
         processor_kwargs: Dict[str, Any] = dict(
             generate_config.pop("mm_processor_kwargs", None) or {}
         )
@@ -4621,11 +4622,7 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
 
                 # The V4.1 prompt encoder accepts OpenAI image_url parts,
                 # while the media readers below need Qwen image parts.
-                prompt_messages = (
-                    messages
-                    if self.model_family.has_architecture("DeepseekV41ForCausalLM")
-                    else None
-                )
+                prompt_messages = messages if is_deepseek_v41 else None
                 messages = self._transform_messages(messages)
 
                 if is_qwen4:
@@ -4648,7 +4645,7 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                     )
                     # V4.1 lets effort="none" override both thinking flags.
                     if (
-                        self.model_family.has_architecture("DeepseekV41ForCausalLM")
+                        is_deepseek_v41
                         and chat_template_kwargs.get("reasoning_effort") == "none"
                     ):
                         chat_template_kwargs["enable_thinking"] = False
@@ -4689,16 +4686,37 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                         tools,
                         chat_template_kwargs,
                     )
+                elif prompt_messages is not None:
+                    # Re-encoding rendered text turns literal tags in user or tool
+                    # content into control tokens. Keep the native IDs instead.
+                    image_order: List[int] = []
+                    render_kwargs = dict(chat_template_kwargs)
+                    render_kwargs.update(
+                        tokenize=True,
+                        return_dict=False,
+                        image_order=image_order,
+                        tools=tools,
+                    )
+                    prompt = await asyncio.to_thread(
+                        self.get_full_context,
+                        prompt_messages,
+                        chat_template,
+                        tokenizer=tokenizer,
+                        **render_kwargs,
+                    )
+                    # The encoder sorts parallel tool results by call order.
+                    if images and image_order:
+                        images = [images[i] for i in image_order]
                 else:
                     full_context_kwargs = chat_template_kwargs.copy()
-                    if tools and (
-                        self.model_family.has_architecture("DeepseekV41ForCausalLM")
-                        or self.model_family.chat_tool_parser_group
+                    if (
+                        tools
+                        and self.model_family.chat_tool_parser_group
                         in _MULTI_TOOL_PARSER_GROUPS
                     ):
                         full_context_kwargs["tools"] = tools
                     prompt = self.get_full_context(
-                        prompt_messages if prompt_messages is not None else messages,
+                        messages,
                         chat_template,
                         tokenizer=tokenizer,
                         **full_context_kwargs,
@@ -4712,8 +4730,9 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                 )
         finally:
             workspace.close()
+        use_token_ids = is_qwen4 or (is_deepseek_v41 and isinstance(prompt, list))
         inputs: Dict[str, Any] = {
-            ("prompt_token_ids" if is_qwen4 else "prompt"): prompt,
+            ("prompt_token_ids" if use_token_ids else "prompt"): prompt,
             "multi_modal_data": {},
             "mm_processor_kwargs": processor_kwargs,
         }
