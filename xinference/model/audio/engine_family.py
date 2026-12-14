@@ -17,6 +17,8 @@ import importlib.util
 import logging
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Type, Union
 
+from .ace_music_cache import FAMILY as ACE_MUSIC_FAMILY
+
 if TYPE_CHECKING:
     from .core import AudioModelFamilyV2
 
@@ -190,10 +192,13 @@ def generate_engine_config_by_model_name(model_family: "AudioModelFamilyV2") -> 
                         }
                     )
                 projectors = getattr(model_family, "multimodal_projectors", None)
-                if projectors and model_family.quantization:
-                    params = engine_params[0]
-                    params["multimodal_projectors"] = list(projectors)
-                    quantizations = params.setdefault("quantizations", [])
+                if projectors:
+                    engine_params[0]["multimodal_projectors"] = list(projectors)
+                if (
+                    projectors
+                    or getattr(model_family, "model_family", None) == ACE_MUSIC_FAMILY
+                ) and model_family.quantization:
+                    quantizations = engine_params[0].setdefault("quantizations", [])
                     if model_family.quantization not in quantizations:
                         quantizations.append(model_family.quantization)
                 engines[engine] = engine_params

@@ -736,6 +736,7 @@ async def test_native_tts_http_disconnect_holds_slot_until_remote_abort(
 @pytest.mark.parametrize("voice", ["omitted", None])
 async def test_native_tts_default_voice_at_http_boundary(monkeypatch, voice):
     import sys
+    from unittest.mock import AsyncMock
 
     import httpx
     import numpy as np
@@ -754,7 +755,9 @@ async def test_native_tts_default_voice_at_http_boundary(monkeypatch, voice):
         prompts.append(prompt)
         yield SimpleNamespace(multimodal_output={"audio": np.array([0.1]), "sr": 24000})
 
-    model = VLLMOmniTTSModel("tts", ".", SimpleNamespace())
+    model = VLLMOmniTTSModel(
+        "tts", ".", SimpleNamespace(to_description=lambda: {"model_type": "audio"})
+    )
     model._samples_per_token = 1920
     model._engine = SimpleNamespace(
         default_sampling_params_list=[SimpleNamespace(output_kind="cumulative")],
@@ -765,7 +768,10 @@ async def test_native_tts_default_voice_at_http_boundary(monkeypatch, voice):
     )
     model._tokenizer = lambda *args, **kwargs: {"input_ids": [1]}
     model._estimate_prompt = lambda **kwargs: 8
-    actor = SimpleNamespace(speech=model.async_speech)
+    # Use the actor boundary so request IDs stay out of the model's options.
+    actor = ModelActor("127.0.0.1:1", "127.0.0.1:2", model, "tts-rep0")
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
     monkeypatch.setattr(
         restful_api_module,
         "require_model",

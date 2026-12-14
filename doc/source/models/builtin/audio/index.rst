@@ -10,6 +10,8 @@ The following is a list of built-in audio models in Xinference:
 .. toctree::
    :maxdepth: 1
 
+   ace-music-v1-flash
+
    ace-step1.5
 
    audio8-tts-realistic-0.6b

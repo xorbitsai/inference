@@ -5371,6 +5371,7 @@ class RESTfulAPI(CancelMixin):
         self._set_trace_model_type("audio")
         self._check_model_access(request, model_uid, "audio")
         parsed_kwargs = _parse_kwargs(body.kwargs)
+        parsed_kwargs.pop("_speech_call_id", None)
         for field in ("source_audio_path", "prompt_audio_path"):
             if field in f or field in parsed_kwargs:
                 raise HTTPException(
@@ -5389,21 +5390,41 @@ class RESTfulAPI(CancelMixin):
                 parsed_kwargs["prompt_speech"] = await prompt_speech.read()
             if prompt_latent is not None:
                 parsed_kwargs["prompt_latent"] = await prompt_latent.read()
-            out = await model.speech(
-                input=body.input,
-                voice=body.voice,
-                response_format=body.response_format,
-                speed=body.speed,
-                stream=body.stream,
-                **parsed_kwargs,
-            )
-            if body.stream:
-                return _SpeechStreamResponse(request, model, out)
-            else:
+
+            async def generate() -> Response:
+                out = await model.speech(
+                    input=body.input,
+                    voice=body.voice,
+                    response_format=body.response_format,
+                    speed=body.speed,
+                    stream=body.stream,
+                    **parsed_kwargs,
+                )
+                if body.stream:
+                    return _SpeechStreamResponse(request, model, out)
                 return Response(
                     media_type=_audio_response_media_type(body.response_format),
                     content=out,
                 )
+
+            if body.stream:
+                return await generate()
+
+            # A disconnect can race ahead of actor admission. Never abort a
+            # public ID that may still belong to another caller.
+            call_id = f"speech-{uuid.uuid4().hex}"
+            if parsed_kwargs.get("request_id"):
+                parsed_kwargs["request_id"] = str(parsed_kwargs["request_id"])
+                parsed_kwargs["_speech_call_id"] = call_id
+            else:
+                parsed_kwargs["request_id"] = call_id
+            return await _run_non_streaming_request(
+                request, model, call_id, "speech", generate()
+            )
+        except RequestIdConflictError as e:
+            raise InferenceRequestRejected(
+                409, e.client_message, reason="request_id_conflict"
+            ) from e
         except (InvalidAudioInputError, InvalidModelRequestError) as e:
             logger.warning("Invalid speech request for model %s: %s", model_uid, e)
             raise HTTPException(status_code=400, detail=e.client_message) from e
