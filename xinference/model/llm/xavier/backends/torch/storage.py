@@ -14,7 +14,7 @@ import torch
 import xoscar as xo
 from async_timeout import timeout
 
-from ...cache_lifecycle import SessionPrefixPolicy
+from ...cache_lifecycle import WAIT_LEAD_SECONDS, SessionPrefixPolicy
 from ...contract import KVCacheContract, fingerprint_metadata
 from ..bytes.pools import PoolPageStore
 from ..config import normalize_cache_backend
@@ -67,6 +67,8 @@ class XavierCacheActor(xo.StatelessActor):
         self._closed_owners: set = set()
         self._sessions = SessionPrefixPolicy()
         self._session_warmup = None
+        self._warmup_changed = asyncio.Event()
+        self._warmup_due: dict[str, float] = {}
         self._pools: Optional[Union[PoolPageStore, "LMCachePoolPageStore"]] = None
         self._pipeline_pool_registration = None
 
@@ -77,38 +79,82 @@ class XavierCacheActor(xo.StatelessActor):
         return self._sessions.bind(session, keys)
 
     def update_cache_session(self, session):
-        accepted = self._sessions.registry.update(session)
+        registry = self._sessions.registry
+        session_id = session["id"]
+        previous = registry.wait_deadlines.get(session_id)
+        accepted = registry.update(session)
         self._order_waiting_prefixes()
-        if (
-            accepted
-            and session["phase"] == "waiting"
-            and self._backend_name == "lmcache"
-            and self._store is not None
-            and (self._session_warmup is None or self._session_warmup.done())
+        if not accepted or self._backend_name != "lmcache" or self._store is None:
+            return accepted
+        # One coalescing worker per actor. Drop evicted bindings and withdrawn
+        # hints, and never reschedule a timed read on a heartbeat.
+        for key in self._warmup_due.keys() - self._sessions.prefixes.keys():
+            del self._warmup_due[key]
+        deadline = registry.wait_deadlines.get(session_id)
+        if session["phase"] != "waiting":
+            self._warmup_due.pop(session_id, None)
+        elif session_id in self._sessions.prefixes and (
+            deadline is None or deadline != previous
         ):
-            self._session_warmup = asyncio.create_task(self._warm_waiting_prefix())
+            self._warmup_due[session_id] = (
+                registry.clock() if deadline is None else deadline - WAIT_LEAD_SECONDS
+            )
+        self._warmup_changed.set()
+        if self._warmup_due and (
+            self._session_warmup is None or self._session_warmup.done()
+        ):
+            self._session_warmup = asyncio.create_task(self._run_session_warmups())
         return accepted
 
-    def _waiting_storage_keys(self):
+    async def _run_session_warmups(self):
+        registry = self._sessions.registry
+        while self._warmup_due:
+            now = registry.clock()
+            due = {key for key, when in self._warmup_due.items() if when <= now}
+            if due:
+                for key in due:
+                    del self._warmup_due[key]
+                # Preserve the original all-waiters refresh for untimed clients.
+                await self._warm_waiting_prefix(
+                    due if registry.wait_deadlines else None
+                )
+                continue
+            self._warmup_changed.clear()
+            try:
+                async with timeout(min(self._warmup_due.values()) - now):
+                    await self._warmup_changed.wait()
+            except asyncio.TimeoutError:
+                pass
+
+    def _waiting_storage_keys(self, session_ids=None):
         if self._namespace is None:
             return []
         return XavierCacheActor._keys(
-            self, self._namespace, self._sessions.waiting_keys(), limit=4096
+            self, self._namespace, self._sessions.waiting_keys(session_ids), limit=4096
         )
 
     def _order_waiting_prefixes(self):
         if self._store is not None:
             self._store.ready_keys(self._waiting_storage_keys())
 
-    async def _warm_waiting_prefix(self):
+    async def _warm_waiting_prefix(self, session_ids: set[str] | None):
+        from ..lmcache import LMCacheSnapshotBackend
+
+        store = self._store
+        if not isinstance(store, LMCacheSnapshotBackend):
+            return
+        if session_ids is not None and not store.can_warm_prefix():
+            return
         # Refresh a bounded set through real reads: an LMCache directory hit
         # alone does not establish residency after independent disk eviction.
-        keys = self._waiting_storage_keys()
-        limit = max(
-            1, min(self._store.capacity, 16 * 1024**2 // (self._page_elements * 2))
-        )
+        keys = self._waiting_storage_keys(session_ids)
+        if not keys:
+            return
+        limit = min(store.capacity, (16 << 20) // (self._page_elements * 2))
+        if not limit and session_ids is not None:
+            return
         try:
-            await read_page_snapshots(self._store, list(reversed(keys))[:limit])
+            await read_page_snapshots(store, list(reversed(keys))[: max(1, limit)])
         except Exception:
             logging.getLogger(__name__).debug(
                 "Agent cache warmup missed", exc_info=True

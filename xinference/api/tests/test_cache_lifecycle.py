@@ -38,6 +38,17 @@ def test_cache_session_scope_matches_chat_and_control_and_isolates_credentials()
     assert "agent" not in chat.id and "one" not in chat.id
     assert chat.phase == "active" and control.phase == "waiting"
     assert chat.scope == control.scope != other.scope
+    assert "expected_wait_ms" not in control.to_dict()
+
+
+@pytest.mark.parametrize("wait", [0, 300_000])
+def test_expected_wait_only_reaches_waiting_controls(wait):
+    body = {"id": "agent", "revision": 1, "phase": "waiting", "expected_wait_ms": wait}
+    tag = RESTfulAPI._cache_session_tag(_Request(body), body, control=True)
+    assert tag.to_dict()["expected_wait_ms"] == wait
+    with pytest.raises(HTTPException) as exc:
+        RESTfulAPI._cache_session_tag(_Request(body), body)
+    assert exc.value.status_code == 400
 
 
 def test_anonymous_clients_share_scope_and_session_ids_must_be_unique():
@@ -123,18 +134,38 @@ async def test_control_invalid_cache_session_returns_400(control_client):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "phase,wait",
+    [("active", 1), ("finished", 1)]
+    + [("waiting", value) for value in (True, None, 3.5, "4", -1, 300_001)],
+)
+async def test_invalid_wait_does_not_reach_supervisor(control_client, phase, wait):
+    client, get_supervisor = control_client
+    response = await client.post(
+        "/v1/models/model/cache_sessions",
+        json={"id": "agent", "revision": 1, "phase": phase, "expected_wait_ms": wait},
+    )
+    assert response.status_code == 400
+    assert "expected_wait_ms" in response.json()["detail"]
+    get_supervisor.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_control_authorizes_model_and_reports_stale_revision():
     api = object.__new__(RESTfulAPI)
     api._check_model_access = Mock()
     supervisor = SimpleNamespace(update_cache_session=AsyncMock(return_value=False))
     api._get_supervisor_ref = AsyncMock(return_value=supervisor)
-    request = _Request({"id": "agent", "revision": 1, "phase": "waiting"})
+    request = _Request(
+        {"id": "agent", "revision": 1, "phase": "waiting", "expected_wait_ms": 800}
+    )
     response = await api.update_cache_session("model", request)
     assert json.loads(response.body) == {"accepted": False}
     api._check_model_access.assert_called_once_with(request, "model", "LLM")
     sent = supervisor.update_cache_session.call_args.args
     assert sent[0] == "model" and sent[1]["id"] != "agent"
     assert sent[1]["phase"] == "waiting"
+    assert sent[1]["expected_wait_ms"] == 800
 
 
 @pytest.mark.asyncio

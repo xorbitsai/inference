@@ -396,6 +396,21 @@ msgstr ""
 "residentes. Modelos comuns exigem vLLM >= ``0.34.0`` e híbridos recorrentes "
 "vLLM >= ``0.32.0``. TP>1 ou PP>1 nesses caminhos exige vLLM >= ``0.34.0``."
 
+#: user_guide/client_api.rst:142
+msgid ""
+"On a ``waiting`` update, you can include ``expected_wait_ms`` (an integer "
+"from 0 to 300000). Xavier favors the prefix from 500 ms before the estimated"
+" return until 1 second after it. LMCache can start prefetching when this "
+"window opens. Use a higher revision to change the estimate. Omit the field "
+"for unpredictable waits to keep the usual preference throughout the wait."
+msgstr ""
+"Ao enviar uma atualização ``waiting``, você pode incluir "
+"``expected_wait_ms`` (um inteiro de 0 a 300000). O Xavier dá preferência ao "
+"prefixo de 500 ms antes do retorno previsto até 1 segundo depois. O LMCache "
+"pode iniciar o pré-carregamento no início desse intervalo. Aumente o número "
+"da revisão para alterar a estimativa. Se a espera for imprevisível, omita o "
+"campo para manter a preferência habitual durante toda a espera."
+
 #: ../../source/user_guide/client_api.rst:107
 msgid ""
 "The registry holds at most 4096 sessions per model and 1024 per credential "

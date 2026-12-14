@@ -347,6 +347,18 @@ msgstr ""
 "為駐留前綴啟用生命週期提示。一般模型要求 vLLM >= ``0.34.0``，循環混合模型要求 vLLM >= ``0.32.0``。這些路徑使用 "
 "TP>1 或 PP>1 時要求 vLLM >= ``0.34.0``。"
 
+#: user_guide/client_api.rst:142
+msgid ""
+"On a ``waiting`` update, you can include ``expected_wait_ms`` (an integer "
+"from 0 to 300000). Xavier favors the prefix from 500 ms before the estimated"
+" return until 1 second after it. LMCache can start prefetching when this "
+"window opens. Use a higher revision to change the estimate. Omit the field "
+"for unpredictable waits to keep the usual preference throughout the wait."
+msgstr ""
+"傳送 ``waiting`` 更新時，可附加 ``expected_wait_ms`` （0 到 300000 之間的整數）。Xavier 從預計回傳前 "
+"500 毫秒到預計回傳後 1 秒優先保留前綴。LMCache "
+"可在此時段開始時預先擷取。若要修改預估時間，請提高版本號。等待時間難以預測時，省略此欄位即可在整個等待期間沿用原有的保留策略。"
+
 #: ../../source/user_guide/client_api.rst:107
 msgid ""
 "The registry holds at most 4096 sessions per model and 1024 per credential "

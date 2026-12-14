@@ -359,6 +359,18 @@ msgstr ""
 "で常駐プレフィックスのライフサイクルヒントを使えます。通常モデルには vLLM >= ``0.34.0``、再帰ハイブリッドモデルには vLLM >= "
 "``0.32.0`` が必要です。これらの経路で TP>1 または PP>1 を使うには vLLM >= ``0.34.0`` が必要です。"
 
+#: user_guide/client_api.rst:142
+msgid ""
+"On a ``waiting`` update, you can include ``expected_wait_ms`` (an integer "
+"from 0 to 300000). Xavier favors the prefix from 500 ms before the estimated"
+" return until 1 second after it. LMCache can start prefetching when this "
+"window opens. Use a higher revision to change the estimate. Omit the field "
+"for unpredictable waits to keep the usual preference throughout the wait."
+msgstr ""
+"``waiting`` の更新時に ``expected_wait_ms`` （0 から 300000 までの整数）を指定できます。Xavier "
+"は復帰予定時刻の 500 ミリ秒前から 1 秒後までプレフィックスを優先して保持します。LMCache "
+"はこの期間の開始時にプリフェッチを開始できます。見積もりを変更するにはリビジョン番号を上げてください。待ち時間を予測できない場合はこのフィールドを省略すると、待機中は通常の優先度が維持されます。"
+
 #: ../../source/user_guide/client_api.rst:107
 msgid ""
 "The registry holds at most 4096 sessions per model and 1024 per credential "

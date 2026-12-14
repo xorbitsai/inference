@@ -3,6 +3,8 @@
 # CI: linux
 """Pressure, expiry and actual restore semantics at the shared storage boundary."""
 
+import asyncio
+
 import pytest
 import torch
 
@@ -20,8 +22,6 @@ def session(phase="active", revision=0, id="agent"):
 
 @pytest.mark.asyncio
 async def test_concurrent_opaque_reads_share_one_staging_slot(monkeypatch):
-    import asyncio
-
     backend, _ = mock_lmcache_backend(monkeypatch, cpu_bytes=4096)
     actor = XavierHistoryCacheActor(backend)
     namespace = "a" * 64
@@ -42,7 +42,7 @@ async def test_concurrent_opaque_reads_share_one_staging_slot(monkeypatch):
 
 
 @pytest.mark.parametrize("backend", ["bytes", "torch"])
-@pytest.mark.parametrize("end", ["waiting", "finished", "expired"])
+@pytest.mark.parametrize("end", ["waiting", "soon", "distant", "finished", "expired"])
 def test_waiting_prefix_survives_pressure_but_does_not_pin_capacity(backend, end):
     c = contract()
     page_bytes = c.num_layers * c.layer_nbytes
@@ -57,14 +57,18 @@ def test_waiting_prefix_survives_pressure_but_does_not_pin_capacity(backend, end
         page = torch.zeros(page_bytes, dtype=torch.uint8)
     actor.put(namespace, keys[:2], [page, page])
     actor.bind_cache_session(session(), keys[:2])
-    actor.update_cache_session(session("waiting", 1))
+    wait = session("waiting", 1)
+    if end in ("soon", "distant"):
+        actor._sessions.registry.clock = lambda: 0.0
+        wait["expected_wait_ms"] = 100 if end == "soon" else 30_000
+    actor.update_cache_session(wait)
     if end == "finished":
         actor.update_cache_session(session(end, 2))
     elif end == "expired":
         actor._sessions.registry.clock = lambda: float("inf")
     for key in keys[2:5]:
         actor.put(namespace, [key], [page])
-    assert actor.exists(namespace, keys[:2]) == (2 if end == "waiting" else 0)
+    assert actor.exists(namespace, keys[:2]) == (2 if end in ("waiting", "soon") else 0)
     assert actor.exists(namespace, keys[4:5]) == 1
     # Even a cache entirely occupied by waiting prefixes remains allocatable.
     actor.bind_cache_session(session(id="other"), keys[4:5])
@@ -189,6 +193,96 @@ async def test_waiting_disk_warmup_does_not_delay_control_or_escape_shutdown(
     await actor.__pre_destroy__()
     assert actor._session_warmup.done()
     assert storages[0].closed
+
+
+@pytest.mark.asyncio
+async def test_timed_warmup_coalesces_and_rechecks_before_read(monkeypatch):
+    backend, storages = mock_lmcache_backend(monkeypatch)
+    actor = XavierHistoryCacheActor(backend)
+    now = [0.0]
+    actor._sessions.registry.clock = lambda: now[0]
+    namespace = "a" * 64
+    actor.configure_pages(namespace, 4096)
+    keys = [f"{i:064x}" for i in range(3)]
+    assert all(actor.put(namespace, keys, [bytes(4096)] * 3))
+    try:
+        for name, key in zip(("later", "early", "done"), keys):
+            actor.bind_cache_session(session(id=name), [key])
+            assert actor.update_cache_session(
+                dict(session("waiting", 1, name), expected_wait_ms=30_000)
+            )
+        worker = actor._session_warmup
+        await asyncio.sleep(0)
+        assert not worker.done()
+        assert not actor._waiting_storage_keys()
+        assert actor.update_cache_session(session("active", 2, "early"))
+        assert actor.update_cache_session(session("finished", 2, "done"))
+        assert not actor.update_cache_session(session("waiting", 1, "done"))
+        assert actor.get_stats()["backend_stats"]["l2_hits"] == 0
+        # Wake the worker at the lead boundary. Heartbeats cannot move the ETA.
+        now[0] = 29.5
+        wait = dict(session("waiting", 1, "later"), expected_wait_ms=30_000)
+        assert actor.update_cache_session(wait)
+        assert actor._session_warmup is worker
+        await asyncio.wait_for(worker, 2)
+        assert actor.get_stats()["backend_stats"]["l2_hits"] == 1
+        assert actor.update_cache_session(wait)
+        assert actor._session_warmup is worker
+        assert not actor._store.leases
+    finally:
+        await actor.__pre_destroy__()
+    assert storages[0].closed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("busy", ["read", "lease", "bypass"])
+async def test_timed_warmup_skips_busy_or_nonretaining_storage(monkeypatch, busy):
+    backend, _ = mock_lmcache_backend(monkeypatch)
+    actor = XavierHistoryCacheActor(backend)
+    ns, key = "a" * 64, "1" * 64
+    actor.configure_pages(ns, 4096)
+    assert actor.put(ns, [key], [bytes(4096)]) == [True]
+    actor.bind_cache_session(session(), [key])
+    store = actor._store
+    if busy == "read":
+        store._prefetch_idle.clear()
+    elif busy == "lease":
+        store.leases["active"] = set(actor._keys(ns, [key]))
+    else:
+        store._config["_retain_prefetched_pages"] = False
+    try:
+        actor.update_cache_session(dict(session("waiting", 1), expected_wait_ms=50))
+        await asyncio.wait_for(actor._session_warmup, 1)
+        assert store.get_stats()["l2_hits"] == 0
+        assert ("active" in store.leases) == (busy == "lease")
+    finally:
+        await actor.__pre_destroy__()
+
+
+@pytest.mark.asyncio
+async def test_immediate_wait_interrupts_sleep_and_shutdown_cancels_timer(monkeypatch):
+    backend, _ = mock_lmcache_backend(monkeypatch)
+    actor = XavierHistoryCacheActor(backend)
+    actor.configure_pages("a" * 64, 4096)
+    read = asyncio.Event()
+
+    async def warm(ids):
+        assert ids == {"soon"}
+        read.set()
+
+    monkeypatch.setattr(actor, "_warm_waiting_prefix", warm)
+    try:
+        for name, delay in (("later", 300_000), ("soon", 10)):
+            actor.bind_cache_session(session(id=name), ["1" * 64])
+            actor.update_cache_session(
+                dict(session("waiting", 1, name), expected_wait_ms=delay)
+            )
+            await asyncio.sleep(0)
+        await asyncio.wait_for(read.wait(), 2)
+        assert not actor._session_warmup.done()
+    finally:
+        await actor.__pre_destroy__()
+    assert actor._session_warmup.done()
 
 
 @pytest.mark.asyncio

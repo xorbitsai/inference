@@ -11,6 +11,9 @@ from typing import Any, Callable, Dict, Iterable
 
 CACHE_SESSION_ARG = "_xinference_cache_session"
 CACHE_SESSION_TTL = 300.0
+# Allow several scheduler polls (100 ms each) and a little return-time jitter.
+WAIT_LEAD_SECONDS = 0.5
+WAIT_GRACE_SECONDS = 1.0
 MAX_CACHE_SESSIONS = 4096
 MAX_CACHE_SESSIONS_PER_SCOPE = 1024
 MAX_SESSION_PREFIX_KEYS = 4096
@@ -26,9 +29,13 @@ class CacheSessionTag:
     revision: int
     phase: str = "active"
     scope: str = ""
+    expected_wait_ms: int | None = None
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        data = asdict(self)
+        if self.expected_wait_ms is None:
+            del data["expected_wait_ms"]
+        return data
 
 
 def validate_cache_session(value: Any, *, control: bool = False) -> dict:
@@ -51,7 +58,16 @@ def validate_cache_session(value: Any, *, control: bool = False) -> dict:
     phase = value.get("phase") if control else "active"
     if phase not in ("active", "waiting", "finished"):
         raise ValueError("cache_session.phase must be active, waiting, or finished")
-    return {"id": session_id, "revision": revision, "phase": phase}
+    data = {"id": session_id, "revision": revision, "phase": phase}
+    if "expected_wait_ms" in value:
+        wait = value["expected_wait_ms"]
+        if phase != "waiting" or type(wait) is not int or not 0 <= wait <= 300_000:
+            raise ValueError(
+                "cache_session.expected_wait_ms requires phase waiting and "
+                "an integer from 0 to 300000"
+            )
+        data["expected_wait_ms"] = wait
+    return data
 
 
 class CacheSessionRegistry:
@@ -71,9 +87,11 @@ class CacheSessionRegistry:
         self.scope_capacity = min(scope_capacity, capacity)
         self.scopes: Dict[str, OrderedDict[str, None]] = {}
         self.session_scopes: Dict[str, str] = {}
+        self.wait_deadlines: Dict[str, float] = {}
 
     def _remove(self, session_id: str) -> None:
         self.states.pop(session_id)
+        self.wait_deadlines.pop(session_id, None)
         scope = self.session_scopes.pop(session_id)
         sessions = self.scopes[scope]
         sessions.pop(session_id)
@@ -97,6 +115,14 @@ class CacheSessionRegistry:
                 and phase != previous[1]
             ):
                 return False
+        # A retry or heartbeat extends the TTL, never the estimated return.
+        if previous is None or revision > previous[0]:
+            if phase == "waiting" and "expected_wait_ms" in session:
+                self.wait_deadlines[session_id] = (
+                    now + session["expected_wait_ms"] / 1000
+                )
+            else:
+                self.wait_deadlines.pop(session_id, None)
         self.states[session_id] = revision, phase, now + self.ttl
         self.states.move_to_end(session_id)
         scope = session.get("scope", "")
@@ -110,13 +136,24 @@ class CacheSessionRegistry:
             self._remove(next(iter(self.states)))
         return True
 
-    def get(self, session_ids: Iterable[str]) -> Dict[str, str]:
+    def get(
+        self, session_ids: Iterable[str], *, for_retention: bool = False
+    ) -> Dict[str, str]:
         now = self.clock()
-        return {
+        phases = {
             session_id: state[1]
             for session_id in session_ids
             if (state := self.states.get(session_id)) is not None and state[2] > now
         }
+        if for_retention and self.wait_deadlines:
+            for session_id in phases:
+                deadline = self.wait_deadlines.get(session_id)
+                if deadline is not None and not (
+                    deadline - WAIT_LEAD_SECONDS <= now <= deadline + WAIT_GRACE_SECONDS
+                ):
+                    # Keep the chain tracked, without giving it eviction preference.
+                    phases[session_id] = "deferred"
+        return phases
 
 
 class SessionPrefixPolicy:
@@ -160,17 +197,19 @@ class SessionPrefixPolicy:
         return True
 
     def _prune_prefixes(self) -> Dict[str, str]:
-        phases = self.registry.get(self.prefixes)
+        phases = self.registry.get(self.prefixes, for_retention=True)
         for session_id in list(self.prefixes):
             if session_id not in phases or phases[session_id] == "finished":
                 self.key_count -= len(self.prefixes.pop(session_id))
         return phases
 
-    def waiting_keys(self) -> list[str]:
+    def waiting_keys(self, session_ids: set[str] | None = None) -> list[str]:
         phases = self._prune_prefixes()
         positions: Dict[str, int] = {}
         for session_id, keys in self.prefixes.items():
-            if phases[session_id] == "waiting":
+            if phases[session_id] == "waiting" and (
+                session_ids is None or session_id in session_ids
+            ):
                 for position, key in enumerate(keys):
                     positions[key] = max(position, positions.get(key, -1))
         return sorted(positions, key=positions.__getitem__, reverse=True)

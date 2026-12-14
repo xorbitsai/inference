@@ -192,6 +192,27 @@ def test_equal_revision_refreshes_ttl_but_cannot_change_phase():
     assert registry.get(["a"]) == {}
 
 
+def test_wait_deadlines_follow_revisions_expiry_and_scope_eviction():
+    now = [0.0]
+    registry = CacheSessionRegistry(ttl=5, clock=lambda: now[0], scope_capacity=1)
+    wait = {"id": "a", "revision": 1, "phase": "waiting", "expected_wait_ms": 2000}
+    assert registry.update(wait)
+    now[0] = 1.0
+    assert registry.update(dict(wait, expected_wait_ms=10))
+    assert registry.wait_deadlines == {"a": 2.0}
+    assert registry.get(["a"]) == {"a": "waiting"}
+    assert registry.update(dict(wait, revision=2))
+    assert registry.wait_deadlines == {"a": 3.0}
+    assert not registry.update(wait)
+    assert registry.update(dict(wait, id="b"))
+    assert registry.wait_deadlines == {"b": 3.0}
+    now[0] = 7.0
+    assert registry.update(wait)
+    assert registry.wait_deadlines == {"a": 9.0}
+    assert registry.update({"id": "a", "revision": 2, "phase": "active"})
+    assert not registry.wait_deadlines
+
+
 def test_one_scope_cannot_churn_another_scopes_hints():
     registry = CacheSessionRegistry(capacity=4, scope_capacity=2)
     registry.update(

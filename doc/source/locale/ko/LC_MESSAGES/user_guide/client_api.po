@@ -378,6 +378,19 @@ msgstr ""
 " 수명 주기 힌트를 사용할 수 있습니다. 일반 모델에는 vLLM >= ``0.34.0``, 순환 하이브리드 모델에는 vLLM >= "
 "``0.32.0``이 필요합니다. 이러한 경로에서 TP>1 또는 PP>1은 vLLM >= ``0.34.0``을 요구합니다."
 
+#: user_guide/client_api.rst:142
+msgid ""
+"On a ``waiting`` update, you can include ``expected_wait_ms`` (an integer "
+"from 0 to 300000). Xavier favors the prefix from 500 ms before the estimated"
+" return until 1 second after it. LMCache can start prefetching when this "
+"window opens. Use a higher revision to change the estimate. Omit the field "
+"for unpredictable waits to keep the usual preference throughout the wait."
+msgstr ""
+"``waiting`` 업데이트에 ``expected_wait_ms`` (0부터 300000까지의 정수)를 포함할 수 있습니다. "
+"Xavier는 예상 복귀 시각 500밀리초 전부터 1초 후까지 접두사를 우선 보관합니다. LMCache는 이 구간이 시작되면 미리 "
+"가져오기를 시작할 수 있습니다. 예상 시간을 변경하려면 리비전 번호를 높이세요. 대기 시간을 예측하기 어려운 경우 이 필드를 생략하면 "
+"대기 시간 내내 기존 우선순위가 유지됩니다."
+
 #: ../../source/user_guide/client_api.rst:107
 msgid ""
 "The registry holds at most 4096 sessions per model and 1024 per credential "
