@@ -897,3 +897,11 @@ msgstr "CUDA 또는 HIP GPU 한 개로 텍스트 추론을 할 때는 크기가 
 #: ../../source/user_guide/launch.rst:137
 msgid "The estimate assumes a 131,072-token context for a new configuration. Xinference skips the estimate if ``user_args`` is nonempty."
 msgstr "새 설정에서는 컨텍스트 길이를 131,072토큰으로 가정해 메모리를 추정합니다. ``user_args`` 값이 있으면 추정하지 않습니다."
+
+#: ../../source/user_guide/launch.rst:526
+msgid "Long prompt admission (vLLM)"
+msgstr "긴 프롬프트 수락 제어(vLLM)"
+
+#: ../../source/user_guide/launch.rst:529
+msgid "The ``long_tokens`` threshold applies to estimated uncached input. A 40,000-token input with 36,000 cached tokens needs 4,000 tokens of prefill. Ordinary vLLM replicas adjust long prefill admission using scheduler backlog, KV cache use and short prompt latency. There is no default concurrency cap for long prefills. Set ``max_long`` to impose a ceiling. Short prompts bypass the queue. Set ``prefill_admission`` to ``false`` to disable admission and ``XINFERENCE_PREFILL_ROUTING=0`` on the Supervisor to disable load routing. The example overrides the batch budget."
+msgstr "``long_tokens`` 임계값은 캐시에 없는 입력 토큰의 추정 개수에 적용됩니다. 입력 토큰 40,000개 중 36,000개가 캐시에 있으면 4,000개만 프리필합니다. 일반 vLLM 복제본은 스케줄러 대기열, KV 캐시 사용률 및 짧은 프롬프트의 지연 시간에 따라 긴 프리필의 수락을 조정합니다. 기본적으로 긴 프리필의 동시 실행 수에는 고정 상한이 없습니다. 상한을 두려면 ``max_long`` 을 설정하세요. 짧은 프롬프트는 대기열을 건너뜁니다. 수락 제어를 끄려면 ``prefill_admission`` 을 ``false`` 로 설정하세요. 부하 라우팅을 끄려면 Supervisor에서 ``XINFERENCE_PREFILL_ROUTING=0`` 을 설정하세요. 예제는 배치 예산을 직접 지정합니다."

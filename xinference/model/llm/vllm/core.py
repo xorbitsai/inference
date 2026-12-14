@@ -15,6 +15,7 @@
 import asyncio
 import contextlib
 import copy
+import hashlib
 import importlib
 import inspect
 import itertools
@@ -136,11 +137,14 @@ if TYPE_CHECKING:
     from vllm.executor.executor_base import ExecutorBase
     from vllm.outputs import RequestOutput
 
+    from .prefill import EnginePressure
+
 
 VLLMMultimodalLimit = Union[int, Dict[str, Any]]
 
 
 class VLLMModelConfig(TypedDict, total=False):
+    prefill_admission: Union[bool, Dict[str, int]]
     xinference_vllm_executor_backend: str
     tokenizer_mode: Optional[str]
     trust_remote_code: bool
@@ -1340,7 +1344,26 @@ class VLLMModel(WeightCachedModel, LLM):
         peft_model: Optional[List[LoRA]] = None,
     ):
         super().__init__(model_uid, model_family, model_path)
+        from .prefill import PrefillAdmission, PrefillPolicy
+
+        model_config = model_config.copy() if model_config else VLLMModelConfig()
         self._model_config = model_config
+        raw_policy = cast(dict, model_config).pop("prefill_admission", None)
+        if isinstance(raw_policy, str):
+            raw_policy = json.loads(raw_policy)
+        self._automatic_prefill = raw_policy is None
+        self._prefill = (
+            None
+            if raw_policy is False
+            else PrefillAdmission(
+                (
+                    PrefillPolicy()
+                    if raw_policy is None or raw_policy is True
+                    else PrefillPolicy.parse(raw_policy)
+                ),
+                pressure=self._prefill_pressure,
+            )
+        )
         self._engine = None
         self._active_request_ids: Set[str] = set()
         self.lora_modules = peft_model
@@ -1351,6 +1374,7 @@ class VLLMModel(WeightCachedModel, LLM):
         self._nixl_config = cast(Dict[str, Any], model_config or {}).pop(
             "_nixl_config", None
         )
+        self._check_prefill_role(self._xavier_config)
         self._context_length: Optional[int] = None
         self._explicit_limit_mm_per_prompt: Optional[Dict[str, int]] = None
         # distributed inference
@@ -1492,7 +1516,17 @@ class VLLMModel(WeightCachedModel, LLM):
             return None
         return capacity * parallel_size
 
+    def _check_prefill_role(self, value: Optional[Dict]) -> None:
+        if getattr(self, "_prefill", None) is not None and (
+            getattr(self, "_nixl_config", None) is not None
+            or (value or {}).get("role") in ("prefill", "decode")
+        ):
+            if not self._automatic_prefill:
+                raise ValueError("prefill_admission requires ordinary replicas")
+            self._prefill = None
+
     def set_xavier_config(self, value: Optional[Dict]):
+        self._check_prefill_role(value)
         if (
             value is None
             and self._xavier_config
@@ -1734,6 +1768,12 @@ class VLLMModel(WeightCachedModel, LLM):
                 pipeline_parallel_size=self._n_worker,
             )
         self._model_config = self._sanitize_model_config(self._model_config)
+        if getattr(self, "_prefill", None) is not None and not isinstance(
+            self, VLLMMultiModel
+        ):
+            from .prefill import configure_chunks
+
+            configure_chunks(cast(dict, self._model_config), AsyncEngineArgs)
         reasoning_content = self._model_config.pop("reasoning_content")
         enable_thinking = self._model_config.pop("enable_thinking", False)
         self.prepare_parse_reasoning_content(
@@ -2219,6 +2259,77 @@ class VLLMModel(WeightCachedModel, LLM):
         load = VLLMSchedulerLoad()
         self.__dict__.setdefault("_scheduler_stats", {})[engine_index] = load
         return load
+
+    async def _resident_prefill_tokens(
+        self, ids: List[int], salt: Optional[str]
+    ) -> int:
+        """Probe only the local rank's Xavier prefix, with a bounded fallback."""
+        config = self._xavier_config or {}
+        if not config.get("block_tracker_uid") or not config.get("rank"):
+            return 0
+
+        async def probe():
+            tracker = await xo.actor_ref(
+                address=config["block_tracker_address"], uid=config["block_tracker_uid"]
+            )
+            cached = await tracker.match_routing_prefixes(ids, salt)
+            return cached.get(config["rank"], 0)
+
+        try:
+            return await xo.wait_for(probe(), 0.1)
+        except Exception:
+            logger.debug("Xavier prefill estimate unavailable", exc_info=True)
+            return 0
+
+    def _prefill_pressure(self) -> "EnginePressure":
+        from .prefill import EnginePressure
+
+        engines = self.scheduler_metrics()
+        fresh = [stat for stat in engines if stat["fresh"]]
+        # A DP worker can still accept work while a peer is busy. Only
+        # treat the entire replica as backed up if all cores report it.
+        waiting = min((stat["waiting"] for stat in fresh), default=0)
+        cores = max(1, len(engines))
+        usage = (
+            sum(
+                ratio
+                for stat in fresh
+                if (ratio := stat["kv_cache_usage"]) is not None and 0 <= ratio <= 1
+            )
+            / cores
+        )
+        if len(fresh) < len(engines):
+            waiting = 0
+        config = getattr(self._engine, "vllm_config", None)
+        cache = getattr(config, "cache_config", None)
+        blocks = getattr(cache, "num_gpu_blocks", None)
+        block_size = getattr(cache, "block_size", None)
+        capacity = None
+        if (
+            type(blocks) is int
+            and blocks > 0
+            and type(block_size) is int
+            and block_size > 0
+        ):
+            capacity = blocks * block_size * cores
+        scheduler = getattr(config, "scheduler_config", None)
+        sequences = getattr(scheduler, "max_num_seqs", None)
+        return EnginePressure(
+            waiting=waiting,
+            kv_usage=usage,
+            kv_tokens=capacity,
+            max_sequences=(
+                sequences * cores if type(sequences) is int and sequences > 0 else None
+            ),
+        )
+
+    def limit_prefill_capacity(self, request_limit: int) -> None:
+        if self._prefill is not None:
+            self._prefill.limit_capacity(request_limit)
+
+    def prefill_metrics(self) -> Optional[Dict[str, float]]:
+        gate = getattr(self, "_prefill", None)
+        return gate.snapshot() if gate is not None else None
 
     def scheduler_metrics(self) -> List[Dict[str, Any]]:
         """Latest scheduler queue sample of each engine core.
@@ -3513,15 +3624,102 @@ class VLLMModel(WeightCachedModel, LLM):
             stream,
             time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(start_wall_time)),
         )
-        results_generator = self._engine.generate(
-            prompt_or_token_ids,
-            sampling_params,
-            request_id,
-            lora_request=lora_request,
-            **({"priority": priority} if priority else {}),
-        )
 
-        results_generator = self._track_engine_request(request_id, results_generator)
+        def submit():
+            assert self._engine is not None
+            stream = self._engine.generate(
+                prompt_or_token_ids,
+                sampling_params,
+                request_id,
+                lora_request=lora_request,
+                **({"priority": priority} if priority else {}),
+            )
+            return self._track_engine_request(request_id, stream)
+
+        admission = getattr(self, "_prefill", None)
+        if admission is None:
+            results_generator = submit()
+        else:
+            from .prefill import prefix_keys
+
+            # Keep vLLM's input form, tokenizer flags and multimodal behavior.
+            prompt_dict = (
+                prompt_or_token_ids if isinstance(prompt_or_token_ids, dict) else {}
+            )
+            ids = (
+                prompt_or_token_ids
+                if isinstance(prompt_or_token_ids, list)
+                else prompt_dict.get("prompt_token_ids")
+            )
+            text = (
+                prompt_or_token_ids
+                if isinstance(prompt_or_token_ids, str)
+                else prompt_dict.get("prompt")
+            )
+            # Avoid running a second tokenizer for ordinary small text.
+            # A byte-based upper estimate with room for special tokens
+            # suffices far below the long-prompt threshold.
+            estimate = admission.policy.long_tokens
+            if (
+                ids is None
+                and isinstance(text, str)
+                and not prompt_dict.get("multi_modal_data")
+                and len(text) * 4 + 8 < estimate
+            ):
+                estimate = len(text.encode("utf-8", errors="replace")) + 8
+            elif ids is None and isinstance(text, str):
+                try:
+                    ids = await asyncio.to_thread(
+                        self._tokenize,
+                        await self._get_tokenizer(lora_request),
+                        text,
+                        dict(sanitized_generate_config),
+                    )
+                except (AttributeError, TypeError, NotImplementedError):
+                    # Some native renderers have no callable Python tokenizer.
+                    # Charge one long prompt and let the engine validate it.
+                    logger.debug("Prefill token estimate unavailable", exc_info=True)
+            keys = []
+            resident = 0
+            count = len(ids) if ids is not None else estimate
+            if (
+                ids
+                and count >= admission.policy.long_tokens
+                and not lora_request
+                and not prompt_dict.get("multi_modal_data")
+                and (self._model_config or {}).get("enable_prefix_caching") is not False
+            ):
+                if (getattr(self, "_xavier_config", None) or {}).get(
+                    "block_tracker_uid"
+                ):
+                    resident = await self._resident_prefill_tokens(ids, cache_salt)
+                elif (
+                    admission.policy.prefix_ttl_seconds
+                    and cache_salt
+                    and getattr(
+                        getattr(
+                            getattr(self._engine, "vllm_config", None),
+                            "cache_config",
+                            None,
+                        ),
+                        "enable_prefix_caching",
+                        (self._model_config or {}).get("enable_prefix_caching"),
+                    )
+                    is True
+                ):
+                    keys = await asyncio.to_thread(prefix_keys, ids, cache_salt)
+            results_generator = admission.submit(
+                request_id,
+                count,
+                keys,
+                submit,
+                resident,
+                scope=(
+                    hashlib.blake2b(cache_salt.encode(), digest_size=16).digest()
+                    if cache_salt and count >= admission.policy.long_tokens
+                    else b""
+                ),
+            )
         diagnostics = inference_diagnostics.current_chat.get()
 
         async def stream_results() -> AsyncGenerator[CompletionChunk, None]:
@@ -3805,6 +4003,9 @@ class VLLMModel(WeightCachedModel, LLM):
         """Abort an active request in the underlying asynchronous vLLM engine."""
         from ...scheduler.core import AbortRequestMessage
 
+        admission = getattr(self, "_prefill", None)
+        if admission is not None and admission.abort(request_id):
+            return AbortRequestMessage.DONE.name
         if self._engine is None or request_id not in self._active_request_ids:
             return AbortRequestMessage.NOT_FOUND.name
 

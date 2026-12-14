@@ -873,3 +873,11 @@ msgstr "在單張 CUDA 或 HIP 顯示卡上執行文字推論時，對於相同�
 #: ../../source/user_guide/launch.rst:137
 msgid "The estimate assumes a 131,072-token context for a new configuration. Xinference skips the estimate if ``user_args`` is nonempty."
 msgstr "首次設定時，Xinference 以 131,072 個 token 的上下文估算記憶體用量。若 ``user_args`` 不為空，則略過估算。"
+
+#: ../../source/user_guide/launch.rst:526
+msgid "Long prompt admission (vLLM)"
+msgstr "長提示詞准入（vLLM）"
+
+#: ../../source/user_guide/launch.rst:529
+msgid "The ``long_tokens`` threshold applies to estimated uncached input. A 40,000-token input with 36,000 cached tokens needs 4,000 tokens of prefill. Ordinary vLLM replicas adjust long prefill admission using scheduler backlog, KV cache use and short prompt latency. There is no default concurrency cap for long prefills. Set ``max_long`` to impose a ceiling. Short prompts bypass the queue. Set ``prefill_admission`` to ``false`` to disable admission and ``XINFERENCE_PREFILL_ROUTING=0`` on the Supervisor to disable load routing. The example overrides the batch budget."
+msgstr "``long_tokens`` 依預估未命中的輸入 token 數判斷。輸入 40,000 個 token，快取命中 36,000 個時，只需預填充 4,000 個。一般 vLLM 副本依據引擎排隊情況、KV 快取使用率及短請求首個 token 的延遲，動態調整長請求預填充的准入量。預設不設固定的長請求並行上限。如需硬性上限，可設定 ``max_long``。短請求可略過佇列。將 ``prefill_admission`` 設為 ``false`` 可停用准入控制。在 Supervisor 上設定 ``XINFERENCE_PREFILL_ROUTING=0`` 可停用負載路由。以下範例手動指定批次預算。"

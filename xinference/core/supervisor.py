@@ -68,6 +68,7 @@ from ..constants import (
     XINFERENCE_LIST_MODELS_DEBOUNCE_SECONDS,
     XINFERENCE_LIST_MODELS_PER_WORKER_TIMEOUT,
     XINFERENCE_MODEL_GPU_MEMORY_CACHE_TTL,
+    XINFERENCE_PREFILL_ROUTING,
     XINFERENCE_SYSTEM_SETTINGS_PATH,
     XINFERENCE_TOKEN_ROUTER_AGENT_MONITOR_SECONDS,
     XINFERENCE_TOKEN_ROUTER_AGENT_OFFLINE_SECONDS,
@@ -285,6 +286,7 @@ class ReplicaInfo:
     flights: PrefillFlights = field(
         default_factory=PrefillFlights, repr=False, compare=False
     )
+    prefill_routing: bool = False
 
 
 @dataclass(eq=False)
@@ -5741,6 +5743,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         SupervisorActor._check_manual_drain_released(self, model_uid)
         # Set replica info first for exception handler to terminate model.
         replica_info = self._build_replica_info(replica)
+        replica_info.prefill_routing = (
+            model_engine or ""
+        ).lower() == "vllm" and kwargs.get("prefill_admission") is not False
         self._model_uid_to_replica_info[model_uid] = replica_info
         try:
             service_address = await SupervisorActor._resolve_model_service_address(
@@ -5988,7 +5993,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         SupervisorActor._check_manual_drain_released(self, model_uid)
 
         # Set replica info first for exception handler to terminate model.
-        self._model_uid_to_replica_info[model_uid] = self._build_replica_info(replica)
+        info = self._build_replica_info(replica)
+        info.prefill_routing = (model_engine or "").lower() == "vllm" and kwargs.get(
+            "prefill_admission"
+        ) is not False
+        self._model_uid_to_replica_info[model_uid] = info
         # Redeploy clears any stale unexpected-termination markers for this uid.
         self._clear_unexpected_down_replicas(model_uid)
         instance_info = InstanceInfo(
@@ -8915,6 +8924,28 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 "This deployment manages its replica count through autoscaling"
             )
 
+    async def get_model_prefill_metrics(self, model_uid: str) -> list[dict[str, float]]:
+        """Best effort for internal capacity consumers, without reserving a turn."""
+        info = self._model_uid_to_replica_info.get(model_uid)
+        if info is None:
+            return []
+
+        async def read(index: int):
+            try:
+                model = await self._get_replica_model(
+                    model_uid, index, rpc_timeout=_CHAT_ROUTING_PROBE_TIMEOUT
+                )
+                return await xo.wait_for(
+                    model.get_prefill_metrics(), _CHAT_ROUTING_PROBE_TIMEOUT
+                )
+            except Exception:
+                return None
+
+        samples = await asyncio.gather(
+            *(read(index) for index in info.active_replica_ids)
+        )
+        return [sample for sample in samples if isinstance(sample, dict)]
+
     def get_replica_autoscaling_status(
         self, model_uid: str, *, include_model_type: bool = False
     ) -> Optional[Dict[str, Any]]:
@@ -9086,9 +9117,21 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 )
             ):
                 prefix = routing_request.get("prefix_hint")
-            # Keyless prefix hints must not trigger load probes or reservations
-            # on single replicas or models without Xavier.
-            if routing_key is not None or (multi and interactive) or prefix:
+            # Only probe new keyless requests with long text on supported
+            # replicas. Preserve the ordinary fast path for short prompts.
+            route_prefill = (
+                XINFERENCE_PREFILL_ROUTING
+                and multi
+                and getattr(replica_info, "prefill_routing", False)
+                and routing_request
+                and routing_request.get("prefix_hint")
+            )
+            if (
+                routing_key is not None
+                or (multi and interactive)
+                or prefix
+                or route_prefill
+            ):
                 return await self._get_affinity_model(
                     model_uid,
                     replica_info,
@@ -9247,6 +9290,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         replicas = (preferred, *(r for r in info.active_replica_ids if r != preferred))
 
         timings: Dict[int, Tuple[float, float]] = {}
+        pressure: dict[int, float] = {}
+        include_timings = "messages" in request and not request.get("interactive")
 
         async def probe(replica):
             model = None
@@ -9254,7 +9299,25 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 model = await self._get_replica_model(
                     model_uid, replica, rpc_timeout=_CHAT_ROUTING_PROBE_TIMEOUT
                 )
-                if "messages" in request and not request.get("interactive"):
+                if XINFERENCE_PREFILL_ROUTING:
+                    try:
+                        load, metrics, costs = await xo.wait_for(
+                            model.get_chat_prefill_load(
+                                include_timings=include_timings
+                            ),
+                            _CHAT_ROUTING_PROBE_TIMEOUT,
+                        )
+                    except AttributeError as exc:
+                        # Retained workers can predate the prefill probe.
+                        if "has no attribute 'get_chat_prefill_load'" not in str(exc):
+                            raise
+                    else:
+                        if metrics is not None:
+                            pressure[replica] = metrics["pending_prefill_tokens"]
+                        if costs is not None and include_timings:
+                            timings[replica] = costs
+                        return model, load
+                if include_timings:
                     try:
                         load, costs = await xo.wait_for(
                             model.get_chat_routing_cost(), _CHAT_ROUTING_PROBE_TIMEOUT
@@ -9340,6 +9403,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
         # Compare milliseconds only with a complete, fresh set of observations.
         # Do not mix estimated times with the count-based fallback in one ranking.
+        cached = {
+            rank: count
+            for rank, count in cached.items()
+            if type(count) is int and 0 <= count <= prompt_length
+        }
+        have_pressure = bool(loads) and loads.keys() <= pressure.keys()
         estimates = {}
         if (
             prompt_length
@@ -9350,7 +9419,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             for replica, work in loads.items():
                 per_request, per_token = timings[replica]
                 remaining = max(0, prompt_length - cached.get(replica + 1, 0))
-                estimates[replica] = work * per_request + remaining * per_token
+                # Both estimates cover in-flight requests. Take the larger
+                # backlog estimate before adding the new prompt's cold work.
+                backlog = work * per_request
+                if have_pressure:
+                    backlog = max(backlog, pressure[replica] * per_token)
+                estimates[replica] = backlog + remaining * per_token
 
         def score(replica):
             if estimates:
@@ -9359,6 +9433,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             # A largely cached prefill can justify one extra in-flight
             # request. Interactive traffic chooses the least loaded replica.
             tokens = cached.get(replica + 1, 0)
+            if have_pressure:
+                # Estimate cold work in 8K scheduler steps. Retain a charge
+                # for concurrent decodes and reservations not yet submitted.
+                uncached = prompt_length - tokens
+                return load + (pressure.get(replica, 0) + uncached) / 8192
             return load - 2 * tokens / max(1, prompt_length)
 
         if inference_diagnostics.ENABLED and request.get("diagnostic_id"):
@@ -9386,7 +9465,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             slot is not None
             and not any(cached.values())
             and len(loads) == len(replicas)
-            and loads.get(slot.replica) == loads[ranked[0]] == loads[preferred]
+            and score(slot.replica) == score(ranked[0]) == score(preferred)
         ):
             ranked.remove(slot.replica)
             ranked.insert(0, slot.replica)

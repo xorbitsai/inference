@@ -1015,3 +1015,11 @@ msgstr "Para inferencia de texto con una GPU CUDA o HIP, entre modelos del mismo
 #: ../../source/user_guide/launch.rst:137
 msgid "The estimate assumes a 131,072-token context for a new configuration. Xinference skips the estimate if ``user_args`` is nonempty."
 msgstr "Para configuraciones nuevas se estima el uso de memoria con un contexto de 131.072 tokens. Xinference omite la estimación si ``user_args`` no está vacío."
+
+#: ../../source/user_guide/launch.rst:526
+msgid "Long prompt admission (vLLM)"
+msgstr "Admisión de solicitudes largas (vLLM)"
+
+#: ../../source/user_guide/launch.rst:529
+msgid "The ``long_tokens`` threshold applies to estimated uncached input. A 40,000-token input with 36,000 cached tokens needs 4,000 tokens of prefill. Ordinary vLLM replicas adjust long prefill admission using scheduler backlog, KV cache use and short prompt latency. There is no default concurrency cap for long prefills. Set ``max_long`` to impose a ceiling. Short prompts bypass the queue. Set ``prefill_admission`` to ``false`` to disable admission and ``XINFERENCE_PREFILL_ROUTING=0`` on the Supervisor to disable load routing. The example overrides the batch budget."
+msgstr "El umbral ``long_tokens`` se aplica a los tokens de entrada estimados fuera de la caché. Con 40.000 tokens de entrada y 36.000 en caché, la precarga procesa 4.000. Las réplicas normales de vLLM regulan las precargas largas según la cola del planificador, el uso de la caché KV y la latencia de las solicitudes cortas. No hay un límite fijo de concurrencia para precargas largas por defecto. Use ``max_long`` para fijarlo. Las solicitudes cortas omiten la cola. Use ``prefill_admission`` en ``false`` para desactivar el control de admisión y ``XINFERENCE_PREFILL_ROUTING=0`` en el Supervisor para desactivar el enrutamiento por carga. El ejemplo modifica el presupuesto del lote."

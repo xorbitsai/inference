@@ -675,6 +675,11 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                     replica_admission["queue_timeout_ms"] / 1000,
                 )
         self._routing_timings = inference_diagnostics.RoutingTimings()
+        limit_prefill = getattr(model, "limit_prefill_capacity", None)
+        if callable(limit_prefill):
+            capacity = getattr(self, "_replica_concurrency", self._request_limits)
+            if capacity != float("inf"):
+                limit_prefill(int(capacity))
         self._chat_reservations: Dict[str, asyncio.TimerHandle] = {}
         self._chat_preflight_reservations: set[str] = set()
         self._realtime_runtime = None
@@ -3198,7 +3203,17 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         if self._model_state != "ready":
             return None
         read = getattr(self._model, "scheduler_metrics", None)
-        return self._serve_count, read() if callable(read) else []
+        samples = read() if callable(read) else []
+        prefill = ModelActor.get_prefill_metrics(self)
+        if prefill is not None:
+            # A single admission queue spans all engine cores.
+            samples = [*samples, {"engine_index": -1, "fresh": True, **prefill}]
+        return self._serve_count, samples
+
+    def get_prefill_metrics(self) -> Optional[Dict[str, float]]:
+        read = getattr(self._model, "prefill_metrics", None)
+        values = read() if callable(read) else None
+        return values if isinstance(values, dict) else None
 
     async def _export_scheduler_metrics(self) -> None:
         if not self._publishes_scheduler_metrics or self._model_state != "ready":
@@ -3252,7 +3267,14 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         if replica_model_uid is None:
             return
         worker = await self._get_worker_ref()
-        labels = {**self._metrics_labels, "engine_index": str(index)}
+        if index == -1 and values is _ZERO_SCHEDULER_GAUGES:
+            from .metrics import PREFILL_GAUGES
+
+            values = {key: 0 for key in PREFILL_GAUGES}
+        labels = {
+            **self._metrics_labels,
+            "engine_index": "replica" if index == -1 else str(index),
+        }
         await worker.record_vllm_scheduler_gauges(
             replica_model_uid, self.address, os.getpid(), labels, values
         )
@@ -3449,6 +3471,19 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
 
     async def can_accept_chat_request(self) -> bool:
         return self._can_accept_chat_request()
+
+    async def get_chat_prefill_load(
+        self, *, include_timings: bool = False
+    ) -> tuple[
+        Optional[int], Optional[Dict[str, float]], Optional[tuple[float, float]]
+    ]:
+        # Only cache-aware routing needs a timing snapshot. Keep simple
+        # load probes independent of timing collection.
+        if include_timings:
+            load, timings = await self.get_chat_routing_cost()
+        else:
+            load, timings = await self.get_chat_routing_load(), None
+        return load, self.get_prefill_metrics(), timings
 
     async def get_chat_routing_load(self) -> Optional[int]:
         if not self._can_accept_chat_request():

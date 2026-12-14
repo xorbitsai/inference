@@ -108,7 +108,22 @@ vllm_kv_cache_usage_ratio = Gauge(
     "xinference:vllm_kv_cache_usage_ratio",
     "Fraction of the vLLM KV cache in use, per engine core (0..1).",
 )
+PREFILL_GAUGES = {
+    field: Gauge(f"xinference:vllm_{field}", description)
+    for field, description in {
+        "pending_prefill_tokens": "Estimated uncached input tokens queued or awaiting first output.",
+        "active_long_prefill_tokens": "Estimated cold tokens admitted before first output.",
+        "prefill_budget_tokens": "Current long prefill budget, -1 when unrestricted.",
+        "active_long_prefills": "Admitted large uncached prefills awaiting first token.",
+        "waiting_long_prefills": "Large uncached prefills waiting for admission.",
+        "oldest_prefill_wait_seconds": "Age of the oldest prompt awaiting admission.",
+        "prefill_tokens_per_second": "Uncached prompt tokens reaching first output per second over 30s.",
+        "short_prompt_ttft_seconds": "Last small uncached prefill admission to first token in seconds.",
+        "long_prompt_ttft_seconds": "Last large uncached prefill admission to first token in seconds.",
+    }.items()
+}
 _VLLM_SCHEDULER_GAUGES = {
+    **PREFILL_GAUGES,
     "waiting": vllm_num_requests_waiting,
     "skipped_waiting": vllm_num_requests_skipped_waiting,
     "running": vllm_num_requests_running,
@@ -459,6 +474,7 @@ _SUPERVISOR_ONLY_METRICS = {
 # Worker-only metric names — removed from Supervisor Registry at startup
 # ---------------------------------------------------------------------------
 _WORKER_ONLY_METRICS = {
+    *(f"xinference:vllm_{field}" for field in PREFILL_GAUGES),
     "xinference:generate_tokens_total",
     "xinference:input_tokens_total_counter",
     "xinference:output_tokens_total_counter",

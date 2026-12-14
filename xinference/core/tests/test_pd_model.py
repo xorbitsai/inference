@@ -1152,7 +1152,10 @@ async def test_prefill_failure_closes_already_returned_decode_stream(
 async def test_cross_engine_router_releases_trt_source_owner(
     router, monkeypatch, failed
 ):
-    monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=AsyncMock()))
+    monkeypatch.setattr("xinference.core.pd_model.XINFERENCE_PD_LOAD_ROUTING", True)
+    transfer = AsyncMock()
+    transfer.source.return_value = {"address": "host", "uid": "source"}
+    monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=transfer))
     actor, prefill, decode = router
     actor._model_engine = "heterogeneous"
     await actor.add_prefill_actor("p", prefill, model_engine="TRT-LLM")
@@ -1165,6 +1168,7 @@ async def test_cross_engine_router_releases_trt_source_owner(
         await actor._infer("generate", "prompt", {}, request_id="trt")
     prefill.release_trt_pd_request.assert_awaited_once()
     assert prefill.release_trt_pd_request.call_args.args == ("trt",)
+    assert not actor._pd_load
     assert not actor._trt_prefill_requests and not actor._request_set
 
 
@@ -1274,3 +1278,24 @@ async def test_pd_request_validators_raise_client_errors(router, config, detail)
     prefill.generate.assert_not_awaited()
     decode.generate.assert_not_awaited()
     assert not actor._request_set
+
+
+@pytest.mark.asyncio
+async def test_role_pressure_is_independent_and_cleared_on_release(monkeypatch):
+    monkeypatch.setattr("xinference.core.pd_model.XINFERENCE_PD_LOAD_ROUTING", True)
+    router = PDModelActor("pair")
+    router._prefill_replicas = {"a": "p1", "b": "p2"}
+    router._decode_replicas = {"c": "d1", "d": "d2"}
+    router._prefill_policy = RoundRobinSchedulingPolicy(["p1", "p2"])
+    router._decode_policy = RoundRobinSchedulingPolicy(["d1", "d2"])
+    router._request_set.update(["a", "b", "c"])
+    router._record_pair("a", "p1", "d2")
+    router._record_pair("b", "p2", "d2")
+    router._record_pair("c", "p1", "d1")
+    assert router._select_pair() == ("p2", "d1")
+    router._prefill_done("a", "p1", "d2")
+    router._prefill_done("c", "p1", "d1")
+    assert router._select_pair() == ("p1", "d1")
+    for name in ["a", "b", "c"]:
+        await router.free_prefill_model_cache(name)
+    assert not router._pd_load

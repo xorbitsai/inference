@@ -523,6 +523,26 @@ While a drain has not finished, its model UID stays reserved even if the model
 went offline. A launch with that UID is rejected and Autostart waits. Retry the
 deletion with the same ``drain_id`` to finish cleanup and release the UID.
 
+Long prompt admission (vLLM)
+============================
+
+The ``long_tokens`` threshold applies to estimated uncached input. A 40,000-token input with 36,000 cached tokens needs 4,000 tokens of prefill. Ordinary vLLM replicas adjust long prefill admission using scheduler backlog, KV cache use and short prompt latency. There is no default concurrency cap for long prefills. Set ``max_long`` to impose a ceiling. Short prompts bypass the queue. Set ``prefill_admission`` to ``false`` to disable admission and ``XINFERENCE_PREFILL_ROUTING=0`` on the Supervisor to disable load routing. The example overrides the batch budget.
+
+.. code-block:: json
+
+    {
+      "enable_chunked_prefill": true,
+      "max_num_batched_tokens": 8192,
+      "long_prefill_token_threshold": 2048,
+      "prefill_admission": {
+        "long_tokens": 16384,
+        "kv_high_percent": 90,
+        "queue_capacity": 64,
+        "timeout_ms": 30000,
+        "prefix_ttl_seconds": 30
+      }
+    }
+
 GPU Allocation Strategy
 =======================
 
