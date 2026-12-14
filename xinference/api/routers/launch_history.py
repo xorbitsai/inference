@@ -57,13 +57,24 @@ async def create_launch_history(
     user: Optional[dict] = None,
 ) -> JSONResponse:
     try:
-        body = await request.json()
+        try:
+            body = await request.json()
+        except (ValueError, RecursionError):
+            raise HTTPException(
+                status_code=400, detail="Request body must be valid JSON"
+            ) from None
+        if not isinstance(body, dict):
+            raise HTTPException(
+                status_code=400, detail="Request body must be a JSON object"
+            )
         model_name = body.get("model_name")
         model_uid = body.get("model_uid", "")
         data = body.get("data", {})
         ui_data = body.get("ui_data")
         if not model_name:
             raise HTTPException(status_code=400, detail="model_name is required")
+        if not isinstance(data, dict):
+            raise HTTPException(status_code=400, detail="data must be a JSON object")
         if "model_python_executable" in data:
             raise HTTPException(
                 status_code=400,
