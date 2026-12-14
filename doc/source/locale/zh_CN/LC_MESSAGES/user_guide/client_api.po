@@ -295,22 +295,24 @@ msgstr ""
 "也可以将共享较长文本前缀的并发请求分配到同一副本。此时不会建立会话亲和关系。其他不带路由键的请求按轮询分配。路由键必须是长度不超过 128"
 " 个字符的非空白字符串，缓存隔离由缓存配置决定。"
 
-#: user_guide/client_api.rst:158
-msgid ""
-"On multiple Xavier replicas, one later request with a matching long prefix "
-"can follow a request already running on a replica with capacity. "
-"Simultaneous arrivals keep their normal placement. Requests never wait for "
-"the earlier response, and the engine checks which cached tokens it can "
-"reuse. Single replicas and prefill/decode disaggregation keep their existing"
-" behavior."
-msgstr ""
-"部署多个 Xavier "
-"副本时，如果已有请求正在运行且该副本仍有容量，后续一个长前缀相同的请求可以优先使用该副本。同时到达的请求沿用原有分配方式。后续请求无需等待前一个响应，引擎会检查哪些缓存的"
-" token 可以复用。单副本和预填充与解码分离部署保持原有行为。"
-
 #: ../../source/user_guide/client_api.rst:110
 msgid "Set ``routing_key`` in ``extra_body`` with the OpenAI client or in ``generate_config`` with the Xinference client. The response from ``GET /v1/models/{model_uid}`` includes ``supports_chat_session_affinity: true`` for models that support this feature."
 msgstr "使用 OpenAI 客户端时，在 ``extra_body`` 中设置 ``routing_key``。使用 Xinference 客户端时，在 ``generate_config`` 中设置。对于支持此功能的模型，``GET /v1/models/{model_uid}`` 的响应包含 ``supports_chat_session_affinity: true``。"
+
+#: user_guide/client_api.rst:160
+msgid ""
+"With multiple Xavier replicas, one later request sharing a long prefix can "
+"follow an active request to the same replica if it has capacity. This "
+"applies to requests without a key and to new ``routing_key`` sessions. "
+"Existing sessions keep their affinity. The routing hint becomes eligible 50 "
+"ms after reservation and expires after 1 second, including queue and prefill"
+" time. Requests never wait for the earlier response. The engine verifies "
+"which tokens it can reuse. Single replicas and separate prefill and decode "
+"deployments keep their usual behavior."
+msgstr ""
+"部署多个 Xavier 副本时，如果某个副本还有容量，后续一个与在途请求共享长前缀的请求可以优先使用该副本。这适用于未携带路由键的请求和使用新 "
+"``routing_key`` 的会话。已有会话保留原有亲和性。路由提示从预约成功起满 50 毫秒后可用，满 1 "
+"秒即失效，排队和预填充时间都计入这一秒。后续请求无需等待前一个响应。引擎会检查哪些 token 可以复用。单副本和预填充与解码分离部署保持原有行为。"
 
 #: ../../source/user_guide/client_api.rst:112
 msgid ""

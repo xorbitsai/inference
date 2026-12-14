@@ -196,6 +196,8 @@ from .utils import get_request_route_path, require_chat_model, require_model
 
 logger = logging.getLogger(__name__)
 
+_PREFILL_CLEANUPS: set[asyncio.Task] = set()
+
 _MULTIMODAL_PREFLIGHT_OPERATIONS = frozenset(
     {"multimodal_preflight", "anthropic_prepare", "token_count"}
 )
@@ -6750,23 +6752,26 @@ class RESTfulAPI(CancelMixin):
         if not interactive and kwargs.get("priority") is None:
             prefix = _chat_prefix_hint(request, messages, kwargs)
 
-        async def finish_prefill() -> None:
+        async def release_prefill(key: str) -> None:
+            try:
+                await xo.wait_for(
+                    supervisor_ref.finish_chat_prefill.tell(
+                        model_uid, key, reservation_id
+                    ),
+                    timeout=0.05,
+                )
+            except Exception:
+                logger.debug("Could not release prefill hint", exc_info=True)
+
+        def finish_prefill() -> None:
             nonlocal prefix
-            if prefix is None or not reserved:
+            if prefix is None:
                 return
-            key, prefix = prefix, None
-            # Stream setup can fail before the generator starts. The same
-            # idempotent cleanup runs on first output, response or abort.
-            with anyio.CancelScope(shield=True):
-                try:
-                    await xo.wait_for(
-                        supervisor_ref.finish_chat_prefill.tell(
-                            model_uid, key, reservation_id
-                        ),
-                        timeout=0.05,
-                    )
-                except Exception:
-                    logger.debug("Could not release prefill hint", exc_info=True)
+            # Keep the bounded notification off the first chunk's critical path.
+            task = asyncio.create_task(release_prefill(prefix))
+            prefix = None
+            _PREFILL_CLEANUPS.add(task)
+            task.add_done_callback(_PREFILL_CLEANUPS.discard)
 
         if routing_key is not None or interactive or prefix is not None:
             reservation_id = uuid.uuid4().hex
@@ -6781,8 +6786,8 @@ class RESTfulAPI(CancelMixin):
                 routing_request.update(messages=messages, config=kwargs)
                 if prefix is not None:
                     routing_request["prefix_hint"] = prefix
-                    routing_request["prefill_id"] = reservation_id
-            model, reserved = await require_chat_model(
+                    routing_request["return_prefill_status"] = True
+            model, reserved, owns_prefill = await require_chat_model(
                 self._get_supervisor_ref,
                 model_uid,
                 self._report_error_event,
@@ -6794,6 +6799,8 @@ class RESTfulAPI(CancelMixin):
                     else None
                 ),
             )
+            if not owns_prefill:
+                prefix = None
             if reserved:
 
                 async def release_reservation() -> None:
@@ -6810,7 +6817,7 @@ class RESTfulAPI(CancelMixin):
 
                 reservations.push_async_callback(release_reservation)
                 if prefix is not None:
-                    reservations.push_async_callback(finish_prefill)
+                    reservations.callback(finish_prefill)
         else:
             model = await require_model(
                 self._get_supervisor_ref, model_uid, self._report_error_event
@@ -7162,7 +7169,7 @@ class RESTfulAPI(CancelMixin):
                     )
                     async for item in observed_iterator:
                         if prefix is not None:
-                            await finish_prefill()
+                            finish_prefill()
                         yield null_choice_usage(item) if null_usage else item
                     completed = True
                     abort_controller.mark_completed()
@@ -7222,7 +7229,7 @@ class RESTfulAPI(CancelMixin):
                         )
                     finally:
                         await release_stream_reservation()
-                        await finish_prefill()
+                        finish_prefill()
 
             body_iterator = stream_results()
             response = EventSourceResponse(
@@ -7242,7 +7249,7 @@ class RESTfulAPI(CancelMixin):
                 try:
                     result = await model.chat(messages, kwargs, **model_call_kwargs)
                 finally:
-                    await finish_prefill()
+                    finish_prefill()
                 # Admission consumed the reservation. Only failed or abandoned
                 # calls need the cleanup RPC.
                 reservations.pop_all()

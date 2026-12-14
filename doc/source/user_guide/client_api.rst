@@ -155,9 +155,9 @@ Chat replica affinity
 
 For a model with ordinary chat replicas, send the same optional ``routing_key`` for each request in a session. Xinference uses in-flight request counts and available cache information to select a replica. The last replica for the same model, credential and key breaks ties. With ``priority_hint: -1`` and no explicit ``priority``, requests prefer the least loaded replica, even without a routing key. With multiple Xavier replicas, Xinference can route concurrent requests with a long shared text prefix to the same replica without a key. This does not create session affinity. Other requests without a key use round-robin routing. The key must be a non-blank string of at most 128 characters and does not control cache isolation.
 
-On multiple Xavier replicas, one later request with a matching long prefix can follow a request already running on a replica with capacity. Simultaneous arrivals keep their normal placement. Requests never wait for the earlier response, and the engine checks which cached tokens it can reuse. Single replicas and prefill/decode disaggregation keep their existing behavior.
-
 Set ``routing_key`` in ``extra_body`` with the OpenAI client or in ``generate_config`` with the Xinference client. The response from ``GET /v1/models/{model_uid}`` includes ``supports_chat_session_affinity: true`` for models that support this feature.
+
+With multiple Xavier replicas, one later request sharing a long prefix can follow an active request to the same replica if it has capacity. This applies to requests without a key and to new ``routing_key`` sessions. Existing sessions keep their affinity. The routing hint becomes eligible 50 ms after reservation and expires after 1 second, including queue and prefill time. Requests never wait for the earlier response. The engine verifies which tokens it can reuse. Single replicas and separate prefill and decode deployments keep their usual behavior.
 
 Xinference retains at most 4096 routing keys per model in a least-recently-used table shared across credentials. High key churn from one credential can evict another credential's affinity; this affects replica preference only.
 

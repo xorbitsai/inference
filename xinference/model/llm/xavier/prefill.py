@@ -12,7 +12,7 @@ class _Producer:
     reservation: str
     replica: int
     started: float
-    joined: bool = False
+    follower: str | None = None
 
 
 class PrefillFlights:
@@ -34,24 +34,32 @@ class PrefillFlights:
         ):
             self._pending.popitem(last=False)
 
-    def start(self, prefix: str, reservation: str, replica: int) -> None:
+    def settle(self, prefix: str, reservation: str, replica: int | None) -> None:
+        """Commit the selected replica, or roll back a failed follower claim."""
         now = time.monotonic()
         self._expire(now)
-        if prefix not in self._pending and len(self._pending) < self.MAX_PENDING:
+        current = self._pending.get(prefix)
+        if current is not None:
+            if current.follower == reservation and current.replica != replica:
+                current.follower = None
+        elif replica is not None and len(self._pending) < self.MAX_PENDING:
             self._pending[prefix] = _Producer(reservation, replica, now)
 
-    def finish(self, prefix: str, reservation: str) -> None:
+    def owns(self, prefix: str, reservation: str) -> bool:
         current = self._pending.get(prefix)
-        if current is not None and current.reservation == reservation:
+        return current is not None and current.reservation == reservation
+
+    def finish(self, prefix: str, reservation: str) -> None:
+        if self.owns(prefix, reservation):
             del self._pending[prefix]
 
-    def join(self, prefix: str, loads: dict[int, int]) -> int | None:
+    def join(self, prefix: str, loads: dict[int, int], reservation: str) -> int | None:
         now = time.monotonic()
         self._expire(now)
         current = self._pending.get(prefix)
         if (
             current is None
-            or current.joined
+            or current.follower is not None
             or current.replica not in loads
             or now - current.started < self.MIN_HEAD_START
         ):
@@ -63,5 +71,6 @@ class PrefillFlights:
             or loads[current.replica] > min(loads.values()) + 1
         ):
             return None
-        current.joined = True
+        # Claim before awaiting admission so two followers cannot race.
+        current.follower = reservation
         return current.replica
