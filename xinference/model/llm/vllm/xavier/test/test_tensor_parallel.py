@@ -757,7 +757,7 @@ async def test_single_lmcache_replica_reads_snapshot_without_peer_rpc(
 
 @pytest.mark.parametrize("world_size", [2, 3])
 @pytest.mark.asyncio
-async def test_lmcache_snapshot_lookup_excludes_only_peer_replica(
+async def test_lmcache_snapshot_lookup_restores_own_snapshots(
     world_size, connector_module, shared_config
 ):
     shared_config.parallel_config.tensor_parallel_size = 2
@@ -773,9 +773,44 @@ async def test_lmcache_snapshot_lookup_excludes_only_peer_replica(
     connector._directory_disabled = True
     queries = [(17, 0)]
     assert await connector._query_remote_blocks("r", queries) == {}
-    tracker.query_blocks.assert_awaited_once_with(
-        0, queries, exclude_rank=None if world_size == 2 else 1
+    # One replica reuses everything it published. With a peer, the replica
+    # still skips its own engine blocks but restores its own snapshots.
+    scope = (
+        {"exclude_rank": None}
+        if world_size == 2
+        else {"exclude_rank": 1, "own_snapshots": True}
     )
+    tracker.query_blocks.assert_awaited_once_with(0, queries, **scope)
+
+
+@pytest.mark.parametrize("world_size", [2, 3])
+@pytest.mark.asyncio
+async def test_lmcache_live_shard_lookup_restores_own_snapshots(
+    world_size, connector_module, shared_config
+):
+    shared_config.parallel_config.tensor_parallel_size = 2
+    shared_config.kv_transfer_config.get_from_extra_config = lambda *args: {
+        "rank": 1,
+        "role": "hybrid",
+        "world_size": world_size,
+        "cache_backend": {"name": "lmcache"},
+    }
+    connector = connector_module.XavierConnector(shared_config, None, _groups())
+    tracker = SimpleNamespace(
+        query_live_shard_blocks=AsyncMock(return_value=({2: set()}, {17: 1}))
+    )
+    connector._get_tracker_ref = AsyncMock(return_value=tracker)
+    connector._directory_disabled = True
+    queries = [(17, 0)]
+    sources = {}
+    assert await connector._query_remote_blocks(
+        "r", queries, live_fallback_sources=sources
+    ) == {2: set()}
+    assert sources == {17: 1}
+    # With a peer replica, the live query may use this replica's own
+    # snapshots as host sources and fallbacks.
+    scope = {} if world_size == 2 else {"own_snapshots": True}
+    tracker.query_live_shard_blocks.assert_awaited_once_with(1, queries, **scope)
 
 
 def test_single_worker_layer_names_are_unchanged(connector):
@@ -2204,7 +2239,12 @@ def test_live_gpu_offer_prefers_gpu_and_preserves_alternate_host_source():
 
 @pytest.mark.parametrize(
     "world,backend,export,budget",
-    [(3, "native", True, 0), (2, "native", False, None), (2, "lmcache", True, None)],
+    [
+        (3, "native", True, 0),
+        (3, "lmcache", True, 0),
+        (2, "native", False, None),
+        (2, "lmcache", True, None),
+    ],
 )
 @pytest.mark.parametrize("tp", [1, 2])
 def test_existing_transport_and_local_only_export_boundary(
@@ -2243,5 +2283,19 @@ def test_existing_transport_and_local_only_export_boundary(
             )
             assert not instance._store_hashes
         assert instance._reuse_own_snapshots is (world == 2 and backend == "lmcache")
+        assert instance._restore_own_snapshots is (
+            world > 2 and backend == "lmcache" and instance._gpu_budget is None
+        )
+        instance._rank = 1
+        if instance._reuse_own_snapshots:
+            scope = {"exclude_rank": None}
+        elif instance._restore_own_snapshots:
+            scope = {"exclude_rank": 1, "own_snapshots": True}
+        else:
+            scope = {"exclude_rank": 1}
+        assert instance._snapshot_query_scope() == scope
+        assert instance._live_query_scope() == (
+            {"own_snapshots": True} if instance._restore_own_snapshots else {}
+        )
     finally:
         instance.shutdown()

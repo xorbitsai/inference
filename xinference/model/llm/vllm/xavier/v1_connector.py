@@ -431,6 +431,13 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             and use_lmcache
             and self._xavier_config.get("world_size") == 2
         )
+        self._restore_own_snapshots = (
+            self._shared_snapshots
+            and use_lmcache
+            and self._xavier_config.get("world_size", 0) > 2
+            # A GPU snapshot tier is read over the peer transport.
+            and self._gpu_budget is None
+        )
         self._export_snapshots = not (
             self._shared_snapshots
             and not use_lmcache
@@ -2750,19 +2757,40 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 return remote
         if live_fallback_sources is not None:
             remote, sources = await tracker_ref.query_live_shard_blocks(
-                self._rank, query_hashes
+                self._rank, query_hashes, **self._live_query_scope()
             )
             live_fallback_sources.update(sources)
             return remote
         remote = await tracker_ref.query_blocks(
             0,
             query_hashes,
-            exclude_rank=(
-                None if getattr(self, "_reuse_own_snapshots", False) else self._rank
-            ),
+            **self._snapshot_query_scope(),
         )
         logger.debug("Xavier V1 query result for request %s: %s", request_id, remote)
         return remote
+
+    def _snapshot_query_scope(self) -> Dict[str, Any]:
+        """Tracker query arguments that decide whether own snapshots match.
+
+        A single replica reuses everything it published. Several replicas
+        still skip their own resident engine blocks, but restore their own
+        LMCache snapshots: once a prefix leaves the GPU, the snapshot this
+        replica stored is often the only copy.
+        """
+        if getattr(self, "_reuse_own_snapshots", False):
+            return {"exclude_rank": None}
+        if getattr(self, "_restore_own_snapshots", False):
+            return {"exclude_rank": self._rank, "own_snapshots": True}
+        return {"exclude_rank": self._rank}
+
+    def _live_query_scope(self) -> Dict[str, Any]:
+        """Live-shard query arguments: own snapshots may be the host source.
+
+        Live GPU offers and resident engine blocks still come from peers only.
+        """
+        if getattr(self, "_restore_own_snapshots", False):
+            return {"own_snapshots": True}
+        return {}
 
     async def _query_remote_blocks_compact(
         self,
@@ -2782,18 +2810,14 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         try:
             if live_fallback_sources is not None:
                 remote, sources = await tracker_ref.query_live_shard_blocks_compact(
-                    self._rank, query_hashes
+                    self._rank, query_hashes, **self._live_query_scope()
                 )
                 live_fallback_sources.update(sources)
             else:
                 remote = await tracker_ref.query_blocks_compact(
                     0,
                     query_hashes,
-                    exclude_rank=(
-                        None
-                        if getattr(self, "_reuse_own_snapshots", False)
-                        else self._rank
-                    ),
+                    **self._snapshot_query_scope(),
                 )
         except AttributeError:
             self.__dict__["_tracker_compact"] = False
@@ -2895,11 +2919,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                     tracker_ref.query_blocks_compact_many(
                         0,
                         [entry[0] for entry in normal],
-                        exclude_rank=(
-                            None
-                            if getattr(self, "_reuse_own_snapshots", False)
-                            else self._rank
-                        ),
+                        **self._snapshot_query_scope(),
                     ),
                     _LOOKUP_BATCH_TIMEOUT,
                 )
@@ -2914,7 +2934,9 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             if live:
                 results = await xo.wait_for(
                     tracker_ref.query_live_shard_blocks_compact_many(
-                        self._rank, [entry[0] for entry in live]
+                        self._rank,
+                        [entry[0] for entry in live],
+                        **self._live_query_scope(),
                     ),
                     _LOOKUP_BATCH_TIMEOUT,
                 )

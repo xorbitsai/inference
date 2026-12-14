@@ -104,6 +104,33 @@ class TestCompactSnapshotQueries:
         # registers them again.
         assert 2 not in restored
 
+    def test_own_snapshots_match_but_own_engine_blocks_do_not(self):
+        tracker = VLLMBlockTracker()
+        tracker.register_snapshot_blocks(0, [101], 1)
+        tracker.register_blocks(0, [(202, 7)], rank=1)
+        tracker.unregister_rank(3)
+        tracker.register_snapshot_blocks(0, [303], 3)
+        hashes = [(101, 0), (202, 1), (303, 2)]
+
+        # Without own_snapshots the caller sees neither of its own entries.
+        assert _legacy(tracker, hashes, exclude_rank=1) == {}
+        assert _compact(tracker, hashes, exclude_rank=1) == {}
+
+        # With it, the caller's snapshot matches; its resident engine block and
+        # the unavailable rank stay excluded.
+        expected = {1: {(101, 101, 0)}}
+        assert tracker.query_blocks(0, hashes, exclude_rank=1, own_snapshots=True) == (
+            expected
+        )
+        compact = tracker.query_blocks_compact(
+            0, hashes, exclude_rank=1, own_snapshots=True
+        )
+        assert _expand_compact(hashes, compact) == expected
+        batched = tracker.query_blocks_compact_many(
+            0, [hashes], exclude_rank=1, own_snapshots=True
+        )
+        assert _expand_compact(hashes, batched[0]) == expected
+
     def test_compact_physical_blocks_keep_block_ids(self):
         tracker = VLLMBlockTracker()
         tracker.register_blocks(0, [(101, 7), (202, 8)], rank=1)
@@ -182,6 +209,48 @@ class TestCompactLiveShardQueries:
         assert not tracker._live_shard_masks
         assert not tracker._live_shard_locations
         assert not tracker._live_shard_offers.get(1)
+
+    def test_live_queries_restore_own_snapshots(self):
+        tracker = VLLMBlockTracker()
+        # 11: only the caller's snapshot. 22: the caller's snapshot backs a
+        # peer GPU offer. 33: only the caller's own live offer. 44: the
+        # caller's resident engine block. 55: snapshot on an unavailable rank.
+        tracker.register_snapshot_blocks(0, [11, 22], 1)
+        tracker.publish_live_shard_rows(2, "peer", [22])
+        tracker.publish_live_shard_rows(1, "own", [33])
+        tracker.register_blocks(0, [(44, 7)], rank=1)
+        tracker.unregister_rank(3)
+        tracker.register_snapshot_blocks(0, [55], 3)
+        hashes = [(11, 0), (22, 1), (33, 2), (44, 3), (55, 4)]
+
+        def legacy(**kwargs):
+            remote, fallbacks = tracker.query_live_shard_blocks(1, hashes, **kwargs)
+            return {rank: rows for rank, rows in remote.items() if rows}, fallbacks
+
+        def compact(**kwargs):
+            remote, fallbacks = tracker.query_live_shard_blocks_compact(
+                1, hashes, **kwargs
+            )
+            return _expand_compact(hashes, remote), fallbacks
+
+        def batched(**kwargs):
+            [(remote, fallbacks)] = tracker.query_live_shard_blocks_compact_many(
+                1, [hashes], **kwargs
+            )
+            return _expand_compact(hashes, remote), fallbacks
+
+        # Without own_snapshots only the peer GPU offer matches, with the peer
+        # itself as the fallback.
+        expected = ({2: {(22, 22, 1)}}, {22: 2})
+        for query in (legacy, compact, batched):
+            assert query() == expected
+
+        # With it, the caller's snapshot is the host source of 11 and the
+        # host fallback of the peer GPU offer for 22. Own live offers, own
+        # engine blocks and unavailable ranks stay excluded.
+        expected = ({1: {(11, 11, 0)}, 2: {(22, 22, 1)}}, {22: 1})
+        for query in (legacy, compact, batched):
+            assert query(own_snapshots=True) == expected
 
     def test_compact_batch_live_queries(self):
         tracker = VLLMBlockTracker()
