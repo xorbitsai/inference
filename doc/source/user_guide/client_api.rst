@@ -161,7 +161,7 @@ Xinference retains at most 4096 routing keys per model in a least-recently-used 
 
 With vLLM, affinity uses a positive integer ``max_num_seqs`` multiplied by the number of data-parallel ranks served by the replica as an advisory capacity. External load balancing serves one rank; hybrid load balancing counts local ranks. Invalid values disable this engine-specific capacity check. If every replica is busy, Xinference uses the preferred replica's normal admission behavior. The load counts requests, including pending reservations, so requests with ``n > 1`` may consume more sequence slots than counted.
 
-For text prompts using the vLLM Xavier hybrid GPU or tiered connector, Xinference can match resident GPU prefixes using the prompt tokens and ``cache_salt``. A longer prefix can favor a replica that has one more request in flight. Other adapters use load and affinity when cache information is unavailable. An explicit nonzero ``priority`` preserves session affinity until the preferred replica is unavailable or full.
+For text prompts using the vLLM Xavier hybrid GPU or tiered connector, Xinference can match resident GPU prefixes using the prompt tokens and ``cache_salt``. Xavier compares shared text at 8, 16 and 32 KiB. With a resident match and recent timings for all candidates, routing estimates time to first token from queueing and uncached prefill work. Otherwise it uses load and available cache information. Other adapters use load and affinity when cache information is unavailable. An explicit nonzero ``priority`` preserves session affinity until the preferred replica is unavailable or full.
 
 OpenAI Client Tool Calls
 ========================

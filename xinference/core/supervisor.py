@@ -291,14 +291,26 @@ class _PrefixProbe:
 
 def _group_chat_prefixes(probes: List[_PrefixProbe]) -> None:
     """Permute existing round-robin slots only when fewer copies are needed."""
-    groups: DefaultDict[str, List[_PrefixProbe]] = defaultdict(list)
-    for probe in probes:
-        groups[probe.prefix].append(probe)
+    # Refine each common 8 KiB bucket independently, preserving the parent
+    # bucket's replica counts. A long common tool schema can hide the document.
+    buckets = [probes]
+    for end in (64, 128, 192):
+        children = []
+        for bucket in buckets:
+            groups: DefaultDict[str, List[_PrefixProbe]] = defaultdict(list)
+            for probe in bucket:
+                if end == 64 or len(probe.prefix) >= end:
+                    groups[probe.prefix[:end]].append(probe)
+            repeated = [group for group in groups.values() if len(group) > 1]
+            if len(repeated) > 1:
+                _pack_repeated_prefixes(repeated)
+            children.extend(repeated)
+        buckets = children
+
+
+def _pack_repeated_prefixes(repeated: List[List[_PrefixProbe]]) -> None:
     # Leave unrelated requests alone. Keep the original per-replica counts
     # and reject a plan that would scatter any one prefix more widely.
-    repeated = [group for group in groups.values() if len(group) > 1]
-    if len(repeated) < 2:
-        return
     slots = sorted(probe.replica for group in repeated for probe in group)
     offset = 0
     improved = False
@@ -9208,12 +9220,25 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
     ) -> tuple[list[int], dict[int, Any]]:
         replicas = (preferred, *(r for r in info.active_replica_ids if r != preferred))
 
+        timings: Dict[int, Tuple[float, float]] = {}
+
         async def probe(replica):
             model = None
             try:
                 model = await self._get_replica_model(
                     model_uid, replica, rpc_timeout=_CHAT_ROUTING_PROBE_TIMEOUT
                 )
+                if "messages" in request and not request.get("interactive"):
+                    try:
+                        load, costs = await xo.wait_for(
+                            model.get_chat_routing_cost(), _CHAT_ROUTING_PROBE_TIMEOUT
+                        )
+                    except AttributeError:
+                        pass  # Worker predates the combined load/timing probe.
+                    else:
+                        if costs is not None:
+                            timings[replica] = costs
+                        return model, load
                 return model, await xo.wait_for(
                     model.get_chat_routing_load(), _CHAT_ROUTING_PROBE_TIMEOUT
                 )
@@ -9285,7 +9310,23 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             except Exception:
                 logger.debug("Chat routing cache probe unavailable", exc_info=True)
 
+        # Compare milliseconds only with a complete, fresh set of observations.
+        # Do not mix estimated times with the count-based fallback in one ranking.
+        estimates = {}
+        if (
+            prompt_length
+            and loads
+            and loads.keys() <= timings.keys()
+            and any(cached.values())
+        ):
+            for replica, work in loads.items():
+                per_request, per_token = timings[replica]
+                remaining = max(0, prompt_length - cached.get(replica + 1, 0))
+                estimates[replica] = work * per_request + remaining * per_token
+
         def score(replica):
+            if estimates:
+                return estimates.get(replica, float("inf"))
             load = loads.get(replica, float("inf"))
             # A largely cached prefill can justify one extra in-flight
             # request. Interactive traffic chooses the least loaded replica.
@@ -9298,6 +9339,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 "loads": loads,
             }
             # Missing probe data is unknown. Never tokenize or issue RPCs for tracing.
+            if estimates:
+                fields["estimated_ttft_ms"] = estimates
             if prompt_length:
                 fields["resident_tokens"] = {
                     replica: cached[replica + 1]

@@ -694,3 +694,41 @@ async def test_cancelled_prefix_probe_does_not_keep_a_slot():
     with pytest.raises(asyncio.CancelledError):
         await pending
     assert not info.prefix_probes
+
+
+@pytest.mark.parametrize("depth", [1, 2])
+def test_refine_only_overlapping_prefix_buckets(depth):
+    from ..supervisor import _group_chat_prefixes, _PrefixProbe
+
+    common = "a" * (64 * depth)
+    probes = [
+        _PrefixProbe(common + letter * 64, i % 2) for i, letter in enumerate("bbcc")
+    ]
+    probes.extend([_PrefixProbe("d" * 64, 0), _PrefixProbe(common, 1)])
+    _group_chat_prefixes(probes)
+    assert [p.replica for p in probes] == [0, 0, 1, 1, 0, 1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("latency,expected", [(10, 1), (60, 0), (None, 0)])
+async def test_rank_uses_observed_time_only_with_complete_timings(latency, expected):
+    models = [
+        SimpleNamespace(
+            get_chat_routing_cost=AsyncMock(
+                return_value=(load, (ms, 0.1) if ms else None)
+            ),
+            get_chat_routing_tokens=AsyncMock(return_value=[1] * 1000),
+            reserve_chat_request=AsyncMock(return_value=True),
+        )
+        for load, ms in [(0, 10), (2, latency)]
+    ]
+    supervisor, _ = _reservation_supervisor(*models)
+    supervisor._block_tracker_mapping = {
+        "demo": SimpleNamespace(match_routing_prefixes=AsyncMock(return_value={2: 900}))
+    }
+    model, reserved = await supervisor.get_chat_model(
+        "demo", "task", "id", {"messages": [], "config": {}}
+    )
+    assert reserved and model is models[expected]
+    for replica in models:
+        replica.get_chat_routing_cost.assert_awaited_once()

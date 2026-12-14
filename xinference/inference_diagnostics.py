@@ -62,10 +62,53 @@ def engine_timings(metrics: Any) -> dict:
     return times
 
 
+class RoutingTimings:
+    """Per-replica rolling service time, independent of client IDs or text."""
+
+    def __init__(self):
+        self.samples = 0
+        self.updated = 0.0
+        self.ms_per_token = self.ms_per_request = 0.0
+
+    def observe(self, fields: dict, concurrency: int) -> None:
+        prompt = fields.get("input_tokens")
+        cached = fields.get("cached_tokens")
+        prefill = fields.get("prefill_ms")
+        queue = fields.get("queue_ms", 0)
+        # Very short residual prefills are dominated by fixed overhead.
+        if (
+            type(prompt) is not int
+            or type(cached) is not int
+            or not 0 <= cached <= prompt - 256
+            or not _duration(prefill)
+            or not 0 < prefill <= 60000
+            or not _duration(queue)
+            or queue > 60000
+        ):
+            return
+        now = time.monotonic()
+        if now - self.updated > 60:
+            self.samples = 0
+        self.samples += 1
+        alpha = 1 / min(8, self.samples)
+        self.ms_per_token += alpha * (prefill / (prompt - cached) - self.ms_per_token)
+        # Amortise observed time to first token over concurrent work at arrival.
+        service = (queue + prefill) / max(1, concurrency)
+        self.ms_per_request += alpha * (service - self.ms_per_request)
+        self.updated = now
+
+    def snapshot(self) -> Optional[tuple[float, float]]:
+        if self.samples >= 3 and time.monotonic() - self.updated <= 60:
+            return self.ms_per_request, self.ms_per_token
+        return None
+
+
 class ChatDiagnostics:
     """One chat invocation. Retain scalar observations only, never response objects."""
 
     def __init__(self, request_id: str, labels: dict, config: Any):
+        self.routing: Optional[RoutingTimings] = None
+        self.concurrency = 1
         self.started = time.perf_counter()
         self.key = chat_inference_id(request_id)
         self.reply_key: Optional[str] = None
@@ -146,6 +189,12 @@ class ChatDiagnostics:
             logger.debug("Skipped chat response diagnostics")
 
     def finish(self) -> None:
+        if (
+            self.routing is not None
+            and self.stage == "engine"
+            and "pd_role" not in self.fields
+        ):
+            self.routing.observe(self.fields, self.concurrency)
         self.fields["actor_ms"] = self.elapsed_ms()
         record(self.stage, inference_id=self.key, **self.fields)
         if self.stage == "engine" and self.reply_key and self.reply_key != self.key:
