@@ -4686,16 +4686,20 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                         tools,
                         chat_template_kwargs,
                     )
-                elif prompt_messages is not None:
-                    # Re-encoding rendered text turns literal tags in user or tool
-                    # content into control tokens. Keep the native IDs instead.
+                elif (
+                    prompt_messages is not None
+                    and VLLM_VERSION is not None
+                    and VLLM_VERSION >= version.parse("0.35.0")
+                ):
+                    # vLLM 0.35+ preserves literal tags in native IDs and reports
+                    # image indices after sorting parallel tool results.
                     image_order: List[int] = []
                     render_kwargs = dict(chat_template_kwargs)
                     render_kwargs.update(
                         tokenize=True,
                         return_dict=False,
                         image_order=image_order,
-                        tools=tools,
+                        tools=tools or None,
                     )
                     prompt = await asyncio.to_thread(
                         self.get_full_context,
@@ -4704,19 +4708,24 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                         tokenizer=tokenizer,
                         **render_kwargs,
                     )
-                    # The encoder sorts parallel tool results by call order.
-                    if images and image_order:
+                    image_count = len(images) if images else 0
+                    if sorted(image_order) != list(range(image_count)):
+                        raise ValueError(
+                            f"DeepSeek-V4.1 returned invalid image_order {image_order} "
+                            f"for {image_count} images"
+                        )
+                    if images:
                         images = [images[i] for i in image_order]
                 else:
                     full_context_kwargs = chat_template_kwargs.copy()
-                    if (
-                        tools
-                        and self.model_family.chat_tool_parser_group
+                    if tools and (
+                        is_deepseek_v41
+                        or self.model_family.chat_tool_parser_group
                         in _MULTI_TOOL_PARSER_GROUPS
                     ):
                         full_context_kwargs["tools"] = tools
                     prompt = self.get_full_context(
-                        messages,
+                        prompt_messages if prompt_messages is not None else messages,
                         chat_template,
                         tokenizer=tokenizer,
                         **full_context_kwargs,

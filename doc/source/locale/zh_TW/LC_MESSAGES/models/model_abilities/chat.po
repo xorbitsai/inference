@@ -269,13 +269,13 @@ msgstr ""
 
 #: models/model_abilities/chat.rst:169
 msgid ""
-"For DeepSeek-V4.1-Flash-1214, we recommend vLLM 0.35.0+ or SGLang 0.5.23+. "
-"These versions treat tags such as ``<think>`` in user messages as plain text"
-" and keep images paired with their tool results when parallel calls finish "
-"out of order."
+"For DeepSeek-V4.1 models, we recommend vLLM 0.35.0+ or SGLang 0.5.23+. These"
+" versions treat tags such as ``<think>`` in user messages as plain text and "
+"keep images paired with their tool results when parallel calls finish out of"
+" order."
 msgstr ""
-"建議使用 vLLM 0.35.0+ 或 SGLang 0.5.23+ 執行 DeepSeek-V4.1-Flash-1214。這些版本會將使用者訊息中的"
-" ``<think>`` 等標籤視為一般文字。即使平行呼叫的工具未依呼叫順序傳回結果，圖片也能與對應的工具結果正確配對。"
+"建議使用 vLLM 0.35.0+ 或 SGLang 0.5.23+ 執行 DeepSeek-V4.1 系列模型。這些版本會將使用者訊息中的 "
+"``<think>`` 等標籤視為一般文字。即使平行呼叫的工具未依呼叫順序傳回結果，圖片也能與對應的工具結果正確配對。"
 
 #: models/model_abilities/chat.rst:147
 msgid ""

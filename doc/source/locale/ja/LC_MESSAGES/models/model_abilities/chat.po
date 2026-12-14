@@ -272,12 +272,12 @@ msgstr ""
 
 #: models/model_abilities/chat.rst:169
 msgid ""
-"For DeepSeek-V4.1-Flash-1214, we recommend vLLM 0.35.0+ or SGLang 0.5.23+. "
-"These versions treat tags such as ``<think>`` in user messages as plain text"
-" and keep images paired with their tool results when parallel calls finish "
-"out of order."
+"For DeepSeek-V4.1 models, we recommend vLLM 0.35.0+ or SGLang 0.5.23+. These"
+" versions treat tags such as ``<think>`` in user messages as plain text and "
+"keep images paired with their tool results when parallel calls finish out of"
+" order."
 msgstr ""
-"DeepSeek-V4.1-Flash-1214 には vLLM 0.35.0 以降または SGLang 0.5.23 "
+"DeepSeek-V4.1 モデル には vLLM 0.35.0 以降または SGLang 0.5.23 "
 "以降を推奨します。これらのバージョンでは、ユーザーメッセージ内の ``<think>`` "
 "などのタグを通常のテキストとして扱います。並列に呼び出したツールが異なる順序で処理を終えても、画像とツールの結果の対応が保たれます。"
 

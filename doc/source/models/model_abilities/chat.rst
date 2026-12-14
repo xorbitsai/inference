@@ -166,7 +166,7 @@ and ``max`` (100). These numbers express effort, not token counts. Undeclared
 effort support returns HTTP 501. Invalid values or conflicting request-level
 and template-level values return HTTP 400.
 
-For DeepSeek-V4.1-Flash-1214, we recommend vLLM 0.35.0+ or SGLang 0.5.23+.
+For DeepSeek-V4.1 models, we recommend vLLM 0.35.0+ or SGLang 0.5.23+.
 These versions treat tags such as ``<think>`` in user messages as plain text
 and keep images paired with their tool results when parallel calls finish
 out of order.
