@@ -1186,7 +1186,7 @@ def _request_credential(request: Request) -> str:
     return headers.get("x-api-key", "").strip()
 
 
-_CHAT_PREFIX_SAMPLE_BYTES = 8192
+_CHAT_PREFIX_SAMPLES = (8192, 16384, 32768)
 
 
 def _chat_prefix_hint(
@@ -1210,10 +1210,10 @@ def _chat_prefix_hint(
                 content = part.get("text")
         if not isinstance(content, str):
             return None
-        leading.append((message.get("role"), content[:_CHAT_PREFIX_SAMPLE_BYTES]))
+        leading.append((message.get("role"), content[: _CHAT_PREFIX_SAMPLES[-1]]))
     if (
         not config.get("tools")
-        and sum(len(text) for _, text in leading) < _CHAT_PREFIX_SAMPLE_BYTES // 4
+        and sum(len(text) for _, text in leading) < _CHAT_PREFIX_SAMPLES[0] // 4
     ):
         return None
     instructions = leading.pop(0) if leading[0][0] in ("system", "developer") else None
@@ -1221,20 +1221,27 @@ def _chat_prefix_hint(
     try:
         parts = [instructions, config.get("tools"), leading]
         for chunk in json.JSONEncoder(ensure_ascii=False).iterencode(parts):
-            remaining = _CHAT_PREFIX_SAMPLE_BYTES - len(sample)
+            remaining = _CHAT_PREFIX_SAMPLES[-1] - len(sample)
             sample.extend(chunk[:remaining].encode()[:remaining])
-            if len(sample) == _CHAT_PREFIX_SAMPLE_BYTES:
+            if len(sample) == _CHAT_PREFIX_SAMPLES[-1]:
                 break
-        else:
-            return None
     except (TypeError, ValueError, RecursionError):
         return None  # Unsupported tool metadata cannot prevent a normal request.
 
-    # Only look up credentials for prompts that qualify for prefix placement.
+    if len(sample) < _CHAT_PREFIX_SAMPLES[0]:
+        return None
+    # Keep the original digest first so shorter, overlapping prefixes still match.
     scope = json.dumps([_request_credential(request), config.get("cache_salt")])
     digest = hashlib.sha256(scope.encode())
-    digest.update(sample)
-    return digest.hexdigest()
+    levels = []
+    start = 0
+    for end in _CHAT_PREFIX_SAMPLES:
+        if len(sample) < end:
+            break
+        digest.update(memoryview(sample)[start:end])
+        levels.append(digest.hexdigest())
+        start = end
+    return "".join(levels)
 
 
 def _token_router_request_headers(

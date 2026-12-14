@@ -130,6 +130,11 @@ have no such mapping.
 and is empty if all probes fail. ``resident_tokens`` estimates the prefix
 available per replica out of ``probe_tokens`` examined.
 
+When routing uses timing samples, ``estimated_ttft_ms`` gives the estimated time
+to first token in milliseconds for each candidate replica. Setting
+``XINFERENCE_AGENT_DIAGNOSTICS=0`` on workers stops timing collection and
+disables routing by estimated time to first token.
+
 ``engine`` and ``pd_prefill`` identify the serving and separate prefill workers by
 ``name`` and ``replica``. A request that fails, is cancelled or disconnects before
 completion can lack an ``engine`` record.

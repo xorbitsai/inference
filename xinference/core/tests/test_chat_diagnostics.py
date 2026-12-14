@@ -186,3 +186,51 @@ def test_usage_does_not_pair_cached_tokens_with_a_changed_prompt():
     assert sample.fields["cached_tokens"] == 8
     sample.usage({"prompt_tokens": 5})
     assert "cached_tokens" not in sample.fields
+
+
+@pytest.mark.parametrize("mode", ["do_remote_decode", "do_remote_prefill"])
+def test_pd_halves_do_not_contribute_routing_timings(mode):
+    sample = diagnostics.ChatDiagnostics(
+        "req", {}, {"_pd_kv_transfer_params": {mode: True}}
+    )
+    sample.routing = diagnostics.RoutingTimings()
+    sample.fields.update(input_tokens=1000, cached_tokens=0, prefill_ms=80)
+    sample.finish()
+    assert sample.routing.samples == 0
+
+
+def test_routing_timings_reject_missing_cached_usage_and_expire(monkeypatch):
+    now = 120.0
+    monkeypatch.setattr(diagnostics.time, "monotonic", lambda: now)
+    timing = diagnostics.RoutingTimings()
+    fields = {"input_tokens": 1100, "prefill_ms": 100, "queue_ms": 20}
+    for cached in (None, -1, 1099, 1101, 100, 100):
+        timing.observe(dict(fields, cached_tokens=cached), 2)
+    assert timing.snapshot() is None
+    timing.observe(dict(fields, cached_tokens=100), 2)
+    assert timing.snapshot() == pytest.approx((60, 0.1))
+    now += 61
+    assert timing.snapshot() is None
+    timing.observe(dict(fields, cached_tokens=100), 2)
+    assert timing.snapshot() is None
+
+
+@pytest.mark.asyncio
+async def test_completed_chat_populates_routing_probe(events):
+    async def infer(messages, config, request_id):
+        ctx = diagnostics.current_chat.get()
+        ctx.fields.update(prefill_ms=80.0, queue_ms=10.0)
+        return {
+            "choices": [],
+            "usage": {
+                "prompt_tokens": 1000,
+                "prompt_tokens_details": {"cached_tokens": 200},
+            },
+        }
+
+    actor = actor_for("vLLM", async_chat=infer)
+    for i in range(3):
+        await actor.chat([], {}, request_id=str(i))
+    load, cost = await actor.get_chat_routing_cost()
+    assert load == 0
+    assert cost == pytest.approx((90, 0.1))

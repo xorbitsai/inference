@@ -27,6 +27,10 @@ msgid "``stage`` identifies each record. Under ``routing``, ``loads`` lists repl
 msgstr "``stage`` はレコードの種類です。``routing`` の ``loads`` はレプリカの負荷を示し、すべての調査が失敗した場合は空です。``resident_tokens`` は調査した ``probe_tokens`` のうち各レプリカで利用可能なプレフィックスの推定長です。"
 
 #: ../../source/getting_started/logging.rst
+msgid "When routing uses timing samples, ``estimated_ttft_ms`` gives the estimated time to first token in milliseconds for each candidate replica. Setting ``XINFERENCE_AGENT_DIAGNOSTICS=0`` on workers stops timing collection and disables routing by estimated time to first token."
+msgstr "計測値に基づいてルーティングする場合、``estimated_ttft_ms`` は候補のレプリカごとに最初のトークンが返るまでの予測時間をミリ秒で示します。ワーカーで ``XINFERENCE_AGENT_DIAGNOSTICS=0`` を設定すると、時間の計測データの収集が停止し、この予測時間に基づくルーティングが無効になります。"
+
+#: ../../source/getting_started/logging.rst
 msgid "``engine`` and ``pd_prefill`` identify the serving and separate prefill workers by ``name`` and ``replica``. A request that fails, is cancelled or disconnects before completion can lack an ``engine`` record."
 msgstr "``engine`` と ``pd_prefill`` は ``name`` と ``replica`` で推論ワーカーと分離したプリフィルワーカーを識別します。完了前にリクエストが失敗、キャンセル、切断された場合は ``engine`` が記録されないことがあります。"
 

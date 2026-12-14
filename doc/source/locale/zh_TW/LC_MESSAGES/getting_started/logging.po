@@ -189,6 +189,10 @@ msgid "``stage`` identifies each record. Under ``routing``, ``loads`` lists repl
 msgstr "``stage`` 標示記錄類型。在 ``routing`` 中，``loads`` 列出各副本的負載，所有探測失敗時為空。``resident_tokens`` 表示在探測的 ``probe_tokens`` 個 token 中，各副本預計可重用的前綴長度。"
 
 #: ../../source/getting_started/logging.rst
+msgid "When routing uses timing samples, ``estimated_ttft_ms`` gives the estimated time to first token in milliseconds for each candidate replica. Setting ``XINFERENCE_AGENT_DIAGNOSTICS=0`` on workers stops timing collection and disables routing by estimated time to first token."
+msgstr "根據耗時樣本進行路由時，``estimated_ttft_ms`` 表示各候選副本預計回傳第一個 token 所需的時間，單位為毫秒。在 Worker 上設定 ``XINFERENCE_AGENT_DIAGNOSTICS=0`` 會停止收集耗時樣本，並停用依據首個 token 預估耗時的路由。"
+
+#: ../../source/getting_started/logging.rst
 msgid "``engine`` and ``pd_prefill`` identify the serving and separate prefill workers by ``name`` and ``replica``. A request that fails, is cancelled or disconnects before completion can lack an ``engine`` record."
 msgstr "``engine`` 和 ``pd_prefill`` 分別透過 ``name`` 和 ``replica`` 識別提供服務和單獨執行預填的工作程序。請求在完成前失敗、取消或斷線時，可能沒有 ``engine`` 記錄。"
 

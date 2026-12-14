@@ -674,6 +674,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                     replica_admission["queue_capacity"],
                     replica_admission["queue_timeout_ms"] / 1000,
                 )
+        self._routing_timings = inference_diagnostics.RoutingTimings()
         self._chat_reservations: Dict[str, asyncio.TimerHandle] = {}
         self._chat_preflight_reservations: set[str] = set()
         self._realtime_runtime = None
@@ -2290,6 +2291,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             )
         )
         try:
+            diagnostics = inference_diagnostics.current_chat.get()
+            if diagnostics is not None:
+                diagnostics.routing = self._routing_timings
+                diagnostics.concurrency = self._serve_count
             # Directly delegate to model, let model decide how to handle (batching or not)
             kwargs.pop("raw_params", None)
             if hasattr(self._model, "chat"):
@@ -3449,6 +3454,11 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         if not self._can_accept_chat_request():
             return None
         return _count_replica_work(self)
+
+    async def get_chat_routing_cost(
+        self,
+    ) -> tuple[Optional[int], Optional[tuple[float, float]]]:
+        return await self.get_chat_routing_load(), self._routing_timings.snapshot()
 
     async def get_chat_routing_tokens(
         self, messages: List[Dict], config: Dict

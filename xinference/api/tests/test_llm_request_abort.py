@@ -2133,3 +2133,25 @@ def test_prefix_hint_is_scoped_and_only_uses_leading_context():
     assert (
         hint(alice, [{"role": "user", "content": [{"type": "image_url"}]}], {}) is None
     )
+
+
+def test_chat_prefix_levels_preserve_shorter_shared_tools_and_credential_scope():
+    from fastapi import Request
+
+    def hint(doc, size, salt="one", credential=b"Bearer alice"):
+        request = Request({"type": "http", "headers": [(b"authorization", credential)]})
+        return restful_api._chat_prefix_hint(
+            request,
+            [{"role": "user", "content": doc * size}],
+            {"tools": [{"description": "t" * 9000}], "cache_salt": salt},
+        )
+
+    first = hint("A", 9000)
+    assert len(first) == 128
+    assert first[:64] == hint("B", 9000)[:64] == hint("A", 1)
+    assert first[64:] != hint("B", 9000)[64:]
+    assert hint("A", 9000, "other")[64:] != first[64:]
+    assert hint("A", 9000, credential=b"Bearer bob")[64:] != first[64:]
+    longest = hint("文", 50000)
+    assert len(longest) == 192
+    assert longest == hint("文", 30000)

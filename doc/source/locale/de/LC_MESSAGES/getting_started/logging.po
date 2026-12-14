@@ -202,6 +202,10 @@ msgid "``stage`` identifies each record. Under ``routing``, ``loads`` lists repl
 msgstr "``stage`` gibt den Eintragstyp an. Bei ``routing`` zeigt ``loads`` die Last pro Replik und bleibt leer, wenn alle Abfragen fehlschlagen. ``resident_tokens`` schätzt die je Replik verfügbare Präfixlänge innerhalb der geprüften ``probe_tokens``."
 
 #: ../../source/getting_started/logging.rst
+msgid "When routing uses timing samples, ``estimated_ttft_ms`` gives the estimated time to first token in milliseconds for each candidate replica. Setting ``XINFERENCE_AGENT_DIAGNOSTICS=0`` on workers stops timing collection and disables routing by estimated time to first token."
+msgstr "Wenn das Routing Messwerte verwendet, gibt ``estimated_ttft_ms`` für jedes infrage kommende Replikat die geschätzte Zeit bis zum ersten Token in Millisekunden an. Mit ``XINFERENCE_AGENT_DIAGNOSTICS=0`` auf den Workern werden keine Zeitmessungen mehr erfasst und das Routing anhand dieser Schätzungen wird deaktiviert."
+
+#: ../../source/getting_started/logging.rst
 msgid "``engine`` and ``pd_prefill`` identify the serving and separate prefill workers by ``name`` and ``replica``. A request that fails, is cancelled or disconnects before completion can lack an ``engine`` record."
 msgstr "``engine`` und ``pd_prefill`` kennzeichnen den ausführenden und den separaten Prefill-Worker anhand von ``name`` und ``replica``. Bei Fehlern, Abbruch oder Verbindungsverlust vor Abschluss kann der Eintrag ``engine`` fehlen."
 
