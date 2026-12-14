@@ -484,6 +484,14 @@ async def cache_model(
             for key, value in payload.items()
             if key not in explicit_keys and key not in deployment_only_keys
         }
+        # For Decision, a CPU launch can select a different checkpoint. Retain
+        # that choice without sending GPU allocation settings to the downloader.
+        if (
+            model_type == "decision"
+            and payload.get("n_gpu", "auto") is None
+            and payload.get("gpu_idx") is None
+        ):
+            kwargs.setdefault("device", "cpu")
 
         supervisor_ref = await api._get_supervisor_ref()
         result = await supervisor_ref.cache_builtin_model(

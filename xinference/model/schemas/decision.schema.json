@@ -48,6 +48,23 @@
               "type": "string",
               "minLength": 1
             },
+            "transformers_backend": {
+              "enum": [
+                "clef",
+                "clef-flash",
+                "d3"
+              ]
+            },
+            "reference_sha256": {
+              "type": "object",
+              "propertyNames": {
+                "enum": ["joint_schema_model.py", "d3_format.py", "d3_runtime.py"]
+              },
+              "additionalProperties": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            },
             "mlx_backend": {
               "enum": [
                 "mlx-vlm",
@@ -114,6 +131,29 @@
             "engines",
             "model_src"
           ],
+          "if": {
+            "properties": {
+              "engines": { "contains": { "const": "Transformers" } }
+            }
+          },
+          "then": {
+            "required": ["reference_sha256"],
+            "if": {
+              "required": ["transformers_backend"],
+              "properties": { "transformers_backend": { "const": "d3" } }
+            },
+            "then": {
+              "properties": {
+                "reference_sha256": { "required": ["d3_format.py", "d3_runtime.py"], "maxProperties": 2 }
+              }
+            },
+            "else": {
+              "properties": {
+                "reference_sha256": { "required": ["joint_schema_model.py"], "maxProperties": 1 }
+              }
+            }
+          },
+          "else": { "not": { "required": ["reference_sha256"] } },
           "additionalProperties": false
         }
       }

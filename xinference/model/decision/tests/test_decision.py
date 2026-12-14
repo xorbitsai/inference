@@ -14,9 +14,11 @@
 
 import asyncio
 import base64
+import hashlib
 import importlib.metadata
 import io
 import json
+import sys
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock
@@ -29,7 +31,10 @@ from xinference.core.exceptions import InvalidModelRequestError, RequestQueueFul
 from xinference.core.model import ModelActor
 from xinference.core.replica_config import ReplicaConfig
 from xinference.core.replica_load import EngineLoad, ReplicaLoad
-from xinference.core.utils import parse_model_version
+from xinference.core.utils import (
+    filter_virtualenv_packages_by_markers,
+    parse_model_version,
+)
 from xinference.model.core import create_model_instance
 from xinference.model.decision import core, runtime
 from xinference.model.decision.runtime import (
@@ -154,7 +159,7 @@ def decision_runtime(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
 
     from xinference.api.restful_api import RESTfulAPI
-    from xinference.api.routers import models
+    from xinference.api.routers import admin, models
     from xinference.core import supervisor as supervisor_module
     from xinference.core import worker as worker_module
     from xinference.core.cache_metadata import tag_model_type
@@ -224,8 +229,11 @@ def decision_runtime(monkeypatch, tmp_path):
     monkeypatch.setattr(worker_module.xo, "create_actor", create_actor)
     api = RESTfulAPI.__new__(RESTfulAPI)
     api._auth_service = api._advanced_auth_service = None
+    api._uid_to_model_name = {}
     api._supervisor_ref = supervisor
     app = FastAPI()
+    app.state.api = api
+    app.post("/v1/cache/models")(admin.cache_model)
     api._router = app.router
     models.register_routes(api)
     with TestClient(app) as client:
@@ -457,6 +465,49 @@ async def test_scale_up_uses_registered_decision_version(decision_runtime, place
     other.launch_builtin_model.assert_not_awaited()
 
 
+def test_cpu_launch_skips_gpu_engines(decision_runtime, monkeypatch):
+    client, _, loaded, _, _ = decision_runtime
+    monkeypatch.setattr(core, "system", lambda: "Linux")
+    monkeypatch.setattr(core, "gpu_count", lambda: 1)
+    response = client.post(
+        "/v1/models",
+        json={"model_type": "decision", "model_name": "d3-edge", "n_gpu": None},
+    )
+    assert response.status_code == 200, response.text
+    assert [spec.model_engine for spec in loaded] == ["Transformers"]
+
+
+@pytest.mark.parametrize("placement", [{"device": "cpu"}, {"n_gpu": None}])
+def test_cpu_cache_matches_launch_on_gpu_worker(
+    decision_runtime, monkeypatch, placement
+):
+    client, _, loaded, _, supervisor = decision_runtime
+    monkeypatch.setattr(core, "system", lambda: "Linux")
+    monkeypatch.setattr(core, "gpu_count", lambda: 1)
+    worker = supervisor._worker_address_to_worker["worker:1"]
+    payload = {
+        "model_type": "decision",
+        "model_name": "clef-flash",
+        "download_hub": "huggingface",
+    }
+    resolve = worker._resolve_model_download_repositories
+    assert resolve(payload)[0]["model_id"] == "Cloudflare/clef-flash"
+    worker.cache_builtin_model = AsyncMock(wraps=worker.cache_builtin_model)
+    payload.update(placement)
+    cached = client.post("/v1/cache/models", json=payload)
+    assert cached.status_code == 200, cached.text
+    cached_payload = worker.cache_builtin_model.await_args.kwargs
+    assert cached_payload["device"] == "cpu"
+    assert cached_payload["_download_repositories"] == [
+        {"model_hub": "huggingface", "model_id": "ggml-org/Clef-Flash-GGUF"}
+    ]
+    launched = client.post("/v1/models", json=payload)
+    assert launched.status_code == 200, launched.text
+    (spec,) = loaded
+    assert spec.model_engine == cached.json()["model_engine"] == "llama.cpp"
+    assert spec.cache_name == cached.json()["version_info"]["model_version"]
+
+
 def test_engine_discovery_and_launch_selection(monkeypatch):
     monkeypatch.setattr(core, "system", lambda: "Linux")
     monkeypatch.setattr(core, "gpu_count", lambda: 1)
@@ -541,6 +592,60 @@ def test_d3_quantization_discovery_and_runtime(
     assert default_spec.cache_name == core.match_decision_spec(name, "vLLM").cache_name
     with pytest.raises(ValueError, match="no matching engine"):
         core.match_decision_spec(name, "MLX", "pytorch", quantization)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "d3",
+        "d3-flash",
+        "d3-mini",
+        "d3-nano",
+        "d3-lite",
+        "d3-edge",
+        "clef-omni",
+        "clef-flash",
+    ],
+)
+def test_cpu_decision_engines(monkeypatch, name):
+    monkeypatch.setattr(core, "system", lambda: "Linux")
+    monkeypatch.setattr(core, "gpu_count", lambda: 0)
+    engines = core.get_decision_engines(name, True)
+    assert "visible GPU" in engines["vLLM"]
+    assert [entry["quantizations"] for entry in engines["Transformers"]] == [["none"]]
+    spec = core.match_decision_spec(name, model_format="pytorch")
+    assert spec.model_engine == "Transformers"
+    assert spec.transformers_backend == {
+        "clef-omni": "clef",
+        "clef-flash": "clef-flash",
+    }.get(name, "d3")
+    expected = (
+        {"d3_format.py", "d3_runtime.py"}
+        if name.startswith("d3")
+        else {"joint_schema_model.py"}
+    )
+    assert set(spec.reference_sha256) == expected
+    assert spec.reference_sha256.items() <= runtime._bundled_reference_hashes()
+    packages = filter_virtualenv_packages_by_markers(
+        spec.virtualenv.packages, spec.model_engine, None, target_sys_platform="linux"
+    )
+    assert any(pkg.startswith("transformers==") for pkg in packages)
+    assert not any(pkg.startswith(("vllm", "mlx", "sglang")) for pkg in packages)
+
+
+@pytest.mark.parametrize("name", ["d3-edge", "clef-flash", "clef-omni"])
+def test_decision_transformers_requirements(monkeypatch, name):
+    monkeypatch.setattr(
+        core, "version", lambda pkg: "5.16.0" if pkg == "transformers" else "99"
+    )
+    assert (
+        "transformers>=5.17.0" in core.get_decision_engines(name, False)["Transformers"]
+    )
+    assert isinstance(core.get_decision_engines(name, True)["Transformers"], list)
+    monkeypatch.setattr(
+        core, "version", lambda pkg: "5.17.0" if pkg == "transformers" else "99"
+    )
+    assert isinstance(core.get_decision_engines(name, False)["Transformers"], list)
 
 
 def test_d3_mlx_requirements_are_independent_of_clef(monkeypatch):
@@ -761,6 +866,7 @@ def test_sglang_decision_load_timeout_preserves_probe_error(tmp_path, monkeypatc
         ("clef-flash", "Transformers"),
         ("clef-flash", "MLX"),
         ("d3-edge", "MLX"),
+        ("d3-edge", "Transformers"),
     ],
 )
 async def test_decision_admission_queues_moves_and_drains_all_engines(
@@ -771,8 +877,9 @@ async def test_decision_admission_queues_moves_and_drains_all_engines(
         return await getattr(target, method)(*args, **kwargs)
 
     monkeypatch.setattr("xinference.core.model.actor_call", local_actor_call)
+    native = engine in {"vLLM", "SGLang"}
     admission = {
-        "concurrency_per_replica": 8,
+        "concurrency_per_replica": 2,
         "queue_capacity": 1,
         "queue_timeout_ms": 2000,
     }
@@ -811,9 +918,20 @@ async def test_decision_admission_queues_moves_and_drains_all_engines(
 
     donor, receiver = [await replica(index) for index in range(2)]
     running = asyncio.create_task(donor.decide({"state": "running"}, request_id="r1"))
-    waiting = None
+    second = waiting = None
     try:
         await asyncio.wait_for(started.wait(), 2)
+        expected = [(0, "running")]
+        if native:
+            assert await donor.get_replica_load() == ReplicaLoad(
+                0, 0, 1, engine_running=1
+            )
+            started.clear()
+            second = asyncio.create_task(
+                donor.decide({"state": "second"}, request_id="r3")
+            )
+            await asyncio.wait_for(started.wait(), 2)
+            expected.append((0, "second"))
 
         async def wait_for_queue():
             while (await donor.get_replica_load()).queued != 1:
@@ -837,18 +955,29 @@ async def test_decision_admission_queues_moves_and_drains_all_engines(
         await asyncio.sleep(0.02)
         assert donor.redistribute_replica_requests(receiver, 1) == 1
         assert json.loads(await asyncio.wait_for(waiting, 1)) == {"state": "waiting"}
-        assert calls == [(0, "running"), (1, "waiting")]
+        assert calls == [*expected, (1, "waiting")]
         assert await donor.abort_request("r1", block_duration=0) == "DONE"
         await asyncio.sleep(0)
         assert not await donor.begin_replica_drain(0)
-        assert await donor.get_replica_load() == ReplicaLoad(0, 0, 0, engine_running=1)
+        if engine == "Transformers":
+            assert await donor.get_replica_load() == ReplicaLoad(0, 0, 1)
+        else:
+            assert await donor.get_replica_load() == ReplicaLoad(
+                0, 0, 0, engine_running=len(expected)
+            )
     finally:
         finish.set()
         await asyncio.gather(
-            *(task for task in (running, waiting) if task is not None),
+            *(task for task in (running, second, waiting) if task is not None),
             return_exceptions=True,
         )
+        await asyncio.gather(
+            donor._close_engine_load_reporting(),
+            receiver._close_engine_load_reporting(),
+        )
     assert running.cancelled()
+    if second is not None:
+        assert json.loads(second.result()) == {"state": "second"}
     assert await donor.begin_replica_drain(0)
 
 
@@ -918,6 +1047,96 @@ def test_mlx_adapter_preserves_native_probabilities(tmp_path, monkeypatch):
         },
         "usage": {"input_tokens": 42, "output_tokens": 0},
     }
+
+
+def test_d3_cpu_adapter(tmp_path, monkeypatch):
+    monkeypatch.setattr(core, "system", lambda: "Linux")
+    monkeypatch.setattr(core, "gpu_count", lambda: 1)
+    monkeypatch.setattr(core, "version", lambda package: "99")
+    assert core.match_decision_spec("d3-edge").model_engine == "vLLM"
+    model = create_model_instance(
+        "replica",
+        "decision",
+        "d3-edge",
+        None,
+        model_path=str(tmp_path),
+        device="cpu",
+        max_model_len=2048,
+    )
+    assert isinstance(model, runtime.D3TransformersDecisionModel)
+    d3 = Mock()
+    monkeypatch.setattr(
+        runtime, "_load_d3_reference", lambda path, spec: SimpleNamespace(D3=d3)
+    )
+    model.load()
+    d3.from_pretrained.assert_called_once_with(
+        tmp_path, device="cpu", max_length=2048, local_files_only=True
+    )
+    predict = d3.from_pretrained.return_value.system_one
+    predict.return_value = {
+        "model": "checkpoint",
+        "answers": {"route": {"type": "choice", "choice": "billing"}},
+        "usage": {"input_tokens": 42, "output_tokens": 0},
+    }
+    assert model.decide(REQUEST) == {**predict.return_value, "model": REQUEST["model"]}
+    predict.assert_called_once_with(
+        state=REQUEST["state"], questions=REQUEST["questions"], images=[]
+    )
+    predict.side_effect = ValueError("invalid question")
+    with pytest.raises(InvalidModelRequestError, match="invalid question"):
+        model.decide(REQUEST)
+
+
+@pytest.mark.parametrize("filename", ["d3_format.py", "d3_runtime.py"])
+def test_d3_reference_only_loads_pinned_sources(tmp_path, monkeypatch, filename):
+    fmt = b"VALUE = 42"
+    source = (
+        b"from .d3_format import VALUE\nfrom . import d3_fast\nd3_fast.install(None)"
+    )
+    (tmp_path / "d3_format.py").write_bytes(fmt)
+    (tmp_path / "d3_runtime.py").write_bytes(source)
+    (tmp_path / "d3_fast.py").write_text("raise AssertionError('unverified extension')")
+    spec = core.match_decision_spec("d3-edge", "Transformers")
+    spec.reference_sha256 = {
+        "d3_format.py": hashlib.sha256(fmt).hexdigest(),
+        "d3_runtime.py": hashlib.sha256(source).hexdigest(),
+    }
+    trusted = frozenset(spec.reference_sha256.items())
+    monkeypatch.setattr(runtime, "_bundled_reference_hashes", lambda: trusted)
+    module = runtime._load_d3_reference(tmp_path, spec)
+    assert module.VALUE == 42
+    assert not any(key.startswith(module.__package__) for key in sys.modules)
+    (tmp_path / filename).write_text("raise AssertionError('modified source')")
+    with pytest.raises(ValueError, match="pinned Decision"):
+        runtime._load_d3_reference(tmp_path, spec)
+
+
+def test_reference_hashes_are_scoped_to_the_selected_model(tmp_path, monkeypatch):
+    path = tmp_path / "joint_schema_model.py"
+    source = b"VALUE = 42"
+    path.write_bytes(source)
+    digest = hashlib.sha256(source).hexdigest()
+    monkeypatch.setattr(
+        runtime, "_bundled_reference_hashes", lambda: {(path.name, digest)}
+    )
+    spec = core.match_decision_spec("clef-flash", "Transformers")
+    # A file listed for another model still has to match this model's pin.
+    with pytest.raises(ValueError, match="pinned Decision"):
+        runtime._load_reference(path, spec, "_test_clef")
+    spec.reference_sha256 = {}
+    with pytest.raises(ValueError, match="pinned Decision"):
+        runtime._load_reference(path, spec, "_test_clef")
+    spec.reference_sha256 = None
+    assert runtime._load_reference(path, spec, "_test_clef").VALUE == 42
+
+
+def test_registration_cannot_authorize_its_own_reference_code(tmp_path):
+    path = tmp_path / "joint_schema_model.py"
+    path.write_text("raise AssertionError('untrusted registration')")
+    spec = core.match_decision_spec("clef-flash", "Transformers")
+    spec.reference_sha256 = {path.name: hashlib.sha256(path.read_bytes()).hexdigest()}
+    with pytest.raises(ValueError, match="pinned Decision"):
+        runtime._load_reference(path, spec, "_test_clef")
 
 
 def test_mlx_decision_library_adapter(tmp_path, monkeypatch):

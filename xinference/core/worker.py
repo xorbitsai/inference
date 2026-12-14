@@ -6347,6 +6347,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     if model_path is None
                     else None
                 ),
+                cpu_only=kwargs.get("device") == "cpu",
             ).model_engine
         elif model_type.lower() == "3d":
             from ..model.three_d.core import resolve_three_d_model_engine
@@ -6577,6 +6578,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     else None
                 ),
                 model_version=kwargs.get("_xinference_decision_version"),
+                cpu_only=(n_gpu is None and gpu_idx is None)
+                or kwargs.get("device") == "cpu",
             )
             model_engine = decision_spec.model_engine
             assert model_engine is not None
@@ -6602,7 +6605,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 or (isinstance(gpu_idx, list) and len(gpu_idx) != 1)
             ):
                 raise ValueError(
-                    f"Clef Flash on {model_engine} requires one GPU per replica."
+                    f"Decision models on {model_engine} require one GPU per replica."
                 )
             # The engines run each joint-schema forward pass on one GPU.
             if (
@@ -7757,6 +7760,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     download_hub if download_hub not in ("auto", "none") else None
                 ),
                 model_version=payload.get("_xinference_decision_version"),
+                cpu_only=payload.get("device") == "cpu",
             )
         elif model_type == "3d":
             from ..model.three_d.core import match_three_d_model

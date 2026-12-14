@@ -14,8 +14,12 @@
         "model_format": "pytorch",
         "quantization": "none",
         "engines": [
-          "vLLM"
+          "vLLM",
+          "Transformers"
         ],
+        "reference_sha256": {
+          "joint_schema_model.py": "21d05ebb8cbea26a26af65eca3d16cf4b69bf80a320e2d5b203e86f0d632a670"
+        },
         "model_src": {
           "huggingface": {
             "model_id": "Cloudflare/clef-omni",
@@ -28,7 +32,12 @@
         },
         "virtualenv": {
           "packages": [
-            "vllm>=0.34,<0.35"
+            "vllm>=0.34,<0.35 ; #engine# == \"vllm\"",
+            "transformers==5.17.0 ; #engine# == \"transformers\"",
+            "torch>=2.11.0 ; #engine# == \"transformers\"",
+            "torchvision>=0.26.0 ; #engine# == \"transformers\"",
+            "accelerate>=1.10.0 ; #engine# == \"transformers\"",
+            "pillow>=10 ; #engine# == \"transformers\""
           ]
         }
       }
