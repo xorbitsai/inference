@@ -669,15 +669,17 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                     and model_type == "rerank"
                 )
             ):
+                slots = 1
+                if native_decision and self._lock is None:
+                    # Leave the default executor available for load probes even
+                    # when every admitted HTTP request is waiting for a reply.
+                    slots = self._replica_concurrency
+                    self._decision_executor = ThreadPoolExecutor(max_workers=slots)
                 # Keep waiters movable until a local slot or native engine is available.
                 self._serialized_replica_admission = SerializedReplicaAdmission(
                     replica_admission["queue_capacity"],
                     replica_admission["queue_timeout_ms"] / 1000,
-                    slots=(
-                        self._replica_concurrency
-                        if native_decision and self._lock is None
-                        else 1
-                    ),
+                    slots=slots,
                 )
             if isinstance(model, BatchMixin):
                 self._replica_batch = model
@@ -2015,6 +2017,9 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 # Admitted calls must not wait in a smaller shared executor's
                 # FIFO before reaching the engine's own execution capacity.
                 thread_task = self._run_priority_sync(fn, *args, **kwargs)
+            elif (executor := self.__dict__.get("_decision_executor")) is not None:
+                call = functools.partial(copy_context().run, fn, *args, **kwargs)
+                thread_task = asyncio.get_running_loop().run_in_executor(executor, call)
             else:
                 # Keep subprocess work owned until cancellation has reaped it.
                 thread_task = asyncio.create_task(
@@ -3273,6 +3278,9 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         self._replica_idle_since = time.monotonic()
 
     async def _close_engine_load_reporting(self) -> None:
+        executor = self.__dict__.pop("_decision_executor", None)
+        if executor is not None:
+            executor.shutdown(wait=False)
         reporter = self.__dict__.get("_engine_load_reporter")
         close = getattr(reporter, "close_engine_load_reporting", None)
         if close is not None:

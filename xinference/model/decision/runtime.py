@@ -263,7 +263,16 @@ class HTTPDecisionModel(DecisionModel):
             waiting_for_metrics = False
             load_probe_error: Optional[Exception] = None
             self._client = httpx.Client(
-                base_url=url, headers=headers, trust_env=False, timeout=300
+                base_url=url,
+                headers=headers,
+                trust_env=False,
+                timeout=300,
+                # Replica admission already bounds inference. Keep the metrics
+                # endpoint reachable even when all slots are in use.
+                limits=httpx.Limits(
+                    max_connections=None if self._report_engine_load else 100,
+                    max_keepalive_connections=20,
+                ),
             )
             while time.monotonic() < deadline:
                 code = self._process.poll()
@@ -476,7 +485,12 @@ class _BatchedDecisionModel(DecisionModel, BatchMixin):
 
     @extensible
     async def async_decide(self, payload):
-        return await asyncio.to_thread(self.decide, payload)
+        try:
+            return await asyncio.to_thread(self.decide, payload)
+        except NotImplementedError as exc:
+            # xoscar treats this exception as a missing single-request method
+            # and would retry this and all later images as text batches.
+            raise RuntimeError(str(exc)) from exc
 
     @async_decide.batch  # type: ignore
     async def async_decide(self, args_list, kwargs_list):

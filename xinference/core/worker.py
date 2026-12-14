@@ -6347,6 +6347,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     if model_path is None
                     else None
                 ),
+                cpu_only=kwargs.get("device") == "cpu",
             ).model_engine
         elif model_type.lower() == "3d":
             from ..model.three_d.core import resolve_three_d_model_engine
@@ -7759,6 +7760,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     download_hub if download_hub not in ("auto", "none") else None
                 ),
                 model_version=payload.get("_xinference_decision_version"),
+                cpu_only=payload.get("device") == "cpu",
             )
         elif model_type == "3d":
             from ..model.three_d.core import match_three_d_model

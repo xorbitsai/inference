@@ -4,6 +4,7 @@
 import asyncio
 import json
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -57,6 +58,44 @@ def test_decision_batch_options(tmp_path):
     for interval in (-1, float("nan"), float("inf")):
         with pytest.raises(ValueError, match="batch_interval"):
             _model(tmp_path, batch_interval=interval)
+
+
+@pytest.mark.asyncio
+async def test_batch_size_one_keeps_concurrent_requests_separate(tmp_path):
+    model = _model(tmp_path, batch_size=1)
+    model.decide = Mock(side_effect=lambda payload: payload)
+    model._decide_batch = Mock(side_effect=AssertionError("batching disabled"))
+    requests = [_payload("a"), _payload("b")]
+    try:
+        assert (
+            await asyncio.gather(*(model.async_decide(p) for p in requests)) == requests
+        )
+        assert model.decide.call_count == 2
+        model._decide_batch.assert_not_called()
+    finally:
+        await _shutdown(model)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["d3-edge", "clef-flash"])
+async def test_image_kernel_error_does_not_disable_single_requests(tmp_path, name):
+    model = _model(tmp_path, name, batch_size=2)
+    image = {**_payload("photo"), "images": ["data:image/png;base64,AAAA"]}
+    model.decide = Mock(side_effect=[NotImplementedError("missing kernel"), image])
+    model._decide_batch = Mock(side_effect=lambda payloads: payloads)
+    try:
+        with pytest.raises(RuntimeError, match="missing kernel") as error:
+            await model.async_decide(image)
+        assert isinstance(error.value.__cause__, NotImplementedError)
+        first, second = _payload("a"), _payload("b")
+        results = await asyncio.gather(
+            *(model.async_decide(p) for p in (first, second, image))
+        )
+        assert results == [first, second, image]
+        model._decide_batch.assert_called_once_with([first, second])
+        assert [call.args[0] for call in model.decide.call_args_list] == [image, image]
+    finally:
+        await _shutdown(model)
 
 
 @pytest.mark.asyncio
@@ -121,6 +160,13 @@ async def test_d3_concurrent_systemone_requests(tmp_path, monkeypatch):
         )
         assert (
             short["usage"]["input_tokens"] == 2 and long["usage"]["input_tokens"] == 7
+        )
+        assert [len(c.args[0]) for c in probabilities.call_args_list] == [2, 1]
+        # Three one-token questions fit the token budget but exceed the row cap.
+        probabilities.reset_mock()
+        model._model.batch_size = 2
+        await asyncio.gather(
+            model.async_decide(request), model.async_decide(_payload("b"))
         )
         assert [len(c.args[0]) for c in probabilities.call_args_list] == [2, 1]
     finally:
@@ -226,14 +272,18 @@ async def test_native_decision_engine_receives_concurrent_requests(
     tmp_path, engine, autoscaled
 ):
     model = _model(tmp_path, "clef-flash", engine)
-    model.get_engine_load = AsyncMock(return_value=EngineLoad())
+    loop = asyncio.get_running_loop()
+    if autoscaled:
+        # Two admitted HTTP calls must run even with just one default thread,
+        # and that thread must remain available for the load probe.
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+    model._read_engine_load = Mock(return_value=EngineLoad())
     admission = {
         "concurrency_per_replica": 2,
         "queue_capacity": 1,
         "queue_timeout_ms": 2000,
     }
     actor = await _actor(model, replica_admission=admission if autoscaled else None)
-    loop = asyncio.get_running_loop()
     ready = asyncio.Event()
     finish = threading.Event()
     received = []
@@ -255,13 +305,14 @@ async def test_native_decision_engine_receives_concurrent_requests(
             if autoscaled:
                 tasks.append(asyncio.create_task(actor.decide(_payload("c"))))
                 await asyncio.sleep(0)
-                load = await actor.get_replica_load()
+                load = await asyncio.wait_for(actor.get_replica_load(), 1)
                 assert (load.engine_running, load.spare, load.queued) == (2, 0, 1)
                 with pytest.raises(RequestQueueFullError):
                     await actor.decide(_payload("d"))
         finally:
             finish.set()
             await asyncio.gather(*tasks, return_exceptions=True)
+            await actor._close_engine_load_reporting()
     assert [json.loads(t.result())["state"] for t in tasks] == list(
         "abc" if autoscaled else "ab"
     )

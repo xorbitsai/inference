@@ -159,7 +159,7 @@ def decision_runtime(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
 
     from xinference.api.restful_api import RESTfulAPI
-    from xinference.api.routers import models
+    from xinference.api.routers import admin, models
     from xinference.core import supervisor as supervisor_module
     from xinference.core import worker as worker_module
     from xinference.core.cache_metadata import tag_model_type
@@ -232,6 +232,8 @@ def decision_runtime(monkeypatch, tmp_path):
     api._uid_to_model_name = {}
     api._supervisor_ref = supervisor
     app = FastAPI()
+    app.state.api = api
+    app.post("/v1/cache/models")(admin.cache_model)
     api._router = app.router
     models.register_routes(api)
     with TestClient(app) as client:
@@ -475,6 +477,37 @@ def test_cpu_launch_skips_gpu_engines(decision_runtime, monkeypatch):
     assert [spec.model_engine for spec in loaded] == ["Transformers"]
 
 
+@pytest.mark.parametrize("placement", [{"device": "cpu"}, {"n_gpu": None}])
+def test_cpu_cache_matches_launch_on_gpu_worker(
+    decision_runtime, monkeypatch, placement
+):
+    client, _, loaded, _, supervisor = decision_runtime
+    monkeypatch.setattr(core, "system", lambda: "Linux")
+    monkeypatch.setattr(core, "gpu_count", lambda: 1)
+    worker = supervisor._worker_address_to_worker["worker:1"]
+    payload = {
+        "model_type": "decision",
+        "model_name": "clef-flash",
+        "download_hub": "huggingface",
+    }
+    resolve = worker._resolve_model_download_repositories
+    assert resolve(payload)[0]["model_id"] == "Cloudflare/clef-flash"
+    worker.cache_builtin_model = AsyncMock(wraps=worker.cache_builtin_model)
+    payload.update(placement)
+    cached = client.post("/v1/cache/models", json=payload)
+    assert cached.status_code == 200, cached.text
+    cached_payload = worker.cache_builtin_model.await_args.kwargs
+    assert cached_payload["device"] == "cpu"
+    assert cached_payload["_download_repositories"] == [
+        {"model_hub": "huggingface", "model_id": "ggml-org/Clef-Flash-GGUF"}
+    ]
+    launched = client.post("/v1/models", json=payload)
+    assert launched.status_code == 200, launched.text
+    (spec,) = loaded
+    assert spec.model_engine == cached.json()["model_engine"] == "llama.cpp"
+    assert spec.cache_name == cached.json()["version_info"]["model_version"]
+
+
 def test_engine_discovery_and_launch_selection(monkeypatch):
     monkeypatch.setattr(core, "system", lambda: "Linux")
     monkeypatch.setattr(core, "gpu_count", lambda: 1)
@@ -600,18 +633,19 @@ def test_cpu_decision_engines(monkeypatch, name):
     assert not any(pkg.startswith(("vllm", "mlx", "sglang")) for pkg in packages)
 
 
-def test_d3_transformers_requirements(monkeypatch):
+@pytest.mark.parametrize("name", ["d3-edge", "clef-flash", "clef-omni"])
+def test_decision_transformers_requirements(monkeypatch, name):
     monkeypatch.setattr(
-        core, "version", lambda pkg: "5.10.2" if pkg == "transformers" else "99"
+        core, "version", lambda pkg: "5.16.0" if pkg == "transformers" else "99"
     )
     assert (
-        "transformers>=5.17.0"
-        in core.get_decision_engines("d3-edge", False)["Transformers"]
+        "transformers>=5.17.0" in core.get_decision_engines(name, False)["Transformers"]
     )
-    assert isinstance(
-        core.get_decision_engines("clef-flash", False)["Transformers"], list
+    assert isinstance(core.get_decision_engines(name, True)["Transformers"], list)
+    monkeypatch.setattr(
+        core, "version", lambda pkg: "5.17.0" if pkg == "transformers" else "99"
     )
-    assert isinstance(core.get_decision_engines("d3-edge", True)["Transformers"], list)
+    assert isinstance(core.get_decision_engines(name, False)["Transformers"], list)
 
 
 def test_d3_mlx_requirements_are_independent_of_clef(monkeypatch):
@@ -843,10 +877,9 @@ async def test_decision_admission_queues_moves_and_drains_all_engines(
         return await getattr(target, method)(*args, **kwargs)
 
     monkeypatch.setattr("xinference.core.model.actor_call", local_actor_call)
+    native = engine in {"vLLM", "SGLang"}
     admission = {
-        "concurrency_per_replica": (
-            1 if engine in {"vLLM", "SGLang", "Transformers"} else 8
-        ),
+        "concurrency_per_replica": 2,
         "queue_capacity": 1,
         "queue_timeout_ms": 2000,
     }
@@ -885,9 +918,20 @@ async def test_decision_admission_queues_moves_and_drains_all_engines(
 
     donor, receiver = [await replica(index) for index in range(2)]
     running = asyncio.create_task(donor.decide({"state": "running"}, request_id="r1"))
-    waiting = None
+    second = waiting = None
     try:
         await asyncio.wait_for(started.wait(), 2)
+        expected = [(0, "running")]
+        if native:
+            assert await donor.get_replica_load() == ReplicaLoad(
+                0, 0, 1, engine_running=1
+            )
+            started.clear()
+            second = asyncio.create_task(
+                donor.decide({"state": "second"}, request_id="r3")
+            )
+            await asyncio.wait_for(started.wait(), 2)
+            expected.append((0, "second"))
 
         async def wait_for_queue():
             while (await donor.get_replica_load()).queued != 1:
@@ -911,20 +955,29 @@ async def test_decision_admission_queues_moves_and_drains_all_engines(
         await asyncio.sleep(0.02)
         assert donor.redistribute_replica_requests(receiver, 1) == 1
         assert json.loads(await asyncio.wait_for(waiting, 1)) == {"state": "waiting"}
-        assert calls == [(0, "running"), (1, "waiting")]
+        assert calls == [*expected, (1, "waiting")]
         assert await donor.abort_request("r1", block_duration=0) == "DONE"
         await asyncio.sleep(0)
         assert not await donor.begin_replica_drain(0)
-        assert await donor.get_replica_load() == ReplicaLoad(
-            0, 0, 0, engine_running=0 if engine == "Transformers" else 1
-        )
+        if engine == "Transformers":
+            assert await donor.get_replica_load() == ReplicaLoad(0, 0, 1)
+        else:
+            assert await donor.get_replica_load() == ReplicaLoad(
+                0, 0, 0, engine_running=len(expected)
+            )
     finally:
         finish.set()
         await asyncio.gather(
-            *(task for task in (running, waiting) if task is not None),
+            *(task for task in (running, second, waiting) if task is not None),
             return_exceptions=True,
         )
+        await asyncio.gather(
+            donor._close_engine_load_reporting(),
+            receiver._close_engine_load_reporting(),
+        )
     assert running.cancelled()
+    if second is not None:
+        assert json.loads(second.result()) == {"state": "second"}
     assert await donor.begin_replica_drain(0)
 
 

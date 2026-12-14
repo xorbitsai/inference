@@ -34,7 +34,7 @@ _ENGINE_REQUIREMENTS = {
     "SGLang": (("sglang", "0.5.23"),),
     "llama.cpp": (("xllamacpp", "2026.11.12815"),),
     "MLX": (("mlx-vlm", "0.8.1"),),
-    "Transformers": (("transformers", "5.10.2"), ("torch", "2.11.0")),
+    "Transformers": (("transformers", "5.17.0"), ("torch", "2.11.0")),
 }
 
 
@@ -141,11 +141,7 @@ def decision_engine_error(
             return f"The {engine} decision backend requires a visible GPU."
     requirements = _ENGINE_REQUIREMENTS[engine]
     if engine == "Transformers" and spec.transformers_backend == "d3":
-        requirements = (
-            ("transformers", "5.17.0"),
-            ("torch", "2.11.0"),
-            ("accelerate", "1.10.0"),
-        )
+        requirements += (("accelerate", "1.10.0"),)
     if engine == "MLX" and spec.mlx_backend == "mlx-decision":
         if check_python and version_info < (3, 12):
             return "The mlx-decision backend requires Python 3.12 or newer."
