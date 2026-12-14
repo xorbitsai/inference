@@ -73,9 +73,23 @@ class _PiecesTokenizer(_WordTokenizer):
 
     def decode(self, tokens, **kwargs):
         text = "".join(self._pieces[: len(tokens)])
-        return (
-            text.replace(" !", "!") if kwargs["clean_up_tokenization_spaces"] else text
-        )
+        if kwargs["clean_up_tokenization_spaces"]:
+            # Same replacements, in the same order, as
+            # PreTrainedTokenizerBase.clean_up_tokenization.
+            for old, new in (
+                (" .", "."),
+                (" ?", "?"),
+                (" !", "!"),
+                (" ,", ","),
+                (" ' ", "'"),
+                (" n't", "n't"),
+                (" 'm", "'m"),
+                (" 's", "'s"),
+                (" 've", "'ve"),
+                (" 're", "'re"),
+            ):
+                text = text.replace(old, new)
+        return text
 
 
 def _family():
@@ -1291,28 +1305,46 @@ async def test_stream_sends_role_once_while_stop_prefix_is_held(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("enable_chunked_prefill", [False, True])
+@pytest.mark.parametrize(
+    "pieces,stop,expected",
+    [
+        # "Hello world", "Hello world " and then "Hello world!": cleanup drops
+        # the space before "!".
+        (["Hello", " world", " ", "!", " Bye", "."], " world!", ("Hello", "stop")),
+        # GPT-2 ids [15496, 995, 705, 220, 0] decode to "Hello world '", then
+        # "Hello world'" (" ' " collapses) and then "Hello world '!" (" !" takes
+        # the space first, so the one before "'" comes back).
+        (["Hello", " world", " '", " ", "!", " Bye"], " world '!", ("Hello", "stop")),
+        # The apostrophe sent at "Hello world'" would be repeated once the
+        # space before it comes back.
+        (
+            ["Hello", " world", " '", " ", "!", " Bye"],
+            "xyz",
+            ("Hello world '! Bye", "length"),
+        ),
+    ],
+)
 async def test_stream_holds_stop_prefix_through_space_cleanup(
-    monkeypatch, tmp_path, enable_chunked_prefill
+    monkeypatch, tmp_path, enable_chunked_prefill, pieces, stop, expected
 ):
-    """GPT-2 decodes "Hello world", "Hello world " and then "Hello world!":
-    cleanup drops the space before "!", so " world" must stay held until the
-    stop string " world!" completes."""
+    """Space cleanup changes the end of the text when the next token arrives,
+    so the start of the stop string must stay held until it completes."""
     torch.manual_seed(63)
     model = _make_model(
         monkeypatch,
         tmp_path,
         _config(enable_chunked_prefill=enable_chunked_prefill),
-        tokenizer=_PiecesTokenizer(["Hello", " world", " ", "!", " Bye", "."]),
+        tokenizer=_PiecesTokenizer(pieces),
     )
-    config = {"max_tokens": 6, "temperature": 0.0, "stop": [" world!"]}
+    config = {"max_tokens": 6, "temperature": 0.0, "stop": [stop]}
     content = (await _chat(model, "cleanup prompt", config))["choices"][0]["message"][
         "content"
     ]
-    assert content == "Hello"
+    assert content == expected[0]
     stream = await _stream_text_and_reason(
         model, "cleanup prompt", dict(config, stream_interval=1)
     )
-    assert stream == ("Hello", "stop")
+    assert stream == expected
     await model.stop_scheduler()
 
 

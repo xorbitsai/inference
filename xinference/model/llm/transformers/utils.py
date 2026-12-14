@@ -177,21 +177,31 @@ def _find_stop_sequence(text: str, stop_strings: List[str]) -> Optional[str]:
     return min(matches)[1] if matches else None
 
 
-# Endings that ``clean_up_tokenization_spaces`` may still change: the space
-# before them is removed once the next characters complete " .", " n't", " 's"
-# and the other patterns it replaces.
-_CLEANUP_PENDING_ENDINGS = ("", "'", "n", "n'", "'v", "'r")
+def _stop_prefix_start(text: str, stops: List[str]) -> int:
+    """Return where the longest end of ``text`` that may become a stop begins.
 
-
-def _stop_prefix_length(text: str, stops: List[str]) -> int:
-    """Return the length of the longest end of ``text`` that starts a stop."""
-    held = 0
+    Spaces are ignored on both sides. Tokenization space cleanup only ever
+    removes spaces, and the next token can change which spaces near the end
+    it removes, so the other characters are the only part that is certain.
+    """
+    stops = [stop.replace(" ", "") for stop in stops]
+    need = max(map(len, stops), default=0)
+    # Positions of the last ``need`` characters that are not spaces.
+    positions: List[int] = []
+    index = len(text) - 1
+    while index >= 0 and len(positions) < need:
+        if text[index] != " ":
+            positions.append(index)
+        index -= 1
+    positions.reverse()
+    tail = "".join(text[index] for index in positions)
+    start = len(text)
     for stop in stops:
-        for size in range(min(len(stop) - 1, len(text)), held, -1):
-            if text.endswith(stop[:size]):
-                held = size
+        for size in range(min(len(stop), len(tail)), 0, -1):
+            if tail.endswith(stop[:size]):
+                start = min(start, positions[-size])
                 break
-    return held
+    return start
 
 
 def _hold_stop_prefix(text: str, stop_strings: Union[str, List[str]]) -> str:
@@ -199,19 +209,24 @@ def _hold_stop_prefix(text: str, stop_strings: Union[str, List[str]]) -> str:
 
     The held characters are sent with a later chunk once the next tokens show
     they are not a stop string, or dropped with the stop string itself.
-    Tokenization space cleanup can remove a space near the end when the next
-    token arrives, so that space and the text after it are held too, and stop
-    prefixes are also looked for in the text as it reads without that space.
+
+    Space cleanup removes the space that starts one of its patterns (" .",
+    " ' ", " n't" and so on, at most four characters), so the next token can
+    only remove a space among the last three characters. The one removal it
+    can undo is " ' " becoming "'": " !" and the other punctuation patterns
+    run first and take its second space, which brings the first one back
+    before the apostrophe. Text from such a space or apostrophe on is held,
+    and stop prefixes are matched without spaces so they are found however
+    cleanup ends up spacing them.
     """
     stops = [stop_strings] if isinstance(stop_strings, str) else stop_strings
-    keep = len(text) - _stop_prefix_length(text, stops)
+    keep = _stop_prefix_start(text, stops)
     for start in range(max(0, len(text) - 3), len(text)):
-        if text[start] == " " and text[start + 1 :] in _CLEANUP_PENDING_ENDINGS:
-            cleaned = text[:start] + text[start + 1 :]
-            held = _stop_prefix_length(cleaned, stops)
-            keep = min(keep, start, len(cleaned) - held)
+        if text[start] in " '":
+            keep = min(keep, start)
             break
-    return text[:keep]
+    # Spaces before the held text can be the start of the stop string.
+    return text[:keep].rstrip(" ")
 
 
 class _IncrementalDecoder:
