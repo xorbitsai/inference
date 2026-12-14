@@ -113,6 +113,53 @@ def test_create_embedding_batch_normalizes_index_per_request():
     assert [d["embedding"] for d in results[1]["data"]] == [[1.0], [2.0]]
 
 
+def test_multi_vector_batch_keeps_request_options_indices_and_weights(monkeypatch):
+    model = _make_stub_model()
+    create = model._create_embedding
+    groups = []
+
+    def encode(sentences, **kwargs):
+        groups.append((sentences, kwargs))
+        result = create(sentences, **kwargs)
+        counts = [len(text) for text in sentences]
+        for item, count in zip(result["data"], counts):
+            item["embedding"] = [[float(count)] * kwargs["dimensions"]] * count
+            if kwargs["input_type"] == "query" and kwargs["mode"] == "compressed":
+                item["weights"] = [1.0 / count] * count
+        return model._with_token_counts(result, counts)
+
+    monkeypatch.setattr(model, "_create_embedding", encode)
+    options = dict(
+        input_type="query", mode="compressed", dimensions=2, target_modality="image"
+    )
+    variants = [
+        dict(options, input_type="document"),
+        dict(options, mode="full"),
+        dict(options, dimensions=4),
+        dict(options, target_modality="video"),
+    ]
+    delay = _ExtensibleWrapper.delay
+    results = model.create_embedding.batch(
+        delay("a", **options),
+        *(delay("test", **variant) for variant in variants),
+        delay(["bb", "c"], **options),
+    )
+    assert groups == [(["a", "bb", "c"], options)] + [
+        (["test"], variant) for variant in variants
+    ]
+    assert results[0]["data"][0]["weights"] == [1.0]
+    assert "weights" not in results[1]["data"][0]
+    assert "weights" not in results[2]["data"][0]
+    assert results[3]["data"][0]["embedding"] == [[4.0] * 4] * 4
+    assert [item["index"] for item in results[-1]["data"]] == [0, 1]
+    assert [item["embedding"] for item in results[-1]["data"]] == [
+        [[2.0, 2.0], [2.0, 2.0]],
+        [[1.0, 1.0]],
+    ]
+    assert [item["weights"] for item in results[-1]["data"]] == [[0.5, 0.5], [1.0]]
+    assert results[-1]["usage"]["total_tokens"] == 3
+
+
 def test_create_embedding_batch_single_input_at_nonzero_offset():
     """A single-input call batched behind another request sits at offset > 0.
 

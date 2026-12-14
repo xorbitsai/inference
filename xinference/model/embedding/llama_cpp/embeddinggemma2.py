@@ -18,7 +18,7 @@ import math
 import mimetypes
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, TypeGuard, Union
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
@@ -110,6 +110,14 @@ def prepare_inputs(sentences: Any, **kwargs: Any) -> List[Dict[str, Any]]:
     return inputs
 
 
+def _is_dense_vector(value: object, dimensions: int) -> TypeGuard[List[float]]:
+    return (
+        isinstance(value, list)
+        and len(value) == dimensions
+        and all(isinstance(v, (int, float)) and math.isfinite(v) for v in value)
+    )
+
+
 class XllamaCppEmbeddingGemma2Model(XllamaCppEmbeddingModel):
     replica_autoscaling = "native"
     _decodes_token_arrays = True
@@ -190,11 +198,7 @@ class XllamaCppEmbeddingGemma2Model(XllamaCppEmbeddingModel):
         )
         for item in result["data"]:
             vector = item["embedding"]
-            if (
-                not isinstance(vector, list)
-                or len(vector) != self.model_family.dimensions
-                or not all(math.isfinite(v) for v in vector)
-            ):
+            if not _is_dense_vector(vector, self.model_family.dimensions):
                 raise RuntimeError("EmbeddingGemma 2 GGUF returned invalid embeddings.")
             vector = vector[:dimensions]
             if normalize:

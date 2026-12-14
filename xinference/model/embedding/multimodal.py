@@ -20,6 +20,18 @@ _AUDIO_KEYS = ("audio", "audio_url", "input_audio")
 logger = logging.getLogger(__name__)
 
 
+def load_embedding_image(source: str) -> Any:
+    """Load an RGB image through the shared media policy, respecting EXIF rotation."""
+    from io import BytesIO
+
+    from PIL import Image, ImageOps
+
+    from ..llm.media import load_media_bytes
+
+    with Image.open(BytesIO(load_media_bytes(source))) as image:
+        return ImageOps.exif_transpose(image).convert("RGB")
+
+
 def _normalize_content_item(
     item: Dict[str, Any],
     model_name: str,
