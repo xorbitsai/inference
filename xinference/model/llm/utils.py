@@ -1048,7 +1048,8 @@ class ChatModelMixin:
                 delta["tool_calls"] = cast(List[ToolCallDelta], choice["tool_calls"])
             choices_list.append(
                 {
-                    "index": i,
+                    # A chunk may carry only some of the n samples.
+                    "index": choice.get("index", i),
                     "delta": delta,
                     "logprobs": _completion_logprobs_to_chat_logprobs(
                         choice.get("logprobs")
