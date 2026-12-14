@@ -736,6 +736,41 @@ async def test_failed_launch_rolls_back(launch_runtime, stage):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("budget", [None, 0])
+async def test_incompatible_direct_kv_dtypes_abort_pd_launch(launch_runtime, budget):
+    from ...model.llm.xavier.block_tracker import BlockTracker
+
+    supervisor, workers, actors, _ = launch_runtime
+    tracker = BlockTracker()
+
+    async def launch(*, xavier_config, **kwargs):
+        rank, role = xavier_config["rank"], xavier_config["role"]
+        dtype = "torch.bfloat16" if role == "prefill" else "torch.float16"
+        tracker.register_direct_kv_dtypes(rank, role, {"layer": dtype})
+        actors["BlockTracker"].validate_direct_kv_dtypes.side_effect = (
+            tracker.validate_direct_kv_dtypes
+        )
+        return f"worker-{rank - 1}:5678"
+
+    for worker in workers:
+        worker.launch_builtin_model.side_effect = launch
+    with pytest.raises(
+        ValueError, match="prefill rank 1.*bfloat16.*decode rank 2.*float16"
+    ):
+        await supervisor.launch_builtin_model(
+            **launch_kwargs(), xavier_gpu_cache_bytes=budget
+        )
+    assert "PDModelActor" not in actors
+    assert not supervisor._pd_model_mapping
+    assert not supervisor._pd_roles
+    assert not supervisor._block_tracker_mapping
+    assert not supervisor._replica_model_uid_to_worker
+    for worker in workers:
+        worker.start_transfer_for_vllm.assert_not_awaited()
+        worker.terminate_model.assert_awaited()
+
+
+@pytest.mark.asyncio
 async def test_pd_route_waits_for_transfers(launch_runtime):
     supervisor, workers, actors, destroy = launch_runtime
     entered, proceed = asyncio.Event(), asyncio.Event()
@@ -748,12 +783,19 @@ async def test_pd_route_waits_for_transfers(launch_runtime):
     launch = asyncio.create_task(supervisor.launch_builtin_model(**launch_kwargs()))
     await entered.wait()
     try:
+        guard = supervisor._status_guard_ref
+        info = guard.set_instance_info.await_args.args[1]
+        info.status = "READY"
+        guard.get_instance_info.return_value = [info]
+        (instance,) = await supervisor.get_instance_info(None, "pd")
+        assert instance["status"] == "LOADING"
         with pytest.raises(ModelNotReadyError):
             await supervisor.get_model("pd")
     finally:
         proceed.set()
         await launch
     assert await supervisor.get_model("pd") is actors["PDModelActor"]
+    assert (await supervisor.get_instance_info(None, "pd"))[0]["status"] == "READY"
 
 
 @pytest.mark.asyncio
