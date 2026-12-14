@@ -513,6 +513,12 @@ class _SSERequestAbortController:
                     )
 
 
+async def _wait_for_disconnect(request: Request) -> None:
+    while True:
+        if (await request.receive())["type"] == "http.disconnect":
+            return
+
+
 async def _run_non_streaming_request(
     request: Request,
     model: Any,
@@ -521,16 +527,15 @@ async def _run_non_streaming_request(
     operation: Awaitable[Any],
     *,
     abort_controller: Optional[_SSERequestAbortController] = None,
+    listener: Optional[asyncio.Task[None]] = None,
 ) -> Response:
     """Race a model call against disconnect and join owned tasks."""
 
-    async def wait_for_disconnect() -> None:
-        while True:
-            if (await request.receive())["type"] == "http.disconnect":
-                return
-
     generation = asyncio.ensure_future(operation)
-    listener = asyncio.create_task(wait_for_disconnect())
+    owned_tasks = [generation]
+    if listener is None:
+        listener = asyncio.create_task(_wait_for_disconnect(request))
+        owned_tasks.append(listener)
     if abort_controller is None:
         abort_controller = _SSERequestAbortController(
             model, request_id, request, kind, abort_timeout=5
@@ -548,11 +553,11 @@ async def _run_non_streaming_request(
             finally:
                 # Non-stream results retain actor-owned serve counts; callers
                 # returning a stream must release it if the response is discarded.
-                # Cancel/join both tasks even if abort fails or times out.
-                for task in (generation, listener):
+                # A caller-supplied listener can span multiple model calls.
+                for task in owned_tasks:
                     if not task.done():
                         task.cancel()
-                await asyncio.gather(generation, listener, return_exceptions=True)
+                await asyncio.gather(*owned_tasks, return_exceptions=True)
 
     try:
         try:
@@ -5739,7 +5744,9 @@ class RESTfulAPI(CancelMixin):
                     raise HTTPException(status_code=400, detail=str(ve))
                 return Response(content=result, media_type="application/json")
 
-            async def ocr_page(page: Image.Image) -> Response:
+            async def ocr_page(
+                page: Image.Image, listener: Optional[asyncio.Task[None]] = None
+            ) -> Response:
                 # An RPC can still be sending the image when the client leaves.
                 # Abort by a per-call ID, independent of reusable caller IDs.
                 call_id = f"ocr-{uuid.uuid4().hex}"
@@ -5750,6 +5757,7 @@ class RESTfulAPI(CancelMixin):
                     call_id,
                     "ocr",
                     model_ref.ocr(image=page, **page_kwargs),
+                    listener=listener,
                 )
 
             if is_pdf:
@@ -5764,21 +5772,35 @@ class RESTfulAPI(CancelMixin):
                 # Pages are rendered lazily, one at a time, so peak memory
                 # stays at a single page regardless of document size.
                 page_results = []
+                # Page completion wins ties with disconnect. Keep the same
+                # listener so the next page still sees a consumed disconnect.
+                listener = asyncio.create_task(_wait_for_disconnect(request))
                 try:
-                    while True:
+                    while not listener.done():
                         item = await asyncio.to_thread(next, page_iter, None)
                         if item is None:
                             break
                         page_number, page_image = item
                         try:
-                            response = await ocr_page(page_image)
+                            if listener.done():
+                                break
+                            response = await ocr_page(page_image, listener)
                         finally:
                             page_image.close()
                         if response.status_code != 200:
                             return response
                         page_results.append((page_number, json.loads(response.body)))
+                    if listener.done():
+                        listener.result()  # Propagate receive errors.
+                        report_client_disconnect(request)
+                        return Response(status_code=499)
                 finally:
-                    page_iter.close()
+                    listener.cancel()
+                    try:
+                        page_iter.close()
+                    finally:
+                        with anyio.CancelScope(shield=True):
+                            await asyncio.gather(listener, return_exceptions=True)
                 body = merge_ocr_page_results(page_results)
                 return Response(content=body, media_type="application/json")
             with Image.open(image.file) as im:

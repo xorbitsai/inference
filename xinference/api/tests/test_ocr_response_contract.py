@@ -257,6 +257,51 @@ async def test_ocria_disconnect_holds_slot_until_native_stop(is_pdf):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "disconnect_at, expected_pages", [("page_completion", [1]), ("next_render", [1, 2])]
+)
+async def test_ocr_pdf_disconnect_between_pages(
+    monkeypatch, disconnect_at, expected_pages
+):
+    from PIL import Image
+
+    from .. import restful_api
+
+    loop = asyncio.get_running_loop()
+    messages = asyncio.Queue()
+    disconnect = {"type": "http.disconnect"}
+    rendered = []
+
+    def rasterize_pdf(*args, **kwargs):
+        for page in (1, 2):
+            rendered.append(page)
+            if page == 2 and disconnect_at == "next_render":
+                loop.call_soon_threadsafe(messages.put_nowait, disconnect)
+            yield page, Image.new("RGB", (16, 16))
+
+    async def ocr(**kwargs):
+        if disconnect_at == "page_completion" and rendered == [1]:
+            # Wake the listener and finish page one in the same loop turn.
+            messages.put_nowait(disconnect)
+        return json_dumps("ok")
+
+    monkeypatch.setattr(restful_api, "rasterize_pdf", rasterize_pdf)
+    model = SimpleNamespace(ocr=AsyncMock(side_effect=ocr), abort_request=AsyncMock())
+    receive = AsyncMock(side_effect=messages.get)
+    request = Request({"type": "http", "headers": [], "client": ("test", 1)}, receive)
+    with io.BytesIO(b"%PDF") as file:
+        response = await _ocr_api(model).create_ocr(
+            request, MODEL_UID, UploadFile(file=file), None
+        )
+
+    model.ocr.assert_awaited_once()
+    assert rendered == expected_pages
+    receive.assert_awaited_once()
+    assert response.status_code == 499
+    model.abort_request.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_ocr_abort_only_cancels_the_owned_call():
     from PIL import Image
 
