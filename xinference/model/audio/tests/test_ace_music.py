@@ -29,7 +29,7 @@ import numpy as np
 import pytest
 from packaging.requirements import Requirement
 
-from ....core.exceptions import InvalidModelRequestError
+from ....core.exceptions import InvalidModelRequestError, RequestIdConflictError
 from ....core.utils import filter_virtualenv_packages_by_markers
 from ....thirdparty.ace_music_v1_flash import acemusic
 from ..ace_music import _Encoder
@@ -406,20 +406,54 @@ async def test_actor_tracks_speech_request_without_passing_id_to_inference(
     assert not actor._request_streams and model._active is None
 
 
-@pytest.mark.asyncio
-async def test_non_streaming_disconnect_cancels_song_and_allows_next(
-    official, music_actor, monkeypatch
-):
+def _speech_poster(monkeypatch, ref):
     from fastapi import Request
 
     from ....api import restful_api
 
+    monkeypatch.setattr(restful_api, "require_model", AsyncMock(return_value=ref))
+    api = Mock(spec=restful_api.RESTfulAPI)
+
+    async def post(disconnect=None, **kwargs):
+        body = json.dumps(
+            dict(
+                model="music",
+                input="",
+                response_format="pcm",
+                kwargs=json.dumps(dict(instruct="rock", **kwargs)),
+            )
+        ).encode()
+        messages = [{"type": "http.request", "body": body}]
+
+        async def receive():
+            if messages:
+                return messages.pop()
+            if disconnect is not None:
+                assert await asyncio.to_thread(disconnect.wait, 3)
+                return {"type": "http.disconnect"}
+            await asyncio.Event().wait()
+
+        request = Request(
+            {"type": "http", "headers": [(b"x-request-id", b"same")]}, receive
+        )
+        return await restful_api.RESTfulAPI.create_speech(api, request, None, None)
+
+    return post
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("request_id", [None, "song"])
+async def test_non_streaming_disconnect_cancels_song_and_allows_next(
+    official, music_actor, monkeypatch, request_id
+):
     model, pipeline, *_ = official
     started = threading.Event()
     samples = _stereo(32)
 
     def run(song):
-        assert "request_id" not in song.options
+        assert (
+            "request_id" not in song.options and "_speech_call_id" not in song.options
+        )
         if not started.is_set():
             started.set()
             assert song.cancelled.wait(5)
@@ -430,55 +464,130 @@ async def test_non_streaming_disconnect_cancels_song_and_allows_next(
             song.status = "complete"
 
     pipeline.run.side_effect = run
-    request_ids = []
+    call_ids = []
+    tasks = []
 
     async def speech(**kwargs):
-        request_ids.append(kwargs["request_id"])
+        call_ids.append(kwargs.get("_speech_call_id", kwargs["request_id"]))
         # Cancelling the HTTP caller alone must not stop the remote actor.
-        return await asyncio.shield(music_actor.speech(**kwargs))
+        task = asyncio.create_task(music_actor.speech(**kwargs))
+        tasks.append(task)
+        return await asyncio.shield(task)
 
     async def abort(request_id):
         return await music_actor.abort_request(request_id, block_duration=0)
 
     ref = SimpleNamespace(speech=speech, abort_request=AsyncMock(side_effect=abort))
-    monkeypatch.setattr(restful_api, "require_model", AsyncMock(return_value=ref))
-    api = Mock(spec=restful_api.RESTfulAPI)
-
-    async def post(disconnect):
-        body = json.dumps(
-            dict(
-                model="music",
-                input="",
-                response_format="pcm",
-                kwargs='{"instruct":"rock"}',
-            )
-        ).encode()
-        messages = [{"type": "http.request", "body": body}]
-
-        async def receive():
-            if messages:
-                return messages.pop()
-            if disconnect:
-                assert await asyncio.to_thread(started.wait, 3)
-                return {"type": "http.disconnect"}
-            await asyncio.Event().wait()
-
-        request = Request(
-            {"type": "http", "headers": [(b"x-request-id", b"same")]}, receive
-        )
-        return await restful_api.RESTfulAPI.create_speech(api, request, None, None)
-
-    response = await asyncio.wait_for(post(True), 4)
+    post = _speech_poster(monkeypatch, ref)
+    options = {"request_id": request_id} if request_id else {}
+    response = await asyncio.wait_for(post(started, **options), 4)
     assert response.status_code == 499
-    ref.abort_request.assert_awaited_once_with(request_ids[0])
-    response = await asyncio.wait_for(post(False), 4)
-    assert request_ids[0] and request_ids[0] != request_ids[1]
+    ref.abort_request.assert_awaited_once_with(call_ids[0])
+    # A public ID can be reused once the actor finishes cancelling the song.
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(tasks[0], 4)
+    response = await asyncio.wait_for(post(**options), 4)
+    assert call_ids[0] and call_ids[0] not in (request_id, call_ids[1])
     assert response.status_code == 200 and response.media_type == "audio/pcm"
     assert response.body == (samples * 32768).astype("<i2").tobytes()
     first = pipeline.run.call_args_list[0].args[0]
     assert first.cancelled.is_set() and first.status == "paused"
     assert not first.directory.exists()
     assert model._active is None and music_actor._serve_count == 0
+
+
+@pytest.mark.asyncio
+async def test_non_streaming_speech_public_id_conflict_and_abort(
+    official, music_actor, monkeypatch
+):
+    from ....api.model_request_logging import InferenceRequestRejected
+
+    _, pipeline, *_ = official
+    started = threading.Event()
+
+    def run(song):
+        started.set()
+        assert song.cancelled.wait(5)
+        song.status = "paused"
+
+    pipeline.run.side_effect = run
+    post = _speech_poster(monkeypatch, music_actor)
+    first = asyncio.create_task(post(request_id="song"))
+    try:
+        assert await asyncio.to_thread(started.wait, 3)
+        with pytest.raises(InferenceRequestRejected) as exc:
+            await asyncio.wait_for(post(request_id="song"), 3)
+        assert exc.value.status_code == 409
+        assert exc.value.detail == "Duplicate request id: song"
+        assert await music_actor.abort_request("song", block_duration=0) == "DONE"
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(first, 3)
+        pipeline.run.assert_called_once()
+        assert pipeline.run.call_args.args[0].cancelled.is_set()
+    finally:
+        first.cancel()
+        await asyncio.gather(first, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_non_streaming_disconnect_before_actor_admission_with_reused_request_id(
+    official, music_actor, monkeypatch
+):
+    _, pipeline, *_ = official
+    started = threading.Event()
+    release_song = threading.Event()
+    delayed = threading.Event()
+    release_rpc = asyncio.Event()
+    samples = _stereo(32)
+
+    def run(song):
+        started.set()
+        assert release_song.wait(5)
+        song.append(0, samples)
+        song.status = "complete"
+
+    pipeline.run.side_effect = run
+    calls = []
+
+    async def dispatch(**kwargs):
+        if started.is_set():
+            delayed.set()
+            await release_rpc.wait()
+        return await music_actor.speech(**kwargs)
+
+    async def speech(**kwargs):
+        # An RPC already sent can reach the actor after its HTTP caller exits.
+        task = asyncio.create_task(dispatch(**kwargs))
+        calls.append(task)
+        return await asyncio.shield(task)
+
+    abort = AsyncMock(wraps=music_actor.abort_request)
+    ref = SimpleNamespace(speech=speech, abort_request=abort)
+    post = _speech_poster(monkeypatch, ref)
+    first = asyncio.create_task(post(request_id="song"))
+    try:
+        assert await asyncio.to_thread(started.wait, 3)
+        response = await asyncio.wait_for(post(delayed, request_id="song"), 4)
+        assert response.status_code == 499
+        abort.assert_awaited_once()
+        assert abort.await_args.args[0] != "song"
+        assert not pipeline.run.call_args.args[0].cancelled.is_set()
+        release_song.set()
+        response = await asyncio.wait_for(first, 4)
+        assert response.status_code == 200
+        assert response.body == (samples * 32768).astype("<i2").tobytes()
+
+        # Let the delayed call arrive after the first ID is no longer active.
+        release_rpc.set()
+        with pytest.raises(RequestIdConflictError):
+            await asyncio.wait_for(calls[1], 4)
+        pipeline.run.assert_called_once()
+    finally:
+        release_song.set()
+        release_rpc.set()
+        await asyncio.gather(first, *calls, return_exceptions=True)
+        for call in abort.await_args_list:
+            await music_actor.abort_request(*call.args, block_duration=0)
 
 
 @pytest.mark.asyncio

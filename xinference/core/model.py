@@ -2715,7 +2715,12 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
     ):
         self._require_ready()
         request_id = kwargs.pop("request_id", None)
+        call_id = kwargs.pop("_speech_call_id", None)
         if request_id and getattr(self._model, "realtime_native_async", False):
+            # Register the disconnect alias on the same RPC task. The wrapper
+            # still checks the public ID for duplicates and explicit aborts.
+            if call_id is not None and not stream:
+                self._add_running_task(call_id)
             kwargs["_priority_request_id"] = request_id
         if hasattr(self._model, "speech"):
             from ..model.utils import resolve_media_seed

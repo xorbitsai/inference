@@ -5312,6 +5312,7 @@ class RESTfulAPI(CancelMixin):
         self._set_trace_model_type("audio")
         self._check_model_access(request, model_uid, "audio")
         parsed_kwargs = _parse_kwargs(body.kwargs)
+        parsed_kwargs.pop("_speech_call_id", None)
         for field in ("source_audio_path", "prompt_audio_path"):
             if field in f or field in parsed_kwargs:
                 raise HTTPException(
@@ -5350,13 +5351,16 @@ class RESTfulAPI(CancelMixin):
             if body.stream:
                 return await generate()
 
-            # HTTP correlation IDs can be shared by concurrent speech calls.
-            request_id = str(
-                parsed_kwargs.get("request_id") or f"speech-{uuid.uuid4().hex}"
-            )
-            parsed_kwargs["request_id"] = request_id
+            # A disconnect can race ahead of actor admission. Never abort a
+            # public ID that may still belong to another caller.
+            call_id = f"speech-{uuid.uuid4().hex}"
+            if parsed_kwargs.get("request_id"):
+                parsed_kwargs["request_id"] = str(parsed_kwargs["request_id"])
+                parsed_kwargs["_speech_call_id"] = call_id
+            else:
+                parsed_kwargs["request_id"] = call_id
             return await _run_non_streaming_request(
-                request, model, request_id, "speech", generate()
+                request, model, call_id, "speech", generate()
             )
         except RequestIdConflictError as e:
             raise InferenceRequestRejected(
