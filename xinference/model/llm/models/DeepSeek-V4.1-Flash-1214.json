@@ -1,0 +1,87 @@
+[
+  {
+    "model_name": "DeepSeek-V4.1-Flash-1214",
+    "reasoning_effort": {"values": ["none", "low", "medium", "high", "max"], "integer_range": [1, 100], "aliases": {"low": 50, "medium": 62, "high": 75, "max": 100}},
+    "model_description": "DeepSeek-V4.1-Flash-1214 is a 552B multimodal mixture-of-experts model. It accepts text and images and supports parallel tool calls and configurable reasoning effort.",
+    "context_length": 1048576,
+    "model_lang": [
+      "en",
+      "zh"
+    ],
+    "model_ability": [
+      "chat",
+      "vision",
+      "reasoning",
+      "hybrid",
+      "tools"
+    ],
+    "model_specs": [
+      {
+        "model_size_in_billions": 552,
+        "model_format": "fp8",
+        "model_src": {
+          "huggingface": {
+            "model_id": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+            "quantizations": [
+              "fp8"
+            ],
+            "model_metadata": {
+              "vocab_size": 129280,
+              "num_attention_heads": 64,
+              "num_key_value_heads": 1,
+              "head_dim": 512,
+              "config_source": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/resolve/main/config.json",
+              "config_sha256": "8be45ce0476004a3f529fd896115a4a2e800a129ad2d3ec05b16050f52e21879",
+              "architecture_type": "multimodal",
+              "hidden_size": 5120,
+              "intermediate_size": 2304,
+              "num_hidden_layers": 40
+            }
+          },
+          "modelscope": {
+            "model_id": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+            "quantizations": [
+              "fp8"
+            ],
+            "model_metadata": {
+              "vocab_size": 129280,
+              "num_attention_heads": 64,
+              "num_key_value_heads": 1,
+              "head_dim": 512,
+              "config_source": "https://modelscope.cn/models/deepseek-ai/DeepSeek-V4.1-Flash-1214/resolve/master/config.json",
+              "config_sha256": "8be45ce0476004a3f529fd896115a4a2e800a129ad2d3ec05b16050f52e21879",
+              "architecture_type": "multimodal",
+              "hidden_size": 5120,
+              "intermediate_size": 2304,
+              "num_hidden_layers": 40
+            }
+          }
+        }
+      }
+    ],
+    "architectures": [
+      "DeepseekV41ForCausalLM"
+    ],
+    "chat_template": "",
+    "stop_token_ids": [
+      1
+    ],
+    "stop": [
+      "<｜end▁of▁sentence｜>"
+    ],
+    "reasoning_start_tag": "<think>",
+    "reasoning_end_tag": "</think>",
+    "tool_parser": "deepseek-v4.1",
+    "version": 2,
+    "virtualenv": {
+      "packages": [
+        "vllm>=0.30.0.dev0 ; #engine# == \"vllm\"",
+        "sglang>=0.5.23 ; #engine# == \"sglang\"",
+        "#system_numpy# ; #engine# == \"vllm\"",
+        "qwen-omni-utils ; #engine# == \"vllm\""
+      ]
+    },
+    "featured": true,
+    "updated_at": 1797250481
+  }
+]

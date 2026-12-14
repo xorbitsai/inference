@@ -803,7 +803,14 @@ async def test_openai_json_schema_starts_after_closed_prompt_reasoning(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cls", [core.VLLMChatModel, core.VLLMMultiModel])
+@pytest.mark.parametrize(
+    "cls, native_ids",
+    [
+        (core.VLLMChatModel, False),
+        (core.VLLMMultiModel, False),
+        (core.VLLMMultiModel, True),
+    ],
+)
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("show_reasoning", [False, True])
 @pytest.mark.parametrize(
@@ -811,7 +818,7 @@ async def test_openai_json_schema_starts_after_closed_prompt_reasoning(
     [{"enable_thinking": True}, {"thinking": True}, {"reasoning_effort": 75}],
 )
 async def test_openai_json_schema_preserves_explicit_thinking(
-    monkeypatch, cls, stream, controls, show_reasoning
+    monkeypatch, cls, native_ids, stream, controls, show_reasoning
 ):
     from ...core import chat_context_var
     from ...reasoning_parser import ReasoningParser
@@ -834,16 +841,19 @@ async def test_openai_json_schema_preserves_explicit_thinking(
         SimpleNamespace(SamplingParams=sampling_params),
     )
     monkeypatch.setattr(core, "VLLM_INSTALLED", True)
-    monkeypatch.setattr(core, "VLLM_VERSION", core.version.parse("0.30.0"))
+    monkeypatch.setattr(
+        core, "VLLM_VERSION", core.version.parse("0.35.0" if native_ids else "0.30.0")
+    )
     monkeypatch.setattr(core, "GuidedDecodingParams", None)
     monkeypatch.setattr(core, "StructuredOutputsParams", SimpleNamespace)
 
     model = object.__new__(cls)
     model.model_uid = "deepseek-v41-test"
+    model_name = "DeepSeek-V4.1-Flash-1214" if native_ids else "DeepSeek-V4.1-Flash"
     model.model_family = next(
         family
         for family in core.BUILTIN_LLM_FAMILIES
-        if family.model_name == "DeepSeek-V4.1-Flash"
+        if family.model_name == model_name
     )
     model.reasoning_parser = ReasoningParser(
         reasoning_start_tag="<think>",
@@ -857,11 +867,15 @@ async def test_openai_json_schema_preserves_explicit_thinking(
     model._track_engine_request = lambda _, outputs: outputs
     model._log_pd_request_metrics = lambda _: None
     image = object()
-    prompt = (
-        {"prompt": "assistant<think>", "multi_modal_data": {"image": [image]}}
-        if cls is core.VLLMMultiModel
-        else "assistant"
-    )
+    if cls is core.VLLMMultiModel:
+        prompt = (
+            {"prompt_token_ids": [128804, 128821]}  # <｜Assistant｜><think>
+            if native_ids
+            else {"prompt": "assistant<think>"}
+        )
+        prompt["multi_modal_data"] = {"image": [image]}
+    else:
+        prompt = "assistant"
 
     async def prepare(messages, config):
         context = model._get_chat_template_kwargs_from_generate_config(
@@ -873,7 +887,11 @@ async def test_openai_json_schema_preserves_explicit_thinking(
 
     async def produce(engine_prompt, sampling, request_id, **kwargs):
         if cls is core.VLLMMultiModel:
-            assert engine_prompt["prompt"] == "assistant<think>"
+            if native_ids:
+                assert "prompt" not in engine_prompt
+                assert engine_prompt["prompt_token_ids"] == [128804, 128821]
+            else:
+                assert engine_prompt["prompt"] == "assistant<think>"
             assert engine_prompt["multi_modal_data"] is prompt["multi_modal_data"]
         else:
             assert engine_prompt == "assistant<think>\n"
@@ -941,6 +959,58 @@ async def test_openai_json_schema_preserves_explicit_thinking(
         assert json.loads(content) == {"answer": 42}
     finally:
         chat_context_var.reset(token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ids, expected",
+    [
+        ([128804, 128821], [128804, 128821, 128822]),
+        ([128804, 128822], [128804, 128822]),
+    ],
+)
+async def test_deepseek_v41_json_schema_closes_native_thinking_once(ids, expected):
+    from ...reasoning_parser import ReasoningParser
+
+    model = object.__new__(core.VLLMMultiModel)
+    model.model_family = next(
+        family
+        for family in core.BUILTIN_LLM_FAMILIES
+        if family.model_name == "DeepSeek-V4.1-Flash-1214"
+    )
+    model.reasoning_parser = ReasoningParser(
+        reasoning_start_tag="<think>", reasoning_end_tag="</think>"
+    )
+    model._structured_outputs_config = lambda: SimpleNamespace(
+        reasoning_parser="xinference_auto"
+    )
+
+    def token_id(tag):
+        assert tag == "</think>"
+        return 128822
+
+    model._get_tokenizer = AsyncMock(
+        return_value=SimpleNamespace(convert_tokens_to_ids=token_id)
+    )
+    media = {"image": [object()]}
+    prompt = {"prompt_token_ids": ids.copy(), "multi_modal_data": media}
+    config = {"response_format": {"type": "json_schema"}}
+    model._prepare_chat_inputs = AsyncMock(return_value=(prompt, [], {}, config))
+    model.async_generate = AsyncMock(
+        return_value={
+            "id": "test",
+            "model": "test",
+            "created": 1,
+            "choices": [],
+            "usage": {},
+        }
+    )
+
+    await core.VLLMMultiModel.async_chat.__wrapped__(model, [], config)
+    rendered = model.async_generate.call_args.args[0]
+    assert rendered["prompt_token_ids"] == expected
+    assert rendered["multi_modal_data"] is media
+    assert prompt["prompt_token_ids"] == ids
 
 
 @pytest.mark.asyncio

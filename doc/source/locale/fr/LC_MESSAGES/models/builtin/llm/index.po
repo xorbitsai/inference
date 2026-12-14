@@ -836,3 +836,17 @@ msgstr ""
 "table de plongements de n-grammes de 20 milliards de paramètres et un module de "
 "prédiction multijetons de 2 milliards. Il prend en charge les appels d’outils et le "
 "raisonnement configurable."
+
+#: models/builtin/llm/index.rst:189
+msgid ":ref:`deepseek-v4.1-flash-1214 <models_llm_deepseek-v4.1-flash-1214>`"
+msgstr ":ref:`deepseek-v4.1-flash-1214 <models_llm_deepseek-v4.1-flash-1214>`"
+
+#: models/builtin/llm/index.rst:192
+msgid ""
+"DeepSeek-V4.1-Flash-1214 is a 552B multimodal mixture-of-experts model. It "
+"accepts text and images and supports parallel tool calls and configurable "
+"reasoning effort."
+msgstr ""
+"DeepSeek-V4.1-Flash-1214 est un modèle multimodal à mélange d’experts de 552"
+" milliards de paramètres. Il accepte du texte et des images et permet "
+"d’appeler des outils en parallèle et de régler l’effort de raisonnement."

@@ -160,11 +160,16 @@ details API exposes runtime budget support as ``supports_thinking_budget``.
 
 GLM-5.3 accepts ``low``, ``high``, and ``max``. It has no medium level, so
 ``medium``, the OpenAI default, is declared as an alias of ``high``.
-DeepSeek-V4.1-Flash and DeepSeek-V4.1-Flash-1017 accept integers from 1 to 100,
-or ``low`` (50), ``medium`` (62), ``high`` (75), and ``max`` (100). These numbers
-express effort, not token counts. Undeclared effort support returns HTTP 501.
-Invalid values or conflicting request-level and template-level values return
-HTTP 400.
+DeepSeek-V4.1-Flash, DeepSeek-V4.1-Flash-1017, and DeepSeek-V4.1-Flash-1214
+accept integers from 1 to 100, or ``low`` (50), ``medium`` (62), ``high`` (75),
+and ``max`` (100). These numbers express effort, not token counts. Undeclared
+effort support returns HTTP 501. Invalid values or conflicting request-level
+and template-level values return HTTP 400.
+
+For DeepSeek-V4.1 models, we recommend vLLM 0.35.0+ or SGLang 0.5.23+.
+These versions treat tags such as ``<think>`` in user messages as plain text
+and keep images paired with their tool results when parallel calls finish
+out of order.
 
 .. code-block:: python
 
