@@ -670,7 +670,9 @@ stream_chunks = [
         "model": "gpt-oss",
         "created": 1755090510,
         "object": "chat.completion.chunk",
-        "choices": [{"index": 0, "delta": {"content": ' "你好'}, "finish_reason": None}],
+        "choices": [
+            {"index": 0, "delta": {"content": ' "你好'}, "finish_reason": None}
+        ],
     },
     {
         "id": "chat6",
@@ -760,21 +762,27 @@ stream_chunks = [
         "model": "gpt-oss",
         "created": 1755090511,
         "object": "chat.completion.chunk",
-        "choices": [{"index": 0, "delta": {"content": ' "你好'}, "finish_reason": None}],
+        "choices": [
+            {"index": 0, "delta": {"content": ' "你好'}, "finish_reason": None}
+        ],
     },
     {
         "id": "chat16",
         "model": "gpt-oss",
         "created": 1755090511,
         "object": "chat.completion.chunk",
-        "choices": [{"index": 0, "delta": {"content": "！有什么"}, "finish_reason": None}],
+        "choices": [
+            {"index": 0, "delta": {"content": "！有什么"}, "finish_reason": None}
+        ],
     },
     {
         "id": "chat17",
         "model": "gpt-oss",
         "created": 1755090511,
         "object": "chat.completion.chunk",
-        "choices": [{"index": 0, "delta": {"content": "可以帮"}, "finish_reason": None}],
+        "choices": [
+            {"index": 0, "delta": {"content": "可以帮"}, "finish_reason": None}
+        ],
     },
     {
         "id": "chat18",
@@ -862,21 +870,27 @@ stream_chunks = [
         "model": "gpt-oss",
         "created": 1755090513,
         "object": "chat.completion.chunk",
-        "choices": [{"index": 0, "delta": {"content": "有什么我"}, "finish_reason": None}],
+        "choices": [
+            {"index": 0, "delta": {"content": "有什么我"}, "finish_reason": None}
+        ],
     },
     {
         "id": "chat30",
         "model": "gpt-oss",
         "created": 1755090513,
         "object": "chat.completion.chunk",
-        "choices": [{"index": 0, "delta": {"content": "可以帮助"}, "finish_reason": None}],
+        "choices": [
+            {"index": 0, "delta": {"content": "可以帮助"}, "finish_reason": None}
+        ],
     },
     {
         "id": "chat31",
         "model": "gpt-oss",
         "created": 1755090513,
         "object": "chat.completion.chunk",
-        "choices": [{"index": 0, "delta": {"content": "你的？"}, "finish_reason": None}],
+        "choices": [
+            {"index": 0, "delta": {"content": "你的？"}, "finish_reason": None}
+        ],
     },
     {
         "id": "chat32",
