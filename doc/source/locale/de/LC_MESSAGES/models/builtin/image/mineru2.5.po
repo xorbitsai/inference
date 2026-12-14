@@ -3,14 +3,13 @@
 # This file is distributed under the same license as the Xinference package.
 # FIRST AUTHOR <EMAIL@ADDRESS>, 2026.
 #
-#, fuzzy
 msgid ""
 msgstr ""
 "Project-Id-Version: Xinference \n"
 "Report-Msgid-Bugs-To: \n"
 "POT-Creation-Date: 2026-09-17 16:56+0800\n"
-"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
-"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"PO-Revision-Date: 2026-12-14 16:30+0800\n"
+"Last-Translator: Xinference contributors\n"
 "Language: de\n"
 "Language-Team: de <LL@li.org>\n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
@@ -44,8 +43,8 @@ msgid "Specifications"
 msgstr ""
 
 #: ../source/models/builtin/image/mineru2.5.rst:15
-msgid "**Model ID:** opendatalab/MinerU2.5-2509-1.2B"
-msgstr ""
+msgid "**Model ID:** opendatalab/MinerU2.5-Pro-2605-1.2B"
+msgstr "**Modell-ID:** opendatalab/MinerU2.5-Pro-2605-1.2B"
 
 #: ../source/models/builtin/image/mineru2.5.rst:17
 msgid "Execute the following command to launch the model::"

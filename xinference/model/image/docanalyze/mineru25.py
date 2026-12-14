@@ -13,6 +13,7 @@
 # limitations under the License.
 import logging
 import os
+from importlib import import_module
 
 from packaging import version
 
@@ -40,6 +41,27 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Adapt Pro layout labels to the existing document response schema.
+_PRO_BLOCK_TYPES = {
+    "doc_title": "title",
+    "paragraph_title": "title",
+    "chart": "image",
+    "index": "text",
+    "formula_number": "text",
+    "list_item": "text",
+    "caption": "text",
+    "footnote": "text",
+}
+
+
+def _normalize_layout(blocks: list[dict]) -> list[dict]:
+    # image_block groups individual images and charts. Keep their own crops.
+    return [
+        {**block, "type": _PRO_BLOCK_TYPES.get(block["type"], block["type"])}
+        for block in blocks
+        if block["type"] != "image_block"
+    ]
+
 
 class Mineru2_5Model:
 
@@ -66,7 +88,17 @@ class Mineru2_5Model:
         return self._abilities
 
     def load(self):
-        from ....thirdparty.mineru_vl_utils import MinerUClient
+        # The bundled 2509 parser skips Pro layout labels before extraction.
+        model_id = getattr(self._model_spec, "model_id", None)
+        if model_id and model_id.endswith("/MinerU2.5-Pro-2605-1.2B"):
+            with dependency_import_guard(
+                "mineru_vl_utils", install_hint="Install `mineru-vl-utils==1.2.1`."
+            ):
+                vl_utils = import_module("mineru_vl_utils")
+                if version.parse(vl_utils.__version__) < version.parse("1.2.1"):
+                    raise ImportError("MinerU2.5 Pro requires mineru-vl-utils>=1.2.1")
+        else:
+            vl_utils = import_module("....thirdparty.mineru_vl_utils", __package__)
 
         backend = self._kwargs.pop("backend", "vllm-async-engine")
         batch_size = self._kwargs.pop("batch_size", 8)
@@ -122,7 +154,6 @@ class Mineru2_5Model:
                     from vllm.engine.arg_utils import AsyncEngineArgs
                     from vllm.v1.engine.async_llm import AsyncLLM
 
-                    from ....thirdparty.mineru_vl_utils import MinerULogitsProcessor
                 if "gpu_memory_utilization" not in self._kwargs:
                     self._kwargs["gpu_memory_utilization"] = 0.5
                 if "model" not in self._kwargs:
@@ -130,15 +161,14 @@ class Mineru2_5Model:
                 if enable_custom_logits_processors() and (
                     "logits_processors" not in self._kwargs
                 ):
-
-                    self._kwargs["logits_processors"] = [MinerULogitsProcessor]
+                    self._kwargs["logits_processors"] = [vl_utils.MinerULogitsProcessor]
                 os.environ["VLLM_USE_V1"] = "1"
                 # 使用kwargs为 vllm初始化参数
                 vllm_async_llm = AsyncLLM.from_engine_args(
                     AsyncEngineArgs(**self._kwargs)
                 )
 
-        self._model = MinerUClient(
+        self._model = vl_utils.MinerUClient(
             backend=backend,
             model=model,
             processor=processor,
@@ -232,7 +262,7 @@ def blocks_to_page_info(token, image_dict, page, page_index):
     page_pil_img = image_dict["img_pil"]
     width, height = map(int, page.get_size())
 
-    magic_model = MagicModel(token, width, height)
+    magic_model = MagicModel(_normalize_layout(token), width, height)
     image_blocks = magic_model.get_image_blocks()
     table_blocks = magic_model.get_table_blocks()
     title_blocks = magic_model.get_title_blocks()
