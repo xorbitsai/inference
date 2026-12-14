@@ -278,7 +278,8 @@ _TOKEN_ROUTER_REQUEST_HEADERS = {
 async def _read_llm_request_body(request: Request) -> dict:
     try:
         raw_body = await request.json()
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
+        # A body nested past the decoder's depth limit raises RecursionError.
         raise InferenceRequestRejected(
             400, "Request body must be valid JSON", reason="invalid_json"
         ) from exc
