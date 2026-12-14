@@ -108,6 +108,57 @@ def test_get_token_from_batched_logits(
     assert token == 3
 
 
+def test_top_p_applies_to_the_tokens_top_k_keeps():
+    # Probabilities 0.4/0.3/0.2/0.1. Top-k=2 keeps 0.4/0.3, renormalized to
+    # 0.57/0.43, and top-p=0.5 of that keeps only the first token, as in
+    # Transformers' generate() and vLLM. Taking top-p over the whole
+    # vocabulary first would keep the second token too.
+    logits = torch.log(torch.tensor([[[0.4, 0.3, 0.2, 0.1]]]))
+    torch.manual_seed(0)
+
+    tokens = {
+        _get_token_from_logits(_make_request(), 0, logits, 1.0, 1.0, 0.5, 2)
+        for _ in range(64)
+    }
+
+    assert tokens == {0}
+
+
+@pytest.mark.parametrize(
+    "temperature,repetition_penalty,top_p,top_k",
+    [(0.7, 1.0, 0.9, 3), (1.3, 1.2, 0.6, 5), (0.5, 1.1, 0.95, 40)],
+)
+def test_logits_processor_matches_transformers_order(
+    temperature: float, repetition_penalty: float, top_p: float, top_k: int
+):
+    from transformers import (
+        LogitsProcessorList,
+        RepetitionPenaltyLogitsProcessor,
+        TemperatureLogitsWarper,
+        TopKLogitsWarper,
+        TopPLogitsWarper,
+    )
+
+    torch.manual_seed(0)
+    scores = torch.randn(1, 64)
+    input_ids = torch.tensor([[1, 5, 9]])
+    reference = LogitsProcessorList(
+        [
+            RepetitionPenaltyLogitsProcessor(repetition_penalty),
+            TemperatureLogitsWarper(temperature),
+            TopKLogitsWarper(top_k),
+            TopPLogitsWarper(top_p),
+        ]
+    )(input_ids, scores.clone())
+
+    processed = batch_utils.prepare_logits_processor(
+        temperature, repetition_penalty, top_p, top_k
+    )(input_ids, scores.clone())
+
+    assert torch.equal(torch.isinf(processed), torch.isinf(reference))
+    assert torch.allclose(torch.softmax(processed, -1), torch.softmax(reference, -1))
+
+
 def _make_legacy_cache(batch_size: int, seq_len: int):
     return (
         (
