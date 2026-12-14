@@ -26,7 +26,7 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 from secrets import token_urlsafe
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any, Dict, Optional
 
 import httpx
@@ -40,9 +40,55 @@ from .core import (
     decision_engine_error,
 )
 
-_CLEF_REFERENCE_SHA256 = (
-    "0e304cf7c6500e8bb59bef7e2afd2c6373f82596dfb3b57d1aa93c175e2dc3a3"
-)
+_CLEF_REFERENCE_SHA256 = {
+    "0e304cf7c6500e8bb59bef7e2afd2c6373f82596dfb3b57d1aa93c175e2dc3a3",  # Flash
+    "21d05ebb8cbea26a26af65eca3d16cf4b69bf80a320e2d5b203e86f0d632a670",  # Omni
+}
+_D3_FORMAT_SHA256 = {"3badfbc70561bb3f5b8ec16a11d2c455b96ddb32caace0a8a54ca102eae1f3fa"}
+_D3_RUNTIME_SHA256 = {
+    "adf7f7aa085674b5682e492d8b2e3cc4f11c67b0d153515c742e907e9b550917",
+    "2d90e93ac06b9ca4a84e0610ab9acfa2d6793ea4b40eec1b4a3da47577bdea37",  # 27B
+}
+
+
+def _load_reference(path: Path, hashes: set[str], name: str) -> ModuleType:
+    """Execute only the verified bytes, without importing from the model directory."""
+    source = path.read_bytes()
+    if hashlib.sha256(source).hexdigest() not in hashes:
+        raise ValueError(
+            f"Expected a pinned Decision reference implementation for {path.name}."
+        )
+    module = ModuleType(name)
+    module.__file__ = str(path)
+    module.__package__ = name.rpartition(".")[0]
+    # Dataclasses look up their defining module while the class is created.
+    sys.modules[name] = module
+    try:
+        exec(compile(source, str(path), "exec"), module.__dict__)
+    finally:
+        sys.modules.pop(name, None)
+    return module
+
+
+def _load_d3_reference(path: Path) -> ModuleType:
+    # Keep relative imports private to this replica. The optional ROCm extension
+    # otherwise imports additional Python files from the checkpoint directory.
+    name = "_xinference_d3_" + token_urlsafe(12)
+    package = ModuleType(name)
+    package.__path__ = []
+    package.__dict__["d3_fast"] = SimpleNamespace(install=lambda model: None)
+    sys.modules[name] = package
+    try:
+        fmt = _load_reference(
+            path / "d3_format.py", _D3_FORMAT_SHA256, name + ".d3_format"
+        )
+        sys.modules[fmt.__name__] = fmt
+        return _load_reference(
+            path / "d3_runtime.py", _D3_RUNTIME_SHA256, name + ".d3_runtime"
+        )
+    finally:
+        sys.modules.pop(name + ".d3_format", None)
+        sys.modules.pop(name, None)
 
 
 class DecisionModel:
@@ -363,20 +409,11 @@ class TransformersDecisionModel(DecisionModel):
 
         from ...device_utils import get_available_device
 
-        reference = self.model_path / "joint_schema_model.py"
-        source = reference.read_bytes()
-        if hashlib.sha256(source).hexdigest() != _CLEF_REFERENCE_SHA256:
-            raise ValueError(
-                "The model directory must contain the pinned Cloudflare Clef Flash reference implementation."
-            )
-        module = ModuleType("_xinference_clef_reference")
-        module.__file__ = str(reference)
-        sys.modules[module.__name__] = module
-        try:
-            exec(compile(source, str(reference), "exec"), module.__dict__)
-        except BaseException:
-            sys.modules.pop(module.__name__, None)
-            raise
+        module = _load_reference(
+            self.model_path / "joint_schema_model.py",
+            _CLEF_REFERENCE_SHA256,
+            "_xinference_clef_" + token_urlsafe(12),
+        )
 
         device = self.device or get_available_device()
         dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
@@ -397,6 +434,34 @@ class TransformersDecisionModel(DecisionModel):
                 )
             except ValueError as exc:
                 raise InvalidModelRequestError(str(exc)) from exc
+
+
+class D3TransformersDecisionModel(DecisionModel):
+    replica_autoscaling = "serialized"
+
+    def load(self) -> None:
+        self.check_runtime()
+        runtime = _load_d3_reference(self.model_path)
+        self._model = runtime.D3.from_pretrained(
+            self.model_path,
+            device=self.device,
+            max_length=self.max_model_len,
+            local_files_only=True,
+        )
+        self._lock = threading.Lock()
+
+    def decide(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        with self._lock, ExitStack() as stack:
+            images = _open_images(payload, stack)
+            try:
+                result = self._model.system_one(
+                    state=payload["state"],
+                    questions=payload["questions"],
+                    images=images,
+                )
+            except ValueError as exc:
+                raise InvalidModelRequestError(str(exc)) from exc
+        return {**result, "model": payload["model"]}
 
 
 class MLXDecisionModel(DecisionModel):

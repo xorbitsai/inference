@@ -14,9 +14,11 @@
 
 import asyncio
 import base64
+import hashlib
 import importlib.metadata
 import io
 import json
+import sys
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock
@@ -29,7 +31,10 @@ from xinference.core.exceptions import InvalidModelRequestError, RequestQueueFul
 from xinference.core.model import ModelActor
 from xinference.core.replica_config import ReplicaConfig
 from xinference.core.replica_load import EngineLoad, ReplicaLoad
-from xinference.core.utils import parse_model_version
+from xinference.core.utils import (
+    filter_virtualenv_packages_by_markers,
+    parse_model_version,
+)
 from xinference.model.core import create_model_instance
 from xinference.model.decision import core, runtime
 from xinference.model.decision.runtime import (
@@ -224,6 +229,7 @@ def decision_runtime(monkeypatch, tmp_path):
     monkeypatch.setattr(worker_module.xo, "create_actor", create_actor)
     api = RESTfulAPI.__new__(RESTfulAPI)
     api._auth_service = api._advanced_auth_service = None
+    api._uid_to_model_name = {}
     api._supervisor_ref = supervisor
     app = FastAPI()
     api._router = app.router
@@ -457,6 +463,18 @@ async def test_scale_up_uses_registered_decision_version(decision_runtime, place
     other.launch_builtin_model.assert_not_awaited()
 
 
+def test_cpu_launch_skips_gpu_engines(decision_runtime, monkeypatch):
+    client, _, loaded, _, _ = decision_runtime
+    monkeypatch.setattr(core, "system", lambda: "Linux")
+    monkeypatch.setattr(core, "gpu_count", lambda: 1)
+    response = client.post(
+        "/v1/models",
+        json={"model_type": "decision", "model_name": "d3-edge", "n_gpu": None},
+    )
+    assert response.status_code == 200, response.text
+    assert [spec.model_engine for spec in loaded] == ["Transformers"]
+
+
 def test_engine_discovery_and_launch_selection(monkeypatch):
     monkeypatch.setattr(core, "system", lambda: "Linux")
     monkeypatch.setattr(core, "gpu_count", lambda: 1)
@@ -541,6 +559,49 @@ def test_d3_quantization_discovery_and_runtime(
     assert default_spec.cache_name == core.match_decision_spec(name, "vLLM").cache_name
     with pytest.raises(ValueError, match="no matching engine"):
         core.match_decision_spec(name, "MLX", "pytorch", quantization)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "d3",
+        "d3-flash",
+        "d3-mini",
+        "d3-nano",
+        "d3-lite",
+        "d3-edge",
+        "clef-omni",
+        "clef-flash",
+    ],
+)
+def test_cpu_decision_engines(monkeypatch, name):
+    monkeypatch.setattr(core, "system", lambda: "Linux")
+    monkeypatch.setattr(core, "gpu_count", lambda: 0)
+    engines = core.get_decision_engines(name, True)
+    assert "visible GPU" in engines["vLLM"]
+    assert [entry["quantizations"] for entry in engines["Transformers"]] == [["none"]]
+    spec = core.match_decision_spec(name, model_format="pytorch")
+    assert spec.model_engine == "Transformers"
+    assert spec.transformers_backend == ("d3" if name.startswith("d3") else "clef")
+    packages = filter_virtualenv_packages_by_markers(
+        spec.virtualenv.packages, spec.model_engine, None, target_sys_platform="linux"
+    )
+    assert any(pkg.startswith("transformers==") for pkg in packages)
+    assert not any(pkg.startswith(("vllm", "mlx", "sglang")) for pkg in packages)
+
+
+def test_d3_transformers_requirements(monkeypatch):
+    monkeypatch.setattr(
+        core, "version", lambda pkg: "5.10.2" if pkg == "transformers" else "99"
+    )
+    assert (
+        "transformers>=5.17.0"
+        in core.get_decision_engines("d3-edge", False)["Transformers"]
+    )
+    assert isinstance(
+        core.get_decision_engines("clef-flash", False)["Transformers"], list
+    )
+    assert isinstance(core.get_decision_engines("d3-edge", True)["Transformers"], list)
 
 
 def test_d3_mlx_requirements_are_independent_of_clef(monkeypatch):
@@ -761,6 +822,7 @@ def test_sglang_decision_load_timeout_preserves_probe_error(tmp_path, monkeypatc
         ("clef-flash", "Transformers"),
         ("clef-flash", "MLX"),
         ("d3-edge", "MLX"),
+        ("d3-edge", "Transformers"),
     ],
 )
 async def test_decision_admission_queues_moves_and_drains_all_engines(
@@ -918,6 +980,65 @@ def test_mlx_adapter_preserves_native_probabilities(tmp_path, monkeypatch):
         },
         "usage": {"input_tokens": 42, "output_tokens": 0},
     }
+
+
+def test_d3_cpu_adapter(tmp_path, monkeypatch):
+    monkeypatch.setattr(core, "system", lambda: "Linux")
+    monkeypatch.setattr(core, "gpu_count", lambda: 1)
+    monkeypatch.setattr(core, "version", lambda package: "99")
+    assert core.match_decision_spec("d3-edge").model_engine == "vLLM"
+    model = create_model_instance(
+        "replica",
+        "decision",
+        "d3-edge",
+        None,
+        model_path=str(tmp_path),
+        device="cpu",
+        max_model_len=2048,
+    )
+    assert isinstance(model, runtime.D3TransformersDecisionModel)
+    d3 = Mock()
+    monkeypatch.setattr(
+        runtime, "_load_d3_reference", lambda path: SimpleNamespace(D3=d3)
+    )
+    model.load()
+    d3.from_pretrained.assert_called_once_with(
+        tmp_path, device="cpu", max_length=2048, local_files_only=True
+    )
+    predict = d3.from_pretrained.return_value.system_one
+    predict.return_value = {
+        "model": "checkpoint",
+        "answers": {"route": {"type": "choice", "choice": "billing"}},
+        "usage": {"input_tokens": 42, "output_tokens": 0},
+    }
+    assert model.decide(REQUEST) == {**predict.return_value, "model": REQUEST["model"]}
+    predict.assert_called_once_with(
+        state=REQUEST["state"], questions=REQUEST["questions"], images=[]
+    )
+    predict.side_effect = ValueError("invalid question")
+    with pytest.raises(InvalidModelRequestError, match="invalid question"):
+        model.decide(REQUEST)
+
+
+@pytest.mark.parametrize("filename", ["d3_format.py", "d3_runtime.py"])
+def test_d3_reference_only_loads_pinned_sources(tmp_path, monkeypatch, filename):
+    fmt = b"VALUE = 42"
+    source = (
+        b"from .d3_format import VALUE\nfrom . import d3_fast\nd3_fast.install(None)"
+    )
+    (tmp_path / "d3_format.py").write_bytes(fmt)
+    (tmp_path / "d3_runtime.py").write_bytes(source)
+    (tmp_path / "d3_fast.py").write_text("raise AssertionError('unverified extension')")
+    monkeypatch.setattr(runtime, "_D3_FORMAT_SHA256", {hashlib.sha256(fmt).hexdigest()})
+    monkeypatch.setattr(
+        runtime, "_D3_RUNTIME_SHA256", {hashlib.sha256(source).hexdigest()}
+    )
+    module = runtime._load_d3_reference(tmp_path)
+    assert module.VALUE == 42
+    assert not any(key.startswith(module.__package__) for key in sys.modules)
+    (tmp_path / filename).write_text("raise AssertionError('modified source')")
+    with pytest.raises(ValueError, match="pinned Decision"):
+        runtime._load_d3_reference(tmp_path)
 
 
 def test_mlx_decision_library_adapter(tmp_path, monkeypatch):

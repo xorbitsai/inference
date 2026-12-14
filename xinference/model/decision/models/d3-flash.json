@@ -15,7 +15,8 @@
         "quantization": "none",
         "engines": [
           "vLLM",
-          "MLX"
+          "MLX",
+          "Transformers"
         ],
         "model_src": {
           "huggingface": {
@@ -29,11 +30,17 @@
         },
         "virtualenv": {
           "packages": [
-            "vllm>=0.34,<0.35; sys_platform == 'linux'",
-            "mlx-decision>=1.4.0,<2; sys_platform == 'darwin' and platform_machine == 'arm64'"
+            "vllm>=0.34,<0.35 ; #engine# == \"vllm\"",
+            "mlx-decision>=1.4.0,<2 ; #engine# == \"mlx\"",
+            "transformers==5.17.0 ; #engine# == \"transformers\"",
+            "torch>=2.11.0 ; #engine# == \"transformers\"",
+            "torchvision>=0.26.0 ; #engine# == \"transformers\"",
+            "accelerate>=1.10.0 ; #engine# == \"transformers\"",
+            "pillow>=10 ; #engine# == \"transformers\""
           ]
         },
-        "mlx_backend": "mlx-decision"
+        "mlx_backend": "mlx-decision",
+        "transformers_backend": "d3"
       },
       {
         "model_format": "pytorch",

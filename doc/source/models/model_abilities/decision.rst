@@ -21,27 +21,29 @@ Built-in Decision models
      - vLLM, SGLang, Transformers, llama.cpp, MLX
    * - :ref:`clef-omni <models_decision_clef-omni>`
      - 30B-A3B
-     - vLLM
+     - vLLM, Transformers
    * - :ref:`d3 <models_decision_d3>`
      - 27B
-     - vLLM, MLX
+     - vLLM, MLX, Transformers
    * - :ref:`d3-flash <models_decision_d3-flash>`
      - 9B
-     - vLLM, MLX
+     - vLLM, MLX, Transformers
    * - :ref:`d3-mini <models_decision_d3-mini>`
      - 4B
-     - vLLM, MLX
+     - vLLM, MLX, Transformers
    * - :ref:`d3-nano <models_decision_d3-nano>`
      - 2B
-     - vLLM, MLX
+     - vLLM, MLX, Transformers
    * - :ref:`d3-lite <models_decision_d3-lite>`
      - 0.8B
-     - vLLM, MLX
+     - vLLM, MLX, Transformers
    * - :ref:`d3-edge <models_decision_d3-edge>`
      - 0.6B
-     - vLLM, MLX
+     - vLLM, MLX, Transformers
 
-Clef Omni and the D3 family use vLLM 0.34.x on Linux with one GPU per replica.
+For CPU inference, select Transformers, ``pytorch``, ``none``, and CPU in the Web UI. Enable the model virtual environment to install the required packages. Start with ``d3-edge`` if memory is limited.
+
+For GPU inference on Linux, Clef Omni and the D3 family support vLLM 0.34.x with one GPU per replica.
 
 D3 on Apple Silicon uses ``mlx-decision`` 1.4.0 or newer and Python 3.12 or newer. Select MLX with ``pytorch`` and ``none`` to load the original BF16 checkpoint. Xinference installs ``mlx-decision`` in the model's virtual environment when it is enabled.
 
@@ -50,6 +52,7 @@ Launch the model
 
 .. code-block:: console
 
+   xinference launch --model-type decision --model-name d3-edge --model-engine Transformers --n-gpu none --enable-virtual-env
    xinference launch --model-type decision --model-name d3-edge --model-engine vLLM
    xinference launch --model-type decision --model-name d3-edge --model-engine MLX --model-format pytorch --quantization none
    xinference launch --model-type decision --model-name clef-omni --model-engine vLLM

@@ -48,6 +48,12 @@
               "type": "string",
               "minLength": 1
             },
+            "transformers_backend": {
+              "enum": [
+                "clef",
+                "d3"
+              ]
+            },
             "mlx_backend": {
               "enum": [
                 "mlx-vlm",

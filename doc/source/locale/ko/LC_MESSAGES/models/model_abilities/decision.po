@@ -119,10 +119,12 @@ msgid "Size"
 msgstr "크기"
 
 #: ../../source/models/model_abilities/decision.rst:44
-msgid ""
-"Clef Omni and the D3 family use vLLM 0.34.x on Linux with one GPU per "
-"replica."
-msgstr "Clef Omni와 D3 계열은 Linux에서 복제본당 GPU 한 장과 vLLM 0.34.x를 사용합니다."
+msgid "For CPU inference, select Transformers, ``pytorch``, ``none``, and CPU in the Web UI. Enable the model virtual environment to install the required packages. Start with ``d3-edge`` if memory is limited."
+msgstr "CPU에서 추론하려면 웹 UI에서 Transformers, ``pytorch``, ``none``, CPU를 선택하세요. 모델 가상 환경을 활성화하면 필요한 패키지가 설치됩니다. 메모리가 부족하면 ``d3-edge`` 부터 사용해 보세요."
+
+#: ../../source/models/model_abilities/decision.rst:46
+msgid "For GPU inference on Linux, Clef Omni and the D3 family support vLLM 0.34.x with one GPU per replica."
+msgstr "Linux에서 GPU로 추론할 때 Clef Omni와 D3 제품군은 복제본당 GPU 한 개를 사용하는 vLLM 0.34.x를 지원합니다."
 
 #: ../../source/models/model_abilities/decision.rst:119
 msgid ""

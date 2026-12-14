@@ -14,7 +14,8 @@
         "model_format": "pytorch",
         "quantization": "none",
         "engines": [
-          "vLLM"
+          "vLLM",
+          "Transformers"
         ],
         "model_src": {
           "huggingface": {
@@ -28,7 +29,12 @@
         },
         "virtualenv": {
           "packages": [
-            "vllm>=0.34,<0.35"
+            "vllm>=0.34,<0.35 ; #engine# == \"vllm\"",
+            "transformers==5.17.0 ; #engine# == \"transformers\"",
+            "torch>=2.11.0 ; #engine# == \"transformers\"",
+            "torchvision>=0.26.0 ; #engine# == \"transformers\"",
+            "accelerate>=1.10.0 ; #engine# == \"transformers\"",
+            "pillow>=10 ; #engine# == \"transformers\""
           ]
         }
       }

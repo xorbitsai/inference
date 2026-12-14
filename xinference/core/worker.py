@@ -6577,6 +6577,8 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     else None
                 ),
                 model_version=kwargs.get("_xinference_decision_version"),
+                cpu_only=(n_gpu is None and gpu_idx is None)
+                or kwargs.get("device") == "cpu",
             )
             model_engine = decision_spec.model_engine
             assert model_engine is not None
@@ -6602,7 +6604,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                 or (isinstance(gpu_idx, list) and len(gpu_idx) != 1)
             ):
                 raise ValueError(
-                    f"Clef Flash on {model_engine} requires one GPU per replica."
+                    f"Decision models on {model_engine} require one GPU per replica."
                 )
             # The engines run each joint-schema forward pass on one GPU.
             if (
