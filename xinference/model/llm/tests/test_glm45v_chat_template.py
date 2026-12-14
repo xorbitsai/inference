@@ -52,3 +52,59 @@ def test_tools_prompt_keeps_official_blank_lines():
         "</tools>\n\nFor each function call, output the function name and "
         "arguments within the following XML format:"
     ) in prompt
+
+
+def test_text_part_tool_result_renders_like_string():
+    # The vLLM multimodal path turns the tool result string into text parts
+    # before rendering.
+    family = next(f for f in BUILTIN_LLM_FAMILIES if f.model_name == "glm-4.5v")
+    mixin = ChatModelMixin()
+    mixin.tool_parser = None
+    mixin.model_family = SimpleNamespace(
+        model_name="glm-4.5v", model_family=None, model_ability=family.model_ability
+    )
+    messages = [
+        {"role": "user", "content": "weather in Beijing?"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {
+                        "name": "get_weather",
+                        "arguments": '{"city": "Beijing"}',
+                    },
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call_1", "content": "Sunny, 21C"},
+    ]
+
+    prompt = mixin.get_full_context(
+        mixin._transform_messages(messages), family.chat_template
+    )
+
+    assert "<|observation|>\n<tool_response>\nSunny, 21C\n</tool_response>" in prompt
+    assert "{'type'" not in prompt
+
+
+def test_tool_result_output_list_keeps_official_markup():
+    family = next(f for f in BUILTIN_LLM_FAMILIES if f.model_name == "glm-4.5v")
+    mixin = ChatModelMixin()
+    mixin.tool_parser = None
+    mixin.model_family = SimpleNamespace(
+        model_name="glm-4.5v", model_family=None, model_ability=family.model_ability
+    )
+    messages = [
+        {"role": "user", "content": "weather?"},
+        {"role": "tool", "content": [{"output": "Sunny"}, {"output": "Rainy"}]},
+    ]
+
+    prompt = mixin.get_full_context(messages, family.chat_template)
+
+    assert (
+        "<|observation|>\n<tool_response>\nSunny\n</tool_response>"
+        "\n<tool_response>\nRainy\n</tool_response><|assistant|>"
+    ) in prompt
