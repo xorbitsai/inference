@@ -882,8 +882,11 @@ def test_torch_backend_follows_the_installed_build(version, expected):
 
 @pytest.mark.asyncio
 @pytest.mark.platform_slow
+@pytest.mark.parametrize(
+    "repeated_in_extra", [False, True], ids=["plain", "extra-repeats-core"]
+)
 async def test_worker_upgrade_updates_only_required_runtime_dependencies(
-    tmp_path, monkeypatch, package_index
+    tmp_path, monkeypatch, package_index, repeated_in_extra
 ):
     from ... import constants
 
@@ -918,7 +921,20 @@ async def test_worker_upgrade_updates_only_required_runtime_dependencies(
     for version in ("1.0", "2.0"):
         add_wheel("upgrade_test_transport", version)
         add_wheel("upgrade_test_stable", version)
-    add_wheel("modelscope", "1.36.3", ["upgrade-test-transport>=1.0"])
+    if repeated_in_extra:
+        # An unvisited extra that only repeats a core requirement must not
+        # protect that requirement's source pin.
+        add_wheel(
+            "modelscope",
+            "1.36.3",
+            [
+                "upgrade-test-transport>=1.0",
+                'upgrade-test-transport>=1.0; extra == "hub"',
+            ],
+            ("hub",),
+        )
+    else:
+        add_wheel("modelscope", "1.36.3", ["upgrade-test-transport>=1.0"])
     add_wheel("modelscope", "1.40.3", ["upgrade-test-transport>=2.0"])
     add_wheel("upgrade_test_addon", "1.0", ["upgrade-test-transport<3"])
 

@@ -269,13 +269,25 @@ def runtime_dependencies():
             dep_name = canonicalize_name(dep.name)
             pending.extend((dep_name, feature) for feature in ('', *dep.extras))
 
+    def constraint(requirement):
+        # Markers were already evaluated for the extra; an extra that repeats a
+        # base requirement only differs by its marker and adds no constraint.
+        return (
+            canonicalize_name(requirement.name),
+            frozenset(requirement.extras),
+            requirement.specifier,
+            requirement.url,
+        )
+
     protected = set()
     for name, dist in installed.items():
-        base = set(requirements(dist, ''))
+        base = {constraint(dep) for dep in requirements(dist, '')}
         for extra in dist.metadata.get_all('Provides-Extra', []):
             if (name, extra) not in visited:
                 protected.update(
-                    canonicalize_name(dep.name) for dep in set(requirements(dist, extra)) - base
+                    canonicalize_name(dep.name)
+                    for dep in requirements(dist, extra)
+                    if constraint(dep) not in base
                 )
     return sorted({name for name, _ in visited} - protected - {'xinference', 'pip'})
 
