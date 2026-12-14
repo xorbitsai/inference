@@ -190,6 +190,10 @@ msgid "``stage`` identifies each record. Under ``routing``, ``loads`` lists repl
 msgstr "``stage`` 는 레코드 유형입니다. ``routing`` 의 ``loads`` 는 복제본별 부하를 표시하며 모든 탐색이 실패하면 비어 있습니다. ``resident_tokens`` 는 검사한 ``probe_tokens`` 중 각 복제본에서 사용 가능한 접두사의 추정 길이입니다."
 
 #: ../../source/getting_started/logging.rst
+msgid "When routing uses timing samples, ``estimated_ttft_ms`` gives the estimated time to first token in milliseconds for each candidate replica. Setting ``XINFERENCE_AGENT_DIAGNOSTICS=0`` on workers stops timing collection and disables routing by estimated time to first token."
+msgstr "라우팅에 시간 측정값을 사용할 때 ``estimated_ttft_ms`` 는 각 후보 복제본이 첫 토큰을 반환하기까지 걸리는 예상 시간을 밀리초 단위로 표시합니다. 워커에서 ``XINFERENCE_AGENT_DIAGNOSTICS=0`` 으로 설정하면 시간 측정값 수집이 중단되고 이 예상 시간에 따른 라우팅이 비활성화됩니다."
+
+#: ../../source/getting_started/logging.rst
 msgid "``engine`` and ``pd_prefill`` identify the serving and separate prefill workers by ``name`` and ``replica``. A request that fails, is cancelled or disconnects before completion can lack an ``engine`` record."
 msgstr "``engine`` 과 ``pd_prefill`` 은 ``name`` 과 ``replica`` 로 추론 워커와 별도의 프리필 워커를 식별합니다. 완료 전에 요청이 실패하거나 취소되거나 연결이 끊기면 ``engine`` 레코드가 없을 수 있습니다."
 

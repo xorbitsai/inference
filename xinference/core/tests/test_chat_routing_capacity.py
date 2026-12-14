@@ -400,13 +400,17 @@ async def test_chat_routing_balances_resident_prefix_and_inflight_load(
 @pytest.mark.asyncio
 async def test_interactive_chat_uses_load_without_session_or_tokenization():
     models = [_chat_actor(4, active=1), _chat_actor(4)]
+    for replica in models:
+        replica.get_chat_routing_cost = AsyncMock()
     supervisor, info = _reservation_supervisor(*models)
     selected, reserved = await supervisor.get_chat_model(
-        "demo", None, "chat", {"interactive": True}
+        "demo", None, "chat", {"interactive": True, "messages": []}
     )
     try:
         assert selected is models[1] and reserved
         assert info.routing_keys == {"task": 0}
+        for replica in models:
+            replica.get_chat_routing_cost.assert_not_awaited()
     finally:
         selected.release_chat_reservation("chat")
 
@@ -710,25 +714,66 @@ def test_refine_only_overlapping_prefix_buckets(depth):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("latency,expected", [(10, 1), (60, 0), (None, 0)])
-async def test_rank_uses_observed_time_only_with_complete_timings(latency, expected):
+async def test_only_missing_cost_method_falls_back_to_legacy_load():
+    broken = SimpleNamespace(
+        get_chat_routing_cost=AsyncMock(
+            side_effect=AttributeError("object has no attribute 'snapshot'")
+        ),
+        get_chat_routing_load=AsyncMock(return_value=0),
+    )
+    legacy = SimpleNamespace(get_chat_routing_load=AsyncMock(return_value=1))
+    supervisor, info = _reservation_supervisor(broken, legacy)
+    ranked, _ = await supervisor._rank_chat_replicas(
+        "demo", info, 0, {"messages": [], "config": {}}
+    )
+    broken.get_chat_routing_cost.assert_awaited_once()
+    broken.get_chat_routing_load.assert_not_awaited()
+    legacy.get_chat_routing_load.assert_awaited_once()
+    assert ranked == [1, 0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "latency,cached_rank,expected,estimates",
+    [
+        (10.123456, 2, 1, {0: 100, 1: 22.247}),
+        (60, 2, 0, {0: 100, 1: 122}),
+        (None, 2, 0, None),
+        (10, 3, 0, None),  # Only the unavailable replica has a match.
+    ],
+)
+async def test_rank_uses_observed_time_only_with_complete_timings(
+    monkeypatch, latency, cached_rank, expected, estimates
+):
+    from ... import inference_diagnostics as diag
+
+    events = []
+    monkeypatch.setattr(diag, "ENABLED", True)
+    monkeypatch.setattr(diag, "record", lambda stage, **row: events.append(row))
     models = [
         SimpleNamespace(
             get_chat_routing_cost=AsyncMock(
-                return_value=(load, (ms, 0.1) if ms else None)
+                return_value=(load, (ms, per_token) if ms else None)
             ),
             get_chat_routing_tokens=AsyncMock(return_value=[1] * 1000),
             reserve_chat_request=AsyncMock(return_value=True),
         )
-        for load, ms in [(0, 10), (2, latency)]
+        for load, ms, per_token in [(0, 10, 0.1), (2, latency, 0.02), (None, 10, 0.1)]
     ]
     supervisor, _ = _reservation_supervisor(*models)
     supervisor._block_tracker_mapping = {
-        "demo": SimpleNamespace(match_routing_prefixes=AsyncMock(return_value={2: 900}))
+        "demo": SimpleNamespace(
+            match_routing_prefixes=AsyncMock(return_value={cached_rank: 900})
+        )
     }
     model, reserved = await supervisor.get_chat_model(
-        "demo", "task", "id", {"messages": [], "config": {}}
+        "demo", "task", "id", {"messages": [], "config": {}, "diagnostic_id": "abc"}
     )
     assert reserved and model is models[expected]
+    (event,) = events
+    if estimates is None:
+        assert "estimated_ttft_ms" not in event
+    else:
+        assert event["estimated_ttft_ms"] == estimates
     for replica in models:
         replica.get_chat_routing_cost.assert_awaited_once()

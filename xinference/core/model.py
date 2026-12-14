@@ -2293,7 +2293,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         try:
             diagnostics = inference_diagnostics.current_chat.get()
             if diagnostics is not None:
-                diagnostics.routing = getattr(self, "_routing_timings", None)
+                diagnostics.routing = self._routing_timings
                 diagnostics.concurrency = self._serve_count
             # Directly delegate to model, let model decide how to handle (batching or not)
             kwargs.pop("raw_params", None)

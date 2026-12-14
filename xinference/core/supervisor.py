@@ -9233,8 +9233,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         load, costs = await xo.wait_for(
                             model.get_chat_routing_cost(), _CHAT_ROUTING_PROBE_TIMEOUT
                         )
-                    except AttributeError:
-                        pass  # Worker predates the combined load/timing probe.
+                    except AttributeError as exc:
+                        # Only workers without the combined probe need a second RPC.
+                        if "has no attribute 'get_chat_routing_cost'" not in str(exc):
+                            raise
                     else:
                         if costs is not None:
                             timings[replica] = costs
@@ -9317,7 +9319,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             prompt_length
             and loads
             and loads.keys() <= timings.keys()
-            and any(cached.values())
+            and any(cached.get(replica + 1) for replica in loads)
         ):
             for replica, work in loads.items():
                 per_request, per_token = timings[replica]
@@ -9340,7 +9342,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             }
             # Missing probe data is unknown. Never tokenize or issue RPCs for tracing.
             if estimates:
-                fields["estimated_ttft_ms"] = estimates
+                fields["estimated_ttft_ms"] = {
+                    replica: round(ms, 3) for replica, ms in estimates.items()
+                }
             if prompt_length:
                 fields["resident_tokens"] = {
                     replica: cached[replica + 1]

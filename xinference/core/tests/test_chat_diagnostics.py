@@ -188,6 +188,17 @@ def test_usage_does_not_pair_cached_tokens_with_a_changed_prompt():
     assert "cached_tokens" not in sample.fields
 
 
+@pytest.mark.parametrize("mode", ["do_remote_decode", "do_remote_prefill"])
+def test_pd_halves_do_not_contribute_routing_timings(mode):
+    sample = diagnostics.ChatDiagnostics(
+        "req", {}, {"_pd_kv_transfer_params": {mode: True}}
+    )
+    sample.routing = diagnostics.RoutingTimings()
+    sample.fields.update(input_tokens=1000, cached_tokens=0, prefill_ms=80)
+    sample.finish()
+    assert sample.routing.samples == 0
+
+
 def test_routing_timings_reject_missing_cached_usage_and_expire(monkeypatch):
     now = 120.0
     monkeypatch.setattr(diagnostics.time, "monotonic", lambda: now)
