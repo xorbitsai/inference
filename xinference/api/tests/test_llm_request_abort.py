@@ -366,11 +366,32 @@ async def test_chat_routing_key_is_scoped_to_the_credential(monkeypatch):
     keys = [call.args[1] for call in supervisor.get_chat_model.await_args_list]
     assert keys[0] == keys[1] != keys[2]
     assert "task-1" not in keys
+    assert (
+        "prefix_hint"
+        not in supervisor.get_chat_model.await_args.kwargs["routing_request"]
+    )
 
+    long_request = dict(body, messages=[{"role": "user", "content": "x" * 9000}])
+    hints = []
+    for options in ({"routing_key": "new"}, {}):
+        await api.create_chat_completion(_Request(dict(long_request, **options)))
+        call = supervisor.get_chat_model.await_args
+        assert (call.args[1] is not None) == bool(options)
+        hints.append(call.kwargs["routing_request"]["prefix_hint"])
+        assert "prefix_hint" not in model.chat.await_args.args[1]
+        assert "prefix_hint" not in model.chat.await_args.kwargs["raw_params"]
+    assert hints[0] == hints[1]
+
+    supervisor.get_chat_model.reset_mock()
     await api.create_chat_completion(_Request(body))
     supervisor.get_model.assert_awaited_with("affinity-model")
+    for priority in (0, 1):
+        await api.create_chat_completion(
+            _Request(dict(long_request, priority=priority))
+        )
+    supervisor.get_chat_model.assert_not_awaited()
 
-    await api.create_chat_completion(_Request(dict(body, priority_hint=-1)))
+    await api.create_chat_completion(_Request(dict(long_request, priority_hint=-1)))
     call = supervisor.get_chat_model.await_args
     assert call.args[1] is None
     assert call.kwargs["routing_request"] == {"interactive": True}
@@ -614,9 +635,14 @@ async def _create_streaming_response(
 
 
 @pytest.mark.asyncio
-async def test_chat_releases_reservation_if_stream_never_starts(monkeypatch):
+@pytest.mark.parametrize(
+    "options",
+    [{"routing_key": "task"}, {"messages": [{"role": "user", "content": "x" * 9000}]}],
+    ids=["keyed", "keyless-prefix"],
+)
+async def test_chat_releases_reservation_if_stream_never_starts(monkeypatch, options):
     response, model, _ = await _create_streaming_response(
-        monkeypatch, "chat", None, extra_body={"routing_key": "task"}
+        monkeypatch, "chat", None, extra_body=options
     )
     reservation_id = restful_api.require_chat_model.await_args.kwargs["reservation_id"]
     await response.background()
@@ -2063,3 +2089,47 @@ async def test_abort_route_rejects_json_decoder_recursion():
     assert caught.value.status_code == 400
     assert caught.value.detail == "Request body must be valid JSON"
     api._get_supervisor_ref.assert_not_awaited()
+
+
+def test_short_chat_skips_credential_lookup_for_prefix_hint():
+    from fastapi import Request
+
+    request = Request({"type": "http", "headers": []})
+    with patch.object(restful_api, "_request_credential") as credential:
+        for config in ({}, {"tools": [{"description": "small"}]}):
+            assert (
+                restful_api._chat_prefix_hint(
+                    request, [{"role": "user", "content": "hi"}], config
+                )
+                is None
+            )
+    credential.assert_not_called()
+
+
+def test_prefix_hint_is_scoped_and_only_uses_leading_context():
+    from fastapi import Request
+
+    hint = restful_api._chat_prefix_hint
+    alice = Request({"type": "http", "headers": [(b"authorization", b"Bearer alice")]})
+    bob = Request({"type": "http", "headers": [(b"authorization", b"Bearer bob")]})
+    prefix = "long instructions " * 512
+    messages: list[dict] = [
+        {"role": "system", "content": prefix},
+        {"role": "user", "content": "one"},
+    ]
+    key = hint(alice, messages, {})
+    assert key and len(key) == 64
+    messages[1]["content"] = "two"
+    assert hint(alice, messages, {}) == key
+    messages[0]["content"] = [{"type": "text", "text": prefix}]
+    assert hint(alice, messages, {}) == key
+    assert hint(bob, messages, {}) != key
+    assert hint(alice, messages, {"cache_salt": "other"}) != key
+    assert hint(alice, messages, {"lora_name": "adapter"}) is None
+    messages[0]["content"] = "different " + prefix
+    assert hint(alice, messages, {}) != key
+    assert hint(alice, messages[1:], {}) is None
+    assert hint(alice, messages[1:], {"tools": [{"description": prefix}]})
+    assert (
+        hint(alice, [{"role": "user", "content": [{"type": "image_url"}]}], {}) is None
+    )

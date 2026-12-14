@@ -153,7 +153,7 @@ For streaming requests, set ``stream_options={"include_usage": True}`` to receiv
 Chat replica affinity
 =====================
 
-For a model with ordinary chat replicas, send the same optional ``routing_key`` for each request in a session. Xinference uses in-flight request counts and available cache information to select a replica. The last replica for the same model, credential and key breaks ties. With ``priority_hint: -1`` and no explicit ``priority``, requests prefer the least loaded replica, even without a routing key. Other requests without a key use round-robin routing. The key must be a non-blank string of at most 128 characters and does not control cache isolation.
+For a model with ordinary chat replicas, send the same optional ``routing_key`` for each request in a session. Xinference uses in-flight request counts and available cache information to select a replica. The last replica for the same model, credential and key breaks ties. With ``priority_hint: -1`` and no explicit ``priority``, requests prefer the least loaded replica, even without a routing key. With multiple Xavier replicas, Xinference can route concurrent requests with a long shared text prefix to the same replica without a key. This does not create session affinity. Other requests without a key use round-robin routing. The key must be a non-blank string of at most 128 characters and does not control cache isolation.
 
 Set ``routing_key`` in ``extra_body`` with the OpenAI client or in ``generate_config`` with the Xinference client. The response from ``GET /v1/models/{model_uid}`` includes ``supports_chat_session_affinity: true`` for models that support this feature.
 

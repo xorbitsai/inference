@@ -1180,6 +1180,57 @@ def _request_credential(request: Request) -> str:
     return headers.get("x-api-key", "").strip()
 
 
+_CHAT_PREFIX_SAMPLE_BYTES = 8192
+
+
+def _chat_prefix_hint(
+    request: Request, messages: Optional[list], config: dict
+) -> Optional[str]:
+    """Group long text prompts for placement only. Engines own actual KV keys."""
+    if (
+        not messages
+        or config.get("lora_name")
+        or config.get("truncate_prompt_tokens") is not None
+    ):
+        return None
+    # Use an ordered, bounded sample of the leading instructions, tools and
+    # text. Never fetch media, render templates or tokenize in the API process.
+    leading = []
+    for message in messages[:2]:
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(content, list) and len(content) == 1:
+            part = content[0]
+            if isinstance(part, dict) and part.get("type") == "text":
+                content = part.get("text")
+        if not isinstance(content, str):
+            return None
+        leading.append((message.get("role"), content[:_CHAT_PREFIX_SAMPLE_BYTES]))
+    if (
+        not config.get("tools")
+        and sum(len(text) for _, text in leading) < _CHAT_PREFIX_SAMPLE_BYTES // 4
+    ):
+        return None
+    instructions = leading.pop(0) if leading[0][0] in ("system", "developer") else None
+    sample = bytearray()
+    try:
+        parts = [instructions, config.get("tools"), leading]
+        for chunk in json.JSONEncoder(ensure_ascii=False).iterencode(parts):
+            remaining = _CHAT_PREFIX_SAMPLE_BYTES - len(sample)
+            sample.extend(chunk[:remaining].encode()[:remaining])
+            if len(sample) == _CHAT_PREFIX_SAMPLE_BYTES:
+                break
+        else:
+            return None
+    except (TypeError, ValueError, RecursionError):
+        return None  # Unsupported tool metadata cannot prevent a normal request.
+
+    # Only look up credentials for prompts that qualify for prefix placement.
+    scope = json.dumps([_request_credential(request), config.get("cache_salt")])
+    digest = hashlib.sha256(scope.encode())
+    digest.update(sample)
+    return digest.hexdigest()
+
+
 def _token_router_request_headers(
     request: Request,
     request_id: str,
@@ -6619,7 +6670,6 @@ class RESTfulAPI(CancelMixin):
         if has_pdf:
             messages = raw_body["messages"] = expanded_messages
         self._apply_cache_salt(request, raw_body, kwargs, raw_kwargs)
-        routing_options = {}
         if routing_key is not None:
             if (
                 not isinstance(routing_key, str)
@@ -6632,7 +6682,7 @@ class RESTfulAPI(CancelMixin):
                     reason="invalid_routing_key",
                 )
             scope = json.dumps([_request_credential(request), routing_key])
-            routing_options["routing_key"] = hashlib.sha256(scope.encode()).hexdigest()
+            routing_key = hashlib.sha256(scope.encode()).hexdigest()
 
         supervisor_ref = await self._get_supervisor_ref()
         token_router_runtime = None
@@ -6687,7 +6737,12 @@ class RESTfulAPI(CancelMixin):
         interactive = kwargs.get("priority") is None and is_interactive_priority_hint(
             priority_hint
         )
-        if routing_options or interactive:
+        # Long prompts can share a prefix across independent requests. Only
+        # an explicit routing key establishes session affinity.
+        prefix = None
+        if not interactive and kwargs.get("priority") is None:
+            prefix = _chat_prefix_hint(request, messages, kwargs)
+        if routing_key is not None or interactive or prefix is not None:
             reservation_id = uuid.uuid4().hex
             routing_request: Dict[str, Any] = {"interactive": interactive}
             if inference_diagnostics.ENABLED:
@@ -6696,13 +6751,15 @@ class RESTfulAPI(CancelMixin):
                 )
             # Reuse normalized, tenant-scoped prompt settings. Bulk prefill
             # requests with explicit priority keep their requested placement.
-            if routing_options and not interactive and not kwargs.get("priority"):
+            if not interactive and not kwargs.get("priority"):
                 routing_request.update(messages=messages, config=kwargs)
+                if prefix is not None:
+                    routing_request["prefix_hint"] = prefix
             model, reserved = await require_chat_model(
                 self._get_supervisor_ref,
                 model_uid,
                 self._report_error_event,
-                routing_key=routing_options.get("routing_key"),
+                routing_key=routing_key,
                 reservation_id=reservation_id,
                 routing_request=(
                     routing_request
@@ -6788,7 +6845,7 @@ class RESTfulAPI(CancelMixin):
                 if (
                     has_tools
                     or has_tool_message
-                    or not (routing_options or interactive)
+                    or (routing_key is None and not interactive)
                 ):
                     raise
                 # Scaling may remove the selected replica after lookup. Model
