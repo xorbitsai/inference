@@ -1609,6 +1609,54 @@ async def test_sentence_transformers_unknown_prompt_name_does_not_fail_concurren
     api_client.api._report_error_event.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("engine_name", "invalid"),
+    [("sentence_transformers", 100), ("transformers", 256.0)],
+)
+async def test_embeddinggemma2_invalid_dimensions_only_fail_their_own_request(
+    api_client, engine_name, invalid
+):
+    import torch
+
+    from ...model.embedding.embeddinggemma2 import TransformersEmbeddingGemma2Model
+    from ...model.embedding.tests.test_embeddinggemma2 import _make_model
+
+    if engine_name == "sentence_transformers":
+        engine = _make_model(batch_size=2, batch_interval=0.1)
+        engine._model.encode.side_effect = lambda inputs, **_: torch.ones(
+            (len(inputs), 768)
+        )
+    else:
+        engine = _make_model(
+            TransformersEmbeddingGemma2Model, batch_size=2, batch_interval=0.1
+        )
+
+        def encode(messages, **kwargs):
+            return [torch.ones(768) for _ in messages], len(messages)
+
+        engine._encode = encode
+
+    with patch.object(engine._func, "batch", wraps=engine._func.batch) as batch:
+        good, bad = await _post_embedding_requests(
+            api_client,
+            engine,
+            [
+                {"input": "hello", "dimensions": 256},
+                {"input": "hello", "dimensions": invalid},
+            ],
+        )
+
+    assert bad.status_code == 400, bad.text
+    assert bad.json()["detail"] == (
+        f"EmbeddingGemma 2 dimensions must be one of (128, 256, 512, 768), got {invalid}."
+    )
+    assert good.status_code == 200, good.text
+    assert len(good.json()["data"][0]["embedding"]) == 256
+    batch.assert_called_once()
+    api_client.api._report_error_event.assert_not_awaited()
+
+
 @pytest.fixture
 def ovis_vl_sentence_transformers(monkeypatch):
     import numpy as np
