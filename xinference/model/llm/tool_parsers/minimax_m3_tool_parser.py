@@ -96,6 +96,31 @@ class MiniMaxM3ToolParser(ToolParser):
                 duplicate_tags.add(child.tag)
         return result
 
+    @staticmethod
+    def _find_namespaced_block_end(text: str, start: int) -> int:
+        """Find the closing tag matching the namespaced block opening at start.
+
+        MiniMax-M3 renders argument keys directly as namespaced XML tags, so an
+        argument named ``tool_call`` introduces balanced nested ``NAMESPACED_START``
+        / ``NAMESPACED_END`` pairs inside the outer envelope.
+        """
+        depth = 1
+        cursor = start + len(NAMESPACED_START)
+        next_open = text.find(NAMESPACED_START, cursor)
+        next_close = text.find(NAMESPACED_END, cursor)
+        while next_close != -1:
+            if next_open != -1 and next_open < next_close:
+                depth += 1
+                next_open = text.find(
+                    NAMESPACED_START, next_open + len(NAMESPACED_START)
+                )
+            else:
+                depth -= 1
+                if depth == 0:
+                    return next_close
+                next_close = text.find(NAMESPACED_END, next_close + len(NAMESPACED_END))
+        return -1
+
     def _scan_blocks(self, text: str) -> Tuple[List[str], Optional[int]]:
         """Split text into plain text and blocks, left to right.
 
@@ -116,7 +141,10 @@ class MiniMaxM3ToolParser(ToolParser):
             if not found:
                 break
             index, tag = min(found)
-            end = text.find(pairs[tag], index + len(tag))
+            if tag == NAMESPACED_START:
+                end = self._find_namespaced_block_end(text, index)
+            else:
+                end = text.find(pairs[tag], index + len(tag))
             if end == -1 and tag == self.think_start_token:
                 # An unclosed think block is text; keep looking for tool calls.
                 search = index + len(tag)

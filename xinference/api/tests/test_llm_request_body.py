@@ -142,6 +142,7 @@ async def test_assistant_chat_rejects_incompatible_admitted_model(
     [
         ("truncated", "Request body must be valid JSON"),
         ("truncated-stream", "Request body must be valid JSON"),
+        ("nested", "Request body must be valid JSON"),
         ("[]", "Request body must be a JSON object"),
         ("null", "Request body must be a JSON object"),
     ],
@@ -154,6 +155,9 @@ async def test_llm_routes_reject_a_body_that_is_not_a_json_object(
         body = prefix
     elif body == "truncated-stream":
         body = prefix + ', "stream": true'
+    elif body == "nested":
+        # Past the JSON decoder's depth limit, which raises RecursionError.
+        body = '{"model": "m", "x": ' + "[" * 100_000 + "]" * 100_000 + "}"
     require_model = AsyncMock()
     monkeypatch.setattr(restful_api, "require_model", require_model)
     api = _new_api()

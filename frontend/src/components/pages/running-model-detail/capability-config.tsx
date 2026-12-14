@@ -1080,20 +1080,30 @@ export const CAPABILITY_CONFIGS: Partial<Record<ModelAbility, CapabilityConfig>>
       seed: -1,
       duration: 60,
       response_format: 'wav',
+      stream: false,
     },
     formPanel: SpeechPanel,
     resultPanel: ResultPanels.Universal,
-    responseType: 'blob',
-    transformValues: ({ modelUid, values }) => ({
-      model: modelUid,
-      input: stringValue(values.input),
-      voice: 'default',
-      response_format: stringValue(values.response_format).trim().toLowerCase() || 'wav',
-      kwargs: JSON.stringify({
-        instruct: stringValue(values.instruct),
-        seed: parseScalarSeed(values.seed) ?? -1,
-        duration: numberValue(values.duration, 60),
-      }),
-    }),
+    responseType: 'audio-stream',
+    transformValues: ({ modelUid, model, values }) => {
+      const { isAceMusic, canStream, responseFormat } = getSpeechOptions(
+        model,
+        values.response_format
+      );
+      const autoDuration = isAceMusic && (values.duration == null || values.duration === '');
+      return {
+        model: modelUid,
+        input: stringValue(values.input),
+        voice: 'default',
+        response_format: responseFormat,
+        stream: canStream && booleanValue(values.stream),
+        kwargs: JSON.stringify({
+          ...(isAceMusic ? parseJsonObject(values.model_kwargs) : {}),
+          instruct: stringValue(values.instruct),
+          seed: parseScalarSeed(values.seed) ?? -1,
+          duration: autoDuration ? undefined : numberValue(values.duration, 60),
+        }),
+      };
+    },
   },
 };

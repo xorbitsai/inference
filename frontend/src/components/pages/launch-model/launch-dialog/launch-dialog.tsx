@@ -398,9 +398,16 @@ export default function LaunchDialog({
     [cacheIndex.sizes, modelFormatValue, selectedFormatIndex, t]
   );
 
+  // An omitted engine launches ACE-Music with PyTorch. Keep vLLM-only weights
+  // out of the selector while engine discovery runs or the selection is cleared.
+  const defaultAudioEngine =
+    modelType === ModelType.Audio && model?.model_name === 'ACE-Music-V1-Flash' ? 'PyTorch' : '';
   const quantizationOptions = useMemo(() => {
     if (modelType === ModelType.Audio) {
-      const audioSpecs = audioSpecsForEngine(model?.modelSpecs || [], modelEngineValue);
+      const audioSpecs = audioSpecsForEngine(
+        model?.modelSpecs || [],
+        modelEngineValue || defaultAudioEngine
+      );
       const quantizations = Array.from(
         new Set(audioSpecs.map((spec) => toOptionValue(spec.quantization)).filter(Boolean))
       );
@@ -439,6 +446,7 @@ export default function LaunchDialog({
     }));
   }, [
     cacheIndex.quantizations,
+    defaultAudioEngine,
     model?.modelSpecs,
     modelEngineValue,
     modelFormatValue,
@@ -673,13 +681,19 @@ export default function LaunchDialog({
     const selectableOptions = modelEngineOptions.filter((option) => !option.disabled);
 
     if (
+      !modelEngineValue &&
+      defaultAudioEngine &&
+      selectableOptions.some((option) => option.value === defaultAudioEngine)
+    ) {
+      form.setFieldValue('model_engine', defaultAudioEngine);
+    } else if (
       modelEngineValue &&
       selectableOptions.length > 0 &&
       !selectableOptions.some((option) => option.value === modelEngineValue)
     ) {
       form.setFieldValue('model_engine', '');
     }
-  }, [form, modelEngineOptions, modelEngineValue]);
+  }, [form, modelEngineOptions, modelEngineValue, defaultAudioEngine]);
 
   useEffect(() => {
     if (modelEngineValue && modelFormatOptions.length === 0) return;

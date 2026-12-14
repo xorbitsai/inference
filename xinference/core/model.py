@@ -2730,7 +2730,14 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         **kwargs,
     ):
         self._require_ready()
-        kwargs.pop("request_id", None)
+        request_id = kwargs.pop("request_id", None)
+        call_id = kwargs.pop("_speech_call_id", None)
+        if request_id and getattr(self._model, "realtime_native_async", False):
+            # Register the disconnect alias on the same RPC task. The wrapper
+            # still checks the public ID for duplicates and explicit aborts.
+            if call_id is not None and not stream:
+                self._add_running_task(call_id)
+            kwargs["_priority_request_id"] = request_id
         if hasattr(self._model, "speech"):
             from ..model.utils import resolve_media_seed
 
@@ -2933,7 +2940,17 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         **kwargs,
     ):
         self._require_ready()
+        # A disconnect targets this call, even when the public request ID
+        # is absent or shared by all pages of a document.
+        self._add_running_task(kwargs.pop("_ocr_call_id", None))
+        if hasattr(self._model, "async_ocr"):
+            kwargs["_cancel_async_on_abort"] = True
+            return await self._call_wrapper_json(
+                self._model.async_ocr, image, *args, **kwargs
+            )
         if hasattr(self._model, "ocr"):
+            # Synchronous adapters still own the image and model until they exit.
+            kwargs["_wait_for_sync_on_cancel"] = True
             return await self._call_wrapper_json(
                 self._model.ocr,
                 image,

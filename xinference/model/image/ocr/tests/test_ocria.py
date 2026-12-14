@@ -233,6 +233,7 @@ def test_ocria_gguf_uses_only_local_system_prompt_and_image(
     assert params.mmproj.path == str(gguf_checkpoint.projector)
     assert params.use_jinja is True
     assert params.n_parallel == 1
+    assert params.endpoint_metrics is True
     assert params.n_ctx == (4096 if use_directory else 32768)
     assert params.flash_attn_type == 1
     assert params.n_gpu_layers == 0
@@ -294,3 +295,50 @@ def test_ocria_gguf_reports_backend_response_errors(
     )
     with Image.new("RGB", (10, 10)) as page, pytest.raises(RuntimeError, match=message):
         model.ocr(page)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["stop", "length"])
+async def test_ocria_gguf_async_collects_text_only(reason):
+    def generate(request, callback):
+        assert request["stream"] and request["return_progress"]
+        assert request["max_tokens"] == 32
+        for text in (None, "```markdown\n", "text", "\n```"):
+            assert not callback({"choices": [{"delta": {"content": text}}]})
+        assert not callback({"choices": [{"delta": {}, "finish_reason": reason}]})
+
+    model = LlamaCppOCRiaModel("ocria")
+    model._model = SimpleNamespace(handle_chat_completions=generate)
+    with Image.new("RGB", (10, 10)) as page:
+        assert await model.async_ocr(page, max_tokens=32) == "text"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "last, message",
+    [
+        ({"error": "inference error"}, "inference error"),
+        ({"message": "invalid request"}, "invalid request"),
+        ({"choices": [{"delta": None}]}, "Invalid OCR response"),
+        (None, "incomplete OCR response"),
+    ],
+)
+async def test_ocria_gguf_async_rejects_partial_output(last, message):
+    def generate(request, callback):
+        assert not callback({"choices": [{"delta": {"content": "partial"}}]})
+        if last is not None:
+            assert callback(last)
+
+    model = LlamaCppOCRiaModel("ocria")
+    metrics = Mock(
+        side_effect=[
+            f"llamacpp:requests_processing {busy}\nllamacpp:requests_deferred 0"
+            for busy in (1, 0)
+        ]
+    )
+    model._model = SimpleNamespace(
+        handle_chat_completions=generate, handle_metrics=metrics
+    )
+    with Image.new("RGB", (10, 10)) as page, pytest.raises(RuntimeError, match=message):
+        await model.async_ocr(page)
+    assert metrics.call_count == 2

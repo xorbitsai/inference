@@ -26,6 +26,8 @@ from packaging.version import Version
 
 from ...utils import get_model_python_version
 from ..utils import has_cuda_device, virtual_env_allows_missing_engine
+from .ace_music import AceMusicModel
+from .ace_music_cache import FAMILY as ACE_MUSIC_FAMILY
 from .ace_step import AceStepModel, is_ace_step_python_supported
 from .audio8_tts import Audio8TTSModel
 from .audio8_tts_sglang import SGLangOmniAudio8TTSModel
@@ -696,6 +698,43 @@ class PyTorchVoxCPMAudioModel(VoxCPMModel, AudioEngineModel):
         return model_family.model_name == "VoxCPM2"
 
 
+class _AceMusicAudioEngine(AceMusicModel, AudioEngineModel):
+    engine_name: str
+    required_libs: Tuple[str, ...] = (
+        "py3langid",
+        "loguru",
+        "yaml",
+        "scipy",
+        "torch",
+        "transformers",
+        "av",
+        "soundfile",
+    )
+
+    @classmethod
+    def check_host(cls) -> Union[bool, Tuple[bool, str]]:
+        if platform.system() != "Linux" or not has_cuda_device():
+            return False, "ACE-Music-V1-Flash requires Linux with NVIDIA CUDA."
+        return True
+
+    @classmethod
+    def match(cls, model_family: "AudioModelFamilyV2") -> bool:
+        return model_family.model_family == ACE_MUSIC_FAMILY and _is_engine(
+            model_family, cls.engine_name
+        )
+
+
+class PyTorchAceMusicAudioModel(_AceMusicAudioEngine):
+    engine_name = "PyTorch"
+    lm_backend = "transformers"
+
+
+class VLLMAceMusicAudioModel(_AceMusicAudioEngine):
+    engine_name = "vLLM"
+    lm_backend = "vllm"
+    required_libs = _AceMusicAudioEngine.required_libs + ("vllm",)
+
+
 class PyTorchAceStepAudioModel(AceStepModel, AudioEngineModel):
     required_libs = ("acestep",)
 
@@ -927,6 +966,7 @@ def register_builtin_audio_engines() -> None:
         SGLangOmniZonos3MiniAudioModel,
     ]
     SUPPORTED_ENGINES["PyTorch"] = [
+        PyTorchAceMusicAudioModel,
         PyTorchAceStepAudioModel,
         PyTorchYuE2AudioModel,
         PyTorchF5TTSAudioModel,
@@ -945,6 +985,7 @@ def register_builtin_audio_engines() -> None:
     ]
     SUPPORTED_ENGINES["llama.cpp"] = [LlamaR2T2AudioModel]
     SUPPORTED_ENGINES["vLLM"] = [
+        VLLMAceMusicAudioModel,
         VLLMR2T2AudioModel,
         VLLMQwen3ASRAudioModel,
         VLLMQwen3TTSAudioModel,

@@ -278,7 +278,8 @@ _TOKEN_ROUTER_REQUEST_HEADERS = {
 async def _read_llm_request_body(request: Request) -> dict:
     try:
         raw_body = await request.json()
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
+        # A body nested past the decoder's depth limit raises RecursionError.
         raise InferenceRequestRejected(
             400, "Request body must be valid JSON", reason="invalid_json"
         ) from exc
@@ -513,6 +514,12 @@ class _SSERequestAbortController:
                     )
 
 
+async def _wait_for_disconnect(request: Request) -> None:
+    while True:
+        if (await request.receive())["type"] == "http.disconnect":
+            return
+
+
 async def _run_non_streaming_request(
     request: Request,
     model: Any,
@@ -521,16 +528,15 @@ async def _run_non_streaming_request(
     operation: Awaitable[Any],
     *,
     abort_controller: Optional[_SSERequestAbortController] = None,
+    listener: Optional[asyncio.Task[None]] = None,
 ) -> Response:
     """Race a model call against disconnect and join owned tasks."""
 
-    async def wait_for_disconnect() -> None:
-        while True:
-            if (await request.receive())["type"] == "http.disconnect":
-                return
-
     generation = asyncio.ensure_future(operation)
-    listener = asyncio.create_task(wait_for_disconnect())
+    owned_tasks = [generation]
+    if listener is None:
+        listener = asyncio.create_task(_wait_for_disconnect(request))
+        owned_tasks.append(listener)
     if abort_controller is None:
         abort_controller = _SSERequestAbortController(
             model, request_id, request, kind, abort_timeout=5
@@ -548,11 +554,11 @@ async def _run_non_streaming_request(
             finally:
                 # Non-stream results retain actor-owned serve counts; callers
                 # returning a stream must release it if the response is discarded.
-                # Cancel/join both tasks even if abort fails or times out.
-                for task in (generation, listener):
+                # A caller-supplied listener can span multiple model calls.
+                for task in owned_tasks:
                     if not task.done():
                         task.cancel()
-                await asyncio.gather(generation, listener, return_exceptions=True)
+                await asyncio.gather(*owned_tasks, return_exceptions=True)
 
     try:
         try:
@@ -5370,6 +5376,7 @@ class RESTfulAPI(CancelMixin):
         self._set_trace_model_type("audio")
         self._check_model_access(request, model_uid, "audio")
         parsed_kwargs = _parse_kwargs(body.kwargs)
+        parsed_kwargs.pop("_speech_call_id", None)
         for field in ("source_audio_path", "prompt_audio_path"):
             if field in f or field in parsed_kwargs:
                 raise HTTPException(
@@ -5388,21 +5395,41 @@ class RESTfulAPI(CancelMixin):
                 parsed_kwargs["prompt_speech"] = await prompt_speech.read()
             if prompt_latent is not None:
                 parsed_kwargs["prompt_latent"] = await prompt_latent.read()
-            out = await model.speech(
-                input=body.input,
-                voice=body.voice,
-                response_format=body.response_format,
-                speed=body.speed,
-                stream=body.stream,
-                **parsed_kwargs,
-            )
-            if body.stream:
-                return _SpeechStreamResponse(request, model, out)
-            else:
+
+            async def generate() -> Response:
+                out = await model.speech(
+                    input=body.input,
+                    voice=body.voice,
+                    response_format=body.response_format,
+                    speed=body.speed,
+                    stream=body.stream,
+                    **parsed_kwargs,
+                )
+                if body.stream:
+                    return _SpeechStreamResponse(request, model, out)
                 return Response(
                     media_type=_audio_response_media_type(body.response_format),
                     content=out,
                 )
+
+            if body.stream:
+                return await generate()
+
+            # A disconnect can race ahead of actor admission. Never abort a
+            # public ID that may still belong to another caller.
+            call_id = f"speech-{uuid.uuid4().hex}"
+            if parsed_kwargs.get("request_id"):
+                parsed_kwargs["request_id"] = str(parsed_kwargs["request_id"])
+                parsed_kwargs["_speech_call_id"] = call_id
+            else:
+                parsed_kwargs["request_id"] = call_id
+            return await _run_non_streaming_request(
+                request, model, call_id, "speech", generate()
+            )
+        except RequestIdConflictError as e:
+            raise InferenceRequestRejected(
+                409, e.client_message, reason="request_id_conflict"
+            ) from e
         except (InvalidAudioInputError, InvalidModelRequestError) as e:
             logger.warning("Invalid speech request for model %s: %s", model_uid, e)
             raise HTTPException(status_code=400, detail=e.client_message) from e
@@ -5796,6 +5823,23 @@ class RESTfulAPI(CancelMixin):
                     # not a server fault.
                     raise HTTPException(status_code=400, detail=str(ve))
                 return Response(content=result, media_type="application/json")
+
+            async def ocr_page(
+                page: Image.Image, listener: Optional[asyncio.Task[None]] = None
+            ) -> Response:
+                # An RPC can still be sending the image when the client leaves.
+                # Abort by a per-call ID, independent of reusable caller IDs.
+                call_id = f"ocr-{uuid.uuid4().hex}"
+                page_kwargs = dict(parsed_kwargs, _ocr_call_id=call_id)
+                return await _run_non_streaming_request(
+                    request,
+                    model_ref,
+                    call_id,
+                    "ocr",
+                    model_ref.ocr(image=page, **page_kwargs),
+                    listener=listener,
+                )
+
             if is_pdf:
                 pages = parsed_kwargs.pop("pages", None)
                 dpi = parsed_kwargs.pop("dpi", DEFAULT_PDF_OCR_DPI)
@@ -5808,34 +5852,39 @@ class RESTfulAPI(CancelMixin):
                 # Pages are rendered lazily, one at a time, so peak memory
                 # stays at a single page regardless of document size.
                 page_results = []
+                # Page completion wins ties with disconnect. Keep the same
+                # listener so the next page still sees a consumed disconnect.
+                listener = asyncio.create_task(_wait_for_disconnect(request))
                 try:
-                    while True:
+                    while not listener.done():
                         item = await asyncio.to_thread(next, page_iter, None)
                         if item is None:
                             break
                         page_number, page_image = item
                         try:
-                            result = await model_ref.ocr(
-                                image=page_image,
-                                **parsed_kwargs,
-                            )
+                            if listener.done():
+                                break
+                            response = await ocr_page(page_image, listener)
                         finally:
                             page_image.close()
-                        page_results.append((page_number, json.loads(result)))
+                        if response.status_code != 200:
+                            return response
+                        page_results.append((page_number, json.loads(response.body)))
+                    if listener.done():
+                        listener.result()  # Propagate receive errors.
+                        report_client_disconnect(request)
+                        return Response(status_code=499)
                 finally:
-                    page_iter.close()
+                    listener.cancel()
+                    try:
+                        page_iter.close()
+                    finally:
+                        with anyio.CancelScope(shield=True):
+                            await asyncio.gather(listener, return_exceptions=True)
                 body = merge_ocr_page_results(page_results)
                 return Response(content=body, media_type="application/json")
-            im = Image.open(image.file)
-            result = await model_ref.ocr(
-                image=im,
-                **parsed_kwargs,
-            )
-            # ModelActor.ocr always serializes the model's return value to
-            # JSON bytes (_call_wrapper_json), and both REST clients parse
-            # the body with response.json() — declaring text/plain here
-            # breaks aiohttp's content-type check on the async client.
-            return Response(content=result, media_type="application/json")
+            with Image.open(image.file) as im:
+                return await ocr_page(im)
         except asyncio.CancelledError:
             err_str = f"The request has been cancelled: {request_id}"
             logger.error(err_str)

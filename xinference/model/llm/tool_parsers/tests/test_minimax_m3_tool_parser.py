@@ -338,10 +338,19 @@ M3_CALL_WITH_LEGACY_BLOCK = (
     f"{NS}</invoke>\n"
     f"{NS}</tool_call>"
 )
+# An argument named "tool_call" renders with the same namespaced tags as the outer block.
+M3_CALL_WITH_TOOL_CALL_ARG = (
+    f"{NS}<tool_call>\n"
+    f'{NS}<invoke name="log">'
+    f"{NS}<tool_call>x{NS}</tool_call>"
+    f"{NS}</invoke>\n"
+    f"{NS}</tool_call>"
+)
 M3_CALLS = [
     (M3_CALL, ("get_weather", {"city": "Beijing", "days": 3})),
     (M3_CALL_WITH_RAW_INVOKE, ("write_file", {"code": "<invoke>hello</invoke>"})),
     (M3_CALL_WITH_LEGACY_BLOCK, ("write_file", {"code": LEGACY_BLOCK})),
+    (M3_CALL_WITH_TOOL_CALL_ARG, ("log", {"tool_call": "x"})),
 ]
 
 
@@ -524,3 +533,149 @@ async def test_m3_text_ending_in_a_partial_start_tag_reaches_the_chat_stream(
     assert content == text
     assert calls == []
     assert finish_reason == "stop"
+
+
+@pytest.mark.parametrize("key", ["tool_call", "label"])
+def test_namespaced_tool_call_argument_all_two_chunk_splits(parser, key):
+    output = (
+        f"{NS}<tool_call>\n"
+        f'{NS}<invoke name="log">{NS}<{key}>x{NS}</{key}>{NS}</invoke>\n'
+        f"{NS}</tool_call>"
+    )
+    expected_args = {key: "x"}
+
+    assert parser.extract_tool_calls(output) == [(None, "log", expected_args)]
+
+    for split in range(1, len(output)):
+        first, second = output[:split], output[split:]
+        raw_events = [
+            parser.extract_tool_calls_streaming([], first, first),
+            parser.extract_tool_calls_streaming([first], output, second),
+        ]
+        events = [
+            entry
+            for event in raw_events
+            if event is not None
+            for entry in (event if isinstance(event, list) else [event])
+        ]
+        assert events == [(None, "log", expected_args, 0)]
+
+
+def test_namespaced_nested_and_multiple_tool_call_arguments(parser):
+    nested = (
+        f"{NS}<tool_call>\n"
+        f'{NS}<invoke name="log">'
+        f"{NS}<tool_call>{NS}<tool_call>inner{NS}</tool_call>{NS}</tool_call>"
+        f"{NS}</invoke>\n"
+        f"{NS}</tool_call>"
+    )
+    assert parser.extract_tool_calls(nested) == [
+        (None, "log", {"tool_call": {"tool_call": "inner"}})
+    ]
+
+    multi = (
+        "Before "
+        f"{NS}<tool_call>\n"
+        f'{NS}<invoke name="first">'
+        f"{NS}<tool_call>one{NS}</tool_call>"
+        f"{NS}<tool_call>two{NS}</tool_call>"
+        f"{NS}</invoke>\n"
+        f'{NS}<invoke name="second">'
+        f"{NS}<tool_call>three{NS}</tool_call>"
+        f"{NS}</invoke>\n"
+        f"{NS}</tool_call>"
+        " between "
+        f"{NS}<tool_call>\n"
+        f'{NS}<invoke name="third">{NS}<label>ok{NS}</label>{NS}</invoke>\n'
+        f"{NS}</tool_call>"
+        " after"
+    )
+    assert parser.extract_tool_calls(multi) == [
+        ("Before ", None, None),
+        (None, "first", {"tool_call": ["one", "two"]}),
+        (None, "second", {"tool_call": "three"}),
+        (" between ", None, None),
+        (None, "third", {"label": "ok"}),
+        (" after", None, None),
+    ]
+
+
+def test_namespaced_tool_call_argument_rendered_by_m3_template(parser):
+    from types import SimpleNamespace
+
+    from ...utils import ChatModelMixin
+
+    family = _m3_family()
+    mixin = ChatModelMixin()
+    mixin.model_family = SimpleNamespace(
+        model_name=family.model_name,
+        model_ability=family.model_ability,
+        chat_template=family.chat_template,
+    )
+    arguments = {"tool_call": "x", "nested": {"tool_call": "y"}}
+    prompt = mixin.get_full_context(
+        [
+            {"role": "user", "content": "Log it"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "c1",
+                        "type": "function",
+                        "function": {
+                            "name": "log",
+                            "arguments": json.dumps(arguments),
+                        },
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "c1", "content": "done"},
+        ],
+        family.chat_template,
+        tools=[{"type": "function", "function": {"name": "log"}}],
+    )
+
+    start = prompt.index(f'{NS}<tool_call>\n{NS}<invoke name="log">')
+    end = prompt.rindex(f"{NS}</tool_call>") + len(f"{NS}</tool_call>")
+    assert parser.extract_tool_calls(prompt[start:end]) == [(None, "log", arguments)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "truncated",
+    [
+        M3_CALL_WITH_TOOL_CALL_ARG[: -len(f"{NS}</tool_call>")],
+        (
+            f"{NS}<tool_call>\n"
+            f'{NS}<invoke name="log">{NS}<tool_call>x{NS}</tool_call>'
+        ),
+    ],
+)
+async def test_namespaced_unclosed_outer_block_after_inner_tool_call_arg(
+    parser, truncated
+):
+    result = _m3_model()._post_process_completion(
+        None, "test-model", _completion("Checking.\n" + truncated, "length")
+    )
+    choice = result["choices"][0]
+    assert not choice["message"].get("tool_calls")
+    assert choice["message"]["content"] == "Checking.\n" + truncated
+    assert choice["finish_reason"] == "length"
+
+    async def chunks():
+        yield _completion("Checking.\n", None)
+        yield _completion(truncated, None)
+        yield _completion("", "length")
+
+    content, calls, finish_reason = "", [], None
+    async for chunk in _m3_model()._async_to_tool_completion_chunks(chunks()):
+        for stream_choice in chunk["choices"]:
+            content += stream_choice["delta"].get("content") or ""
+            calls += stream_choice["delta"].get("tool_calls") or []
+            finish_reason = stream_choice["finish_reason"] or finish_reason
+
+    assert content == "Checking.\n"
+    assert calls == []
+    assert finish_reason == "length"
+    assert parser.flush_streaming_content(truncated + "]<]mini") is None
