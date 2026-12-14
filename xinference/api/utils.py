@@ -172,8 +172,8 @@ async def require_chat_model(
     routing_key: Optional[str],
     reservation_id: str,
     routing_request: Optional[dict] = None,
-) -> tuple[Any, bool]:
-    """Return the selected chat model and whether it reserved a slot."""
+) -> tuple[Any, bool, bool]:
+    """Return the model, slot reservation and prefill hint ownership."""
     async with _model_lookup(
         get_supervisor_ref, model_uid, report_error_event
     ) as supervisor:
@@ -183,11 +183,11 @@ async def require_chat_model(
             {"routing_request": routing_request} if routing_request else {}
         )
         if request_id is None:
-            model_ref, reserved = await supervisor.get_chat_model(
+            selection = await supervisor.get_chat_model(
                 model_uid, routing_key, reservation_id, **options
             )
         else:
-            model_ref, reserved = await actor_call(
+            selection = await actor_call(
                 supervisor,
                 "get_chat_model",
                 model_uid,
@@ -196,11 +196,14 @@ async def require_chat_model(
                 _rpc_correlation_id=request_id,
                 **options,
             )
+        # A supervisor predating prefill coordination returns just the pair.
+        model_ref, reserved = selection[:2]
+        owns_prefill = len(selection) == 3 and selection[2]
         if lookup is not None:
             lookup.selected(model_ref)
         if request_id is not None:
             model_ref = correlate_model_ref(model_ref, request_id)
-        return model_ref, reserved
+        return model_ref, reserved, owns_prefill
 
 
 @asynccontextmanager

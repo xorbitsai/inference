@@ -260,6 +260,21 @@ msgstr ""
 msgid "Set ``routing_key`` in ``extra_body`` with the OpenAI client or in ``generate_config`` with the Xinference client. The response from ``GET /v1/models/{model_uid}`` includes ``supports_chat_session_affinity: true`` for models that support this feature."
 msgstr "使用 OpenAI 用戶端時，在 ``extra_body`` 中設定 ``routing_key``。使用 Xinference 用戶端時，在 ``generate_config`` 中設定。 對於支援此功能的模型，``GET /v1/models/{model_uid}`` 的回應包含 ``supports_chat_session_affinity: true``。"
 
+#: user_guide/client_api.rst:160
+msgid ""
+"With multiple Xavier replicas, one later request sharing a long prefix can "
+"follow an active request to the same replica if it has capacity. This "
+"applies to requests without a key and to new ``routing_key`` sessions. "
+"Existing sessions keep their affinity. The routing hint becomes eligible 50 "
+"ms after reservation and expires after 1 second, including queue and prefill"
+" time. Requests never wait for the earlier response. The engine verifies "
+"which tokens it can reuse. Single replicas and separate prefill and decode "
+"deployments keep their usual behavior."
+msgstr ""
+"部署多個 Xavier 副本時，如果某個副本仍有容量，後續一個與處理中請求共用長前綴的請求可優先使用該副本。這適用於未帶路由鍵的請求和使用新 "
+"``routing_key`` 的工作階段。既有工作階段保留原有親和性。路由提示從預約成功起滿 50 毫秒後可用，滿 1 "
+"秒即失效，排隊和預填充時間都計入這一秒。後續請求無須等待前一個回應。引擎會檢查哪些 token 可以重用。單副本和預填充與解碼分離部署維持原有行為。"
+
 #: ../../source/user_guide/client_api.rst:112
 msgid ""
 "Xinference retains at most 4096 routing keys per model in a least-recently-"

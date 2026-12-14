@@ -80,6 +80,7 @@ from ..constants import (
 from ..core.model import ModelActor
 from ..core.status_guard import InstanceInfo, LaunchStatus
 from ..extensions import resolve_replica_policy_provider
+from ..model.llm.xavier.prefill import PrefillFlights
 from ..model.utils import (
     get_engine_params_by_name,
     get_engine_params_by_name_with_virtual_env,
@@ -281,6 +282,9 @@ class ReplicaInfo:
     active_replica_ids: List[int] = field(default_factory=list)
     routing_keys: OrderedDict[str, int] = field(default_factory=OrderedDict)
     prefix_probes: Optional[List["_PrefixProbe"]] = None
+    flights: PrefillFlights = field(
+        default_factory=PrefillFlights, repr=False, compare=False
+    )
 
 
 @dataclass(eq=False)
@@ -664,6 +668,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         replica_info.replica = len(replica_info.active_replica_ids)
         replica_info.scheduler = itertools.cycle(replica_info.active_replica_ids)
         replica_info.prefix_probes = None
+        replica_info.flights = PrefillFlights()
 
     def _get_model_replica_lock(self, model_uid: str) -> asyncio.Lock:
         lock = self._model_replica_locks.get(model_uid)
@@ -8968,10 +8973,30 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         routing_key: Optional[str],
         reservation_id: str,
         routing_request: Optional[dict] = None,
-    ) -> Tuple[xo.ActorRefType["ModelActor"], bool]:
-        return await self._select_model(
+    ) -> Union[
+        Tuple[xo.ActorRefType["ModelActor"], bool],
+        Tuple[xo.ActorRefType["ModelActor"], bool, bool],
+    ]:
+        model, reserved = await self._select_model(
             model_uid, routing_key, reservation_id, routing_request
         )
+        # Older API servers expect a pair. Only the producer needs a cleanup RPC.
+        if routing_request and routing_request.get("return_prefill_status"):
+            info = self._model_uid_to_replica_info.get(model_uid)
+            owner = (
+                reserved
+                and info is not None
+                and info.flights.owns(routing_request["prefix_hint"], reservation_id)
+            )
+            return model, reserved, owner
+        return model, reserved
+
+    def finish_chat_prefill(
+        self, model_uid: str, prefix: str, reservation: str
+    ) -> None:
+        info = self._model_uid_to_replica_info.get(model_uid)
+        if info is not None:
+            info.flights.finish(prefix, reservation)
 
     async def get_realtime_endpoint(
         self, model_uid: str, subject: str, task: str
@@ -9217,6 +9242,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         request: dict,
         *,
         prefix: Optional[str] = None,
+        reservation_id: Optional[str] = None,
     ) -> tuple[list[int], dict[int, Any]]:
         replicas = (preferred, *(r for r in info.active_replica_ids if r != preferred))
 
@@ -9364,6 +9390,19 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         ):
             ranked.remove(slot.replica)
             ranked.insert(0, slot.replica)
+        if (
+            slot is not None
+            and reservation_id
+            and not any(cached.values())
+            and len(loads) == len(replicas)
+            and sum(p.prefix == slot.prefix for p in pending) == 1
+        ):
+            # Combine only active cold work. A resident match, admission checks
+            # and existing session affinity take precedence over this preference.
+            owner = info.flights.join(slot.prefix, loads, reservation_id)
+            if owner is not None:
+                ranked.remove(owner)
+                ranked.insert(0, owner)
         return ranked, models
 
     async def _get_affinity_model(
@@ -9415,7 +9454,12 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         if routing_request and len(info.active_replica_ids) > 1:
             try:
                 ranked, models = await self._rank_chat_replicas(
-                    model_uid, info, preferred, routing_request, prefix=prefix
+                    model_uid,
+                    info,
+                    preferred,
+                    routing_request,
+                    prefix=prefix,
+                    reservation_id=reservation_id,
                 )
                 candidates = iter(ranked)
             except asyncio.TimeoutError:
@@ -9425,6 +9469,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         preserve_route = False
         tried = set()
         reserved_model = None
+        reserved_replica = None
 
         async def release_reservation(model) -> None:
             try:
@@ -9437,9 +9482,11 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
         @asynccontextmanager
         async def reservation_guard() -> AsyncGenerator[None, None]:
+            nonlocal reserved_replica
             try:
                 yield
             except BaseException:
+                reserved_replica = None
                 if reserved_model is not None:
                     cleanup = asyncio.create_task(release_reservation(reserved_model))
                     # Keep ownership through repeated cancellation. The helper's
@@ -9450,6 +9497,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         except asyncio.CancelledError:
                             pass
                 raise
+            finally:
+                if prefix and reservation_id:
+                    info.flights.settle(prefix, reservation_id, reserved_replica)
 
         async def lookup_candidates() -> (
             AsyncGenerator[Tuple[int, Optional[asyncio.Task]], None]
@@ -9602,6 +9652,8 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         and routes.get(routing_key) == preferred
                     ):
                         routes[routing_key] = replica
+                    if reserved:
+                        reserved_replica = replica
                     return model, reserved
                 if busy is None:
                     busy = (replica, model)

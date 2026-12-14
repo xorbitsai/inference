@@ -157,6 +157,8 @@ For a model with ordinary chat replicas, send the same optional ``routing_key`` 
 
 Set ``routing_key`` in ``extra_body`` with the OpenAI client or in ``generate_config`` with the Xinference client. The response from ``GET /v1/models/{model_uid}`` includes ``supports_chat_session_affinity: true`` for models that support this feature.
 
+With multiple Xavier replicas, one later request sharing a long prefix can follow an active request to the same replica if it has capacity. This applies to requests without a key and to new ``routing_key`` sessions. Existing sessions keep their affinity. The routing hint becomes eligible 50 ms after reservation and expires after 1 second, including queue and prefill time. Requests never wait for the earlier response. The engine verifies which tokens it can reuse. Single replicas and separate prefill and decode deployments keep their usual behavior.
+
 Xinference retains at most 4096 routing keys per model in a least-recently-used table shared across credentials. High key churn from one credential can evict another credential's affinity; this affects replica preference only.
 
 With vLLM, affinity uses a positive integer ``max_num_seqs`` multiplied by the number of data-parallel ranks served by the replica as an advisory capacity. External load balancing serves one rank; hybrid load balancing counts local ranks. Invalid values disable this engine-specific capacity check. If every replica is busy, Xinference uses the preferred replica's normal admission behavior. The load counts requests, including pending reservations, so requests with ``n > 1`` may consume more sequence slots than counted.

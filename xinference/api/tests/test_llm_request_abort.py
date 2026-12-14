@@ -373,14 +373,34 @@ async def test_chat_routing_key_is_scoped_to_the_credential(monkeypatch):
 
     long_request = dict(body, messages=[{"role": "user", "content": "x" * 9000}])
     hints = []
+    notified = asyncio.Event()
+    release = AsyncMock(side_effect=lambda *_: notified.set())
+    supervisor.finish_chat_prefill = SimpleNamespace(tell=release)
+    supervisor.get_chat_model.return_value = (model, True, True)
     for options in ({"routing_key": "new"}, {}):
         await api.create_chat_completion(_Request(dict(long_request, **options)))
         call = supervisor.get_chat_model.await_args
         assert (call.args[1] is not None) == bool(options)
         hints.append(call.kwargs["routing_request"]["prefix_hint"])
+        assert call.kwargs["routing_request"]["return_prefill_status"]
+        assert "prefill_id" not in call.kwargs["routing_request"]
+        await asyncio.wait_for(notified.wait(), 1)
+        release.assert_awaited_once_with("affinity-model", hints[-1], call.args[2])
+        release.reset_mock()
+        notified.clear()
         assert "prefix_hint" not in model.chat.await_args.args[1]
         assert "prefix_hint" not in model.chat.await_args.kwargs["raw_params"]
     assert hints[0] == hints[1]
+
+    # Neither a non-owner nor a legacy supervisor needs a notification.
+    for result in ((model, True, False), (model, True)):
+        supervisor.get_chat_model.return_value = result
+        await api.create_chat_completion(
+            _Request(dict(long_request, routing_key="new"))
+        )
+    if restful_api._PREFILL_CLEANUPS:
+        await asyncio.gather(*restful_api._PREFILL_CLEANUPS)
+    release.assert_not_awaited()
 
     supervisor.get_chat_model.reset_mock()
     await api.create_chat_completion(_Request(body))
@@ -569,6 +589,7 @@ async def _create_streaming_response(
     is_vllm=True,
     limit_getter=None,
     configure_model=None,
+    finish_prefill=None,
 ):
     method = "generate" if kind == "completion" else "chat"
     decrease_completed = asyncio.Event()
@@ -590,7 +611,9 @@ async def _create_streaming_response(
 
     monkeypatch.setattr(restful_api, "require_model", AsyncMock(return_value=model))
     monkeypatch.setattr(
-        restful_api, "require_chat_model", AsyncMock(return_value=(model, True))
+        restful_api,
+        "require_chat_model",
+        AsyncMock(return_value=(model, True, finish_prefill is not None)),
     )
     monkeypatch.setattr(restful_api, "XINFERENCE_TOKEN_ROUTER_ENABLED", False)
     api = _new_api()
@@ -599,6 +622,8 @@ async def _create_streaming_response(
         resolve_token_router_runtime=AsyncMock(return_value=None),
     )
     api._get_supervisor_ref = AsyncMock(return_value=supervisor)
+    if finish_prefill is not None:
+        supervisor.finish_chat_prefill = SimpleNamespace(tell=finish_prefill)
     if kind == "completion":
         body = {
             "model": "completion-model",
@@ -651,7 +676,48 @@ async def test_chat_releases_reservation_if_stream_never_starts(monkeypatch, opt
 
 
 @pytest.mark.asyncio
-async def test_failed_chat_releases_reservation(monkeypatch):
+@pytest.mark.parametrize("read_first", [True, False])
+async def test_prefill_finishes_once_on_first_output_or_abandoned_stream(
+    monkeypatch, read_first
+):
+    source, _, _ = _tracked_stream(wait_after_first=True)
+    started, unblock, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def slow_release(*args):
+        started.set()
+        try:
+            await unblock.wait()
+        finally:
+            finished.set()
+
+    release = AsyncMock(side_effect=slow_release)
+    response, _, _ = await _create_streaming_response(
+        monkeypatch,
+        "chat",
+        source,
+        extra_body={"messages": [{"role": "user", "content": "a" * 10000}]},
+        finish_prefill=release,
+    )
+    call = restful_api.require_chat_model.await_args.kwargs
+    release.assert_not_awaited()
+    if read_first:
+        assert await anext(response.body_iterator) == b'{"choices": []}'
+        await asyncio.wait_for(started.wait(), 1)
+        assert not finished.is_set()
+        unblock.set()
+        await response.body_iterator.aclose()
+    else:
+        unblock.set()
+    await response.background()
+    await asyncio.wait_for(finished.wait(), 1)
+    release.assert_awaited_once_with(
+        "chat-model", call["routing_request"]["prefix_hint"], call["reservation_id"]
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("long_prompt", [False, True])
+async def test_failed_chat_releases_reservation(monkeypatch, long_prompt):
     error = RuntimeError("chat failed")
     model = SimpleNamespace(
         uid=b"model-rep0",
@@ -659,8 +725,11 @@ async def test_failed_chat_releases_reservation(monkeypatch):
         chat=AsyncMock(side_effect=error),
         release_chat_reservation=AsyncMock(),
     )
+    notified = asyncio.Event()
+    release = AsyncMock(side_effect=lambda *_: notified.set())
     supervisor = SimpleNamespace(
-        get_chat_model=AsyncMock(return_value=(model, True)),
+        get_chat_model=AsyncMock(return_value=(model, True, long_prompt)),
+        finish_chat_prefill=SimpleNamespace(tell=release),
         describe_model=AsyncMock(return_value={}),
     )
     api = _new_api()
@@ -670,16 +739,25 @@ async def test_failed_chat_releases_reservation(monkeypatch):
     request = _Request(
         {
             "model": "model",
-            "messages": [{"role": "user", "content": "hello"}],
+            "messages": [
+                {"role": "user", "content": "x" * 9000 if long_prompt else "hello"}
+            ],
             "routing_key": "task",
         }
     )
     with pytest.raises(HTTPException) as caught:
         await api.create_chat_completion(request)
     assert caught.value.status_code == 500
-    model.release_chat_reservation.assert_awaited_once_with(
-        model.chat.await_args.kwargs["_chat_reservation_id"]
-    )
+    reservation = model.chat.await_args.kwargs["_chat_reservation_id"]
+    model.release_chat_reservation.assert_awaited_once_with(reservation)
+    if long_prompt:
+        await asyncio.wait_for(notified.wait(), 1)
+        hint = supervisor.get_chat_model.await_args.kwargs["routing_request"][
+            "prefix_hint"
+        ]
+        release.assert_awaited_once_with("model", hint, reservation)
+    else:
+        release.assert_not_awaited()
 
 
 @pytest.mark.asyncio

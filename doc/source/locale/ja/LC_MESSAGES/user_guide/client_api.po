@@ -266,6 +266,23 @@ msgstr ""
 msgid "Set ``routing_key`` in ``extra_body`` with the OpenAI client or in ``generate_config`` with the Xinference client. The response from ``GET /v1/models/{model_uid}`` includes ``supports_chat_session_affinity: true`` for models that support this feature."
 msgstr "OpenAI クライアントでは ``extra_body`` に、Xinference クライアントでは ``generate_config`` に ``routing_key`` を設定します。 対応モデルでは、``GET /v1/models/{model_uid}`` のレスポンスに ``supports_chat_session_affinity: true`` が含まれます。"
 
+#: user_guide/client_api.rst:160
+msgid ""
+"With multiple Xavier replicas, one later request sharing a long prefix can "
+"follow an active request to the same replica if it has capacity. This "
+"applies to requests without a key and to new ``routing_key`` sessions. "
+"Existing sessions keep their affinity. The routing hint becomes eligible 50 "
+"ms after reservation and expires after 1 second, including queue and prefill"
+" time. Requests never wait for the earlier response. The engine verifies "
+"which tokens it can reuse. Single replicas and separate prefill and decode "
+"deployments keep their usual behavior."
+msgstr ""
+"複数の Xavier レプリカがある場合、処理中のリクエストと長いプレフィックスを共有する後続のリクエストを 1 "
+"件だけ、空きがあれば同じレプリカに送ることができます。キーのないリクエストと新しい ``routing_key`` "
+"のセッションが対象です。既存のセッションはアフィニティを維持します。ルーティングのヒントは予約から 50 "
+"ミリ秒後に利用可能になり、待ち行列とプリフィルの時間を含めて予約から 1 "
+"秒後に失効します。後続のリクエストは先行する応答を待ちません。再利用できるトークンはエンジンが確認します。単一レプリカおよびプリフィルとデコードを分離した構成の動作は変わりません。"
+
 #: ../../source/user_guide/client_api.rst:112
 msgid ""
 "Xinference retains at most 4096 routing keys per model in a least-recently-"
