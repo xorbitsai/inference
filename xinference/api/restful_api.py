@@ -277,6 +277,22 @@ _TOKEN_ROUTER_REQUEST_HEADERS = {
 }
 
 
+async def _read_json_object(request: Request) -> dict:
+    """Read a JSON object body, answering 400 for anything else."""
+    try:
+        body = await request.json()
+    except (ValueError, RecursionError):
+        # A body nested past the decoder's depth limit raises RecursionError.
+        raise HTTPException(
+            status_code=400, detail="Request body must be valid JSON"
+        ) from None
+    if not isinstance(body, dict):
+        raise HTTPException(
+            status_code=400, detail="Request body must be a JSON object"
+        )
+    return body
+
+
 async def _read_llm_request_body(request: Request) -> dict:
     try:
         raw_body = await request.json()
@@ -2760,7 +2776,7 @@ class RESTfulAPI(CancelMixin):
     async def launch_model(
         self, request: Request, wait_ready: bool = Query(True)
     ) -> JSONResponse:
-        payload = await request.json()
+        payload = await _read_json_object(request)
         model_uid = payload.get("model_uid")
         model_name = payload.get("model_name")
         model_engine = payload.get("model_engine")
@@ -3169,7 +3185,7 @@ class RESTfulAPI(CancelMixin):
     async def launch_model_by_version(
         self, request: Request, wait_ready: bool = Query(True)
     ) -> JSONResponse:
-        payload = await request.json()
+        payload = await _read_json_object(request)
         model_uid = payload.get("model_uid")
         model_engine = payload.get("model_engine")
         model_type = payload.get("model_type")
