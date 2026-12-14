@@ -511,7 +511,8 @@ class EmbeddingModel(abc.ABC):
                 results_with_index.append((i, BatchRequestError(exc)))
                 continue
 
-            key = make_hashable(extra_kwargs)
+            # Keep 256 and 256.0 separate for engines that require integer dimensions.
+            key = (type(extra_kwargs.get("dimensions")), make_hashable(extra_kwargs))
             group = grouped[key]
             group["kwargs"] = extra_kwargs
 
