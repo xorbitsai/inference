@@ -998,7 +998,11 @@ async def anthropic_stream_events(
                             {
                                 "type": "content_block_start",
                                 "index": active_index,
-                                "content_block": {"type": "thinking", "thinking": ""},
+                                "content_block": {
+                                    "type": "thinking",
+                                    "thinking": "",
+                                    "signature": "",
+                                },
                             }
                         ),
                     }
