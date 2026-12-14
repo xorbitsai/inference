@@ -282,6 +282,19 @@ msgstr ""
 "분배됩니다. 키는 공백만으로 구성될 수 없고"
 " 최대 128자이며 캐시 격리를 제어하지 않습니다."
 
+#: user_guide/client_api.rst:158
+msgid ""
+"On multiple Xavier replicas, one later request with a matching long prefix "
+"can follow a request already running on a replica with capacity. "
+"Simultaneous arrivals keep their normal placement. Requests never wait for "
+"the earlier response, and the engine checks which cached tokens it can "
+"reuse. Single replicas and prefill/decode disaggregation keep their existing"
+" behavior."
+msgstr ""
+"Xavier 복제본이 여러 개이면 긴 접두사가 일치하는 후속 요청 하나를 앞선 요청을 처리 중인 복제본에 여유가 있을 때 보낼 수 "
+"있습니다. 동시에 도착한 요청은 기존 방식대로 배치합니다. 이전 응답을 기다리지 않으며 엔진이 재사용할 수 있는 캐시 토큰을 확인합니다."
+" 단일 복제본과 프리필 및 디코딩 분리 구성의 동작은 동일합니다."
+
 #: ../../source/user_guide/client_api.rst:110
 msgid "Set ``routing_key`` in ``extra_body`` with the OpenAI client or in ``generate_config`` with the Xinference client. The response from ``GET /v1/models/{model_uid}`` includes ``supports_chat_session_affinity: true`` for models that support this feature."
 msgstr "OpenAI 클라이언트에서는 ``extra_body`` 필드에, Xinference 클라이언트에서는 ``generate_config`` 필드에 ``routing_key`` 값을 설정합니다. 이 기능을 지원하는 모델의 경우 ``GET /v1/models/{model_uid}`` 응답에 ``supports_chat_session_affinity: true`` 값이 포함됩니다."

@@ -256,6 +256,18 @@ msgstr ""
 "也能將共用較長文字前綴的並行請求分派到同一副本。此時不會建立工作階段親和性。其他沒有路由鍵的請求採輪詢分派。路由鍵不得只有空白且長度至多 "
 "128 個字元。快取隔離由快取設定決定。"
 
+#: user_guide/client_api.rst:158
+msgid ""
+"On multiple Xavier replicas, one later request with a matching long prefix "
+"can follow a request already running on a replica with capacity. "
+"Simultaneous arrivals keep their normal placement. Requests never wait for "
+"the earlier response, and the engine checks which cached tokens it can "
+"reuse. Single replicas and prefill/decode disaggregation keep their existing"
+" behavior."
+msgstr ""
+"部署多個 Xavier "
+"副本時，若已有請求正在執行且該副本仍有容量，後續一個長前綴相同的請求可以優先使用該副本。同時到達的請求沿用原有分配方式。後續請求無須等待前一個回應，引擎會檢查可重用的快取詞元。單一副本和預填充與解碼分離部署維持原有行為。"
+
 #: ../../source/user_guide/client_api.rst:110
 msgid "Set ``routing_key`` in ``extra_body`` with the OpenAI client or in ``generate_config`` with the Xinference client. The response from ``GET /v1/models/{model_uid}`` includes ``supports_chat_session_affinity: true`` for models that support this feature."
 msgstr "使用 OpenAI 用戶端時，在 ``extra_body`` 中設定 ``routing_key``。使用 Xinference 用戶端時，在 ``generate_config`` 中設定。 對於支援此功能的模型，``GET /v1/models/{model_uid}`` 的回應包含 ``supports_chat_session_affinity: true``。"

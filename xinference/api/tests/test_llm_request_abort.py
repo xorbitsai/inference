@@ -373,11 +373,16 @@ async def test_chat_routing_key_is_scoped_to_the_credential(monkeypatch):
 
     long_request = dict(body, messages=[{"role": "user", "content": "x" * 9000}])
     hints = []
+    release = AsyncMock()
+    supervisor.finish_chat_prefill = SimpleNamespace(tell=release)
     for options in ({"routing_key": "new"}, {}):
         await api.create_chat_completion(_Request(dict(long_request, **options)))
         call = supervisor.get_chat_model.await_args
         assert (call.args[1] is not None) == bool(options)
         hints.append(call.kwargs["routing_request"]["prefix_hint"])
+        assert call.kwargs["routing_request"]["prefill_id"] == call.args[2]
+        release.assert_awaited_once_with("affinity-model", hints[-1], call.args[2])
+        release.reset_mock()
         assert "prefix_hint" not in model.chat.await_args.args[1]
         assert "prefix_hint" not in model.chat.await_args.kwargs["raw_params"]
     assert hints[0] == hints[1]
@@ -569,6 +574,7 @@ async def _create_streaming_response(
     is_vllm=True,
     limit_getter=None,
     configure_model=None,
+    finish_prefill=None,
 ):
     method = "generate" if kind == "completion" else "chat"
     decrease_completed = asyncio.Event()
@@ -599,6 +605,8 @@ async def _create_streaming_response(
         resolve_token_router_runtime=AsyncMock(return_value=None),
     )
     api._get_supervisor_ref = AsyncMock(return_value=supervisor)
+    if finish_prefill is not None:
+        supervisor.finish_chat_prefill = SimpleNamespace(tell=finish_prefill)
     if kind == "completion":
         body = {
             "model": "completion-model",
@@ -648,6 +656,32 @@ async def test_chat_releases_reservation_if_stream_never_starts(monkeypatch, opt
     await response.background()
     model.chat.assert_not_awaited()
     model.release_chat_reservation.assert_awaited_once_with(reservation_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read_first", [True, False])
+async def test_prefill_finishes_once_on_first_output_or_abandoned_stream(
+    monkeypatch, read_first
+):
+    source, _, _ = _tracked_stream(wait_after_first=True)
+    release = AsyncMock()
+    response, _, _ = await _create_streaming_response(
+        monkeypatch,
+        "chat",
+        source,
+        extra_body={"messages": [{"role": "user", "content": "a" * 10000}]},
+        finish_prefill=release,
+    )
+    call = restful_api.require_chat_model.await_args.kwargs
+    release.assert_not_awaited()
+    if read_first:
+        assert await anext(response.body_iterator) == b'{"choices": []}'
+        release.assert_awaited_once()
+        await response.body_iterator.aclose()
+    await response.background()
+    release.assert_awaited_once_with(
+        "chat-model", call["routing_request"]["prefix_hint"], call["reservation_id"]
+    )
 
 
 @pytest.mark.asyncio

@@ -80,6 +80,7 @@ from ..constants import (
 from ..core.model import ModelActor
 from ..core.status_guard import InstanceInfo, LaunchStatus
 from ..extensions import resolve_replica_policy_provider
+from ..model.llm.xavier.prefill import PrefillFlights
 from ..model.utils import (
     get_engine_params_by_name,
     get_engine_params_by_name_with_virtual_env,
@@ -281,6 +282,9 @@ class ReplicaInfo:
     active_replica_ids: List[int] = field(default_factory=list)
     routing_keys: OrderedDict[str, int] = field(default_factory=OrderedDict)
     prefix_probes: Optional[List["_PrefixProbe"]] = None
+    flights: PrefillFlights = field(
+        default_factory=PrefillFlights, repr=False, compare=False
+    )
 
 
 @dataclass(eq=False)
@@ -652,6 +656,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         replica_info.replica = len(replica_info.active_replica_ids)
         replica_info.scheduler = itertools.cycle(replica_info.active_replica_ids)
         replica_info.prefix_probes = None
+        replica_info.flights = PrefillFlights()
 
     def _get_model_replica_lock(self, model_uid: str) -> asyncio.Lock:
         lock = self._model_replica_locks.get(model_uid)
@@ -8961,6 +8966,13 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             model_uid, routing_key, reservation_id, routing_request
         )
 
+    def finish_chat_prefill(
+        self, model_uid: str, prefix: str, reservation: str
+    ) -> None:
+        info = self._model_uid_to_replica_info.get(model_uid)
+        if info is not None:
+            info.flights.finish(prefix, reservation)
+
     async def get_realtime_endpoint(
         self, model_uid: str, subject: str, task: str
     ) -> Dict[str, Any]:
@@ -9317,6 +9329,19 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         ):
             ranked.remove(slot.replica)
             ranked.insert(0, slot.replica)
+        if (
+            slot is not None
+            and len(pending) == 1
+            and not any(cached.values())
+            and len(loads) == len(replicas)
+            and request.get("prefill_id")
+        ):
+            # Combine only active cold work. A resident match, admission checks
+            # and existing session affinity take precedence over this preference.
+            owner = info.flights.join(slot.prefix, loads)
+            if owner is not None:
+                ranked.remove(owner)
+                ranked.insert(0, owner)
         return ranked, models
 
     async def _get_affinity_model(
@@ -9555,6 +9580,14 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         and routes.get(routing_key) == preferred
                     ):
                         routes[routing_key] = replica
+                    if (
+                        reserved
+                        and prefix
+                        and reservation_id
+                        and routing_request
+                        and routing_request.get("prefill_id") == reservation_id
+                    ):
+                        info.flights.start(prefix, reservation_id, replica)
                     return model, reserved
                 if busy is None:
                     busy = (replica, model)

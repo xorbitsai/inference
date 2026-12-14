@@ -115,6 +115,18 @@ msgstr ""
 " 128"
 " 文字以内の文字列で、キャッシュの分離は制御しません。"
 
+#: user_guide/client_api.rst:158
+msgid ""
+"On multiple Xavier replicas, one later request with a matching long prefix "
+"can follow a request already running on a replica with capacity. "
+"Simultaneous arrivals keep their normal placement. Requests never wait for "
+"the earlier response, and the engine checks which cached tokens it can "
+"reuse. Single replicas and prefill/decode disaggregation keep their existing"
+" behavior."
+msgstr ""
+"複数の Xavier レプリカでは、長いプレフィックスが一致する後続のリクエストを 1 "
+"件、先行リクエストを処理中のレプリカに空きがあれば割り当てられます。同時に到着したリクエストは通常どおり割り当てます。先行リクエストの応答を待たず、エンジンが再利用できるキャッシュ済みトークンを確認します。単一レプリカとプリフィル・デコード分離構成の動作は変わりません。"
+
 #: user_guide/client_api.rst:134
 msgid ""
 "With vLLM, affinity uses a positive integer ``max_num_seqs`` multiplied by "

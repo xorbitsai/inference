@@ -287,6 +287,22 @@ msgstr ""
 "contenere almeno un carattere diverso da uno spazio. Non controlla "
 "l’isolamento della cache."
 
+#: user_guide/client_api.rst:158
+msgid ""
+"On multiple Xavier replicas, one later request with a matching long prefix "
+"can follow a request already running on a replica with capacity. "
+"Simultaneous arrivals keep their normal placement. Requests never wait for "
+"the earlier response, and the engine checks which cached tokens it can "
+"reuse. Single replicas and prefill/decode disaggregation keep their existing"
+" behavior."
+msgstr ""
+"Con più repliche Xavier, una richiesta successiva con lo stesso prefisso "
+"lungo può raggiungere quella in corso sulla stessa replica se c’è capacità "
+"disponibile. Le richieste simultanee mantengono la distribuzione abituale. "
+"Il motore verifica quali token può riutilizzare senza attendere la risposta "
+"precedente. Il comportamento resta invariato con una sola replica o con "
+"prefill e decodifica separati."
+
 #: ../../source/user_guide/client_api.rst:110
 msgid "Set ``routing_key`` in ``extra_body`` with the OpenAI client or in ``generate_config`` with the Xinference client. The response from ``GET /v1/models/{model_uid}`` includes ``supports_chat_session_affinity: true`` for models that support this feature."
 msgstr "Impostare ``routing_key`` in ``extra_body`` con il client OpenAI o in ``generate_config`` con il client Xinference. Per i modelli compatibili, la risposta di ``GET /v1/models/{model_uid}`` include ``supports_chat_session_affinity: true``."
