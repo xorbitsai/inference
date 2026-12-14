@@ -583,6 +583,13 @@ def test_cpu_decision_engines(monkeypatch, name):
     spec = core.match_decision_spec(name, model_format="pytorch")
     assert spec.model_engine == "Transformers"
     assert spec.transformers_backend == ("d3" if name.startswith("d3") else "clef")
+    expected = (
+        {"d3_format.py", "d3_runtime.py"}
+        if name.startswith("d3")
+        else {"joint_schema_model.py"}
+    )
+    assert set(spec.reference_sha256) == expected
+    assert spec.reference_sha256.items() <= runtime._bundled_reference_hashes()
     packages = filter_virtualenv_packages_by_markers(
         spec.virtualenv.packages, spec.model_engine, None, target_sys_platform="linux"
     )
@@ -999,7 +1006,7 @@ def test_d3_cpu_adapter(tmp_path, monkeypatch):
     assert isinstance(model, runtime.D3TransformersDecisionModel)
     d3 = Mock()
     monkeypatch.setattr(
-        runtime, "_load_d3_reference", lambda path: SimpleNamespace(D3=d3)
+        runtime, "_load_d3_reference", lambda path, spec: SimpleNamespace(D3=d3)
     )
     model.load()
     d3.from_pretrained.assert_called_once_with(
@@ -1029,16 +1036,47 @@ def test_d3_reference_only_loads_pinned_sources(tmp_path, monkeypatch, filename)
     (tmp_path / "d3_format.py").write_bytes(fmt)
     (tmp_path / "d3_runtime.py").write_bytes(source)
     (tmp_path / "d3_fast.py").write_text("raise AssertionError('unverified extension')")
-    monkeypatch.setattr(runtime, "_D3_FORMAT_SHA256", {hashlib.sha256(fmt).hexdigest()})
-    monkeypatch.setattr(
-        runtime, "_D3_RUNTIME_SHA256", {hashlib.sha256(source).hexdigest()}
-    )
-    module = runtime._load_d3_reference(tmp_path)
+    spec = core.match_decision_spec("d3-edge", "Transformers")
+    spec.reference_sha256 = {
+        "d3_format.py": hashlib.sha256(fmt).hexdigest(),
+        "d3_runtime.py": hashlib.sha256(source).hexdigest(),
+    }
+    trusted = frozenset(spec.reference_sha256.items())
+    monkeypatch.setattr(runtime, "_bundled_reference_hashes", lambda: trusted)
+    module = runtime._load_d3_reference(tmp_path, spec)
     assert module.VALUE == 42
     assert not any(key.startswith(module.__package__) for key in sys.modules)
     (tmp_path / filename).write_text("raise AssertionError('modified source')")
     with pytest.raises(ValueError, match="pinned Decision"):
-        runtime._load_d3_reference(tmp_path)
+        runtime._load_d3_reference(tmp_path, spec)
+
+
+def test_reference_hashes_are_scoped_to_the_selected_model(tmp_path, monkeypatch):
+    path = tmp_path / "joint_schema_model.py"
+    source = b"VALUE = 42"
+    path.write_bytes(source)
+    digest = hashlib.sha256(source).hexdigest()
+    monkeypatch.setattr(
+        runtime, "_bundled_reference_hashes", lambda: {(path.name, digest)}
+    )
+    spec = core.match_decision_spec("clef-flash", "Transformers")
+    # A file listed for another model still has to match this model's pin.
+    with pytest.raises(ValueError, match="pinned Decision"):
+        runtime._load_reference(path, spec, "_test_clef")
+    spec.reference_sha256 = {}
+    with pytest.raises(ValueError, match="pinned Decision"):
+        runtime._load_reference(path, spec, "_test_clef")
+    spec.reference_sha256 = None
+    assert runtime._load_reference(path, spec, "_test_clef").VALUE == 42
+
+
+def test_registration_cannot_authorize_its_own_reference_code(tmp_path):
+    path = tmp_path / "joint_schema_model.py"
+    path.write_text("raise AssertionError('untrusted registration')")
+    spec = core.match_decision_spec("clef-flash", "Transformers")
+    spec.reference_sha256 = {path.name: hashlib.sha256(path.read_bytes()).hexdigest()}
+    with pytest.raises(ValueError, match="pinned Decision"):
+        runtime._load_reference(path, spec, "_test_clef")
 
 
 def test_mlx_decision_library_adapter(tmp_path, monkeypatch):

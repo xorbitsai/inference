@@ -17,6 +17,9 @@
           "vLLM",
           "Transformers"
         ],
+        "reference_sha256": {
+          "joint_schema_model.py": "21d05ebb8cbea26a26af65eca3d16cf4b69bf80a320e2d5b203e86f0d632a670"
+        },
         "model_src": {
           "huggingface": {
             "model_id": "Cloudflare/clef-omni",

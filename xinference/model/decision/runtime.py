@@ -24,6 +24,7 @@ import sys
 import threading
 import time
 from contextlib import ExitStack
+from functools import cache
 from pathlib import Path
 from secrets import token_urlsafe
 from types import ModuleType, SimpleNamespace
@@ -40,21 +41,30 @@ from .core import (
     decision_engine_error,
 )
 
-_CLEF_REFERENCE_SHA256 = {
-    "0e304cf7c6500e8bb59bef7e2afd2c6373f82596dfb3b57d1aa93c175e2dc3a3",  # Flash
-    "21d05ebb8cbea26a26af65eca3d16cf4b69bf80a320e2d5b203e86f0d632a670",  # Omni
-}
-_D3_FORMAT_SHA256 = {"3badfbc70561bb3f5b8ec16a11d2c455b96ddb32caace0a8a54ca102eae1f3fa"}
-_D3_RUNTIME_SHA256 = {
-    "adf7f7aa085674b5682e492d8b2e3cc4f11c67b0d153515c742e907e9b550917",
-    "2d90e93ac06b9ca4a84e0610ab9acfa2d6793ea4b40eec1b4a3da47577bdea37",  # 27B
-}
+
+@cache
+def _bundled_reference_hashes() -> frozenset[tuple[str, str]]:
+    # Custom registrations and downloaded catalogs must not authorize their own code.
+    from ..._model_catalog import load_model_catalog
+    from . import _BUNDLED_MODELS
+
+    return frozenset(
+        (filename, digest)
+        for family in load_model_catalog(_BUNDLED_MODELS)
+        for spec in family["model_specs"]
+        for filename, digest in spec.get("reference_sha256", {}).items()
+    )
 
 
-def _load_reference(path: Path, hashes: set[str], name: str) -> ModuleType:
+def _load_reference(path: Path, spec: DecisionSpec, name: str) -> ModuleType:
     """Execute only the verified bytes, without importing from the model directory."""
     source = path.read_bytes()
-    if hashlib.sha256(source).hexdigest() not in hashes:
+    digest = hashlib.sha256(source).hexdigest()
+    # Older registrations without per-model hashes can still use bundled implementations.
+    if (path.name, digest) not in _bundled_reference_hashes() or (
+        spec.reference_sha256 is not None
+        and spec.reference_sha256.get(path.name) != digest
+    ):
         raise ValueError(
             f"Expected a pinned Decision reference implementation for {path.name}."
         )
@@ -70,7 +80,7 @@ def _load_reference(path: Path, hashes: set[str], name: str) -> ModuleType:
     return module
 
 
-def _load_d3_reference(path: Path) -> ModuleType:
+def _load_d3_reference(path: Path, spec: DecisionSpec) -> ModuleType:
     # Keep relative imports private to this replica. The optional ROCm extension
     # otherwise imports additional Python files from the checkpoint directory.
     name = "_xinference_d3_" + token_urlsafe(12)
@@ -79,13 +89,9 @@ def _load_d3_reference(path: Path) -> ModuleType:
     package.__dict__["d3_fast"] = SimpleNamespace(install=lambda model: None)
     sys.modules[name] = package
     try:
-        fmt = _load_reference(
-            path / "d3_format.py", _D3_FORMAT_SHA256, name + ".d3_format"
-        )
+        fmt = _load_reference(path / "d3_format.py", spec, name + ".d3_format")
         sys.modules[fmt.__name__] = fmt
-        return _load_reference(
-            path / "d3_runtime.py", _D3_RUNTIME_SHA256, name + ".d3_runtime"
-        )
+        return _load_reference(path / "d3_runtime.py", spec, name + ".d3_runtime")
     finally:
         sys.modules.pop(name + ".d3_format", None)
         sys.modules.pop(name, None)
@@ -411,7 +417,7 @@ class TransformersDecisionModel(DecisionModel):
 
         module = _load_reference(
             self.model_path / "joint_schema_model.py",
-            _CLEF_REFERENCE_SHA256,
+            self.model_family,
             "_xinference_clef_" + token_urlsafe(12),
         )
 
@@ -441,7 +447,7 @@ class D3TransformersDecisionModel(DecisionModel):
 
     def load(self) -> None:
         self.check_runtime()
-        runtime = _load_d3_reference(self.model_path)
+        runtime = _load_d3_reference(self.model_path, self.model_family)
         self._model = runtime.D3.from_pretrained(
             self.model_path,
             device=self.device,

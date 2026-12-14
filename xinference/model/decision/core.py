@@ -42,6 +42,7 @@ class DecisionSpec(CacheableModelSpec, ModelInstanceInfoMixin):
     model_format: Literal["pytorch", "gguf", "mlx"]
     quantization: str
     transformers_backend: Literal["clef", "d3"] = "clef"
+    reference_sha256: Optional[Dict[str, str]] = None
     mlx_backend: Literal["mlx-vlm", "mlx-decision"] = "mlx-vlm"
     vllm_online_quantization: Optional[Literal["fp8_per_tensor"]] = None
     engines: List[str]

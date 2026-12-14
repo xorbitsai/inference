@@ -18,6 +18,10 @@
           "MLX",
           "Transformers"
         ],
+        "reference_sha256": {
+          "d3_format.py": "3badfbc70561bb3f5b8ec16a11d2c455b96ddb32caace0a8a54ca102eae1f3fa",
+          "d3_runtime.py": "adf7f7aa085674b5682e492d8b2e3cc4f11c67b0d153515c742e907e9b550917"
+        },
         "model_src": {
           "huggingface": {
             "model_id": "vllm-sr/d3-mini",
