@@ -9,7 +9,7 @@ import time
 from array import array
 from collections import OrderedDict, deque
 from dataclasses import dataclass, fields
-from typing import Any, AsyncIterator, Callable, Optional
+from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
 from ....core.exceptions import RequestQueueFullError
 
@@ -117,6 +117,7 @@ class PrefillAdmission:
         self._slow_until = 0.0
         self._last_progress = 0.0
         self._timer: Optional[asyncio.TimerHandle] = None
+        self._refresh_lock = asyncio.Lock()
         self.recent: OrderedDict[bytes, float] = OrderedDict()
         self.completed: deque[tuple[float, int]] = deque()
         self.last_ttft = {"short": 0.0, "long": 0.0}
@@ -217,13 +218,36 @@ class PrefillAdmission:
         for item in self.waiting.values():
             if item.ready.done() or not item.keys:
                 continue
-            cost = self._remaining(item.tokens, item.keys, now)
-            self.pending += cost - item.cost
-            item.cost = cost
-            if cost < self.policy.long_tokens:
-                # No capacity was claimed. The resumed caller takes the
-                # same path as a small input arriving with a warm prefix.
-                item.ready.set_result(None)
+            self._reprice(item, self._remaining(item.tokens, item.keys, now))
+
+    def _reprice(self, item: _Waiter, cost: int) -> None:
+        self.pending += cost - item.cost
+        item.cost = cost
+        if cost < self.policy.long_tokens:
+            # No capacity was claimed. The resumed caller takes the
+            # same path as a small input arriving with a warm prefix.
+            item.ready.set_result(None)
+
+    async def _refresh_resident(
+        self, item: _Waiter, probe: Callable[[], Awaitable[int]]
+    ) -> None:
+        # Xavier can publish or evict a prefix without local engine progress.
+        # Serialize refresh RPCs per replica and back off for long waits.
+        delay = min(0.1, self.policy.timeout_ms / 2000)
+        while not item.ready.done():
+            await asyncio.sleep(delay)
+            delay = min(1.0, delay * 2)
+            async with self._refresh_lock:
+                if item.ready.done():
+                    return
+                resident = await probe()
+            # A grant or abort during the RPC owns the original charge.
+            if item.ready.done():
+                return
+            cost = uncached_input_tokens(item.tokens, resident)
+            if cost != item.cost:
+                self._reprice(item, cost)
+                self._wake()
 
     def _forget(self, scope: bytes) -> None:
         if scope not in self._running and not any(
@@ -295,6 +319,7 @@ class PrefillAdmission:
         scope: bytes,
         tokens: int,
         keys: list[bytes],
+        resident_probe: Optional[Callable[[], Awaitable[int]]],
     ) -> int:
         if request_id in self.waiting:
             raise ValueError("Duplicate queued request ID")
@@ -310,6 +335,11 @@ class PrefillAdmission:
         waiter = _Waiter(now, cost, scope, future, tokens, keys)
         self.waiting[request_id] = waiter
         self._wake()
+        refresh = None
+        if resident_probe is not None and not future.done():
+            refresh = asyncio.create_task(
+                self._refresh_resident(waiter, resident_probe)
+            )
         try:
             await asyncio.wait_for(
                 asyncio.shield(future), self.policy.timeout_ms / 1000
@@ -339,6 +369,9 @@ class PrefillAdmission:
             if waiter.cost < self.policy.long_tokens:
                 self._forget(scope)
             return waiter.cost
+        finally:
+            if refresh is not None:
+                refresh.cancel()
 
     def abort(self, request_id: str) -> bool:
         queued = self.waiting.pop(request_id, None)
@@ -374,6 +407,7 @@ class PrefillAdmission:
         generate: Callable[[], AsyncIterator[Any]],
         resident: int = 0,
         scope: bytes = b"",
+        resident_probe: Optional[Callable[[], Awaitable[int]]] = None,
     ) -> AsyncIterator[Any]:
         started = time.monotonic()
         # Tracker hits and estimated prefix matches overlap. Never
@@ -406,7 +440,7 @@ class PrefillAdmission:
         try:
             if heavy:
                 cost = await self._acquire(
-                    request_id, started, cost, scope, tokens, keys
+                    request_id, started, cost, scope, tokens, keys, resident_probe
                 )
                 heavy = held = cost >= self.policy.long_tokens
                 if not heavy:

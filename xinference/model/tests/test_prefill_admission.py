@@ -333,6 +333,51 @@ async def test_queued_work_repriced_when_another_request_populates_cache(cancel)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["abort", "timeout", "grant"])
+async def test_xavier_refresh_cannot_outlive_waiter(outcome):
+    gate = PrefillAdmission(PrefillPolicy(max_long=1, timeout_ms=800))
+    probing = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def hold():
+        yield output(())
+
+    async def refresh():
+        if gate.pending == 80000:
+            return 10000  # Still long. Adjust pending without borrowing capacity.
+        probing.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            return 39000  # A late result cannot change the grant or an aborted waiter.
+        finally:
+            stopped.set()
+
+    first = gate.submit("first", 40000, [], hold)
+    await anext(first)
+    queued = gate.submit("next", 40000, [], hold, resident_probe=refresh)
+    task = asyncio.create_task(anext(queued))
+    await asyncio.wait_for(probing.wait(), 2)
+    assert gate.active_tokens == 40000 and gate.pending == 70000
+    if outcome == "grant":
+        await first.aclose()
+        await task
+        assert gate.active_tokens == gate.pending == 30000
+    elif outcome == "abort":
+        assert gate.abort("next")
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        with pytest.raises(RequestQueueFullError, match="timed out"):
+            await task
+    await asyncio.wait_for(stopped.wait(), 1)
+    await first.aclose()
+    await queued.aclose()
+    assert not gate.waiting and not gate._service and not gate._running
+    assert gate.pending == gate.active == gate.active_tokens == gate.short_pending == 0
+
+
+@pytest.mark.asyncio
 async def test_prefix_is_scoped_and_requires_exact_history():
     gate = PrefillAdmission(PrefillPolicy(max_long=1, prefix_ttl_seconds=10))
     ids = [5] * 40000
@@ -401,7 +446,7 @@ async def test_prefill_load_routing_and_mixed_worker_fallback(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("source", ["ids", "text", "native"])
+@pytest.mark.parametrize("source", ["ids", "text", "native", "xavier"])
 async def test_vllm_defers_submission_and_preserves_usage(monkeypatch, stream, source):
     import sys
 
@@ -451,15 +496,27 @@ async def test_vllm_defers_submission_and_preserves_usage(monkeypatch, stream, s
             input_ids=[1] * len(text)
         )
     model._prefill = PrefillAdmission(PrefillPolicy(max_long=1, long_tokens=3))
+    if source == "xavier":
+        model._xavier_config = {
+            "block_tracker_uid": "b",
+            "block_tracker_address": "host",
+            "rank": 2,
+        }
+        match = AsyncMock(return_value={1: 9})
+        monkeypatch.setattr(
+            core.xo,
+            "actor_ref",
+            AsyncMock(return_value=SimpleNamespace(match_routing_prefixes=match)),
+        )
 
     async def run(name, length):
         config = {"stream": stream, "max_tokens": 8, "n": 1}
-        if source == "ids":
+        if source in ("ids", "xavier"):
             config["cache_salt"] = "scope-" + name
         result = await model.async_generate(
             (
                 "x" * length
-                if name == "second" and source != "ids"
+                if name == "second" and source not in ("ids", "xavier")
                 else {"prompt_token_ids": [1] * length}
             ),
             config,
@@ -481,7 +538,7 @@ async def test_vllm_defers_submission_and_preserves_usage(monkeypatch, stream, s
             await asyncio.sleep(0.001)
 
     await asyncio.wait_for(enqueued(), 2)
-    if source == "ids":
+    if source in ("ids", "xavier"):
         running = next(iter(model._prefill._running))
         waiting = model._prefill.waiting["second"].scope
         assert running and waiting and running != waiting
@@ -489,6 +546,15 @@ async def test_vllm_defers_submission_and_preserves_usage(monkeypatch, stream, s
     await run("short", 2)
     assert submitted == ["first", "short"]
     assert model.prefill_metrics()["waiting_long_prefills"] == 1
+    if source == "xavier":
+        # Only an offer on our own rank can bypass the unrelated holder.
+        match.return_value = {2: 9}
+        await asyncio.wait_for(second, 2)
+        match.assert_awaited_with([1] * 10, "scope-second")
+        assert not first.done()
+        assert model._prefill.active == 1
+        assert model._prefill.active_tokens == model._prefill.pending == 10
+        assert not model._prefill.waiting and not model._prefill.short_pending
     blocked.set()
     await asyncio.gather(first, second)
     assert submitted == ["first", "short", "second"]
@@ -525,6 +591,39 @@ async def test_xavier_rank_salt_and_missing_signal(monkeypatch):
     await anext(it)
     assert not gate.active and gate.pending == 1000
     await it.aclose()
+
+
+@pytest.mark.asyncio
+async def test_cancelling_xavier_refresh_cancels_tracker_rpc(monkeypatch):
+    from ..llm.vllm import core
+
+    model = object.__new__(core.VLLMModel)
+    model._xavier_config = {
+        "block_tracker_uid": "b",
+        "block_tracker_address": "host",
+        "rank": 2,
+    }
+    started = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def match(ids, salt):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr(
+        core.xo,
+        "actor_ref",
+        AsyncMock(return_value=SimpleNamespace(match_routing_prefixes=match)),
+    )
+    task = asyncio.create_task(model._resident_prefill_tokens([7], "scope"))
+    await asyncio.wait_for(started.wait(), 1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.wait_for(stopped.wait(), 1)
 
 
 def test_adaptive_chunks_only_with_native_support():

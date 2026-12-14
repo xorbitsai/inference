@@ -1396,6 +1396,9 @@ class VLLMModel(WeightCachedModel, LLM):
         # used to call async
         self._loop = None
         self._init_weight_cache(model_config or {})
+        if raw_policy is not None:
+            # Replacement generations reconstruct the wrapper from this snapshot.
+            self._reload_config["prefill_admission"] = copy.deepcopy(raw_policy)
         if getattr(
             self, "_weight_cache_option", False
         ) is None and model_family.has_architecture(MINICPM5_MOE_ARCHITECTURE):
@@ -2275,8 +2278,16 @@ class VLLMModel(WeightCachedModel, LLM):
             cached = await tracker.match_routing_prefixes(ids, salt)
             return cached.get(config["rank"], 0)
 
+        task = asyncio.create_task(probe())
         try:
-            return await xo.wait_for(probe(), 0.1)
+            return await xo.wait_for(task, 0.1)
+        except asyncio.CancelledError:
+            # xo.wait_for forwards timeouts, but not cancellation of a waiter.
+            task.cancel()
+            task.add_done_callback(
+                lambda done: None if done.cancelled() else done.exception()
+            )
+            raise
         except Exception:
             logger.debug("Xavier prefill estimate unavailable", exc_info=True)
             return 0
@@ -2686,6 +2697,8 @@ class VLLMModel(WeightCachedModel, LLM):
     ) -> VLLMModelConfig:
         if model_config is None:
             model_config = VLLMModelConfig()
+        # Reload validation also sanitizes a copy of the wrapper snapshot.
+        model_config.pop("prefill_admission", None)
 
         architectures = getattr(self.model_family, "architectures", []) or []
         if QWEN4_MOE_ARCHITECTURE in architectures:
@@ -3681,6 +3694,7 @@ class VLLMModel(WeightCachedModel, LLM):
                     logger.debug("Prefill token estimate unavailable", exc_info=True)
             keys = []
             resident = 0
+            resident_probe = None
             count = len(ids) if ids is not None else estimate
             if (
                 ids
@@ -3692,7 +3706,10 @@ class VLLMModel(WeightCachedModel, LLM):
                 if (getattr(self, "_xavier_config", None) or {}).get(
                     "block_tracker_uid"
                 ):
-                    resident = await self._resident_prefill_tokens(ids, cache_salt)
+                    resident_probe = partial(
+                        self._resident_prefill_tokens, ids, cache_salt
+                    )
+                    resident = await resident_probe()
                 elif (
                     admission.policy.prefix_ttl_seconds
                     and cache_salt
@@ -3714,6 +3731,7 @@ class VLLMModel(WeightCachedModel, LLM):
                 keys,
                 submit,
                 resident,
+                resident_probe=resident_probe,
                 scope=(
                     hashlib.blake2b(cache_salt.encode(), digest_size=16).digest()
                     if cache_salt and count >= admission.policy.long_tokens

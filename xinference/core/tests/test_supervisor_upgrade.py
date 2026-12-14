@@ -590,6 +590,59 @@ async def test_image_versions_keep_controlnet_with_model_specific_id(name: str) 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "engine,policy,enabled",
+    [
+        ("vLLM", None, True),
+        ("vllm", {"max_long": 1}, True),
+        ("vLLM", False, False),
+        ("vLLM", "false", False),
+        ("SGLang", None, False),
+    ],
+)
+async def test_prefill_routing_survives_worker_replay_and_handoff(
+    supervisor_snapshot, engine, policy, enabled
+):
+    from ..worker import WorkerActor
+
+    source, worker = supervisor_snapshot
+    owner = WorkerActor.__new__(WorkerActor)
+    owner._model_uid_to_model_spec = {"model-rep0": {}, "model-rep1": {}}
+    owner._model_uid_to_launch_args = {
+        uid: {"model_engine": engine, "prefill_admission": policy}
+        for uid in owner._model_uid_to_model_spec
+    }
+    worker.list_models.return_value = owner._model_uid_to_model_spec
+    states = owner._get_running_replica_states()
+    source._rebuild_worker_replica_state(worker, states)
+    assert source._model_uid_to_replica_info["model"].prefill_routing is enabled
+    snapshot = source.get_supervisor_snapshot()
+    target = SupervisorActor(service_address="public:9999", standby=True)
+    try:
+        await target.restore_supervisor(snapshot)
+        info = target._model_uid_to_replica_info["model"]
+        assert info.active_replica_ids == [0, 1]
+        assert info.prefill_routing is enabled
+        models = {
+            uid: SimpleNamespace(
+                get_chat_prefill_load=AsyncMock(
+                    return_value=(0, {"pending_prefill_tokens": pending}, None)
+                ),
+                reserve_chat_request=AsyncMock(return_value=True),
+            )
+            for uid, pending in (("model-rep0", 40000), ("model-rep1", 0))
+        }
+        worker.get_model.side_effect = lambda model_uid: models[model_uid]
+        selected, reserved = await target.get_chat_model(
+            "model", None, "cold", {"prefix_hint": "group", "messages": []}
+        )
+        assert selected is models["model-rep1" if enabled else "model-rep0"]
+        assert reserved is enabled
+    finally:
+        await target.__pre_destroy__()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("legacy", [False, True])
 async def test_restore_preserves_history_or_defaults_missing_v1_route(
     supervisor_snapshot, legacy
@@ -599,9 +652,11 @@ async def test_restore_preserves_history_or_defaults_missing_v1_route(
     snapshot = source.get_supervisor_snapshot()
     if legacy:
         del snapshot["routes"]["_xavier_history_mapping"]
+        snapshot.pop("prefill_routing", None)
     target = SupervisorActor(service_address="public:9999", standby=True)
     try:
         await target.restore_supervisor(snapshot)
+        assert not target._model_uid_to_replica_info["model"].prefill_routing
         assert target._xavier_history_mapping == (
             {} if legacy else source._xavier_history_mapping
         )

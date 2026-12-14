@@ -128,6 +128,7 @@ from .utils import (
     normalize_n_worker,
     parse_model_version,
     parse_replica_model_uid,
+    prefill_routing_enabled,
     validate_cpu_only_placement,
 )
 from .virtual_env_manager import VirtualEnvConflictError
@@ -1233,6 +1234,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             replica_groups[model_uid][replica_idx] = {
                 "n_worker": n_worker,
                 "shard": shard,
+                "prefill_routing": replica_state.get("prefill_routing") is True,
             }
 
             existing_worker_refs = self._replica_model_uid_to_worker.get(
@@ -1291,6 +1293,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 replica_info.active_replica_ids = sorted(
                     set(replica_info.active_replica_ids) | set(replica_indexes)
                 )
+            # A legacy worker omitting this field cannot disable a known route.
+            if any(state["prefill_routing"] for state in replica_metadata.values()):
+                replica_info.prefill_routing = True
             self._refresh_replica_scheduler(replica_info)
 
             for replica_idx in replica_indexes:
@@ -5743,9 +5748,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         SupervisorActor._check_manual_drain_released(self, model_uid)
         # Set replica info first for exception handler to terminate model.
         replica_info = self._build_replica_info(replica)
-        replica_info.prefill_routing = (
-            model_engine or ""
-        ).lower() == "vllm" and kwargs.get("prefill_admission") is not False
+        replica_info.prefill_routing = prefill_routing_enabled(
+            model_engine, kwargs.get("prefill_admission")
+        )
         self._model_uid_to_replica_info[model_uid] = replica_info
         try:
             service_address = await SupervisorActor._resolve_model_service_address(
@@ -5994,9 +5999,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
         # Set replica info first for exception handler to terminate model.
         info = self._build_replica_info(replica)
-        info.prefill_routing = (model_engine or "").lower() == "vllm" and kwargs.get(
-            "prefill_admission"
-        ) is not False
+        info.prefill_routing = prefill_routing_enabled(
+            model_engine, kwargs.get("prefill_admission")
+        )
         self._model_uid_to_replica_info[model_uid] = info
         # Redeploy clears any stale unexpected-termination markers for this uid.
         self._clear_unexpected_down_replicas(model_uid)
