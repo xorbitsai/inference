@@ -51,6 +51,7 @@
             "transformers_backend": {
               "enum": [
                 "clef",
+                "clef-flash",
                 "d3"
               ]
             },

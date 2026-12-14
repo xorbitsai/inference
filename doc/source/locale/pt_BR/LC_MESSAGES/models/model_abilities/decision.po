@@ -51,8 +51,8 @@ msgstr "SGLang 0.5.23 ou posterior no Linux com uma GPU"
 msgid "BF16 weights"
 msgstr "Pesos BF16"
 
-msgid "Transformers 5.10.2 and PyTorch 2.11 or newer"
-msgstr "Transformers 5.10.2 e PyTorch 2.11 ou posteriores"
+msgid "Transformers 5.17.0 and PyTorch 2.11 or newer"
+msgstr "Transformers 5.17.0 e PyTorch 2.11 ou posteriores"
 
 msgid "xllamacpp 2026.11.12815 or newer"
 msgstr "xllamacpp 2026.11.12815 ou posterior"
@@ -146,6 +146,10 @@ msgstr ""
 msgid "D3 on Apple Silicon uses ``mlx-decision`` 1.4.0 or newer and Python 3.12 or newer. Select MLX with ``pytorch`` and ``none`` to load the original BF16 checkpoint. Xinference installs ``mlx-decision`` in the model's virtual environment when it is enabled."
 msgstr "No Apple Silicon, o D3 usa ``mlx-decision`` 1.4.0 ou mais recente e Python 3.12 ou mais recente. Selecione MLX com o formato ``pytorch`` e a quantização ``none`` para carregar o checkpoint BF16 original. Quando o ambiente virtual do modelo está habilitado, o Xinference instala ``mlx-decision`` nele."
 
-#: ../../source/models/model_abilities/decision.rst:122
-msgid "A replica processes one decision request at a time. Replica policy extensions can inspect engine load and move waiting requests to an idle replica."
-msgstr "Cada réplica processa uma solicitação de decisão por vez. Extensões de política de réplicas podem consultar a carga do mecanismo e mover solicitações em espera para uma réplica ociosa."
+#: ../../source/models/model_abilities/decision.rst:125
+msgid "Transformers dynamically batches text requests for D3 and Clef Flash. Set ``batch_size`` to limit requests per batch and ``batch_interval`` to control the wait for the next request in seconds. Set ``batch_size=1`` to disable cross-request batching. Image requests run individually."
+msgstr "O Transformers agrupa dinamicamente as solicitações de texto do D3 e do Clef Flash. Use ``batch_size`` para limitar as solicitações por lote e ``batch_interval`` para definir o tempo de espera pela próxima solicitação em segundos. Defina ``batch_size=1`` para desativar o agrupamento de solicitações. Solicitações com imagens são processadas individualmente."
+
+#: ../../source/models/model_abilities/decision.rst:127
+msgid "Xinference forwards concurrent requests to vLLM and SGLang for native scheduling. MLX, llama.cpp and Clef Omni on Transformers process one request per replica at a time. Replica policy extensions can inspect engine load and move waiting requests to an idle replica."
+msgstr "O Xinference encaminha solicitações simultâneas ao vLLM e ao SGLang para que cada mecanismo faça o agendamento. MLX, llama.cpp e Clef Omni com Transformers processam uma solicitação por vez em cada réplica. Extensões de política de réplicas podem consultar a carga do mecanismo e mover solicitações em espera para uma réplica ociosa."

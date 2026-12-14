@@ -49,8 +49,8 @@ msgstr "Linux에서 GPU 한 개와 SGLang 0.5.23 이상"
 msgid "BF16 weights"
 msgstr "BF16 가중치"
 
-msgid "Transformers 5.10.2 and PyTorch 2.11 or newer"
-msgstr "Transformers 5.10.2 및 PyTorch 2.11 이상"
+msgid "Transformers 5.17.0 and PyTorch 2.11 or newer"
+msgstr "Transformers 5.17.0 및 PyTorch 2.11 이상"
 
 msgid "xllamacpp 2026.11.12815 or newer"
 msgstr "xllamacpp 2026.11.12815 이상"
@@ -139,6 +139,10 @@ msgstr ""
 msgid "D3 on Apple Silicon uses ``mlx-decision`` 1.4.0 or newer and Python 3.12 or newer. Select MLX with ``pytorch`` and ``none`` to load the original BF16 checkpoint. Xinference installs ``mlx-decision`` in the model's virtual environment when it is enabled."
 msgstr "Apple Silicon에서 D3를 사용하려면 ``mlx-decision`` 1.4.0 이상과 Python 3.12 이상이 필요합니다. 원본 BF16 체크포인트를 로드하려면 MLX를 선택하고 형식에 ``pytorch``, 양자화에 ``none`` 값을 지정합니다. 모델 가상 환경이 활성화되어 있으면 Xinference가 해당 환경에 ``mlx-decision`` 패키지를 설치합니다."
 
-#: ../../source/models/model_abilities/decision.rst:122
-msgid "A replica processes one decision request at a time. Replica policy extensions can inspect engine load and move waiting requests to an idle replica."
-msgstr "각 복제본은 한 번에 하나의 의사 결정 요청을 처리합니다. 복제본 정책 확장은 엔진 부하를 확인하고 대기 중인 요청을 유휴 복제본으로 옮길 수 있습니다."
+#: ../../source/models/model_abilities/decision.rst:125
+msgid "Transformers dynamically batches text requests for D3 and Clef Flash. Set ``batch_size`` to limit requests per batch and ``batch_interval`` to control the wait for the next request in seconds. Set ``batch_size=1`` to disable cross-request batching. Image requests run individually."
+msgstr "Transformers는 D3와 Clef Flash의 텍스트 요청을 동적으로 묶어 처리합니다. ``batch_size`` 로 배치당 최대 요청 수를, ``batch_interval`` 로 다음 요청을 기다리는 시간(초)을 설정합니다. ``batch_size=1`` 로 설정하면 여러 요청을 묶지 않습니다. 이미지 요청은 개별 처리합니다."
+
+#: ../../source/models/model_abilities/decision.rst:127
+msgid "Xinference forwards concurrent requests to vLLM and SGLang for native scheduling. MLX, llama.cpp and Clef Omni on Transformers process one request per replica at a time. Replica policy extensions can inspect engine load and move waiting requests to an idle replica."
+msgstr "Xinference는 동시 요청을 vLLM과 SGLang에 전달하여 각 엔진이 일정을 관리하도록 합니다. MLX, llama.cpp 및 Transformers의 Clef Omni는 복제본당 한 번에 하나의 요청을 처리합니다. 복제본 정책 확장은 엔진 부하를 확인하고 대기 중인 요청을 유휴 복제본으로 옮길 수 있습니다."

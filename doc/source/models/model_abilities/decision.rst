@@ -73,7 +73,7 @@ Clef Flash supports the following engines. Xinference can install their dependen
      - SGLang 0.5.23 or newer on Linux with one GPU
    * - Transformers
      - BF16 weights
-     - Transformers 5.10.2 and PyTorch 2.11 or newer
+     - Transformers 5.17.0 and PyTorch 2.11 or newer
    * - llama.cpp
      - Q4_K_M GGUF
      - xllamacpp 2026.11.12815 or newer
@@ -122,6 +122,8 @@ Ask a decision question
 
 For the Python client, use ``client.get_model("d3-edge").decide(state, questions)``. The API returns an ``answers`` object keyed by question name and includes token usage. Each engine's confidence values reflect its decision implementation.
 
-A replica processes one decision request at a time. Replica policy extensions can inspect engine load and move waiting requests to an idle replica.
+Transformers dynamically batches text requests for D3 and Clef Flash. Set ``batch_size`` to limit requests per batch and ``batch_interval`` to control the wait for the next request in seconds. Set ``batch_size=1`` to disable cross-request batching. Image requests run individually.
+
+Xinference forwards concurrent requests to vLLM and SGLang for native scheduling. MLX, llama.cpp and Clef Omni on Transformers process one request per replica at a time. Replica policy extensions can inspect engine load and move waiting requests to an idle replica.
 
 A running vLLM language model that advertises the ``decision`` ability can also answer text-only questions through ``/v1/systemone``. Use the running model's UID in the request.

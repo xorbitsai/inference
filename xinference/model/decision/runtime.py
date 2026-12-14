@@ -18,6 +18,7 @@ import base64
 import hashlib
 import io
 import json
+import math
 import socket
 import subprocess
 import sys
@@ -31,9 +32,11 @@ from types import ModuleType, SimpleNamespace
 from typing import Any, Dict, Optional
 
 import httpx
+from xoscar import extensible
 
 from ...core.exceptions import InvalidModelRequestError
 from ...core.replica_load import EngineLoad
+from ..batch import BatchMixin
 from .core import (
     DecisionSpec,
     _validate_max_model_len,
@@ -134,6 +137,8 @@ class HTTPDecisionModel(DecisionModel):
     """Manage the upstream serving engine inside a normal Xinference replica."""
 
     replica_autoscaling = "native"
+    # Forward concurrent requests to the engine's own scheduler.
+    allow_batch = True
 
     def __init__(self, *args, mem_fraction_static: float = 0.88, **kwargs):
         super().__init__(*args, **kwargs)
@@ -426,7 +431,7 @@ class TransformersDecisionModel(DecisionModel):
         self._model, self._processor = module.load_release_model(
             self.model_path, device=device, dtype=dtype
         )
-        self._predict = module.systemone
+        self._reference = module
         self._lock = threading.Lock()
 
     def decide(self, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -435,15 +440,82 @@ class TransformersDecisionModel(DecisionModel):
             if images:
                 payload = {**payload, "images": images}
             try:
-                return self._predict(
+                return self._reference.systemone(
                     self._model, self._processor, payload, max_length=self.max_model_len
                 )
             except ValueError as exc:
                 raise InvalidModelRequestError(str(exc)) from exc
 
 
-class D3TransformersDecisionModel(DecisionModel):
-    replica_autoscaling = "serialized"
+class _BatchedDecisionModel(DecisionModel, BatchMixin):
+    wait_for_batch_on_cancel = True
+
+    def __init__(
+        self,
+        *args,
+        batch_size: Optional[int] = None,
+        batch_interval: Optional[float] = None,
+        **kwargs,
+    ):
+        super().__init__(*args, **kwargs)
+        BatchMixin.__init__(self, self.async_decide)  # type: ignore
+        if isinstance(batch_size, (float, bool)):
+            raise ValueError("Decision batch_size must be a positive integer.")
+        if batch_size is not None:
+            self.batch_size = int(batch_size)
+        if batch_interval is not None:
+            self.batch_interval = float(batch_interval)
+        if self.batch_size < 1:
+            raise ValueError("Decision batch_size must be a positive integer.")
+        if not math.isfinite(self.batch_interval) or self.batch_interval < 0:
+            raise ValueError("Decision batch_interval must be finite and nonnegative.")
+
+    def _get_batch_size(self, payload):
+        # Reserve an entire batch for media so the native image path stays isolated.
+        return self.batch_size if payload.get("images") else 1
+
+    @extensible
+    async def async_decide(self, payload):
+        return await asyncio.to_thread(self.decide, payload)
+
+    @async_decide.batch  # type: ignore
+    async def async_decide(self, args_list, kwargs_list):
+        payloads = [
+            args[0] if args else kwargs["payload"]
+            for args, kwargs in zip(args_list, kwargs_list)
+        ]
+        return await asyncio.to_thread(self._decide_batch, payloads)
+
+    def _decide_batch(self, payloads):
+        raise NotImplementedError
+
+
+class ClefFlashTransformersDecisionModel(
+    _BatchedDecisionModel, TransformersDecisionModel
+):
+    replica_autoscaling = "batch"
+
+    def _decide_batch(self, payloads):
+        from .batch import clef_text_batch
+
+        with self._lock:
+            return clef_text_batch(
+                self._reference,
+                self._model,
+                self._processor,
+                payloads,
+                self.max_model_len,
+            )
+
+
+class D3TransformersDecisionModel(_BatchedDecisionModel):
+    replica_autoscaling = "batch"
+
+    def _decide_batch(self, payloads):
+        from .batch import d3_text_batch
+
+        with self._lock:
+            return d3_text_batch(self._model, payloads, self.max_model_len)
 
     def load(self) -> None:
         self.check_runtime()

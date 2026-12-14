@@ -582,7 +582,10 @@ def test_cpu_decision_engines(monkeypatch, name):
     assert [entry["quantizations"] for entry in engines["Transformers"]] == [["none"]]
     spec = core.match_decision_spec(name, model_format="pytorch")
     assert spec.model_engine == "Transformers"
-    assert spec.transformers_backend == ("d3" if name.startswith("d3") else "clef")
+    assert spec.transformers_backend == {
+        "clef-omni": "clef",
+        "clef-flash": "clef-flash",
+    }.get(name, "d3")
     expected = (
         {"d3_format.py", "d3_runtime.py"}
         if name.startswith("d3")
@@ -841,7 +844,9 @@ async def test_decision_admission_queues_moves_and_drains_all_engines(
 
     monkeypatch.setattr("xinference.core.model.actor_call", local_actor_call)
     admission = {
-        "concurrency_per_replica": 8,
+        "concurrency_per_replica": (
+            1 if engine in {"vLLM", "SGLang", "Transformers"} else 8
+        ),
         "queue_capacity": 1,
         "queue_timeout_ms": 2000,
     }
@@ -910,7 +915,9 @@ async def test_decision_admission_queues_moves_and_drains_all_engines(
         assert await donor.abort_request("r1", block_duration=0) == "DONE"
         await asyncio.sleep(0)
         assert not await donor.begin_replica_drain(0)
-        assert await donor.get_replica_load() == ReplicaLoad(0, 0, 0, engine_running=1)
+        assert await donor.get_replica_load() == ReplicaLoad(
+            0, 0, 0, engine_running=0 if engine == "Transformers" else 1
+        )
     finally:
         finish.set()
         await asyncio.gather(

@@ -48,8 +48,8 @@ msgstr "Linux 单 GPU，SGLang 0.5.23 或更新版本"
 msgid "BF16 weights"
 msgstr "BF16 权重"
 
-msgid "Transformers 5.10.2 and PyTorch 2.11 or newer"
-msgstr "Transformers 5.10.2 和 PyTorch 2.11 或更新版本"
+msgid "Transformers 5.17.0 and PyTorch 2.11 or newer"
+msgstr "Transformers 5.17.0 和 PyTorch 2.11 或更新版本"
 
 msgid "xllamacpp 2026.11.12815 or newer"
 msgstr "xllamacpp 2026.11.12815 或更新版本"
@@ -136,6 +136,10 @@ msgstr ""
 msgid "D3 on Apple Silicon uses ``mlx-decision`` 1.4.0 or newer and Python 3.12 or newer. Select MLX with ``pytorch`` and ``none`` to load the original BF16 checkpoint. Xinference installs ``mlx-decision`` in the model's virtual environment when it is enabled."
 msgstr "D3 在 Apple Silicon 上需要 ``mlx-decision`` 1.4.0 或更高版本和 Python 3.12 或更高版本。选择 MLX 引擎、``pytorch`` 格式和 ``none`` 量化即可加载原始 BF16 权重。启用模型虚拟环境时，Xinference 会在其中安装 ``mlx-decision``。"
 
-#: ../../source/models/model_abilities/decision.rst:122
-msgid "A replica processes one decision request at a time. Replica policy extensions can inspect engine load and move waiting requests to an idle replica."
-msgstr "每个副本一次处理一个决策请求。副本策略扩展可以查看引擎负载，并将等待中的请求迁移到空闲副本。"
+#: ../../source/models/model_abilities/decision.rst:125
+msgid "Transformers dynamically batches text requests for D3 and Clef Flash. Set ``batch_size`` to limit requests per batch and ``batch_interval`` to control the wait for the next request in seconds. Set ``batch_size=1`` to disable cross-request batching. Image requests run individually."
+msgstr "Transformers 为 D3 和 Clef Flash 动态合并文本请求。``batch_size`` 限制每批的请求数，``batch_interval`` 控制等待下一条请求的时间（秒）。设置 ``batch_size=1`` 可关闭跨请求合批。图片请求单独处理。"
+
+#: ../../source/models/model_abilities/decision.rst:127
+msgid "Xinference forwards concurrent requests to vLLM and SGLang for native scheduling. MLX, llama.cpp and Clef Omni on Transformers process one request per replica at a time. Replica policy extensions can inspect engine load and move waiting requests to an idle replica."
+msgstr "Xinference 将并发请求转发给 vLLM 和 SGLang，由引擎自行调度。MLX、llama.cpp 和使用 Transformers 的 Clef Omni 每个副本一次处理一个请求。副本策略扩展可以查看引擎负载，并将等待中的请求迁移到空闲副本。"

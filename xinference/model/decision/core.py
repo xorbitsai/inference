@@ -41,7 +41,7 @@ _ENGINE_REQUIREMENTS = {
 class DecisionSpec(CacheableModelSpec, ModelInstanceInfoMixin):
     model_format: Literal["pytorch", "gguf", "mlx"]
     quantization: str
-    transformers_backend: Literal["clef", "d3"] = "clef"
+    transformers_backend: Literal["clef", "clef-flash", "d3"] = "clef"
     reference_sha256: Optional[Dict[str, str]] = None
     mlx_backend: Literal["mlx-vlm", "mlx-decision"] = "mlx-vlm"
     vllm_online_quantization: Optional[Literal["fp8_per_tensor"]] = None
@@ -269,6 +269,7 @@ def get_decision_engines(
 
 def _decision_adapter(engine: str, spec: DecisionSpec) -> type:
     from .runtime import (
+        ClefFlashTransformersDecisionModel,
         D3TransformersDecisionModel,
         GGUFDecisionModel,
         HTTPDecisionModel,
@@ -281,11 +282,11 @@ def _decision_adapter(engine: str, spec: DecisionSpec) -> type:
         "vLLM": HTTPDecisionModel,
         "SGLang": HTTPDecisionModel,
         "llama.cpp": GGUFDecisionModel,
-        "Transformers": (
-            D3TransformersDecisionModel
-            if spec.transformers_backend == "d3"
-            else TransformersDecisionModel
-        ),
+        "Transformers": {
+            "clef": TransformersDecisionModel,
+            "clef-flash": ClefFlashTransformersDecisionModel,
+            "d3": D3TransformersDecisionModel,
+        }[spec.transformers_backend],
         "MLX": (
             MLXDecisionLibraryModel
             if spec.mlx_backend == "mlx-decision"

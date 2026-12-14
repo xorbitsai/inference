@@ -41,6 +41,7 @@ def _get_batch_queue_budget() -> Optional[float]:
 
 class BatchMixin:
     allow_batch = True
+    wait_for_batch_on_cancel = False
     batch_size = XINFERENCE_BATCH_SIZE
     batch_interval = XINFERENCE_BATCH_INTERVAL
 
@@ -54,6 +55,7 @@ class BatchMixin:
 
         self._process_batch_task = None
         self._pending_batch_futures: set[asyncio.Future] = set()
+        self._active_batch_futures: tuple[asyncio.Future, ...] = ()
 
         if "batch_size" in kwargs:
             self.batch_size = int(kwargs.pop("batch_size") or XINFERENCE_BATCH_SIZE)
@@ -231,6 +233,7 @@ class BatchMixin:
             if not active:
                 continue
             active_delays, active_futures = zip(*active)
+            self._active_batch_futures = active_futures
 
             logger.debug("Calling batch %s with %d size", self._func_name, size)
             try:
@@ -270,6 +273,8 @@ class BatchMixin:
                         future.set_exception(result.error)
                     else:
                         future.set_result(result)
+            finally:
+                self._active_batch_futures = ()
 
     def _wrap_method(self):
 
@@ -288,12 +293,19 @@ class BatchMixin:
             self._pending_batch_futures.add(fut)
             fut.add_done_callback(self._pending_batch_futures.discard)
             self._ensure_process_batch_running()
-            if not isinstance(queue, ReplicaRequestQueue):
+            if (
+                not isinstance(queue, ReplicaRequestQueue)
+                and not self.wait_for_batch_on_cancel
+            ):
                 return await fut
             try:
                 return await asyncio.shield(fut)
             except asyncio.CancelledError:
-                if queue.discard(fut):
+                if isinstance(queue, ReplicaRequestQueue):
+                    queued = queue.discard(fut)
+                else:
+                    queued = fut not in self._active_batch_futures
+                if queued and not fut.done():
                     fut.cancel()
                 else:
                     # A batch already owns the request. Let native work finish.
