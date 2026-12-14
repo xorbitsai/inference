@@ -114,10 +114,18 @@ class XavierCacheActor(xo.StatelessActor):
             if due:
                 for key in due:
                     del self._warmup_due[key]
-                # Preserve the original all-waiters refresh for untimed clients.
-                await self._warm_waiting_prefix(
-                    due if registry.wait_deadlines else None
-                )
+                timed = due & registry.wait_deadlines.keys()
+                if timed:
+                    await self._warm_waiting_prefix(timed)
+                # An evicted timer must not trigger an unguarded refresh.
+                untimed = due - timed - self._warmup_due.keys()
+                if untimed:
+                    phases = registry.get(untimed)
+                    if any(
+                        phase == "waiting" and key in self._sessions.prefixes
+                        for key, phase in phases.items()
+                    ):
+                        await self._warm_waiting_prefix(None)
                 continue
             self._warmup_changed.clear()
             try:
@@ -143,7 +151,14 @@ class XavierCacheActor(xo.StatelessActor):
         store = self._store
         if not isinstance(store, LMCacheSnapshotBackend):
             return
-        if session_ids is not None and not store.can_warm_prefix():
+        timed = session_ids is not None
+        if session_ids is None:
+            # Preserve the all-waiters refresh only among untimed sessions.
+            session_ids = (
+                self._sessions.prefixes.keys()
+                - self._sessions.registry.wait_deadlines.keys()
+            )
+        elif not store.can_warm_prefix():
             return
         # Refresh a bounded set through real reads: an LMCache directory hit
         # alone does not establish residency after independent disk eviction.
@@ -151,7 +166,11 @@ class XavierCacheActor(xo.StatelessActor):
         if not keys:
             return
         limit = min(store.capacity, (16 << 20) // (self._page_elements * 2))
-        if not limit and session_ids is not None:
+        if not limit and timed:
+            logging.getLogger(__name__).debug(
+                "Skipping timed LMCache warmup for a %d-byte page over 16 MiB",
+                self._page_elements * 2,
+            )
             return
         try:
             await read_page_snapshots(store, list(reversed(keys))[: max(1, limit)])

@@ -408,11 +408,17 @@ class _LMCacheStorage:
                         # LMCache can retain L2 loads until its next eviction
                         # tick. Leave room for the next page batch, releasing
                         # only our disk hits after copy-out. Never force locks.
-                        used, total = self.manager.get_l1_usage()
-                        if total - used < self.read_headroom_bytes:
-                            indices = result.l2_hit_cells[0].get_indices_list()
-                            self.manager.delete_l1_keys(
-                                [object_keys[i] for i in indices]
+                        try:
+                            used, total = self.manager.get_l1_usage()
+                            if total - used < self.read_headroom_bytes:
+                                indices = result.l2_hit_cells[0].get_indices_list()
+                                self.manager.delete_l1_keys(
+                                    [object_keys[i] for i in indices]
+                                )
+                        except Exception:
+                            logger.debug(
+                                "Failed to release LMCache L1 pages after copy-out",
+                                exc_info=True,
                             )
         found = result.found_cells
         absent = (

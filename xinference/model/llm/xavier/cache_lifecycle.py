@@ -11,9 +11,10 @@ from typing import Any, Callable, Dict, Iterable
 
 CACHE_SESSION_ARG = "_xinference_cache_session"
 CACHE_SESSION_TTL = 300.0
-# Allow several scheduler polls (100 ms each) and a little return-time jitter.
+# vLLM refreshes retention on admissions, so it can miss the entire window.
 WAIT_LEAD_SECONDS = 0.5
 WAIT_GRACE_SECONDS = 1.0
+MAX_EXPECTED_WAIT_MS = int((CACHE_SESSION_TTL - WAIT_GRACE_SECONDS) * 1000)
 MAX_CACHE_SESSIONS = 4096
 MAX_CACHE_SESSIONS_PER_SCOPE = 1024
 MAX_SESSION_PREFIX_KEYS = 4096
@@ -59,12 +60,16 @@ def validate_cache_session(value: Any, *, control: bool = False) -> dict:
     if phase not in ("active", "waiting", "finished"):
         raise ValueError("cache_session.phase must be active, waiting, or finished")
     data = {"id": session_id, "revision": revision, "phase": phase}
-    if "expected_wait_ms" in value:
-        wait = value["expected_wait_ms"]
-        if phase != "waiting" or type(wait) is not int or not 0 <= wait <= 300_000:
+    wait = value.get("expected_wait_ms") if control else None
+    if wait is not None:
+        if (
+            phase != "waiting"
+            or type(wait) is not int
+            or not 0 <= wait <= MAX_EXPECTED_WAIT_MS
+        ):
             raise ValueError(
                 "cache_session.expected_wait_ms requires phase waiting and "
-                "an integer from 0 to 300000"
+                f"an integer from 0 to {MAX_EXPECTED_WAIT_MS}"
             )
         data["expected_wait_ms"] = wait
     return data
@@ -117,7 +122,7 @@ class CacheSessionRegistry:
                 return False
         # A retry or heartbeat extends the TTL, never the estimated return.
         if previous is None or revision > previous[0]:
-            if phase == "waiting" and "expected_wait_ms" in session:
+            if phase == "waiting" and session.get("expected_wait_ms") is not None:
                 self.wait_deadlines[session_id] = (
                     now + session["expected_wait_ms"] / 1000
                 )

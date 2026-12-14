@@ -192,6 +192,24 @@ def test_equal_revision_refreshes_ttl_but_cannot_change_phase():
     assert registry.get(["a"]) == {}
 
 
+@pytest.mark.parametrize("delay", [2000, 299_000])
+def test_wait_window_includes_grace_until_session_expiry(delay):
+    now = [0.0]
+    registry = CacheSessionRegistry(clock=lambda: now[0])
+    wait = {"id": "a", "revision": 1, "phase": "waiting", "expected_wait_ms": delay}
+    assert registry.update(wait)
+    now[0] = delay / 1000 + 0.999
+    assert registry.get(["a"], for_retention=True) == {"a": "waiting"}
+    now[0] = delay / 1000 + 1.0
+    if delay == 299_000:
+        assert registry.get(["a"], for_retention=True) == {}
+    else:
+        assert registry.get(["a"], for_retention=True) == {"a": "waiting"}
+        now[0] += 0.001
+        assert registry.get(["a"], for_retention=True) == {"a": "deferred"}
+        assert registry.get(["a"]) == {"a": "waiting"}
+
+
 def test_wait_deadlines_follow_revisions_expiry_and_scope_eviction():
     now = [0.0]
     registry = CacheSessionRegistry(ttl=5, clock=lambda: now[0], scope_capacity=1)

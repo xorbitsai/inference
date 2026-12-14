@@ -4,12 +4,14 @@
 """Pressure, expiry and actual restore semantics at the shared storage boundary."""
 
 import asyncio
+from unittest.mock import AsyncMock
 
 import pytest
 import torch
 
 from ..backends.bytes.history import XavierHistoryCacheActor
 from ..backends.bytes.storage import XavierBytesCacheActor
+from ..backends.torch import storage
 from ..backends.torch.storage import XavierCacheActor
 from ..cache_lifecycle import SessionPrefixPolicy
 from .test_bytes_storage import contract
@@ -235,8 +237,10 @@ async def test_timed_warmup_coalesces_and_rechecks_before_read(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("busy", ["read", "lease", "bypass"])
-async def test_timed_warmup_skips_busy_or_nonretaining_storage(monkeypatch, busy):
+@pytest.mark.parametrize("busy", ["read", "lease", "bypass", "oversize"])
+async def test_timed_warmup_skips_busy_or_nonretaining_storage(
+    monkeypatch, busy, caplog
+):
     backend, _ = mock_lmcache_backend(monkeypatch)
     actor = XavierHistoryCacheActor(backend)
     ns, key = "a" * 64, "1" * 64
@@ -248,6 +252,9 @@ async def test_timed_warmup_skips_busy_or_nonretaining_storage(monkeypatch, busy
         store._prefetch_idle.clear()
     elif busy == "lease":
         store.leases["active"] = set(actor._keys(ns, [key]))
+    elif busy == "oversize":
+        actor._page_elements = (16 << 20) // 2 + 1
+        caplog.set_level("DEBUG", logger=storage.__name__)
     else:
         store._config["_retain_prefetched_pages"] = False
     try:
@@ -255,6 +262,54 @@ async def test_timed_warmup_skips_busy_or_nonretaining_storage(monkeypatch, busy
         await asyncio.wait_for(actor._session_warmup, 1)
         assert store.get_stats()["l2_hits"] == 0
         assert ("active" in store.leases) == (busy == "lease")
+        if busy == "oversize":
+            assert "over 16 MiB" in caplog.text
+    finally:
+        await actor.__pre_destroy__()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retain", [True, False])
+async def test_timed_and_untimed_warmups_stay_separate(monkeypatch, retain):
+    backend, _ = mock_lmcache_backend(monkeypatch)
+    actor = XavierHistoryCacheActor(backend)
+    ns = "a" * 64
+    actor.configure_pages(ns, 4096)
+    actor._store._config["_retain_prefetched_pages"] = retain
+    read = AsyncMock()
+    monkeypatch.setattr(storage, "read_page_snapshots", read)
+    try:
+        actor.bind_cache_session(session("waiting", 1, "old"), ["1" * 64])
+        actor.bind_cache_session(session(id="new"), ["2" * 64])
+        actor.bind_cache_session(session(id="timed"), ["3" * 64])
+        actor.update_cache_session(session("waiting", 1, "new"))
+        actor.update_cache_session(
+            dict(session("waiting", 1, "timed"), expected_wait_ms=50)
+        )
+        await asyncio.wait_for(actor._session_warmup, 2)
+        batches = [set(call.args[1]) for call in read.await_args_list]
+        assert len(batches) == (2 if retain else 1)
+        assert set(actor._keys(ns, ["1" * 64, "2" * 64])) in batches
+        if retain:
+            assert set(actor._keys(ns, ["3" * 64])) in batches
+    finally:
+        await actor.__pre_destroy__()
+
+
+@pytest.mark.asyncio
+async def test_evicted_timer_cannot_refresh_other_waiters(monkeypatch):
+    backend, _ = mock_lmcache_backend(monkeypatch)
+    actor = XavierHistoryCacheActor(backend)
+    actor.configure_pages("a" * 64, 4096)
+    actor._sessions.registry.scope_capacity = 1
+    read = AsyncMock()
+    monkeypatch.setattr(storage, "read_page_snapshots", read)
+    try:
+        actor.bind_cache_session(session(), ["1" * 64])
+        actor.update_cache_session(dict(session("waiting", 1), expected_wait_ms=50))
+        actor.bind_cache_session(session("waiting", 1, "new"), ["2" * 64])
+        await asyncio.wait_for(actor._session_warmup, 2)
+        read.assert_not_awaited()
     finally:
         await actor.__pre_destroy__()
 
@@ -272,13 +327,17 @@ async def test_immediate_wait_interrupts_sleep_and_shutdown_cancels_timer(monkey
 
     monkeypatch.setattr(actor, "_warm_waiting_prefix", warm)
     try:
-        for name, delay in (("later", 300_000), ("soon", 10)):
+        for name in ("later", "soon"):
             actor.bind_cache_session(session(id=name), ["1" * 64])
             actor.update_cache_session(
-                dict(session("waiting", 1, name), expected_wait_ms=delay)
+                dict(session("waiting", 1, name), expected_wait_ms=299_000)
             )
             await asyncio.sleep(0)
+        assert actor.update_cache_session(
+            dict(session("waiting", 2, "soon"), expected_wait_ms=10)
+        )
         await asyncio.wait_for(read.wait(), 2)
+        assert set(actor._warmup_due) == {"later"}
         assert not actor._session_warmup.done()
     finally:
         await actor.__pre_destroy__()

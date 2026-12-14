@@ -41,14 +41,17 @@ def test_cache_session_scope_matches_chat_and_control_and_isolates_credentials()
     assert "expected_wait_ms" not in control.to_dict()
 
 
-@pytest.mark.parametrize("wait", [0, 300_000])
+@pytest.mark.parametrize("wait", [0, 299_000, None])
 def test_expected_wait_only_reaches_waiting_controls(wait):
     body = {"id": "agent", "revision": 1, "phase": "waiting", "expected_wait_ms": wait}
     tag = RESTfulAPI._cache_session_tag(_Request(body), body, control=True)
-    assert tag.to_dict()["expected_wait_ms"] == wait
-    with pytest.raises(HTTPException) as exc:
-        RESTfulAPI._cache_session_tag(_Request(body), body)
-    assert exc.value.status_code == 400
+    if wait is None:
+        assert "expected_wait_ms" not in tag.to_dict()
+    else:
+        assert tag.to_dict()["expected_wait_ms"] == wait
+    chat = RESTfulAPI._cache_session_tag(_Request(body), body)
+    assert chat.phase == "active"
+    assert "expected_wait_ms" not in chat.to_dict()
 
 
 def test_anonymous_clients_share_scope_and_session_ids_must_be_unique():
@@ -137,7 +140,7 @@ async def test_control_invalid_cache_session_returns_400(control_client):
 @pytest.mark.parametrize(
     "phase,wait",
     [("active", 1), ("finished", 1)]
-    + [("waiting", value) for value in (True, None, 3.5, "4", -1, 300_001)],
+    + [("waiting", value) for value in (True, 3.5, "4", -1, 299_001, 300_000)],
 )
 async def test_invalid_wait_does_not_reach_supervisor(control_client, phase, wait):
     client, get_supervisor = control_client
