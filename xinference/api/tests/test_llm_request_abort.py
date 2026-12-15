@@ -1011,6 +1011,32 @@ async def test_completion_disconnect_aborts_propagated_request_id(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_sse_disconnect_precedes_deferred_close_handler():
+    # sse-starlette 4 cancels the stream as soon as its listener returns.
+    abort = AsyncMock()
+    existing = AsyncMock()
+    disconnect = {"type": "http.disconnect"}
+
+    async def listen(receive):
+        assert await receive() == {"type": "http.request"}
+        abort.assert_not_awaited()
+        assert await receive() == disconnect
+
+    response = SimpleNamespace(
+        _listen_for_disconnect=listen,
+        _run_close_handler=AsyncMock(),
+        client_close_handler_callable=existing,
+    )
+    restful_api._observe_sse_disconnect(response, abort)
+    await response._listen_for_disconnect(
+        AsyncMock(side_effect=[{"type": "http.request"}, disconnect])
+    )
+    abort.assert_awaited_once_with(disconnect)
+    assert response.client_close_handler_callable is existing
+    existing.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["completion", "chat"])
 @pytest.mark.parametrize("phase", ["send", "next_item"])
 async def test_real_sse_disconnect_aborts_and_cleans_stream(monkeypatch, kind, phase):

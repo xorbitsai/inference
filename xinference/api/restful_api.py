@@ -629,7 +629,12 @@ def _observe_sse_disconnect(
 ) -> None:
     """Attach a disconnect handler across supported sse-starlette versions."""
 
-    if hasattr(response, "client_close_handler_callable"):
+    # sse-starlette 4 runs the close handler after cancelling the stream's
+    # task group. Observe the disconnect in the listener in that case so
+    # async generator cleanup can finish before AnyIO cancels its awaits.
+    if hasattr(response, "client_close_handler_callable") and not hasattr(
+        response, "_run_close_handler"
+    ):
         previous_handler = response.client_close_handler_callable
 
         async def chained_handler(message: Dict[str, Any]) -> None:
