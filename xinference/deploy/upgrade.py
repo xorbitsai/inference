@@ -239,7 +239,7 @@ assert Version(xinference.__version__) == Version(sys.argv[1]), 'Loaded code ver
 
 PACKAGE_BASELINE = """
 import json, sys
-from importlib.metadata import distributions
+from importlib.metadata import distributions, packages_distributions
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 installed = {}
@@ -298,12 +298,29 @@ def runtime_dependencies():
                 )
     return sorted({name for name, _ in visited} - protected - {'xinference', 'pip'})
 
+def extension_providers(configured):
+    # Distributions that provide configured extensions keep their source pins,
+    # even when they are also part of the core dependency graph. None means a
+    # configured module cannot be attributed to installed distributions.
+    modules = [entry.split(':')[0].strip() for entry in configured.split(',') if entry.strip()]
+    owners = packages_distributions()
+    providers = set()
+    for module in modules:
+        names = owners.get(module.split('.')[0])
+        if not names:
+            return None
+        providers.update(canonicalize_name(name) for name in names)
+    return providers
+
 packages = {name: dist.version for name, dist in installed.items() if name not in {'xinference', 'pip'}}
 try:
     adjustable = runtime_dependencies()
 except InvalidRequirement:
     # Unknown metadata cannot establish which dependencies are safe to unlock.
     adjustable = []
+providers = extension_providers(sys.argv[2] if len(sys.argv) > 2 else '')
+# Keep every source pin when an extension's owner is unclear.
+adjustable = [] if providers is None else [name for name in adjustable if name not in providers]
 print(json.dumps([packages, adjustable]))
 """
 
@@ -411,6 +428,7 @@ async def prepare_upgrade(
                         "-c",
                         PACKAGE_BASELINE,
                         "guard" if guard_enabled else "",
+                        environment.get("XINFERENCE_EXTENSIONS", ""),
                     ],
                     env,
                     profile,
