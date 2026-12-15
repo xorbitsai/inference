@@ -6,6 +6,7 @@ import pytest
 
 from xinference.api import restful_api as module
 
+from .deep_json import too_deeply_nested
 from .test_anthropic_messages import make_app, make_rest_api
 
 
@@ -188,14 +189,17 @@ async def test_count_tokens_preserves_rate_limit_errors(monkeypatch):
     "content",
     [
         b"{",
-        # Past the JSON decoder's depth limit, which raises RecursionError.
-        b'{"model": "local", "x": ' + b"[" * 100_000 + b"]" * 100_000 + b"}",
+        # Past the JSON decoder's depth limit, which raises RecursionError:
+        # built in the test, as the depth depends on the interpreter.
+        None,
     ],
     ids=["invalid", "nested"],
 )
 async def test_count_tokens_rejects_malformed_json_as_client_error(
     monkeypatch, content
 ):
+    if content is None:
+        content = too_deeply_nested(b'{"model": "local", "x": ', b"}")
     api = make_rest_api()
 
     async def require_model(*args):
