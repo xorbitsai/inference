@@ -3049,10 +3049,27 @@ class VLLMModel(WeightCachedModel, LLM):
         )
 
     @staticmethod
-    def _get_completion_usage(request_output: "RequestOutput") -> CompletionUsage:
+    def _collect_sample_outputs(
+        latest: Dict[int, Any], request_output: "RequestOutput"
+    ) -> List[Any]:
+        """Record the newest output of each sample and return all of them.
+
+        With ``n > 1``, vLLM V1 returns each sample in its own RequestOutput
+        (``vllm/v1/engine/parallel_sampling.py``), so one RequestOutput does
+        not hold every sample.
+        """
+        for output in request_output.outputs:
+            latest[output.index] = output
+        return [latest[index] for index in sorted(latest)]
+
+    @staticmethod
+    def _get_completion_usage(
+        request_output: "RequestOutput", outputs: Optional[List[Any]] = None
+    ) -> CompletionUsage:
         prompt_tokens = len(request_output.prompt_token_ids)
         completion_tokens = sum(
-            len(output.token_ids) for output in request_output.outputs
+            len(output.token_ids)
+            for output in (request_output.outputs if outputs is None else outputs)
         )
         usage = CompletionUsage(
             prompt_tokens=prompt_tokens,
@@ -3536,6 +3553,7 @@ class VLLMModel(WeightCachedModel, LLM):
             is_match_tool_call = False
             chunk = None
             finish_reason = None
+            latest_outputs: Dict[int, Any] = {}
             async for _request_output in results_generator:
                 if _request_output.finished:
                     self._log_pd_request_metrics(_request_output)
@@ -3546,7 +3564,10 @@ class VLLMModel(WeightCachedModel, LLM):
                     include_stop_sequence=anthropic,
                 )
 
-                for i, choice in enumerate(chunk["choices"]):
+                for choice in chunk["choices"]:
+                    # Index by sample: vLLM V1 can return the n samples in
+                    # separate outputs, in any order.
+                    i = choice["index"]
                     delta = choice["text"][len(previous_texts[i]) :]
                     previous_texts[i] = choice["text"]
                     choice["text"] = delta
@@ -3559,7 +3580,10 @@ class VLLMModel(WeightCachedModel, LLM):
                         previous_logprobs_counts[i] = current_count
                     complete_response += delta
 
-                usage = self._get_completion_usage(_request_output)
+                usage = self._get_completion_usage(
+                    _request_output,
+                    self._collect_sample_outputs(latest_outputs, _request_output),
+                )
                 if diagnostics is not None and _request_output.finished:
                     diagnostics.vllm_output(_request_output, usage)
                 prompt_tokens = usage["prompt_tokens"]
@@ -3631,22 +3655,39 @@ class VLLMModel(WeightCachedModel, LLM):
                 total_tps,
             )
 
-            # match OpenAI API stream
-            final_chunk = generate_completion_chunk(
-                chunk_text="",
-                finish_reason=finish_reason,
-                chunk_id=request_id,
-                model_uid=self.model_uid,
-                prompt_tokens=prompt_tokens,
-                completion_tokens=completion_tokens,
-                total_tokens=total_tokens,
-            )
-            final_chunk["usage"] = usage
-            if chunk and chunk["choices"] and "stop_sequence" in chunk["choices"][0]:
-                final_chunk["choices"][0]["stop_sequence"] = chunk["choices"][0][
-                    "stop_sequence"
-                ]
-            yield final_chunk
+            # match OpenAI API stream: one terminal chunk per sample
+            terminal: List[Tuple[int, Optional[str], Optional[str]]] = []
+            if sanitized_generate_config["n"] > 1 and latest_outputs:
+                # Each sample finishes on its own, with its own reason.
+                for index in sorted(latest_outputs):
+                    output = latest_outputs[index]
+                    stop_sequence = getattr(output, "stop_reason", None)
+                    if not (
+                        anthropic
+                        and output.finish_reason == "stop"
+                        and isinstance(stop_sequence, str)
+                    ):
+                        stop_sequence = None
+                    terminal.append((index, output.finish_reason, stop_sequence))
+            else:
+                last_choice: Dict[str, Any] = (
+                    dict(chunk["choices"][0]) if chunk and chunk["choices"] else {}
+                )
+                terminal.append((0, finish_reason, last_choice.get("stop_sequence")))
+            for index, reason, stop_sequence in terminal:
+                final_chunk = generate_completion_chunk(
+                    chunk_text="",
+                    finish_reason=reason,
+                    chunk_id=request_id,
+                    model_uid=self.model_uid,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    total_tokens=total_tokens,
+                    stop_sequence=stop_sequence,
+                )
+                final_chunk["choices"][0]["index"] = index
+                final_chunk["usage"] = usage
+                yield final_chunk
 
             if include_usage:
                 chunk = CompletionChunk(
@@ -3663,10 +3704,19 @@ class VLLMModel(WeightCachedModel, LLM):
             return stream_results()
         else:
             final_output = None
+            multiple_samples = sanitized_generate_config.get("n", 1) > 1
+            final_outputs: Dict[int, Any] = {}
             async for request_output in results_generator:
                 final_output = request_output
+                if multiple_samples:
+                    self._collect_sample_outputs(final_outputs, request_output)
 
             assert final_output is not None
+            if multiple_samples:
+                # The last output may hold only the samples that finished last.
+                final_output.outputs = self._collect_sample_outputs(
+                    final_outputs, final_output
+                )
             transfer = getattr(final_output, "kv_transfer_params", None)
             if (
                 xavier_config
