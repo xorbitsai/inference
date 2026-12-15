@@ -61,7 +61,7 @@ BUILTIN_LLM_MODEL_TOOL_CALL_FAMILIES: Set[str] = set()
 # first message). Used to derive the ``strict_system_first`` flag exposed in
 # model descriptions, so the API layer can reject misplaced ``system`` messages
 # before the request reaches the worker / GPU. Qwen3-family templates carry
-# this guard (Ornith-1.0-35B / qwen3.5 / qwen3.6 / Nex-N2).
+# this guard (Ornith-1.0-35B / qwen3.5 / qwen3.6).
 STRICT_SYSTEM_FIRST_MARKERS: Tuple[str, ...] = (
     "System message must be at the beginning",
 )
