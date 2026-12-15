@@ -222,7 +222,8 @@ def package_index(tmp_path):
         (
             "fastapi_guard",
             "8.1.0",
-            {"guard/__init__.py": b"""
+            {
+                "guard/__init__.py": b"""
 class SecurityConfig:
     def __init__(self, **kwargs): pass
 class SecurityMiddleware:
@@ -233,7 +234,8 @@ class SecurityMiddleware:
                 message = dict(message, headers=[*message['headers'], (b'x-upgrade-test-guard', b'active')])
             await send(message)
         await self.app(scope, receive, guarded)
-"""},
+"""
+            },
         ),
     ]
     for name, version, contents in optional_packages:
