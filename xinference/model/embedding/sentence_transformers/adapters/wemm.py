@@ -21,10 +21,10 @@ from ....utils import check_dependency_available, virtual_env_allows_missing_eng
 from ...core import EmbeddingSpecV1
 from ...multimodal import EmbeddingInput
 from ...wemm import ensure_wemm_video_reader, normalize_wemm_inputs
-from .base import EncodedEmbeddings, EngineMatch, SentenceTransformerAdapter
+from .base import EncodedEmbeddings, EngineMatch, StructuredInputAdapter
 
 
-class WeMMAdapter(SentenceTransformerAdapter):
+class WeMMAdapter(StructuredInputAdapter):
     @staticmethod
     def match_spec(model_name: str, model_spec: EmbeddingSpecV1) -> EngineMatch:
         if not virtual_env_allows_missing_engine():
