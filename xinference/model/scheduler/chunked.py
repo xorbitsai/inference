@@ -179,6 +179,7 @@ class ChunkedPrefillScheduler(BatchScheduler):
                 self._waiting_queue.remove(req)
             except ValueError:
                 pass
+        self._update_backlog()
         await self._deliver(aborted)
 
     async def _sweep_stopped_waiting(self) -> None:
@@ -198,6 +199,7 @@ class ChunkedPrefillScheduler(BatchScheduler):
                 self._waiting_queue.remove(req)
             except ValueError:  # pragma: no cover - defensive
                 pass
+        self._update_backlog()
         await self._deliver(stopped)
 
     async def _fail_requests(
@@ -450,6 +452,7 @@ class ChunkedPrefillScheduler(BatchScheduler):
             except ValueError:  # pragma: no cover - defensive
                 continue
             admitted.append(req)
+        self._update_backlog()
         return admitted
 
     # ------------------------------------------------------------------
@@ -472,6 +475,7 @@ class ChunkedPrefillScheduler(BatchScheduler):
             fallback = None
             while self._waiting_queue:
                 candidate = self._waiting_queue.popleft()
+                self._update_backlog()
                 if candidate.stopped:
                     await self._deliver([candidate])
                     continue
@@ -649,19 +653,19 @@ class ChunkedPrefillScheduler(BatchScheduler):
 
     async def add_request(self, *args, **kwargs):
         await super().add_request(*args, **kwargs)
-        # ``super().add_request`` only creates and queues the request; pull it
-        # out again so the waiting queue never contains unprepared requests.
-        req = self._waiting_queue.pop() if self._waiting_queue else None
+        req = self._waiting_queue[-1] if self._waiting_queue else None
         if req is not None:
             req.extra_kwargs["chunk_accept_seq"] = self._accept_seq
             self._accept_seq += 1
             if self._model.chunked_prefill_configured():
+                # Keep the request out of the queue during prompt preparation.
+                self._waiting_queue.pop()
+                self._update_backlog()
                 try:
                     await self._prefetch_request(req)
                 finally:
                     self._waiting_queue.append(req)
-            else:
-                self._waiting_queue.append(req)
+                    self._update_backlog()
         self._wake_event.set()
 
     async def abort_request(self, req_id: str) -> str:
@@ -714,6 +718,7 @@ class ChunkedPrefillScheduler(BatchScheduler):
         except Exception as e:  # pragma: no cover - defensive
             logger.warning("Failed to clear chunked prefill state: %s", e)
         self._waiting_queue.clear()
+        self._update_backlog()
         self._running_queue.clear()
         self._id_to_req.clear()
         self._abort_req_ids.clear()
