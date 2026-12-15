@@ -17,6 +17,7 @@ routes that read their body themselves."""
 
 # CI: linux
 
+from typing import Optional
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -27,12 +28,14 @@ from ..._compat import BaseModel
 from ..restful_api import RESTfulAPI
 from ..routers.admin import cache_model
 from ..routers.token_routers import _parse_payload
-
-# ``json.loads`` raises RecursionError for this body, not ValueError.
-NESTED = b'{"model": "test", "x": ' + b"[" * 100_000 + b"]" * 100_000 + b"}"
+from .deep_json import too_deeply_nested
 
 
-def _request(body: bytes = NESTED) -> Request:
+def _request(body: Optional[bytes] = None) -> Request:
+    if body is None:
+        # ``json.loads`` raises RecursionError for this body, not ValueError.
+        body = too_deeply_nested(b'{"model": "test", "x": ', b"}")
+
     async def receive():
         return {"type": "http.request", "body": body, "more_body": False}
 
