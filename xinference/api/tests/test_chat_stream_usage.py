@@ -13,7 +13,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""``/v1/chat/completions`` streams send usage once with ``include_usage``."""
+"""``/v1/chat/completions`` and ``/v1/completions`` streams send usage once
+with ``include_usage`` and end with ``[DONE]``."""
 
 import json
 from pathlib import Path
@@ -227,3 +228,84 @@ def test_null_choice_usage_leaves_other_items_alone():
         assert null_choice_usage(item) is item
     text = _event({"choices": [_choice("Hi")], "usage": USAGE}).decode()
     assert json.loads(null_choice_usage(text)[5:])["usage"] is None
+
+
+def _completion_chunks():
+    # Transformers and vLLM generate streams: running usage on every chunk,
+    # then the totals again on a final chunk with empty choices.
+    def text(content, finish_reason, completion_tokens):
+        return {
+            "id": "c",
+            "object": "text_completion",
+            "choices": [{"index": 0, "text": content, "finish_reason": finish_reason}],
+            "usage": {
+                "prompt_tokens": 3,
+                "completion_tokens": completion_tokens,
+                "total_tokens": 3 + completion_tokens,
+            },
+        }
+
+    return [
+        text("Hi", None, 1),
+        text("!", None, 2),
+        text("", "stop", 2),
+        {"id": "c", "object": "text_completion", "choices": [], "usage": USAGE},
+    ]
+
+
+async def _stream_completion(monkeypatch, chunks, stream_options):
+    async def generate():
+        for chunk in chunks:
+            yield _event(chunk)
+
+    model = SimpleNamespace(
+        uid=b"m-rep0",
+        generate=AsyncMock(return_value=generate()),
+        decrease_serve_count=AsyncMock(),
+        is_vllm_backend=AsyncMock(return_value=False),
+    )
+
+    async def require_model(*_args, **_kwargs):
+        return model
+
+    monkeypatch.setattr(restful_api, "require_model", require_model)
+    supervisor = SimpleNamespace(
+        describe_model=AsyncMock(return_value={"model_engine": "Transformers"})
+    )
+    api = _new_api()
+    api._get_supervisor_ref = AsyncMock(return_value=supervisor)
+    body = {"model": "m", "prompt": "hello", "stream": True}
+    if stream_options is not None:
+        body["stream_options"] = stream_options
+    response = await api.create_completion(_Request(body))
+    items = [item async for item in response.body_iterator]
+    if response.background is not None:
+        await response.background()
+    return items
+
+
+@pytest.mark.asyncio
+async def test_completion_include_usage_sends_totals_once(monkeypatch):
+    items = await _stream_completion(
+        monkeypatch, _completion_chunks(), {"include_usage": True}
+    )
+    assert items[-1] == "[DONE]"
+    chunks = [_parse(item) for item in items[:-1]]
+    assert [chunk["usage"] for chunk in chunks] == [None, None, None, USAGE]
+    assert [chunk["choices"][0]["text"] for chunk in chunks[:-1]] == ["Hi", "!", ""]
+    assert chunks[-1]["choices"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stream_options",
+    [
+        None,
+        {"include_usage": False},
+        {"include_usage": True, "continuous_usage_stats": True},
+    ],
+)
+async def test_completion_other_modes_pass_chunks_through(monkeypatch, stream_options):
+    chunks = _completion_chunks()
+    items = await _stream_completion(monkeypatch, chunks, stream_options)
+    assert items == [*(_event(chunk) for chunk in chunks), "[DONE]"]
