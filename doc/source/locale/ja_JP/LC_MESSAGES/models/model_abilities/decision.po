@@ -49,8 +49,8 @@ msgstr "Linux で GPU 1 台、SGLang 0.5.23 以降"
 msgid "BF16 weights"
 msgstr "BF16 の重み"
 
-msgid "Transformers 5.10.2 and PyTorch 2.11 or newer"
-msgstr "Transformers 5.10.2 と PyTorch 2.11 以降"
+msgid "Transformers 5.17.0 and PyTorch 2.11 or newer"
+msgstr "Transformers 5.17.0 と PyTorch 2.11 以降"
 
 msgid "xllamacpp 2026.11.12815 or newer"
 msgstr "xllamacpp 2026.11.12815 以降"
@@ -117,10 +117,12 @@ msgid "Size"
 msgstr "サイズ"
 
 #: ../../source/models/model_abilities/decision.rst:44
-msgid ""
-"Clef Omni and the D3 family use vLLM 0.34.x on Linux with one GPU per "
-"replica."
-msgstr "Clef Omni と D3 ファミリーは、Linux でレプリカあたり 1 枚の GPU と vLLM 0.34.x を使います。"
+msgid "For CPU inference, select Transformers, ``pytorch``, ``none``, and CPU in the Web UI. Enable the model virtual environment to install the required packages. Start with ``d3-edge`` if memory is limited."
+msgstr "CPU で推論するには、Web UI で Transformers、``pytorch``、``none``、CPU を選択します。モデルの仮想環境を有効にすると、必要なパッケージがインストールされます。メモリが少ない場合は、まず ``d3-edge`` をお試しください。"
+
+#: ../../source/models/model_abilities/decision.rst:46
+msgid "For GPU inference on Linux, Clef Omni and the D3 family support vLLM 0.34.x with one GPU per replica."
+msgstr "Linux 上で GPU 推論を行う場合、Clef Omni と D3 ファミリーはレプリカあたり 1 枚の GPU で vLLM 0.34.x をサポートします。"
 
 #: ../../source/models/model_abilities/decision.rst:119
 msgid ""
@@ -135,6 +137,10 @@ msgstr ""
 msgid "D3 on Apple Silicon uses ``mlx-decision`` 1.4.0 or newer and Python 3.12 or newer. Select MLX with ``pytorch`` and ``none`` to load the original BF16 checkpoint. Xinference installs ``mlx-decision`` in the model's virtual environment when it is enabled."
 msgstr "Apple Silicon 上で D3 を使うには、``mlx-decision`` 1.4.0 以降と Python 3.12 以降が必要です。MLX を選び、形式を ``pytorch``、量子化を ``none`` にすると、元の BF16 チェックポイントが読み込まれます。モデルの仮想環境が有効な場合、Xinference はそこに ``mlx-decision`` をインストールします。"
 
-#: ../../source/models/model_abilities/decision.rst:122
-msgid "A replica processes one decision request at a time. Replica policy extensions can inspect engine load and move waiting requests to an idle replica."
-msgstr "各レプリカは一度に 1 件の意思決定リクエストを処理します。レプリカポリシー拡張機能は、エンジンの負荷を確認し、待機中のリクエストを空いているレプリカに移動できます。"
+#: ../../source/models/model_abilities/decision.rst:125
+msgid "Transformers dynamically batches text requests for D3 and Clef Flash. Set ``batch_size`` to limit requests per batch and ``batch_interval`` to control the wait for the next request in seconds. Set ``batch_size=1`` to disable cross-request batching. Image requests run individually."
+msgstr "Transformers は D3 と Clef Flash のテキストリクエストを動的にバッチ化します。``batch_size`` でバッチあたりのリクエスト数の上限を、``batch_interval`` で次のリクエストを待つ時間（秒）を設定します。``batch_size=1`` で複数リクエストのバッチ化を無効にできます。画像を含むリクエストは個別に処理されます。"
+
+#: ../../source/models/model_abilities/decision.rst:127
+msgid "Xinference forwards concurrent requests to vLLM and SGLang for native scheduling. MLX, llama.cpp and Clef Omni on Transformers process one request per replica at a time. Replica policy extensions can inspect engine load and move waiting requests to an idle replica."
+msgstr "Xinference は並行リクエストを vLLM と SGLang に転送し、スケジューリングを各エンジンに委ねます。MLX、llama.cpp、Transformers 上の Clef Omni はレプリカごとに一度に 1 件ずつ処理します。レプリカポリシー拡張機能は、エンジンの負荷を確認し、待機中のリクエストを空いているレプリカに移動できます。"

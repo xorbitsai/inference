@@ -104,7 +104,8 @@ async def test_chat_preserves_valid_template_kwargs(monkeypatch, options, expect
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "model_name", ["DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash-1017"]
+    "model_name",
+    ["DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash-1017", "DeepSeek-V4.1-Flash-1214"],
 )
 @pytest.mark.parametrize("location", ["top", "template", "template_json"])
 async def test_chat_preserves_deepseek_v41_none_effort(

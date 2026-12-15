@@ -55,6 +55,33 @@ def test_reused_uncached_and_inflight_blocks_are_not_retained():
     assert policy.block_count == 0
 
 
+def test_only_imminent_wait_gets_gpu_preference_and_late_wait_remains_tracked():
+    tracker = BlockTracker()
+    now = [0.0]
+    tracker._cache_sessions.clock = lambda: now[0]
+    pool = _cached_pool(active=(1,))
+    policy = SnapshotCacheLifecycle()
+    for name, blocks, delay in (("soon", [0, 1, 2], 300), ("later", [3, 4, 5], 5000)):
+        policy.remember(_request(name), [blocks], pool, 16)
+        assert tracker.update_cache_session(
+            {"id": name, "revision": 1, "phase": "waiting", "expected_wait_ms": delay}
+        )
+
+    def refresh():
+        return policy.order(pool, tracker.get_cache_sessions(policy.session_ids()))
+
+    assert refresh() == 2
+    assert [b.block_id for b in pool.free_block_queue][-2:] == [2, 0]
+    now[0] = 2
+    assert refresh() == 0
+    assert set(policy.session_ids()) == {"soon", "later"}
+    pool.blocks[5].block_hash = b"reused"
+    now[0] = 4.5
+    assert refresh() == 2
+    assert [b.block_id for b in pool.free_block_queue][-2:] == [4, 3]
+    assert pool.blocks[1].ref_cnt == 1
+
+
 @pytest.mark.parametrize("phase", ["active", "finished", None])
 def test_resume_finish_and_expiry_remove_waiting_preference(phase):
     pool = _cached_pool()

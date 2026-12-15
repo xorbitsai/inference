@@ -834,3 +834,17 @@ msgstr ""
 "tabella di embedding per n-grammi con 20 miliardi di parametri e un modulo di "
 "predizione di più token con 2 miliardi di parametri. Supporta le chiamate agli "
 "strumenti e il ragionamento configurabile."
+
+#: models/builtin/llm/index.rst:189
+msgid ":ref:`deepseek-v4.1-flash-1214 <models_llm_deepseek-v4.1-flash-1214>`"
+msgstr ":ref:`deepseek-v4.1-flash-1214 <models_llm_deepseek-v4.1-flash-1214>`"
+
+#: models/builtin/llm/index.rst:192
+msgid ""
+"DeepSeek-V4.1-Flash-1214 is a 552B multimodal mixture-of-experts model. It "
+"accepts text and images and supports parallel tool calls and configurable "
+"reasoning effort."
+msgstr ""
+"DeepSeek-V4.1-Flash-1214 è un modello multimodale a miscela di esperti con "
+"552 miliardi di parametri. Accetta testo e immagini e consente di chiamare "
+"strumenti in parallelo e regolare lo sforzo di ragionamento."

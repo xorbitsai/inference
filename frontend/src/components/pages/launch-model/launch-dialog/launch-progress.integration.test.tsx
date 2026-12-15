@@ -121,7 +121,8 @@ async function renderDialog(
   visibleModel: CatalogModel | null = model,
   locale: Locale = 'en',
   modelType: RequestModelType = ModelType.LLM,
-  authenticated = false
+  authenticated = false,
+  gpuAvailable = 1
 ) {
   localStorage.setItem('app_locale', locale);
   await act(async () => {
@@ -131,7 +132,7 @@ async function renderDialog(
           <LaunchDialog
             model={visibleModel ?? undefined}
             modelType={modelType}
-            gpuAvailable={1}
+            gpuAvailable={gpuAvailable}
             onOpenChange={(open) => {
               closed = !open;
             }}
@@ -902,6 +903,56 @@ it('defaults ACE-Music to PyTorch and removes vLLM-only quantizations when clear
   await act(async () => form.setFieldValue('model_engine', undefined));
   assert.equal(form.getFieldValue('model_engine'), 'PyTorch');
   assert.equal(form.getFieldValue('quantization'), 'bf16');
+});
+
+it('selects Transformers for a Decision model on a CPU-only worker', async () => {
+  const get = request.get;
+  const post = request.post;
+  let payload: Record<string, unknown> | undefined;
+  request.get = (async (url: string) => {
+    if (url.startsWith('/v1/engines/decision/')) {
+      return {
+        vLLM: 'The vLLM decision backend requires a visible GPU.',
+        MLX: 'The MLX decision backend requires Apple Silicon.',
+        Transformers: [
+          { model_format: 'pytorch', model_size_in_billions: 0.6, quantizations: ['none'] },
+        ],
+      };
+    }
+    return get(url);
+  }) as typeof request.get;
+  request.post = ((url: string, data: Record<string, unknown>) => {
+    if (url === '/v1/models') payload = data;
+    return post(url, data);
+  }) as typeof request.post;
+  await renderDialog(
+    { ...model, model_name: 'd3-edge', abilities: ['decision'] },
+    'en',
+    ModelType.Decision,
+    false,
+    0
+  );
+  assert.equal(form.getFieldValue('model_engine'), 'Transformers');
+  const device = Array.from(document.querySelectorAll('label')).find((label) =>
+    label.textContent?.startsWith('Device')
+  );
+  const trigger = device?.parentElement?.querySelector<HTMLElement>('.h-9');
+  assert.ok(trigger);
+  await act(async () => trigger.click());
+  const cpu = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('[data-slot="select-option"]')
+  ).find((option) => option.textContent === 'CPU');
+  assert.ok(cpu && !cpu.disabled);
+  await act(async () => cpu.click());
+  await act(async () =>
+    document
+      .querySelector('form')!
+      .dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }))
+  );
+  assert.equal(payload?.model_engine, 'Transformers');
+  assert.equal(payload?.model_format, 'pytorch');
+  assert.equal(payload?.quantization, 'none');
+  assert.equal(payload?.n_gpu, null);
 });
 
 it('launches a Decision checkpoint with the selected quantization', async () => {

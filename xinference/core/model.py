@@ -655,19 +655,32 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                     raise ValueError(self._replica_autoscaling_error)
             elif mode != "batch" or not isinstance(model, BatchMixin):
                 raise ValueError(self._replica_autoscaling_error)
-            if mode == "serialized" or (
-                mode == "native"
-                and self._lock is not None
-                and self._model_description.get("model_type") in {"rerank", "decision"}
-            ):
-                # These calls finish under the lock. Keep their waiters movable.
-                self._serialized_replica_admission = SerializedReplicaAdmission(
-                    replica_admission["queue_capacity"],
-                    replica_admission["queue_timeout_ms"] / 1000,
-                )
             self._replica_concurrency = min(
                 self._request_limits, replica_admission["concurrency_per_replica"]
             )
+            model_type = self._model_description.get("model_type")
+            native_decision = mode == "native" and model_type == "decision"
+            if (
+                mode == "serialized"
+                or native_decision
+                or (
+                    mode == "native"
+                    and self._lock is not None
+                    and model_type == "rerank"
+                )
+            ):
+                slots = 1
+                if native_decision and self._lock is None:
+                    # Leave the default executor available for load probes even
+                    # when every admitted HTTP request is waiting for a reply.
+                    slots = self._replica_concurrency
+                    self._decision_executor = ThreadPoolExecutor(max_workers=slots)
+                # Keep waiters movable until a local slot or native engine is available.
+                self._serialized_replica_admission = SerializedReplicaAdmission(
+                    replica_admission["queue_capacity"],
+                    replica_admission["queue_timeout_ms"] / 1000,
+                    slots=slots,
+                )
             if isinstance(model, BatchMixin):
                 self._replica_batch = model
                 model.enable_batch_redistribution(
@@ -2010,6 +2023,9 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 # Admitted calls must not wait in a smaller shared executor's
                 # FIFO before reaching the engine's own execution capacity.
                 thread_task = self._run_priority_sync(fn, *args, **kwargs)
+            elif (executor := self.__dict__.get("_decision_executor")) is not None:
+                call = functools.partial(copy_context().run, fn, *args, **kwargs)
+                thread_task = asyncio.get_running_loop().run_in_executor(executor, call)
             else:
                 # Keep subprocess work owned until cancellation has reaped it.
                 thread_task = asyncio.create_task(
@@ -2985,7 +3001,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 "The requested model does not support decision inference."
             )
         return await self._call_wrapper_json(
-            self._model.decide,
+            getattr(self._model, "async_decide", self._model.decide),
             payload,
             _priority_request_id=request_id,
             _wait_for_sync_on_cancel=True,
@@ -3306,6 +3322,9 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         self._replica_idle_since = time.monotonic()
 
     async def _close_engine_load_reporting(self) -> None:
+        executor = self.__dict__.pop("_decision_executor", None)
+        if executor is not None:
+            executor.shutdown(wait=False)
         reporter = self.__dict__.get("_engine_load_reporter")
         close = getattr(reporter, "close_engine_load_reporting", None)
         if close is not None:
@@ -3350,17 +3369,18 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 return ReplicaLoad(
                     queued, oldest_wait, 0, engine_running=int(serial.running)
                 )
+            running = max(serial.running, engine.running)
             return ReplicaLoad(
                 queued,
                 oldest_wait,
-                int(
-                    not serial.running
-                    and not engine.running
-                    and _count_replica_work(self) < self._request_limits
+                (
+                    max(0, serial.slots - running)
+                    if _count_replica_work(self) < self._request_limits
+                    else 0
                 ),
                 engine.waiting,
                 engine.backlog_seconds,
-                max(int(serial.running), engine.running),
+                running,
             )
         queued, oldest_wait = (
             self._replica_batch.batch_queue_load()

@@ -3111,6 +3111,25 @@ def test_spark_x2_5_builtin_families_cover_official_hubs_and_formats():
     assert "chat_template" not in tokenizer.calls[0][1]
 
 
+def test_deepseek_v41_flash_1214_virtualenv_engines(monkeypatch):
+    from ..llm_family import (
+        LLM_ENGINES,
+        check_engine_by_spec_parameters_with_virtual_env,
+    )
+    from ..sglang.core import SGLANGVisionModel
+    from ..vllm.core import VLLMMultiModel
+
+    name = "DeepSeek-V4.1-Flash-1214"
+    monkeypatch.setitem(LLM_ENGINES, name, {})
+    for engine, expected in (("vLLM", VLLMMultiModel), ("SGLang", SGLANGVisionModel)):
+        assert (
+            check_engine_by_spec_parameters_with_virtual_env(
+                engine, name, "fp8", 552, "fp8"
+            )
+            is expected
+        )
+
+
 def test_match_deepseek_v4_flash_0731():
     family = match_llm(
         "DeepSeek-V4-Flash-0731",

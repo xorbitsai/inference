@@ -24,7 +24,7 @@ import time
 import typing
 import uuid
 import weakref
-from collections import OrderedDict, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from contextlib import aclosing, asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -283,7 +283,9 @@ class ReplicaInfo:
     )
     active_replica_ids: List[int] = field(default_factory=list)
     routing_keys: OrderedDict[str, int] = field(default_factory=OrderedDict)
-    prefix_probes: Optional[List["_PrefixProbe"]] = None
+    prefix_probes: Optional["_PrefixBatch"] = field(
+        default=None, repr=False, compare=False
+    )
     flights: PrefillFlights = field(
         default_factory=PrefillFlights, repr=False, compare=False
     )
@@ -294,6 +296,35 @@ class ReplicaInfo:
 class _PrefixProbe:
     prefix: str
     replica: int
+
+
+@dataclass
+class _PrefixBatch:
+    probe: asyncio.Task
+    slots: List[_PrefixProbe] = field(default_factory=list)
+    owners: Dict[str, Tuple[int, str]] = field(default_factory=dict)
+    spread: bool = False
+
+    def plan(self, flights: PrefillFlights, loads: Dict[int, int]) -> None:
+        if len(self.slots) < 2:
+            return
+        self.owners = flights.match_burst(
+            [(slot.prefix, slot.replica) for slot in self.slots], loads
+        )
+        if not self.owners:
+            _group_chat_prefixes(self.slots)
+        # A shared snapshot can send an entire wave to the replica with
+        # one fewer request. Keep a balanced split for one large document
+        # when every replica is busy and sees at least two more requests.
+        counts = Counter(p.replica for p in self.slots)
+        self.spread = (
+            min(loads.values()) > 0
+            and max(loads.values()) - min(loads.values()) <= 1
+            and all(p.prefix == self.slots[0].prefix for p in self.slots)
+            and counts.keys() == loads.keys()
+            and min(counts.values()) >= 2
+            and max(counts.values()) - min(counts.values()) <= 1
+        )
 
 
 def _group_chat_prefixes(probes: List[_PrefixProbe]) -> None:
@@ -9343,30 +9374,33 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 # affinity and reservation path available.
                 return model, None
 
-        # Only group new sessions whose load probes already overlap. The
-        # first completed probe closes the group without waiting for peers.
+        async def probe_all():
+            # Bound each RPC separately. A slow replica must not discard
+            # healthy snapshots, even if its cancellation reply stalls.
+            results = await asyncio.gather(*(probe(r) for r in replicas))
+            return dict(zip(replicas, results)), timings, pressure
+
+        # Share only in-flight, prompt-independent load RPCs. Each caller
+        # retains its own token lookup, tie breaker and admission checks.
         slot = None
-        if prefix:
-            if info.prefix_probes is None:
-                info.prefix_probes = []
-            pending = info.prefix_probes
-            if len(pending) < _MAX_CHAT_PREFIX_PROBES:
-                slot = _PrefixProbe(prefix, preferred)
-                pending.append(slot)
-        # Worker lookup already bounds each RPC. Keep load deadlines local too:
-        # cancelling a group can wait forever for an actor's CancelMessage reply
-        # and discards useful snapshots from healthy replicas.
-        try:
-            snapshots = await asyncio.gather(*(probe(replica) for replica in replicas))
-        except BaseException:
-            if slot is not None and info.prefix_probes is pending:
-                pending.remove(slot)
-                if not pending:
-                    info.prefix_probes = None
-            raise
-        if slot is not None and info.prefix_probes is pending:
-            info.prefix_probes = None
-            _group_chat_prefixes(pending)
+        batch = info.prefix_probes if prefix else None
+        if prefix and batch is None:
+            batch = info.prefix_probes = _PrefixBatch(asyncio.create_task(probe_all()))
+        if prefix and batch is not None and len(batch.slots) < _MAX_CHAT_PREFIX_PROBES:
+            slot = _PrefixProbe(prefix, preferred)
+            batch.slots.append(slot)
+            try:
+                shared, timings, pressure = await asyncio.shield(batch.probe)
+            except BaseException:
+                batch.slots.remove(slot)
+                if not batch.slots:
+                    if info.prefix_probes is batch:
+                        info.prefix_probes = None
+                    batch.probe.cancel()
+                raise
+            snapshots = [shared[r] for r in replicas]
+        else:
+            snapshots = await asyncio.gather(*(probe(r) for r in replicas))
         models = {
             replica: model
             for replica, (model, _) in zip(replicas, snapshots)
@@ -9377,6 +9411,10 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             for replica, (_, load) in zip(replicas, snapshots)
             if type(load) is int
         }
+        if batch is not None and slot is not None and info.prefix_probes is batch:
+            info.prefix_probes = None
+            if len(loads) == len(replicas):
+                batch.plan(info.flights, loads)
         cached, prompt_length = {}, 0
         tracker = getattr(self, "_block_tracker_mapping", {}).get(model_uid)
         model = next((model for model, _ in snapshots if model is not None), None)
@@ -9468,25 +9506,33 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         ranked = sorted(replicas, key=score)
         if (
             slot is not None
+            and batch is not None
             and not any(cached.values())
             and len(loads) == len(replicas)
-            and score(slot.replica) == score(ranked[0]) == score(preferred)
         ):
-            ranked.remove(slot.replica)
-            ranked.insert(0, slot.replica)
-        if (
-            slot is not None
-            and reservation_id
-            and not any(cached.values())
-            and len(loads) == len(replicas)
-            and sum(p.prefix == slot.prefix for p in pending) == 1
-        ):
-            # Combine only active cold work. A resident match, admission checks
-            # and existing session affinity take precedence over this preference.
-            owner = info.flights.join(slot.prefix, loads, reservation_id)
-            if owner is not None:
-                ranked.remove(owner)
-                ranked.insert(0, owner)
+            # A producer can finish during this request's own token lookup.
+            target = None
+            owner = batch.owners.get(slot.prefix)
+            if owner and info.flights.owns(slot.prefix, owner[1]):
+                target = owner[0]
+            elif (
+                # Keep the one-request spread tolerance in the same units as
+                # the ranking, including pending cold work on each replica.
+                (batch.spread and score(ranked[-1]) - score(ranked[0]) <= 1)
+                or score(slot.replica) == score(ranked[0]) == score(preferred)
+            ):
+                target = slot.replica
+            if (
+                not owner
+                and reservation_id
+                and sum(p.prefix == slot.prefix for p in batch.slots) == 1
+            ):
+                follower = info.flights.join(slot.prefix, loads, reservation_id)
+                if follower is not None:
+                    target = follower
+            if target is not None:
+                ranked.remove(target)
+                ranked.insert(0, target)
         return ranked, models
 
     async def _get_affinity_model(

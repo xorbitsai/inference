@@ -560,8 +560,30 @@ def test_host_bytes_fill_a_destination_back_to_back():
         write_host_bytes(out.data_ptr(), 4, [torch.zeros(3, dtype=torch.uint8)])
 
 
-@pytest.mark.asyncio
-async def test_storage_adapter_releases_every_successful_read_lock():
+@pytest.mark.parametrize(
+    "field,l2,capacity,expected",
+    [
+        ("page", "filesystem", 17, 16384),
+        ("page", "filesystem", 4, 8192),
+        ("K", "filesystem", 17, 0),
+        ("page", "mooncake", 17, 0),
+    ],
+)
+def test_read_headroom_uses_one_aligned_disk_batch(
+    monkeypatch, field, l2, capacity, expected
+):
+    backend, storages = mock_lmcache_backend(monkeypatch, cpu_bytes=32 << 20)
+    config = dict(backend["config"], storage_bytes=32 << 20, l2_backend=l2)
+    module.LMCacheSnapshotBackend(
+        capacity, config, "headroom", {field: ((4097,), torch.uint8)}
+    )
+    assert getattr(storages[0], "read_headroom_bytes", 0) == expected
+
+
+@pytest.mark.parametrize(
+    "case", ["pressure", "space", "l1", "disabled", "usage_error", "release_error"]
+)
+def test_storage_adapter_releases_every_successful_read_lock(case):
     storage = module._LMCacheStorage.__new__(module._LMCacheStorage)
     storage._closed = threading.Event()
     storage._remote_keys = None
@@ -572,26 +594,47 @@ async def test_storage_adapter_releases_every_successful_read_lock():
     storage._copy_executor = None
     storage._group_type = lambda *args: args
     storage._spec_type = lambda *args, **kwargs: args
-    released = []
-    bitmap = SimpleNamespace(get_indices_list=lambda: [0])
+    storage.read_headroom_bytes = 0 if case == "disabled" else 4096
+    both = SimpleNamespace(get_indices_list=lambda: [0, 1])
+    disk = SimpleNamespace(get_indices_list=lambda: [1])
     result = SimpleNamespace(
-        hit_cells=[bitmap], found_cells=[bitmap], l1_hit_count=0, l2_hit_count=1
+        hit_cells=[both],
+        found_cells=[both],
+        l2_hit_cells=[disk],
+        l1_hit_count=2 if case == "l1" else 1,
+        l2_hit_count=0 if case == "l1" else 1,
     )
+    events = []
 
     @contextmanager
     def read(keys):
-        yield [SimpleNamespace(tensor=torch.ones(16, dtype=torch.uint8))]
+        yield [SimpleNamespace(tensor=torch.ones(16, dtype=torch.uint8)) for _ in keys]
 
+    def release(keys):
+        events.append(("release", keys))
+        if case == "release_error":
+            raise RuntimeError("release failed")
+
+    usage = Mock(
+        return_value=(4096 if case == "space" else 8192, 8192),
+        side_effect=RuntimeError("usage failed") if case == "usage_error" else None,
+    )
     storage.manager = SimpleNamespace(
         submit_prefetch_task=lambda spec: "task",
         wait_prefetch_status=lambda *args: True,
         query_prefetch_status=lambda task: result,
         read_prefetched_results=read,
-        finish_read_prefetched=lambda keys: released.extend(keys),
+        finish_read_prefetched=lambda keys: events.append(("unlock", keys)),
+        get_l1_usage=usage,
+        delete_l1_keys=release,
     )
-    pages, absent, _, _ = storage.load([1, 2])
-    assert set(pages) == {1} and absent == {2}
-    assert released == [1]
+    pages, absent, _, _ = storage.load([1, 2, 3])
+    assert set(pages) == {1, 2} and absent == {3}
+    assert usage.called == (case not in ("l1", "disabled"))
+    expected = [("unlock", [1, 2])]
+    if case in ("pressure", "release_error"):
+        expected.append(("release", [2]))
+    assert events == expected
 
 
 def test_storage_adapter_copies_pages_out_in_chunks(monkeypatch):

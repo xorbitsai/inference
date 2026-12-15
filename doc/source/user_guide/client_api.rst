@@ -139,6 +139,8 @@ Send ``id``, an integer ``revision``, and ``phase`` (``waiting``, ``active`` or 
 
 Waiting prefixes receive a soft retention preference: vLLM reorders free GPU blocks, including ordinary TP/PP replicas; supported storage adapters refresh shared CPU prefixes, and LMCache can prefetch a bounded prefix from disk. Finished or expired sessions lose this preference without deleting shared pages. Blocks remain allocatable; active requests and transfer leases keep ownership. Ordinary vLLM tracking is bounded to 4096 block references per replica and verifies their cache hashes before changing eviction order. Storage failures fall back to prefill. P/D lifecycle hints are not supported.
 
+On a ``waiting`` update, omit ``expected_wait_ms`` or send ``null`` to keep the usual preference throughout the wait. Chat requests ignore this field. With an estimate (an integer from 0 to 299000 ms), the preference starts 500 ms before the expected return and ends 1 second after it, even if the tool takes longer. Increase the revision to change the estimate. vLLM refreshes on request admission and can miss this window. Only single-pool LMCache stores that retain prefetched pages can prefetch on a timer. Busy stores skip the attempt without retrying.
+
 The registry holds at most 4096 sessions per model and 1024 per credential scope. Requests without credentials share one anonymous scope. Lifecycle IDs are independent of ``cache_salt``; use distinct session IDs for independent workflows, including workflows with different salts.
 
 Cache hit token counts
@@ -157,7 +159,7 @@ For a model with ordinary chat replicas, send the same optional ``routing_key`` 
 
 Set ``routing_key`` in ``extra_body`` with the OpenAI client or in ``generate_config`` with the Xinference client. The response from ``GET /v1/models/{model_uid}`` includes ``supports_chat_session_affinity: true`` for models that support this feature.
 
-With multiple Xavier replicas, one later request sharing a long prefix can follow an active request to the same replica if it has capacity. This applies to requests without a key and to new ``routing_key`` sessions. Existing sessions keep their affinity. The routing hint becomes eligible 50 ms after reservation and expires after 1 second, including queue and prefill time. Requests never wait for the earlier response. The engine verifies which tokens it can reuse. Single replicas and separate prefill and decode deployments keep their usual behavior.
+With multiple Xavier replicas, requests without a key and new ``routing_key`` sessions can share load probes. During a burst, Xinference can keep different long prefixes on the replicas already processing them when this preserves the allocation across similarly loaded replicas. For an isolated arrival, one request can follow a producer from 50 ms to 1 second after reservation, subject to capacity. Existing sessions keep their affinity. Requests never wait for another response. The engine verifies token reuse. Single replicas and separate prefill and decode deployments keep their usual behavior.
 
 Xinference retains at most 4096 routing keys per model in a least-recently-used table shared across credentials. High key churn from one credential can evict another credential's affinity; this affects replica preference only.
 

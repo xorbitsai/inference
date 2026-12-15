@@ -836,3 +836,17 @@ msgstr ""
 "eine N-Gramm-Einbettungstabelle mit 20 Milliarden Parametern und ein Modul zur "
 "Vorhersage mehrerer Tokens mit 2 Milliarden Parametern. Das Modell unterstützt "
 "Werkzeugaufrufe und konfigurierbares Schlussfolgern."
+
+#: models/builtin/llm/index.rst:189
+msgid ":ref:`deepseek-v4.1-flash-1214 <models_llm_deepseek-v4.1-flash-1214>`"
+msgstr ":ref:`deepseek-v4.1-flash-1214 <models_llm_deepseek-v4.1-flash-1214>`"
+
+#: models/builtin/llm/index.rst:192
+msgid ""
+"DeepSeek-V4.1-Flash-1214 is a 552B multimodal mixture-of-experts model. It "
+"accepts text and images and supports parallel tool calls and configurable "
+"reasoning effort."
+msgstr ""
+"DeepSeek-V4.1-Flash-1214 ist ein multimodales Mixture-of-Experts-Modell mit "
+"552 Milliarden Parametern. Es verarbeitet Text und Bilder und unterstützt "
+"parallele Werkzeugaufrufe und einen einstellbaren Denkaufwand."

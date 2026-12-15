@@ -186,6 +186,11 @@ The following is a list of built-in LLM in Xinference:
      - 1048576
      - We introduce DeepSeek-V4.1-Flash-1017, a multimodal Mixture-of-Experts (MoE) model with 552B backbone parameters and support for contexts of up to one million tokens. The model natively processes images and text, and generates text autoregressively.
 
+   * - :ref:`deepseek-v4.1-flash-1214 <models_llm_deepseek-v4.1-flash-1214>`
+     - chat, vision, reasoning, hybrid, tools
+     - 1048576
+     - DeepSeek-V4.1-Flash-1214 is a 552B multimodal mixture-of-experts model. It accepts text and images and supports parallel tool calls and configurable reasoning effort.
+
    * - :ref:`deepseek-vl2 <models_llm_deepseek-vl2>`
      - chat, vision
      - 4096
@@ -963,6 +968,8 @@ The following is a list of built-in LLM in Xinference:
    deepseek-v4.1-flash
 
    deepseek-v4.1-flash-1017
+
+   deepseek-v4.1-flash-1214
 
    deepseek-vl2
   

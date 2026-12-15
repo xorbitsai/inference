@@ -834,6 +834,41 @@ async def test_keyless_long_prefill_routes_without_xavier_by_default():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "prefixes,pending,expected",
+    [
+        ("abcd", 40000, [1, 1, 1, 1]),
+        ("aaaa", 40000, [1, 1, 1, 1]),
+        ("aaaa", 4096, [0, 1, 0, 1]),
+    ],
+)
+async def test_shared_probe_preserves_prefill_pressure(
+    monkeypatch, prefixes, pending, expected
+):
+    monkeypatch.setattr("xinference.core.supervisor.XINFERENCE_PREFILL_ROUTING", True)
+    models = [
+        SimpleNamespace(
+            get_chat_prefill_load=AsyncMock(
+                return_value=(1, {"pending_prefill_tokens": n}, None)
+            )
+        )
+        for n in (pending, 0)
+    ]
+    supervisor, info = _reservation_supervisor(*models)
+    results = await asyncio.gather(
+        *(
+            supervisor._rank_chat_replicas(
+                "demo", info, i % 2, {"messages": []}, prefix=prefix
+            )
+            for i, prefix in enumerate(prefixes)
+        )
+    )
+    assert [ranked[0] for ranked, _ in results] == expected
+    for model in models:
+        model.get_chat_prefill_load.assert_awaited_once_with(include_timings=True)
+
+
+@pytest.mark.asyncio
 async def test_cached_routing_includes_pending_uncached_work(monkeypatch):
     monkeypatch.setattr("xinference.core.supervisor.XINFERENCE_PREFILL_ROUTING", True)
     models = [

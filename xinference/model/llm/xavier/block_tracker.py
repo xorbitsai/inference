@@ -82,7 +82,7 @@ class BlockTracker(xo.StatelessActor):
         return self._cache_sessions.update(session)
 
     def get_cache_sessions(self, session_ids):
-        return self._cache_sessions.get(session_ids)
+        return self._cache_sessions.get(session_ids, for_retention=True)
 
     def publish_gpu_prefix(self, rank, key, ticket, tokens, groups, routing_hash=None):
         self._gpu_prefixes.setdefault(rank, {})[key] = (ticket, tokens, groups)
