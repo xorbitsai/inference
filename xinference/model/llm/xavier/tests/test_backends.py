@@ -988,6 +988,35 @@ def test_write_reads_copies_slab_row_views_in_few_copies(monkeypatch):
         )
 
 
+def test_gather_host_rows_bounds_strided_temporary(monkeypatch):
+    import tracemalloc
+
+    from ..backends.torch import request_transfer
+
+    monkeypatch.setattr(request_transfer, "_GATHER_CHUNK_BYTES", 1 << 20)
+    # Rows of padded slab columns: the gather stride differs from the row size,
+    # so the rows go through an indexed temporary.
+    slab = np.random.default_rng(0).integers(
+        0, 256, size=(64, (1 << 16) + 512), dtype=np.uint8
+    )
+    parts = np.hsplit(slab[:, : 1 << 16], 16)
+    addresses = [
+        part.ctypes.data + row * slab.strides[0] for part in parts for row in range(64)
+    ]
+    nbytes = parts[0].shape[1]
+    out = torch.empty(len(addresses) * nbytes, dtype=torch.uint8)
+    tracemalloc.start()
+    try:
+        request_transfer.gather_host_rows(addresses, nbytes, out)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    expected = np.concatenate([part.reshape(-1) for part in parts])
+    assert np.array_equal(out.numpy(), expected)
+    assert out.numel() == 4 << 20
+    assert peak < (1 << 20) + (256 << 10)
+
+
 def _require_real_lmcache():
     import sys
 

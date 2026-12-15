@@ -129,6 +129,12 @@ class _HostMemory:
         }
 
 
+# Largest temporary a strided gather_host_rows allocates. Each chunk hands
+# the GIL back once, so it stays large enough that a restored pack takes only
+# a few copies.
+_GATHER_CHUNK_BYTES = 16 << 20
+
+
 def gather_host_rows(addresses: List[int], nbytes: int, out: torch.Tensor) -> None:
     """Copy ``nbytes`` at each host address into consecutive rows of ``out``.
 
@@ -153,8 +159,12 @@ def gather_host_rows(addresses: List[int], nbytes: int, out: torch.Tensor) -> No
         np.take(source, index, axis=0, out=target, mode="clip")
     else:
         # A take from a non-contiguous view first copies all of its rows,
-        # including memory between the blocks. Index only the blocks.
-        np.copyto(target, source[index])
+        # including memory between the blocks. Index only the blocks. The
+        # indexed rows are a temporary, so gather them in chunks to bound the
+        # peak memory of each concurrent writer.
+        step = max(1, _GATHER_CHUNK_BYTES // nbytes)
+        for begin in range(0, len(index), step):
+            np.copyto(target[begin : begin + step], source[index[begin : begin + step]])
 
 
 # memmove that keeps the GIL while it copies. Torch and NumPy copies release
