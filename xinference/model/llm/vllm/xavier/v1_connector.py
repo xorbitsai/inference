@@ -622,8 +622,8 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         self._directory_disabled = False
         self._local_read: Optional["LocalReadBuffer"] = None
         self._local_read_checked = False
-        # Further receive buffers of a TP worker, by lane; None if unavailable.
-        self._local_read_lanes: Dict[int, Optional["LocalReadBuffer"]] = {}
+        # Further receive buffers of a TP worker, by lane.
+        self._local_read_lanes: Dict[int, "LocalReadBuffer"] = {}
         self._session_cache = SnapshotCacheLifecycle()
         self._session_refresh_at = 0.0
         self._session_refresh: Optional[asyncio.Task] = None
@@ -1224,8 +1224,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                     local_read.close()
                     self._local_read = None
                 for lane in self.__dict__.pop("_local_read_lanes", {}).values():
-                    if lane is not None:
-                        lane.close()
+                    lane.close()
             finally:
                 if self._loop is not None:
                     try:
@@ -3691,9 +3690,13 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             del lanes[slot]
             local.close()
         if slot not in lanes:
-            lanes[slot] = LocalReadBuffer.attach(
+            local = LocalReadBuffer.attach(
                 await transfer.get_local_read_metadata_v1(self._snapshot_shard, slot)
             )
+            if local is None:
+                # Other ranks may still lack their first buffer; ask again later.
+                return None
+            lanes[slot] = local
         return lanes[slot]
 
     async def _read_shard_rows(

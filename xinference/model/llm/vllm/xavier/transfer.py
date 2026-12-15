@@ -1198,6 +1198,11 @@ class TransferActor(
             if shard is None
             else self.__dict__.setdefault("_local_read_shard_buffers_v1", {})
         )
+        if slot and shards is not None:
+            # A small /dev/shm gives every shard one buffer before any gets two.
+            served = sum(1 for _, other in shards if other == 0)
+            if served < getattr(self, "_kv_schema_num_shards_v1", 1):
+                return None
         owner = (
             getattr(self, "_local_read_buffer_v1", None)
             if shards is None

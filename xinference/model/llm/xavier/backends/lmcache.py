@@ -243,14 +243,17 @@ class _LMCacheStorage:
             )
 
     def _stop_numa_balancing(self) -> None:
-        l1_managers = getattr(self.manager, "l1_managers", None)
-        if l1_managers is None:
+        try:
+            if hasattr(self.manager, "l1_managers"):
+                memories = [
+                    manager.get_l1_memory_desc()
+                    for manager in self.manager.l1_managers()
+                ]
+            else:  # LMCache 0.5.6
+                memories = [self.manager.l1_memory_desc]
+        except (AttributeError, NotImplementedError):
             return
-        for manager in l1_managers():
-            try:
-                memory = manager.get_l1_memory_desc()
-            except (AttributeError, NotImplementedError):
-                continue
+        for memory in memories:
             if memory is not None:
                 stop_numa_balancing(memory.ptr, memory.size)
 
@@ -884,7 +887,9 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
         if layers != self._schema.keys():
             raise ValueError("Xavier LMCache publication differs from its KV schema")
         accepted = self.ready_keys(keys)
-        published = super().publish(keys, layers)
+        published = [
+            key for key in super().publish(keys, layers) if key not in self._storing
+        ]
         with profile_stage("lmcache_publish", pages=len(published)):
             stored: List[int] = []
             try:
@@ -914,10 +919,10 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
         ]
         if not published:
             return accepted
-        self._storing.update(published)
         stored: List[int] = []
         # The parts keep the bytes alive if a block is dropped meanwhile.
         batches = list(self._store_batches(published))
+        self._storing.update(published)
 
         def store():
             for batch in batches:
@@ -942,6 +947,8 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
         finally:
             self._storing.difference_update(published)
             self._record_stored(stored)
+        if self._closing:
+            return []  # Do not announce blocks of a store that is going away.
         return self._finish_publish(accepted, published, stored)
 
     def _store_batches(self, published: List[int]):

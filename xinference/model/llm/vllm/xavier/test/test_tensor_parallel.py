@@ -6,6 +6,7 @@ import sys
 import threading
 import time
 from dataclasses import replace
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -1255,6 +1256,26 @@ async def test_concurrent_shard_reads_do_not_interleave(monkeypatch):
         ("recv", 8),
     ]
     assert [payload.numel() for payload in payloads] == [4, 8]
+
+
+def test_every_shard_gets_one_receive_buffer_before_any_gets_two(monkeypatch):
+    from ....xavier.backends.torch import local_read
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    made = []
+
+    def buffer(*args, **kwargs):
+        made.append(SimpleNamespace(metadata=lambda number=len(made): number))
+        return made[-1]
+
+    monkeypatch.setattr(local_read, "SharedReadBuffer", buffer)
+    actor = SimpleNamespace(_kv_schema_num_shards_v1=2)
+    metadata = partial(TransferActor.get_local_read_metadata_v1, actor)
+    assert metadata(0) == 0
+    assert metadata(0, 1) is None
+    assert metadata(1) == 1
+    assert metadata(0, 1) == 2 and metadata(1, 1) == 3
+    assert metadata(0, 1) == 2 and len(made) == 4
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="requires /dev/shm")

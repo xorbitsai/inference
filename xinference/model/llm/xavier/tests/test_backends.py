@@ -1581,9 +1581,47 @@ async def test_lmcache_failed_async_publish_keeps_earlier_batches(slow, monkeypa
     await slow.close()
 
 
-async def entered(event):
-    while not event.is_set():
+@pytest.mark.asyncio
+async def test_lmcache_async_publish_of_bad_rows_can_be_repeated(slow, monkeypatch):
+    slow._storage.proceed.set()
+    stage(slow, [1])
+    with monkeypatch.context() as patch:
+        patch.setattr(slow, "_page_parts", Mock(side_effect=ValueError("shape")))
+        with pytest.raises(ValueError, match="shape"):
+            await slow.publish_async([1], {"K", "V"})
+    assert await slow.publish_async([1], {"K", "V"}) == [1]
+    await slow.close()
+
+
+@pytest.mark.asyncio
+async def test_lmcache_publish_leaves_out_pages_being_stored(slow):
+    storage = slow._storage
+    stage(slow, [1])
+    task = asyncio.create_task(slow.publish_async([1], {"K", "V"}))
+    while not storage.entered.is_set():
         await asyncio.sleep(0.001)
+    calls = Mock(wraps=storage.store_pages)
+    storage.store_pages, original = calls, storage.store_pages
+    slow.publish([1], {"K", "V"})
+    calls.assert_not_called()
+    storage.store_pages = original
+    storage.proceed.set()
+    assert await task == [1]
+    await slow.close()
+
+
+@pytest.mark.asyncio
+async def test_lmcache_publish_announces_nothing_after_close(slow):
+    storage = slow._storage
+    stage(slow, [1])
+    task = asyncio.create_task(slow.publish_async([1], {"K", "V"}))
+    while not storage.entered.is_set():
+        await asyncio.sleep(0.001)
+    closing = asyncio.create_task(slow.close())
+    await asyncio.sleep(0.01)
+    storage.proceed.set()
+    assert await task == []
+    await closing
 
 
 @pytest.mark.asyncio
