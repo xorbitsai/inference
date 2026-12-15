@@ -14,7 +14,9 @@
 import asyncio
 import logging
 import math
+import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from functools import lru_cache
 from queue import Queue
@@ -157,6 +159,14 @@ async def _copy_snapshot_to_cpu(
     return await finish_before_cancel(task)
 
 
+def _pin_thread(cpus) -> None:
+    try:
+        os.sched_setaffinity(0, cpus)
+    except OSError:
+        # Slower, not wrong. Raising here would break the thread pool.
+        logger.debug("Cannot pin a Xavier pack thread", exc_info=True)
+
+
 def _local_read_owners(actor) -> list:
     """Same-host receive buffers of an actor: the replica's and each TP shard's."""
     owner = getattr(actor, "_local_read_buffer_v1", None)
@@ -286,6 +296,8 @@ class TransferActor(
             executor = self.__dict__.pop("_shard_stage_pool_v1", None)
             if executor is not None:
                 executor.shutdown(wait=True)
+            for pool in self.__dict__.pop("_pack_write_pools_v1", {}).values():
+                pool.shutdown(wait=True)
             for name in ("_shard_stage_readers_v1", "_shared_pack_writers_v1"):
                 for attached in self.__dict__.pop(name, {}).values():
                     attached.close()
@@ -487,8 +499,6 @@ class TransferActor(
     def _shard_stage_executor_v1(self):
         executor = self.__dict__.get("_shard_stage_pool_v1")
         if executor is None:
-            from concurrent.futures import ThreadPoolExecutor
-
             executor = self._shard_stage_pool_v1 = ThreadPoolExecutor(
                 1, thread_name_prefix="xavier-shard-stage"
             )
@@ -1143,7 +1153,25 @@ class TransferActor(
         # The thread keeps writing after a cancellation: do not return, and let
         # the peer reuse its buffer, before the copy has finished.
         with profile_stage("shared_pack_write", to_rank=to_rank, nbytes=nbytes):
-            await finish_before_cancel(asyncio.create_task(asyncio.to_thread(write)))
+            await finish_before_cancel(TransferActor._start_pack_write_v1(self, write))
+
+    def _start_pack_write_v1(self, write):
+        """Run a pack copy, next to its source memory if the store knows where."""
+        read_cpus = getattr(self._snapshot_store, "read_cpus", None)
+        cpus = read_cpus() if read_cpus is not None else None
+        if not cpus:
+            return asyncio.create_task(asyncio.to_thread(write))
+        # Pin threads of our own: those of the default executor are shared.
+        pools = self.__dict__.setdefault("_pack_write_pools_v1", {})
+        pool = pools.get(cpus)
+        if pool is None:
+            pool = pools[cpus] = ThreadPoolExecutor(
+                max_workers=min(32, len(cpus)),
+                thread_name_prefix="xavier-pack",
+                initializer=_pin_thread,
+                initargs=(cpus,),
+            )
+        return asyncio.get_running_loop().run_in_executor(pool, write)
 
     def get_local_read_metadata_v1(self, shard: Optional[int] = None):
         if sys.platform != "linux":

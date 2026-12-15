@@ -7,6 +7,7 @@ exports and in-flight reads, independently of recyclable engine GPU pages.
 """
 
 import asyncio
+import ctypes
 import hashlib
 import logging
 import math
@@ -20,13 +21,14 @@ from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, Optional, Set, Tuple
 
 import torch
 from packaging.version import Version
 
 from ..contract import fingerprint_metadata
 from ..profiling import profile_stage
+from .numa import HostPlacement
 from .torch.request_transfer import (
     HostBytes,
     gather_host_rows,
@@ -43,6 +45,55 @@ logger = logging.getLogger(__name__)
 # waited for it.
 _COPY_CHUNK_BYTES = 64 << 20
 _COPY_THREADS = 8
+# Bytes of LMCache L1 pages a restore may borrow instead of copying out. Off by
+# default: a borrowed page stays read-locked, so LMCache cannot evict it, until
+# its last reader is done.
+_BORROW_BYTES_ENV = "XAVIER_LMCACHE_BORROW_BYTES"
+
+
+class _ReadHold:
+    """Read locks kept on LMCache pages that restored pages view in place.
+
+    The pages stay valid while the locks are held: LMCache never moves an L1
+    object, and neither evicts nor deletes a read-locked one. Releasing the
+    locks may free the pages at once (L2 hits are temporary L1 objects), so
+    the hold is released only after every staged view of it is gone.
+    """
+
+    def __init__(
+        self,
+        release: Callable[[], None],
+        keys: Set[int],
+        nbytes: int,
+        deadline: float,
+    ):
+        self._release = release
+        self.pending = set(keys)
+        self.nbytes = nbytes
+        self.deadline = deadline
+        self.released = False
+
+    def drop(self, key: int) -> None:
+        self.pending.discard(key)
+        if not self.pending:
+            self.release()
+
+    def release(self) -> None:
+        if self.released:
+            return
+        self.released = True
+        self.pending.clear()
+        try:
+            self._release()
+        except Exception:
+            logger.warning("Failed to release borrowed LMCache pages", exc_info=True)
+
+
+def _host_page(address: int, nbytes: int) -> torch.Tensor:
+    """A tensor over host memory that the caller keeps alive."""
+    return torch.frombuffer(
+        (ctypes.c_uint8 * nbytes).from_address(address), dtype=torch.uint8
+    )
 
 
 def check_lmcache_available() -> None:
@@ -114,6 +165,12 @@ class _LMCacheStorage:
         self._copy_executor: Optional[ThreadPoolExecutor] = None
         self._evicting_remote: Optional[int] = None
         self._read_timeout = config["read_timeout"]
+        self.borrow_bytes = 0
+        self._borrowed_bytes = 0
+        self._borrow_lock = threading.Lock()
+        self._placement: Optional[HostPlacement] = None
+        # CPUs next to the pages lent last, for the threads that copy them.
+        self.read_cpus: Optional[FrozenSet[int]] = None
         if config.get("l2_backend", "filesystem") == "filesystem":
             try:
                 from lmcache.lmcache_fs import LMCacheFSClient  # noqa: F401
@@ -372,8 +429,19 @@ class _LMCacheStorage:
         obj.tensor.view(torch.uint8).reshape(-1).copy_(page)
 
     def load(
-        self, keys: List[int], *, page_bytes: Optional[int] = None
+        self,
+        keys: List[int],
+        *,
+        page_bytes: Optional[int] = None,
+        holds: Optional[List[_ReadHold]] = None,
     ) -> Tuple[Dict[int, torch.Tensor], Set[int], int, int]:
+        """Read pages out of LMCache.
+
+        With ``holds``, pages may instead be views of LMCache's own memory:
+        their read locks are then kept, and a ``_ReadHold`` appended to
+        ``holds`` releases them. The caller owns that hold from the moment it
+        is appended, even if this call raises afterwards.
+        """
         object_keys = [self._key(key) for key in keys]
         size = self._page_bytes if page_bytes is None else page_bytes
         spec = self._spec_type(
@@ -396,30 +464,37 @@ class _LMCacheStorage:
         if hits:
             # The context releases successful locks on failure. On normal exit
             # release them explicitly, after copying out of LMCache ownership.
+            disk_hits = (
+                [object_keys[i] for i in result.l2_hit_cells[0].get_indices_list()]
+                if self.read_headroom_bytes and result.l2_hit_count
+                else []
+            )
+            borrowed = False
             with profile_stage("lmcache_read", pages=len(hits)):
                 with self.manager.read_prefetched_results(hits) as objects:
                     if objects is not None:
-                        with profile_stage("lmcache_copy_out", pages=len(hits)):
-                            copies = self._copy_out(objects, size)
-                        pages = {keys[i]: page for i, page in zip(indices, copies)}
-                if objects is not None:
-                    self.manager.finish_read_prefetched(hits)
-                    if result.l2_hit_count and self.read_headroom_bytes:
-                        # LMCache can retain L2 loads until its next eviction
-                        # tick. Leave room for the next page batch, releasing
-                        # only our disk hits after copy-out. Never force locks.
-                        try:
-                            used, total = self.manager.get_l1_usage()
-                            if total - used < self.read_headroom_bytes:
-                                indices = result.l2_hit_cells[0].get_indices_list()
-                                self.manager.delete_l1_keys(
-                                    [object_keys[i] for i in indices]
+                        views = (
+                            self._borrow(objects, size) if holds is not None else None
+                        )
+                        if views is not None:
+                            pages = {keys[i]: page for i, page in zip(indices, views)}
+                            holds.append(
+                                _ReadHold(
+                                    lambda: self._finish_read(
+                                        hits, disk_hits, len(views) * size
+                                    ),
+                                    set(pages),
+                                    len(views) * size,
+                                    time.monotonic() + self._read_timeout,
                                 )
-                        except Exception:
-                            logger.debug(
-                                "Failed to release LMCache L1 pages after copy-out",
-                                exc_info=True,
                             )
+                            borrowed = True
+                        else:
+                            with profile_stage("lmcache_copy_out", pages=len(hits)):
+                                copies = self._copy_out(objects, size)
+                            pages = {keys[i]: page for i, page in zip(indices, copies)}
+                if objects is not None and not borrowed:
+                    self._finish_read(hits, disk_hits)
         found = result.found_cells
         absent = (
             set(keys) - {keys[i] for i in found[0].get_indices_list()}
@@ -434,6 +509,53 @@ class _LMCacheStorage:
                     if key in self._remote_keys:
                         self._remote_keys.move_to_end(key)
         return pages, absent, result.l1_hit_count, result.l2_hit_count
+
+    def enable_borrowing(self, borrow_bytes: int) -> None:
+        """Lend up to this many bytes of L1 pages instead of copying them out."""
+        self.borrow_bytes = borrow_bytes
+        with profile_stage("lmcache_numa_scan"):
+            self._placement = HostPlacement()
+
+    def _borrow(self, objects, page_bytes: int) -> Optional[List[torch.Tensor]]:
+        """Views of read-locked LMCache pages, or None to copy them out."""
+        try:
+            addresses = [obj.data_ptr for obj in objects]
+            exact = all(obj.get_size() == page_bytes for obj in objects)
+        except (AttributeError, NotImplementedError):
+            return None
+        nbytes = len(objects) * page_bytes
+        if not objects or not exact or page_bytes % self._alignment:
+            return None
+        with self._borrow_lock:
+            if self._borrowed_bytes + nbytes > self.borrow_bytes:
+                return None
+            self._borrowed_bytes += nbytes
+        if self._placement is not None:
+            self.read_cpus = self._placement.cpus_near(addresses[0])
+        return [_host_page(address, page_bytes) for address in addresses]
+
+    def _finish_read(
+        self, hits: List[Any], disk_hits: List[Any], borrowed_bytes: int = 0
+    ) -> None:
+        try:
+            self.manager.finish_read_prefetched(hits)
+        finally:
+            if borrowed_bytes:
+                with self._borrow_lock:
+                    self._borrowed_bytes -= borrowed_bytes
+        if disk_hits:
+            # LMCache can retain L2 loads until its next eviction tick. Leave
+            # room for the next page batch, releasing only our disk hits after
+            # the read. Never force locks.
+            try:
+                used, total = self.manager.get_l1_usage()
+                if total - used < self.read_headroom_bytes:
+                    self.manager.delete_l1_keys(disk_hits)
+            except Exception:
+                logger.debug(
+                    "Failed to release LMCache L1 pages after copy-out",
+                    exc_info=True,
+                )
 
     def _copy_out(
         self, objects, page_bytes: Optional[int] = None
@@ -582,6 +704,11 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
             self._storage.read_headroom_bytes = (
                 max(1, self.capacity // 8) * allocation_bytes
             )
+        # Staged pages that view LMCache memory, by the read locks they need.
+        self._page_holds: Dict[int, _ReadHold] = {}
+        borrow_bytes = int(os.environ.get(_BORROW_BYTES_ENV, "0") or 0)
+        if borrow_bytes > 0:
+            self._storage.enable_borrowing(borrow_bytes)
         self._pending: Optional[asyncio.Task] = None
         self._prefetch_idle = asyncio.Event()
         self._prefetch_idle.set()
@@ -607,6 +734,36 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
             self.logical_dtypes.pop(victim, None)
             self.ready.discard(victim)
             self._block_slabs.pop(victim, None)
+        self._drop_holds(victims)
+
+    def _drop_holds(self, keys) -> None:
+        """Release LMCache read locks no staged page needs any more."""
+        for key in keys:
+            hold = self._page_holds.pop(key, None)
+            if hold is not None:
+                hold.drop(key)
+
+    def _expire_holds(self) -> None:
+        """Give back borrowed pages held past the read timeout.
+
+        A page that is still leased stays: its reader is copying from it. Its
+        LMCache read lock outlives this timeout by far (300 s by default).
+        """
+        now = time.monotonic()
+        expired = {
+            key for key, hold in self._page_holds.items() if hold.deadline <= now
+        }
+        if not expired:
+            return
+        pinned = set().union(*self.leases.values())
+        for key in expired - pinned:
+            if key in self._page_holds:
+                self._discard_resident(key)
+        if expired & pinned:
+            logger.warning(
+                "Xavier LMCache pages are still leased past the read timeout: %s",
+                len(expired & pinned),
+            )
 
     def _retain_chunks(self, pages: Dict[int, torch.Tensor]) -> None:
         """Charge each shared copy-out chunk in full while any page is resident.
@@ -643,7 +800,12 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
         return slots <= self.capacity
 
     def _evict_one(self, pinned):
-        evicted = super()._evict_one(pinned)
+        previous, self.evicted = self.evicted, set()
+        try:
+            evicted = super()._evict_one(pinned)
+        finally:
+            victims, self.evicted = self.evicted, previous | self.evicted
+        self._drop_holds(victims)
         # Eviction of a transient read copy does not evict the LMCache object.
         self.evicted.difference_update(self._known)
         return evicted
@@ -762,6 +924,7 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
                 self._prefetch_idle.set()
 
     async def _prefetch(self, keys: List[int], deadline: float) -> bool:
+        self._expire_holds()
         if self._closing or not self.can_stage(set(keys)):
             return False
         missing = [key for key in dict.fromkeys(keys) if key not in self.ready]
@@ -778,9 +941,18 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
         if remaining <= 0:
             raise asyncio.TimeoutError
         started = time.monotonic()
+        # Read locks of borrowed pages. Until the pages are staged below, any
+        # exit from this call must release them; staged pages release them
+        # once they leave the store.
+        holds: List[_ReadHold] = []
+        borrow = {"holds": holds} if self._storage_borrows() else {}
         task = self._pending = asyncio.create_task(
-            asyncio.to_thread(self._storage.load, missing)
+            asyncio.to_thread(self._storage.load, missing, **borrow)
         )
+
+        def release_holds(_=None):
+            for hold in holds:
+                hold.release()
 
         def completed(future):
             if self._pending is future:
@@ -793,15 +965,43 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
             pages, absent, l1_hits, l2_hits = await asyncio.wait_for(
                 asyncio.shield(task), remaining
             )
-        except asyncio.TimeoutError:
-            raise
-        except Exception:
+        except BaseException as error:
+            # Nobody will stage what an abandoned read returns.
+            task.add_done_callback(release_holds)
+            if isinstance(error, asyncio.TimeoutError) or not isinstance(
+                error, Exception
+            ):
+                raise
             logger.warning(
                 "Xavier LMCache prefetch failed; recomputing locally", exc_info=True
             )
             return False
         finally:
             self._counts["read_seconds"] += time.monotonic() - started
+        try:
+            return self._stage_restored(
+                keys, missing, publications, pages, absent, l1_hits, l2_hits, holds
+            )
+        finally:
+            # A hold now waits only for its pages that were staged; the store
+            # owns those. Release the rest, or all of it if none was staged.
+            for hold in holds:
+                hold.pending = {
+                    key for key in hold.pending if self._page_holds.get(key) is hold
+                }
+                if not hold.pending:
+                    hold.release()
+
+    def read_cpus(self) -> Optional[FrozenSet[int]]:
+        """CPUs that should copy staged pages, or None for any."""
+        return getattr(self._storage, "read_cpus", None)
+
+    def _storage_borrows(self) -> bool:
+        return getattr(self._storage, "borrow_bytes", 0) > 0
+
+    def _stage_restored(
+        self, keys, missing, publications, pages, absent, l1_hits, l2_hits, holds
+    ) -> bool:
         self._counts["l1_hits"] += l1_hits
         self._counts["l2_hits"] += l2_hits
         self._counts["misses"] += len(missing) - len(pages)
@@ -837,7 +1037,7 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
                 for key, page in pages.items()
                 if key not in ready_during_read
             }
-        reservation = f"_prefetch:{id(task)}"
+        reservation = f"_prefetch:{len(self.leases)}:{time.monotonic_ns()}"
         self.leases[reservation] = set(keys)
         try:
             # Replace any partial exports for the restoring keys. Mixing
@@ -864,6 +1064,10 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
                 )
                 offset += nbytes
             self._retain_chunks(pages)
+            for hold in holds:
+                for key in hold.pending & self.blocks.keys():
+                    if key in pages:
+                        self._page_holds[key] = hold
             super().publish(order, set(self._schema))
         except BaseException:
             for key in pages:
@@ -875,6 +1079,7 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
 
     def release(self, lease: str) -> None:
         super().release(lease)
+        self._expire_holds()
         pinned = set().union(*self.leases.values())
         for key in list(self.ready - pinned):
             if key in self.ready and not self._siblings(key) & pinned:
@@ -898,4 +1103,9 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
             if self._pending is not None:
                 await asyncio.shield(self._pending)
         finally:
-            await asyncio.to_thread(self._storage.close)
+            try:
+                # LMCache must not close under views of its memory.
+                for key in list(self._page_holds):
+                    self._discard_resident(key)
+            finally:
+                await asyncio.to_thread(self._storage.close)

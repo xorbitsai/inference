@@ -4,6 +4,7 @@
 
 import asyncio
 import threading
+import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -1251,3 +1252,209 @@ async def test_shared_actor_real_disk_roundtrip(tmp_path, engine, dtype):
     finally:
         await actor.__pre_destroy__()
     assert not list(tmp_path.iterdir())
+
+
+class BorrowingStorage(MemoryStorage):
+    """Lends its own page tensors, as the adapter lends LMCache's L1 pages."""
+
+    borrow_bytes = 1 << 30
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.locked = []
+        self.delay = None
+        self.hold_seconds = 30
+
+    def load(self, keys, *, page_bytes=None, holds=None):
+        if self.delay is not None:
+            assert self.delay.wait(5)
+        if holds is None:
+            return super().load(keys, page_bytes=page_bytes)
+        pages = {key: self.pages[key] for key in keys if key in self.pages}
+        if pages:
+            batch = tuple(pages)
+            self.locked.append(batch)
+            holds.append(
+                module._ReadHold(
+                    lambda: self.locked.remove(batch),
+                    set(pages),
+                    0,
+                    time.monotonic() + self.hold_seconds,
+                )
+            )
+        return pages, set(keys) - pages.keys(), 0, len(pages)
+
+
+@pytest.fixture
+def borrowing(monkeypatch):
+    monkeypatch.setattr(module, "_LMCacheStorage", BorrowingStorage)
+    return create_snapshot_backend(
+        8,
+        "lmcache",
+        options(),
+        namespace="deployment-rank1",
+        schema={"K": ((4,), torch.float16), "V": ((4,), torch.bfloat16)},
+    )
+
+
+@pytest.mark.asyncio
+async def test_lmcache_borrowed_pages_hold_read_locks_until_released(borrowing):
+    storage = borrowing._storage
+    _, k, v = publish(borrowing, [1, 2])
+    assert await borrowing.prefetch([1, 2])
+    assert storage.locked == [(1, 2)]
+    # Staged pages are the storage's own memory, not copies of it.
+    assert borrowing.blocks[1]["K"].data_ptr() == storage.pages[1].data_ptr()
+    assert borrowing.reserve("1:a", [1, 2])
+    assert borrowing.reserve("2:b", [2])
+    assert torch.equal(borrowing.read("K", [1, 2]), k)
+    assert torch.equal(borrowing.read("V", [1, 2]).view(torch.bfloat16), v)
+    borrowing.release("1:a")
+    # Page 2 is still leased, so the read locks stay.
+    assert borrowing.ready == {2} and storage.locked == [(1, 2)]
+    borrowing.release("2:b")
+    assert not borrowing.blocks and storage.locked == []
+    await borrowing.close()
+
+
+@pytest.mark.asyncio
+async def test_lmcache_evicting_borrowed_pages_releases_their_read_locks(borrowing):
+    storage = borrowing._storage
+    assert borrowing.capacity == 2
+    publish(borrowing, [1, 2])
+    publish(borrowing, [3, 4])
+    assert await borrowing.prefetch([1, 2])
+    assert await borrowing.prefetch([3, 4])
+    assert borrowing.ready == {3, 4} and storage.locked == [(3, 4)]
+    await borrowing.close()
+    assert storage.locked == [] and storage.closed
+
+
+@pytest.mark.asyncio
+async def test_lmcache_abandoned_borrow_releases_read_locks(borrowing):
+    storage = borrowing._storage
+    publish(borrowing, [1])
+    storage.delay = threading.Event()
+    # The read outlives the 1 s read timeout; nobody stages what it returns.
+    assert not await borrowing.prefetch([1])
+    task = borrowing._pending
+    storage.delay.set()
+    await asyncio.gather(task, return_exceptions=True)
+    for _ in range(3):
+        await asyncio.sleep(0)
+    assert storage.locked == [] and not borrowing.blocks
+    await borrowing.close()
+
+
+@pytest.mark.asyncio
+async def test_lmcache_borrow_staging_failure_releases_read_locks(
+    borrowing, monkeypatch
+):
+    storage = borrowing._storage
+    publish(borrowing, [1, 2])
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("staging failed")
+
+    monkeypatch.setattr(KVSnapshotStore, "stage_owned", fail)
+    with pytest.raises(RuntimeError, match="staging failed"):
+        await borrowing.prefetch([1, 2])
+    assert storage.locked == [] and not borrowing.blocks
+    await borrowing.close()
+
+
+@pytest.mark.asyncio
+async def test_lmcache_expired_borrows_are_returned_unless_leased(borrowing):
+    storage = borrowing._storage
+    storage.hold_seconds = 0
+    publish(borrowing, [1])
+    assert await borrowing.prefetch([1])
+    assert storage.locked == [(1,)]
+    # A prefetch nobody leased is given back at the next expiry check.
+    borrowing.release("unknown")
+    assert storage.locked == [] and not borrowing.blocks
+
+    assert await borrowing.prefetch([1])
+    assert borrowing.reserve("1:read", [1])
+    borrowing.release("unknown")
+    # A reader is still copying from the page: it stays borrowed.
+    assert storage.locked == [(1,)]
+    borrowing.release("1:read")
+    assert storage.locked == [] and not borrowing.blocks
+    await borrowing.close()
+
+
+@pytest.mark.parametrize("budget", [1 << 20, 16])
+def test_storage_adapter_borrows_pages_within_budget(budget):
+    storage = LMCacheStorage.__new__(LMCacheStorage)
+    storage._closed = threading.Event()
+    storage._remote_keys = None
+    storage._key = lambda key: key
+    storage._layout = None
+    storage._page_bytes = 16
+    storage._alignment = 1
+    storage._copy_executor = None
+    storage._group_type = lambda *args: args
+    storage._spec_type = lambda *args, **kwargs: args
+    storage._read_timeout = 30
+    storage._borrow_lock = threading.Lock()
+    storage._borrowed_bytes = 0
+    storage.borrow_bytes = budget
+    storage._placement = SimpleNamespace(
+        cpus_near=lambda address: {7} if address == objects[0].data_ptr else None
+    )
+    storage.read_cpus = None
+    storage.read_headroom_bytes = 1
+    pool = torch.arange(3, dtype=torch.uint8).repeat_interleave(16)
+    objects = [
+        SimpleNamespace(data_ptr=pool[slot * 16 :].data_ptr(), get_size=lambda: 16)
+        for slot in (2, 0)
+    ]
+    events = []
+    both = SimpleNamespace(get_indices_list=lambda: [0, 1])
+    disk = SimpleNamespace(get_indices_list=lambda: [1])
+
+    @contextmanager
+    def read(keys):
+        yield objects
+
+    storage.manager = SimpleNamespace(
+        submit_prefetch_task=lambda spec: "task",
+        wait_prefetch_status=lambda *args: True,
+        query_prefetch_status=lambda task: SimpleNamespace(
+            hit_cells=[both],
+            found_cells=[both],
+            l2_hit_cells=[disk],
+            l1_hit_count=1,
+            l2_hit_count=1,
+        ),
+        read_prefetched_results=read,
+        finish_read_prefetched=lambda keys: events.append(("unlock", keys)),
+        get_l1_usage=lambda: (8192, 8192),
+        delete_l1_keys=lambda keys: events.append(("delete", keys)),
+    )
+    holds = []
+    pages, absent, _, _ = storage.load([1, 2], holds=holds)
+    assert storage.read_cpus == ({7} if budget > 32 else None)
+    assert not absent and [int(pages[key][0]) for key in (1, 2)] == [2, 0]
+    try:
+        if budget < 32:
+            # Over budget: copied out, and the locks are released at once.
+            assert not holds
+            assert pages[1].data_ptr() != objects[0].data_ptr
+            assert events == [("unlock", [1, 2]), ("delete", [2])]
+            return
+        (hold,) = holds
+        assert pages[1].data_ptr() == objects[0].data_ptr
+        assert storage._borrowed_bytes == 32 and not events
+        hold.drop(1)
+        assert not events
+        hold.drop(2)
+        # The disk hit is deleted only once its view is gone.
+        assert events == [("unlock", [1, 2]), ("delete", [2])]
+        assert storage._borrowed_bytes == 0
+        hold.release()
+        assert len(events) == 2
+    finally:
+        if storage._copy_executor is not None:
+            storage._copy_executor.shutdown(wait=True)

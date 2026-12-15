@@ -1,0 +1,87 @@
+import asyncio
+import os
+import threading
+from types import SimpleNamespace
+
+import pytest
+import torch
+
+from ..backends import numa
+
+
+def test_parse_cpu_list():
+    assert numa.parse_cpu_list("0-2,8,10-11\n") == {0, 1, 2, 8, 10, 11}
+    assert numa.parse_cpu_list("\n") == frozenset()
+
+
+def test_numa_maps_report_one_node_only_for_large_unspread_mappings():
+    lines = [
+        "7f0000000000 default anon=40000 dirty=40000 N0=1000 N1=39000 kernelpagesize_kB=4",
+        "7e0000000000 default anon=40000 N0=20000 N1=20000 kernelpagesize_kB=4",
+        "7d0000000000 default anon=2 N0=2 kernelpagesize_kB=4",
+        "7c0000000000 default file=/dev/nvidia0",
+        "7b0000000000 default anon=64 N0=64 kernelpagesize_kB=2048",
+        "",
+    ]
+    assert numa.parse_numa_maps(lines) == [
+        (0x7B0000000000, 0),
+        (0x7C0000000000, None),
+        (0x7D0000000000, None),
+        (0x7E0000000000, None),
+        (0x7F0000000000, 1),
+    ]
+
+
+def test_cpus_near_uses_the_mapping_that_holds_the_address():
+    placement = numa.HostPlacement.__new__(numa.HostPlacement)
+    placement._mappings = [(100, 1), (200, None), (300, 0)]
+    placement._starts = [100, 200, 300]
+    # Node 0 has no CPU that this process may use.
+    placement._cpus = {0: frozenset(), 1: frozenset({4, 5})}
+
+    assert placement.cpus_near(99) is None
+    assert placement.cpus_near(150) == {4, 5}
+    assert placement.cpus_near(200) is None
+    assert placement.cpus_near(300) is None
+
+
+def test_placement_is_unknown_without_numa_nodes(monkeypatch, tmp_path):
+    monkeypatch.setattr(numa, "_NODES", tmp_path)
+    assert numa.HostPlacement().cpus_near(1) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cpus", [None, frozenset({3, 4})])
+@pytest.mark.parametrize("pin_error", [None, OSError("not allowed")])
+async def test_pack_writes_run_next_to_their_source(monkeypatch, cpus, pin_error):
+    pytest.importorskip("xoscar")
+    from ...vllm.xavier.transfer import TransferActor
+
+    pinned = {}
+
+    def set_affinity(pid, value):
+        pinned[threading.get_ident()] = value
+        if pin_error is not None:
+            raise pin_error
+
+    monkeypatch.setattr(os, "sched_setaffinity", set_affinity, raising=False)
+    actor = SimpleNamespace(_snapshot_store=SimpleNamespace(read_cpus=lambda: cpus))
+    target = torch.zeros(4, dtype=torch.uint8)
+    threads = []
+
+    def write():
+        threads.append(threading.get_ident())
+        target.fill_(1)
+
+    await asyncio.gather(
+        *(TransferActor._start_pack_write_v1(actor, write) for _ in range(3))
+    )
+
+    assert target.tolist() == [1] * 4
+    if cpus is None:
+        assert not pinned
+    else:
+        assert set(threads) <= set(pinned)
+        assert set(pinned.values()) == {cpus}
+        (pool,) = actor._pack_write_pools_v1.values()
+        pool.shutdown()
