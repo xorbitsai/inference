@@ -1,7 +1,9 @@
 import asyncio
+import mmap
 import os
 import threading
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import torch
@@ -85,3 +87,36 @@ async def test_pack_writes_run_next_to_their_source(monkeypatch, cpus, pin_error
         assert set(pinned.values()) == {cpus}
         (pool,) = actor._pack_write_pools_v1.values()
         pool.shutdown()
+
+
+@pytest.fixture
+def two_nodes(monkeypatch, tmp_path):
+    (tmp_path / "has_memory").write_text("0-1\n")
+    (tmp_path / "balancing").write_text("1\n")
+    monkeypatch.setattr(numa, "_NODES", tmp_path)
+    monkeypatch.setattr(numa, "_BALANCING", tmp_path / "balancing")
+    bound = Mock()
+    monkeypatch.setattr(numa, "_mbind", bound)
+    return bound
+
+
+def test_cache_memory_is_exempt_from_numa_balancing(two_nodes):
+    page = mmap.PAGESIZE
+    assert numa.stop_numa_balancing(5 * page + 64, 3 * page)
+    # Every node stays allowed: the policy only tells the kernel to keep off.
+    two_nodes.assert_called_once_with(5 * page, 3 * page + 64, {0, 1})
+
+
+def test_numa_balancing_exemption_is_optional(two_nodes, tmp_path, caplog):
+    two_nodes.side_effect = PermissionError(1, "Operation not permitted")
+    assert not numa.stop_numa_balancing(0, 4096)
+    assert "CAP_SYS_NICE" in caplog.text
+    two_nodes.reset_mock()
+    (tmp_path / "balancing").write_text("0\n")
+    assert numa.stop_numa_balancing(0, 4096)
+    (tmp_path / "balancing").write_text("1\n")
+    (tmp_path / "has_memory").write_text("0\n")
+    assert numa.stop_numa_balancing(0, 4096)
+    (tmp_path / "balancing").unlink()
+    assert numa.stop_numa_balancing(0, 4096)
+    two_nodes.assert_not_called()

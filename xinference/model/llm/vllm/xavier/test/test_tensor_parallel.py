@@ -577,6 +577,98 @@ def test_host_shard_progress_extends_only_the_stall_deadline(
         worker.shutdown()
 
 
+@pytest.mark.parametrize("outcome", ["loaded", "failed", "one-buffer"])
+def test_rank_restores_through_two_receive_buffers(
+    connector_module, shared_config, monkeypatch, outcome
+):
+    shared_config.parallel_config.tensor_parallel_size = 2
+    from .. import request_transfer
+
+    def one_row_batches(reads, max_bytes=None):
+        (read,) = reads
+        for key, destination in zip(read.keys, read.destinations):
+            yield [replace(read, keys=[key], destinations=[destination])]
+
+    monkeypatch.setattr(request_transfer, "batch_reads", one_row_batches)
+    cache = torch.zeros(8, 2, 4)
+    worker = _worker(
+        connector_module,
+        shared_config,
+        _groups((["layer"], _spec())),
+        1,
+        {"layer": cache},
+    )
+    mapping = {key: key for key in range(6)}
+    load = connector_module.XavierLoadRequest(
+        "r", {1: mapping}, "lease", {0: {1: mapping}}, prefetch_shards=True
+    )
+    active, peak, slots, finished = 0, 0, [], []
+
+    async def attach(transfer, slot=0):
+        if slot and outcome == "one-buffer":
+            return None
+        return SimpleNamespace(capacity=1 << 20)
+
+    async def read(transfer, rank, reads, device, stream=None, *, slot=0):
+        nonlocal active, peak
+        (key,) = reads[0].keys
+        slots.append(slot)
+        active += 1
+        peak = max(peak, active)
+        # Replies arrive out of order.
+        await asyncio.sleep(0.02 if slot == 0 else 0.005)
+        active -= 1
+        finished.append(key)
+        if outcome == "failed" and slot == 1:
+            raise RuntimeError("peer lost")
+        return torch.full((2, 4), key + 1.0).view(torch.uint8).reshape(-1)
+
+    worker._get_transfer_ref = AsyncMock(return_value=None)
+    worker._attach_local_read = attach
+    worker._read_shard_rows = read
+    try:
+        if outcome == "failed":
+            with pytest.raises(RuntimeError, match="peer lost"):
+                worker._call(worker._load_shard_rows(load))
+            # The other lane ended too, took no more work and wrote nothing.
+            assert active == 0 and sorted(finished) == [0, 1]
+            assert not cache.any()
+            return
+        worker._call(worker._load_shard_rows(load))
+        assert sorted(finished) == list(mapping)
+        assert peak == (1 if outcome == "one-buffer" else 2)
+        assert set(slots) == ({0} if outcome == "one-buffer" else {0, 1})
+        for key in mapping:
+            assert cache[key].eq(key + 1).all()
+        assert not cache[6:].any()
+    finally:
+        worker.shutdown()
+
+
+def test_polling_a_restore_advances_its_round_trips(connector, connector_module):
+    turns = 3 * connector_module._LOOP_TURNS_PER_POLL
+
+    async def restore():
+        for _ in range(turns):
+            await asyncio.sleep(0)
+
+    async def start(coroutine):
+        return asyncio.create_task(coroutine)
+
+    task = connector._call(start(restore()))
+    stuck = connector._call(start(asyncio.Event().wait()))
+    connector._gpu_load_jobs = {task: {"r"}, stuck: {"stuck"}}
+    received = set()
+    for polls in range(1, turns):
+        received |= connector.get_finished(set())[1]
+        if received:
+            break
+    # Not one poll per turn; and a reply that never comes blocks nothing.
+    assert received == {"r"} and polls <= 5
+    stuck.cancel()
+    connector._gpu_load_jobs.clear()
+
+
 def test_shutdown_keeps_local_read_open_until_prefetch_drains(
     connector, connector_module
 ):

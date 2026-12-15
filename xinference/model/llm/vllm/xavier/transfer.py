@@ -486,10 +486,22 @@ class TransferActor(
         ]
         # Publication waits for every shard and stays off the worker's step:
         # the worker does not wait for this reply before it returns to vLLM.
+        publish = getattr(store, "publish_async", None)
+        if publish is not None:
+            # Copy into the cache before taking the lock: a reservation waits
+            # for the lock, and this copy can take seconds for a long prompt.
+            schema = self._kv_schema_v1
+            stored = await finish_before_cancel(
+                asyncio.create_task(publish(keys, set(schema[1])))
+            )
         async with self._snapshot_export_lock_v1:
             tracker = await xo.actor_ref(address=tracker_address, uid=tracker_uid)
             self._snapshot_tracker_v1 = tracker
-            available, evicted = self.publish_blocks_v1(keys, ())
+            if publish is None:
+                available, evicted = self.publish_blocks_v1(keys, ())
+            else:
+                evicted = store.take_evicted()
+                available = store.ready_keys(stored)
             if evicted:
                 await tracker.unregister_blocks(0, self._rank, evicted)
             if available:
@@ -1173,13 +1185,13 @@ class TransferActor(
             )
         return asyncio.get_running_loop().run_in_executor(pool, write)
 
-    def get_local_read_metadata_v1(self, shard: Optional[int] = None):
+    def get_local_read_metadata_v1(self, shard: Optional[int] = None, slot: int = 0):
         if sys.platform != "linux":
             return None
         from ...xavier.backends.torch.local_read import SharedReadBuffer
         from ...xavier.backends.torch.request_transfer import MAX_SHARED_BUFFER_BYTES
 
-        # TP workers read concurrently: one leased buffer per shard keeps each
+        # TP workers read concurrently: leased buffers per shard keep each
         # of them on the same-host path instead of contending for one lease.
         shards = (
             None
@@ -1189,7 +1201,7 @@ class TransferActor(
         owner = (
             getattr(self, "_local_read_buffer_v1", None)
             if shards is None
-            else shards.get(shard)
+            else shards.get((shard, slot))
         )
         try:
             if owner is None:
@@ -1203,7 +1215,7 @@ class TransferActor(
                 if shards is None:
                     self._local_read_buffer_v1 = owner
                 else:
-                    shards[shard] = owner
+                    shards[shard, slot] = owner
                 if getattr(self, "_local_read_tasks_v1", None) is None:
                     self._local_read_tasks_v1: Set[asyncio.Task[Any]] = set()
             return owner.metadata()
@@ -1213,7 +1225,7 @@ class TransferActor(
                 if shards is None:
                     self._local_read_buffer_v1 = None
                 else:
-                    shards.pop(shard, None)
+                    shards.pop((shard, slot), None)
             return None
 
     async def read_request_blocks_local_v1(self, from_rank, reads, token):

@@ -23,7 +23,7 @@ from ..backends.torch.request_transfer import (
     copy_host_rows,
     gather_host_rows,
     pack_reads,
-    write_host_bytes,
+    copy_host_ranges,
     write_reads,
 )
 from ..backends.torch.snapshot import KVSnapshotStore
@@ -496,25 +496,25 @@ def test_storage_adapter_round_trips_different_page_layouts():
         assert pages[key].numpy().tobytes() == payload
 
 
-def test_storage_adapter_finishes_written_pages_when_a_copy_fails(monkeypatch):
+def test_storage_adapter_aborts_the_batch_when_a_copy_fails(monkeypatch):
     storage, calls = page_storage(remote_capacity=8)
-    write_page = storage._write_page
+    page_ranges = storage._page_ranges
 
     def fail_on_second(obj, parts, page_bytes):
-        if calls.finished or obj is calls.objects[("object", 2)]:
+        if obj is calls.objects[("object", 2)]:
             raise RuntimeError("copy failed")
-        write_page(obj, parts, page_bytes)
+        return page_ranges(obj, parts, page_bytes)
 
-    monkeypatch.setattr(storage, "_write_page", fail_on_second)
+    monkeypatch.setattr(storage, "_page_ranges", fail_on_second)
     pages = [(key, [torch.full((8,), key, dtype=torch.uint8)]) for key in (1, 2, 3)]
     with pytest.raises(RuntimeError, match="copy failed"):
         storage.store_pages(pages)
-    # The page written before the failure is admitted; the rest leave no trace.
-    assert calls.finished == [[("object", 1)]]
-    assert list(storage._remote_keys) == [1]
+    # The batch is copied at once, so none of it is admitted or leaves a trace.
+    assert not calls.finished
+    assert not storage._remote_keys
     assert not calls.locked
-    monkeypatch.setattr(storage, "_write_page", write_page)
-    assert storage.store_pages(pages[1:]) == [2, 3]
+    monkeypatch.setattr(storage, "_page_ranges", page_ranges)
+    assert storage.store_pages(pages) == [1, 2, 3]
 
     # LMCache before 0.5.9 discards through the L1 manager that reserved them.
     storage, calls = page_storage()
@@ -526,7 +526,7 @@ def test_storage_adapter_finishes_written_pages_when_a_copy_fails(monkeypatch):
         )
     }
     monkeypatch.setattr(
-        storage, "_write_page", Mock(side_effect=RuntimeError("copy failed"))
+        storage, "_page_ranges", Mock(side_effect=RuntimeError("copy failed"))
     )
     with pytest.raises(RuntimeError, match="copy failed"):
         storage.store_pages(pages[:2])
@@ -547,18 +547,24 @@ def test_host_row_copies_own_their_memory():
         copy_host_rows(packed.view(3, 8)[:, :4], 1, 4)
 
 
-def test_host_bytes_fill_a_destination_back_to_back():
-    out = torch.zeros(12, dtype=torch.uint8)
-    parts = [torch.arange(4, dtype=torch.uint8), np.arange(10, 18, dtype=np.uint8)]
-    write_host_bytes(out.data_ptr(), out.nbytes, parts)
-    assert out.tolist() == list(range(4)) + list(range(10, 18))
-    # bfloat16 layers are carried as raw bytes.
-    value = torch.tensor([1.5, -2.0], dtype=torch.bfloat16)
-    out = torch.zeros(4, dtype=torch.uint8)
-    write_host_bytes(out.data_ptr(), 4, [value])
-    assert out.view(torch.bfloat16).tolist() == [1.5, -2.0]
-    with pytest.raises(ValueError):
-        write_host_bytes(out.data_ptr(), 4, [torch.zeros(3, dtype=torch.uint8)])
+@pytest.mark.parametrize("nbytes", [0, 5, 4096, 524272, 1_700_003])
+def test_host_ranges_are_copied_exactly(nbytes):
+    sources = [
+        np.random.default_rng(seed).integers(0, 256, nbytes, dtype=np.uint8)
+        for seed in range(3)
+    ]
+    # One spare byte on each side shows any write outside a range.
+    target = np.full(3 * (nbytes + 2), 7, dtype=np.uint8)
+    rows = target.reshape(3, nbytes + 2)
+    copy_host_ranges(
+        [
+            (row.ctypes.data + 1, source.ctypes.data, nbytes)
+            for row, source in zip(rows, sources)
+        ]
+    )
+    for row, source in zip(rows, sources):
+        assert np.array_equal(row[1:-1], source)
+        assert row[0] == row[-1] == 7
 
 
 @pytest.mark.parametrize(
@@ -1458,3 +1464,159 @@ def test_storage_adapter_borrows_pages_within_budget(budget):
     finally:
         if storage._copy_executor is not None:
             storage._copy_executor.shutdown(wait=True)
+
+
+class SlowStorage(MemoryStorage):
+    """Holds each store until the test lets it go on."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.entered = threading.Event()
+        self.proceed = threading.Event()
+        self.stores = []
+
+    def store_pages(self, pages, **kwargs):
+        self.entered.set()
+        assert self.proceed.wait(5)
+        assert not self.closed
+        self.stores.append([key for key, _ in pages])
+        return super().store_pages(pages, **kwargs)
+
+
+@pytest.fixture
+def slow(monkeypatch):
+    monkeypatch.setattr(module, "_LMCacheStorage", SlowStorage)
+    return create_snapshot_backend(
+        8,
+        "lmcache",
+        options(),
+        namespace="deployment-rank1",
+        schema={"K": ((4,), torch.float16), "V": ((4,), torch.bfloat16)},
+    )
+
+
+def stage(backend, keys):
+    k = torch.arange(len(keys) * 4).reshape(len(keys), 4).half()
+    backend.stage("K", keys, k)
+    backend.stage("V", keys, (k + 100).bfloat16())
+    return k
+
+
+@pytest.mark.asyncio
+async def test_lmcache_async_publish_stores_off_the_event_loop(slow):
+    storage = slow._storage
+    k = stage(slow, [1, 2])
+    task = asyncio.create_task(slow.publish_async([1, 2], {"K", "V"}))
+    # The loop keeps running while the store is blocked.
+    while not storage.entered.is_set():
+        await asyncio.sleep(0.001)
+    assert not task.done()
+    # A second shard's call neither stores nor reports the same pages.
+    assert await slow.publish_async([1, 2], {"K", "V"}) == []
+    # Another request may push the staged copies out meanwhile.
+    slow._discard_resident(1)
+    slow._discard_resident(2)
+    slow.evicted.update([1, 2])
+    storage.proceed.set()
+
+    assert await task == [1, 2]
+    assert sum(storage.stores, []) == [1, 2]
+    assert slow.take_evicted() == []
+    assert not slow.blocks and not slow._storing
+    assert await slow.prefetch([1, 2]) and slow.reserve("1:a", [1, 2])
+    assert torch.equal(slow.read("K", [1, 2]), k)
+    await slow.close()
+
+
+@pytest.mark.asyncio
+async def test_lmcache_async_publish_keeps_pages_leased_meanwhile(slow):
+    storage = slow._storage
+    k = stage(slow, [1])
+    task = asyncio.create_task(slow.publish_async([1], {"K", "V"}))
+    while not storage.entered.is_set():
+        await asyncio.sleep(0.001)
+    assert slow.reserve("1:a", [1])
+    storage.proceed.set()
+    assert await task == [1]
+    assert torch.equal(slow.read("K", [1]), k)
+    slow.release("1:a")
+    assert not slow.blocks
+    await slow.close()
+
+
+@pytest.mark.asyncio
+async def test_lmcache_close_waits_for_an_async_publish(slow):
+    storage = slow._storage
+    stage(slow, [1])
+    task = asyncio.create_task(slow.publish_async([1], {"K", "V"}))
+    while not storage.entered.is_set():
+        await asyncio.sleep(0.001)
+    close = asyncio.create_task(slow.close())
+    await asyncio.sleep(0.02)
+    assert not close.done() and not storage.closed
+    storage.proceed.set()
+    await asyncio.gather(task, close)
+    assert storage.closed
+    assert await slow.publish_async([2], {"K", "V"}) == []
+
+
+@pytest.mark.asyncio
+async def test_lmcache_failed_async_publish_keeps_earlier_batches(slow, monkeypatch):
+    storage = slow._storage
+    storage.proceed.set()
+    slow._store_batch = 1
+    stage(slow, [1, 2])
+    store = storage.store_pages
+
+    def fail_on_second(pages, **kwargs):
+        if pages[0][0] == 2:
+            raise RuntimeError("full")
+        return store(pages, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "store_pages", fail_on_second)
+        assert await slow.publish_async([1, 2], {"K", "V"}) == [1]
+    stage(slow, [2])
+    assert await slow.publish_async([2], {"K", "V"}) == [2]
+    await slow.close()
+
+
+async def entered(event):
+    while not event.is_set():
+        await asyncio.sleep(0.001)
+
+
+@pytest.mark.asyncio
+async def test_lmcache_async_publish_leaves_borrowed_pages_alone(borrowing):
+    storage = borrowing._storage
+    publish(borrowing, [1])
+    assert await borrowing.prefetch([1]) and borrowing.reserve("1:a", [1])
+    storage.store_pages = Mock(side_effect=AssertionError("LMCache has this page"))
+    # A worker stages rows of the restored page again. Its memory is LMCache's
+    # and goes back with the lease, possibly while a store would still wait.
+    stage(borrowing, [1])
+    assert await borrowing.publish_async([1], {"K", "V"}) == [1]
+    borrowing.release("1:a")
+    assert storage.locked == [] and not borrowing._storing
+    await borrowing.close()
+
+
+@pytest.mark.parametrize("cause", ["release", "publish"])
+@pytest.mark.asyncio
+async def test_lmcache_prefetch_keeps_pages_that_were_ready(borrowing, cause):
+    storage = borrowing._storage
+    _, k, _ = publish(borrowing, [1, 2])
+    assert await borrowing.prefetch([1]) and borrowing.reserve("1:a", [1])
+    storage.delay = threading.Event()
+    prefetch = asyncio.create_task(borrowing.prefetch([1, 2]))
+    await asyncio.sleep(0.02)
+    if cause == "release":
+        borrowing.release("1:a")
+    else:
+        borrowing.leases.pop("1:a")
+        borrowing._finish_publish([1], [1], [1])
+    storage.delay.set()
+    assert await prefetch
+    assert torch.equal(borrowing.read("K", [1, 2]), k)
+    assert not borrowing.leases
+    await borrowing.close()

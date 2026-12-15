@@ -87,6 +87,12 @@ _SHARD_STAGE_GRACE_SECONDS = 5.0
 _SHARD_STAGE_BUFFERS = 8
 _SHARD_STAGE_COPIES = 2
 _SHARD_STAGE_TRUST_SECONDS = 5.0
+# Same-host buffers one TP worker receives restored rows through.
+_SHARD_READ_LANES = 2
+# An actor reply needs several turns of the shared loop to reach its task. With
+# one turn per engine step, every round trip of a restore waited for that many
+# steps.
+_LOOP_TURNS_PER_POLL = 8
 # A finished request keeps its blocks on the device until every TP worker has
 # copied its rows of them off, or until its staging stops making progress.
 _SHARD_DRAIN_STALL_SECONDS = 5.0
@@ -116,6 +122,12 @@ _ASYNC_LOOKUP_CACHE_TTL = 5.0
 _MAX_PREFETCH_LOOKUP_POLLS = 512
 # Suffix that qualifies a layer name with the TP rank owning that shard.
 _TP_SHARD_SEPARATOR = "@tp"
+
+
+async def _turn_loop() -> None:
+    """Let ready callbacks run, without waiting for anything."""
+    for _ in range(_LOOP_TURNS_PER_POLL):
+        await asyncio.sleep(0)
 
 
 @dataclass
@@ -610,6 +622,8 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
         self._directory_disabled = False
         self._local_read: Optional["LocalReadBuffer"] = None
         self._local_read_checked = False
+        # Further receive buffers of a TP worker, by lane; None if unavailable.
+        self._local_read_lanes: Dict[int, Optional["LocalReadBuffer"]] = {}
         self._session_cache = SnapshotCacheLifecycle()
         self._session_refresh_at = 0.0
         self._session_refresh: Optional[asyncio.Task] = None
@@ -1209,6 +1223,9 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 if local_read is not None:
                     local_read.close()
                     self._local_read = None
+                for lane in self.__dict__.pop("_local_read_lanes", {}).values():
+                    if lane is not None:
+                        lane.close()
             finally:
                 if self._loop is not None:
                     try:
@@ -1296,7 +1313,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             return sent, set()
         # Pump responses on the shared actor loop without waiting for any RPC.
         # CUDA writes and lease cleanup progress in the independent actor process.
-        self._call(asyncio.sleep(0))
+        self._call(_turn_loop())
         received = set()
         for task in list(self._gpu_load_jobs):
             if task.done():
@@ -2585,7 +2602,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             pending = _PendingPrefetchLookup(local_tokens, self._call(start()))
             self._pending_prefetch_lookups[request_id] = pending
         elif not pending.task.done():
-            self._call(asyncio.sleep(0))
+            self._call(_turn_loop())
 
         if pending.task.done():
             del self._pending_prefetch_lookups[request_id]
@@ -3463,72 +3480,113 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 indices[key] = torch.tensor(values, dtype=torch.long, device=target)
             return indices[key]
 
-        for rank in request.transfers:
-            # Caches of different cache groups may map a block to different
-            # destinations, or skip it; one read still fetches each row once.
-            # Caches of one group share a mapping; long prompts have many
-            # blocks, so build it once per group rather than once per cache.
-            groups: Dict[int, Dict[int, int]] = {}
-            mappings = {}
-            for name in rows.caches:
-                group = self._get_layer_group_id(name)
-                if group not in groups:
-                    groups[group] = self._get_local_transfer_map(request, name, rank)
-                mappings[name] = groups[group]
-            keys = list(dict.fromkeys(key for m in groups.values() for key in m))
-            if not keys:
-                continue
-            read = LayerRead(
-                rows.layer,
-                keys,
-                list(range(len(keys))),
-                (rows.row_bytes,),
-                torch.uint8,
-                torch.uint8,
-            )
-            offset = 0
-            # The same-host buffer of a rank holds several messages' worth.
-            for batch in batch_reads([read], local.capacity if local else None):
-                count = sum(len(part.keys) for part in batch)
-                batch_keys = keys[offset : offset + count]
-                offset += count
-                with profile_stage(
-                    "load_rpc",
-                    request_id=request.request_id,
-                    rank=self._rank,
-                    nbytes=count * rows.row_bytes,
-                    blocks=count,
-                ):
-                    payload = await self._read_shard_rows(
-                        transfer, rank, batch, device, stream
-                    )
-                if watchdog is not None and watchdog.should_stop():
-                    return
-                with torch.cuda.stream(stream) if stream is not None else nullcontext():
-                    payload = payload.view(count, rows.row_bytes)
-                    resolved: Dict[int, List[int]] = {}
-                    for name, shape, dtype, start, nbytes in rows.layout:
-                        cache = rows.caches[name]
-                        mapping = mappings[name]
-                        if id(mapping) not in resolved:
-                            resolved[id(mapping)] = [
-                                i for i, key in enumerate(batch_keys) if key in mapping
-                            ]
-                        selected = resolved[id(mapping)]
-                        if not selected:
-                            continue
-                        blocks = payload[:, start : start + nbytes].to(cache.device)
-                        if len(selected) != count:
-                            blocks = blocks[index(cache.device, selected)]
-                        cache[
-                            index(
-                                cache.device, [mapping[batch_keys[i]] for i in selected]
-                            )
-                        ] = (
-                            blocks.contiguous().view(dtype).view(len(selected), *shape)
+        def scatter(payload: torch.Tensor, batch_keys, mappings) -> None:
+            count = len(batch_keys)
+            with torch.cuda.stream(stream) if stream is not None else nullcontext():
+                payload = payload.view(count, rows.row_bytes)
+                resolved: Dict[int, List[int]] = {}
+                for name, shape, dtype, start, nbytes in rows.layout:
+                    cache = rows.caches[name]
+                    mapping = mappings[name]
+                    if id(mapping) not in resolved:
+                        resolved[id(mapping)] = [
+                            i for i, key in enumerate(batch_keys) if key in mapping
+                        ]
+                    selected = resolved[id(mapping)]
+                    if not selected:
+                        continue
+                    blocks = payload[:, start : start + nbytes].to(cache.device)
+                    if len(selected) != count:
+                        blocks = blocks[index(cache.device, selected)]
+                    cache[
+                        index(cache.device, [mapping[batch_keys[i]] for i in selected])
+                    ] = (blocks.contiguous().view(dtype).view(len(selected), *shape))
+
+        def read_batches():
+            for rank in request.transfers:
+                # Caches of different cache groups may map a block to different
+                # destinations, or skip it; one read still fetches each row once.
+                # Caches of one group share a mapping; long prompts have many
+                # blocks, so build it once per group rather than once per cache.
+                groups: Dict[int, Dict[int, int]] = {}
+                mappings = {}
+                for name in rows.caches:
+                    group = self._get_layer_group_id(name)
+                    if group not in groups:
+                        groups[group] = self._get_local_transfer_map(
+                            request, name, rank
                         )
-                if watchdog is not None:
-                    watchdog.progress()
+                    mappings[name] = groups[group]
+                keys = list(dict.fromkeys(key for m in groups.values() for key in m))
+                if not keys:
+                    continue
+                read = LayerRead(
+                    rows.layer,
+                    keys,
+                    list(range(len(keys))),
+                    (rows.row_bytes,),
+                    torch.uint8,
+                    torch.uint8,
+                )
+                offset = 0
+                # The same-host buffer of a rank holds several messages' worth.
+                for batch in batch_reads([read], local.capacity if local else None):
+                    count = sum(len(part.keys) for part in batch)
+                    yield rank, batch, keys[offset : offset + count], mappings
+                    offset += count
+
+        # Set by the lane that failed first, so that the others stop.
+        failed = False
+        batches = read_batches()
+
+        async def load(slot: int) -> None:
+            nonlocal failed
+            try:
+                for rank, batch, batch_keys, mappings in batches:
+                    count = len(batch_keys)
+                    with profile_stage(
+                        "load_rpc",
+                        request_id=request.request_id,
+                        rank=self._rank,
+                        nbytes=count * rows.row_bytes,
+                        blocks=count,
+                    ):
+                        payload = await self._read_shard_rows(
+                            transfer,
+                            rank,
+                            batch,
+                            device,
+                            stream,
+                            **({"slot": slot} if slot else {}),
+                        )
+                    if failed or (watchdog is not None and watchdog.should_stop()):
+                        return
+                    scatter(payload, batch_keys, mappings)
+                    if watchdog is not None:
+                        watchdog.progress()
+            except BaseException:
+                failed = True
+                raise
+
+        # The source fills one buffer while this worker uploads the other.
+        lanes = 1
+        if local is not None:
+            for slot in range(1, _SHARD_READ_LANES):
+                if await self._attach_local_read(transfer, slot) is None:
+                    break
+                lanes += 1
+        if watchdog is not None and watchdog.should_stop():
+            return
+        if lanes == 1:
+            await load(0)
+            return
+        # Wait for every lane, so that no write follows this call's return.
+        results = await asyncio.gather(
+            *(load(slot) for slot in range(lanes)), return_exceptions=True
+        )
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
 
     async def _ensure_shard_gpu(self, transfer) -> bool:
         """Map this rank's caches into the actor's TP GPU transfer, once."""
@@ -3607,7 +3665,9 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             return set()
         return set(loaded)
 
-    async def _attach_local_read(self, transfer):
+    async def _attach_local_read(self, transfer, slot: int = 0):
+        if slot:
+            return await self._attach_local_read_lane(transfer, slot)
         local = self._local_read
         if local is not None and not local.valid():
             local.close()
@@ -3622,12 +3682,33 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             self._local_read_checked = True
         return self._local_read
 
+    async def _attach_local_read_lane(self, transfer, slot: int):
+        from ...xavier.backends.torch.local_read import LocalReadBuffer
+
+        lanes = self.__dict__.setdefault("_local_read_lanes", {})
+        local = lanes.get(slot)
+        if local is not None and not local.valid():
+            del lanes[slot]
+            local.close()
+        if slot not in lanes:
+            lanes[slot] = LocalReadBuffer.attach(
+                await transfer.get_local_read_metadata_v1(self._snapshot_shard, slot)
+            )
+        return lanes[slot]
+
     async def _read_shard_rows(
-        self, transfer, rank, reads, device, stream: Optional[torch.cuda.Stream] = None
+        self,
+        transfer,
+        rank,
+        reads,
+        device,
+        stream: Optional[torch.cuda.Stream] = None,
+        *,
+        slot: int = 0,
     ) -> torch.Tensor:
         """One batch of rows on ``device``, owned by the caller."""
         nbytes = sum(read.nbytes for read in reads)
-        local = await self._attach_local_read(transfer)
+        local = await self._attach_local_read(transfer, *((slot,) if slot else ()))
         if local is not None:
             with profile_stage("local_read_wait", rank=rank, nbytes=nbytes):
                 lease = await transfer.read_request_blocks_local_v1(

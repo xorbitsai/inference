@@ -28,12 +28,12 @@ from packaging.version import Version
 
 from ..contract import fingerprint_metadata
 from ..profiling import profile_stage
-from .numa import HostPlacement
+from .numa import HostPlacement, stop_numa_balancing
 from .torch.request_transfer import (
     HostBytes,
+    copy_host_ranges,
     gather_host_rows,
     host_bytes_address,
-    write_host_bytes,
 )
 from .torch.snapshot import KVSnapshotStore, _PackedKVBlock
 
@@ -236,10 +236,23 @@ class _LMCacheStorage:
                 prefetch_policy=prefetch_policy,
             )
         )
+        self._stop_numa_balancing()
         if self._remote_keys is not None:
             self._delete_executor = ThreadPoolExecutor(
                 max_workers=1, thread_name_prefix="xavier-mooncake-evict"
             )
+
+    def _stop_numa_balancing(self) -> None:
+        l1_managers = getattr(self.manager, "l1_managers", None)
+        if l1_managers is None:
+            return
+        for manager in l1_managers():
+            try:
+                memory = manager.get_l1_memory_desc()
+            except (AttributeError, NotImplementedError):
+                continue
+            if memory is not None:
+                stop_numa_balancing(memory.ptr, memory.size)
 
     def _remove_remote(self, keys: List[int]) -> None:
         """Delete only this actor's namespaced objects, never the shared pool."""
@@ -356,9 +369,9 @@ class _LMCacheStorage:
         """Write pages, each given as host parts that fill it back to back.
 
         Returns the keys LMCache admitted. All pages are reserved and finished
-        with one call each, and their bytes are copied without giving up the
-        GIL: a reservation, torch copy and finish per page held long-prefix
-        stores to about 100 MB/s in the busy actor process.
+        with one call each, and their bytes are copied in one call that gives
+        the GIL up once: a reservation, torch copy and finish per page held
+        long-prefix stores to about 100 MB/s in the busy actor process.
         """
         size = self._page_bytes if page_bytes is None else page_bytes
         for _, parts in pages:
@@ -379,11 +392,16 @@ class _LMCacheStorage:
         stored: List[int] = []
         written = {}
         try:
+            ranges: List[Tuple[int, int, int]] = []
+            filled = {}
             for key, object_key, parts, _ in admitted:
                 obj = reserved.get(object_key)
                 if obj is None:
                     continue
-                self._write_page(obj, parts, size)
+                ranges.extend(self._page_ranges(obj, parts, size))
+                filled[object_key] = (key, obj)
+            copy_host_ranges(ranges)
+            for object_key, (key, obj) in filled.items():
                 written[object_key] = obj
                 stored.append(key)
         finally:
@@ -414,19 +432,27 @@ class _LMCacheStorage:
                             self._remote_keys.pop(key, None)
         return stored
 
-    def _write_page(self, obj, parts: List[HostBytes], page_bytes: int) -> None:
+    def _page_ranges(
+        self, obj, parts: List[HostBytes], page_bytes: int
+    ) -> List[Tuple[int, int, int]]:
+        """The copies that fill ``obj``. Objects without an address are filled here."""
         try:
             address, size = obj.data_ptr, obj.get_size()
         except (AttributeError, NotImplementedError):
             address = None
         if address is not None and size == page_bytes:
-            write_host_bytes(address, size, parts)
-            return
+            ranges = []
+            for part in parts:
+                source, nbytes = host_bytes_address(part)
+                ranges.append((address, source, nbytes))
+                address += nbytes
+            return ranges
         # Objects without a host address are filled through their tensor.
         page = torch.cat(
             [torch.as_tensor(part).reshape(-1).view(torch.uint8) for part in parts]
         )
         obj.tensor.view(torch.uint8).reshape(-1).copy_(page)
+        return []
 
     def load(
         self,
@@ -709,6 +735,11 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
         borrow_bytes = int(os.environ.get(_BORROW_BYTES_ENV, "0") or 0)
         if borrow_bytes > 0:
             self._storage.enable_borrowing(borrow_bytes)
+        # Pages that ``publish_async`` is copying into LMCache.
+        self._storing: Set[int] = set()
+        self._store_executor = ThreadPoolExecutor(
+            1, thread_name_prefix="xavier-lmcache-store"
+        )
         self._pending: Optional[asyncio.Task] = None
         self._prefetch_idle = asyncio.Event()
         self._prefetch_idle.set()
@@ -854,23 +885,89 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
             raise ValueError("Xavier LMCache publication differs from its KV schema")
         accepted = self.ready_keys(keys)
         published = super().publish(keys, layers)
-        pinned = set().union(*self.leases.values())
         with profile_stage("lmcache_publish", pages=len(published)):
-            pages = [(key, self._page_parts(key)) for key in published]
-            # L2 can evict an object without updating our directory. Let
-            # LMCache admit complete new payloads even for known keys.
-            for start in range(0, len(pages), self._store_batch):
-                batch = pages[start : start + self._store_batch]
-                for key in self._storage.store_pages(batch):
-                    self._counts["stored_pages"] += 1
-                    self._known[key] = object()
-                    self._known.move_to_end(key)
-                    if key not in accepted:
-                        accepted.append(key)
-            # Store every page first: dropping one may drop its chunk siblings.
-            for key in published:
-                if key in self.blocks and not self._siblings(key) & pinned:
-                    self._discard_resident(key)
+            stored: List[int] = []
+            try:
+                for batch in self._store_batches(published):
+                    stored.extend(self._storage.store_pages(batch))
+            finally:
+                self._record_stored(stored)
+            return self._finish_publish(accepted, published, stored)
+
+    async def publish_async(self, keys: List[int], layers: Set[str]) -> List[int]:
+        """``publish`` that copies into LMCache off the event loop.
+
+        The blocks are readable from here on. Another call that is already
+        storing a block reports it, so this one leaves it out. So are borrowed
+        pages: LMCache has them, and a release would free their memory while
+        the store waits.
+        """
+        if layers != self._schema.keys():
+            raise ValueError("Xavier LMCache publication differs from its KV schema")
+        if self._closing:
+            return []
+        accepted = self.ready_keys(keys)
+        published = [
+            key
+            for key in super().publish(keys, layers)
+            if key not in self._storing and key not in self._page_holds
+        ]
+        if not published:
+            return accepted
+        self._storing.update(published)
+        stored: List[int] = []
+        # The parts keep the bytes alive if a block is dropped meanwhile.
+        batches = list(self._store_batches(published))
+
+        def store():
+            for batch in batches:
+                if self._closing:
+                    return
+                stored.extend(self._storage.store_pages(batch))
+
+        try:
+            with profile_stage("lmcache_publish", pages=len(published)):
+                await asyncio.get_running_loop().run_in_executor(
+                    self._store_executor, store
+                )
+        except Exception:
+            # The staged rows are fine. Report what was stored; a later publish
+            # retries the rest.
+            logger.warning(
+                "Xavier LMCache stored %s of %s pages",
+                len(stored),
+                len(published),
+                exc_info=True,
+            )
+        finally:
+            self._storing.difference_update(published)
+            self._record_stored(stored)
+        return self._finish_publish(accepted, published, stored)
+
+    def _store_batches(self, published: List[int]):
+        pages = [(key, self._page_parts(key)) for key in published]
+        # L2 can evict an object without updating our directory. Let
+        # LMCache admit complete new payloads even for known keys.
+        for start in range(0, len(pages), self._store_batch):
+            yield pages[start : start + self._store_batch]
+
+    def _record_stored(self, stored: List[int]) -> None:
+        for key in stored:
+            self._counts["stored_pages"] += 1
+            self._known[key] = object()
+            self._known.move_to_end(key)
+        # Dropping the staged copy during the store did not evict the page.
+        self.evicted.difference_update(stored)
+
+    def _finish_publish(
+        self, accepted: List[int], published: List[int], stored: List[int]
+    ) -> List[int]:
+        accepted = list(dict.fromkeys(accepted + stored))
+        pinned = set().union(*self.leases.values())
+        # Store every page first: dropping one may drop its chunk siblings.
+        for key in published:
+            if key in self.blocks and not self._siblings(key) & pinned:
+                self._discard_resident(key)
         # Bound the optimistic directory independently of LMCache's actual
         # residency. A stale candidate becomes a miss during prefetch/reserve.
         while len(self._known) > self._directory_capacity:
@@ -961,11 +1058,16 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
                 future.exception()
 
         task.add_done_callback(completed)
+        # Keep the pages that are already here while the others load: a finished
+        # store or another request's release would drop them.
+        pin = f"_prefetch-ready:{id(holds)}"
+        self.leases[pin] = set(keys) & self.ready
         try:
             pages, absent, l1_hits, l2_hits = await asyncio.wait_for(
                 asyncio.shield(task), remaining
             )
         except BaseException as error:
+            self.leases.pop(pin)
             # Nobody will stage what an abandoned read returns.
             task.add_done_callback(release_holds)
             if isinstance(error, asyncio.TimeoutError) or not isinstance(
@@ -983,6 +1085,7 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
                 keys, missing, publications, pages, absent, l1_hits, l2_hits, holds
             )
         finally:
+            self.leases.pop(pin)
             # A hold now waits only for its pages that were staged; the store
             # owns those. Release the rest, or all of it if none was staged.
             for hold in holds:
@@ -1108,4 +1211,6 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
                 for key in list(self._page_holds):
                     self._discard_resident(key)
             finally:
+                # A store in progress writes into LMCache memory.
+                await asyncio.to_thread(self._store_executor.shutdown)
                 await asyncio.to_thread(self._storage.close)
