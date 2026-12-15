@@ -629,7 +629,13 @@ def _observe_sse_disconnect(
 ) -> None:
     """Attach a disconnect handler across supported sse-starlette versions."""
 
-    if hasattr(response, "client_close_handler_callable"):
+    # From sse-starlette 4.0 the close handler runs only after the response's
+    # task group has been cancelled, so the stream's cleanup would itself be
+    # cancelled at its first await. Run the handler from the disconnect
+    # listener instead, before that cancellation, as earlier versions did.
+    if hasattr(response, "client_close_handler_callable") and not hasattr(
+        response, "_run_close_handler"
+    ):
         previous_handler = response.client_close_handler_callable
 
         async def chained_handler(message: Dict[str, Any]) -> None:
