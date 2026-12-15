@@ -61,8 +61,8 @@ from ...model.video.tests.test_ltx2 import (
 from ...types import Embedding, EmbeddingData, EmbeddingUsage, Video, VideoList
 from ..restful_api import RESTfulAPI
 from ..routers.audio import register_routes as register_audio_routes
-from .test_model_request_logging import _app as _logging_app
 from .deep_json import too_deeply_nested
+from .test_model_request_logging import _app as _logging_app
 
 JSON_ENDPOINTS = [
     (

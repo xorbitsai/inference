@@ -8,8 +8,8 @@ from fastapi import FastAPI, Request
 
 from xinference.api.restful_api import RESTfulAPI
 from xinference.api.routers import models
-from xinference.core.model_recommendation import RecommendationModelNotFound
 from xinference.api.tests.deep_json import too_deeply_nested
+from xinference.core.model_recommendation import RecommendationModelNotFound
 
 
 @pytest.mark.asyncio
