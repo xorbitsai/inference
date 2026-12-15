@@ -20,6 +20,7 @@ the same model and sampling code.
 """
 
 import asyncio
+import json
 import types
 from concurrent.futures import Future
 from typing import List
@@ -29,6 +30,7 @@ import pytest_asyncio
 import torch
 from transformers.cache_utils import DynamicCache
 
+from .....api.tests.test_chat_stream_usage import _stream_completion
 from .....core.replica_load import EngineLoad, ReplicaLoad
 from ....scheduler.batch import BatchScheduler
 from ....scheduler.chunked import ChunkedPrefillScheduler
@@ -399,6 +401,40 @@ async def test_chunked_matches_legacy_streaming(monkeypatch, tmp_path, include_u
         legacy_chunks[-1]["choices"][0]["finish_reason"]
         == chunked_chunks[-1]["choices"][0]["finish_reason"]
     )
+
+
+async def _stream_generate(model, prompt, config):
+    stream = await model.generate(prompt, dict(config, stream=True))
+    return [chunk async for chunk in stream]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chunked", [False, True], ids=["batch", "chunked_prefill"])
+async def test_generate_stream_keeps_usage_chunk(monkeypatch, tmp_path, chunked):
+    torch.manual_seed(1)
+    overrides = {"enable_chunked_prefill": chunked}
+    if chunked:
+        overrides.update(prefill_chunk_size=4, max_num_batched_tokens=16)
+    model = _make_model(monkeypatch, tmp_path, _config(**overrides))
+    assert isinstance(model._batch_scheduler, ChunkedPrefillScheduler) is chunked
+    config = {
+        "max_tokens": 3,
+        "temperature": 0.0,
+        "stream_options": {"include_usage": True},
+    }
+    chunks = await _stream_generate(model, "stream me", config)
+
+    # What /v1/completions sends for these chunks: the totals once, on the
+    # usage-only chunk, and then [DONE].
+    items = await _stream_completion(monkeypatch, chunks, {"include_usage": True})
+    assert items[-1] == "[DONE]"
+    wire = [json.loads(bytes(item)[5:].strip()) for item in items[:-1]]
+    totals = [chunk for chunk in wire if chunk["usage"] is not None]
+    assert len(totals) == 1
+    assert wire[-1] is totals[0]
+    assert totals[0]["choices"] == []
+    assert totals[0]["usage"]["prompt_tokens"] == 9
+    assert totals[0]["usage"]["completion_tokens"] == 3
 
 
 @pytest.mark.asyncio

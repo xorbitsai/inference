@@ -481,7 +481,7 @@ async def test_llm_describes_selected_replica(monkeypatch, kind, routing_key, st
         response = await api.create_completion(_Request(body))
     assert response.status_code == 200
     if stream:
-        expected = [chunk, "[DONE]"] if kind == "chat" else [chunk]
+        expected = [chunk, "[DONE]"]
         assert [item async for item in response.body_iterator] == expected
         if response.background is not None:
             await response.background()

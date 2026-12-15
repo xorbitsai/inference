@@ -3735,6 +3735,7 @@ class RESTfulAPI(CancelMixin):
             abort_controller = _SSERequestAbortController(
                 model, request_id, request, "generate"
             )
+            null_usage = nulls_choice_usage(raw_body)
 
             async def stream_results():
                 abort_controller.bind_stream_task()
@@ -3758,9 +3759,10 @@ class RESTfulAPI(CancelMixin):
                         failure_origin=FailureOrigin.MODEL_GENERATOR,
                     )
                     async for item in observed_iterator:
-                        yield item
+                        yield null_choice_usage(item) if null_usage else item
                     completed = True
                     abort_controller.mark_completed()
+                    yield "[DONE]"
                 except RequestIdConflictError as ex:
                     if iterator is None:
                         abort_controller.mark_completed()
