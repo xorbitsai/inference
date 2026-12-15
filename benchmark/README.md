@@ -164,3 +164,87 @@ GPU, not a multi-host or NVIDIA-to-Mac network benchmark.
 - `--print-error`. For troubleshooting and more detailed output, the option can be used to print detailed error messages if any errors are encountered during the execution. 
 
 These options are available for use in all benchmarking tools provided in this suite, enhancing flexibility and providing essential debugging information.
+
+## Mixed prefill load
+
+Use a dedicated streaming chat endpoint with enough context for 40,000 words
+and the chat template. Set `PREFILL_API_KEY` or give separate test organizations
+`PREFILL_COLD_API_KEY`, `PREFILL_AGENT_API_KEY` and `PREFILL_SHORT_API_KEY`.
+The script uses synthetic text and prints aggregate statistics only.
+
+```bash
+python benchmark/prefill_mix.py --url http://localhost:9997/v1/chat/completions \
+    --model demo --seconds 120 --cold-rpm 30 --agent-rpm 12 --short-rpm 60
+```
+
+1. Keep GPU count and model settings fixed. Start with `--cold-rpm 0` to
+   establish short and agent TTFT. Repeat with 30, 60 and 90, first with
+   `prefill_admission=false` and then with the default launch settings.
+   Keep the same batch budget in both runs.
+   Reset caches between runs or change `--seed` to avoid reusing cold suffixes.
+2. Each enabled long group warms one prefix. Cold requests share 700 words,
+   agent requests share 36,000 and short prompts have 512–2,000 words.
+   Check the server's actual prompt length and cache fraction. A missing cache
+   breakdown produces null cache and uncached throughput measurements.
+3. Compare successful short and agent p95 TTFT to the no-cold baseline.
+   `rate_limited_fraction` counts both HTTP 429 responses and rate-limit errors
+   sent over SSE after HTTP 200 (`stream_rate_limited`). Check incomplete
+   streams and other stream errors separately. Aim for at most twice baseline
+   p95, continued cold completions and at most 5% throughput loss
+   against an unrestricted run at the same offered load. Report rejected
+   work alongside latency. These are proposed acceptance criteria.
+
+Ordinary vLLM replicas classify 16,384 or more estimated uncached input
+tokens as a large prefill. At first output, reported cache hits determine
+throughput, tenant accounting and the TTFT class. For 40,000 input tokens,
+36,000 hits leave 4,000 tokens, while 704 hits leave 39,296. Output tokens
+do not enter this calculation. For multimodal prompts the initial estimate
+excludes additional image and video tokens.
+
+`prefill_admission.max_long` optionally caps active long prefills. Engine
+sequence limits still apply. With a finite `request_limits` or replica concurrency
+limit of N ≥ 2, running and queued long prefills together can use at most
+`N - 1` slots. Extra long requests are rejected immediately to keep one slot
+available for short prompts. With N = 1, one long request can still run.
+
+Admission counts work until the first generated token. Compare `active_long_prefill_tokens` and
+`prefill_budget_tokens` (-1 means unrestricted). The following heuristics
+are starting points to check against the actual model and traffic.
+
+- Reserve KV headroom when the engine reports capacity. A scheduler backlog
+  or KV usage at `kv_high_percent` (default 90) stops additional long work
+  as existing requests drain. One queued head can progress when no long
+  prefill is running, even if that request exceeds the current budget.
+- While short prompts await first output, use measured cold tokens per busy
+  second times `short_ttft_target_ms` in seconds. By default the target is
+  twice the smoothed short TTFT. The first sample and subsequent updates
+  require an empty long queue and no active long prefills.
+  Slow samples reduce the window to at most half the current token load for
+  a target interval. Recovery adds one long threshold per long first token
+  or second without progress. An empty idle queue resets the limit.
+- Among queued prompts, prefer the scope with the fewest admitted tokens
+  during its busy period. A trusted gateway supplies an organization cache
+  salt. Without a salt all requests share one FIFO. At half the queue
+  deadline older requests take precedence. Queue limits default to 64
+  waiters and 30 seconds. A full queue or timeout fails the request.
+
+Short prompts bypass the long queue but remain subject to total concurrency
+and GPU availability. Missing scheduler statistics leave only the available
+capacity and latency signals. Text models with native adaptive chunk support use a 2,048-token threshold unless overridden.
+The engine chooses its batch budget. An explicit chunking opt-out is honored.
+
+Long keyless text chats on multi-replica vLLM launches and existing affinity
+probes use pending token estimates by default. Set `XINFERENCE_PREFILL_ROUTING=0`
+on the Supervisor to turn off this signal. Xavier can discount resident blocks.
+Without Xavier, admission requires prefix caching and a `cache_salt` to
+discount shared prefixes. This client sends no salt. If the gateway supplies
+none, the agent group is charged its full input at submission even if vLLM
+later reports a cache hit. The replica retains up to 8,192 scoped prefix
+digests for 30 seconds. Eviction can make
+estimates optimistic. Set `prefill_admission.prefix_ttl_seconds` to zero to
+disable digest estimates. Long raw text can require extra CPU tokenization.
+
+A disaggregated router without a cache probe counts unfinished prefill
+and decode phases independently. It cannot infer cold work from text length.
+Round robin breaks ties. Set `XINFERENCE_PD_LOAD_ROUTING=0` on the P/D
+router to restore ordinary round robin. P/D workers skip automatic admission.

@@ -170,6 +170,7 @@ from .utils import (
     normalize_sglang_kernel_packages,
     parse_legacy_replica_model_uid,
     parse_replica_model_uid,
+    prefill_routing_enabled,
     purge_dir,
     rewrite_direct_url_packages_for_index,
     validate_cpu_only_placement,
@@ -3112,6 +3113,10 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
                     "instance_created_ts": created_ts,
                 }
             )
+            if prefill_routing_enabled(
+                launch_args.get("model_engine"), launch_args.get("prefill_admission")
+            ):
+                replica_states[-1]["prefill_routing"] = True
             policy = launch_args.get(
                 "_replica_autoscaling", launch_args.get("_embedding_autoscaling")
             )

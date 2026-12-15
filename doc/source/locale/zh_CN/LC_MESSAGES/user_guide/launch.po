@@ -919,3 +919,23 @@ msgstr "单卡（CUDA 或 HIP）文本推理时，同等大小的模型优先选
 #: ../../source/user_guide/launch.rst:137
 msgid "The estimate assumes a 131,072-token context for a new configuration. Xinference skips the estimate if ``user_args`` is nonempty."
 msgstr "首次配置时，Xinference 按 131,072 个 token 的上下文估算内存用量。如果 ``user_args`` 不为空，则跳过估算。"
+
+#: ../../source/user_guide/launch.rst:526
+msgid "Long prompt admission (vLLM)"
+msgstr "长提示词准入（vLLM）"
+
+#: ../../source/user_guide/launch.rst:529
+msgid "The ``long_tokens`` threshold applies to estimated uncached input. A 40,000-token input with 36,000 cached tokens needs 4,000 tokens of prefill. Ordinary vLLM replicas adjust long prefill admission using scheduler backlog, KV cache use and short prompt latency."
+msgstr "``long_tokens`` 按预计未命中的输入 token 数判断。输入 40,000 个 token，缓存命中 36,000 个时，只需预填充 4,000 个。普通 vLLM 副本根据引擎排队情况、KV 缓存使用率和短请求首个 token 的延迟，动态调整长请求预填充的准入量。"
+
+#: ../../source/user_guide/launch.rst:531
+msgid "Without Xavier, admission can discount a shared prefix only when prefix caching is enabled and the request has a ``cache_salt``. Otherwise it counts the full prompt even if vLLM later reports a cache hit. For multimodal prompts the estimate excludes additional image and video tokens."
+msgstr "未使用 Xavier 时，只有开启前缀缓存且请求带有 ``cache_salt``，准入控制才会扣除预计命中的共享前缀。否则，即使 vLLM 随后报告缓存命中，准入时也会按完整提示词计数。多模态请求的估算不包含图片和视频额外产生的 token。"
+
+#: ../../source/user_guide/launch.rst:533
+msgid "Set ``max_long`` to cap active long prefills. It is unset by default. If ``request_limits`` or replica concurrency limits the replica to N requests (N ≥ 2), at most ``N - 1`` long prefills can run or wait in total. This reserves one slot for short prompts. Additional long requests are rejected immediately. With N = 1, a single long request can run."
+msgstr "可用 ``max_long`` 限制同时执行的长请求预填充数，默认未设置。如果 ``request_limits`` 或副本并发配置将单副本限制为 N 个请求（N ≥ 2），执行和排队中的长请求预填充合计最多 ``N - 1`` 个，为短请求保留一个名额。超出上限的长请求会被立即拒绝。N = 1 时仍可执行一个长请求。"
+
+#: ../../source/user_guide/launch.rst:535
+msgid "Short prompts bypass the queue. Set ``prefill_admission`` to ``false`` to disable admission and ``XINFERENCE_PREFILL_ROUTING=0`` on the Supervisor to disable load routing. The example overrides the batch budget."
+msgstr "短请求可绕过队列。将 ``prefill_admission`` 设为 ``false`` 可关闭准入控制。在 Supervisor 上设置 ``XINFERENCE_PREFILL_ROUTING=0`` 可关闭负载路由。以下示例手动指定批次预算。"

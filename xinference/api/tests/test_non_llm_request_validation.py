@@ -27,7 +27,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import httpx
 import pytest
 import xoscar as xo
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from PIL import Image
 
 from ...core.exceptions import InvalidModelRequestError, RequestQueueFullError
@@ -896,22 +896,21 @@ async def test_media_queue_timeout_returns_retryable_error(api_client, path, met
 @pytest.mark.asyncio
 @pytest.mark.parametrize("path,handler,payload,required", JSON_ENDPOINTS)
 @pytest.mark.parametrize(
-    "invalid", ["missing", "invalid", "json", "nested", "non-object"]
+    "invalid", ["missing", "invalid", "json", "decoder-recursion", "non-object"]
 )
 async def test_invalid_outer_request(
-    api_client, path, handler, payload, required, invalid
+    api_client, monkeypatch, path, handler, payload, required, invalid
 ):
     body = dict(payload)
     if invalid == "missing":
         body.pop(required)
     elif invalid == "invalid":
         body[required] = None
-    content = {
-        "json": b"{",
-        # Past the JSON decoder's depth limit, which raises RecursionError.
-        "nested": b'{"model": "test", "x": ' + b"[" * 100_000 + b"]" * 100_000 + b"}",
-        "non-object": b"null",
-    }.get(invalid)
+    elif invalid == "decoder-recursion":
+        # Some Python 3.14 builds decode even 100,000 nested arrays.
+        # Exercise the error path independently of the decoder's depth limit.
+        monkeypatch.setattr(Request, "json", AsyncMock(side_effect=RecursionError))
+    content = {"json": b"{", "non-object": b"null"}.get(invalid)
     async with api_client.client as client:
         if content is None:
             response = await client.post(path, json=body)
@@ -920,7 +919,7 @@ async def test_invalid_outer_request(
                 path, content=content, headers={"content-type": "application/json"}
             )
     _assert_client_error(response, api_client)
-    if invalid == "nested":
+    if invalid == "decoder-recursion":
         assert response.json() == {"detail": "Request body must be valid JSON"}
     api_client.require_model.assert_not_awaited()
 

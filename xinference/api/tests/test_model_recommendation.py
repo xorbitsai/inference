@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 
 from xinference.api.restful_api import RESTfulAPI
 from xinference.api.routers import models
@@ -129,15 +129,20 @@ async def test_launch_api_forwards_unified_context_and_rejects_invalid_values():
     "content,detail",
     [
         (b"{", "Request body must be valid JSON"),
-        (b"[" * 100_000 + b"]" * 100_000, "Request body must be valid JSON"),
+        pytest.param(None, "Request body must be valid JSON", id="decoder-recursion"),
         (b"[]", "Request body must be a JSON object"),
         (b"null", "Request body must be a JSON object"),
         (b'"test"', "Request body must be a JSON object"),
     ],
 )
 async def test_launch_apis_reject_a_body_that_is_not_a_json_object(
-    path, content, detail
+    monkeypatch, path, content, detail
 ):
+    if content is None:
+        # Some Python 3.14 builds decode even 100,000 nested arrays.
+        # Exercise the error path independently of the decoder's depth limit.
+        monkeypatch.setattr(Request, "json", AsyncMock(side_effect=RecursionError))
+        content = b"{}"
     supervisor = SimpleNamespace(
         launch_builtin_model=AsyncMock(return_value="test-model"),
         launch_model_by_version=AsyncMock(return_value="test-model"),

@@ -128,3 +128,23 @@ msgstr "1 枚の CUDA／HIP GPU でテキスト推論を行う場合、同じサ
 #: ../../source/user_guide/launch.rst:137
 msgid "The estimate assumes a 131,072-token context for a new configuration. Xinference skips the estimate if ``user_args`` is nonempty."
 msgstr "新規設定ではコンテキスト長を 131,072 トークンとしてメモリ使用量を見積もります。``user_args`` が空でない場合は見積もりません。"
+
+#: ../../source/user_guide/launch.rst:526
+msgid "Long prompt admission (vLLM)"
+msgstr "長いプロンプトの受付制御（vLLM）"
+
+#: ../../source/user_guide/launch.rst:529
+msgid "The ``long_tokens`` threshold applies to estimated uncached input. A 40,000-token input with 36,000 cached tokens needs 4,000 tokens of prefill. Ordinary vLLM replicas adjust long prefill admission using scheduler backlog, KV cache use and short prompt latency."
+msgstr "``long_tokens`` のしきい値はキャッシュにない入力トークンの推定数に適用されます。入力 40,000 トークンのうち 36,000 がキャッシュにあれば、プリフィルは 4,000 トークン分です。通常の vLLM レプリカでは、スケジューラの待ち行列、KV キャッシュの使用率、短いプロンプトの遅延に応じて長いプリフィルの受付を調整します。"
+
+#: ../../source/user_guide/launch.rst:531
+msgid "Without Xavier, admission can discount a shared prefix only when prefix caching is enabled and the request has a ``cache_salt``. Otherwise it counts the full prompt even if vLLM later reports a cache hit. For multimodal prompts the estimate excludes additional image and video tokens."
+msgstr "Xavier を使用しない場合、受付時に共有プレフィックスを差し引くには、プレフィックスキャッシュを有効にし、リクエストに ``cache_salt`` を指定する必要があります。それ以外の場合は、後で vLLM がキャッシュヒットを報告しても、受付時にはプロンプト全体を数えます。マルチモーダル入力では、画像や動画で追加されるトークンは見積もりに含まれません。"
+
+#: ../../source/user_guide/launch.rst:533
+msgid "Set ``max_long`` to cap active long prefills. It is unset by default. If ``request_limits`` or replica concurrency limits the replica to N requests (N ≥ 2), at most ``N - 1`` long prefills can run or wait in total. This reserves one slot for short prompts. Additional long requests are rejected immediately. With N = 1, a single long request can run."
+msgstr "実行中の長いプリフィルの数は ``max_long`` で制限できます。既定では未設定です。``request_limits`` またはレプリカの同時実行数の設定で 1 レプリカあたりの上限が N 件（N ≥ 2）の場合、長いプリフィルは実行中と待機中を合わせて最大 ``N - 1`` 件です。短いリクエスト用に 1 枠を確保し、上限を超えた長いリクエストは直ちに拒否します。N = 1 の場合も長いリクエストを 1 件実行できます。"
+
+#: ../../source/user_guide/launch.rst:535
+msgid "Short prompts bypass the queue. Set ``prefill_admission`` to ``false`` to disable admission and ``XINFERENCE_PREFILL_ROUTING=0`` on the Supervisor to disable load routing. The example overrides the batch budget."
+msgstr "短いプロンプトはキューを通りません。受付制御を無効にするには ``prefill_admission`` を ``false`` に設定し、負荷ルーティングを無効にするには Supervisor で ``XINFERENCE_PREFILL_ROUTING=0`` を設定します。次の例ではバッチのトークン数を指定します。"

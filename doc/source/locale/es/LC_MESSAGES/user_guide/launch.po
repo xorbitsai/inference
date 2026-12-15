@@ -1015,3 +1015,23 @@ msgstr "Para inferencia de texto con una GPU CUDA o HIP, entre modelos del mismo
 #: ../../source/user_guide/launch.rst:137
 msgid "The estimate assumes a 131,072-token context for a new configuration. Xinference skips the estimate if ``user_args`` is nonempty."
 msgstr "Para configuraciones nuevas se estima el uso de memoria con un contexto de 131.072 tokens. Xinference omite la estimación si ``user_args`` no está vacío."
+
+#: ../../source/user_guide/launch.rst:526
+msgid "Long prompt admission (vLLM)"
+msgstr "Admisión de solicitudes largas (vLLM)"
+
+#: ../../source/user_guide/launch.rst:529
+msgid "The ``long_tokens`` threshold applies to estimated uncached input. A 40,000-token input with 36,000 cached tokens needs 4,000 tokens of prefill. Ordinary vLLM replicas adjust long prefill admission using scheduler backlog, KV cache use and short prompt latency."
+msgstr "El umbral ``long_tokens`` se aplica a los tokens de entrada estimados fuera de la caché. Con 40.000 tokens de entrada y 36.000 en caché, la precarga procesa 4.000. Las réplicas normales de vLLM regulan las precargas largas según la cola del planificador, el uso de la caché KV y la latencia de las solicitudes cortas."
+
+#: ../../source/user_guide/launch.rst:531
+msgid "Without Xavier, admission can discount a shared prefix only when prefix caching is enabled and the request has a ``cache_salt``. Otherwise it counts the full prompt even if vLLM later reports a cache hit. For multimodal prompts the estimate excludes additional image and video tokens."
+msgstr "Sin Xavier, la admisión solo descuenta un prefijo compartido si la caché de prefijos está activada y la solicitud incluye ``cache_salt``. De lo contrario, cuenta la entrada completa aunque vLLM indique después un acierto de caché. La estimación de las entradas multimodales excluye los tokens adicionales de imágenes y vídeos."
+
+#: ../../source/user_guide/launch.rst:533
+msgid "Set ``max_long`` to cap active long prefills. It is unset by default. If ``request_limits`` or replica concurrency limits the replica to N requests (N ≥ 2), at most ``N - 1`` long prefills can run or wait in total. This reserves one slot for short prompts. Additional long requests are rejected immediately. With N = 1, a single long request can run."
+msgstr "Use ``max_long`` para limitar las precargas largas activas. Por defecto no se establece este valor. Si ``request_limits`` o la concurrencia por réplica limita la réplica a N solicitudes (N ≥ 2), se admiten en total hasta ``N - 1`` precargas largas en ejecución o en espera. Se reserva una plaza para solicitudes cortas. Las solicitudes largas adicionales se rechazan de inmediato. Con N = 1 se puede ejecutar una solicitud larga."
+
+#: ../../source/user_guide/launch.rst:535
+msgid "Short prompts bypass the queue. Set ``prefill_admission`` to ``false`` to disable admission and ``XINFERENCE_PREFILL_ROUTING=0`` on the Supervisor to disable load routing. The example overrides the batch budget."
+msgstr "Las solicitudes cortas omiten la cola. Use ``prefill_admission`` en ``false`` para desactivar el control de admisión y ``XINFERENCE_PREFILL_ROUTING=0`` en el Supervisor para desactivar el enrutamiento por carga. El ejemplo modifica el presupuesto del lote."
