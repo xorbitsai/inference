@@ -340,9 +340,15 @@ class PrefillAdmission:
                 self._refresh_resident(waiter, resident_probe)
             )
         try:
-            await asyncio.wait_for(
-                asyncio.shield(future), self.policy.timeout_ms / 1000
+            # On Python 3.10/3.11 wait_for can swallow cancellation when
+            # the grant completes in the same turn. Keep the grant separate
+            # so cleanup can tell whether it must return a claimed slot.
+            done, _ = await asyncio.wait(
+                {future}, timeout=self.policy.timeout_ms / 1000
             )
+            if not done:
+                raise asyncio.TimeoutError
+            future.result()
             if self.waiting.get(request_id) is not waiter:
                 raise asyncio.CancelledError
         except BaseException as exc:

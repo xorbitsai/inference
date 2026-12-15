@@ -237,8 +237,11 @@ async def test_error_abort_timeout_and_cancellation_racing_grant():
     first = gate.submit("1", 40000, [], slow)
     await anext(first)
 
+    def unexpected_submit():
+        pytest.fail("Cancelled or rejected work reached the engine")
+
     def waiting():
-        return anext(gate.submit("2", 40000, [], generate))
+        return anext(gate.submit("2", 40000, [], unexpected_submit))
 
     waiter = asyncio.create_task(waiting())
     await asyncio.sleep(0)
@@ -255,10 +258,11 @@ async def test_error_abort_timeout_and_cancellation_racing_grant():
     await asyncio.sleep(0)
     with pytest.raises(RuntimeError, match="engine"):
         await anext(first)
+    assert gate.waiting["2"].ready.done() and gate.active == 1
     waiter.cancel()
     with pytest.raises(asyncio.CancelledError):
         await waiter
-    assert not gate.waiting and gate.pending == gate.active == 0
+    assert not gate.waiting and gate.pending == gate.active == gate.active_tokens == 0
 
 
 @pytest.mark.asyncio
