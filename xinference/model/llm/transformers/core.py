@@ -1480,6 +1480,8 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
                             break
                         else:
                             results.append(c)
+                    if req.stopped and req.include_usage:
+                        results.append(req.completion[-1])
                     req.completion = results
                     continue
 
