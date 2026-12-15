@@ -5,7 +5,7 @@
 import ctypes
 import math
 from dataclasses import dataclass
-from typing import List, Sequence, Tuple, Union
+from typing import List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import torch
@@ -202,13 +202,64 @@ def write_host_bytes(address: int, size: int, parts: Sequence[HostBytes]) -> Non
     """Copy contiguous host ``parts`` back to back into ``size`` bytes at
     ``address``, keeping the GIL (see ``_MEMMOVE``). They must fill it exactly.
     """
-    sources = [host_bytes_address(part) for part in parts]
-    if sum(nbytes for _, nbytes in sources) != size:
+    _write_host_runs(address, size, [host_bytes_address(part) for part in parts])
+
+
+def _write_host_runs(address: int, size: int, runs: Sequence[Tuple[int, int]]) -> None:
+    if sum(nbytes for _, nbytes in runs) != size:
         raise ValueError("Xavier host parts do not fill the destination")
     offset = 0
-    for source, nbytes in sources:
+    for source, nbytes in runs:
         _MEMMOVE(address + offset, source, nbytes)
         offset += nbytes
+
+
+def _gather_host_runs(out: torch.Tensor, runs: Sequence[Tuple[int, int]]) -> None:
+    """Copy ``runs`` back to back into ``out`` with few GIL hand-backs.
+
+    Consecutive runs of one size are one ``gather_host_rows`` call: a single
+    NumPy copy that gives the GIL back once, so copies into distinct buffers
+    run in parallel. A run of its own size is copied with ``_MEMMOVE``.
+    """
+    if sum(nbytes for _, nbytes in runs) != out.numel():
+        raise ValueError("Xavier host parts do not fill the destination")
+    offset = start = 0
+    while start < len(runs):
+        nbytes = runs[start][1]
+        end = start + 1
+        while end < len(runs) and runs[end][1] == nbytes:
+            end += 1
+        count = end - start
+        if count == 1 or nbytes == 0:
+            _write_host_runs(out.data_ptr() + offset, count * nbytes, runs[start:end])
+        else:
+            gather_host_rows(
+                [source for source, _ in runs[start:end]],
+                nbytes,
+                out[offset : offset + count * nbytes],
+            )
+        offset += count * nbytes
+        start = end
+
+
+def _host_runs(part: HostBytes) -> Optional[List[Tuple[int, int]]]:
+    """``(address, size)`` of each contiguous run of ``part`` in order, or None.
+
+    Besides contiguous tensors and arrays, this takes the row views that
+    ``contiguous_layer_rows`` borrows from packed snapshot slabs: rows of
+    contiguous bytes a fixed stride apart.
+    """
+    if isinstance(part, torch.Tensor):
+        if part.device.type != "cpu" or not part.is_contiguous():
+            return None
+        return [(part.data_ptr(), part.nbytes)]
+    if part.flags.c_contiguous:
+        return [(part.ctypes.data, part.nbytes)]
+    if part.ndim != 2 or part.strides[1] != part.itemsize or part.strides[0] < 0:
+        return None
+    base, stride = part.ctypes.data, part.strides[0]
+    width = part.shape[1] * part.itemsize
+    return [(base + row * stride, width) for row in range(part.shape[0])]
 
 
 def write_reads(sources, reads, out):
@@ -219,19 +270,26 @@ def write_reads(sources, reads, out):
     """
     if out.dtype != torch.uint8 or out.numel() != sum(read.nbytes for read in reads):
         raise ValueError("Invalid Xavier cross-layer payload size or dtype")
-    if (
-        out.device.type == "cpu"
-        and out.is_contiguous()
-        and not any(isinstance(part, np.ndarray) for part in sources)
-        and all(block.is_contiguous() for blocks in sources for block in blocks)
-    ):
-        # TP rows are often strided slices of LMCache pages. Copy each row
-        # straight into the leased buffer to avoid a full NumPy gather temporary.
-        write_host_bytes(
-            out.data_ptr(),
-            out.nbytes,
-            [block for blocks in sources for block in blocks],
-        )
+    runs: Optional[List[Tuple[int, int]]] = None
+    if out.device.type == "cpu" and out.is_contiguous():
+        runs = []
+        for blocks in sources:
+            for part in [blocks] if isinstance(blocks, np.ndarray) else blocks:
+                part_runs = _host_runs(part)
+                if part_runs is None:
+                    runs = None
+                    break
+                runs.extend(part_runs)
+            if runs is None:
+                break
+    if runs is not None:
+        # TP rows are often strided slices of LMCache pages, and restored
+        # layers arrive as row views of packed slabs. Copy the runs straight
+        # into the leased buffer in a few large copies: one NumPy copy per
+        # layer gives the GIL back each time and, in the busy actor, held
+        # restores to about 100 MB/s per leased buffer, while a GIL-holding
+        # copy per row serializes the buffers that fill in parallel.
+        _gather_host_runs(out, runs)
         return
     offset = 0
     for read, blocks in zip(reads, sources):

@@ -933,6 +933,61 @@ def test_write_reads_gathers_blocks_in_read_order():
     assert torch.equal(out.view(torch.int16), torch.cat(strided))
 
 
+def test_write_reads_copies_slab_row_views_in_few_copies(monkeypatch):
+    from ..backends.torch import request_transfer
+
+    # Restored layers are row views of a packed slab: contiguous rows of one
+    # layer a slab row apart, as contiguous_layer_rows borrows them.
+    slab = np.arange(4 * 20, dtype=np.uint8).reshape(4, 20)
+    first = slab[1:3, 4:10]
+    second = slab[0:4, 12:14]
+    assert not first.flags.c_contiguous
+    reads = [
+        LayerRead("a", [1, 2], [0, 1], (6,), torch.uint8),
+        LayerRead("b", [3, 4, 5, 6], [0, 1, 2, 3], (2,), torch.uint8),
+    ]
+    copies = []
+    real_memmove = request_transfer._MEMMOVE
+    real_gather = request_transfer.gather_host_rows
+
+    def memmove(target, source, size):
+        copies.append(("memmove", size))
+        return real_memmove(target, source, size)
+
+    def gather(addresses, nbytes, out):
+        copies.append(("gather", len(addresses), nbytes))
+        return real_gather(addresses, nbytes, out)
+
+    monkeypatch.setattr(request_transfer, "_MEMMOVE", memmove)
+    monkeypatch.setattr(request_transfer, "gather_host_rows", gather)
+    backing = torch.full(
+        (sum(read.nbytes for read in reads) + 4,), 255, dtype=torch.uint8
+    )
+    out = backing[2:-2]
+    request_transfer.write_reads([first, second], reads, out)
+    expected = np.concatenate([first.reshape(-1), second.reshape(-1)])
+    assert out.numpy().tolist() == expected.tolist()
+    assert backing[:2].tolist() == backing[-2:].tolist() == [255, 255]
+    # One copy per run of equal rows, not one per row or per layer.
+    assert copies == [("gather", 2, 6), ("gather", 4, 2)]
+
+    # Contiguous arrays are one run; a mismatched total is rejected.
+    out = torch.empty(12, dtype=torch.uint8)
+    copies.clear()
+    request_transfer.write_reads(
+        [np.ascontiguousarray(first)],
+        [LayerRead("a", [1, 2], [0, 1], (6,), torch.uint8)],
+        out,
+    )
+    assert copies == [("memmove", 12)]
+    with pytest.raises(ValueError):
+        request_transfer.write_reads(
+            [first],
+            [LayerRead("a", [1, 2, 3], [0, 1, 2], (6,), torch.uint8)],
+            torch.empty(18, dtype=torch.uint8),
+        )
+
+
 def _require_real_lmcache():
     import sys
 
