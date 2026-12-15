@@ -158,13 +158,16 @@ def gather_host_rows(addresses: List[int], nbytes: int, out: torch.Tensor) -> No
     if stride == nbytes:
         np.take(source, index, axis=0, out=target, mode="clip")
     else:
-        # A take from a non-contiguous view first copies all of its rows,
-        # including memory between the blocks. Index only the blocks. The
-        # indexed rows are a temporary, so gather them in chunks to bound the
-        # peak memory of each concurrent writer.
-        step = max(1, _GATHER_CHUNK_BYTES // nbytes)
-        for begin in range(0, len(index), step):
-            np.copyto(target[begin : begin + step], source[index[begin : begin + step]])
+        # Rows a stride apart miss the fast path above: LMCache pages are
+        # 4 KiB aligned, and slab rows hold one layer of a wider row. A take
+        # from a non-contiguous view copies every row in its span, and a
+        # fancy index gathers the rows into a temporary first, which made
+        # restores copy twice into freshly faulted memory. Copy each run of
+        # consecutive rows from a strided view instead.
+        breaks = (np.flatnonzero(np.diff(index) != 1) + 1).tolist()
+        for begin, end in zip([0] + breaks, breaks + [len(addresses)]):
+            first = int(index[begin])
+            np.copyto(target[begin:end], source[first : first + end - begin])
 
 
 # memmove that keeps the GIL while it copies. Torch and NumPy copies release

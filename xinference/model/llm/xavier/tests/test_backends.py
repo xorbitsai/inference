@@ -896,6 +896,12 @@ def test_gather_host_rows_reads_only_the_given_rows():
     gather_host_rows([block.data_ptr() for block in blocks], 4, out)
     assert out.tolist() == torch.cat(blocks).tolist()
 
+    # Aligned pages: rows of 12 bytes, 16 bytes apart, in runs and out of order.
+    order = [3, 4, 5, 0, 1, 5, 2]
+    out = torch.empty(len(order) * 12, dtype=torch.uint8)
+    gather_host_rows([pool[s * 16 :].data_ptr() for s in order], 12, out)
+    assert out.view(-1, 12).tolist() == [[s] * 12 for s in order]
+
     # Overlapping strides and a single row are plain copies too.
     out = torch.empty(16, dtype=torch.uint8)
     gather_host_rows([pool.data_ptr() + 3, pool.data_ptr() + 1], 8, out)
