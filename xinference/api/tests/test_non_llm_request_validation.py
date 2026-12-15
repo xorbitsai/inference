@@ -61,6 +61,7 @@ from ...model.video.tests.test_ltx2 import (
 from ...types import Embedding, EmbeddingData, EmbeddingUsage, Video, VideoList
 from ..restful_api import RESTfulAPI
 from ..routers.audio import register_routes as register_audio_routes
+from .deep_json import too_deeply_nested
 from .test_model_request_logging import _app as _logging_app
 
 JSON_ENDPOINTS = [
@@ -896,7 +897,8 @@ async def test_media_queue_timeout_returns_retryable_error(api_client, path, met
 @pytest.mark.asyncio
 @pytest.mark.parametrize("path,handler,payload,required", JSON_ENDPOINTS)
 @pytest.mark.parametrize(
-    "invalid", ["missing", "invalid", "json", "decoder-recursion", "non-object"]
+    "invalid",
+    ["missing", "invalid", "json", "decoder-recursion", "nested", "non-object"],
 )
 async def test_invalid_outer_request(
     api_client, monkeypatch, path, handler, payload, required, invalid
@@ -911,6 +913,8 @@ async def test_invalid_outer_request(
         # Exercise the error path independently of the decoder's depth limit.
         monkeypatch.setattr(Request, "json", AsyncMock(side_effect=RecursionError))
     content = {"json": b"{", "non-object": b"null"}.get(invalid)
+    if invalid == "nested":
+        content = too_deeply_nested(b'{"model": "test", "x": ', b"}")
     async with api_client.client as client:
         if content is None:
             response = await client.post(path, json=body)
@@ -919,7 +923,7 @@ async def test_invalid_outer_request(
                 path, content=content, headers={"content-type": "application/json"}
             )
     _assert_client_error(response, api_client)
-    if invalid == "decoder-recursion":
+    if invalid in ("decoder-recursion", "nested"):
         assert response.json() == {"detail": "Request body must be valid JSON"}
     api_client.require_model.assert_not_awaited()
 
