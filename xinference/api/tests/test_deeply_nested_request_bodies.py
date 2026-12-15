@@ -25,6 +25,8 @@ from starlette.requests import Request
 
 from ..._compat import BaseModel
 from ..restful_api import RESTfulAPI
+from ..routers.admin import cache_model
+from ..routers.token_routers import _parse_payload
 
 # ``json.loads`` raises RecursionError for this body, not ValueError.
 NESTED = b'{"model": "test", "x": ' + b"[" * 100_000 + b"]" * 100_000 + b"}"
@@ -104,3 +106,35 @@ async def test_sdapi_body_within_the_depth_limit_still_parses():
 
     body = await RESTfulAPI._parse_sdapi_request(Schema, _request(b'{"model": "m"}'))
     assert body.model == "m"
+
+
+@pytest.mark.asyncio
+async def test_deeply_nested_cache_model_body_is_a_client_error(api):
+    with pytest.raises(HTTPException) as info:
+        await cache_model(_request(), api=api)
+    assert info.value.status_code == 400
+    assert info.value.detail == "Request body must be valid JSON"
+    api._get_supervisor_ref.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_cache_model_backend_failure_is_still_a_503(api):
+    supervisor = api._get_supervisor_ref.return_value
+    supervisor.cache_builtin_model = AsyncMock(
+        side_effect=RuntimeError("worker unavailable")
+    )
+    body = b'{"model_name": "qwen3", "model_type": "embedding"}'
+    with pytest.raises(HTTPException) as info:
+        await cache_model(_request(body), api=api)
+    assert info.value.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_deeply_nested_token_router_body_is_a_client_error():
+    class Schema(BaseModel):
+        model: str
+
+    with pytest.raises(HTTPException) as info:
+        await _parse_payload(_request(), Schema)
+    assert info.value.status_code == 422
+    assert info.value.detail == "Request body must be valid JSON"

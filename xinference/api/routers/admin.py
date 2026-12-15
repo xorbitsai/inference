@@ -414,7 +414,14 @@ async def cache_model(
 ) -> JSONResponse:
     """Download model artifacts into one worker cache without deployment."""
     try:
-        payload = await request.json()
+        try:
+            payload = await request.json()
+        except RecursionError:
+            # A body nested past the decoder's depth limit. RecursionError is a
+            # RuntimeError, so the handler below would report it as a 503.
+            raise HTTPException(
+                status_code=400, detail="Request body must be valid JSON"
+            ) from None
         if not isinstance(payload, dict):
             raise ValueError("Invalid input. Expected a JSON object.")
         internal_keys = sorted(key for key in payload if key.startswith("_"))
