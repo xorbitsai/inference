@@ -320,6 +320,10 @@ msgstr ""
 "consulta `Xavier developer README "
 "<https://github.com/xorbitsai/inference/blob/main/xinference/model/llm/vllm/xavier/README.md>`_."
 
+#: ../../source/user_guide/pd_separation.rst:180
+msgid "For direct Xavier handoff between vLLM replicas, launch fails if Xinference detects incompatible KV cache data types after the engines initialize. Xavier still checks the cache layout during transfer."
+msgstr "Per il trasferimento diretto tramite Xavier tra repliche vLLM, l’avvio non riesce se Xinference rileva tipi di dati incompatibili nella cache KV dopo l’inizializzazione dei motori. Xavier continua a verificare il layout della cache durante il trasferimento."
+
 #: ../../source/user_guide/pd_separation.rst:145
 msgid "Transfer failures and incompatible KV cache layouts raise errors instead of silently recomputing the request."
 msgstr "Gli errori di trasferimento e i layout incompatibili della cache KV generano errori anziché ricalcolare silenziosamente la richiesta."

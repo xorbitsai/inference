@@ -1504,7 +1504,7 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
             )
         schemas = list(metadata.values())
         first = schemas[0]
-        if len(schemas) == 1:
+        if len(schemas) == 1 and not self._direct_handoff:
             self._kv_schema = first
             return
         layers: Dict[str, Tuple[Tuple[int, ...], torch.dtype]] = {}
@@ -1518,6 +1518,24 @@ class XavierConnector(KVConnectorBase_V1, SupportsHMA):
                 )
             layers.update(schema.layers)
         self._kv_schema = XavierKVSchema(first.block_size, layers, first.cache_dtype)
+        if self._direct_handoff and self._xavier_config.get("block_tracker_uid"):
+            self._call(self._report_direct_kv_dtypes(self._kv_schema))
+
+    async def _report_direct_kv_dtypes(self, schema: XavierKVSchema) -> None:
+        # Report once from the scheduler after all TP/PP shards have registered.
+        # The transfer actor does not exist until all replicas finish loading.
+        tracker = await self._get_tracker_ref()
+        # Packed FP8 formats share uint8 storage. Compare the read encoding
+        # separately, and only when both sides know it.
+        encoding = {
+            "fp8": "fp8_e4m3",
+            "fp8_e4m3": "fp8_e4m3",
+            "fp8_e5m2": "fp8_e5m2",
+        }.get(schema.cache_dtype)
+        dtypes = {name: str(dtype) for name, (_, dtype) in schema.layers.items()}
+        await tracker.register_direct_kv_dtypes(
+            self._rank, self._xavier_config["role"], dtypes, encoding
+        )
 
     def save_kv_layer(
         self,
