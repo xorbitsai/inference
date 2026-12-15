@@ -3992,7 +3992,12 @@ class RESTfulAPI(CancelMixin):
                 400, f"Unsupported anthropic-version header: {version}", request_id
             )
         try:
-            body = await request.json()
+            try:
+                body = await request.json()
+            except RecursionError:
+                # A body nested past the decoder's depth limit is malformed JSON
+                # too; without this it reaches the catch-all below as a 500.
+                raise ValueError("Request body must be valid JSON") from None
             if not isinstance(body, dict):
                 raise AnthropicProtocolError(
                     400, "invalid_request_error", "Request body must be an object"
