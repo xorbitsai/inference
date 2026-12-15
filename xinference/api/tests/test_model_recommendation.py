@@ -9,6 +9,7 @@ from fastapi import FastAPI, Request
 from xinference.api.restful_api import RESTfulAPI
 from xinference.api.routers import models
 from xinference.core.model_recommendation import RecommendationModelNotFound
+from xinference.api.tests.deep_json import too_deeply_nested
 
 
 @pytest.mark.asyncio
@@ -130,6 +131,7 @@ async def test_launch_api_forwards_unified_context_and_rejects_invalid_values():
     [
         (b"{", "Request body must be valid JSON"),
         pytest.param(None, "Request body must be valid JSON", id="decoder-recursion"),
+        pytest.param(too_deeply_nested, "Request body must be valid JSON", id="nested"),
         (b"[]", "Request body must be a JSON object"),
         (b"null", "Request body must be a JSON object"),
         (b'"test"', "Request body must be a JSON object"),
@@ -143,6 +145,8 @@ async def test_launch_apis_reject_a_body_that_is_not_a_json_object(
         # Exercise the error path independently of the decoder's depth limit.
         monkeypatch.setattr(Request, "json", AsyncMock(side_effect=RecursionError))
         content = b"{}"
+    elif content is too_deeply_nested:
+        content = too_deeply_nested()
     supervisor = SimpleNamespace(
         launch_builtin_model=AsyncMock(return_value="test-model"),
         launch_model_by_version=AsyncMock(return_value="test-model"),
