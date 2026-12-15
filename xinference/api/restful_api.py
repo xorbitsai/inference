@@ -277,6 +277,16 @@ _TOKEN_ROUTER_REQUEST_HEADERS = {
 }
 
 
+async def _read_json(request: Request) -> Any:
+    """``request.json()``, reporting a body nested past the decoder's depth limit
+    as the ``ValueError`` any other malformed body raises, so each route keeps
+    answering it with its usual client error instead of a 500."""
+    try:
+        return await request.json()
+    except RecursionError:
+        raise ValueError("Request body must be valid JSON") from None
+
+
 async def _read_json_object(request: Request) -> dict:
     """Read a JSON object body, answering 400 for anything else."""
     try:
@@ -2587,7 +2597,7 @@ class RESTfulAPI(CancelMixin):
         self, request: Request
     ) -> JSONResponse:
         try:
-            body = AutoConfigLLMRequest.parse_obj(await request.json())
+            body = AutoConfigLLMRequest.parse_obj(await _read_json(request))
             from ..model.llm.config_parser import (
                 build_llm_registration_from_local_config,
             )
@@ -2762,7 +2772,8 @@ class RESTfulAPI(CancelMixin):
         self._check_model_access(request, model_uid, "LLM")
         try:
             raw_body = await request.json()
-        except ValueError:
+        except (ValueError, RecursionError):
+            # A body nested past the decoder's depth limit raises RecursionError.
             raise HTTPException(400, "Request body must be valid JSON") from None
         session = self._cache_session_tag(request, raw_body, control=True)
         supervisor = await self._get_supervisor_ref()
@@ -2991,7 +3002,7 @@ class RESTfulAPI(CancelMixin):
         from ..model.llm.weight_cache import validate_reload_patch
 
         try:
-            payload = await request.json()
+            payload = await _read_json(request)
             if not isinstance(payload, dict) or set(payload) - {
                 "model_config",
                 "drain_timeout",
@@ -3135,7 +3146,7 @@ class RESTfulAPI(CancelMixin):
                 username = user.get("username", "")
             else:
                 username = getattr(user, "username", "") if user else ""
-            entry = await request.json()
+            entry = await _read_json(request)
             if isinstance(entry, dict):
                 if assistant_claim:
                     entry["_assistant_setup_id"] = entry.get("setup_id") or ""
@@ -3161,7 +3172,7 @@ class RESTfulAPI(CancelMixin):
 
     async def release_assistant_autostart_model(self, request: Request) -> JSONResponse:
         try:
-            payload = await request.json()
+            payload = await _read_json(request)
             owner = payload.get("owner") if isinstance(payload, dict) else None
             if not isinstance(owner, str) or not re.fullmatch(
                 r"(?:setup:[a-f0-9]{32}|launch:[a-f0-9]{64})", owner
@@ -5549,7 +5560,7 @@ class RESTfulAPI(CancelMixin):
     async def _parse_sdapi_request(schema, request, query=False):
         try:
             return schema.parse_obj(
-                request.query_params if query else await request.json()
+                request.query_params if query else await _read_json(request)
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -7432,7 +7443,7 @@ class RESTfulAPI(CancelMixin):
         )
 
         try:
-            body = ModelRecommendationRequest.parse_obj(await request.json())
+            body = ModelRecommendationRequest.parse_obj(await _read_json(request))
         except (ValidationError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         try:
@@ -7474,7 +7485,7 @@ class RESTfulAPI(CancelMixin):
     async def register_model(self, model_type: str, request: Request) -> JSONResponse:
         try:
             # A malformed body is a ValueError (bad JSON or schema), so 400.
-            payload = await request.json()
+            payload = await _read_json(request)
             # Pydantic v1 would coerce a list of pairs into a dict and a number
             # into a string, so check both before parse_obj.
             if not isinstance(payload, dict) or not isinstance(
@@ -7526,7 +7537,7 @@ class RESTfulAPI(CancelMixin):
 
         try:
             schema = UpdateModelSpecRequest if single_model else UpdateModelRequest
-            body = schema.parse_obj(await request.json())
+            body = schema.parse_obj(await _read_json(request))
             model_type = body.model_type
             model_name = (
                 body.model_name if isinstance(body, UpdateModelSpecRequest) else None
