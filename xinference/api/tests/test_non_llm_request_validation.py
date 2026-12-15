@@ -895,7 +895,9 @@ async def test_media_queue_timeout_returns_retryable_error(api_client, path, met
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("path,handler,payload,required", JSON_ENDPOINTS)
-@pytest.mark.parametrize("invalid", ["missing", "invalid", "json", "non-object"])
+@pytest.mark.parametrize(
+    "invalid", ["missing", "invalid", "json", "nested", "non-object"]
+)
 async def test_invalid_outer_request(
     api_client, path, handler, payload, required, invalid
 ):
@@ -904,7 +906,12 @@ async def test_invalid_outer_request(
         body.pop(required)
     elif invalid == "invalid":
         body[required] = None
-    content = {"json": b"{", "non-object": b"null"}.get(invalid)
+    content = {
+        "json": b"{",
+        # Past the JSON decoder's depth limit, which raises RecursionError.
+        "nested": b'{"model": "test", "x": ' + b"[" * 100_000 + b"]" * 100_000 + b"}",
+        "non-object": b"null",
+    }.get(invalid)
     async with api_client.client as client:
         if content is None:
             response = await client.post(path, json=body)
@@ -913,6 +920,8 @@ async def test_invalid_outer_request(
                 path, content=content, headers={"content-type": "application/json"}
             )
     _assert_client_error(response, api_client)
+    if invalid == "nested":
+        assert response.json() == {"detail": "Request body must be valid JSON"}
     api_client.require_model.assert_not_awaited()
 
 

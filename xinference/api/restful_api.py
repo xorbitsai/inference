@@ -4987,6 +4987,11 @@ class RESTfulAPI(CancelMixin):
         try:
             payload = await request.json()
             body = CreateEmbeddingRequest.parse_obj(payload)
+        except RecursionError:
+            # A body nested past the decoder's depth limit raises RecursionError.
+            raise HTTPException(
+                status_code=400, detail="Request body must be valid JSON"
+            ) from None
         except (TypeError, ValueError) as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         model_uid = body.model
@@ -5081,6 +5086,11 @@ class RESTfulAPI(CancelMixin):
         try:
             payload = await request.json()
             body = CreateEmbeddingRequest.parse_obj(payload)
+        except RecursionError:
+            # A body nested past the decoder's depth limit raises RecursionError.
+            raise HTTPException(
+                status_code=400, detail="Request body must be valid JSON"
+            ) from None
         except (TypeError, ValueError) as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         model_uid = body.model
@@ -5204,6 +5214,11 @@ class RESTfulAPI(CancelMixin):
         try:
             payload = await request.json()
             body = RerankRequest.parse_obj(payload)
+        except RecursionError:
+            # A body nested past the decoder's depth limit raises RecursionError.
+            raise HTTPException(
+                status_code=400, detail="Request body must be valid JSON"
+            ) from None
         except (TypeError, ValueError) as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         model_uid = body.model
@@ -5378,6 +5393,11 @@ class RESTfulAPI(CancelMixin):
             else:
                 f = await request.json()
             body = SpeechRequest.parse_obj(f)
+        except RecursionError:
+            # A body nested past the decoder's depth limit raises RecursionError.
+            raise HTTPException(
+                status_code=400, detail="Request body must be valid JSON"
+            ) from None
         except (TypeError, ValueError) as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         model_uid = body.model
@@ -5452,6 +5472,11 @@ class RESTfulAPI(CancelMixin):
     async def create_images(self, request: Request) -> Response:
         try:
             body = TextToImageRequest.parse_obj(await request.json())
+        except RecursionError:
+            # A body nested past the decoder's depth limit raises RecursionError.
+            raise HTTPException(
+                status_code=400, detail="Request body must be valid JSON"
+            ) from None
         except (TypeError, ValueError) as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         model_uid = body.model
@@ -6307,6 +6332,11 @@ class RESTfulAPI(CancelMixin):
     async def create_videos(self, request: Request) -> Response:
         try:
             body = TextToVideoRequest.parse_obj(await request.json())
+        except RecursionError:
+            # A body nested past the decoder's depth limit raises RecursionError.
+            raise HTTPException(
+                status_code=400, detail="Request body must be valid JSON"
+            ) from None
         except (TypeError, ValueError) as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         model_uid = body.model
