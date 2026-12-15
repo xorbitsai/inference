@@ -17,7 +17,16 @@ import struct
 import sys
 from array import array
 from contextlib import nullcontext
-from typing import TYPE_CHECKING, Collection, Dict, List, Optional, Set, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Collection,
+    Dict,
+    List,
+    NamedTuple,
+    Optional,
+    Set,
+    Tuple,
+)
 
 import xoscar as xo
 
@@ -36,6 +45,12 @@ def routing_prefix_hashes(tokens, lengths, cache_salt):
         digest.update(struct.pack(f"<{length - previous}I", *tokens[previous:length]))
         yield length, digest.digest()
         previous = length
+
+
+class _DirectKVDtypes(NamedTuple):
+    role: str
+    layers: Dict[str, str]
+    encoding: Optional[str]
 
 
 class BlockTracker(xo.StatelessActor):
@@ -68,6 +83,7 @@ class BlockTracker(xo.StatelessActor):
         # entries are offers; the transfer actor authorizes each actual read.
         self._gpu_prefixes: Dict[int, dict] = {}
         self._routing_prefixes: Dict[int, dict] = {}
+        self._direct_kv_dtypes: Dict[int, _DirectKVDtypes] = {}
         # Live TP shard rows keep the ticket needed for revocation; the mask
         # answers queries without materializing a rank list or tuple set.
         # A None ticket is the rank's retained copy, which has no offer lease.
@@ -77,6 +93,40 @@ class BlockTracker(xo.StatelessActor):
         from .cache_lifecycle import CacheSessionRegistry
 
         self._cache_sessions = CacheSessionRegistry()
+
+    def register_direct_kv_dtypes(
+        self,
+        rank: int,
+        role: str,
+        dtypes: Dict[str, str],
+        encoding: Optional[str] = None,
+    ) -> None:
+        self._direct_kv_dtypes[rank] = _DirectKVDtypes(role, dtypes, encoding)
+
+    def validate_direct_kv_dtypes(self) -> None:
+        """Check corresponding layers for every routable prefill/decode pair."""
+        for src, prefill in self._direct_kv_dtypes.items():
+            if prefill.role != "prefill":
+                continue
+            for dst, decode in self._direct_kv_dtypes.items():
+                if decode.role != "decode":
+                    continue
+                for layer, dtype in prefill.layers.items():
+                    other = decode.layers.get(layer)
+                    if other is None:
+                        continue
+                    if (
+                        dtype == other == "torch.uint8"
+                        and prefill.encoding
+                        and decode.encoding
+                    ):
+                        dtype, other = prefill.encoding, decode.encoding
+                    if dtype != other:
+                        raise ValueError(
+                            f"Xavier KV cache dtype mismatch for {layer}: "
+                            f"prefill rank {src} uses {dtype}, "
+                            f"decode rank {dst} uses {other}"
+                        )
 
     def update_cache_session(self, session):
         return self._cache_sessions.update(session)
@@ -609,6 +659,7 @@ class BlockTracker(xo.StatelessActor):
                     hashes.pop(content_hash, None)
 
     def unregister_rank(self, rank: int):
+        self._direct_kv_dtypes.pop(rank, None)
         self._gpu_prefixes.pop(rank, None)
         self._routing_prefixes.pop(rank, None)
         for ticket in list(self._live_shard_offers.get(rank, ())):

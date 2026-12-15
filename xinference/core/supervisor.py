@@ -5703,6 +5703,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                 # and then start the transfer component,
                 # because the transfer actor needs all the rank addresses used for collective communication
                 if use_xavier_collective:
+                    if vllm_pd:
+                        tracker = self._block_tracker_mapping[model_uid]
+                        await tracker.validate_direct_kv_dtypes()
                     logger.debug(f"Init transfer component for xavier...")
                     collective_manager_ref = self._collective_manager_mapping[model_uid]
                     tasks = []
@@ -6705,6 +6708,13 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             }
             if info.model_uid in getattr(self, "_pd_model_mapping", {}):
                 SupervisorActor._strip_pd_decision_ability(record)
+                # A loaded worker can report READY before the P/D route exists.
+                if (
+                    info.model_uid in self._block_tracker_mapping
+                    and info.model_uid not in self._pd_roles
+                    and record["status"] == LaunchStatus.READY.name
+                ):
+                    record["status"] = LaunchStatus.LOADING.name
             if operation is not None and record["can_cancel_launch"]:
                 record["launch_id"] = operation.launch_id
             autoscaling = SupervisorActor.get_replica_autoscaling_status(

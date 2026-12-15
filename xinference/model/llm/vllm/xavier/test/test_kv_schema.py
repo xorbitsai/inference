@@ -63,6 +63,62 @@ def test_schema_mismatch_is_a_scheduler_miss(connector, monkeypatch, dtype, mism
     assert bool(connector._leased_requests) == (mismatch is None)
 
 
+@pytest.mark.parametrize(
+    "prefill,decode,conflict",
+    [
+        ((torch.bfloat16, "auto"), (torch.float16, "auto"), True),
+        ((torch.float16, "auto"), (torch.bfloat16, "auto"), True),
+        ((torch.bfloat16, "auto"), (torch.bfloat16, "bfloat16"), False),
+        ((torch.uint8, "fp8"), (torch.uint8, "fp8_e4m3"), False),
+        ((torch.uint8, "auto"), (torch.uint8, "fp8_e4m3"), False),
+        ((torch.uint8, "fp8_e4m3"), (torch.uint8, "fp8_e5m2"), True),
+    ],
+)
+def test_direct_kv_dtypes_at_handshake(connector, prefill, decode, conflict):
+    from ....xavier.block_tracker import BlockTracker
+
+    tracker = BlockTracker()
+    ref = SimpleNamespace(
+        register_direct_kv_dtypes=AsyncMock(
+            side_effect=tracker.register_direct_kv_dtypes
+        )
+    )
+    connector._get_tracker_ref = AsyncMock(return_value=ref)
+    connector._direct_handoff = True
+    for rank, role, (dtype, encoding) in [
+        (2, "decode", decode),
+        (1, "prefill", prefill),
+    ]:
+        connector._rank = rank
+        connector._xavier_config.update(role=role, block_tracker_uid="tracker")
+        connector._cache_dtype = encoding
+        connector.register_kv_caches({"layer": torch.zeros(8, 2, dtype=dtype)})
+        metadata = connector.get_handshake_metadata()
+        connector.set_xfer_handshake_metadata({0: metadata})
+
+    if conflict:
+        with pytest.raises(
+            ValueError, match="KV cache dtype mismatch.*layer.*prefill.*decode"
+        ):
+            tracker.validate_direct_kv_dtypes()
+    else:
+        tracker.validate_direct_kv_dtypes()
+
+
+def test_direct_kv_dtypes_check_all_peers_and_replace_repeated_reports():
+    from ....xavier.block_tracker import BlockTracker
+
+    tracker = BlockTracker()
+    layers = {"l@tp0": "torch.float16", "l@tp1": "torch.bfloat16"}
+    tracker.register_direct_kv_dtypes(1, "prefill", layers)
+    tracker.register_direct_kv_dtypes(2, "decode", layers)
+    tracker.register_direct_kv_dtypes(3, "decode", {"l@tp1": "torch.float16"})
+    with pytest.raises(ValueError, match="l@tp1.*decode rank 3"):
+        tracker.validate_direct_kv_dtypes()
+    tracker.register_direct_kv_dtypes(3, "decode", layers)
+    tracker.validate_direct_kv_dtypes()
+
+
 def test_worker_schema_handshake_defers_actor_rpc(connector, monkeypatch):
     import xoscar as xo
 

@@ -177,6 +177,8 @@ The budget applies only to Xavier's GPU cache. Leave additional GPU memory for t
 
 Direct transfers and history loads can overlap with response generation for other requests.
 
+For direct Xavier handoff between vLLM replicas, launch fails if Xinference detects incompatible KV cache data types after the engines initialize. Xavier still checks the cache layout during transfer.
+
 Transfer failures and incompatible KV cache layouts raise errors instead of silently recomputing the request.
 
 For implementation details, profiling and contributor tests, see the `Xavier developer README <https://github.com/xorbitsai/inference/blob/main/xinference/model/llm/vllm/xavier/README.md>`_.

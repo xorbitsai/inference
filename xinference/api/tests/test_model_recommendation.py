@@ -124,6 +124,50 @@ async def test_launch_api_forwards_unified_context_and_rejects_invalid_values():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/v1/models", "/v1/models/instance"])
+@pytest.mark.parametrize(
+    "content,detail",
+    [
+        (b"{", "Request body must be valid JSON"),
+        (b"[" * 100_000 + b"]" * 100_000, "Request body must be valid JSON"),
+        (b"[]", "Request body must be a JSON object"),
+        (b"null", "Request body must be a JSON object"),
+        (b'"test"', "Request body must be a JSON object"),
+    ],
+)
+async def test_launch_apis_reject_a_body_that_is_not_a_json_object(
+    path, content, detail
+):
+    supervisor = SimpleNamespace(
+        launch_builtin_model=AsyncMock(return_value="test-model"),
+        launch_model_by_version=AsyncMock(return_value="test-model"),
+    )
+    api = SimpleNamespace(
+        _get_supervisor_ref=AsyncMock(return_value=supervisor), _uid_to_model_name={}
+    )
+    app = FastAPI()
+    app.add_api_route(
+        "/v1/models", RESTfulAPI.launch_model.__get__(api), methods=["POST"]
+    )
+    app.add_api_route(
+        "/v1/models/instance",
+        RESTfulAPI.launch_model_by_version.__get__(api),
+        methods=["POST"],
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+        base_url="http://test",
+    ) as client:
+        response = await client.post(
+            path, content=content, headers={"content-type": "application/json"}
+        )
+    assert response.status_code == 400
+    assert response.json() == {"detail": detail}
+    supervisor.launch_builtin_model.assert_not_awaited()
+    supervisor.launch_model_by_version.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("chat", [False, True])
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("context_error", [False, True])
