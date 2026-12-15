@@ -1,0 +1,106 @@
+# Copyright 2022-2026 Xinference Holdings Pte. Ltd
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""A JSON body nested past the decoder's depth limit is a client error on the
+routes that read their body themselves."""
+
+# CI: linux
+
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from fastapi import HTTPException
+from starlette.requests import Request
+
+from ..._compat import BaseModel
+from ..restful_api import RESTfulAPI
+
+# ``json.loads`` raises RecursionError for this body, not ValueError.
+NESTED = b'{"model": "test", "x": ' + b"[" * 100_000 + b"]" * 100_000 + b"}"
+
+
+def _request(body: bytes = NESTED) -> Request:
+    async def receive():
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/",
+        "query_string": b"",
+        "headers": [(b"content-type", b"application/json")],
+    }
+    return Request(scope, receive)
+
+
+@pytest.fixture
+def api():
+    api = object.__new__(RESTfulAPI)
+    api._check_model_access = Mock()
+    api._get_supervisor_ref = AsyncMock()
+    api._auth_service = api._advanced_auth_service = None
+    return api
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "handler,args,status,detail",
+    [
+        ("update_cache_session", ("test",), 400, "Request body must be valid JSON"),
+        ("reload_model", ("test",), 400, "Request body must be valid JSON"),
+        ("upsert_autostart_model", (), 400, "Request body must be valid JSON"),
+        (
+            "release_assistant_autostart_model",
+            (),
+            400,
+            "Request body must be valid JSON",
+        ),
+        (
+            "build_llm_registration_from_config",
+            (),
+            400,
+            "Request body must be valid JSON",
+        ),
+        ("register_model", ("LLM",), 400, "Request body must be valid JSON"),
+        ("update_model_type", (), 400, "Invalid request body"),
+        ("update_model_spec", (), 400, "Invalid request body"),
+        ("recommend_model", (), 422, "Request body must be valid JSON"),
+    ],
+)
+async def test_deeply_nested_body_is_a_client_error(api, handler, args, status, detail):
+    with pytest.raises(HTTPException) as info:
+        await getattr(api, handler)(*args, _request())
+    assert info.value.status_code == status
+    assert info.value.detail == detail
+    api._get_supervisor_ref.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_deeply_nested_sdapi_body_is_a_client_error():
+    class Schema(BaseModel):
+        model: str
+
+    with pytest.raises(HTTPException) as info:
+        await RESTfulAPI._parse_sdapi_request(Schema, _request())
+    assert info.value.status_code == 422
+    assert info.value.detail == "Request body must be valid JSON"
+
+
+@pytest.mark.asyncio
+async def test_sdapi_body_within_the_depth_limit_still_parses():
+    class Schema(BaseModel):
+        model: str
+
+    body = await RESTfulAPI._parse_sdapi_request(Schema, _request(b'{"model": "m"}'))
+    assert body.model == "m"
