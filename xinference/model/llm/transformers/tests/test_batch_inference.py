@@ -82,6 +82,35 @@ def test_chat_batch_renders_tool_call_turn_without_content(model_name, content):
     assert "TOOL_RESULT_42" in prompt
 
 
+def test_chat_model_batch_keeps_generate_prompt_raw():
+    from ... import BUILTIN_LLM_FAMILIES
+    from ..core import PytorchChatModel
+
+    model = object.__new__(PytorchChatModel)
+    model.model_family = next(
+        f for f in BUILTIN_LLM_FAMILIES if f.model_name == "qwen2.5-instruct"
+    )
+    model.reasoning_parser = None
+    model._tokenizer = None
+    model._context_length = 8192
+
+    # /v1/completions on a chat model sends a plain prompt string through the
+    # same batch as chat requests.
+    generate = InferenceRequest("Once upon a time", None, True, "generate", {})
+    chat = InferenceRequest(
+        [{"role": "user", "content": "Once upon a time"}], None, True, "chat", {}
+    )
+    for request in (generate, chat):
+        request.sanitized_generate_config = {"max_tokens": 16, "stream_interval": 1}
+    model.prepare_batch_inference([generate, chat])
+
+    assert generate.error_msg is None
+    assert not generate.stopped
+    assert generate.full_prompt is None
+    assert chat.error_msg is None
+    assert "<|im_start|>user\nOnce upon a time<|im_end|>" in chat.full_prompt
+
+
 @pytest.mark.parametrize(
     "temperature,repetition_penalty,top_p,top_k",
     [
