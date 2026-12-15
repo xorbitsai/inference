@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import asyncio
+import copy
 import functools
 import inspect
 import itertools
@@ -101,7 +102,11 @@ from .download_task_store import (
     DownloadTaskStore,
 )
 from .exceptions import DrainReplicaChanged, ModelNotReadyError
-from .launch_strategy import IdleFirstLaunchStrategy, unreserved_gpu_indices
+from .launch_strategy import (
+    IdleFirstLaunchStrategy,
+    reserve_free_gpu_slots,
+    unreserved_gpu_indices,
+)
 from .lifecycle import finish_before_cancelling
 from .metrics import record_metrics
 from .model_reload import ModelReloadMixin
@@ -5511,29 +5516,19 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                                 continue
                             alloc = None
                         worker_candidates.append(
-                            {"ref": w_ref, "count": count, "alloc": alloc}
+                            {
+                                "ref": w_ref,
+                                "count": count,
+                                "alloc": (
+                                    copy.deepcopy(alloc)
+                                    if isinstance(alloc, dict)
+                                    else alloc
+                                ),
+                            }
                         )
 
                     if not worker_candidates:
                         raise RuntimeError("No available worker found")
-
-                    if gpu_idx is None and use_gpu:
-                        # Keep the load-first fallback off workers whose
-                        # reservations leave no usable group of this size.
-                        requested_gpu = n_gpu if isinstance(n_gpu, int) else 1
-                        worker_candidates = [
-                            candidate
-                            for candidate in worker_candidates
-                            if not (alloc := candidate["alloc"])
-                            or not alloc.get("exclusive")
-                            or SupervisorActor._worker_has_gpu_capacity(
-                                alloc, requested_gpu
-                            )
-                        ]
-                        if not worker_candidates:
-                            raise RuntimeError(
-                                f"No worker has capacity for {requested_gpu} GPU(s)"
-                            )
 
                     logger.debug(
                         f"Worker candidates for {model_uid}: {[{'addr': c['ref'].address, 'count': c['count']} for c in worker_candidates]}"
@@ -5574,33 +5569,46 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                             f"Replica {_idx} pinned by replica_config to "
                             f"{worker_ref.address} (gpu_idx: {target_gpu_idx})"
                         )
-                    elif strategy is not None:
-                        target_n_gpu = n_gpu
-                        requested_gpu = n_gpu if isinstance(n_gpu, int) else None
-                        worker_ref, target_gpu_idx = strategy.select_worker(
-                            worker_candidates, n_gpu=requested_gpu
-                        )
-                        current_count = None
-                        for candidate in worker_candidates:
-                            if candidate["ref"] == worker_ref:
-                                candidate["count"] += 1
-                                current_count = candidate["count"]
-                                break
-                        logger.debug(
-                            f"Replica {_idx} assigned to {worker_ref.address} (count: {current_count})"
-                        )
                     else:
-                        target_n_gpu = n_gpu
-                        worker_candidates.sort(
-                            key=lambda x: (x["count"], x["ref"].address)
+                        replica_candidates = (
+                            SupervisorActor._filter_gpu_worker_candidates(
+                                worker_candidates, n_gpu
+                            )
+                            if gpu_idx is None and use_gpu
+                            else worker_candidates
                         )
-                        best_candidate = worker_candidates[0]
-                        worker_ref = best_candidate["ref"]
-                        target_gpu_idx = None
-                        best_candidate["count"] += 1
-                        logger.debug(
-                            f"Replica {_idx} assigned to {worker_ref.address} (count: {best_candidate['count']})"
-                        )
+                        if strategy is not None:
+                            target_n_gpu = n_gpu
+                            requested_gpu = n_gpu if isinstance(n_gpu, int) else None
+                            worker_ref, target_gpu_idx = strategy.select_worker(
+                                replica_candidates, n_gpu=requested_gpu
+                            )
+                            current_count = None
+                            for candidate in replica_candidates:
+                                if candidate["ref"] == worker_ref:
+                                    candidate["count"] += 1
+                                    current_count = candidate["count"]
+                                    break
+                            logger.debug(
+                                f"Replica {_idx} assigned to {worker_ref.address} (count: {current_count})"
+                            )
+                        else:
+                            target_n_gpu = n_gpu
+                            replica_candidates.sort(
+                                key=lambda x: (x["count"], x["ref"].address)
+                            )
+                            best_candidate = replica_candidates[0]
+                            worker_ref = best_candidate["ref"]
+                            target_gpu_idx = None
+                            best_candidate["count"] += 1
+                            if gpu_idx is None and use_gpu and best_candidate["alloc"]:
+                                reserve_free_gpu_slots(
+                                    best_candidate["alloc"],
+                                    n_gpu if isinstance(n_gpu, int) else 1,
+                                )
+                            logger.debug(
+                                f"Replica {_idx} assigned to {worker_ref.address} (count: {best_candidate['count']})"
+                            )
                     self._model_uid_to_replica_info[model_uid].replica_to_worker_refs[
                         _idx
                     ].append(worker_ref)
@@ -7223,6 +7231,35 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
         }
         return len(total - occupied) >= n_gpu
 
+    @classmethod
+    def _filter_gpu_worker_candidates(
+        cls,
+        candidates: List[Dict[str, Any]],
+        n_gpu: Optional[Union[int, str]],
+    ) -> List[Dict[str, Any]]:
+        requested_gpu = n_gpu if isinstance(n_gpu, int) else 1
+        feasible = [
+            candidate
+            for candidate in candidates
+            if candidate["alloc"]
+            and cls._worker_has_gpu_capacity(candidate["alloc"], requested_gpu)
+        ]
+        unknown = [candidate for candidate in candidates if not candidate["alloc"]]
+        gpu_workers = [
+            candidate
+            for candidate in candidates
+            if candidate["alloc"] and candidate["alloc"].get("total")
+        ]
+        if feasible:
+            return feasible
+        if unknown:
+            # Keep best-effort compatibility when a worker cannot report its
+            # allocation snapshot, but never prefer it over known capacity.
+            return unknown
+        if gpu_workers or isinstance(n_gpu, int):
+            raise RuntimeError(f"No worker has capacity for {requested_gpu} GPU(s)")
+        return candidates
+
     async def _select_worker_for_scale_up(
         self,
         n_gpu: Optional[Union[int, str]],
@@ -7282,29 +7319,9 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
 
         use_gpu = not (n_gpu is None or (isinstance(n_gpu, int) and n_gpu <= 0))
         if use_gpu:
-            requested_gpu = n_gpu if isinstance(n_gpu, int) else 1
-            feasible = [
-                candidate
-                for candidate in candidates
-                if candidate["alloc"] is not None
-                and self._worker_has_gpu_capacity(candidate["alloc"], requested_gpu)
-            ]
-            unknown = [
-                candidate for candidate in candidates if candidate["alloc"] is None
-            ]
-            gpu_workers = [
-                candidate
-                for candidate in candidates
-                if candidate["alloc"] is not None and candidate["alloc"].get("total")
-            ]
-            if feasible:
-                candidates = feasible
-            elif unknown:
-                # Keep best-effort compatibility when a worker cannot report its
-                # allocation snapshot, but never prefer it over known capacity.
-                candidates = unknown
-            elif gpu_workers or isinstance(n_gpu, int):
-                raise RuntimeError(f"No worker has capacity for {requested_gpu} GPU(s)")
+            candidates = SupervisorActor._filter_gpu_worker_candidates(
+                candidates, n_gpu
+            )
 
             strategy_name = (XINFERENCE_LAUNCH_STRATEGY or "").lower()
             normalized = strategy_name.replace("-", "_")
