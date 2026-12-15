@@ -1001,14 +1001,13 @@ def test_write_reads_copies_slab_row_views_in_few_copies(monkeypatch):
         )
 
 
-def test_gather_host_rows_bounds_strided_temporary(monkeypatch):
+def test_gather_host_rows_needs_no_strided_temporary():
     import tracemalloc
 
     from ..backends.torch import request_transfer
 
-    monkeypatch.setattr(request_transfer, "_GATHER_CHUNK_BYTES", 1 << 20)
     # Rows of padded slab columns: the gather stride differs from the row size,
-    # so the rows go through an indexed temporary.
+    # and a plain take would copy the padding or the rows once more.
     slab = np.random.default_rng(0).integers(
         0, 256, size=(64, (1 << 16) + 512), dtype=np.uint8
     )
@@ -1027,7 +1026,7 @@ def test_gather_host_rows_bounds_strided_temporary(monkeypatch):
     expected = np.concatenate([part.reshape(-1) for part in parts])
     assert np.array_equal(out.numpy(), expected)
     assert out.numel() == 4 << 20
-    assert peak < (1 << 20) + (256 << 10)
+    assert peak < 1 << 20
 
 
 def _require_real_lmcache():

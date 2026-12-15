@@ -129,12 +129,6 @@ class _HostMemory:
         }
 
 
-# Largest temporary a strided gather_host_rows allocates. Each chunk hands
-# the GIL back once, so it stays large enough that a restored pack takes only
-# a few copies.
-_GATHER_CHUNK_BYTES = 16 << 20
-
-
 def gather_host_rows(addresses: List[int], nbytes: int, out: torch.Tensor) -> None:
     """Copy ``nbytes`` at each host address into consecutive rows of ``out``.
 
