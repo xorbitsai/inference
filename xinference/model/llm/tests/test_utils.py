@@ -1808,6 +1808,7 @@ def test_qwen2_vl_forwards_chat_template_kwargs(monkeypatch, template_kwargs):
     model._processor = processor
     model._device = "cpu"
     model.reasoning_parser = None
+    model.model_family = SimpleNamespace(model_name="qwen3.5", chat_template=None)
     generate_config = (
         {"chat_template_kwargs": template_kwargs} if template_kwargs else {}
     )
