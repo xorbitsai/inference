@@ -39,6 +39,9 @@ from .torch.snapshot import KVSnapshotStore, _PackedKVBlock
 
 logger = logging.getLogger(__name__)
 
+_L1_CHUNK_BYTES = 64 << 20  # LazyMemoryAllocator.PIN_CHUNK_SIZE
+_MIN_PRIVATE_L1_BYTES = 1 << 30
+
 # Restored pages are copied out of LMCache in chunks of about this size, by up
 # to this many threads. One thread copies at about 1.5 GB/s into fresh memory,
 # most of it page faults, so a long prefix took seconds while the scheduler
@@ -222,18 +225,24 @@ class _LMCacheStorage:
             else:
                 if "skip_l1" in get_registered_prefetch_policies():
                     prefetch_policy = "skip_l1"
+        # LMCache's eager allocator gets page-locked memory from the driver, as a
+        # shared mapping. Memory compaction tries to move each of those pages and
+        # fails, which unmaps them for a moment and halves the speed of reading
+        # them. It skips locked pages of a private mapping, which is what the
+        # lazy allocator uses. That one needs a device to lock pages for, and
+        # rounds its size up without reporting it, so give it a whole number of
+        # chunks. A small pool is not worth the rounding.
+        l1_bytes = config["cpu_bytes"]
+        private = l1_bytes >= _MIN_PRIVATE_L1_BYTES and torch.cuda.is_available()
+        if private:
+            l1_bytes -= l1_bytes % _L1_CHUNK_BYTES
         self.manager = StorageManager(
             StorageManagerConfig(
                 l1_manager_config=L1ManagerConfig(
                     L1MemoryManagerConfig(
-                        size_in_bytes=config["cpu_bytes"],
-                        # The other allocator gets page-locked memory from the
-                        # driver, as a shared mapping. Memory compaction tries
-                        # to move each of those pages and fails, which unmaps
-                        # them for a moment and halves the speed of reading
-                        # them. It skips locked pages of a private mapping.
-                        use_lazy=torch.cuda.is_available(),
-                        init_size_in_bytes=config["cpu_bytes"],
+                        size_in_bytes=l1_bytes,
+                        use_lazy=private,
+                        init_size_in_bytes=l1_bytes,
                         shm_name="",
                     )
                 ),
