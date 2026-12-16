@@ -364,6 +364,32 @@ async def test_coalesced_tool_call_preserves_initial_and_continuous_usage(
     )
 
 
+@pytest.mark.parametrize("continuous", [False, True])
+def test_buffered_tool_head_preserves_latest_continuous_usage(continuous):
+    model = ChatModelMixin()
+    model.model_uid = "fixture"
+    model.tool_parser = TOOL_PARSERS["deepseek-v4.1"]()
+    # The parser holds the partial opening tag until the second update.
+    raw = [
+        generate_completion_chunk(_V41_WRAPPED[:3], None, "test", "fixture", 7, 8, 15),
+        generate_completion_chunk(
+            _V41_WRAPPED[3:], "stop", "test", "fixture", 7, 9, 16
+        ),
+        generate_completion_chunk(
+            "", None, "test", "fixture", 7, 9, 16, has_choice=False
+        ),
+    ]
+    ctx = with_continuous_usage({"_anthropic_request": True}, continuous)
+    token = chat_context_var.set(ctx)
+    try:
+        call, tail = model._to_tool_completion_chunks(iter(raw), ctx, TOOLS)
+    finally:
+        chat_context_var.reset(token)
+    assert call["choices"][0]["finish_reason"] == "tool_calls"
+    assert tail["choices"] == [] and tail["usage"] == raw[-1]["usage"]
+    assert call["usage"] == (tail["usage"] if continuous else raw[0]["usage"])
+
+
 @pytest.mark.parametrize(
     ("text", "expected_content", "expected_calls"),
     [

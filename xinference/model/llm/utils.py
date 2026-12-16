@@ -374,11 +374,13 @@ def _stamp_usage(
     chunk: ChatCompletionChunk,
     first_usage: Optional[CompletionUsage] = None,
 ) -> ChatCompletionChunk:
-    # Anthropic reads message_start from the first emitted delta. A parser
-    # can buffer the first update or split it even when it is also terminal.
+    # A parser can buffer the first update, so continuous counters may be
+    # newer than the initial snapshot used for Anthropic message_start.
+    if tracker is not None:
+        chunk = tracker.stamp(chunk)
     if first_usage is not None and chunk.get("usage") is None:
         chunk["usage"] = first_usage
-    return chunk if tracker is None else tracker.stamp(chunk)
+    return chunk
 
 
 def with_continuous_usage(
