@@ -3,8 +3,10 @@ import json
 
 import pytest
 
+from ...core import chat_context_var
+from ...reasoning_parser import ReasoningParser
 from ...tool_controls import single_tool_chunks
-from ...utils import ChatModelMixin
+from ...utils import ChatModelMixin, generate_completion_chunk, with_continuous_usage
 from .. import TOOL_PARSERS
 
 TOOLS = [
@@ -235,6 +237,110 @@ _V41_LINE_INVOKE = (
 )
 _V41_STRAY_BACKTICK = "Use ` to quote.\n \t\n"
 _V41_MULTILINE_CODE_SPAN = "Use `this example:\n" + _V41_EXAMPLE_INVOKE + "`."
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.parametrize("complete", [False, True])
+async def test_deepseek_coalesced_text_and_tool_head(mode, complete):
+    model = ChatModelMixin()
+    model.model_uid = "fixture"
+    model.reasoning_parser = ReasoningParser(True, "<think>", "</think>")
+    model.tool_parser = TOOL_PARSERS["deepseek-v4.1"]()
+    # One engine update spans the end of reasoning, whitespace and either
+    # the first argument fragment or the entire call.
+    parts = [_V41_WRAPPED] if complete else [_V41_START + CODE[:3], CODE[3:] + _V41_END]
+    parts[0] = "<think>plan</think>\n\n" + parts[0]
+    raw = [
+        generate_completion_chunk(text, None, "test", "fixture", 7, 8, 15)
+        for text in parts
+    ]
+    raw.append(generate_completion_chunk("", "stop", "test", "fixture", 7, 8, 15))
+    raw.append(
+        generate_completion_chunk(
+            "", None, "test", "fixture", 7, 8, 15, has_choice=False
+        )
+    )
+
+    if mode == "async":
+
+        async def source():
+            for chunk in raw:
+                yield chunk
+
+        chunks = [
+            c
+            async for c in model._async_to_tool_completion_chunks(source(), tools=TOOLS)
+        ]
+    else:
+        chunks = list(model._to_tool_completion_chunks(iter(raw), tools=TOOLS))
+
+    assert chunks[-1]["choices"] == []
+    assert chunks[-1]["usage"] == raw[-1]["usage"]
+    choices = [chunk["choices"][0] for chunk in chunks[:-1]]
+    assert [c["finish_reason"] for c in choices if c["finish_reason"]] == ["tool_calls"]
+    events = [choice["delta"] for choice in choices]
+    assert events[0]["reasoning_content"] == "plan"
+    assert events[1]["content"] == "\n\n"
+    assert not any(d.get("content") and d.get("tool_calls") for d in events)
+    calls = [call for d in events for call in d.get("tool_calls", [])]
+    assert calls[0]["id"] and calls[0]["function"]["name"] == "write"
+    assert all("id" not in c and "name" not in c["function"] for c in calls[1:])
+    assert {c["index"] for c in calls} == {0}
+    if not complete:
+        assert "404" in calls[0]["function"]["arguments"]
+        assert len(calls) > 1
+    assert (
+        json.loads("".join(c["function"]["arguments"] for c in calls)) == _V41_EXPECTED
+    )
+
+
+@pytest.mark.parametrize(
+    "finish,expected", [("length", "length"), ("stop", "tool_calls")]
+)
+def test_deepseek_interleaved_text_and_calls_keep_order_and_terminal_fields(
+    finish, expected
+):
+    model = ChatModelMixin()
+    model.model_uid = "fixture"
+    model.tool_parser = TOOL_PARSERS["deepseek-v4.1"]()
+    text = _V41_WRAPPED + " between " + _V41_WRAPPED + " tail"
+    raw = generate_completion_chunk(
+        text, finish, "test", "fixture", 7, 8, 15, stop_sequence="end"
+    )
+    raw["choices"][0]["logprobs"] = {"tokens": ["end"], "token_logprobs": [-0.5]}
+    chunks = list(model._to_tool_completion_chunks(iter([raw]), tools=TOOLS))
+    choices = [c["choices"][0] for c in chunks]
+    assert [
+        d["content"] or [call["index"] for call in d["tool_calls"]]
+        for d in (choice["delta"] for choice in choices)
+    ] == [[0], " between ", [1], " tail"]
+    assert len({c["id"] for c in chunks}) == 1
+    assert [c["finish_reason"] for c in choices] == [None, None, None, expected]
+    assert all("stop_sequence" not in c for c in choices[:-1])
+    assert choices[-1]["stop_sequence"] == "end"
+    assert all(c["logprobs"] is None for c in choices[:-1])
+    assert choices[-1]["logprobs"]["content"][0]["token"] == "end"
+    assert all(c.get("usage") is None for c in chunks[:-1])
+    assert chunks[-1]["usage"] == (raw["usage"] if finish == "length" else None)
+
+
+@pytest.mark.parametrize("continuous", [False, True])
+def test_coalesced_tool_call_preserves_initial_and_continuous_usage(continuous):
+    model = ChatModelMixin()
+    model.model_uid = "fixture"
+    model.tool_parser = TOOL_PARSERS["deepseek-v4.1"]()
+    raw = generate_completion_chunk(
+        "\n\n" + _V41_WRAPPED, None, "test", "fixture", 7, 8, 15
+    )
+    raw["usage"]["prompt_tokens_details"] = {"cached_tokens": 5}
+    ctx = with_continuous_usage({"_anthropic_request": not continuous}, continuous)
+    token = chat_context_var.set(ctx)
+    try:
+        text, call = model._to_tool_completion_chunks(iter([raw]), ctx, TOOLS)
+    finally:
+        chat_context_var.reset(token)
+    assert text["usage"] == raw["usage"]
+    assert call.get("usage") == (raw["usage"] if continuous else None)
 
 
 @pytest.mark.parametrize(

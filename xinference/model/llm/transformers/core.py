@@ -1449,7 +1449,7 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
                         delta["content"] = delta.pop("reasoning_content")
                     results.append(reasoning_chunk)
                 if tool_chunk is not None:
-                    parsed_chunk = self._post_process_completion_chunk(
+                    parsed_chunks = self._post_process_completion_chunks(
                         self.model_family,
                         self.model_uid,
                         tool_chunk,
@@ -1457,10 +1457,10 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
                         tool_call_state=tool_call_state,
                         tools=req.tools,
                     )
-                    if parsed_chunk is not None:
+                    if parsed_chunks and chunk.get("usage") is not None:
                         # The model actor reads the final chunk's usage for metrics.
-                        parsed_chunk["usage"] = chunk.get("usage")
-                        results.append(parsed_chunk)
+                        parsed_chunks[-1]["usage"] = chunk["usage"]
+                    results.extend(parsed_chunks)
 
         if req.stopped and req.include_usage:
             results.append(self._get_usage_chat_completion_chunk(req.completion[-1]))
