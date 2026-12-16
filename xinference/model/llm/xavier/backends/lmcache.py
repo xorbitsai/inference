@@ -847,7 +847,9 @@ class LMCacheSnapshotBackend(KVSnapshotStore):
             victims, self.evicted = self.evicted, previous | self.evicted
         self._drop_holds(victims)
         # Eviction of a transient read copy does not evict the LMCache object.
-        self.evicted.difference_update(self._known)
+        # Look up the few victims: walking every known page, once per victim,
+        # would hold up the actor's event loop for seconds.
+        self.evicted = {key for key in self.evicted if key not in self._known}
         return evicted
 
     def ready_keys(self, keys: List[int]) -> List[int]:

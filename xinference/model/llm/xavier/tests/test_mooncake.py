@@ -3,7 +3,7 @@
 # CI: linux
 
 import sys
-from collections import namedtuple
+from collections import OrderedDict, namedtuple
 from types import SimpleNamespace
 
 import pytest
@@ -12,6 +12,7 @@ import torch
 from ..backends import lmcache
 from ..backends.config import normalize_cache_backend
 from ..backends.torch.backend import create_snapshot_backend
+from ..backends.torch.snapshot import KVSnapshotStore
 
 
 def mooncake_options(**overrides):
@@ -320,3 +321,20 @@ def test_failed_repeated_write_keeps_existing_remote_ownership(storage_runtime):
     finally:
         storage.close()
     assert not pool
+
+
+def test_eviction_does_not_walk_every_known_page():
+    class Known(OrderedDict):
+        def __iter__(self):
+            raise AssertionError("walked the whole directory")
+
+    store = lmcache.LMCacheSnapshotBackend.__new__(lmcache.LMCacheSnapshotBackend)
+    KVSnapshotStore.__init__(store, 2)
+    store._page_holds = {}
+    store._known = Known({1: object()})
+    page = torch.arange(16, dtype=torch.uint8)
+    for key in (1, 2, 3, 4):
+        store.stage_owned("kv", [key], [page], page.dtype)
+    assert list(store.blocks) == [3, 4]
+    # LMCache still has page 1, so only its read copy is gone.
+    assert store.take_evicted() == [2]
