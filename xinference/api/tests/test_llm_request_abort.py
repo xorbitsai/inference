@@ -353,7 +353,7 @@ async def test_chat_routing_key_is_scoped_to_the_credential(monkeypatch):
                 dict(body, routing_key=key), {"authorization": f"Bearer {credential}"}
             )
         )
-        assert response.body == b'{"choices": []}'
+        assert json.loads(response.body) == {"choices": [], "service_tier": "default"}
         call = model.chat.await_args
         assert "routing_key" not in call.args[1]
         assert "routing_key" not in call.kwargs["raw_params"]
@@ -486,7 +486,7 @@ async def test_llm_describes_selected_replica(monkeypatch, kind, routing_key, st
         if response.background is not None:
             await response.background()
     else:
-        assert response.body == b'{"choices": []}'
+        assert json.loads(response.body) == {"choices": [], "service_tier": "default"}
     operation.assert_awaited_once()
     healthy.get_model.assert_awaited_once_with(model_uid="metadata-model-rep1")
     healthy.describe_model.assert_awaited_once_with(model_uid="metadata-model-rep1")
@@ -546,7 +546,7 @@ async def test_chat_describes_live_peer_when_selected_replica_was_removed(
     )
     if peer_ready:
         response = await api.create_chat_completion(request)
-        assert response.body == b'{"choices": []}'
+        assert json.loads(response.body) == {"choices": [], "service_tier": "default"}
         worker.describe_model.assert_awaited_once_with(model_uid="affinity-race-rep0")
         model.chat.assert_awaited_once()
         model.release_chat_reservation.assert_not_awaited()
@@ -1673,7 +1673,7 @@ async def test_chat_passes_request_id_outside_generation_config(monkeypatch):
         )
     )
 
-    assert response.body == b'{"choices": []}'
+    assert json.loads(response.body) == {"choices": [], "service_tier": "default"}
     model.chat.assert_awaited_once()
     call = model.chat.await_args
     assert call.kwargs["request_id"] == "chat-request"
@@ -1711,7 +1711,7 @@ async def test_non_vllm_chat_keeps_request_id_in_generation_config(monkeypatch):
         )
     )
 
-    assert response.body == b'{"choices": []}'
+    assert json.loads(response.body) == {"choices": [], "service_tier": "default"}
     call = model.chat.await_args
     assert call.args[1]["request_id"] == "chat-request"
     assert call.kwargs["request_id"] == "chat-request"
