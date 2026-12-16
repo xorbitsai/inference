@@ -52,14 +52,15 @@ class Llama3ToolParser(ToolParser):
             - function_name (str or None): Name of the function to call
             - parameters (dict or None): Function parameters
         """
-        result = self._parse_call(model_output)
-        if result[0][1] is not None:
-            return result
-        # Text after a complete call is content, as in the streaming path.
+        # Find the call boundary first: ast.literal_eval reads trailing text
+        # such as a "### heading" as a comment and would swallow it.
         end, events = self._leading_call(model_output)
-        if end:
+        if end and model_output[end:].strip():
+            # Text after a complete call is content, as in the streaming path.
             return events + [(model_output[end:], None, None)]
-        return result
+        if end:
+            return events
+        return self._parse_call(model_output)
 
     def _parse_call(
         self, model_output: str
