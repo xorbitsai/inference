@@ -106,6 +106,7 @@ from ..core.exceptions import (
     AssistantModelUnavailableError,
     InvalidAudioInputError,
     InvalidModelRequestError,
+    ModelAtCapacityError,
     ModelNotReadyError,
     ModelReloadInProgress,
     RequestIdConflictError,
@@ -127,8 +128,11 @@ from ..router.constants import TOKEN_ROUTER_BACKEND_AUTHORIZATION_HEADER
 from ..router.credentials import token_router_data_plane_token
 from ..service_tier import (
     ERROR_CODE_HEADER,
+    INVALID_SERVICE_TIER,
     INVALID_SERVICE_TIER_CODE,
+    MODEL_AT_CAPACITY_CODE,
     SERVICE_TIER_FIELD,
+    TIER_DEFAULT,
     InvalidServiceTierError,
     echo_service_tier,
     parse_service_tier,
@@ -342,6 +346,25 @@ def _pop_service_tier(raw_body: dict) -> str:
             reason=INVALID_SERVICE_TIER_CODE,
             headers={ERROR_CODE_HEADER: INVALID_SERVICE_TIER_CODE},
         ) from exc
+
+
+async def _open_low_tier_stream(open_stream, tier: str):
+    """Start a flex/batch stream before the SSE response is built.
+
+    Admission refusals (flex timeout, batch without headroom) happen while the
+    model call is made; doing it first lets them surface as HTTP 429 instead of
+    an error event inside a 200 stream. Any other failure is handed back to the
+    normal in-stream handling.
+    """
+    if tier == TIER_DEFAULT:
+        return None
+    try:
+        return ("ok", await open_stream())
+    except ModelAtCapacityError as exc:
+        RESTfulAPI.handle_request_limit_error(exc)
+        raise
+    except Exception as exc:
+        return ("err", exc)
 
 
 def _echo_tier_response(response: Response, tier: str) -> Response:
@@ -2083,6 +2106,13 @@ class RESTfulAPI(CancelMixin):
                 ),
             )
         message = str(e)
+        if isinstance(e, ValueError) and message.endswith(INVALID_SERVICE_TIER):
+            raise InferenceRequestRejected(
+                400,
+                f"{INVALID_SERVICE_TIER_CODE}: {INVALID_SERVICE_TIER}",
+                reason=INVALID_SERVICE_TIER_CODE,
+                headers={ERROR_CODE_HEADER: INVALID_SERVICE_TIER_CODE},
+            )
         if isinstance(e, ValueError):
             for detail in PRIORITY_ERROR_MESSAGES:
                 if message.endswith(detail):
@@ -2116,6 +2146,16 @@ class RESTfulAPI(CancelMixin):
                 400,
                 CONTEXT_LENGTH_EXCEEDED_DETAIL if sanitize else str(e),
                 reason="context_length_exceeded",
+            )
+        if isinstance(e, ModelAtCapacityError):
+            raise InferenceRequestRejected(
+                429,
+                f"{MODEL_AT_CAPACITY_CODE}: {message}",
+                reason=MODEL_AT_CAPACITY_CODE,
+                headers={
+                    "Retry-After": str(e.retry_after),
+                    ERROR_CODE_HEADER: MODEL_AT_CAPACITY_CODE,
+                },
             )
         if isinstance(e, RequestQueueFullError):
             raise InferenceRequestRejected(
@@ -3779,6 +3819,15 @@ class RESTfulAPI(CancelMixin):
             )
             null_usage = nulls_choice_usage(raw_body)
 
+            async def open_stream():
+                return await model.generate(
+                    body.prompt,
+                    kwargs,
+                    **model_call_kwargs,
+                )
+
+            opened = await _open_low_tier_stream(open_stream, service_tier)
+
             async def stream_results():
                 abort_controller.bind_stream_task()
                 iterator = None
@@ -3786,11 +3835,12 @@ class RESTfulAPI(CancelMixin):
                 completed = False
                 try:
                     try:
-                        iterator = await model.generate(
-                            body.prompt,
-                            kwargs,
-                            **model_call_kwargs,
-                        )
+                        if opened is None:
+                            iterator = await open_stream()
+                        elif opened[0] == "ok":
+                            iterator = opened[1]
+                        else:
+                            raise opened[1]
                     except RuntimeError as re:
                         self.handle_request_limit_error(re)
                         raise
@@ -4654,6 +4704,13 @@ class RESTfulAPI(CancelMixin):
         if request_error is not None:
             return cls._responses_error(400, request_error)
         message = str(exc)
+        if isinstance(exc, ModelAtCapacityError):
+            return cls._responses_error(
+                429,
+                message,
+                code=MODEL_AT_CAPACITY_CODE,
+                headers={"Retry-After": str(exc.retry_after)},
+            )
         code = responses_error_code(message, exc)
         # A 400 keeps clients from retrying a request that can never fit.
         if code == "context_length_exceeded":
@@ -7324,17 +7381,27 @@ class RESTfulAPI(CancelMixin):
             async def release_stream_reservation() -> None:
                 await stream_reservations.aclose()
 
+            async def open_stream():
+                return await model.chat(
+                    messages,
+                    kwargs,
+                    **model_call_kwargs,
+                )
+
+            opened = await _open_low_tier_stream(open_stream, service_tier)
+
             async def stream_results():
                 abort_controller.bind_stream_task()
                 iterator = None
                 observed_iterator = None
                 completed = False
                 try:
-                    iterator = await model.chat(
-                        messages,
-                        kwargs,
-                        **model_call_kwargs,
-                    )
+                    if opened is None:
+                        iterator = await open_stream()
+                    elif opened[0] == "ok":
+                        iterator = opened[1]
+                    else:
+                        raise opened[1]
                     # Admission consumed the reservation before returning the iterator.
                     stream_reservations.pop_all()
                     abort_controller.bind_model_iterator(iterator)

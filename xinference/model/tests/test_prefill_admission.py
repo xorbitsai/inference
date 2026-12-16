@@ -895,3 +895,47 @@ async def test_cached_routing_includes_pending_uncached_work(monkeypatch):
     models[1].get_chat_prefill_load.return_value = (1, None, (10, 0.1))
     ranked, _ = await supervisor._rank_chat_replicas("demo", info, 0, request)
     assert ranked == [0, 1]
+
+
+@pytest.mark.asyncio
+async def test_waiters_are_served_by_tier_before_arrival():
+    from ...service_tier import current_service_tier
+
+    pressure = EnginePressure(kv_tokens=400000)
+    gate = PrefillAdmission(PrefillPolicy(), pressure=lambda: pressure)
+
+    async def hold():
+        yield output(())
+        yield output()
+
+    active = [gate.submit(f"a{i}", 40000, [], hold, scope=b"x") for i in range(6)]
+    for item in active:
+        await anext(item)
+    # A busy engine closes the budget, so later arrivals queue.
+    pressure = EnginePressure(waiting=1)
+
+    async def queued(name, tier):
+        token = current_service_tier.set(tier)
+        try:
+            stream = gate.submit(name, 40000, [], hold, scope=b"x")
+            return stream, asyncio.create_task(anext(stream))
+        finally:
+            current_service_tier.reset(token)
+
+    batch, batch_task = await queued("batch", "batch")
+    await asyncio.sleep(0)
+    flex, flex_task = await queued("flex", "flex")
+    await asyncio.sleep(0)
+    online, online_task = await queued("online", "default")
+    await asyncio.sleep(0)
+    assert len(gate.waiting) == 3
+    for item in active:
+        await item.aclose()
+    await asyncio.wait_for(online_task, 1)
+    assert not flex_task.done() and not batch_task.done()
+    await online.aclose()
+    await asyncio.wait_for(flex_task, 1)
+    assert not batch_task.done()
+    await flex.aclose()
+    await asyncio.wait_for(batch_task, 1)
+    await batch.aclose()

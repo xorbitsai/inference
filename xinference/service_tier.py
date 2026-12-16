@@ -3,6 +3,7 @@
 """Service tiers: online (``default``) and low-priority ``flex`` / ``batch``."""
 
 import json
+from contextvars import ContextVar
 from typing import Any, Dict, Optional
 
 SERVICE_TIER_FIELD = "service_tier"
@@ -23,6 +24,13 @@ TIER_RANK: Dict[str, int] = {TIER_DEFAULT: 0, TIER_FLEX: 1, TIER_BATCH: 2}
 # Engine priority (lower first) at the bottom of the accepted range, so it sits
 # behind any online priority callers use in practice.
 TIER_ENGINE_PRIORITY: Dict[str, int] = {TIER_FLEX: 9999, TIER_BATCH: 10000}
+
+
+# Set by the model actor for the duration of a request so engine-level queues
+# (such as the vLLM prefill admission) can order waiters by tier.
+current_service_tier: ContextVar[str] = ContextVar(
+    "current_service_tier", default=TIER_DEFAULT
+)
 
 
 class InvalidServiceTierError(ValueError):

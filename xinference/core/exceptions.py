@@ -17,6 +17,18 @@ class RequestQueueFullError(RuntimeError):
     """The request could not obtain a serving slot before its deadline."""
 
 
+class ModelAtCapacityError(RequestQueueFullError):
+    """A flex or batch request was refused to keep headroom for online work."""
+
+    def __init__(self, message: str, retry_after: int = 1):
+        # Keep both in args so the error survives the actor RPC pickle.
+        super().__init__(message, retry_after)
+        self.retry_after = retry_after
+
+    def __str__(self) -> str:
+        return str(self.args[0])
+
+
 class BatchRequestRedirect(Exception):
     """A queued request was claimed for another replica before inference."""
 

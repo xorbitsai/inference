@@ -111,6 +111,7 @@ from .replica_load import (
     validate_engine_load,
 )
 from .rpc_context import actor_call, get_current_rpc_metadata, rpc_context
+from .tier_admission import TierAdmission, TierAdmissionConfig
 from .utils import CancelMixin, json_dumps, log_async, parse_replica_model_uid
 
 try:
@@ -258,6 +259,20 @@ def _count_replica_work(
     return model._serve_count + realtime_count + reserved
 
 
+def _request_tier(kwargs: dict) -> str:
+    """The request's tier for admission; invalid values count as online here
+    and are rejected when the request itself is prepared."""
+    from ..service_tier import SERVICE_TIER_FIELD, TIER_DEFAULT, parse_service_tier
+
+    raw_params = kwargs.get("raw_params")
+    if not isinstance(raw_params, dict):
+        return TIER_DEFAULT
+    try:
+        return parse_service_tier(raw_params.get(SERVICE_TIER_FIELD))
+    except ValueError:
+        return TIER_DEFAULT
+
+
 def request_limit(fn=None, *, keep_chat_reservation=False):
     """
     Used by ModelActor.
@@ -293,11 +308,20 @@ def request_limit(fn=None, *, keep_chat_reservation=False):
             and reservation_id not in self._chat_preflight_reservations
         ):
             preflight_reservation_id = reservation_id
+        tier_admission = self.__dict__.get("_tier_admission")
+        tier = _request_tier(kwargs)
+        tier_held = False
+        if tier_admission is not None:
+            # Flex waits here and batch is refused here, before taking a slot.
+            await tier_admission.admit(tier)
+            tier_held = True
         if _has_request_capacity(self, preflight_reservation_id):
             self._serve_count += 1
             if preflight_reservation_id is not None:
                 self._chat_preflight_reservations.add(preflight_reservation_id)
         else:
+            if tier_held:
+                tier_admission.release(tier)
             await self.record_metrics(
                 "model_request_total",
                 "add",
@@ -325,6 +349,10 @@ def request_limit(fn=None, *, keep_chat_reservation=False):
         serial = self.__dict__.get("_serialized_replica_admission")
 
         def release_slot():
+            nonlocal tier_held
+            if tier_held:
+                tier_held = False
+                tier_admission.release(tier)
             if preflight_reservation_id is not None:
                 self._chat_preflight_reservations.discard(preflight_reservation_id)
             self._serve_count = max(0, self._serve_count - 1)
@@ -626,6 +654,14 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
         self._worker_status_token = worker_status_token
         self._progress_tracker_ref = None
         self._serve_count = 0
+        self._tier_admission = TierAdmission(
+            TierAdmissionConfig.from_env(),
+            load=lambda: _count_replica_work(self),
+            capacity=lambda: self.__dict__.get(
+                "_replica_concurrency", self._request_limits
+            ),
+            prefill=lambda: ModelActor._tier_prefill_snapshot(self),
+        )
         if replica_admission is not None:
             from ..model.batch import BatchMixin
 
@@ -2194,8 +2230,15 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             is_interactive_priority_hint,
             validate_request_priority,
         )
-        from ..service_tier import TIER_ENGINE_PRIORITY, is_low_priority_tier
+        from ..service_tier import (
+            TIER_DEFAULT,
+            TIER_ENGINE_PRIORITY,
+            current_service_tier,
+            is_low_priority_tier,
+        )
 
+        # Engine queues below the actor read the tier from the context.
+        current_service_tier.set(service_tier or TIER_DEFAULT)
         if not isinstance(self._model, LLM):
             return args, kwargs
         config = args[0] if args else kwargs.get("generate_config")
@@ -3253,6 +3296,13 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             # A single admission queue spans all engine cores.
             samples = [*samples, {"engine_index": -1, "fresh": True, **prefill}]
         return self._serve_count, samples
+
+    def _tier_prefill_snapshot(self) -> Optional[Dict[str, float]]:
+        try:
+            return ModelActor.get_prefill_metrics(self)
+        except Exception:
+            logger.debug("Reading the prefill snapshot failed", exc_info=True)
+            return None
 
     def get_prefill_metrics(self) -> Optional[Dict[str, float]]:
         read = getattr(self._model, "prefill_metrics", None)

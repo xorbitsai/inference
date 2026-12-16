@@ -139,3 +139,89 @@ def test_responses_parse_and_echo():
     assert caught.value.status_code == 400
     assert caught.value.code == "invalid_service_tier"
     assert caught.value.param == "service_tier"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["chat", "completion"])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_model_at_capacity_is_a_429_with_retry_after(
+    monkeypatch, endpoint, stream
+):
+    from ...core.exceptions import ModelAtCapacityError
+
+    monkeypatch.setattr(restful_api, "XINFERENCE_TOKEN_ROUTER_ENABLED", False)
+    model = _model()
+    error = ModelAtCapacityError("Model is at capacity for batch requests", 17)
+    model.chat = AsyncMock(side_effect=error)
+    model.generate = AsyncMock(side_effect=error)
+    api = _api(model)
+    body = dict(
+        model="m",
+        prompt="hi",
+        messages=[{"role": "user", "content": "hi"}],
+        service_tier="batch",
+        stream=stream,
+    )
+    handler = (
+        api.create_chat_completion if endpoint == "chat" else api.create_completion
+    )
+    with pytest.raises(HTTPException) as caught:
+        response = await handler(_request(body))
+        # Streaming requests surface the refusal when the stream starts.
+        [item async for item in response.body_iterator]
+    assert caught.value.status_code == 429
+    assert caught.value.headers["Retry-After"] == "17"
+    assert caught.value.headers["X-Xinference-Error-Code"] == "model_at_capacity"
+    assert caught.value.detail.startswith("model_at_capacity")
+
+
+def test_responses_model_error_maps_model_at_capacity():
+    from ...core.exceptions import ModelAtCapacityError
+
+    response = restful_api.RESTfulAPI._responses_model_error(
+        ModelAtCapacityError("full", 9)
+    )
+    assert response.status_code == 429
+    assert response.headers["Retry-After"] == "9"
+    assert json.loads(response.body)["error"]["code"] == "model_at_capacity"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["chat", "completion"])
+async def test_low_tier_stream_opens_before_the_response_and_other_errors_stay_in_stream(
+    monkeypatch, endpoint
+):
+    monkeypatch.setattr(restful_api, "XINFERENCE_TOKEN_ROUTER_ENABLED", False)
+
+    async def chunks():
+        yield {"data": '{"choices": []}'}
+
+    model = _model()
+    model.chat = AsyncMock(return_value=chunks())
+    model.generate = AsyncMock(return_value=chunks())
+    model.abort_request = AsyncMock()
+    api = _api(model)
+    body = dict(
+        model="m",
+        prompt="hi",
+        messages=[{"role": "user", "content": "hi"}],
+        service_tier="flex",
+        stream=True,
+    )
+    handler = (
+        api.create_chat_completion if endpoint == "chat" else api.create_completion
+    )
+    response = await handler(_request(dict(body)))
+    call = model.chat if endpoint == "chat" else model.generate
+    call.assert_awaited_once()
+    assert response.status_code == 200
+    assert [item async for item in response.body_iterator][0] == {
+        "data": '{"choices": []}'
+    }
+
+    call.reset_mock()
+    call.side_effect = RuntimeError("engine exploded")
+    response = await handler(_request(dict(body)))
+    assert response.status_code == 200
+    chunks_out = [item async for item in response.body_iterator]
+    assert "error" in json.loads(chunks_out[0]["data"])

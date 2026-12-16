@@ -12,6 +12,7 @@ from dataclasses import dataclass, fields
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
 from ....core.exceptions import RequestQueueFullError
+from ....service_tier import TIER_RANK, current_service_tier
 
 
 @dataclass(frozen=True)
@@ -77,6 +78,7 @@ class _Waiter:
     ready: asyncio.Future[None]
     tokens: int
     keys: list[bytes]
+    tier_rank: int = 0
 
 
 class PrefillAdmission:
@@ -294,9 +296,13 @@ class PrefillAdmission:
             head = min(
                 candidates,
                 key=lambda item: (
-                    -1
-                    if now - item.since >= self.policy.timeout_ms / 2000
-                    else self._service.get(item.scope, 0)
+                    # Online work first; fairness applies within a tier.
+                    item.tier_rank,
+                    (
+                        -1
+                        if now - item.since >= self.policy.timeout_ms / 2000
+                        else self._service.get(item.scope, 0)
+                    ),
                 ),
                 default=None,
             )
@@ -331,7 +337,15 @@ class PrefillAdmission:
         if queued >= self.policy.queue_capacity:
             raise RequestQueueFullError("Long prefill queue full")
         future = asyncio.get_running_loop().create_future()
-        waiter = _Waiter(now, cost, scope, future, tokens, keys)
+        waiter = _Waiter(
+            now,
+            cost,
+            scope,
+            future,
+            tokens,
+            keys,
+            TIER_RANK.get(current_service_tier.get(), 0),
+        )
         self.waiting[request_id] = waiter
         self._wake()
         refresh = None
