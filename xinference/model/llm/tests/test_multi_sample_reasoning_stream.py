@@ -7,7 +7,13 @@ from ..reasoning_parser import ReasoningParser
 from ..utils import ChatModelMixin
 
 
-def _choice(index, text, finish_reason=None):
+def _choice(chat, index, text, finish_reason=None):
+    if chat:
+        return {
+            "index": index,
+            "delta": {"content": text},
+            "finish_reason": finish_reason,
+        }
     return {
         "index": index,
         "text": text,
@@ -16,16 +22,17 @@ def _choice(index, text, finish_reason=None):
     }
 
 
-def _chunk(spec):
+def _chunk(spec, chat=False):
     """A tuple is one choice; a list of tuples is one chunk that carries
-    several samples, as vLLM sends when it merges them into one update."""
+    several samples, as vLLM sends when it merges them into one update.
+    With ``chat`` the chunk is a native chat chunk with deltas."""
     parts = spec if isinstance(spec, list) else [spec]
     return {
         "id": "cmpl",
         "model": "m",
         "created": 0,
-        "object": "text_completion",
-        "choices": [_choice(*part) for part in parts],
+        "object": "chat.completion.chunk" if chat else "text_completion",
+        "choices": [_choice(chat, *part) for part in parts],
     }
 
 
@@ -123,20 +130,24 @@ def _parser(auto_insert_start_tag):
     return ReasoningParser(True, "<think>", "</think>", True, auto_insert_start_tag)
 
 
+@pytest.mark.parametrize("chat", [False, True], ids=["text", "chat"])
 @pytest.mark.parametrize("auto_insert, chunks, expected", CASES)
-def test_sync_stream_parses_reasoning_per_sample(auto_insert, chunks, expected):
+def test_sync_stream_parses_reasoning_per_sample(auto_insert, chunks, expected, chat):
     chat_chunks = ChatModelMixin._to_chat_completion_chunks(
-        iter([_chunk(c) for c in chunks]), _parser(auto_insert)
+        iter([_chunk(c, chat) for c in chunks]), _parser(auto_insert)
     )
     assert _split(chat_chunks) == expected
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("chat", [False, True], ids=["text", "chat"])
 @pytest.mark.parametrize("auto_insert, chunks, expected", CASES)
-async def test_async_stream_parses_reasoning_per_sample(auto_insert, chunks, expected):
+async def test_async_stream_parses_reasoning_per_sample(
+    auto_insert, chunks, expected, chat
+):
     async def stream():
         for c in chunks:
-            yield _chunk(c)
+            yield _chunk(c, chat)
 
     chat_chunks = [
         c

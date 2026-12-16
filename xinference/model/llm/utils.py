@@ -1009,35 +1009,42 @@ class ChatModelMixin:
             and choices
             and "delta" in choices[0]
         ):
-            first_choice = cast(ChatCompletionChunkChoice, choices[0])
-            delta = first_choice["delta"]
-            if first_choice["finish_reason"] is None:
-                if reasoning_parser and reasoning_parser.check_content_parser():
-                    # process parsing reasoning content
-                    texts = history(first_choice.get("index", 0))
-                    if text := delta.get("content"):
-                        current_text = texts[-1] + text
-                        delta = reasoning_parser.extract_reasoning_content_streaming(
-                            previous_text=texts[-1],
-                            current_text=current_text,
-                            delta_text=text,
-                        )
-                        texts[-1] = current_text
-                        first_choice["delta"] = delta
-            elif first_choice["finish_reason"] is not None:
-                if "content" not in delta:
-                    delta["content"] = ""
-                if reasoning_parser and reasoning_parser.check_content_parser():
-                    delta["reasoning_content"] = None
-            if started_indices is not None:
-                index = first_choice.get("index", 0)
-                ensure_role = index not in started_indices
-                started_indices.add(index)
-            if ensure_role:
-                if delta.get("role") is None:
-                    delta["role"] = "assistant"
-                if "content" not in delta:
-                    delta["content"] = None
+            # An engine can merge several samples into one chunk, so every
+            # choice is parsed on its own history and gets its own role.
+            for position, raw_choice in enumerate(choices):
+                chat_choice = cast(ChatCompletionChunkChoice, raw_choice)
+                index = chat_choice.get("index", position)
+                delta = chat_choice["delta"]
+                if chat_choice["finish_reason"] is None:
+                    if reasoning_parser and reasoning_parser.check_content_parser():
+                        # process parsing reasoning content
+                        texts = history(index)
+                        if text := delta.get("content"):
+                            current_text = texts[-1] + text
+                            delta = (
+                                reasoning_parser.extract_reasoning_content_streaming(
+                                    previous_text=texts[-1],
+                                    current_text=current_text,
+                                    delta_text=text,
+                                )
+                            )
+                            texts[-1] = current_text
+                            chat_choice["delta"] = delta
+                else:
+                    if "content" not in delta:
+                        delta["content"] = ""
+                    if reasoning_parser and reasoning_parser.check_content_parser():
+                        delta["reasoning_content"] = None
+                if started_indices is not None:
+                    needs_role = index not in started_indices
+                    started_indices.add(index)
+                else:
+                    needs_role = ensure_role and position == 0
+                if needs_role:
+                    if delta.get("role") is None:
+                        delta["role"] = "assistant"
+                    if "content" not in delta:
+                        delta["content"] = None
             if chunk.get("usage") is not None:
                 chunk["usage"] = cls._sanitize_usage(chunk.get("usage"))  # type: ignore
             # Already a ChatCompletionChunk, we don't need to convert chunk.
