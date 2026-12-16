@@ -108,7 +108,7 @@ class MiniCPM5MoEChatModel(PytorchChatModel):
             if reasoning is not None:
                 results.append(reasoning)
             if content is not None:
-                parsed = self._post_process_completion_chunk(
+                parsed = self._post_process_completion_chunks(
                     self.model_family,
                     self.model_uid,
                     content,
@@ -116,6 +116,5 @@ class MiniCPM5MoEChatModel(PytorchChatModel):
                     tool_call_state=tool_state,
                     tools=req.tools,
                 )
-                if parsed is not None:
-                    results.append(parsed)
+                results.extend(parsed)
         req.completion = results
