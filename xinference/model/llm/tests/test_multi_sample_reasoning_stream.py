@@ -56,27 +56,55 @@ EXPECTED = {
     1: {"reasoning": "plan B and more", "content": "answer B"},
 }
 
+# With automatic start-tag insertion: sample 1 starts first, with whitespace
+# and no start tag, before sample 0 sends its own start tag.
+AUTO_INSERT_CHUNKS = [
+    (1, "  "),
+    (1, "plan B"),
+    (0, "<think>"),
+    (0, "plan A"),
+    (0, "</think>"),
+    (0, "answer A"),
+    (1, "</think>"),
+    (1, "answer B"),
+    (0, "", "stop"),
+    (1, "", "stop"),
+]
 
-def _parser():
-    return ReasoningParser(True, "<think>", "</think>", True, False)
+AUTO_INSERT_EXPECTED = {
+    0: {"reasoning": "plan A", "content": "answer A"},
+    1: {"reasoning": "\n  plan B", "content": "answer B"},
+}
+
+CASES = [
+    pytest.param(False, CHUNKS, EXPECTED, id="interleaved"),
+    pytest.param(True, AUTO_INSERT_CHUNKS, AUTO_INSERT_EXPECTED, id="auto-start-tag"),
+]
 
 
-def test_sync_stream_parses_reasoning_per_sample():
-    chunks = iter([_chunk(*c) for c in CHUNKS])
-    chat_chunks = ChatModelMixin._to_chat_completion_chunks(chunks, _parser())
-    assert _split(chat_chunks) == EXPECTED
+def _parser(auto_insert_start_tag):
+    return ReasoningParser(True, "<think>", "</think>", True, auto_insert_start_tag)
+
+
+@pytest.mark.parametrize("auto_insert, chunks, expected", CASES)
+def test_sync_stream_parses_reasoning_per_sample(auto_insert, chunks, expected):
+    chat_chunks = ChatModelMixin._to_chat_completion_chunks(
+        iter([_chunk(*c) for c in chunks]), _parser(auto_insert)
+    )
+    assert _split(chat_chunks) == expected
 
 
 @pytest.mark.asyncio
-async def test_async_stream_parses_reasoning_per_sample():
-    async def chunks():
-        for c in CHUNKS:
+@pytest.mark.parametrize("auto_insert, chunks, expected", CASES)
+async def test_async_stream_parses_reasoning_per_sample(auto_insert, chunks, expected):
+    async def stream():
+        for c in chunks:
             yield _chunk(*c)
 
     chat_chunks = [
         c
         async for c in ChatModelMixin._async_to_chat_completion_chunks(
-            chunks(), _parser()
+            stream(), _parser(auto_insert)
         )
     ]
-    assert _split(chat_chunks) == EXPECTED
+    assert _split(chat_chunks) == expected

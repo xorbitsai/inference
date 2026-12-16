@@ -349,7 +349,10 @@ class ReasoningParser:
         )
 
     def _create_chat_completion_chunk(
-        self, chunk: Union[Dict[str, Any], CompletionChunk], content: str
+        self,
+        chunk: Union[Dict[str, Any], CompletionChunk],
+        content: str,
+        index: int = 0,
     ) -> ChatCompletionChunk:
         """Helper method to create a ChatCompletionChunk with specified content.
 
@@ -367,7 +370,7 @@ class ReasoningParser:
             object="chat.completion.chunk",
             choices=[
                 {
-                    "index": 0,
+                    "index": index,
                     "delta": {
                         "content": content,
                     },
@@ -383,7 +386,10 @@ class ReasoningParser:
         return result
 
     def _create_completion_chunk(
-        self, chunk: Union[Dict[str, Any], CompletionChunk], text: str
+        self,
+        chunk: Union[Dict[str, Any], CompletionChunk],
+        text: str,
+        index: int = 0,
     ) -> CompletionChunk:
         """Helper method to create a CompletionChunk with specified text.
 
@@ -401,7 +407,7 @@ class ReasoningParser:
             object="text_completion",
             choices=[
                 {
-                    "index": 0,
+                    "index": index,
                     "text": text,
                     "logprobs": None,
                     "finish_reason": None,
@@ -451,79 +457,10 @@ class ReasoningParser:
         if not chunks:
             return
 
-        is_first_chunk = True
-        leading_space = ""
+        states: Dict[int, Dict[str, Any]] = {}
         async for chunk in chunks:
-            if is_first_chunk:
-                choices = chunk.get("choices")
-                if not choices or not choices[0]:
-                    yield chunk
-                    continue
-                if (
-                    chunk.get("object") == "chat.completion.chunk"
-                    and "delta" in choices[0]
-                ):
-                    # For chat completion chunks with delta format
-                    delta = choices[0].get("delta")
-                    if delta is None:
-                        yield chunk
-                        continue
-                    assert isinstance(delta, dict)
-                    text = delta.get("content")
-                    if not text:
-                        logger.debug(
-                            "[ReasoningParser] first delta chunk missing content, waiting for next chunk"
-                        )
-                        yield chunk
-                        continue
-                    if text.isspace():
-                        # Whitespace can come before the start tag, so hold it
-                        # back until a chunk shows whether the tag follows.
-                        leading_space += text
-                        delta["content"] = ""
-                        yield chunk
-                        continue
-                    # If the first chunk doesn't contain the reasoning_start_tag
-                    if self.reasoning_start_tag not in text:
-                        logger.debug(
-                            "[ReasoningParser] inserting start tag chunk, first delta content: %r",
-                            text,
-                        )
-                        # Create and yield chunks with reasoning_start_tag and newline
-                        yield self._create_chat_completion_chunk(
-                            chunk, f"{self.reasoning_start_tag}\n{leading_space}"
-                        )
-                else:
-                    # For standard completion chunks
-                    text = choices[0].get("text")
-                    if not text:
-                        logger.debug(
-                            "[ReasoningParser] first chunk text is empty, waiting for next chunk"
-                        )
-                        yield chunk
-                        continue
-                    if text.isspace():
-                        # Whitespace can come before the start tag, so hold it
-                        # back until a chunk shows whether the tag follows.
-                        leading_space += text
-                        choices[0]["text"] = ""
-                        yield chunk
-                        continue
-                    # If the first chunk doesn't contain the reasoning_start_tag
-                    if self.reasoning_start_tag not in text:
-                        logger.debug(
-                            "[ReasoningParser] inserting start tag chunk, first text content: %r",
-                            text,
-                        )
-                        # Create and yield chunks with reasoning_start_tag and newline
-                        yield self._create_completion_chunk(
-                            chunk, f"{self.reasoning_start_tag}\n{leading_space}"
-                        )
-                is_first_chunk = False
-                yield chunk
-            else:
-                # For non-first chunks, yield directly
-                yield chunk
+            for prepared in self._insert_start_tag(chunk, states):
+                yield prepared
 
     def prepare_reasoning_content_sync(self, chunks: Iterator[CompletionChunk]):
         """Process the chunks from model output, check if the first chunk contains reasoning_start_tag,
@@ -547,79 +484,90 @@ class ReasoningParser:
                 yield chunk
             return
 
-        is_first_chunk = True
-        leading_space = ""
+        states: Dict[int, Dict[str, Any]] = {}
         for chunk in chunks:
-            if is_first_chunk:
-                choices = chunk.get("choices")
-                if not choices or not choices[0]:
-                    yield chunk
-                    continue
-                if (
-                    chunk.get("object") == "chat.completion.chunk"
-                    and "delta" in choices[0]
-                ):
-                    # For chat completion chunks with delta format
-                    delta = choices[0].get("delta")
-                    if delta is None:
-                        yield chunk
-                        continue
-                    assert isinstance(delta, dict)
-                    text = delta.get("content")
-                    if not text:
-                        logger.debug(
-                            "[ReasoningParser] first delta chunk missing content, waiting for next chunk"
-                        )
-                        yield chunk
-                        continue
-                    if text.isspace():
-                        # Whitespace can come before the start tag, so hold it
-                        # back until a chunk shows whether the tag follows.
-                        leading_space += text
-                        delta["content"] = ""
-                        yield chunk
-                        continue
-                    # If the first chunk doesn't contain the reasoning_start_tag
-                    if self.reasoning_start_tag not in text:
-                        logger.debug(
-                            "[ReasoningParser] inserting start tag chunk, first delta content: %r",
-                            text,
-                        )
-                        # Create and yield chunks with reasoning_start_tag and newline
-                        yield self._create_chat_completion_chunk(
-                            chunk, f"{self.reasoning_start_tag}\n{leading_space}"
-                        )
-                else:
-                    # For standard completion chunks
-                    text = choices[0].get("text")
-                    if not text:
-                        logger.debug(
-                            "[ReasoningParser] first chunk text is empty, waiting for next chunk"
-                        )
-                        yield chunk
-                        continue
-                    if text.isspace():
-                        # Whitespace can come before the start tag, so hold it
-                        # back until a chunk shows whether the tag follows.
-                        leading_space += text
-                        choices[0]["text"] = ""
-                        yield chunk
-                        continue
-                    # If the first chunk doesn't contain the reasoning_start_tag
-                    if self.reasoning_start_tag not in text:
-                        logger.debug(
-                            "[ReasoningParser] inserting start tag chunk, first text content: %r",
-                            text,
-                        )
-                        # Create and yield chunks with reasoning_start_tag and newline
-                        yield self._create_completion_chunk(
-                            chunk, f"{self.reasoning_start_tag}\n{leading_space}"
-                        )
-                is_first_chunk = False
-                yield chunk
-            else:
-                # For non-first chunks, yield directly
-                yield chunk
+            yield from self._insert_start_tag(chunk, states)
+
+    def _insert_start_tag(
+        self,
+        chunk: Union[Dict[str, Any], CompletionChunk],
+        states: Dict[int, Dict[str, Any]],
+    ) -> List[Any]:
+        """The chunks to send for ``chunk``: a start-tag chunk first when this
+        is the first content of its choice and it has no start tag. With n > 1
+        every sample starts its own message, so ``states`` keeps, per choice
+        index, whether that choice has started and the whitespace held back
+        before its first content."""
+        choices = chunk.get("choices")
+        if not choices or not choices[0]:
+            return [chunk]
+        choice = choices[0]
+        index = choice.get("index", 0)
+        state = states.setdefault(index, {"started": False, "leading_space": ""})
+        if state["started"]:
+            return [chunk]
+        prepared: List[Any] = []
+        if chunk.get("object") == "chat.completion.chunk" and "delta" in choice:
+            # For chat completion chunks with delta format
+            delta = choice.get("delta")
+            if delta is None:
+                return [chunk]
+            assert isinstance(delta, dict)
+            text = delta.get("content")
+            if not text:
+                logger.debug(
+                    "[ReasoningParser] first delta chunk missing content, waiting for next chunk"
+                )
+                return [chunk]
+            if text.isspace():
+                # Whitespace can come before the start tag, so hold it
+                # back until a chunk shows whether the tag follows.
+                state["leading_space"] += text
+                delta["content"] = ""
+                return [chunk]
+            # If the first chunk doesn't contain the reasoning_start_tag
+            if self.reasoning_start_tag not in text:
+                logger.debug(
+                    "[ReasoningParser] inserting start tag chunk, first delta content: %r",
+                    text,
+                )
+                prepared.append(
+                    self._create_chat_completion_chunk(
+                        chunk,
+                        f"{self.reasoning_start_tag}\n{state['leading_space']}",
+                        index,
+                    )
+                )
+        else:
+            # For standard completion chunks
+            text = choice.get("text")
+            if not text:
+                logger.debug(
+                    "[ReasoningParser] first chunk text is empty, waiting for next chunk"
+                )
+                return [chunk]
+            if text.isspace():
+                # Whitespace can come before the start tag, so hold it
+                # back until a chunk shows whether the tag follows.
+                state["leading_space"] += text
+                choice["text"] = ""
+                return [chunk]
+            # If the first chunk doesn't contain the reasoning_start_tag
+            if self.reasoning_start_tag not in text:
+                logger.debug(
+                    "[ReasoningParser] inserting start tag chunk, first text content: %r",
+                    text,
+                )
+                prepared.append(
+                    self._create_completion_chunk(
+                        chunk,
+                        f"{self.reasoning_start_tag}\n{state['leading_space']}",
+                        index,
+                    )
+                )
+        state["started"] = True
+        prepared.append(chunk)
+        return prepared
 
     def prepare_reasoning_content(self, completion):
         """Ensures that the model output string starts with the reasoning_start_tag.
