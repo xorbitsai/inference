@@ -52,6 +52,18 @@ class Llama3ToolParser(ToolParser):
             - function_name (str or None): Name of the function to call
             - parameters (dict or None): Function parameters
         """
+        result = self._parse_call(model_output)
+        if result[0][1] is not None:
+            return result
+        # Text after a complete call is content, as in the streaming path.
+        end, events = self._leading_call(model_output)
+        if end:
+            return events + [(model_output[end:], None, None)]
+        return result
+
+    def _parse_call(
+        self, model_output: str
+    ) -> List[Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]]]:
         try:
             # Try JSON first (most common LLM output format)
             data = json.loads(model_output)
@@ -104,7 +116,7 @@ class Llama3ToolParser(ToolParser):
                     return 0, []
             except (tokenize.TokenError, IndentationError):
                 return 0, []
-        result = self.extract_tool_calls(candidate[:end])
+        result = self._parse_call(candidate[:end])
         _, name, arguments = result[0]
         if isinstance(name, str) and name and isinstance(arguments, dict):
             return leading + end, result
