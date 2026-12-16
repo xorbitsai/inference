@@ -619,6 +619,10 @@ def _update_vllm_supported_lists() -> None:
         _append_unique(
             VLLM_SUPPORTED_MULTI_MODEL_LIST, "KimiK3ForConditionalGeneration"
         )
+    if effective_version >= version.parse("0.35.0"):
+        _append_unique(
+            VLLM_SUPPORTED_MULTI_MODEL_LIST, "KimiK31ForConditionalGeneration"
+        )
 
     if effective_version >= version.parse("0.28.0"):
         _append_unique(VLLM_SUPPORTED_CHAT_MODELS, "BailingMoeV3ForCausalLM")
@@ -4564,6 +4568,8 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
             )
         if effective_version >= version.parse("0.27.0"):
             _append_unique(supported_architectures, "KimiK3ForConditionalGeneration")
+        if effective_version >= version.parse("0.35.0"):
+            _append_unique(supported_architectures, "KimiK31ForConditionalGeneration")
         if not llm_family.matches_supported_architectures(supported_architectures):
             return (
                 False,

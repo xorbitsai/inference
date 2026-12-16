@@ -227,10 +227,13 @@ def get_metrics_from_url(metrics_url):
 
 
 def _can_use_transformers_legacy(model, model_spec):
-    # The generic causal-LM loader cannot serve this multimodal architecture.
-    if {"Qwen4ExpForConditionalGeneration", "Qwen4MoeForConditionalGeneration"}.intersection(
-        model.get("architectures", [])
-    ):
+    # The generic causal-LM loader cannot serve these multimodal architectures.
+    if {
+        "KimiK3ForConditionalGeneration",
+        "KimiK31ForConditionalGeneration",
+        "Qwen4ExpForConditionalGeneration",
+        "Qwen4MoeForConditionalGeneration",
+    }.intersection(model.get("architectures", [])):
         return False
     if model_spec.get("model_format") not in _LEGACY_TRANSFORMERS_FORMATS:
         return False
@@ -355,7 +358,7 @@ def main():
                         engines.append(engine)
             model_spec['engines'] = sorted(list(set(engines)), reverse=True)
 
-        rendered = env.get_template('llm.rst.jinja').render(model)
+        rendered = env.get_template('llm.rst.jinja').render(model).rstrip('\n') + '\n'
         output_file_name = f"{model['model_name'].lower()}.rst"
         if output_file_name in current_files:
             current_files.remove(output_file_name)

@@ -1,4 +1,5 @@
 # Copyright 2022-2026 Xinference Holdings Pte. Ltd
+import asyncio
 import copy
 import json
 import sys
@@ -574,3 +575,58 @@ async def test_pd_decode_image_count_fails_without_engine_rpc(handoff, images):
     else:
         assert await instance.async_count_tokens([]) == len("count prompt")
     instance._non_stream_generate.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "parser,has_renderer,with_tools",
+    [
+        ("kimi-k3", True, False),
+        ("kimi-k3", True, True),
+        ("kimi-k3", False, False),
+        ("qwen", True, False),
+    ],
+)
+def test_vision_native_renderer(monkeypatch, parser, has_renderer, with_tools):
+    instance = model(SGLANGVisionModel)
+    if parser == "kimi-k3":
+        instance.model_family = LLMFamilyV2(
+            version=2,
+            model_name="Kimi-K3.1-Pro",
+            architectures=["KimiK31ForConditionalGeneration"],
+            model_lang=["en", "zh"],
+            model_specs=[],
+            model_ability=["chat", "vision", "reasoning", "tools"],
+            tool_parser=parser,
+            chat_template="",
+        )
+    else:
+        instance.model_family.chat_template = ""
+    monkeypatch.setitem(
+        sys.modules,
+        "qwen_vl_utils",
+        SimpleNamespace(process_vision_info=lambda messages: ([], None)),
+    )
+    render = MagicMock(return_value="native prompt")
+    tokenizer = SimpleNamespace(
+        chat_template=None,
+        get_chat_template=MagicMock(side_effect=ValueError("no template")),
+        apply_chat_template=render if has_renderer else None,
+    )
+    instance._engine = SimpleNamespace(get_tokenizer=lambda: tokenizer)
+    config = {"tools": tools()} if with_tools else {}
+    request = instance._prepare_chat_inputs(
+        [{"role": "user", "content": "read a"}], config
+    )
+    if parser != "kimi-k3" or not has_renderer:
+        with pytest.raises(ValueError, match="chat_template is required"):
+            asyncio.run(request)
+        render.assert_not_called()
+        return
+
+    prompt, _, rendered_tools, _, _ = asyncio.run(request)
+    assert prompt == "native prompt"
+    render.assert_called_once()
+    kwargs = render.call_args.kwargs
+    assert "chat_template" not in kwargs
+    assert kwargs["add_generation_prompt"] is True
+    assert kwargs.get("tools") == rendered_tools == (tools() if with_tools else None)
