@@ -28,7 +28,7 @@ from packaging.version import Version
 
 from ..contract import fingerprint_metadata
 from ..profiling import profile_stage
-from .numa import HostPlacement, stop_numa_balancing
+from .numa import HostPlacement, keep_from_children, stop_numa_balancing
 from .torch.request_transfer import (
     HostBytes,
     copy_host_ranges,
@@ -242,13 +242,13 @@ class _LMCacheStorage:
                 prefetch_policy=prefetch_policy,
             )
         )
-        self._stop_numa_balancing()
+        self._settle_l1_memory()
         if self._remote_keys is not None:
             self._delete_executor = ThreadPoolExecutor(
                 max_workers=1, thread_name_prefix="xavier-mooncake-evict"
             )
 
-    def _stop_numa_balancing(self) -> None:
+    def _settle_l1_memory(self) -> None:
         try:
             if hasattr(self.manager, "l1_managers"):
                 memories = [
@@ -262,6 +262,7 @@ class _LMCacheStorage:
         for memory in memories:
             if memory is not None:
                 stop_numa_balancing(memory.ptr, memory.size)
+                keep_from_children(memory.ptr, memory.size)
 
     def _remove_remote(self, keys: List[int]) -> None:
         """Delete only this actor's namespaced objects, never the shared pool."""

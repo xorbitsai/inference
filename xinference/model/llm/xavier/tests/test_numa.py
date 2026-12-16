@@ -1,6 +1,9 @@
 import asyncio
+import ctypes
 import mmap
 import os
+import re
+import sys
 import threading
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -120,3 +123,22 @@ def test_numa_balancing_exemption_is_optional(two_nodes, tmp_path, caplog):
     (tmp_path / "balancing").unlink()
     assert numa.stop_numa_balancing(0, 4096)
     two_nodes.assert_not_called()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs madvise(MADV_DONTFORK)")
+def test_children_do_not_inherit_the_cache():
+    page = mmap.PAGESIZE
+    memory = mmap.mmap(-1, 4 * page, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+    address = ctypes.addressof(ctypes.c_char.from_buffer(memory))
+    # Only whole pages inside the range: its neighbours must still be inherited.
+    assert numa.keep_from_children(address + 64, 3 * page)
+    flags = {}
+    with open("/proc/self/smaps") as maps:
+        for line in maps:
+            if re.match(r"[0-9a-f]+-[0-9a-f]+ ", line):
+                start, end = (int(x, 16) for x in line.split()[0].split("-"))
+            elif line.startswith("VmFlags:"):
+                for at in range(4):
+                    if start <= address + at * page < end:
+                        flags[at] = "dc" in line.split()
+    assert flags == {0: False, 1: True, 2: True, 3: False}

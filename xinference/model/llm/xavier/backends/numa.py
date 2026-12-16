@@ -29,6 +29,7 @@ _NODES = Path("/sys/devices/system/node")
 _BALANCING = Path("/proc/sys/kernel/numa_balancing")
 _SYS_MBIND = {"x86_64": 237, "aarch64": 235}
 _MPOL_BIND = 2
+_MADV_DONTFORK = 10
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +109,31 @@ def stop_numa_balancing(address: int, nbytes: int) -> bool:
             "reads and writes may be several times slower. Give the container "
             "CAP_SYS_NICE, or set kernel.numa_balancing=0 on the host.",
             error,
+        )
+        return False
+    return True
+
+
+def keep_from_children(address: int, nbytes: int) -> bool:
+    """Leave memory out of forked children; False if they would still get it.
+
+    Fork shares a private mapping by copying on write, but it copies pinned
+    pages at once: a child would need as much memory as the whole cache.
+    """
+    if platform.system() != "Linux":
+        return True
+    page = mmap.PAGESIZE
+    start = (address + page - 1) // page * page
+    size = (address + nbytes) // page * page - start
+    if size <= 0:
+        return True
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.madvise(
+        ctypes.c_void_p(start), ctypes.c_size_t(size), ctypes.c_int(_MADV_DONTFORK)
+    ):
+        logger.warning(
+            "Forked children will get a copy of the KV cache (%s)",
+            os.strerror(ctypes.get_errno()),
         )
         return False
     return True
