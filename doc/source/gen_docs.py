@@ -215,11 +215,21 @@ def get_metrics_from_url(metrics_url):
     from prometheus_client.parser import text_string_to_metric_families
     import requests
 
-    metrics = requests.get(metrics_url).content
+    metrics = requests.get(metrics_url).content.decode("utf-8")
+    # The parser names a counter family without its "_total" suffix, but the
+    # exported series, and so the name to query, keep it.
+    exported_counters = {
+        fields[2]
+        for fields in (line.split() for line in metrics.splitlines())
+        if fields[:2] == ["#", "TYPE"] and fields[3:4] == ["counter"]
+    }
     result = []
-    for family in text_string_to_metric_families(metrics.decode("utf-8")):
+    for family in text_string_to_metric_families(metrics):
+        name = family.name
+        if family.type == "counter" and f"{name}_total" in exported_counters:
+            name = f"{name}_total"
         result.append({
-            "name": family.name,
+            "name": name,
             "type": family.type,
             "help": family.documentation,
         })
