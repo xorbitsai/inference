@@ -232,6 +232,21 @@ def test_store_finishes_write_with_installed_lmcache_api(
         storage.close()
 
 
+@pytest.mark.parametrize("cuda", (False, True))
+def test_l1_is_private_page_locked_memory_with_cuda(storage_runtime, monkeypatch, cuda):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: cuda)
+    _, managers = storage_runtime
+    storage = make_storage()
+    try:
+        options = managers[0].options.l1_manager_config.args[0]
+        # LMCache's lazy allocator needs a device to lock pages for.
+        assert options.use_lazy is cuda
+        # All of it is usable at once, not after a background expansion.
+        assert options.init_size_in_bytes == options.size_in_bytes
+    finally:
+        storage.close()
+
+
 def test_mooncake_uses_native_l2_without_requiring_filesystem_extension(
     storage_runtime, monkeypatch
 ):
@@ -244,7 +259,6 @@ def test_mooncake_uses_native_l2_without_requiring_filesystem_extension(
         assert len(pool) == 2
         adapter = managers[0].options.l2_adapter_config.args[0][0]
         assert adapter.setup_config["protocol"] == "tcp"
-        assert managers[0].options.l1_manager_config.args[0].use_lazy is False
         first.close()
         assert list(pool) == [second._key(1)]
         assert torch.equal(pool[second._key(1)], page + 1)

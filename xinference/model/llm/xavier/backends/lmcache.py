@@ -227,7 +227,13 @@ class _LMCacheStorage:
                 l1_manager_config=L1ManagerConfig(
                     L1MemoryManagerConfig(
                         size_in_bytes=config["cpu_bytes"],
-                        use_lazy=False,
+                        # The other allocator gets page-locked memory from the
+                        # driver, as a shared mapping. Memory compaction tries
+                        # to move each of those pages and fails, which unmaps
+                        # them for a moment and halves the speed of reading
+                        # them. It skips locked pages of a private mapping.
+                        use_lazy=torch.cuda.is_available(),
+                        init_size_in_bytes=config["cpu_bytes"],
                         shm_name="",
                     )
                 ),
