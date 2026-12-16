@@ -7,20 +7,25 @@ from ..reasoning_parser import ReasoningParser
 from ..utils import ChatModelMixin
 
 
-def _chunk(index, text, finish_reason=None):
+def _choice(index, text, finish_reason=None):
+    return {
+        "index": index,
+        "text": text,
+        "logprobs": None,
+        "finish_reason": finish_reason,
+    }
+
+
+def _chunk(spec):
+    """A tuple is one choice; a list of tuples is one chunk that carries
+    several samples, as vLLM sends when it merges them into one update."""
+    parts = spec if isinstance(spec, list) else [spec]
     return {
         "id": "cmpl",
         "model": "m",
         "created": 0,
         "object": "text_completion",
-        "choices": [
-            {
-                "index": index,
-                "text": text,
-                "logprobs": None,
-                "finish_reason": finish_reason,
-            }
-        ],
+        "choices": [_choice(*part) for part in parts],
     }
 
 
@@ -76,9 +81,41 @@ AUTO_INSERT_EXPECTED = {
     1: {"reasoning": "\n  plan B", "content": "answer B"},
 }
 
+# With automatic start-tag insertion: one chunk carries both samples' whole
+# reasoning, then the samples continue in chunks of their own.
+MERGED_CHUNKS = [
+    [(0, "<think>plan A</think>"), (1, "<think>plan B</think>")],
+    (1, "answer B"),
+    (0, "answer A"),
+    [(0, "", "stop"), (1, "", "stop")],
+]
+
+MERGED_EXPECTED = {
+    0: {"reasoning": "plan A", "content": "answer A"},
+    1: {"reasoning": "plan B", "content": "answer B"},
+}
+
+# With automatic start-tag insertion: one merged chunk starts both samples
+# without a start tag, one of them after held-back whitespace.
+MERGED_INSERT_CHUNKS = [
+    (1, "  "),
+    [(0, "plan A"), (1, "plan B")],
+    [(0, "</think>answer A"), (1, "</think>answer B")],
+    [(0, "", "stop"), (1, "", "stop")],
+]
+
+MERGED_INSERT_EXPECTED = {
+    0: {"reasoning": "\nplan A", "content": "answer A"},
+    1: {"reasoning": "\n  plan B", "content": "answer B"},
+}
+
 CASES = [
     pytest.param(False, CHUNKS, EXPECTED, id="interleaved"),
     pytest.param(True, AUTO_INSERT_CHUNKS, AUTO_INSERT_EXPECTED, id="auto-start-tag"),
+    pytest.param(True, MERGED_CHUNKS, MERGED_EXPECTED, id="merged-then-single"),
+    pytest.param(
+        True, MERGED_INSERT_CHUNKS, MERGED_INSERT_EXPECTED, id="merged-start-tags"
+    ),
 ]
 
 
@@ -89,7 +126,7 @@ def _parser(auto_insert_start_tag):
 @pytest.mark.parametrize("auto_insert, chunks, expected", CASES)
 def test_sync_stream_parses_reasoning_per_sample(auto_insert, chunks, expected):
     chat_chunks = ChatModelMixin._to_chat_completion_chunks(
-        iter([_chunk(*c) for c in chunks]), _parser(auto_insert)
+        iter([_chunk(c) for c in chunks]), _parser(auto_insert)
     )
     assert _split(chat_chunks) == expected
 
@@ -99,7 +136,7 @@ def test_sync_stream_parses_reasoning_per_sample(auto_insert, chunks, expected):
 async def test_async_stream_parses_reasoning_per_sample(auto_insert, chunks, expected):
     async def stream():
         for c in chunks:
-            yield _chunk(*c)
+            yield _chunk(c)
 
     chat_chunks = [
         c
