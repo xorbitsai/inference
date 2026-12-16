@@ -5459,7 +5459,17 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                         )
                     )
                 strategy = None
-                use_gpu = not (n_gpu is None or (isinstance(n_gpu, int) and n_gpu <= 0))
+                device = kwargs.get("device")
+                cpu_placement = cpu_only or (
+                    gpu_idx is None
+                    and isinstance(device, str)
+                    and device.lower().startswith("cpu")
+                )
+                use_gpu = not (
+                    cpu_placement
+                    or n_gpu is None
+                    or (isinstance(n_gpu, int) and n_gpu <= 0)
+                )
                 if gpu_idx is None and use_gpu:
                     strategy_name = (XINFERENCE_LAUNCH_STRATEGY or "").lower()
                     normalized = strategy_name.replace("-", "_")
@@ -5490,7 +5500,7 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
                     # Fetch per-worker GPU allocation snapshots for visibility/scheduling.
                     allocations = (
                         [None] * len(workers)
-                        if cpu_only
+                        if cpu_placement
                         else await asyncio.gather(
                             *[w.get_gpu_allocation_status() for w in workers],
                             return_exceptions=True,

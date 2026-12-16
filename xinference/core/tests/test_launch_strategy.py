@@ -705,6 +705,43 @@ async def test_initial_launch_skips_worker_with_exclusive_gpu_group(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("strategy", ["idlefirst", "load-first"])
+@pytest.mark.parametrize("device", ["cpu", "CPU:0"])
+async def test_initial_launch_explicit_cpu_device_skips_gpu_placement(
+    monkeypatch, strategy, device
+):
+    monkeypatch.setattr(
+        "xinference.core.supervisor.XINFERENCE_LAUNCH_STRATEGY", strategy
+    )
+    worker = DummyWorkerRef("w0:1000", model_count=1, launched=[])
+    worker.get_gpu_allocation_status = AsyncMock(
+        return_value={
+            "total": [0],
+            "models": {0: ["existing"]},
+            "exclusive": [],
+            "allow_multi_replica_per_gpu": False,
+        }
+    )
+    supervisor = DummySupervisor({worker.address: worker})
+    await supervisor.launch_builtin_model(
+        model_uid="demo-cpu",
+        model_name="demo",
+        model_size_in_billions=None,
+        model_format="pytorch",
+        quantization=None,
+        model_type="embedding",
+        model_engine="sentence_transformers",
+        device=device,
+        n_gpu="auto",
+    )
+
+    assert len(worker.launch_kwargs) == 1
+    assert worker.launch_kwargs[0]["device"] == device
+    assert worker.launch_kwargs[0]["gpu_idx"] is None
+    worker.get_gpu_allocation_status.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("strategy", ["idlefirst", "load-first"])
 async def test_initial_launch_skips_worker_without_gpu_capacity(monkeypatch, strategy):
     monkeypatch.setattr(
         "xinference.core.supervisor.XINFERENCE_LAUNCH_STRATEGY", strategy
