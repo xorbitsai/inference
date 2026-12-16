@@ -25,7 +25,7 @@ from fastapi import HTTPException
 from starlette.requests import Request
 
 from ..._compat import BaseModel
-from ..restful_api import RESTfulAPI
+from ..restful_api import RESTfulAPI, _parse_kwargs
 from ..routers.admin import cache_model
 from ..routers.token_routers import _parse_payload
 from .deep_json import too_deeply_nested
@@ -141,3 +141,16 @@ async def test_deeply_nested_token_router_body_is_a_client_error():
         await _parse_payload(_request(), Schema)
     assert info.value.status_code == 422
     assert info.value.detail == "Request body must be valid JSON"
+
+
+def test_deeply_nested_form_kwargs_is_a_client_error():
+    # The image, audio and video routes take ``kwargs`` as a JSON form field.
+    kwargs = too_deeply_nested(b'{"x": ', b"}").decode()
+    with pytest.raises(HTTPException) as info:
+        _parse_kwargs(kwargs)
+    assert info.value.status_code == 400
+    assert info.value.detail == "kwargs must be a valid JSON object"
+
+
+def test_form_kwargs_within_the_depth_limit_still_parse():
+    assert _parse_kwargs('{"x": [[1]]}') == {"x": [[1]]}

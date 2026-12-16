@@ -244,7 +244,8 @@ def _parse_kwargs(kwargs: Optional[str]) -> Dict[str, Any]:
         return {}
     try:
         parsed_kwargs = json.loads(kwargs)
-    except (TypeError, ValueError) as e:
+    # A value nested past the decoder's depth limit raises RecursionError.
+    except (TypeError, ValueError, RecursionError) as e:
         raise HTTPException(
             status_code=400, detail="kwargs must be a valid JSON object"
         ) from e
