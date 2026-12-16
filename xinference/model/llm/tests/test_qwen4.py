@@ -51,11 +51,12 @@ def test_builtin_registration(hub, fmt, quant, suffix):
     assert PytorchChatModel.match_json(family, family.model_specs[0], quant)[0] is False
 
 
-def test_mlx_registration_matches_vision_engine(monkeypatch):
-    family = match_llm(MODEL, "mlx", 35, "oQ4e", "modelscope")
+@pytest.mark.parametrize("hub", ["huggingface", "modelscope"])
+def test_mlx_registration_matches_vision_engine(monkeypatch, hub):
+    family = match_llm(MODEL, "mlx", 35, "oQ4e", hub)
     assert family is not None
     [spec] = family.model_specs
-    assert spec.model_hub == "modelscope"
+    assert spec.model_hub == hub
     assert spec.model_id == "mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
     assert family.virtualenv is not None
     assert 'mlx-vlm>=0.8.3 ; #engine# == "MLX"' in family.virtualenv.packages
@@ -65,12 +66,13 @@ def test_mlx_registration_matches_vision_engine(monkeypatch):
     assert mlx.MLXVisionModel.match_json(family, spec, "oQ4e") is True
 
 
+@pytest.mark.parametrize("hub", ["huggingface", "modelscope"])
 @pytest.mark.parametrize("quantization", ["Q2_K", "Q4_K_M", "Q8_0"])
-def test_qwen4_gguf_modelscope_files(quantization):
+def test_qwen4_gguf_files(quantization, hub):
     projector = "mmproj-Qwen4-35B-A3B-Q8_0.gguf"
-    family = match_llm(MODEL, "ggufv2", 35, quantization, "modelscope")
+    family = match_llm(MODEL, "ggufv2", 35, quantization, hub)
     [spec] = family.model_specs
-    assert spec.model_hub == "modelscope"
+    assert spec.model_hub == hub
     assert spec.model_id == "ggml-org/Qwen4-35B-A3B-GGUF"
     assert spec.multimodal_projectors == [projector]
     filenames, _, split = generate_model_file_names_with_quantization_parts(
@@ -80,6 +82,15 @@ def test_qwen4_gguf_modelscope_files(quantization):
     assert filenames == [
         f"Qwen4-35B-A3B-{quantization}-{part:05d}-of-00003.gguf" for part in range(1, 4)
     ] + [projector]
+
+
+@pytest.mark.parametrize("fmt,quant", [("mlx", "oQ4e"), ("ggufv2", "Q4_K_M")])
+def test_mlx_and_gguf_match_default_hub(monkeypatch, fmt, quant):
+    # Without a hub choice, a worker outside mainland China uses Hugging Face.
+    monkeypatch.setenv("XINFERENCE_MODEL_SRC", "huggingface")
+    family = match_llm(MODEL, fmt, 35, quant)
+    assert family is not None
+    assert family.model_specs[0].model_hub == "huggingface"
 
 
 def test_llama_cpp_virtualenv_selects_gguf_and_checks_runtime(monkeypatch):

@@ -179,8 +179,8 @@ msgid "**Model ID:** mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
 msgstr "**Modell-ID:** mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:84
-msgid "**Model Hubs**:  `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__"
-msgstr "**Modell-Hubs**:  `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__"
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__"
+msgstr "**Modell-Hubs**:  `Hugging Face <https://huggingface.co/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__, `ModelScope <https://modelscope.cn/models/mlx-community/Qwen4-35B-A3B-oQ4e-mtp>`__"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:95
 msgid "Model Spec 4 (ggufv2, 35 Billion)"
@@ -203,8 +203,8 @@ msgid "**Model ID:** ggml-org/Qwen4-35B-A3B-GGUF"
 msgstr "**Modell-ID:** ggml-org/Qwen4-35B-A3B-GGUF"
 
 #: models/builtin/llm/qwen4-35b-a3b.rst:102
-msgid "**Model Hubs**:  `ModelScope <https://modelscope.cn/models/ggml-org/Qwen4-35B-A3B-GGUF>`__"
-msgstr "**Modell-Hubs**:  `ModelScope <https://modelscope.cn/models/ggml-org/Qwen4-35B-A3B-GGUF>`__"
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF>`__, `ModelScope <https://modelscope.cn/models/ggml-org/Qwen4-35B-A3B-GGUF>`__"
+msgstr "**Modell-Hubs**:  `Hugging Face <https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF>`__, `ModelScope <https://modelscope.cn/models/ggml-org/Qwen4-35B-A3B-GGUF>`__"
 
 #: ../../source/models/builtin/llm/qwen4-35b-a3b.rst:43
 msgid "Strata"

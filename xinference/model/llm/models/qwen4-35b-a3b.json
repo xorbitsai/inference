@@ -153,6 +153,12 @@
         "activated_size_in_billions": 3,
         "model_format": "mlx",
         "model_src": {
+          "huggingface": {
+            "model_id": "mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
+            "quantizations": [
+              "oQ4e"
+            ]
+          },
           "modelscope": {
             "model_id": "mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
             "quantizations": [
@@ -166,6 +172,36 @@
         "activated_size_in_billions": 3,
         "model_format": "ggufv2",
         "model_src": {
+          "huggingface": {
+            "model_id": "ggml-org/Qwen4-35B-A3B-GGUF",
+            "model_file_name_template": "Qwen4-35B-A3B-{quantization}.gguf",
+            "model_file_name_split_template": "Qwen4-35B-A3B-{quantization}-{part}.gguf",
+            "quantizations": [
+              "Q2_K",
+              "Q4_K_M",
+              "Q8_0"
+            ],
+            "quantization_parts": {
+              "Q2_K": [
+                "00001-of-00003",
+                "00002-of-00003",
+                "00003-of-00003"
+              ],
+              "Q4_K_M": [
+                "00001-of-00003",
+                "00002-of-00003",
+                "00003-of-00003"
+              ],
+              "Q8_0": [
+                "00001-of-00003",
+                "00002-of-00003",
+                "00003-of-00003"
+              ]
+            },
+            "multimodal_projectors": [
+              "mmproj-Qwen4-35B-A3B-Q8_0.gguf"
+            ]
+          },
           "modelscope": {
             "model_id": "ggml-org/Qwen4-35B-A3B-GGUF",
             "model_file_name_template": "Qwen4-35B-A3B-{quantization}.gguf",
