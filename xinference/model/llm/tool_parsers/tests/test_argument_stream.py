@@ -324,23 +324,44 @@ def test_deepseek_interleaved_text_and_calls_keep_order_and_terminal_fields(
     assert chunks[-1]["usage"] == (raw["usage"] if finish == "length" else None)
 
 
+@pytest.mark.parametrize("mode", ["sync", "async"])
 @pytest.mark.parametrize("continuous", [False, True])
-def test_coalesced_tool_call_preserves_initial_and_continuous_usage(continuous):
+@pytest.mark.parametrize("finish", [None, "length", "stop"])
+async def test_coalesced_tool_call_preserves_initial_and_continuous_usage(
+    mode, continuous, finish
+):
     model = ChatModelMixin()
     model.model_uid = "fixture"
     model.tool_parser = TOOL_PARSERS["deepseek-v4.1"]()
     raw = generate_completion_chunk(
-        "\n\n" + _V41_WRAPPED, None, "test", "fixture", 7, 8, 15
+        "text " + _V41_WRAPPED, finish, "test", "fixture", 7, 8, 15
     )
     raw["usage"]["prompt_tokens_details"] = {"cached_tokens": 5}
     ctx = with_continuous_usage({"_anthropic_request": not continuous}, continuous)
+
+    async def source():
+        yield raw
+
     token = chat_context_var.set(ctx)
     try:
-        text, call = model._to_tool_completion_chunks(iter([raw]), ctx, TOOLS)
+        if mode == "async":
+            text, call = [
+                c
+                async for c in model._async_to_tool_completion_chunks(
+                    source(), ctx, TOOLS
+                )
+            ]
+        else:
+            text, call = model._to_tool_completion_chunks(iter([raw]), ctx, TOOLS)
     finally:
         chat_context_var.reset(token)
     assert text["usage"] == raw["usage"]
-    assert call.get("usage") == (raw["usage"] if continuous else None)
+    assert call["choices"][0]["finish_reason"] == (
+        "tool_calls" if finish == "stop" else finish
+    )
+    assert call.get("usage") == (
+        raw["usage"] if continuous or finish == "length" else None
+    )
 
 
 @pytest.mark.parametrize(

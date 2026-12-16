@@ -370,8 +370,14 @@ class _UsageTracker:
 
 
 def _stamp_usage(
-    tracker: Optional[_UsageTracker], chunk: ChatCompletionChunk
+    tracker: Optional[_UsageTracker],
+    chunk: ChatCompletionChunk,
+    first_usage: Optional[CompletionUsage] = None,
 ) -> ChatCompletionChunk:
+    # Anthropic reads message_start from the first emitted delta. A parser
+    # can buffer the first update or split it even when it is also terminal.
+    if first_usage is not None and chunk.get("usage") is None:
+        chunk["usage"] = first_usage
     return chunk if tracker is None else tracker.stamp(chunk)
 
 
@@ -1716,8 +1722,7 @@ class ChatModelMixin:
             return [cast(ChatCompletionChunk, last)]
 
         # Only the final delta carries the engine's finish, stop and logprob
-        # fields. An initial prompt/cache usage snapshot belongs on the first
-        # delta for Anthropic message_start. Continuous usage is stamped later.
+        # fields. Initial Anthropic and continuous usage are stamped later.
         chunks = []
         for delta in preceding:
             choice = {
@@ -2015,6 +2020,7 @@ class ChatModelMixin:
             set_context()
             chunks = self.reasoning_parser.prepare_reasoning_content_sync(chunks)
         choice_chunk_idx = 0
+        first_usage = None
         for completion_chunk in chunks:
             set_context()
             if not completion_chunk.get("choices"):
@@ -2037,12 +2043,11 @@ class ChatModelMixin:
             )
             if choice_chunk_idx == 0 and ctx and ctx.get("_anthropic_request"):
                 first_usage = self._sanitize_usage(completion_chunk.get("usage"))
-                if first_usage is not None:
-                    chat_chunk["usage"] = first_usage
             choice_chunk_idx += 1
             reasoning_chunk, tool_chunk = self._split_reasoning_tool_chunk(chat_chunk)
             if reasoning_chunk is not None:
-                yield _stamp_usage(tracker, reasoning_chunk)
+                yield _stamp_usage(tracker, reasoning_chunk, first_usage)
+                first_usage = None
             if tool_chunk is None:
                 continue
             for processed_chunk in self._post_process_completion_chunks(
@@ -2053,7 +2058,8 @@ class ChatModelMixin:
                 tool_call_state=tool_call_state,
                 tools=tools,
             ):
-                yield _stamp_usage(tracker, processed_chunk)
+                yield _stamp_usage(tracker, processed_chunk, first_usage)
+                first_usage = None
 
     async def _async_to_tool_completion_chunks(
         self,
@@ -2066,6 +2072,7 @@ class ChatModelMixin:
                 chat_context_var.set(ctx)
 
         i = 0
+        first_usage = None
         previous_texts = [""]
         previous_tools_texts = [""]
         tool_call_state: Dict[str, Any] = {"seen": False}
@@ -2103,14 +2110,13 @@ class ChatModelMixin:
                 )
                 if i == 0 and ctx and ctx.get("_anthropic_request"):
                     first_usage = self._sanitize_usage(completion_chunk.get("usage"))
-                    if first_usage is not None:
-                        chat_chunk["usage"] = first_usage
                 i += 1
                 reasoning_chunk, tool_chunk = self._split_reasoning_tool_chunk(
                     chat_chunk
                 )
                 if reasoning_chunk is not None:
-                    yield _stamp_usage(tracker, reasoning_chunk)
+                    yield _stamp_usage(tracker, reasoning_chunk, first_usage)
+                    first_usage = None
                 if tool_chunk is None:
                     continue
                 for processed_chunk in self._post_process_completion_chunks(
@@ -2121,7 +2127,8 @@ class ChatModelMixin:
                     tool_call_state=tool_call_state,
                     tools=tools,
                 ):
-                    yield _stamp_usage(tracker, processed_chunk)
+                    yield _stamp_usage(tracker, processed_chunk, first_usage)
+                    first_usage = None
             logger.debug("Chat finished, output: %s", full_text)
         finally:
             # Keep request cleanup deterministic when the converted tool stream
