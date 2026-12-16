@@ -13,7 +13,16 @@
 # limitations under the License.
 
 # CI: linux
+import sys
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+import torch
+
+from ...scheduler.request import InferenceRequest
 from ..llm_family import BUILTIN_LLM_FAMILIES
+from ..transformers.multimodal.qwen2_vl import Qwen2VLChatModel
 from ..utils import ChatModelMixin
 
 HISTORY = [
@@ -61,3 +70,98 @@ def test_accepts_system_message_mid_conversation():
     )
     # The REST API must not reject these requests up front either.
     assert _family().to_description()["strict_system_first"] is False
+
+
+# The default template of the Nex-N2-Pro-fp8 checkpoint rejects a system message
+# anywhere but first.
+CHECKPOINT_TEMPLATE = (
+    "{% for m in messages %}"
+    "{% if m.role == 'system' and not loop.first %}"
+    "{{ raise_exception('System message must be at the beginning.') }}"
+    "{% endif %}"
+    "<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n"
+    "{% endfor %}"
+)
+
+REMINDER = HISTORY + [
+    {"role": "system", "content": "Reminder: answer in French."},
+    {"role": "user", "content": "And 3+3?"},
+]
+
+
+class _Inputs(dict):
+    def to(self, device):
+        return self
+
+
+class _Processor:
+    """Renders like a Transformers processor: its own template unless one is passed."""
+
+    def __init__(self):
+        self.texts = []
+
+    def apply_chat_template(
+        self, messages, tokenize=False, add_generation_prompt=True, **kwargs
+    ):
+        template = kwargs.get("chat_template") or CHECKPOINT_TEMPLATE
+        render = ChatModelMixin()._build_from_raw_template
+        if messages and isinstance(messages[0], list):
+            return [render(m, template) for m in messages]
+        return render(messages, template)
+
+    def __call__(self, text, **kwargs):
+        self.texts = text
+        rows = len(text)
+        return _Inputs(
+            input_ids=torch.ones(rows, 3, dtype=torch.long),
+            attention_mask=torch.ones(rows, 3, dtype=torch.long),
+        )
+
+
+def _adapter(model_name):
+    model = object.__new__(Qwen2VLChatModel)
+    model.model_family = next(
+        f for f in BUILTIN_LLM_FAMILIES if f.model_name == model_name
+    )
+    model.reasoning_parser = None
+    model._device = "cpu"
+    model._model = SimpleNamespace(device="cpu")
+    model._processor = _Processor()
+    model.build_prefill_position_ids = Mock(return_value=None)
+    return model
+
+
+def _run(model, path):
+    if path == "inputs":
+        model.build_inputs_from_messages(REMINDER, {})
+    elif path == "token_ids":
+        model.build_prompt_token_ids(
+            [REMINDER], [InferenceRequest(REMINDER, None, True, "chat", {})]
+        )
+    else:
+        req = InferenceRequest(REMINDER, None, True, "chat", {})
+        model.build_prefill_kwargs([REMINDER], [req])
+    return model._processor.texts
+
+
+@pytest.fixture(autouse=True)
+def _vision_utils(monkeypatch):
+    monkeypatch.setitem(
+        sys.modules,
+        "qwen_vl_utils",
+        SimpleNamespace(process_vision_info=lambda messages: (None, None)),
+    )
+
+
+@pytest.mark.parametrize("path", ["inputs", "token_ids", "prefill"])
+def test_transformers_adapter_renders_catalog_template(path):
+    texts = _run(_adapter("Nex-N2"), path)
+    assert "<|im_start|>system\nReminder: answer in French.<|im_end|>" in texts[0]
+
+
+@pytest.mark.parametrize("path", ["inputs", "token_ids", "prefill"])
+def test_transformers_adapter_keeps_processor_template_for_other_models(path):
+    from jinja2.exceptions import TemplateError
+
+    with pytest.raises(TemplateError, match="System message must be at the beginning"):
+        _run(_adapter("qwen3.5"), path)
