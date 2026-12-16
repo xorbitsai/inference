@@ -2176,33 +2176,56 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 return str(config["request_id"])
         return str(uuid.uuid1())
 
-    def _prepare_request_priority(self, args, kwargs, *, priority_hint=None):
+    @staticmethod
+    def _request_service_tier(kwargs) -> str:
+        from ..service_tier import SERVICE_TIER_FIELD, parse_service_tier
+
+        raw_params = kwargs.get("raw_params")
+        if not isinstance(raw_params, dict):
+            return parse_service_tier(None)
+        return parse_service_tier(raw_params.get(SERVICE_TIER_FIELD))
+
+    def _prepare_request_priority(
+        self, args, kwargs, *, priority_hint=None, service_tier=None
+    ):
         from ..model.llm.core import LLM
         from ..request_priority import (
             INTERACTIVE_CHAT_PRIORITY,
             is_interactive_priority_hint,
             validate_request_priority,
         )
+        from ..service_tier import TIER_ENGINE_PRIORITY, is_low_priority_tier
 
         if not isinstance(self._model, LLM):
             return args, kwargs
         config = args[0] if args else kwargs.get("generate_config")
+        low_tier = is_low_priority_tier(service_tier)
         priority = validate_request_priority((config or {}).get("priority", 0))
         use_shared_queue = (
             not self._model.supports_native_request_priority
             and self._model.supports_request_priority_fallback
         )
         use_hint = (
-            "priority" not in (config or {})
+            not low_tier
+            and "priority" not in (config or {})
             and is_interactive_priority_hint(priority_hint)
             and self._model.supports_chat_priority()
         )
-        if not use_shared_queue and not use_hint:
+        if low_tier:
+            # flex and batch pick their own engine priority and ignore the
+            # caller's. FCFS engines get none, which would be a 400.
+            priority = TIER_ENGINE_PRIORITY[service_tier]
+            send_priority = use_shared_queue or self._model.supports_chat_priority()
+            if not send_priority and "priority" not in (config or {}):
+                return args, kwargs
+        else:
+            send_priority = True
+        if not use_shared_queue and not use_hint and not low_tier:
             return args, kwargs
         config = dict(config or {})
         if use_hint:
             priority = INTERACTIVE_CHAT_PRIORITY
-        if use_shared_queue:
+        if use_shared_queue and send_priority:
             config.pop("priority", None)
             kwargs["_request_priority"] = priority
             kwargs["_request_priority_capacity"] = (
@@ -2211,8 +2234,10 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
             kwargs["_priority_request_id"] = str(
                 kwargs.get("request_id") or config.get("request_id") or uuid.uuid4().hex
             )
-        else:
+        elif send_priority:
             config["priority"] = priority
+        else:
+            config.pop("priority", None)
         if args:
             args = (config, *args[1:])
         else:
@@ -2225,7 +2250,9 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
     async def generate(self, prompt: str, *args, **kwargs):
         self._require_ready()
         self._validate_cache_salt(args, kwargs)
-        args, kwargs = self._prepare_request_priority(args, kwargs)
+        args, kwargs = self._prepare_request_priority(
+            args, kwargs, service_tier=self._request_service_tier(kwargs)
+        )
         start_time = time.time()
         # Directly delegate to model, let model decide how to handle (batching or not)
         kwargs.pop("raw_params", None)
@@ -2301,6 +2328,7 @@ class ModelActor(ModelGenerationMixin, xo.StatelessActor, CancelMixin):
                 if isinstance(raw_params, dict)
                 else None
             ),
+            service_tier=self._request_service_tier(kwargs),
         )
         start_time = time.time()
         response = None

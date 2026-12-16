@@ -125,6 +125,14 @@ from ..core.utils import CancelMixin, list_model_registrations_compat
 from ..request_priority import CHAT_PRIORITY_HINT, is_interactive_priority_hint
 from ..router.constants import TOKEN_ROUTER_BACKEND_AUTHORIZATION_HEADER
 from ..router.credentials import token_router_data_plane_token
+from ..service_tier import (
+    ERROR_CODE_HEADER,
+    INVALID_SERVICE_TIER_CODE,
+    SERVICE_TIER_FIELD,
+    InvalidServiceTierError,
+    echo_service_tier,
+    parse_service_tier,
+)
 from ..types import CreateChatCompletion, PeftModelConfig, max_tokens_field
 from .frontend_static import mount_frontend
 from .model_request_logging import (
@@ -317,6 +325,38 @@ async def _read_llm_request_body(request: Request) -> dict:
         )
     note_inference_request_identity(request, raw_body)
     return raw_body
+
+
+def _pop_service_tier(raw_body: dict) -> str:
+    """Remove ``service_tier`` from the body and return the validated tier.
+
+    The tier is not a sampling parameter: it must not reach the pydantic
+    schemas or the engine's generation config.
+    """
+    try:
+        return parse_service_tier(raw_body.pop(SERVICE_TIER_FIELD, None))
+    except InvalidServiceTierError as exc:
+        raise InferenceRequestRejected(
+            400,
+            f"{INVALID_SERVICE_TIER_CODE}: {exc}",
+            reason=INVALID_SERVICE_TIER_CODE,
+            headers={ERROR_CODE_HEADER: INVALID_SERVICE_TIER_CODE},
+        ) from exc
+
+
+def _echo_tier_response(response: Response, tier: str) -> Response:
+    """Echo ``service_tier`` in a non-streaming JSON response."""
+    body = response.body
+    if not isinstance(body, (bytes, str)):
+        return response
+    echoed = echo_service_tier(body, tier)
+    if echoed is body:
+        return response
+    return Response(
+        content=echoed,
+        status_code=response.status_code,
+        media_type=response.media_type,
+    )
 
 
 # Nullable in the OpenAI API but typed without ``None`` in our schema (or, for
@@ -3678,6 +3718,7 @@ class RESTfulAPI(CancelMixin):
 
     async def create_completion(self, request: Request) -> Response:
         raw_body = await _read_llm_request_body(request)
+        service_tier = _pop_service_tier(raw_body)
         body = _parse_llm_request(CreateCompletionRequest, raw_body)
         exclude = {
             "prompt",
@@ -3689,6 +3730,7 @@ class RESTfulAPI(CancelMixin):
             "user",
         }
         raw_kwargs = {k: v for k, v in raw_body.items() if k not in exclude}
+        raw_kwargs[SERVICE_TIER_FIELD] = service_tier
         kwargs = body.dict(exclude_unset=True, exclude=exclude)
         request_id = str(kwargs.get("request_id") or uuid.uuid4().hex)
 
@@ -3809,19 +3851,25 @@ class RESTfulAPI(CancelMixin):
         else:
             try:
                 if is_vllm_backend:
-                    return await _run_non_streaming_request(
-                        request,
-                        model,
-                        request_id,
-                        "generate",
-                        model.generate(body.prompt, kwargs, **model_call_kwargs),
+                    return _echo_tier_response(
+                        await _run_non_streaming_request(
+                            request,
+                            model,
+                            request_id,
+                            "generate",
+                            model.generate(body.prompt, kwargs, **model_call_kwargs),
+                        ),
+                        service_tier,
                     )
                 data = await model.generate(
                     body.prompt,
                     kwargs,
                     **model_call_kwargs,
                 )
-                return Response(data, media_type="application/json")
+                return Response(
+                    echo_service_tier(data, service_tier),
+                    media_type="application/json",
+                )
             except RequestIdConflictError as e:
                 raise InferenceRequestRejected(
                     409, e.client_message, reason="request_id_conflict"
@@ -4796,6 +4844,7 @@ class RESTfulAPI(CancelMixin):
                 mark_inference_rejection(request, "reasoning_controls")
                 return self._responses_error(400, str(exc), param="reasoning.effort")
         raw_kwargs = dict(kwargs)
+        raw_kwargs[SERVICE_TIER_FIELD] = req.service_tier
         preflight = await self._preflight_responses_forced_tools(
             request, model, model_uid, kwargs
         )
@@ -6720,6 +6769,7 @@ class RESTfulAPI(CancelMixin):
         routing_key = raw_body.pop("routing_key", None)
         cache_session = raw_body.pop("cache_session", None)
         priority_hint = raw_body.pop(CHAT_PRIORITY_HINT, None)
+        service_tier = _pop_service_tier(raw_body)
         body = _parse_llm_request(CreateChatCompletion, raw_body)
         raw_body = _normalize_token_router_chat_payload(raw_body)
         exclude = {
@@ -6734,6 +6784,7 @@ class RESTfulAPI(CancelMixin):
         }
 
         raw_kwargs = {k: v for k, v in raw_body.items() if k not in exclude}
+        raw_kwargs[SERVICE_TIER_FIELD] = service_tier
         kwargs = body.dict(exclude_unset=True, exclude=exclude)
         # pydantic validates the OpenAI ``Iterable[...]`` tools field lazily:
         # ``body.tools`` and the dumped value share one single-use iterator.
@@ -7382,15 +7433,21 @@ class RESTfulAPI(CancelMixin):
 
             try:
                 if is_vllm_backend:
-                    return await _run_non_streaming_request(
-                        request,
-                        model,
-                        request_id,
-                        "chat",
-                        run_chat(),
+                    return _echo_tier_response(
+                        await _run_non_streaming_request(
+                            request,
+                            model,
+                            request_id,
+                            "chat",
+                            run_chat(),
+                        ),
+                        service_tier,
                     )
                 data = await run_chat()
-                return Response(content=data, media_type="application/json")
+                return Response(
+                    content=echo_service_tier(data, service_tier),
+                    media_type="application/json",
+                )
             except RequestIdConflictError as e:
                 raise InferenceRequestRejected(
                     409, e.client_message, reason="request_id_conflict"

@@ -11,6 +11,13 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Dict, List, Optional, Set
 
+from ...service_tier import (
+    INVALID_SERVICE_TIER_CODE,
+    SERVICE_TIER_FIELD,
+    InvalidServiceTierError,
+    parse_service_tier,
+)
+
 _UNSUPPORTED_FIELDS = ("previous_response_id", "conversation", "prompt")
 _TEXT_PART_TYPES = {"input_text", "output_text", "text", "summary_text", "refusal"}
 _ECHO_FIELDS = (
@@ -52,6 +59,7 @@ class ResponsesRequest:
     namespaced: Dict[str, tuple[str, str]] = field(default_factory=dict)
     response_id: str = field(default_factory=lambda: f"resp_{uuid.uuid4().hex}")
     created_at: int = field(default_factory=lambda: int(time.time()))
+    service_tier: str = "default"
 
 
 def responses_error(
@@ -464,6 +472,13 @@ def parse_responses_request(raw: Any) -> ResponsesRequest:
             code="unsupported_parameter",
         )
 
+    try:
+        service_tier = parse_service_tier(raw.get(SERVICE_TIER_FIELD))
+    except InvalidServiceTierError as exc:
+        raise ResponsesProtocolError(
+            str(exc), param=SERVICE_TIER_FIELD, code=INVALID_SERVICE_TIER_CODE
+        ) from exc
+
     stream = raw.get("stream") is True
     tools, custom_tools, namespaced = _convert_tools(raw.get("tools"))
     body: Dict[str, Any] = {
@@ -510,6 +525,7 @@ def parse_responses_request(raw: Any) -> ResponsesRequest:
         custom_tools=custom_tools,
         echo=echo,
         namespaced=namespaced,
+        service_tier=service_tier,
     )
 
 
@@ -558,6 +574,7 @@ def _response_object(
         "parallel_tool_calls": echo.get("parallel_tool_calls", True),
         "previous_response_id": None,
         "reasoning": echo.get("reasoning") or {"effort": None, "summary": None},
+        "service_tier": req.service_tier,
         "store": False,
         "temperature": echo.get("temperature"),
         "text": echo.get("text") or {"format": {"type": "text"}},
