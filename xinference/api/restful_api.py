@@ -7107,7 +7107,7 @@ class RESTfulAPI(CancelMixin):
 
         # Reject misplaced ``system`` messages before entering the worker for
         # models whose chat template requires system-first ordering (Qwen3
-        # family: Ornith-1.0-35B / qwen3.5 / qwen3.6 / Nex-N2). Placed before
+        # family: Ornith-1.0-35B / qwen3.5 / qwen3.6). Placed before
         # the stream/non-stream split so BOTH paths return a clean 400 instead
         # of the worker raising mid-render (non-stream 500 / stream 200+SSE).
         if desc.get("strict_system_first"):

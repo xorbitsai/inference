@@ -1521,6 +1521,7 @@ def test_qwen2_vl_chunked_prompt_keeps_template_kwargs():
 
     model._processor = _RecordingProcessor()
     model.reasoning_parser = None
+    model.model_family = types.SimpleNamespace(model_name="qwen3.5", chat_template=None)
     reqs = [
         types.SimpleNamespace(
             generate_config={"chat_template_kwargs": {"enable_thinking": True}}
