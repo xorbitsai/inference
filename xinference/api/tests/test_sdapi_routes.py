@@ -332,3 +332,31 @@ async def test_actor_abort_reports_cancelled_task_when_model_returns_noop():
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["sdapi_txt2img", "sdapi_img2img"])
+@pytest.mark.parametrize("extra", ["[1]", "1", "not json", "[" * 100_000])
+async def test_sdapi_rejects_bad_kwargs_before_the_model(api, route, extra):
+    actor = SimpleNamespace(uid="sd", txt2img=AsyncMock(), img2img=AsyncMock())
+    api._get_supervisor_ref.return_value.get_model = AsyncMock(return_value=actor)
+    payload = {"model": "sd", "kwargs": extra}
+    if route == "sdapi_img2img":
+        payload["init_images"] = ["image"]
+    with pytest.raises(HTTPException) as exc:
+        await getattr(api, route)(request(payload))
+    assert exc.value.status_code == 400
+    actor.txt2img.assert_not_called()
+    actor.img2img.assert_not_called()
+    api._report_error_event.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_sdapi_merges_object_kwargs(api):
+    actor = SimpleNamespace(uid="sd", txt2img=AsyncMock(return_value='{"images": []}'))
+    api._get_supervisor_ref.return_value.get_model = AsyncMock(return_value=actor)
+    result = await api.sdapi_txt2img(
+        request({"model": "sd", "kwargs": json.dumps({"guidance_rescale": 0.5})})
+    )
+    assert result.status_code == 200
+    assert actor.txt2img.call_args.kwargs["guidance_rescale"] == 0.5

@@ -5647,6 +5647,7 @@ class RESTfulAPI(CancelMixin):
 
     async def sdapi_txt2img(self, request: Request) -> Response:
         body = await self._parse_sdapi_request(SDAPITxt2imgRequst, request)
+        extra_kwargs = _parse_kwargs(body.kwargs or None)
         model_uid = body.model or body.override_settings.get("sd_model_checkpoint")
         self._check_model_access(request, model_uid, "image")
         self._set_trace_model(model_uid)
@@ -5658,7 +5659,7 @@ class RESTfulAPI(CancelMixin):
 
         try:
             kwargs = body.dict(exclude_none=True)
-            kwargs.update(json.loads(body.kwargs) if body.kwargs else {})
+            kwargs.update(extra_kwargs)
             image_list = await model.txt2img(
                 **kwargs,
             )
@@ -5683,6 +5684,7 @@ class RESTfulAPI(CancelMixin):
 
     async def sdapi_img2img(self, request: Request) -> Response:
         body = await self._parse_sdapi_request(SDAPIImg2imgRequst, request)
+        extra_kwargs = _parse_kwargs(body.kwargs or None)
         model_uid = body.model or body.override_settings.get("sd_model_checkpoint")
         self._check_model_access(request, model_uid, "image")
         self._set_trace_model(model_uid)
@@ -5694,7 +5696,7 @@ class RESTfulAPI(CancelMixin):
 
         try:
             kwargs = body.dict(exclude_none=True)
-            kwargs.update(json.loads(body.kwargs) if body.kwargs else {})
+            kwargs.update(extra_kwargs)
             image_list = await model.img2img(
                 **kwargs,
             )
