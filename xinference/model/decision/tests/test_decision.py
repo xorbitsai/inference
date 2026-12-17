@@ -1309,3 +1309,71 @@ async def test_systemone_disconnect_aborts_and_keeps_fixed_replica_busy(
 
     assert response.status_code == 499
     assert json.loads(await actor.decide(next_request)) == {"answers": {}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_type", ["decision", "LLM"])
+async def test_systemone_routes_around_loading_replica_and_returns_503_when_draining(
+    model_type,
+):
+    import itertools
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from xinference.api import restful_api
+    from xinference.core.exceptions import ModelNotReadyError
+    from xinference.core.supervisor import ReplicaInfo, SupervisorActor
+    from xinference.core.utils import build_replica_model_uid
+
+    replica_1_uid = build_replica_model_uid(REQUEST["model"], 1)
+    ready_model = SimpleNamespace(
+        uid=replica_1_uid.encode(),
+        decide=AsyncMock(return_value=b'{"answers": {"route": {"choice": "billing"}}}'),
+        decision=AsyncMock(
+            return_value=b'{"answers": {"route": {"choice": "billing"}}}'
+        ),
+        abort_request=AsyncMock(return_value="NO_OP"),
+    )
+    worker_1 = SimpleNamespace(
+        get_model=AsyncMock(return_value=ready_model),
+        describe_model=AsyncMock(
+            return_value={"model_type": model_type, "model_name": REQUEST["model"]}
+        ),
+    )
+    supervisor = SupervisorActor()
+    info = ReplicaInfo(replica=2, scheduler=itertools.cycle([0, 1]))
+    info.active_replica_ids = [0, 1]
+    supervisor._model_uid_to_replica_info = {REQUEST["model"]: info}
+    supervisor._replica_model_uid_to_worker = {replica_1_uid: worker_1}
+    supervisor._replica_instances = {(REQUEST["model"], 0): 1, (REQUEST["model"], 1): 2}
+
+    assert (await supervisor.describe_model(REQUEST["model"]))[
+        "model_type"
+    ] == model_type
+
+    api = object.__new__(restful_api.RESTfulAPI)
+    api._set_trace_model = Mock()
+    api._set_trace_model_type = Mock()
+    api._check_model_access = Mock()
+    api._apply_cache_salt = Mock()
+    api._report_error_event = AsyncMock()
+    api._get_supervisor_ref = AsyncMock(return_value=supervisor)
+
+    app = FastAPI()
+    app.post("/v1/systemone")(api.create_systemone)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        reply = await client.post("/v1/systemone", json=REQUEST)
+        assert reply.status_code == 200
+        assert reply.json() == {"answers": {"route": {"choice": "billing"}}}
+        worker_1.get_model.assert_awaited()
+        worker_1.describe_model.assert_awaited_with(model_uid=replica_1_uid)
+
+        method = ready_model.decision if model_type == "LLM" else ready_model.decide
+        method.side_effect = ModelNotReadyError("Model replica is draining")
+        draining_reply = await client.post("/v1/systemone", json=REQUEST)
+        assert draining_reply.status_code == 503
+        assert draining_reply.headers["Retry-After"] == "30"

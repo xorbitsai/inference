@@ -9926,9 +9926,20 @@ class SupervisorActor(ModelReloadMixin, SupervisorHandoffMixin, xo.StatelessActo
             replica_model_uid = selected_replica_uid
         else:
             selected_replica_uid = None
-            # Use the first live replica to avoid consuming the scheduler.
-            replica_model_uid = build_replica_model_uid(
-                model_uid, replica_info.active_replica_ids[0]
+            # Use the first live replica to avoid consuming the scheduler. Skip
+            # replicas without a route yet (launching or relaunching), so one
+            # loading replica does not hide the others.
+            replica_uids = [
+                build_replica_model_uid(model_uid, replica_id)
+                for replica_id in replica_info.active_replica_ids
+            ]
+            replica_model_uid = next(
+                (
+                    uid
+                    for uid in replica_uids
+                    if uid in self._replica_model_uid_to_worker
+                ),
+                replica_uids[0],
             )
         worker_ref = self._replica_model_uid_to_worker.get(replica_model_uid, None)
         if worker_ref is None:
