@@ -1,5 +1,7 @@
+import ast
 import functools
 import hashlib
+import json
 import re
 import threading
 from collections import OrderedDict, deque
@@ -299,6 +301,30 @@ class ToolParser:
     ) -> None:
         """Forget the progress saved for the stream that ended with this text."""
         self._stream_progress().drop(current_text, keep=keep)
+
+    @staticmethod
+    def _decode_value(value: str) -> Any:
+        """
+        Decode an argument value that a format writes as raw text.
+
+        Chat templates that print values with Jinja's ``string`` filter, such
+        as Qwen3-Coder's and Seed-OSS's, write Python literals: ``True``,
+        ``None`` or ``{'a': False}``. Read those when the text is not JSON.
+        Other text stays as it is, including Python strings and any value
+        that JSON cannot hold unchanged, such as tuples or non-string keys.
+        """
+        try:
+            return json.loads(value)
+        except Exception:
+            pass
+        try:
+            decoded = ast.literal_eval(value)
+            if decoded is None or isinstance(decoded, (bool, dict, list)):
+                if json.loads(json.dumps(decoded)) == decoded:
+                    return decoded
+        except Exception:
+            pass
+        return value
 
     @staticmethod
     def _is_string_parameter(function_name: Optional[str], parameter_name: str) -> bool:

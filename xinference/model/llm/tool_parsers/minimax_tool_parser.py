@@ -1,4 +1,3 @@
-import json
 import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -50,10 +49,7 @@ class MiniMaxToolParser(ToolParser):
         value = value.strip()
         if not value:
             return value
-        try:
-            return json.loads(value)
-        except Exception:
-            return value
+        return self._decode_value(value)
 
     def _parse_invoke_calls(self, tool_block: str) -> List[Tuple[str, Dict[str, Any]]]:
         results = []

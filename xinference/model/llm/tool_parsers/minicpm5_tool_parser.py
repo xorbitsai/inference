@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import json
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -39,10 +38,7 @@ class MiniCPM5ToolParser(ToolParser):
             value = value[9:-3]
         if is_string:
             return value
-        try:
-            return json.loads(value)
-        except (TypeError, ValueError):
-            return value
+        return ToolParser._decode_value(value)
 
     @classmethod
     def _find_closing_tag(cls, text: str, tag: str, start: int) -> Optional[int]:

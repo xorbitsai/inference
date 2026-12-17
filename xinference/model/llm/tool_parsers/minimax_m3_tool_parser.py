@@ -1,4 +1,3 @@
-import json
 import logging
 import re
 import xml.etree.ElementTree as ET
@@ -70,10 +69,7 @@ class MiniMaxM3ToolParser(ToolParser):
         value = value.strip()
         if not value:
             return value
-        try:
-            return json.loads(value)
-        except Exception:
-            return value
+        return self._decode_value(value)
 
     def _parse_xml_element(self, element: ET.Element) -> Any:
         children = list(element)

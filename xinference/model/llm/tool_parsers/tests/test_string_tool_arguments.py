@@ -278,3 +278,66 @@ def test_inline_string_parameters_keep_whitespace(parser_name):
 
     chunks = model._to_tool_completion_chunks(_chunks(text), tools=tools)
     assert _streamed_arguments(chunks) == [expected]
+
+
+# Chat templates that print values with Jinja's string filter write Python
+# literals for values that are not strings.
+PYTHON_ARGS = [
+    ("enabled", "True"),
+    ("count", "None"),
+    ("options", "{'overwrite': False, 'mode': None}"),
+    ("tags", "['a', 'b']"),
+    ("point", "(1, 2)"),
+    ("pairs", "[(1, 2)]"),
+    ("nested", "[" * 30000),
+]
+
+PYTHON_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "save",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "enabled": {"type": "boolean"},
+                    "count": {"type": "integer"},
+                    "options": {"type": "object"},
+                    "tags": {"type": "array"},
+                    "point": {"type": "array"},
+                    "pairs": {"type": "array"},
+                    "nested": {"type": "array"},
+                },
+            },
+        },
+    }
+]
+
+PYTHON_DECODED = {
+    "enabled": True,
+    "count": None,
+    "options": {"overwrite": False, "mode": None},
+    "tags": ["a", "b"],
+    "point": "(1, 2)",
+    "pairs": "[(1, 2)]",
+    "nested": "[" * 30000,
+}
+
+
+@pytest.mark.parametrize("parser_name", PARSERS)
+def test_python_literals_are_decoded(parser_name):
+    parser_cls, render = PARSERS[parser_name]
+    model = _model(parser_cls)
+
+    result = model._post_process_completion(
+        None, "test-model", _completion(render(PYTHON_ARGS)), PYTHON_TOOLS
+    )
+    tool_calls = result["choices"][0]["message"]["tool_calls"]
+    assert [json.loads(call["function"]["arguments"]) for call in tool_calls] == [
+        PYTHON_DECODED
+    ]
+
+    chunks = model._to_tool_completion_chunks(
+        _chunks(render(PYTHON_ARGS)), tools=PYTHON_TOOLS
+    )
+    assert _streamed_arguments(chunks) == [PYTHON_DECODED]
