@@ -293,6 +293,7 @@ class ChunkedPrefillEngine:
             "max_batch_cache_bytes": self._config["max_batch_cache_bytes"],
             "kv_bytes_per_token": self.kv_bytes_per_token(),
             "uniform_prefill_chunks": self._traits.uniform_chunk_required,
+            "min_sliding_window": self._traits.min_sliding_window,
             "decode_cache": self._decode_cache_enabled,
             "prefix_cache": self._prefix_cache is not None,
             "lpm_scheduling": (
@@ -381,7 +382,9 @@ class ChunkedPrefillEngine:
             self._pad_token_id = _pad_token_id(self._tokenizer)
             probe_ids = self._probe_token_ids()
             template_cache = self._probe_cache(probe_ids)
-            traits = analyse_cache(template_cache)
+            traits = analyse_cache(
+                template_cache, self._model_obj.get_runtime_context_length()
+            )
             self._traits = traits
             self._pool = KVCachePool(
                 traits, block_size=self._config["kv_cache_block_size"]
