@@ -1322,6 +1322,12 @@ async def test_stream_sends_role_once_while_stop_prefix_is_held(
             "xyz",
             ("Hello world '! Bye", "length"),
         ),
+        # GPT-2 ids [15496, 995, 705, 85, 68] decode to "Hello world '", then
+        # "Hello world 'v" and then "Hello world've": the stop appears before
+        # the last character once the "e" lets cleanup remove the space.
+        (["Hello", " world", " '", "v", "e", " Bye"], "world'", ("Hello ", "stop")),
+        # The same with the stop further from the end.
+        (["Hello", " world", " '", "v", "e", " Bye"], "rld'", ("Hello wo", "stop")),
     ],
 )
 async def test_stream_holds_stop_prefix_through_space_cleanup(

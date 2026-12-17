@@ -178,14 +178,21 @@ def _find_stop_sequence(text: str, stop_strings: List[str]) -> Optional[str]:
 
 
 def _stop_prefix_start(text: str, stops: List[str]) -> int:
-    """Return where the longest end of ``text`` that may become a stop begins.
+    """Return where the end of ``text`` that may still become a stop begins.
 
     Spaces are ignored on both sides. Tokenization space cleanup only ever
-    removes spaces, and the next token can change which spaces near the end
-    it removes, so the other characters are the only part that is certain.
+    removes spaces, and the next token can change which spaces among the
+    last three characters it removes, so the other characters are the only
+    part that is certain. Two kinds of match are held: a stop whose start
+    runs to the end of the text, which later tokens may complete, and a
+    whole stop that ends among the last three characters, which may appear
+    once the next token lets cleanup remove a space in it (" 'v" becomes
+    "'ve" only when the "e" arrives).
     """
     stops = [stop.replace(" ", "") for stop in stops]
-    need = max(map(len, stops), default=0)
+    stops = [stop for stop in stops if stop]
+    # Up to two characters can follow a stop that ends in the last three.
+    need = max(map(len, stops), default=0) + 2
     # Positions of the last ``need`` characters that are not spaces.
     positions: List[int] = []
     index = len(text) - 1
@@ -197,6 +204,12 @@ def _stop_prefix_start(text: str, stops: List[str]) -> int:
     tail = "".join(text[index] for index in positions)
     start = len(text)
     for stop in stops:
+        match = tail.find(stop)
+        while match >= 0:
+            if positions[match + len(stop) - 1] >= len(text) - 3:
+                start = min(start, positions[match])
+                break
+            match = tail.find(stop, match + 1)
         for size in range(min(len(stop), len(tail)), 0, -1):
             if tail.endswith(stop[:size]):
                 start = min(start, positions[-size])
