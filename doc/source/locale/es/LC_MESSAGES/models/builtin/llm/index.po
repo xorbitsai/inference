@@ -849,3 +849,19 @@ msgstr ""
 "DeepSeek-V4.1-Flash-1214 es un modelo multimodal de mezcla de expertos con "
 "552 mil millones de parámetros. Acepta texto e imágenes y permite llamar a "
 "herramientas en paralelo y ajustar el esfuerzo de razonamiento."
+
+#: models/builtin/llm/index.rst:584
+msgid ":ref:`muse-spark-open <models_llm_muse-spark-open>`"
+msgstr ":ref:`muse-spark-open <models_llm_muse-spark-open>`"
+
+#: models/builtin/llm/index.rst:585
+msgid "chat, vision, reasoning, tools"
+msgstr "chat, visión, razonamiento, uso de herramientas"
+
+#: models/builtin/llm/index.rst:586
+msgid "1048576"
+msgstr "1048576"
+
+#: models/builtin/llm/index.rst:587
+msgid "Meta Muse Spark Open is a multimodal mixture-of-experts model with 816B total and 42B active parameters."
+msgstr "Meta Muse Spark Open es un modelo multimodal de mezcla de expertos con 816 mil millones de parámetros, de los cuales 42 mil millones están activos."

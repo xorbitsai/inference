@@ -59,6 +59,7 @@ from ..core import LLM, chat_context_var, get_model_speculative_tokens_default
 from ..llm_family import MINICPM5_MOE_ARCHITECTURE
 from ..media import materialize_messages_media, media_workspace
 from ..qwen4 import QWEN4_MOE_ARCHITECTURE, qwen4_chat_context, qwen4_prompt_ids
+from ..reasoning_parser import ReasoningParser
 from ..tool_controls import (
     convert_forced_completion,
     is_forced_tool_choice,
@@ -209,6 +210,7 @@ SGLANG_SUPPORTED_VISION_MODEL_LIST = [
     "MiniCPMV4_6ForConditionalGeneration",
     "MiniCPMV4_7ForConditionalGeneration",
     "MllamaForConditionalGeneration",
+    "MuseSparkForConditionalGeneration",
     "Qwen3_5ForConditionalGeneration",
     "Qwen3_5MoeForConditionalGeneration",
     "MiniMaxM3SparseForConditionalGeneration",
@@ -616,6 +618,8 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         return dict(host=handoff.config["host"], port=handoff.config["port"])
 
     def _get_launch_timeout(self) -> float:
+        if self.model_family.has_architecture("MuseSparkForConditionalGeneration"):
+            return 3600.0
         if self.model_family.has_architecture("BailingMoeV3ForCausalLM"):
             return LING3_FLASH_SGLANG_LAUNCH_TIMEOUT
         if self.model_family.has_architecture("DeepseekV41ForCausalLM"):
@@ -1546,6 +1550,8 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
             messages, config
         )
         parser = None if plain_json else self.reasoning_parser
+        if parser is not None:
+            parser = parser.for_request(tools)
         context = {**context, "_anthropic_request": anthropic}
         completion = await self.async_generate(
             prompt,
@@ -2071,6 +2077,13 @@ class SGLANGChatModel(SGLANGModel):
 
 
 class SGLANGVisionModel(SGLANGModel):
+    def load(self):
+        if self.model_family.has_architecture("MuseSparkForConditionalGeneration"):
+            installed = _get_sglang_version()
+            if installed is None or installed < Version("0.5.23"):
+                raise ValueError("Muse-Spark-Open requires SGLang >= 0.5.23")
+        return super().load()
+
     replica_autoscaling = "native"
     _deepseek_recipe: Any = None
 
@@ -2206,8 +2219,16 @@ class SGLANGVisionModel(SGLANGModel):
                     False,
                     f"Qwen3.8-Flash-Next requires SGLang >= 0.5.22; found {installed or 'not installed'}",
                 )
+        if (
+            llm_family.has_architecture("MuseSparkForConditionalGeneration")
+            and not _virtual_env_allows_missing_sglang()
+        ):
+            installed = _get_sglang_version()
+            if installed is None or installed < Version("0.5.23"):
+                return False, "Muse-Spark-Open requires SGLang >= 0.5.23"
         supported_formats = ["pytorch", "gptq", "awq", "fp8", "bnb"]
         if llm_family.has_architecture(
+            "MuseSparkForConditionalGeneration",
             "Qwen3_5ForConditionalGeneration",
             "Qwen3_5MoeForConditionalGeneration",
             "Qwen4ExpForConditionalGeneration",
@@ -2292,7 +2313,7 @@ class SGLANGVisionModel(SGLANGModel):
             chat_template_kwargs = qwen4_chat_context(
                 self._get_chat_template_kwargs_from_generate_config(generate_config)
                 or {},
-                self.reasoning_parser.enable_thinking,
+                cast(ReasoningParser, self.reasoning_parser).enable_thinking,
             )
             prompt = await asyncio.to_thread(
                 qwen4_prompt_ids,

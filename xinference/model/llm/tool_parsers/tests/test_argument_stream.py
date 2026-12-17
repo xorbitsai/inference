@@ -82,6 +82,13 @@ CALLS = {
         "7<|close|>argument<|sep|><|close|>call<|sep|><|close|>tools<|sep|>",
         CODE,
     ),
+    "muse": (
+        "<|start|>assistant to=write<|message|><atem:function_calls>"
+        '<atem:invoke name="write"><atem:parameter name="code">',
+        '</atem:parameter><atem:parameter name="line">7</atem:parameter>'
+        "</atem:invoke></atem:function_calls>",
+        CODE,
+    ),
     "minicpm5": (
         '<function name="write"><param name="code">',
         '</param><param name="line">7</param></function>',
@@ -148,7 +155,7 @@ def test_streams_tool_calls(parser_name, size):
 
     step(opening + value)
     before_close = "".join(call["function"]["arguments"] for call in calls)
-    if parser_name in ("llama3", "minimax_m3"):
+    if parser_name in ("llama3", "minimax_m3", "muse"):
         assert not before_close
     else:
         assert "404" in before_close
@@ -178,7 +185,7 @@ def test_truncation_does_not_close_arguments(parser_name, finish_reason):
     model.tool_parser = TOOL_PARSERS[parser_name]()
     history, state = [""], {}
     partial = deltas(feed(model, opening + value, history, state))
-    assert bool(partial) == (parser_name not in ("llama3", "minimax_m3"))
+    assert bool(partial) == (parser_name not in ("llama3", "minimax_m3", "muse"))
     chunk = feed(model, "", history, state, finish_reason)
     assert not deltas(chunk)
     assert chunk["choices"][0]["finish_reason"] == (

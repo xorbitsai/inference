@@ -1,0 +1,96 @@
+# ko translations for the Xinference model catalog.
+# Copyright (C) 2026 Xinference Holdings Pte. Ltd
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-16 15:43+0800\n"
+"PO-Revision-Date: 2026-12-16 15:43+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: ko\n"
+"Language: ko\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+#: models/builtin/llm/muse-spark-open.rst:4
+msgid "Muse-Spark-Open"
+msgstr "Muse-Spark-Open"
+
+#: models/builtin/llm/muse-spark-open.rst:7
+msgid "**Context Length:** 1048576"
+msgstr "**컨텍스트 길이:** 1048576"
+
+#: models/builtin/llm/muse-spark-open.rst:8
+msgid "**Model Name:** Muse-Spark-Open"
+msgstr "**모델 이름:** Muse-Spark-Open"
+
+#: models/builtin/llm/muse-spark-open.rst:9
+msgid "**Languages:** en"
+msgstr "**언어:** en"
+
+#: models/builtin/llm/muse-spark-open.rst:10
+msgid "**Abilities:** chat, vision, reasoning, tools"
+msgstr "**기능:** 채팅, 시각, 추론, 도구 호출"
+
+#: models/builtin/llm/muse-spark-open.rst:11
+msgid "**Description:** Meta Muse Spark Open is a multimodal mixture-of-experts model with 816B total and 42B active parameters."
+msgstr "**설명:** Meta Muse Spark Open은 전체 매개변수 8,160억 개 중 420억 개를 활성화하는 멀티모달 전문가 혼합 모델입니다."
+
+#: models/builtin/llm/muse-spark-open.rst:14
+msgid "Specifications"
+msgstr "사양"
+
+#: models/builtin/llm/muse-spark-open.rst:18
+msgid "Model Spec 1 (pytorch, 816 Billion)"
+msgstr "Model Spec 1 (pytorch, 816 Billion)"
+
+#: models/builtin/llm/muse-spark-open.rst:21
+msgid "**Model Format:** pytorch"
+msgstr "**모델 형식:** pytorch"
+
+#: models/builtin/llm/muse-spark-open.rst:22
+msgid "**Model Size (in billions):** 816"
+msgstr "**모델 크기(10억 매개변수 단위):** 816"
+
+#: models/builtin/llm/muse-spark-open.rst:23
+msgid "**Quantizations:** none"
+msgstr "**양자화 방식:** none"
+
+#: models/builtin/llm/muse-spark-open.rst:24
+msgid "**Engines**: vLLM, SGLang"
+msgstr "**추론 엔진**: vLLM, SGLang"
+
+#: models/builtin/llm/muse-spark-open.rst:25
+msgid "**Model ID:** meta-models/Muse-Spark-Open-816B-A42B"
+msgstr "**모델 ID:** meta-models/Muse-Spark-Open-816B-A42B"
+
+#: models/builtin/llm/muse-spark-open.rst:26
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B>`__, `ModelScope <https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B>`__"
+msgstr "**모델 저장소**:  `Hugging Face <https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B>`__, `ModelScope <https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B>`__"
+
+#: models/builtin/llm/muse-spark-open.rst:28
+msgid "Execute the following command to launch the model, remember to replace ``${quantization}`` with your chosen quantization method from the options listed above::"
+msgstr "다음 명령으로 모델을 실행하세요. ``${quantization}`` 을 위에 나열된 양자화 방식 중 하나로 바꾸세요:"
+
+#: models/builtin/llm/muse-spark-open.rst:34
+msgid "Model Spec 2 (fp4, 816 Billion)"
+msgstr "Model Spec 2 (fp4, 816 Billion)"
+
+#: models/builtin/llm/muse-spark-open.rst:37
+msgid "**Model Format:** fp4"
+msgstr "**모델 형식:** fp4"
+
+#: models/builtin/llm/muse-spark-open.rst:39
+msgid "**Quantizations:** FP4"
+msgstr "**양자화 방식:** FP4"
+
+#: models/builtin/llm/muse-spark-open.rst:41
+msgid "**Model ID:** meta-models/Muse-Spark-Open-816B-A42B-NVFP4"
+msgstr "**모델 ID:** meta-models/Muse-Spark-Open-816B-A42B-NVFP4"
+
+#: models/builtin/llm/muse-spark-open.rst:42
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B-NVFP4>`__, `ModelScope <https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B-NVFP4>`__"
+msgstr "**모델 저장소**:  `Hugging Face <https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B-NVFP4>`__, `ModelScope <https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B-NVFP4>`__"

@@ -94,6 +94,7 @@ from ..llm_family import (
 from ..media import materialize_messages_media, media_workspace, validate_messages_media
 from ..qwen4 import QWEN4_MOE_ARCHITECTURE, qwen4_chat_context, qwen4_prompt_ids
 from ..reasoning_controls import active_guided_constraints, has_reasoning_controls
+from ..reasoning_parser import ReasoningParser
 from ..tool_controls import (
     convert_forced_completion,
     is_deepseek_v41_forced_tool_choice,
@@ -3371,7 +3372,15 @@ class VLLMModel(WeightCachedModel, LLM):
             elif not enable_thinking and self.reasoning_parser:
                 enable_thinking = self.reasoning_parser.is_enable_thinking()
 
-        if (enable_thinking or tools) and generate_config:
+        # Muse needs recipient delimiters even when only reasoning_effort is set.
+        if (
+            getattr(getattr(self, "model_family", None), "model_name", None)
+            == "Muse-Spark-Open"
+        ):
+            if generate_config is None:
+                generate_config = {}
+            generate_config["skip_special_tokens"] = False
+        elif (enable_thinking or tools) and generate_config:
             generate_config["skip_special_tokens"] = False
         if (
             _is_gpt_oss_model(getattr(self, "model_family", None))
@@ -4461,6 +4470,9 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                 )
 
     def load(self):
+        if self.model_family.has_architecture("MuseSparkForConditionalGeneration"):
+            if VLLM_VERSION is None or VLLM_VERSION < version.parse("0.33.0"):
+                raise ValueError("Muse-Spark-Open requires vLLM >= 0.33.0")
         if self.model_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
             # The worker constructs the model before installing its runtime.
             # Check the installed registry in the model subprocess.
@@ -4528,6 +4540,10 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                     return False, error
             _append_unique(supported_architectures, QWEN4_MOE_ARCHITECTURE)
         effective_version = _get_effective_vllm_version_for_family(llm_family)
+        if llm_family.has_architecture("MuseSparkForConditionalGeneration"):
+            if effective_version < version.parse("0.33.0"):
+                return False, "Muse-Spark-Open requires vLLM >= 0.33.0"
+            _append_unique(supported_architectures, "MuseSparkForConditionalGeneration")
         if llm_family.has_architecture("Qwen4ExpForConditionalGeneration"):
             if effective_version < version.parse("0.30.0.dev0"):
                 return (
@@ -4892,7 +4908,7 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                             generate_config
                         )
                         or {},
-                        self.reasoning_parser.enable_thinking,
+                        cast(ReasoningParser, self.reasoning_parser).enable_thinking,
                     )
                     generate_config["chat_template_kwargs"] = chat_template_kwargs
                     chat_template = None
@@ -5074,6 +5090,8 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
         if anthropic:
             generate_config["_anthropic_request"] = True
         parser = self.reasoning_parser
+        if parser is not None:
+            parser = parser.for_request(tools)
         chat_template_kwargs = {
             **(chat_template_kwargs or {}),
             "_anthropic_request": anthropic,

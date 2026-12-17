@@ -1265,6 +1265,8 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
                 False,
                 "Qwen3.8-Flash-Next requires a dedicated multimodal Transformers adapter; use vLLM",
             )
+        if llm_family.has_architecture("MuseSparkForConditionalGeneration"):
+            return False, "Use vLLM or SGLang for Muse-Spark-Open"
         if llm_family.has_architecture("KimiK3ForConditionalGeneration"):
             return (
                 False,

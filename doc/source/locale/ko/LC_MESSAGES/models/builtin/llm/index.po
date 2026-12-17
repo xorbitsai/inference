@@ -837,3 +837,19 @@ msgid ""
 msgstr ""
 "DeepSeek-V4.1-Flash-1214는 매개변수가 5,520억 개인 멀티모달 전문가 혼합(MoE) 모델입니다. 텍스트와 이미지를 "
 "입력받으며 병렬 도구 호출과 추론 강도 조절을 지원합니다."
+
+#: models/builtin/llm/index.rst:584
+msgid ":ref:`muse-spark-open <models_llm_muse-spark-open>`"
+msgstr ":ref:`muse-spark-open <models_llm_muse-spark-open>`"
+
+#: models/builtin/llm/index.rst:585
+msgid "chat, vision, reasoning, tools"
+msgstr "채팅, 시각, 추론, 도구 호출"
+
+#: models/builtin/llm/index.rst:586
+msgid "1048576"
+msgstr "1048576"
+
+#: models/builtin/llm/index.rst:587
+msgid "Meta Muse Spark Open is a multimodal mixture-of-experts model with 816B total and 42B active parameters."
+msgstr "Meta Muse Spark Open은 전체 매개변수 8,160억 개 중 420억 개를 활성화하는 멀티모달 전문가 혼합 모델입니다."

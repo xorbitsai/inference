@@ -1,0 +1,96 @@
+# ja_JP translations for the Xinference model catalog.
+# Copyright (C) 2026 Xinference Holdings Pte. Ltd
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-16 15:43+0800\n"
+"PO-Revision-Date: 2026-12-16 15:43+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: ja_JP\n"
+"Language: ja_JP\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+#: models/builtin/llm/muse-spark-open.rst:4
+msgid "Muse-Spark-Open"
+msgstr "Muse-Spark-Open"
+
+#: models/builtin/llm/muse-spark-open.rst:7
+msgid "**Context Length:** 1048576"
+msgstr "**コンテキスト長:** 1048576"
+
+#: models/builtin/llm/muse-spark-open.rst:8
+msgid "**Model Name:** Muse-Spark-Open"
+msgstr "**モデル名:** Muse-Spark-Open"
+
+#: models/builtin/llm/muse-spark-open.rst:9
+msgid "**Languages:** en"
+msgstr "**言語:** en"
+
+#: models/builtin/llm/muse-spark-open.rst:10
+msgid "**Abilities:** chat, vision, reasoning, tools"
+msgstr "**機能:** チャット、視覚、推論、ツール呼び出し"
+
+#: models/builtin/llm/muse-spark-open.rst:11
+msgid "**Description:** Meta Muse Spark Open is a multimodal mixture-of-experts model with 816B total and 42B active parameters."
+msgstr "**説明:** Meta Muse Spark Open は総パラメータ数8160億、アクティブパラメータ数420億のマルチモーダルMoEモデルです。"
+
+#: models/builtin/llm/muse-spark-open.rst:14
+msgid "Specifications"
+msgstr "仕様"
+
+#: models/builtin/llm/muse-spark-open.rst:18
+msgid "Model Spec 1 (pytorch, 816 Billion)"
+msgstr "Model Spec 1 (pytorch, 816 Billion)"
+
+#: models/builtin/llm/muse-spark-open.rst:21
+msgid "**Model Format:** pytorch"
+msgstr "**モデル形式:** pytorch"
+
+#: models/builtin/llm/muse-spark-open.rst:22
+msgid "**Model Size (in billions):** 816"
+msgstr "**モデルサイズ（10億パラメータ単位）:** 816"
+
+#: models/builtin/llm/muse-spark-open.rst:23
+msgid "**Quantizations:** none"
+msgstr "**量子化方式:** none"
+
+#: models/builtin/llm/muse-spark-open.rst:24
+msgid "**Engines**: vLLM, SGLang"
+msgstr "**推論エンジン**: vLLM, SGLang"
+
+#: models/builtin/llm/muse-spark-open.rst:25
+msgid "**Model ID:** meta-models/Muse-Spark-Open-816B-A42B"
+msgstr "**モデル ID:** meta-models/Muse-Spark-Open-816B-A42B"
+
+#: models/builtin/llm/muse-spark-open.rst:26
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B>`__, `ModelScope <https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B>`__"
+msgstr "**モデルの配布元**:  `Hugging Face <https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B>`__, `ModelScope <https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B>`__"
+
+#: models/builtin/llm/muse-spark-open.rst:28
+msgid "Execute the following command to launch the model, remember to replace ``${quantization}`` with your chosen quantization method from the options listed above::"
+msgstr "以下のコマンドでモデルを起動します。``${quantization}`` を上記の量子化方式のいずれかに置き換えてください："
+
+#: models/builtin/llm/muse-spark-open.rst:34
+msgid "Model Spec 2 (fp4, 816 Billion)"
+msgstr "Model Spec 2 (fp4, 816 Billion)"
+
+#: models/builtin/llm/muse-spark-open.rst:37
+msgid "**Model Format:** fp4"
+msgstr "**モデル形式:** fp4"
+
+#: models/builtin/llm/muse-spark-open.rst:39
+msgid "**Quantizations:** FP4"
+msgstr "**量子化方式:** FP4"
+
+#: models/builtin/llm/muse-spark-open.rst:41
+msgid "**Model ID:** meta-models/Muse-Spark-Open-816B-A42B-NVFP4"
+msgstr "**モデル ID:** meta-models/Muse-Spark-Open-816B-A42B-NVFP4"
+
+#: models/builtin/llm/muse-spark-open.rst:42
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B-NVFP4>`__, `ModelScope <https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B-NVFP4>`__"
+msgstr "**モデルの配布元**:  `Hugging Face <https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B-NVFP4>`__, `ModelScope <https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B-NVFP4>`__"

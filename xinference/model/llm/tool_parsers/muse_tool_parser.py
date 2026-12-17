@@ -1,0 +1,149 @@
+import html
+import json
+import re
+from typing import Any, Dict, List, Optional, Tuple, Union
+
+from . import register_tool_parser
+from .abstract_tool_parser import ToolParser, request_tools_var
+
+_TextEvent = Tuple[str, None, None]
+_ToolEvent = Tuple[None, str, Dict[str, Any]]
+_StreamToolEvent = Tuple[None, str, Dict[str, Any], int]
+
+_START = "<|start|>assistant"
+_EOM = "<|eom|>"
+_HEADER = re.compile(
+    r"(?:^(?:<\|start\|>assistant)?|(?<=<\|eom\|>)\s*<\|start\|>assistant)"
+    r"\s*to=([^<\s]+)<\|message\|>"
+)
+_BOUNDARIES = (_EOM, "<|eot|>", "<|end_of_text|>")
+_BOUNDARY = re.compile("|".join(map(re.escape, _BOUNDARIES)))
+
+
+def muse_messages(text: str, streaming: bool = False):
+    """Only release a channel after its complete recipient is known."""
+    for match in _HEADER.finditer(text):
+        end = _BOUNDARY.search(text, match.end())
+        body = text[match.end() : end.start() if end else None]
+        if streaming and end is None:
+            pending = ToolParser._partial_marker_length(body, _BOUNDARIES)
+            if pending:
+                body = body[:-pending]
+        yield match[1], body
+
+
+_INVOKE = re.compile(r'<atem:invoke name="([^"]+)">(.*?)</atem:invoke>', re.S)
+_PARAMETER = re.compile(r'<atem:parameter name="([^"]+)">(.*?)</atem:parameter>', re.S)
+
+
+@register_tool_parser("muse")
+class MuseToolParser(ToolParser):
+    # A truncated ATEM block is not user-facing text, even without a complete call.
+    filters_plain_text = True
+
+    def _parse_parameters(self, name: str, body: str) -> Optional[Dict[str, Any]]:
+        # Consume the entire argument list. A partial match must not turn a
+        # malformed invocation into an apparently valid no-argument call.
+        args: Dict[str, Any] = {}
+        offset = 0
+        for param in _PARAMETER.finditer(body):
+            key, value = html.unescape(param[1]), param[2]
+            if (
+                body[offset : param.start()].strip()
+                or not key.strip()
+                or key in args
+                or re.search(r"<atem:parameter(?:\s|>)", value)
+            ):
+                return None
+            offset = param.end()
+            if not self._is_string_parameter(name, key):
+                try:
+                    value = json.loads(value)
+                except ValueError:
+                    pass
+            args[key] = value
+        if body[offset:].strip():
+            return None
+        # json.loads accepts NaN and can overflow a finite exponent to infinity.
+        try:
+            json.dumps(args, allow_nan=False)
+        except ValueError:
+            return None
+        tools = request_tools_var.get()
+        for tool in tools or ():
+            function = tool.get("function", tool) if isinstance(tool, dict) else None
+            if not isinstance(function, dict) or function.get("name") != name:
+                continue
+            schema = function.get("parameters")
+            if isinstance(schema, dict):
+                required = schema.get("required")
+                if isinstance(required, list) and any(
+                    not isinstance(key, str) or key not in args for key in required
+                ):
+                    return None
+            return args
+        # Standalone parsing has no request schema. An explicit list is authoritative.
+        return args if tools is None else None
+
+    def _events(self, model_output: str, streaming: bool = False):
+        events: List[Union[_TextEvent, _ToolEvent]] = []
+        # Only the first channel can start without an explicit end marker.
+        if not model_output.startswith(_START):
+            prefix, end, rest = model_output.partition(_EOM)
+            if streaming and not end:
+                if _START.startswith(prefix):
+                    return events
+                pending = self._partial_marker_length(prefix, (_EOM,))
+                if pending:
+                    prefix = prefix[:-pending]
+            if prefix:
+                events.append((prefix, None, None))
+            if not end:
+                return events
+            model_output = rest
+        for name, body in muse_messages(model_output, streaming):
+            if name in {"user", "commentary"} and body:
+                events.append((body, None, None))
+            if name in {"user", "commentary", "self"}:
+                continue
+            for invocation in _INVOKE.finditer(body):
+                if html.unescape(invocation[1]) != name:
+                    continue
+                args = self._parse_parameters(name, invocation[2])
+                if args is not None:
+                    events.append((None, name, args))
+        return events
+
+    def extract_tool_calls(self, model_output: str):
+        return self._events(model_output) or [("", None, None)]
+
+    def flush_streaming_content(self, text: str) -> Optional[str]:
+        if text and _START.startswith(text) and text != _START:
+            return text
+        pending = self._partial_marker_length(text, _BOUNDARIES)
+        if not pending:
+            return None
+        last = text.rsplit(_EOM, 1)[-1]
+        if _EOM not in text and not last.startswith(_START):
+            return text[-pending:] if _EOM.startswith(text[-pending:]) else None
+        header = _HEADER.match(last)
+        if header and header[1] in {"user", "commentary"}:
+            return text[-pending:]
+        return None
+
+    def extract_tool_calls_streaming(
+        self, previous_text: List[str], current_text: str, delta_text: str
+    ):
+        previous = self._events(previous_text[-1], True) if previous_text else []
+        events: List[Union[_TextEvent, _StreamToolEvent]] = []
+        call_index = 0
+        for i, (content, name, args) in enumerate(self._events(current_text, True)):
+            if name:
+                if i >= len(previous):
+                    events.append((None, name, args, call_index))
+                call_index += 1
+            else:
+                offset = len(previous[i][0]) if i < len(previous) else 0
+                if content[offset:]:
+                    events.append((content[offset:], None, None))
+        return events[0] if len(events) == 1 else events or None

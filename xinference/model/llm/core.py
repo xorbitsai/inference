@@ -36,6 +36,7 @@ from .reasoning_controls import (
 )
 from .reasoning_parser import (
     KimiK3ReasoningParser,
+    MuseReasoningParser,
     ReasoningParser,
     SeedOssReasoningParser,
 )
@@ -104,7 +105,7 @@ class LLM(abc.ABC):
         self.model_spec = model_family.model_specs[0]
         self.quantization = model_family.model_specs[0].quantization
         self.model_path = model_path
-        self.reasoning_parser = None
+        self.reasoning_parser: Optional[ReasoningParser] = None
         self.tool_parser = None
         if args:
             raise ValueError(f"Unrecognized positional arguments: {args}")
@@ -527,10 +528,11 @@ class LLM(abc.ABC):
                 "enable_thinking cannot be disabled for non hybrid model, will be ignored"
             )
         abilities = self.model_family.model_ability or []
+        if self.model_family.model_name == "Muse-Spark-Open":
+            self.reasoning_parser = MuseReasoningParser(reasoning_content)
+            return
         if self.model_family.model_name == "Kimi-K3":
-            self.reasoning_parser = KimiK3ReasoningParser(  # type: ignore
-                reasoning_content
-            )
+            self.reasoning_parser = KimiK3ReasoningParser(reasoning_content)
             return
         # Seed-OSS writes its own start tag, and thinking_budget=0 closes reasoning
         # in the prompt, so a missing tag means there is no reasoning.
@@ -538,7 +540,7 @@ class LLM(abc.ABC):
         auto_insert_start_tag = "hybrid" not in abilities and not seed_oss
         # Initialize reasoning parser if model has reasoning ability
         parser_class = SeedOssReasoningParser if seed_oss else ReasoningParser
-        self.reasoning_parser = parser_class(  # type: ignore
+        self.reasoning_parser = parser_class(
             reasoning_content,
             self.model_family.reasoning_start_tag,  # type: ignore
             self.model_family.reasoning_end_tag,  # type: ignore
