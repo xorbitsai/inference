@@ -524,11 +524,14 @@ def set_vllm_scheduler_gauges(labels: Dict[str, str], values: Dict[str, Any]) ->
             collector.set(labels, value)
 
 
-def clear_vllm_scheduler_gauges(
-    model_uid: str, replica_index: int, worker_address: str
+def _drop_replica_series(
+    collectors: Iterable[Gauge],
+    model_uid: str,
+    replica_index: int,
+    worker_address: str,
 ) -> None:
     replica_label = str(replica_index)
-    for collector in _VLLM_SCHEDULER_GAUGES.values():
+    for collector in collectors:
         for labels, _ in collector.get_all():
             if (
                 labels.get("model_uid") == model_uid
@@ -536,6 +539,26 @@ def clear_vllm_scheduler_gauges(
                 and labels.get("worker_address") == worker_address
             ):
                 _drop_series(collector, labels)
+
+
+def clear_vllm_scheduler_gauges(
+    model_uid: str, replica_index: int, worker_address: str
+) -> None:
+    _drop_replica_series(
+        _VLLM_SCHEDULER_GAUGES.values(), model_uid, replica_index, worker_address
+    )
+
+
+def clear_replica_request_gauges(
+    model_uid: str, replica_index: int, worker_address: str
+) -> None:
+    """Drop the request gauges of a replica that has left this worker."""
+    _drop_replica_series(
+        (model_serve_count, model_request_limit_gauge),
+        model_uid,
+        replica_index,
+        worker_address,
+    )
 
 
 def _sync_gauge_series(
