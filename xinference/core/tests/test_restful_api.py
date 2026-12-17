@@ -2026,17 +2026,16 @@ async def test_chat_completion_preflight_with_required_tool_choice(monkeypatch):
     "choice", ["required", {"type": "function", "function": {"name": "time"}}]
 )
 @pytest.mark.parametrize(
-    "thinking, arguments, valid",
+    "arguments, valid",
     [
-        pytest.param(True, None, False, id="thinking-enabled"),
-        pytest.param(False, {"city": "Paris", "units": "C"}, True, id="reordered"),
-        pytest.param(False, {}, False, id="missing-required"),
-        pytest.param(False, {"city": 7}, False, id="wrong-type"),
-        pytest.param(False, {"city": "Paris", "extra": True}, False, id="extra"),
+        pytest.param({"city": "Paris", "units": "C"}, True, id="reordered"),
+        pytest.param({}, False, id="missing-required"),
+        pytest.param({"city": 7}, False, id="wrong-type"),
+        pytest.param({"city": "Paris", "extra": True}, False, id="extra"),
     ],
 )
 async def test_deepseek_v41_openai_forces_tool_choice(
-    monkeypatch, stream, choice, thinking, arguments, valid
+    monkeypatch, stream, choice, arguments, valid
 ):
     from jsonschema import Draft202012Validator
 
@@ -2114,7 +2113,7 @@ async def test_deepseek_v41_openai_forces_tool_choice(
             "messages": [{"role": "user", "content": "Say hello in one word."}],
             "stream": stream,
             **({"stream_options": {"include_usage": True}} if stream else {}),
-            "enable_thinking": thinking,
+            "enable_thinking": False,
             "tool_choice": choice,
             "tools": [
                 {
@@ -2138,13 +2137,6 @@ async def test_deepseek_v41_openai_forces_tool_choice(
         }
     )
     request.is_disconnected = AsyncMock(return_value=False)
-    if thinking:
-        with pytest.raises(HTTPException, match="requires disabling thinking") as exc:
-            await api.create_chat_completion(request)
-        assert exc.value.status_code == 400
-        model.chat.assert_not_awaited()
-        return
-
     error = "Generated tool arguments failed strict schema validation."
     if not stream and not valid:
         with pytest.raises(HTTPException) as exc:
@@ -2181,11 +2173,21 @@ async def test_deepseek_v41_openai_forces_tool_choice(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stream", [False, True], ids=["json", "sse"])
 @pytest.mark.parametrize("launch_thinking", [False, True], ids=["off", "on"])
-@pytest.mark.parametrize("requested", [None, False, True], ids=["unset", "no", "yes"])
+@pytest.mark.parametrize(
+    "requested,runtime",
+    [
+        (None, "ready"),
+        (False, "ready"),
+        (True, "ready"),
+        (True, "hidden"),
+        (True, "no-tags"),
+        (True, "no-plugin"),
+    ],
+)
 @pytest.mark.parametrize("endpoint", ["chat", "responses"])
 @pytest.mark.parametrize("named", [False, True], ids=["required", "named"])
-async def test_deepseek_v41_forced_tools_disable_implicit_thinking(
-    monkeypatch, stream, launch_thinking, requested, endpoint, named
+async def test_deepseek_v41_forced_tools_thinking(
+    monkeypatch, stream, launch_thinking, requested, runtime, endpoint, named
 ):
     from ...model.llm.core import chat_context_var
     from ...model.llm.reasoning_parser import ReasoningParser
@@ -2202,8 +2204,20 @@ async def test_deepseek_v41_forced_tools_disable_implicit_thinking(
         model_name=family, reasoning_effort=None, model_ability=["chat", "hybrid"]
     )
     # The parser a vLLM launch builds, with thinking on or off by default.
-    backend.reasoning_parser = ReasoningParser(
-        True, "<think>", "</think>", enable_thinking=launch_thinking
+    backend.reasoning_parser = (
+        None
+        if runtime == "no-tags"
+        else ReasoningParser(
+            runtime != "hidden", "<think>", "</think>", enable_thinking=launch_thinking
+        )
+    )
+    backend._engine = SimpleNamespace(
+        vllm_config=SimpleNamespace(
+            structured_outputs_config=SimpleNamespace(
+                reasoning_parser=None if runtime == "no-plugin" else "xinference_auto",
+                enable_in_reasoning=False,
+            )
+        )
     )
     monkeypatch.setattr(vllm_core, "StructuredOutputsParams", object)
     monkeypatch.setattr(vllm_core, "VLLM_VERSION", version.parse("0.11.0"))
@@ -2211,8 +2225,8 @@ async def test_deepseek_v41_forced_tools_disable_implicit_thinking(
     async def preflight(config, **kwargs):
         try:
             return backend.prepare_reasoning_request(config)
-        except ValueError as exc:
-            return {"error": {"status": 400, "message": str(exc)}}
+        except NotImplementedError as exc:
+            return {"error": {"status": 501, "message": str(exc)}}
 
     model.prepare_reasoning_request.side_effect = preflight
 
@@ -2225,18 +2239,28 @@ async def test_deepseek_v41_forced_tools_disable_implicit_thinking(
         return {"prompt": "rendered"}, [], context, config
 
     backend._prepare_chat_inputs = prepare
+    name = "time" if named else "weather"
+    arguments = {"city": "Paris"}
 
     async def generate(prompt, config, tools, request_id=None):
-        assert config["chat_template_kwargs"]["enable_thinking"] is False
-        calls = [{"name": "time", "arguments": {}}]
+        # Explicit thinking must leave the grammar off until the end marker.
+        enabled = bool(requested)
+        assert config["chat_template_kwargs"]["enable_thinking"] is enabled
+        assert bool(config.get("_structured_reasoning")) is enabled
+        assert prompt["prompt"].endswith("<think>\n") is enabled
+        assert not tools and not config["stream"]
+        schema = config["response_format"]["json_schema"]["schema"]
+        assert schema["type"] == "array" and schema["minItems"] == 1
+        allowed = {v["properties"]["name"]["const"] for v in schema["items"]["oneOf"]}
+        assert allowed == ({"time"} if named else {"weather", "time"})
+        calls = [{"name": name, "arguments": arguments}]
+        text = ("plan</think>" if requested else "") + json.dumps(calls)
         return {
             "id": "completion",
             "created": 1,
             "model": "deepseek",
             "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
-            "choices": [
-                {"index": 0, "text": json.dumps(calls), "finish_reason": "stop"}
-            ],
+            "choices": [{"index": 0, "text": text, "finish_reason": "stop"}],
         }
 
     backend.async_generate = AsyncMock(side_effect=generate)
@@ -2254,24 +2278,35 @@ async def test_deepseek_v41_forced_tools_disable_implicit_thinking(
         return encoded()
 
     model.chat.side_effect = chat
-    thinking = {}
-    if requested is not None:
-        # Chat uses the top-level field; Responses also takes it from extra_body.
-        thinking = (
-            {"enable_thinking": requested}
-            if endpoint == "chat"
-            else {"extra_body": {"enable_thinking": requested}}
-        )
+    parameters = {
+        "type": "object",
+        "properties": {"city": {"type": "string"}},
+        "required": ["city"],
+    }
+    definitions = [
+        {"name": tool, "parameters": parameters} for tool in ("weather", "time")
+    ]
+    query = f"Check the {name} in Paris."
     if endpoint == "chat":
         payload = {
-            "messages": [{"role": "user", "content": "What time is it?"}],
-            "tools": [{"type": "function", "function": {"name": "time"}}],
+            "messages": [{"role": "user", "content": query}],
+            "tools": [{"type": "function", "function": f} for f in definitions],
         }
+        if requested is not None:
+            if launch_thinking:
+                payload["enable_thinking"] = requested
+            else:
+                payload["chat_template_kwargs"] = {
+                    "thinking": requested,
+                    "enable_thinking": requested,
+                }
     else:
         payload = {
-            "input": "What time is it?",
-            "tools": [{"type": "function", "name": "time", "parameters": {}}],
+            "input": query,
+            "tools": [{"type": "function", **f} for f in definitions],
         }
+        if requested is not None:
+            payload["extra_body"] = {"enable_thinking": requested}
     tool_choice = "required"
     if named:
         tool_choice = (
@@ -2285,36 +2320,43 @@ async def test_deepseek_v41_forced_tools_disable_implicit_thinking(
             "stream": stream,
             "tool_choice": tool_choice,
             **payload,
-            **thinking,
         }
     )
     request.is_disconnected = AsyncMock(return_value=False)
     request.receive = asyncio.Event().wait
     create = api.create_chat_completion if endpoint == "chat" else api.create_response
 
-    if requested:
+    if runtime in {"no-tags", "no-plugin"}:
         if endpoint == "chat":
-            with pytest.raises(HTTPException, match="requires disabling") as exc:
+            with pytest.raises(HTTPException, match="reasoning boundary") as exc:
                 await create(request)
-            assert exc.value.status_code == 400
+            assert exc.value.status_code == 501
         else:
             response = await create(request)
-            assert response.status_code == 400
+            assert response.status_code == 501
             message = json.loads(response.body)["error"]["message"]
-            assert "requires disabling thinking" in message
+            assert "reasoning boundary" in message
         model.chat.assert_not_awaited()
         return
 
     response = await create(request)
     assert response.status_code == 200
+    show_reasoning = requested and runtime != "hidden"
     if endpoint == "chat":
         if stream:
             frames = [item async for item in response.body_iterator]
-            message = json.loads(frames[0])["choices"][0]["delta"]
+            assert frames[-1] == "[DONE]"
+            choice = json.loads(frames[0])["choices"][0]
         else:
-            message = json.loads(response.body)["choices"][0]["message"]
-        assert message["tool_calls"][0]["function"]["name"] == "time"
-        assert not message.get("reasoning_content")
+            choice = json.loads(response.body)["choices"][0]
+        assert choice["finish_reason"] == "tool_calls"
+        message = choice["delta" if stream else "message"]
+        assert not message["content"]
+        if show_reasoning:
+            assert message["reasoning_content"].strip() == "plan"
+        else:
+            assert not message.get("reasoning_content")
+        function = message["tool_calls"][0]["function"]
     else:
         if stream:
             events = [item async for item in response.body_iterator]
@@ -2326,9 +2368,15 @@ async def test_deepseek_v41_forced_tools_disable_implicit_thinking(
             output = done["response"]["output"]
         else:
             output = json.loads(response.body)["output"]
-        # The tool JSON must not be parsed as thinking.
-        assert [item["type"] for item in output] == ["function_call"]
-        assert output[0]["name"] == "time"
+        if show_reasoning:
+            reasoning, function = output
+            assert reasoning["type"] == "reasoning"
+            assert reasoning["content"][0]["text"].strip() == "plan"
+        else:
+            (function,) = output
+        assert function["type"] == "function_call"
+    assert function["name"] == name
+    assert json.loads(function["arguments"]) == arguments
     backend.async_generate.assert_awaited_once()
 
 

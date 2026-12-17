@@ -244,7 +244,8 @@ def _parse_kwargs(kwargs: Optional[str]) -> Dict[str, Any]:
         return {}
     try:
         parsed_kwargs = json.loads(kwargs)
-    except (TypeError, ValueError) as e:
+    # A value nested past the decoder's depth limit raises RecursionError.
+    except (TypeError, ValueError, RecursionError) as e:
         raise HTTPException(
             status_code=400, detail="kwargs must be a valid JSON object"
         ) from e
@@ -5192,6 +5193,12 @@ class RESTfulAPI(CancelMixin):
             )
         except HTTPException:
             raise
+        except ModelNotReadyError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Model is loading, please retry later: {exc}",
+                headers={"Retry-After": "30"},
+            ) from exc
         except InvalidModelRequestError as exc:
             raise HTTPException(status_code=400, detail=exc.client_message) from exc
         except Exception as exc:
@@ -5232,6 +5239,12 @@ class RESTfulAPI(CancelMixin):
             )
         except HTTPException:
             raise
+        except ModelNotReadyError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Model is loading, please retry later: {exc}",
+                headers={"Retry-After": "30"},
+            ) from exc
         except RequestIdConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except NotImplementedError as exc:
@@ -7094,7 +7107,7 @@ class RESTfulAPI(CancelMixin):
 
         # Reject misplaced ``system`` messages before entering the worker for
         # models whose chat template requires system-first ordering (Qwen3
-        # family: Ornith-1.0-35B / qwen3.5 / qwen3.6 / Nex-N2). Placed before
+        # family: Ornith-1.0-35B / qwen3.5 / qwen3.6). Placed before
         # the stream/non-stream split so BOTH paths return a clean 400 instead
         # of the worker raising mid-render (non-stream 500 / stream 200+SSE).
         if desc.get("strict_system_first"):

@@ -237,8 +237,10 @@ def get_metrics_from_url(metrics_url):
 
 
 def _can_use_transformers_legacy(model, model_spec):
-    # The generic causal-LM loader cannot serve this multimodal architecture.
+    # The generic causal-LM loader cannot serve these multimodal architectures.
     if {
+        "KimiK3ForConditionalGeneration",
+        "KimiK31ForConditionalGeneration",
         "MuseSparkForConditionalGeneration",
         "Qwen4ExpForConditionalGeneration",
         "Qwen4MoeForConditionalGeneration",

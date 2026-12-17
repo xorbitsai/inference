@@ -850,18 +850,31 @@ msgstr ""
 "com 552 bilhões de parâmetros. Aceita texto e imagens e permite chamar "
 "ferramentas em paralelo e ajustar o esforço de raciocínio."
 
-#: models/builtin/llm/index.rst:584
-msgid ":ref:`muse-spark-open <models_llm_muse-spark-open>`"
-msgstr ":ref:`muse-spark-open <models_llm_muse-spark-open>`"
+#: models/builtin/llm/index.rst:379
+msgid ":ref:`kimi-k3.1-pro <models_llm_kimi-k3.1-pro>`"
+msgstr ":ref:`kimi-k3.1-pro <models_llm_kimi-k3.1-pro>`"
 
-#: models/builtin/llm/index.rst:585
+#: models/builtin/llm/index.rst:380 models/builtin/llm/index.rst:590
 msgid "chat, vision, reasoning, tools"
 msgstr "chat, visão, raciocínio, chamadas de ferramentas"
 
-#: models/builtin/llm/index.rst:586
+#: models/builtin/llm/index.rst:381 models/builtin/llm/index.rst:591
 msgid "1048576"
 msgstr "1048576"
 
-#: models/builtin/llm/index.rst:587
+#: models/builtin/llm/index.rst:382
+msgid ""
+"Kimi K3.1 Pro is a multimodal mixture-of-experts model post-trained from Kimi"
+" K3 with a one-million-token context window."
+msgstr ""
+"Kimi K3.1 Pro é um modelo multimodal de mistura de especialistas obtido por "
+"meio do pós-treinamento do Kimi K3, com uma janela de contexto de um milhão "
+"de tokens."
+
+#: models/builtin/llm/index.rst:589
+msgid ":ref:`muse-spark-open <models_llm_muse-spark-open>`"
+msgstr ":ref:`muse-spark-open <models_llm_muse-spark-open>`"
+
+#: models/builtin/llm/index.rst:592
 msgid "Meta Muse Spark Open is a multimodal mixture-of-experts model with 816B total and 42B active parameters."
 msgstr "Meta Muse Spark Open é um modelo multimodal de mistura de especialistas com 816 bilhões de parâmetros, dos quais 42 bilhões estão ativos."

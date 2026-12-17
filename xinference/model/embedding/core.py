@@ -74,7 +74,7 @@ def _get_sentence_batch_ranges(
     Structured inputs and non-sentence outputs retain fixed-size batches.
     """
     if batch_size <= 0:
-        raise ValueError("batch_size must be greater than 0")
+        raise InvalidModelRequestError("batch_size must be greater than 0")
     if not split_by_length or not all(isinstance(s, str) for s in sentences):
         return [
             (start, min(start + batch_size, len(sentences)))

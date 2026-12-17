@@ -1267,10 +1267,12 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
             )
         if llm_family.has_architecture("MuseSparkForConditionalGeneration"):
             return False, "Use vLLM or SGLang for Muse-Spark-Open"
-        if llm_family.has_architecture("KimiK3ForConditionalGeneration"):
+        if llm_family.has_architecture(
+            "KimiK3ForConditionalGeneration", "KimiK31ForConditionalGeneration"
+        ):
             return (
                 False,
-                "Kimi-K3 requires a dedicated multimodal Transformers adapter",
+                f"{llm_family.model_name} requires a dedicated multimodal Transformers adapter",
             )
         if llm_family.matches_supported_architectures(NON_DEFAULT_MODEL_LIST):
             return (
@@ -1365,7 +1367,9 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
         super().prepare_batch_inference(req_list)
         for r in req_list:
             try:
-                if not r.stopped and r.is_prefill:
+                # A generate (completions) request carries a plain prompt
+                # string, which must not go through the chat template.
+                if not r.stopped and r.is_prefill and r.call_ability != "generate":
                     config = r.generate_config
                     tools = config.get("tools")
                     r.full_prompt = self._get_full_prompt(r.prompt, tools, config)

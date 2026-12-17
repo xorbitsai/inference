@@ -145,6 +145,7 @@ from .lifecycle import (
     spawn_management_task,
 )
 from .metrics import (
+    clear_replica_request_gauges,
     clear_vllm_scheduler_gauges,
     launch_metrics_export_server,
     record_metrics,
@@ -8416,6 +8417,7 @@ class WorkerActor(WorkerHandoffMixin, xo.StatelessActor):
             self._model_uid_to_addr.pop(model_uid, None)
             base_uid, replica_index = parse_replica_model_uid(model_uid)
             clear_vllm_scheduler_gauges(base_uid, replica_index, self.address)
+            clear_replica_request_gauges(base_uid, replica_index, self.address)
             self._model_uid_to_recover_count.pop(model_uid, None)
             self._model_uid_to_launch_args.pop(model_uid, None)
             self._model_uid_to_pid.pop(model_uid, None)

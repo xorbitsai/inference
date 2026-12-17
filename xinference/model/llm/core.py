@@ -531,7 +531,7 @@ class LLM(abc.ABC):
         if self.model_family.model_name == "Muse-Spark-Open":
             self.reasoning_parser = MuseReasoningParser(reasoning_content)
             return
-        if self.model_family.model_name == "Kimi-K3":
+        if self.model_family.model_name in ("Kimi-K3", "Kimi-K3.1-Pro"):
             self.reasoning_parser = KimiK3ReasoningParser(reasoning_content)
             return
         # Seed-OSS writes its own start tag, and thinking_budget=0 closes reasoning

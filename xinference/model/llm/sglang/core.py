@@ -200,6 +200,7 @@ SGLANG_SUPPORTED_CHAT_MODELS = [
     MINICPM5_MOE_ARCHITECTURE,
 ]
 SGLANG_SUPPORTED_VISION_MODEL_LIST = [
+    "KimiK31ForConditionalGeneration",
     QWEN4_MOE_ARCHITECTURE,
     "Qwen4ExpForConditionalGeneration",
     "Qwen2_5_VLForConditionalGeneration",
@@ -218,13 +219,13 @@ SGLANG_SUPPORTED_VISION_MODEL_LIST = [
 ]
 
 LING3_FLASH_SGLANG_LAUNCH_TIMEOUT = 900.0
-# Loading the 552B DeepSeek-V4.1-Flash checkpoint takes far longer than the
-# generic five-minute server wait, especially for replicas loading together.
-DEEPSEEK_V41_SGLANG_LAUNCH_TIMEOUT = 3600.0
+# Large checkpoints can exceed the default five-minute server wait.
+LARGE_MODEL_SGLANG_LAUNCH_TIMEOUT = 3600.0
 MINICPMV47_MIN_SGLANG_VERSION = Version("0.5.23")
 HY_MT3_MOE_MIN_SGLANG_VERSION = Version("0.5.12")
 # deepseek-recipe rendering (sglang.srt.parser.deepseek_recipe_renderer).
 DEEPSEEK_V41_MIN_SGLANG_VERSION = Version("0.5.23")
+KIMI_K31_MIN_SGLANG_VERSION = Version("1.0.0")
 
 
 def _prompt_payload(prompt: Union[str, List[int]], input_ids=None) -> Dict[str, Any]:
@@ -267,6 +268,18 @@ def _get_sglang_version() -> Optional[Version]:
         return Version(runtime or package_version("sglang"))
     except (PackageNotFoundError, InvalidVersion):
         return None
+
+
+def _kimi_k31_runtime_error(family: "LLMFamilyV2") -> Optional[str]:
+    if not family.has_architecture("KimiK31ForConditionalGeneration"):
+        return None
+    installed = _get_sglang_version()
+    if installed is None or installed < KIMI_K31_MIN_SGLANG_VERSION:
+        return (
+            f"{family.model_name} requires SGLang >= "
+            f"{KIMI_K31_MIN_SGLANG_VERSION}; found {installed or 'not installed'}"
+        )
+    return None
 
 
 def _minicpm5_moe_runtime_error(*, allow_virtual_env: bool = True) -> Optional[str]:
@@ -622,8 +635,10 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
             return 3600.0
         if self.model_family.has_architecture("BailingMoeV3ForCausalLM"):
             return LING3_FLASH_SGLANG_LAUNCH_TIMEOUT
-        if self.model_family.has_architecture("DeepseekV41ForCausalLM"):
-            return DEEPSEEK_V41_SGLANG_LAUNCH_TIMEOUT
+        if self.model_family.has_architecture(
+            "DeepseekV41ForCausalLM", "KimiK31ForConditionalGeneration"
+        ):
+            return LARGE_MODEL_SGLANG_LAUNCH_TIMEOUT
         return 300.0
 
     def wait_for_load(self):
@@ -2077,13 +2092,6 @@ class SGLANGChatModel(SGLANGModel):
 
 
 class SGLANGVisionModel(SGLANGModel):
-    def load(self):
-        if self.model_family.has_architecture("MuseSparkForConditionalGeneration"):
-            installed = _get_sglang_version()
-            if installed is None or installed < Version("0.5.23"):
-                raise ValueError("Muse-Spark-Open requires SGLang >= 0.5.23")
-        return super().load()
-
     replica_autoscaling = "native"
     _deepseek_recipe: Any = None
 
@@ -2100,6 +2108,17 @@ class SGLANGVisionModel(SGLANGModel):
                 raise ValueError(
                     "Qwen4's native tokenizer requires XINFERENCE_TRUST_REMOTE_CODE=1"
                 )
+
+    def load(self):
+        # Reused virtual environments may satisfy the shared SGLang requirement only.
+        if self.model_family.has_architecture("MuseSparkForConditionalGeneration"):
+            installed = _get_sglang_version()
+            if installed is None or installed < Version("0.5.23"):
+                raise ValueError("Muse-Spark-Open requires SGLang >= 0.5.23")
+        error = _kimi_k31_runtime_error(self.model_family)
+        if error:
+            raise ValueError(error)
+        return super().load()
 
     async def _prepare_deepseek_v41_inputs(
         self, messages: List[Dict], generate_config: Dict
@@ -2198,6 +2217,10 @@ class SGLANGVisionModel(SGLANGModel):
                     False,
                     f"MiniCPM-V-4.7 requires SGLang >= {MINICPMV47_MIN_SGLANG_VERSION}; found {installed or 'not installed'}",
                 )
+        if not _virtual_env_allows_missing_sglang():
+            error = _kimi_k31_runtime_error(llm_family)
+            if error:
+                return False, error
         if (
             llm_family.has_architecture("DeepseekV41ForCausalLM")
             and not _virtual_env_allows_missing_sglang()
@@ -2330,9 +2353,15 @@ class SGLANGVisionModel(SGLANGModel):
                 if tokenizer is not None:
                     chat_template = getattr(tokenizer, "chat_template", None)
             if not chat_template:
-                raise ValueError(
-                    f"chat_template is required for model {self.model_uid}, but none was provided."
-                )
+                # Kimi renders XTML through its tokenizer without a Jinja template.
+                if (
+                    self.model_family.chat_tool_parser_group != "kimi-k3"
+                    or not callable(getattr(tokenizer, "apply_chat_template", None))
+                ):
+                    raise ValueError(
+                        f"chat_template is required for model {self.model_uid}, but none was provided."
+                    )
+                chat_template = None
             chat_template_kwargs = (
                 self._get_chat_template_kwargs_from_generate_config(
                     generate_config, self.reasoning_parser

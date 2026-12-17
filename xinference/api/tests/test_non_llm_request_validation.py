@@ -1622,6 +1622,70 @@ async def test_sentence_transformers_unknown_prompt_name_does_not_fail_concurren
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("invalid_batch_size", "bad_request_count"), [(0, 1), (-1, 2)])
+async def test_sentence_transformers_invalid_batch_size_does_not_fail_concurrent_requests(
+    api_client, invalid_batch_size: int, bad_request_count: int
+) -> None:
+    import torch
+    from sentence_transformers import SentenceTransformer, models
+    from sentence_transformers.models.tokenizer import WhitespaceTokenizer
+
+    from ...model.embedding.embed_family import match_embedding
+    from ...model.embedding.sentence_transformers.core import (
+        SentenceTransformerEmbeddingModel,
+    )
+
+    family = match_embedding("bge-small-en-v1.5", "pytorch", "none")
+    engine = SentenceTransformerEmbeddingModel(
+        "test-rep0",
+        "unused",
+        family,
+        batch_size=bad_request_count + 4,
+        batch_interval=1,
+    )
+    tokenizer = WhitespaceTokenizer(["hello", "document"])
+    words = models.WordEmbeddings(tokenizer, torch.eye(2, 32))
+    model = SentenceTransformer(modules=[words, models.Pooling(32)], device="cpu")
+    engine._model = model
+    bad_requests = [
+        {"input": "hello", "batch_size": invalid_batch_size}
+    ] * bad_request_count
+    with (
+        patch.object(engine._func, "batch", wraps=engine._func.batch) as batch,
+        patch.object(model, "tokenize", wraps=model.tokenize) as tokenize,
+    ):
+        responses = await _post_embedding_requests(
+            api_client,
+            engine,
+            [
+                *bad_requests,
+                {"input": "hello"},
+                {"input": "document"},
+                {"input": ["hello", "document"], "batch_size": 1},
+            ],
+        )
+
+    batch.assert_called_once()
+    statuses = [response.status_code for response in responses]
+    assert statuses == [400] * bad_request_count + [200, 200, 200], [
+        response.text for response in responses
+    ]
+    for response in responses[:bad_request_count]:
+        assert response.json()["detail"] == "batch_size must be greater than 0"
+    hello, document, split = responses[bad_request_count:]
+    hello_vector = [1.0] + [0.0] * 31
+    document_vector = [0.0, 1.0] + [0.0] * 30
+    assert hello.json()["data"][0]["embedding"] == hello_vector
+    assert document.json()["data"][0]["embedding"] == document_vector
+    assert [item["embedding"] for item in split.json()["data"]] == [
+        hello_vector,
+        document_vector,
+    ]
+    assert sorted(len(call.args[0]) for call in tokenize.call_args_list) == [1, 1, 2]
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("engine_name", "invalid"),
     [("sentence_transformers", 100), ("transformers", 256.0)],
