@@ -587,6 +587,11 @@ async def test_pd_decode_image_count_fails_without_engine_rpc(handoff, images):
     ],
 )
 def test_vision_native_renderer(monkeypatch, parser, has_renderer, with_tools):
+    import base64
+    from io import BytesIO
+
+    from PIL import Image
+
     instance = model(SGLANGVisionModel)
     if parser == "kimi-k3":
         instance.model_family = LLMFamilyV2(
@@ -599,12 +604,22 @@ def test_vision_native_renderer(monkeypatch, parser, has_renderer, with_tools):
             tool_parser=parser,
             chat_template="",
         )
+        instance.prepare_parse_reasoning_content(reasoning_content=True)
     else:
         instance.model_family.chat_template = ""
+    images = []
+    content = [{"type": "text", "text": "read a"}]
+    if with_tools:
+        image = Image.new("RGB", (32, 32), "red")
+        images.append(image)
+        buffer = BytesIO()
+        image.save(buffer, "PNG")
+        url = "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+        content.append({"type": "image_url", "image_url": {"url": url}})
     monkeypatch.setitem(
         sys.modules,
         "qwen_vl_utils",
-        SimpleNamespace(process_vision_info=lambda messages: ([], None)),
+        SimpleNamespace(process_vision_info=lambda messages: (images, None)),
     )
     render = MagicMock(return_value="native prompt")
     tokenizer = SimpleNamespace(
@@ -615,7 +630,7 @@ def test_vision_native_renderer(monkeypatch, parser, has_renderer, with_tools):
     instance._engine = SimpleNamespace(get_tokenizer=lambda: tokenizer)
     config = {"tools": tools()} if with_tools else {}
     request = instance._prepare_chat_inputs(
-        [{"role": "user", "content": "read a"}], config
+        [{"role": "user", "content": content}], config
     )
     if parser != "kimi-k3" or not has_renderer:
         with pytest.raises(ValueError, match="chat_template is required"):
@@ -623,10 +638,16 @@ def test_vision_native_renderer(monkeypatch, parser, has_renderer, with_tools):
         render.assert_not_called()
         return
 
-    prompt, _, rendered_tools, _, _ = asyncio.run(request)
+    prompt, base64_images, rendered_tools, _, _ = asyncio.run(request)
     assert prompt == "native prompt"
     render.assert_called_once()
     kwargs = render.call_args.kwargs
+    if images:
+        assert base64_images and base64_images[0].startswith("data:image/jpeg;base64,")
+        assert render.call_args.args[0][0]["content"][1]["type"] == "image"
+    else:
+        assert base64_images is None
+    assert kwargs["enable_thinking"] is True
     assert "chat_template" not in kwargs
     assert kwargs["add_generation_prompt"] is True
     assert kwargs.get("tools") == rendered_tools == (tools() if with_tools else None)

@@ -74,8 +74,9 @@
       "packages": [
         "vllm>=0.35.0 ; #engine# == \"vllm\"",
         "sglang_dependencies ; #engine# == \"sglang\"",
-        "sglang>=1.0.0 ; #engine# == \"sglang\"",
-        "sglang-kernel ; #engine# == \"sglang\"",
+        "sglang==1.0.0 ; #engine# == \"sglang\"",
+        "sglang-kernel==0.4.11 ; #engine# == \"sglang\"",
+        "nvidia-cusparselt-cu13==0.8.1 ; #engine# == \"sglang\" and cuda_version == \"13.0\" and sys_platform == \"linux\"",
         "#system_numpy# ; #engine# == \"vllm\""
       ]
     },

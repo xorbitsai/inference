@@ -59,6 +59,7 @@ from ..core import LLM, chat_context_var, get_model_speculative_tokens_default
 from ..llm_family import MINICPM5_MOE_ARCHITECTURE
 from ..media import materialize_messages_media, media_workspace
 from ..qwen4 import QWEN4_MOE_ARCHITECTURE, qwen4_chat_context, qwen4_prompt_ids
+from ..reasoning_parser import ReasoningParser
 from ..tool_controls import (
     convert_forced_completion,
     is_forced_tool_choice,
@@ -217,10 +218,8 @@ SGLANG_SUPPORTED_VISION_MODEL_LIST = [
 ]
 
 LING3_FLASH_SGLANG_LAUNCH_TIMEOUT = 900.0
-# Loading the 552B DeepSeek-V4.1-Flash checkpoint takes far longer than the
-# generic five-minute server wait, especially for replicas loading together.
-DEEPSEEK_V41_SGLANG_LAUNCH_TIMEOUT = 3600.0
-KIMI_K31_SGLANG_LAUNCH_TIMEOUT = 3600.0
+# Large checkpoints can exceed the default five-minute server wait.
+LARGE_MODEL_SGLANG_LAUNCH_TIMEOUT = 3600.0
 MINICPMV47_MIN_SGLANG_VERSION = Version("0.5.23")
 HY_MT3_MOE_MIN_SGLANG_VERSION = Version("0.5.12")
 # deepseek-recipe rendering (sglang.srt.parser.deepseek_recipe_renderer).
@@ -633,10 +632,10 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
     def _get_launch_timeout(self) -> float:
         if self.model_family.has_architecture("BailingMoeV3ForCausalLM"):
             return LING3_FLASH_SGLANG_LAUNCH_TIMEOUT
-        if self.model_family.has_architecture("DeepseekV41ForCausalLM"):
-            return DEEPSEEK_V41_SGLANG_LAUNCH_TIMEOUT
-        if self.model_family.has_architecture("KimiK31ForConditionalGeneration"):
-            return KIMI_K31_SGLANG_LAUNCH_TIMEOUT
+        if self.model_family.has_architecture(
+            "DeepseekV41ForCausalLM", "KimiK31ForConditionalGeneration"
+        ):
+            return LARGE_MODEL_SGLANG_LAUNCH_TIMEOUT
         return 300.0
 
     def wait_for_load(self):
@@ -2317,11 +2316,10 @@ class SGLANGVisionModel(SGLANGModel):
 
         tools = list(generate_config.pop("tools", [])) if generate_config else None
         if self.model_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
-            parser = self.reasoning_parser
             chat_template_kwargs = qwen4_chat_context(
                 self._get_chat_template_kwargs_from_generate_config(generate_config)
                 or {},
-                parser.enable_thinking if parser is not None else True,
+                cast(ReasoningParser, self.reasoning_parser).enable_thinking,
             )
             prompt = await asyncio.to_thread(
                 qwen4_prompt_ids,

@@ -4449,6 +4449,43 @@ def test_kimi_k31_registration(kimi_k31_family):
         assert not supported and family.model_name in reason
 
 
+@pytest.mark.parametrize("name", ["Kimi-K3", "Kimi-K3.1-Pro"])
+def test_kimi_k3_reasoning_parser_selection(name):
+    from ..reasoning_parser import KimiK3ReasoningParser
+    from ..sglang.core import SGLANGVisionModel
+
+    model = object.__new__(SGLANGVisionModel)
+    model.model_family = match_llm(name, model_format="pytorch")
+    assert model.model_family is not None
+    model.prepare_parse_reasoning_content(reasoning_content=True)
+    assert isinstance(model.reasoning_parser, KimiK3ReasoningParser)
+
+
+@pytest.mark.parametrize("installed", ["0.34.0", "0.35.0", "0.36.0"])
+def test_kimi_k31_vllm_load_version(kimi_k31_family, monkeypatch, installed):
+    import sys
+    from types import ModuleType
+    from unittest.mock import Mock
+
+    from ..vllm import core as vl
+
+    runtime = ModuleType("vllm")
+    runtime.__version__ = installed
+    monkeypatch.setitem(sys.modules, "vllm", runtime)
+    monkeypatch.setattr(vl, "_virtual_env_allows_missing_vllm", lambda: True)
+    load = Mock()
+    monkeypatch.setattr(vl.VLLMModel, "load", load)
+    model = object.__new__(vl.VLLMMultiModel)
+    model.model_family = kimi_k31_family
+    if installed == "0.34.0":
+        with pytest.raises(ValueError, match="requires vLLM >= 0.35.0; found 0.34.0"):
+            model.load()
+        load.assert_not_called()
+    else:
+        model.load()
+        load.assert_called_once()
+
+
 def test_kimi_k31_engine_versions(kimi_k31_family, monkeypatch):
     from ..sglang import core as sg
     from ..vllm import core as vl
@@ -4502,13 +4539,19 @@ def test_kimi_k31_sglang_dependencies(kimi_k31_family, cuda_version):
         kimi_k31_family.virtualenv.packages, "sglang"
     )
     packages = merge_virtual_env_packages(packages, None)
-    packages = filter_virtualenv_packages_by_markers(packages, "sglang", cuda_version)
+    packages = filter_virtualenv_packages_by_markers(
+        packages, "sglang", cuda_version, target_sys_platform="linux"
+    )
     packages, modern_kernel = normalize_sglang_kernel_packages(packages)
     assert modern_kernel
-    assert "sglang-kernel" in packages
+    assert "sglang-kernel==0.4.11" in packages
     assert not any("sgl_kernel" in pkg or "sgl-kernel" in pkg for pkg in packages)
     assert "pybase64" in packages
-    assert [pkg for pkg in packages if pkg.startswith("sglang>=")] == ["sglang>=1.0.0"]
+    assert "sglang==1.0.0" in packages
+    assert "sglang>=0.5.6" not in packages
+    if cuda_version == "13.0":
+        assert "nvidia-cusparselt-cu13==0.8.1" in packages
+        assert "nvidia-cusparselt-cu13==0.8.0" not in packages
 
 
 def test_kimi_k31_sglang_virtualenv(kimi_k31_family, monkeypatch):

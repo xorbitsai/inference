@@ -358,7 +358,7 @@ def main():
                         engines.append(engine)
             model_spec['engines'] = sorted(list(set(engines)), reverse=True)
 
-        rendered = env.get_template('llm.rst.jinja').render(model).rstrip('\n') + '\n'
+        rendered = env.get_template('llm.rst.jinja').render(model)
         output_file_name = f"{model['model_name'].lower()}.rst"
         if output_file_name in current_files:
             current_files.remove(output_file_name)
