@@ -6613,6 +6613,11 @@ class RESTfulAPI(CancelMixin):
                     )
                 raw_body.extend(chunk)
             body = WorldGenerationRequest.parse_obj(json.loads(raw_body))
+        except RecursionError:
+            # A body nested past the decoder's depth limit raises RecursionError.
+            raise HTTPException(
+                status_code=400, detail="Request body must be valid JSON"
+            ) from None
         except (TypeError, ValueError) as e:
             raise HTTPException(status_code=400, detail=f"Invalid request body: {e}")
         model_uid = body.model

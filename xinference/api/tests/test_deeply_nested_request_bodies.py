@@ -17,6 +17,7 @@ routes that read their body themselves."""
 
 # CI: linux
 
+from types import SimpleNamespace
 from typing import Optional
 from unittest.mock import AsyncMock, Mock
 
@@ -26,6 +27,7 @@ from starlette.requests import Request
 
 from ..._compat import BaseModel
 from ..restful_api import RESTfulAPI, _parse_kwargs
+from ..routers import admin
 from ..routers.admin import cache_model
 from ..routers.token_routers import _parse_payload
 from .deep_json import too_deeply_nested
@@ -154,3 +156,36 @@ def test_deeply_nested_form_kwargs_is_a_client_error():
 
 def test_form_kwargs_within_the_depth_limit_still_parse():
     assert _parse_kwargs('{"x": [[1]]}') == {"x": [[1]]}
+
+
+@pytest.mark.asyncio
+async def test_deeply_nested_world_body_is_a_client_error(api):
+    with pytest.raises(HTTPException) as info:
+        await api.create_world(_request())
+    assert info.value.status_code == 400
+    assert info.value.detail == "Request body must be valid JSON"
+    api._get_supervisor_ref.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["relaunch_api", "relaunch_supervisor"])
+async def test_deeply_nested_service_relaunch_body_is_a_client_error(api, route):
+    request = SimpleNamespace(
+        body=AsyncMock(return_value=too_deeply_nested(b'{"x": ', b"}"))
+    )
+    with pytest.raises(HTTPException) as info:
+        await getattr(admin, route)(request, api)
+    assert info.value.status_code == 400
+    assert info.value.detail == "Request body must be valid JSON"
+
+
+@pytest.mark.asyncio
+async def test_deeply_nested_worker_relaunch_body_is_a_client_error(api):
+    request = SimpleNamespace(
+        body=AsyncMock(return_value=too_deeply_nested(b'{"x": ', b"}"))
+    )
+    with pytest.raises(HTTPException) as info:
+        await admin.relaunch_worker("worker", request, api)
+    assert info.value.status_code == 400
+    assert info.value.detail == "Request body must be valid JSON"
+    api._get_supervisor_ref.assert_not_awaited()
