@@ -1332,7 +1332,13 @@ class ChunkedPrefillEngine:
         output: Optional[str] = None
         matched_stop: Optional[str] = None
         if needs_output:
-            output = _decode_visible_tokens(req, tokenizer)
+            # A stop token ends the output without being part of it, as in
+            # the non-streaming result.
+            output = _decode_visible_tokens(
+                req,
+                tokenizer,
+                req.visible_new_tokens_count - 1 if stop_token_hit else None,
+            )
         if check_stop_string and output is not None:
             stops = [stop_str] if isinstance(stop_str, str) else list(stop_str)
             matched_stop = _find_stop_sequence(output, stops)
