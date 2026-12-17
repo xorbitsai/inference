@@ -26,9 +26,9 @@ For SGLang, Xinference's model virtual environment uses the upstream Qwen4
 source build and requires Python 3.11 or newer.
 
 For llama.cpp, Xinference installs ``xllamacpp>=2026.12.13007`` and downloads
-the split GGUF from ``ggml-org/Qwen4-35B-A3B-GGUF`` on ModelScope. Select
+the split GGUF from ``ggml-org/Qwen4-35B-A3B-GGUF`` on Hugging Face or
+ModelScope, whichever download hub is selected. Select
 ``mmproj-Qwen4-35B-A3B-Q8_0.gguf`` as the multimodal projector for image inputs.
-Set the download hub to ``modelscope`` when launching the model.
 
 Through Xinference, vLLM accepts text, images and video, and SGLang accepts
 text and images. Both accept ``reasoning_effort`` values ``off``, ``low``,
@@ -36,8 +36,8 @@ text and images. Both accept ``reasoning_effort`` values ``off``, ``low``,
 Use ``--enable-thinking`` when launching from the CLI.
 
 On Apple Silicon, Xinference installs ``mlx-vlm>=0.8.3`` in the model virtual
-environment for text and image inputs with the ``oQ4e`` checkpoint. Set
-``XINFERENCE_MODEL_SRC=modelscope`` on the worker to download the checkpoint.
+environment for text and image inputs with the ``oQ4e`` checkpoint, downloaded
+from Hugging Face or ModelScope.
 
 Strata
 ^^^^^^
