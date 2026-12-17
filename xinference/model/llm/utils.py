@@ -1772,10 +1772,48 @@ class ChatModelMixin:
             return self._to_chat_completion(c, self.reasoning_parser)
 
         _id = str(uuid.uuid4())
+        # With n > 1 the completion holds one choice per sample; parse each.
+        choices = [
+            self._post_process_completion_choice(
+                c,
+                choice,
+                choice.get("index", i),
+                tools,
+                parse_tools_after_reasoning=parse_tools_after_reasoning,
+            )
+            for i, choice in enumerate(c["choices"])
+        ]
+
+        # For tool completion chunks, use actual usage values when available
+        usage = self._sanitize_usage(c.get("usage"))
+        if not usage or not isinstance(usage, dict) or "prompt_tokens" not in usage:
+            usage = {
+                "prompt_tokens": -1,
+                "completion_tokens": -1,
+                "total_tokens": -1,
+            }
+        return {
+            "id": "chat" + f"cmpl-{_id}",
+            "model": model_uid,
+            "object": "chat.completion",
+            "created": int(time.time()),
+            "choices": choices,
+            "usage": usage,
+        }
+
+    def _post_process_completion_choice(
+        self,
+        c,
+        choice,
+        index: int,
+        tools: Optional[List[Dict[str, Any]]] = None,
+        *,
+        parse_tools_after_reasoning: bool = False,
+    ) -> Dict[str, Any]:
         reasoning_content = None
         reasoning_prefix = ""
 
-        text = c["choices"][0]["text"]
+        text = choice["text"]
         parser = self.reasoning_parser
         show_reasoning = parser and parser.check_content_parser()
         if parser and (
@@ -1828,7 +1866,7 @@ class ChatModelMixin:
 
         # Like the streaming path, keep "length" so a client can tell that
         # the output, possibly a later call, was cut off.
-        finish_reason = c["choices"][0].get("finish_reason") or "stop"
+        finish_reason = choice.get("finish_reason") or "stop"
         if tool_calls and finish_reason == "stop":
             finish_reason = "tool_calls"
 
@@ -1841,35 +1879,16 @@ class ChatModelMixin:
         if reasoning_content is not None:
             m["reasoning_content"] = reasoning_content
 
-        # For tool completion chunks, use actual usage values when available
-        usage = self._sanitize_usage(c.get("usage"))
-        if not usage or not isinstance(usage, dict) or "prompt_tokens" not in usage:
-            usage = {
-                "prompt_tokens": -1,
-                "completion_tokens": -1,
-                "total_tokens": -1,
-            }
         return {
-            "id": "chat" + f"cmpl-{_id}",
-            "model": model_uid,
-            "object": "chat.completion",
-            "created": int(time.time()),
-            "choices": [
-                {
-                    "index": 0,
-                    "message": m,
-                    "logprobs": _completion_logprobs_to_chat_logprobs(
-                        c["choices"][0].get("logprobs")
-                    ),
-                    "finish_reason": finish_reason,
-                    **(
-                        {"stop_sequence": c["choices"][0]["stop_sequence"]}
-                        if "stop_sequence" in c["choices"][0]
-                        else {}
-                    ),
-                }
-            ],
-            "usage": usage,
+            "index": index,
+            "message": m,
+            "logprobs": _completion_logprobs_to_chat_logprobs(choice.get("logprobs")),
+            "finish_reason": finish_reason,
+            **(
+                {"stop_sequence": choice["stop_sequence"]}
+                if "stop_sequence" in choice
+                else {}
+            ),
         }
 
     @staticmethod
