@@ -582,6 +582,57 @@ def test_forced_choice_requires_engine_constraints_and_disallows_thinking(monkey
         )
 
 
+@pytest.mark.parametrize(
+    "model_name",
+    ["DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash-1017", "DeepSeek-V4.1-Flash-1214"],
+)
+@pytest.mark.parametrize(
+    "controls,launch,expected",
+    [
+        ({"thinking": True}, False, True),
+        ({"enable_thinking": True}, False, True),
+        ({"reasoning_effort": "high"}, True, True),
+        ({"reasoning_effort": "high"}, False, False),
+        ({"reasoning_effort": "none", "thinking": True}, True, False),
+        ({"reasoning_content": True}, True, False),
+    ],
+)
+def test_deepseek_v41_forced_tool_thinking_controls(
+    monkeypatch, model_name, controls, launch, expected
+):
+    from ...reasoning_parser import ReasoningParser
+
+    model = object.__new__(core.VLLMMultiModel)
+    model.model_family = next(
+        family
+        for family in core.BUILTIN_LLM_FAMILIES
+        if family.model_name == model_name
+    )
+    model.reasoning_parser = ReasoningParser(
+        True, "<think>", "</think>", enable_thinking=launch
+    )
+    monkeypatch.setattr(core, "StructuredOutputsParams", object)
+    structured = SimpleNamespace(
+        reasoning_parser="xinference_auto", enable_in_reasoning=False
+    )
+    model._structured_outputs_config = lambda: structured
+    config = {
+        "tools": tools(),
+        "tool_choice": "required",
+        "chat_template_kwargs": controls,
+    }
+    prepared = model.prepare_reasoning_request(config)
+    context = prepared["chat_template_kwargs"]
+    assert context["enable_thinking"] is context["thinking"] is expected
+    assert model.reasoning_parser.enable_thinking is launch
+    # Generation revalidates the configuration returned by REST preflight.
+    assert model._prepare_openai_forced_tool_config(prepared) == prepared
+    if expected:
+        structured.enable_in_reasoning = True
+        with pytest.raises(NotImplementedError, match="reasoning boundary"):
+            model.prepare_reasoning_request(config)
+
+
 def test_non_reasoning_model_can_force_tools_without_reasoning_plugin(monkeypatch):
     from ...reasoning_parser import ReasoningParser
 

@@ -794,32 +794,31 @@ class VLLMModel(WeightCachedModel, LLM):
             raise ValueError(
                 "Forced tool choice cannot be combined with " + ", ".join(conflicts)
             )
+        # Keep implicit thinking off for forced calls. An explicit effort follows
+        # the launch mode, just as it does for a regular JSON Schema request.
         context = (
-            ChatModelMixin._get_chat_template_kwargs_from_generate_config(
-                config, getattr(self, "reasoning_parser", None)
-            )
-            or {}
-        )
-        # A forced tool call overrides the launch default for this request.
-        # Read the template arguments without the parser to detect caller intent.
-        requested_context = (
             ChatModelMixin._get_chat_template_kwargs_from_generate_config(config) or {}
         )
-        if (
-            context.get("enable_thinking")
-            and context.get("reasoning_effort") != "none"
-            and {"enable_thinking", "thinking", "reasoning_effort", "thinking_budget"}
-            & requested_context.keys()
+        parser = getattr(self, "reasoning_parser", None)
+        effort = context.get("reasoning_effort")
+        thinking = context.get("enable_thinking", context.get("thinking"))
+        if thinking is None and effort is not None:
+            thinking = getattr(parser, "enable_thinking", False)
+        enabled = thinking is True and effort != "none"
+        # The tool-call schema is applied after reasoning ends. Reject missing
+        # markers before opening a stream instead of silently dropping thinking.
+        if enabled and (
+            not parser or not parser.reasoning_start_tag or not parser.reasoning_end_tag
         ):
-            raise ValueError(
-                "Forced tool choice requires disabling thinking for DeepSeek V4.1"
+            raise NotImplementedError(
+                "Forced tool choice with thinking requires reasoning boundary markers"
             )
         config = {
             **config,
             "chat_template_kwargs": {
                 **context,
-                "enable_thinking": False,
-                "thinking": False,
+                "enable_thinking": enabled,
+                "thinking": enabled,
             },
         }
         validate_forced_tool_choice(config)
