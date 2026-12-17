@@ -19,6 +19,7 @@ from ...core.supervisor_upgrade import SupervisorGateway
 from ..restful_api import RESTfulAPI
 from ..routers.images import register_routes
 from ..schemas import SDAPIControlNetDetect, SDAPIImg2imgRequst, SDAPITxt2imgRequst
+from .deep_json import too_deeply_nested
 
 
 def request(payload=None, query=b""):
@@ -336,10 +337,12 @@ async def test_actor_abort_reports_cancelled_task_when_model_returns_noop():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["sdapi_txt2img", "sdapi_img2img"])
-@pytest.mark.parametrize("extra", ["[1]", "1", "not json", "[" * 100_000])
+@pytest.mark.parametrize("extra", ["[1]", "1", "not json", "too deep"])
 async def test_sdapi_rejects_bad_kwargs_before_the_model(api, route, extra):
     actor = SimpleNamespace(uid="sd", txt2img=AsyncMock(), img2img=AsyncMock())
     api._get_supervisor_ref.return_value.get_model = AsyncMock(return_value=actor)
+    if extra == "too deep":
+        extra = too_deeply_nested().decode()
     payload = {"model": "sd", "kwargs": extra}
     if route == "sdapi_img2img":
         payload["init_images"] = ["image"]
