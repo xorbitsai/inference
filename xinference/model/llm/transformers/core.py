@@ -1363,7 +1363,9 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
         super().prepare_batch_inference(req_list)
         for r in req_list:
             try:
-                if not r.stopped and r.is_prefill:
+                # A generate (completions) request carries a plain prompt
+                # string, which must not go through the chat template.
+                if not r.stopped and r.is_prefill and r.call_ability != "generate":
                     config = r.generate_config
                     tools = config.get("tools")
                     r.full_prompt = self._get_full_prompt(r.prompt, tools, config)
