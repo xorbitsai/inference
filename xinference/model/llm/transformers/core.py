@@ -1265,10 +1265,12 @@ class PytorchChatModel(PytorchModel, ChatModelMixin):
                 False,
                 "Qwen3.8-Flash-Next requires a dedicated multimodal Transformers adapter; use vLLM",
             )
-        if llm_family.has_architecture("KimiK3ForConditionalGeneration"):
+        if llm_family.has_architecture(
+            "KimiK3ForConditionalGeneration", "KimiK31ForConditionalGeneration"
+        ):
             return (
                 False,
-                "Kimi-K3 requires a dedicated multimodal Transformers adapter",
+                f"{llm_family.model_name} requires a dedicated multimodal Transformers adapter",
             )
         if llm_family.matches_supported_architectures(NON_DEFAULT_MODEL_LIST):
             return (

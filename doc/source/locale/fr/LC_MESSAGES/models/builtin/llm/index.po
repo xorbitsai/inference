@@ -850,3 +850,23 @@ msgstr ""
 "DeepSeek-V4.1-Flash-1214 est un modèle multimodal à mélange d’experts de 552"
 " milliards de paramètres. Il accepte du texte et des images et permet "
 "d’appeler des outils en parallèle et de régler l’effort de raisonnement."
+
+#: models/builtin/llm/index.rst:379
+msgid ":ref:`kimi-k3.1-pro <models_llm_kimi-k3.1-pro>`"
+msgstr ":ref:`kimi-k3.1-pro <models_llm_kimi-k3.1-pro>`"
+
+#: models/builtin/llm/index.rst:380
+msgid "chat, vision, reasoning, tools"
+msgstr "conversation, vision, raisonnement, appels d’outils"
+
+#: models/builtin/llm/index.rst:381
+msgid "1048576"
+msgstr "1048576"
+
+#: models/builtin/llm/index.rst:382
+msgid ""
+"Kimi K3.1 Pro is a multimodal mixture-of-experts model post-trained from Kimi"
+" K3 with a one-million-token context window."
+msgstr ""
+"Kimi K3.1 Pro est un modèle multimodal à mélange d’experts issu du post-"
+"entraînement de Kimi K3. Sa fenêtre de contexte atteint un million de jetons."

@@ -837,3 +837,23 @@ msgid ""
 msgstr ""
 "DeepSeek-V4.1-Flash-1214는 매개변수가 5,520억 개인 멀티모달 전문가 혼합(MoE) 모델입니다. 텍스트와 이미지를 "
 "입력받으며 병렬 도구 호출과 추론 강도 조절을 지원합니다."
+
+#: models/builtin/llm/index.rst:379
+msgid ":ref:`kimi-k3.1-pro <models_llm_kimi-k3.1-pro>`"
+msgstr ":ref:`kimi-k3.1-pro <models_llm_kimi-k3.1-pro>`"
+
+#: models/builtin/llm/index.rst:380
+msgid "chat, vision, reasoning, tools"
+msgstr "채팅, 시각, 추론, 도구 호출"
+
+#: models/builtin/llm/index.rst:381
+msgid "1048576"
+msgstr "1048576"
+
+#: models/builtin/llm/index.rst:382
+msgid ""
+"Kimi K3.1 Pro is a multimodal mixture-of-experts model post-trained from Kimi"
+" K3 with a one-million-token context window."
+msgstr ""
+"Kimi K3.1 Pro는 Kimi K3를 기반으로 후속 학습을 진행한 멀티모달 전문가 혼합 모델로, 100만 토큰의 컨텍스트 창을 "
+"지원합니다."

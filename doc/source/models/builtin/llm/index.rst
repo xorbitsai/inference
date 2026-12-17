@@ -376,6 +376,11 @@ The following is a list of built-in LLM in Xinference:
      - 1048576
      - Kimi K3 is an open-weight, native multimodal agentic model and our most capable model to date.
 
+   * - :ref:`kimi-k3.1-pro <models_llm_kimi-k3.1-pro>`
+     - chat, vision, reasoning, tools
+     - 1048576
+     - Kimi K3.1 Pro is a multimodal mixture-of-experts model post-trained from Kimi K3 with a one-million-token context window.
+
    * - :ref:`ling-3.0-flash <models_llm_ling-3.0-flash>`
      - chat, tools, reasoning, hybrid
      - 262144
@@ -1044,6 +1049,8 @@ The following is a list of built-in LLM in Xinference:
    kimi-k2.5
   
    kimi-k3
+
+   kimi-k3.1-pro
   
    ling-3.0-flash
   

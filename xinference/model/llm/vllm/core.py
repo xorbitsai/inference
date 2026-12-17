@@ -266,6 +266,7 @@ def _get_transformers_version() -> Optional[version.Version]:
 
 
 DEFAULT_VLLM_VERSION = version.parse("0.21.0")
+KIMI_K31_MIN_VLLM_VERSION = version.parse("0.35.0")
 HY_MT3_MIN_VLLM_VERSION = version.parse("0.21.0")
 MIN_VLLM_REQUEST_PRIORITY_VERSION = version.parse("0.6.3")
 MINICPM5_MOE_MIN_VLLM_VERSION = version.parse("0.35.0rc1.dev304")
@@ -618,6 +619,10 @@ def _update_vllm_supported_lists() -> None:
     if effective_version >= version.parse("0.27.0"):
         _append_unique(
             VLLM_SUPPORTED_MULTI_MODEL_LIST, "KimiK3ForConditionalGeneration"
+        )
+    if effective_version >= KIMI_K31_MIN_VLLM_VERSION:
+        _append_unique(
+            VLLM_SUPPORTED_MULTI_MODEL_LIST, "KimiK31ForConditionalGeneration"
         )
 
     if effective_version >= version.parse("0.28.0"):
@@ -4461,6 +4466,17 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                 )
 
     def load(self):
+        if self.model_family.has_architecture("KimiK31ForConditionalGeneration"):
+            # A reused virtualenv can differ from the version declared by the family.
+            with dependency_import_guard("vllm"):
+                import vllm
+
+            installed = _get_vllm_runtime_version(vllm.__version__)
+            if installed < KIMI_K31_MIN_VLLM_VERSION:
+                raise ValueError(
+                    f"{self.model_family.model_name} requires vLLM >= "
+                    f"{KIMI_K31_MIN_VLLM_VERSION}; found {installed}"
+                )
         if self.model_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
             # The worker constructs the model before installing its runtime.
             # Check the installed registry in the model subprocess.
@@ -4564,6 +4580,8 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
             )
         if effective_version >= version.parse("0.27.0"):
             _append_unique(supported_architectures, "KimiK3ForConditionalGeneration")
+        if effective_version >= KIMI_K31_MIN_VLLM_VERSION:
+            _append_unique(supported_architectures, "KimiK31ForConditionalGeneration")
         if not llm_family.matches_supported_architectures(supported_architectures):
             return (
                 False,
