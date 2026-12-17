@@ -1810,6 +1810,73 @@ async def test_sentence_transformers_invalid_batch_size_does_not_fail_concurrent
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("model_name", ["bge-small-en-v1.5", "Qwen3-VL-Embedding-2B"])
+async def test_sentence_transformers_unsupported_sparse_output_isolated(
+    api_client, model_name: str
+) -> None:
+    import torch
+
+    from ...model.embedding.embed_family import match_embedding
+    from ...model.embedding.sentence_transformers.core import (
+        SentenceTransformerEmbeddingModel,
+    )
+
+    family = match_embedding(model_name, "pytorch", "none")
+    engine = SentenceTransformerEmbeddingModel(
+        "test-rep0", "unused", family, batch_size=4, batch_interval=1
+    )
+    vocabulary = ["hello", "query"]
+    vectors = torch.eye(2, 32)
+    if model_name == "Qwen3-VL-Embedding-2B":
+        # Use the native adapter and substitute the checkpoint's encode call.
+        def encode(
+            inputs: list[list[dict]], *, truncate_dim: int | None, **_kwargs
+        ) -> torch.Tensor:
+            indices = [
+                vocabulary.index(messages[0]["content"][0]["text"])
+                for messages in inputs
+            ]
+            return vectors[indices, :truncate_dim]
+
+        engine._model = SimpleNamespace(encode=encode)
+    else:
+        from sentence_transformers import SentenceTransformer, models
+        from sentence_transformers.models.tokenizer import WhitespaceTokenizer
+
+        words = models.WordEmbeddings(WhitespaceTokenizer(vocabulary), vectors)
+        engine._model = SentenceTransformer(
+            modules=[words, models.Pooling(32)], device="cpu"
+        )
+
+    with patch.object(engine._func, "batch", wraps=engine._func.batch) as batch:
+        responses = await _post_embedding_requests(
+            api_client,
+            engine,
+            [
+                {"input": "hello", "return_sparse": True},
+                {"input": "hello", "return_sparse": False},
+                {"input": "query"},
+                {"input": "hello", "dimensions": 16},
+            ],
+        )
+
+    batch.assert_called_once()
+    assert [response.status_code for response in responses] == [400, 200, 200, 200], [
+        response.text for response in responses
+    ]
+    bad, hello, query, reduced = responses
+    assert bad.json()["detail"] == (
+        "`return_sparse` is not supported for `sentence_transformers` backend, "
+        "please use `flag` instead"
+    )
+    hello_vector, query_vector = vectors.tolist()
+    assert hello.json()["data"][0]["embedding"] == hello_vector
+    assert query.json()["data"][0]["embedding"] == query_vector
+    assert reduced.json()["data"][0]["embedding"] == hello_vector[:16]
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("engine_name", "invalid"),
     [("sentence_transformers", 100), ("transformers", 256.0)],
