@@ -25,6 +25,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from ....api import restful_api
+from ....core.exceptions import InvalidModelRequestError
 from ....thirdparty.ming_tts import tts_tasks
 from ....thirdparty.ming_tts.ming_tiny.task_protocol import resolve_task_request
 from .. import ming_tts, utils
@@ -397,6 +398,23 @@ def test_invalid_requests(loaded_model, options, match):
     model, calls = loaded_model
     with pytest.raises(ValueError, match=match):
         model.speech("Hello", **options)
+    assert "generate" not in calls
+
+
+@pytest.mark.parametrize(
+    "text,options,match",
+    [
+        ("Hello", {"stream": True}, "streaming"),
+        ("  ", {}, "non-empty"),
+        ("Hello", {"controls": {"unknown": 1}}, "controls"),
+        ("Hello", {"task": "invalid"}, "task"),
+        ("Hello", {"language": "Klingon"}, "unsupported target language"),
+    ],
+)
+def test_invalid_request_options_are_client_errors(loaded_model, text, options, match):
+    model, calls = loaded_model
+    with pytest.raises(InvalidModelRequestError, match=match):
+        model.speech(text, **options)
     assert "generate" not in calls
 
 
