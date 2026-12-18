@@ -142,6 +142,15 @@ async def get_supervisor_info(
         raise HTTPException(status_code=500, detail=str(e))
 
 
+def _relaunch_body(raw: bytes) -> Any:
+    try:
+        return json.loads(raw) if raw else {}
+    except RecursionError:
+        # A body nested past the decoder's depth limit raises RecursionError,
+        # a RuntimeError, which the relaunch routes answer as a conflict.
+        raise ValueError("Request body must be valid JSON") from None
+
+
 async def _relaunch_service(
     request: Request, command: str, tracker: Optional[ReplicaDrainRequests] = None
 ) -> JSONResponse:
@@ -149,7 +158,7 @@ async def _relaunch_service(
 
     try:
         raw = await request.body()
-        body = json.loads(raw) if raw else {}
+        body = _relaunch_body(raw)
         if not isinstance(body, dict) or set(body) - {
             "python_executable",
             "request_id",
@@ -283,7 +292,7 @@ async def relaunch_worker(
 ) -> JSONResponse:
     try:
         raw = await request.body()
-        body = json.loads(raw) if raw else {}
+        body = _relaunch_body(raw)
         if not isinstance(body, dict) or set(body) - {
             "python_executable",
             "request_id",
