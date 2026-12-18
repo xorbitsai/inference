@@ -107,6 +107,7 @@ from ..tool_controls import (
 )
 from ..tool_parsers.muse_tool_parser import (
     is_muse_family,
+    muse_anthropic_config,
     muse_python_error,
     muse_stop_boundary,
     validate_muse_tools,
@@ -892,6 +893,8 @@ class VLLMModel(WeightCachedModel, LLM):
         return prompt
 
     async def async_prepare_anthropic_request(self, messages: List[Dict], config: Dict):
+        if is_muse_family(getattr(self, "model_family", None)):
+            config = muse_anthropic_config(config)
         self._validate_forced_tools(config)
         self._apply_thinking_budget(dict(config))
         prepared = super().prepare_anthropic_request(messages, config)
@@ -5111,6 +5114,8 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
         muse = is_muse_family(getattr(self, "model_family", None))
         if muse:
             validate_muse_tools(generate_config)
+            if anthropic:
+                generate_config = muse_anthropic_config(generate_config)
         if (anthropic and is_forced_tool_choice(generate_config)) or (
             self._deepseek_v41_forces_tools(generate_config)
         ):

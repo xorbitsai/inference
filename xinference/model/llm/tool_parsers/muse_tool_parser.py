@@ -36,6 +36,28 @@ def muse_python_error(family: Any) -> Optional[str]:
     return None
 
 
+def muse_anthropic_config(config: Dict[str, Any]) -> Dict[str, Any]:
+    """Constrained Anthropic decoding starts at token zero unless thinking was requested."""
+    from ..tool_controls import is_forced_tool_choice
+
+    if not (
+        is_forced_tool_choice(config)
+        or (config.get("response_format") or {}).get("type")
+        in ("json_schema", "json_object")
+    ):
+        return config
+    kwargs = config.get("chat_template_kwargs")
+    if isinstance(kwargs, str):
+        kwargs = json.loads(kwargs)
+    if kwargs is None:
+        kwargs = {}
+    if not isinstance(kwargs, dict) or any(
+        key in kwargs for key in ("thinking", "enable_thinking", "thinking_budget")
+    ):
+        return config
+    return {**config, "chat_template_kwargs": {**kwargs, "enable_thinking": False}}
+
+
 def validate_muse_tools(config: Dict[str, Any]) -> None:
     """Keep one-shot iterables available for prompt rendering after validation."""
     if config.get("tool_choice") == "none" or "tools" not in config:
@@ -89,7 +111,7 @@ def muse_stop_boundary(reason: Any, matched: Any = None) -> str:
     if isinstance(reason, dict):
         matched = reason.get("matched")
         reason = reason.get("type")
-    if reason == "stop" and matched in (200001, 200008, *_BOUNDARIES):
+    if reason == "stop" and isinstance(matched, int) and matched in (200001, 200008):
         return _EOM
     return ""
 
@@ -148,7 +170,72 @@ def _recover_siblings(body: str, offset: int):
     return calls if body[offset:].rstrip() == _CALLS_CLOSE else []
 
 
-def _invocations(body: str, settled: bool):
+def _schema_layers(root: Dict[str, Any], schema: Any):
+    """Keep constraints alongside each local reference, including across chains."""
+    seen = set()
+    while isinstance(schema, dict):
+        yield schema
+        if "$ref" not in schema:
+            return
+        ref = schema["$ref"]
+        if not isinstance(ref, str) or not ref.startswith("#/") or ref in seen:
+            break
+        seen.add(ref)
+        schema = root
+        for part in ref[2:].split("/"):
+            key = part.replace("~1", "/").replace("~0", "~")
+            if not isinstance(schema, dict) or key not in schema:
+                yield None
+                return
+            schema = schema[key]
+    # Unresolved types must not coerce a string identifier to a number.
+    yield None
+
+
+# A quoted invocation can start directly in prose, without a preceding
+# invoke closer. Only parameterized examples can hide the outer parameter end.
+_QUOTED_INVOKE = re.compile(
+    _INVOKE_OPEN.pattern + r'\s*(?=<atem:parameter name="[^"]+">)'
+)
+
+
+_LITERAL_TAG = re.compile(
+    rf'{_QUOTED_INVOKE.pattern}|<atem:parameter name="[^"]+">|{_PARAMETER_CLOSE}|{_INVOKE_CLOSE}'
+)
+
+
+def _literal_end(
+    body: str, start: int, end: int, name: str, *, allow_fallback: bool
+) -> int:
+    """Match nested examples without treating their closers as outer tags."""
+    pending = [_PARAMETER_CLOSE]
+    fallback = -1
+    for tag in _LITERAL_TAG.finditer(body, start):
+        if tag[1] is not None:
+            # A named recipient may quote just a different tool's opening
+            # tags after a literal invoke closer. Only that first example
+            # admits the outer-only reading, never a sequence of examples.
+            if (
+                allow_fallback
+                and len(pending) == 1
+                and tag[1] != name
+                and tag.start() < end
+                and body[start : tag.start()].rstrip().endswith(_INVOKE_CLOSE)
+            ):
+                fallback = end
+            else:
+                fallback = -1
+            pending.append(_INVOKE_CLOSE)
+        elif tag[0] == pending[-1]:
+            pending.pop()
+            if not pending:
+                return tag.start()
+        elif pending[-1] == _INVOKE_CLOSE and tag[0].startswith("<atem:parameter "):
+            pending.append(_PARAMETER_CLOSE)
+    return fallback
+
+
+def _invocations(body: str, settled: bool, recipient: str, parser: "MuseToolParser"):
     """Only an invoke closer outside a parameter terminates the call."""
     offset = 0
     while opening := _INVOKE_OPEN.search(body, offset):
@@ -160,15 +247,41 @@ def _invocations(body: str, settled: bool):
                 break
             start = boundary.end()
             end = body.find(_PARAMETER_CLOSE, start)
-            # A single string may contain complete examples, including a
-            # wrapper close. Never recover from a temporary streaming suffix.
-            siblings = _SIBLING.finditer(body, start, end if end >= 0 else len(body))
-            first = next(siblings, None)
-            if first and (
-                end < 0
-                or _PARAMETER.match(body, first.end())
-                or any(_PARAMETER.match(body, m.end()) for m in siblings)
-            ):
+            # Direct examples belong to the string even for the generic
+            # tool recipient. Preserve sibling recovery for malformed calls.
+            limit = end if end >= 0 else len(body)
+            quoted = _QUOTED_INVOKE.search(body, start, limit)
+            if quoted and end >= 0:
+                name = html.unescape(opening[1])
+                direct = (
+                    not body[start : quoted.start()].rstrip().endswith(_INVOKE_CLOSE)
+                )
+                param = _PARAMETER.match(body, boundary.start())
+                if (
+                    (recipient == name or (recipient == "tool" and direct))
+                    and param
+                    and parser._is_string_parameter(name, html.unescape(param[1]))
+                ):
+                    # Balanced examples need no EOM. Only reinterpret an
+                    # ambiguous closer when the channel and wrapper both end
+                    # here, with no trailing text from the unfinished string.
+                    tail = (
+                        body[end + len(_PARAMETER_CLOSE) :].strip() if settled else ""
+                    )
+                    allow_fallback = (
+                        recipient == name
+                        and tail.startswith(_INVOKE_CLOSE)
+                        and tail[len(_INVOKE_CLOSE) :].strip() == _CALLS_CLOSE
+                    )
+                    end = _literal_end(
+                        body, start, end, name, allow_fallback=allow_fallback
+                    )
+                    if end < 0:
+                        return
+                    offset = end + len(_PARAMETER_CLOSE)
+                    continue
+            first = _SIBLING.search(body, start, limit)
+            if first and (end < 0 or quoted):
                 if settled:
                     yield from _recover_siblings(body, first.start(1))
                 return
@@ -184,14 +297,49 @@ class MuseToolParser(ToolParser):
     # A truncated ATEM block is not user-facing text, even without a complete call.
     filters_plain_text = True
 
+    @staticmethod
+    def _is_string_parameter(function_name: Optional[str], parameter_name: str) -> bool:
+        for tool in request_tools_var.get() or ():
+            function = tool.get("function", tool) if isinstance(tool, dict) else None
+            if not isinstance(function, dict) or function.get("name") != function_name:
+                continue
+            root = function.get("parameters")
+            if not isinstance(root, dict):
+                return False
+            for layer in _schema_layers(root, root):
+                if layer is None:
+                    return True
+                properties = layer.get("properties")
+                if not isinstance(properties, dict) or parameter_name not in properties:
+                    continue
+                for prop in _schema_layers(root, properties[parameter_name]):
+                    if prop is None or prop.get("type") == "string":
+                        return True
+            return False
+        return False
+
     def _parse_parameters(self, name: str, body: str) -> Optional[Dict[str, Any]]:
         # Consume the entire argument list. A partial match must not turn a
         # malformed invocation into an apparently valid no-argument call.
         args: Dict[str, Any] = {}
         offset = 0
-        for param in _PARAMETER.finditer(body):
+        while param := _PARAMETER.search(body, offset):
             key, value = html.unescape(param[1]), param[2]
             is_string = self._is_string_parameter(name, key)
+            end = param.end(2)
+            if is_string and _QUOTED_INVOKE.search(value):
+                # _invocations already verified the enclosing call. The
+                # fallback must consume the entire remaining argument list.
+                end = _literal_end(
+                    body,
+                    param.start(2),
+                    end,
+                    name,
+                    allow_fallback=not body[param.end() :].strip(),
+                )
+                if end < 0:
+                    return None
+                value = body[param.start(2) : end]
             if (
                 body[offset : param.start()].strip()
                 or not key.strip()
@@ -199,7 +347,7 @@ class MuseToolParser(ToolParser):
                 or (not is_string and re.search(r"<atem:parameter(?:\s|>)", value))
             ):
                 return None
-            offset = param.end()
+            offset = end + len(_PARAMETER_CLOSE)
             if not is_string:
                 try:
                     value = json.loads(value)
@@ -220,11 +368,14 @@ class MuseToolParser(ToolParser):
                 continue
             schema = function.get("parameters")
             if isinstance(schema, dict):
-                required = schema.get("required")
-                if isinstance(required, list) and any(
-                    not isinstance(key, str) or key not in args for key in required
-                ):
-                    return None
+                for layer in _schema_layers(schema, schema):
+                    if layer is None:
+                        continue
+                    required = layer.get("required")
+                    if isinstance(required, list) and any(
+                        not isinstance(key, str) or key not in args for key in required
+                    ):
+                        return None
             return args
         # Standalone parsing has no request schema. An explicit list is authoritative.
         return args if tools is None else None
@@ -250,7 +401,7 @@ class MuseToolParser(ToolParser):
                 events.append((body, None, None))
             if name in {"user", "commentary", "self"}:
                 continue
-            for function_name, arguments in _invocations(body, settled):
+            for function_name, arguments in _invocations(body, settled, name, self):
                 if name != "tool" and function_name != name:
                     continue
                 args = self._parse_parameters(function_name, arguments)

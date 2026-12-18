@@ -712,7 +712,9 @@ def test_muse_raw_json(engine, stream, fmt, with_tools):
         async def prepare(messages, request):
             declared = list(request.pop("tools", []))
             assert declared == (tools or [])
-            context = {"enable_thinking": False} if fmt == "anthropic" else {}
+            context = request.get("chat_template_kwargs", {})
+            if fmt == "anthropic":
+                assert context["enable_thinking"] is False
             if engine is VLLMMultiModel:
                 return {}, declared, context, request
             return "prompt", None, declared, context, request
@@ -1034,7 +1036,8 @@ def test_muse_sglang_expert_parallelism(fmt, q):
     "choice", ["required", {"type": "function", "function": {"name": "a"}}, "none"]
 )
 @pytest.mark.parametrize("stream", [True, False])
-def test_muse_anthropic_tool_choice(engine, choice, stream, monkeypatch):
+@pytest.mark.parametrize("omitted", [False, True])
+def test_muse_anthropic_tool_choice(engine, choice, stream, monkeypatch, omitted):
     import asyncio
     from types import MethodType
     from unittest.mock import AsyncMock
@@ -1083,6 +1086,8 @@ def test_muse_anthropic_tool_choice(engine, choice, stream, monkeypatch):
                 }
             ],
         }
+        if omitted and choice != "none":
+            config.pop("chat_template_kwargs")
         result = await model.async_chat([], config)
         if choice == "none" and stream:
             assert (
@@ -1293,11 +1298,14 @@ def test_muse_ambiguous_nested_argument():
     )
 
 
-@pytest.mark.parametrize("cause", [None, "custom", 123, 200001, 200008, "<|eot|>"])
+@pytest.mark.parametrize(
+    "cause",
+    [None, "custom", 123, 200001, 200008, "<|eot|>", "<|eom|>", "<|end_of_text|>"],
+)
 def test_muse_stop_boundary(cause):
     from ..tool_parsers.muse_tool_parser import muse_stop_boundary
 
-    expected = "<|eom|>" if cause in (200001, 200008, "<|eot|>") else ""
+    expected = "<|eom|>" if cause in (200001, 200008) else ""
     assert muse_stop_boundary("stop", cause) == expected
     assert muse_stop_boundary({"type": "stop", "matched": cause}) == expected
     assert not muse_stop_boundary("length", cause)
@@ -1352,3 +1360,342 @@ def test_muse_sglang_single_terminal_chunk(separate_stop, tool_reply):
         for c in choices
         for call in c["delta"].get("tool_calls") or []
     ] == (["a"] if tool_reply else [])
+
+
+@pytest.mark.parametrize("engine", [VLLMMultiModel, SGLANGVisionModel])
+@pytest.mark.parametrize("forced", [True, False])
+def test_muse_anthropic_preflight(engine, forced, monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from ..core import LLM
+
+    model = _muse_engine(engine)
+    if engine is VLLMMultiModel:
+        monkeypatch.setattr(engine.__module__ + ".StructuredOutputsParams", object)
+    monkeypatch.setattr(
+        LLM,
+        "prepare_anthropic_request",
+        lambda self, messages, config: {
+            "messages": messages,
+            "generate_config": config,
+        },
+    )
+    model.async_count_tokens = AsyncMock(return_value=1)
+    config = (
+        {"tool_choice": "required"}
+        if forced
+        else {"response_format": {"type": "json_schema"}}
+    )
+    prepared = asyncio.run(model.async_prepare_anthropic_request([], config))
+    assert (
+        prepared["generate_config"]["chat_template_kwargs"]["enable_thinking"] is False
+    )
+    assert "chat_template_kwargs" not in config
+
+
+@pytest.mark.parametrize(
+    "ref,expected",
+    [
+        ("#/$defs/id", "12345"),
+        ("#/definitions/id", "12345"),
+        ("#/$defs/num", 12345),
+        ("#/$defs/cycle", "12345"),
+        ("#/$defs/unknown", "12345"),
+        (
+            "literal",
+            'hello</atem:invoke><atem:invoke name="b"><atem:parameter name="y">quoted',
+        ),
+    ],
+)
+def test_muse_named_string_arguments(ref, expected):
+    from ..tool_parsers.abstract_tool_parser import request_tools_var
+
+    schema = {
+        "properties": {"x": {"$ref": ref} if ref != "literal" else {"type": "string"}},
+        "$defs": {
+            "id": {"$ref": "#/definitions/id"},
+            "num": {"type": "integer"},
+            "cycle": {"$ref": "#/$defs/cycle"},
+        },
+        "definitions": {"id": {"type": "string"}},
+    }
+    token = request_tools_var.set([{"function": {"name": "a", "parameters": schema}}])
+    try:
+        raw = (
+            ' to=a<|message|><atem:function_calls><atem:invoke name="a">'
+            f'<atem:parameter name="x">{expected}</atem:parameter></atem:invoke></atem:function_calls><|eom|>'
+        )
+        _, text = MuseReasoningParser().extract_reasoning_content(raw)
+        parser = MuseToolParser()
+        result = (None, "a", {"x": expected})
+        assert parser.extract_tool_calls(text) == [result]
+        events = [
+            parser.extract_tool_calls_streaming([text[:i]], text[: i + 1], c)
+            for i, c in enumerate(text)
+        ]
+        assert list(filter(None, events)) == [(*result, 0)]
+    finally:
+        request_tools_var.reset(token)
+
+
+@pytest.mark.parametrize("embedded", ["a", "b"])
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        "",
+        "world",
+        "</atem:function_calls>world",
+        '<atem:invoke name="a"></atem:invoke>world',
+        '<atem:invoke name="b"><atem:parameter name="z">42</atem:parameter></atem:invoke>world',
+    ],
+)
+def test_muse_complete_quoted_invocation(embedded, suffix):
+    from ..tool_parsers.abstract_tool_parser import request_tools_var
+
+    schema = {"properties": {"x": {"type": "string"}}}
+    token = request_tools_var.set([{"function": {"name": "a", "parameters": schema}}])
+    try:
+        inner = (
+            f'hello</atem:invoke><atem:invoke name="{embedded}">'
+            '<atem:parameter name="y">quoted</atem:parameter></atem:invoke>'
+        )
+        prefix = (
+            "<|start|>assistant to=a<|message|><atem:function_calls>"
+            '<atem:invoke name="a"><atem:parameter name="x">' + inner
+        )
+        text = (
+            prefix
+            + suffix
+            + '</atem:parameter><atem:parameter name="n">2</atem:parameter></atem:invoke></atem:function_calls><|eom|>'
+        )
+        parser = MuseToolParser()
+        expected = (None, "a", {"x": inner + suffix, "n": 2})
+        assert parser.extract_tool_calls(prefix) == [("", None, None)]
+        assert parser.extract_tool_calls(text) == [expected]
+        for i, c in enumerate(text):
+            event = parser.extract_tool_calls_streaming([text[:i]], text[: i + 1], c)
+            assert event == (
+                (*expected, 0)
+                if i + 1 == text.rindex("</atem:function_calls>")
+                else None
+            )
+        following = (
+            text.rsplit("</atem:function_calls>", 1)[0]
+            + '<atem:invoke name="a"></atem:invoke></atem:function_calls><|eom|>'
+        )
+        assert parser.extract_tool_calls(following) == [expected, (None, "a", {})]
+        assert parser.extract_tool_calls_streaming([], following, following) == [
+            (*expected, 0),
+            (None, "a", {}, 1),
+        ]
+    finally:
+        request_tools_var.reset(token)
+
+
+def test_muse_root_schema_reference():
+    from ..tool_parsers.abstract_tool_parser import request_tools_var
+
+    schema = {
+        "$ref": "#/$defs/Input",
+        "$defs": {"Input": {"$ref": "#/definitions/Args"}, "Id": {"type": "string"}},
+        "definitions": {
+            "Args": {
+                "type": "object",
+                "properties": {"x": {"$ref": "#/$defs/Id"}},
+                "required": ["x"],
+            }
+        },
+    }
+    token = request_tools_var.set([{"function": {"name": "a", "parameters": schema}}])
+    try:
+        parser = MuseToolParser()
+        for value in ("", "12345"):
+            param = (
+                f'<atem:parameter name="x">{value}</atem:parameter>' if value else ""
+            )
+            text = "<|start|>assistant" + _CALL.replace(
+                "</atem:invoke>", param + "</atem:invoke>"
+            )
+            expected = (None, "a", {"x": value})
+            assert parser.extract_tool_calls(text) == (
+                [expected] if value else [("", None, None)]
+            )
+            events = [
+                parser.extract_tool_calls_streaming([text[:i]], text[: i + 1], c)
+                for i, c in enumerate(text)
+            ]
+            assert list(filter(None, events)) == ([(*expected, 0)] if value else [])
+    finally:
+        request_tools_var.reset(token)
+
+
+@pytest.mark.parametrize("keys", ["x", "y", "xy"])
+def test_muse_schema_sibling_constraints(keys):
+    from ..tool_parsers.abstract_tool_parser import request_tools_var
+
+    schema = {
+        "$ref": "#/$defs/Args",
+        "properties": {"y": {"type": "integer"}},
+        "required": ["y"],
+        "$defs": {"Args": {"properties": {"x": {"type": "string"}}, "required": ["x"]}},
+    }
+    token = request_tools_var.set([{"function": {"name": "a", "parameters": schema}}])
+    try:
+        params = "".join(
+            f'<atem:parameter name="{key}">12345</atem:parameter>' for key in keys
+        )
+        text = "<|start|>assistant" + _CALL.replace(
+            "</atem:invoke>", params + "</atem:invoke>"
+        )
+        parser = MuseToolParser()
+        expected = (None, "a", {"x": "12345", "y": 12345})
+        assert parser.extract_tool_calls(text) == (
+            [expected] if keys == "xy" else [("", None, None)]
+        )
+        assert parser.extract_tool_calls_streaming([], text, text) == (
+            (*expected, 0) if keys == "xy" else None
+        )
+    finally:
+        request_tools_var.reset(token)
+
+
+@pytest.mark.parametrize("recipient", ["a", "tool"])
+@pytest.mark.parametrize("examples", [1, 2])
+@pytest.mark.parametrize("following", [False, True])
+def test_muse_direct_invocation_examples(recipient, examples, following):
+    from ..tool_parsers.abstract_tool_parser import request_tools_var
+
+    schema = {"properties": {"x": {"type": "string"}}}
+    token = request_tools_var.set([{"function": {"name": "a", "parameters": schema}}])
+    try:
+
+        def call(value):
+            return f'<atem:invoke name="a"><atem:parameter name="x">{value}</atem:parameter></atem:invoke>'
+
+        quoted = "example " + call("quoted") * examples
+        value = quoted + "world"
+        header = f"<|start|>assistant to={recipient}<|message|><atem:function_calls>"
+        text = (
+            header
+            + call(value)
+            + (call("real") if following else "")
+            + "</atem:function_calls><|eom|>"
+        )
+        parser = MuseToolParser()
+        expected = [(None, "a", {"x": value})]
+        if following:
+            expected.append((None, "a", {"x": "real"}))
+        cut = text[: text.index("world")]
+        assert parser.extract_tool_calls(cut) == [("", None, None)]
+        assert parser.extract_tool_calls(text) == expected
+        events = []
+        for i, char in enumerate(text):
+            event = parser.extract_tool_calls_streaming([text[:i]], text[: i + 1], char)
+            if event:
+                assert i + 1 >= len(header + call(value))
+                events.extend(event if isinstance(event, list) else [event])
+        assert events == [(*item, index) for index, item in enumerate(expected)]
+    finally:
+        request_tools_var.reset(token)
+
+
+@pytest.mark.parametrize("recipient", ["a", "tool"])
+@pytest.mark.parametrize("ending", ["<|eom|>", "</atem:function_calls><|eom|>"])
+@pytest.mark.parametrize("complete", [False, True])
+def test_muse_nested_parameter_boundaries(recipient, ending, complete):
+    from ..tool_parsers.abstract_tool_parser import request_tools_var
+
+    schema = {"properties": {"x": {"type": "string"}}}
+    token = request_tools_var.set([{"function": {"name": "a", "parameters": schema}}])
+    try:
+        opening = '<atem:invoke name="a"><atem:parameter name="x">'
+        closing = "</atem:parameter></atem:invoke>"
+
+        def call(value):
+            return opening + value + closing
+
+        header = f"<|start|>assistant to={recipient}<|message|><atem:function_calls>"
+        value = call("one" + call("two") + "tail") + "world"
+        if complete:
+            body = call(value) + call("real")
+            expected = [(None, "a", {"x": value}), (None, "a", {"x": "real"})]
+        else:
+            body = opening + call("one") + call("two")
+            expected = []
+        text = header + body + ending
+        parser = MuseToolParser()
+        assert parser.extract_tool_calls(text) == (expected or [("", None, None)])
+        for i, c in enumerate(text):
+            event = parser.extract_tool_calls_streaming([text[:i]], text[: i + 1], c)
+            if complete and i + 1 == len(header + call(value)):
+                assert event == (*expected[0], 0)
+            elif complete and i + 1 == len(header + body):
+                assert event == (*expected[1], 1)
+            else:
+                assert event is None
+    finally:
+        request_tools_var.reset(token)
+
+
+@pytest.mark.parametrize("recipient", ["a", "tool"])
+@pytest.mark.parametrize("reason", ["stop", "length"])
+@pytest.mark.parametrize("complete", [True, False])
+def test_muse_nested_completion_without_outer_boundary(recipient, reason, complete):
+    import asyncio
+    import json
+
+    from ..utils import ChatModelMixin
+
+    model = ChatModelMixin()
+    model.model_uid = "muse"
+    model.model_family = match_llm("Muse-Spark-Open", "pytorch", 816, "none")
+    model.reasoning_parser = MuseReasoningParser()
+    model.tool_parser = MuseToolParser()
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "a",
+                "parameters": {"properties": {"x": {"type": "string"}}},
+            },
+        }
+    ]
+    start = '<atem:invoke name="a"><atem:parameter name="x">'
+    close = "</atem:parameter></atem:invoke>"
+    inner = '<atem:invoke name="b"><atem:parameter name="y">quoted' + close
+    raw = f" to={recipient}<|message|><atem:function_calls>"
+    if complete:
+        value = "example " + inner + "world"
+        raw += start + value + close + start + "real" + close + "</atem:function_calls>"
+        expected = [{"x": value}, {"x": "real"}]
+    else:
+        raw += start + "hello</atem:invoke>" + inner + "world<|eom|>"
+        expected = []
+    full = model._post_process_completion(
+        model.model_family, "muse", _chunk((0, raw, reason)), tools=tools
+    )["choices"][0]
+
+    async def feed():
+        for c in raw:
+            yield _chunk((0, c, None))
+        yield _chunk((0, "", reason))
+
+    async def collect():
+        return [
+            choice
+            async for chunk in model._async_to_tool_completion_chunks(
+                feed(), tools=tools
+            )
+            for choice in chunk["choices"]
+        ]
+
+    choices = asyncio.run(collect())
+    streamed = [
+        call for choice in choices for call in choice["delta"].get("tool_calls") or []
+    ]
+    for calls in (full["message"]["tool_calls"], streamed):
+        assert [json.loads(call["function"]["arguments"]) for call in calls] == expected
+    assert [
+        choice["finish_reason"] for choice in choices if choice["finish_reason"]
+    ] == [full["finish_reason"]]

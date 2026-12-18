@@ -18,6 +18,8 @@ Use Python 3.11 or later with vLLM >= 0.33.0 or SGLang >= 0.5.23.
 For gated Hugging Face downloads, request access to the checkpoint and authenticate on the worker.
 Check the `deployment recipes <https://huggingface.co/blog/meta-muse-spark-open>`__ for GPU memory and parallelism requirements before downloading.
 
+For OpenAI requests, ``tool_choice`` supports only ``auto`` and ``none``. Active tools cannot use the reserved message channel names ``self``, ``user``, or ``commentary``.
+
 
 Specifications
 ^^^^^^^^^^^^^^
