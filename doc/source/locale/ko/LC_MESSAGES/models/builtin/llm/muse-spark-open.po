@@ -1,0 +1,108 @@
+# ko translations for the Xinference model catalog.
+# Copyright (C) 2026 Xinference Holdings Pte. Ltd
+# This file is distributed under the same license as the Xinference package.
+msgid ""
+msgstr ""
+"Project-Id-Version: Xinference\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-16 15:43+0800\n"
+"PO-Revision-Date: 2026-12-16 15:43+0800\n"
+"Last-Translator: Xinference contributors\n"
+"Language-Team: ko\n"
+"Language: ko\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+#: models/builtin/llm/muse-spark-open.rst:4
+msgid "Muse-Spark-Open"
+msgstr "Muse-Spark-Open"
+
+#: models/builtin/llm/muse-spark-open.rst:7
+msgid "**Context Length:** 1048576"
+msgstr "**컨텍스트 길이:** 1048576"
+
+#: models/builtin/llm/muse-spark-open.rst:8
+msgid "**Model Name:** Muse-Spark-Open"
+msgstr "**모델 이름:** Muse-Spark-Open"
+
+#: models/builtin/llm/muse-spark-open.rst:9
+msgid "**Languages:** en"
+msgstr "**언어:** en"
+
+#: models/builtin/llm/muse-spark-open.rst:10
+msgid "**Abilities:** chat, vision, reasoning, tools"
+msgstr "**기능:** 채팅, 시각, 추론, 도구 호출"
+
+#: models/builtin/llm/muse-spark-open.rst:11
+msgid "**Description:** Meta Muse Spark Open is a multimodal mixture-of-experts model with 816B total and 42B active parameters."
+msgstr "**설명:** Meta Muse Spark Open은 전체 매개변수 8,160억 개 중 420억 개를 활성화하는 멀티모달 전문가 혼합 모델입니다."
+
+#: models/builtin/llm/muse-spark-open.rst:14
+msgid "Runtime requirements"
+msgstr "실행 요구 사항"
+
+#: models/builtin/llm/muse-spark-open.rst:17
+msgid "Use Python 3.11 or later with vLLM >= 0.33.0 or SGLang >= 0.5.23. For gated Hugging Face downloads, request access to the checkpoint and authenticate on the worker. Check the `deployment recipes <https://huggingface.co/blog/meta-muse-spark-open>`__ for GPU memory and parallelism requirements before downloading."
+msgstr "Python >= 3.11, vLLM >= 0.33.0 / SGLang >= 0.5.23. Hugging Face의 제한된 모델은 액세스를 요청하고 워커에서 인증하세요. 다운로드 전에 GPU 메모리 및 병렬 처리 요구 사항을 확인하세요. `Hugging Face <https://huggingface.co/blog/meta-muse-spark-open>`__"
+
+#: models/builtin/llm/muse-spark-open.rst:21
+msgid "For OpenAI requests, ``tool_choice`` supports only ``auto`` and ``none``. Active tools cannot use the reserved message channel names ``self``, ``user``, or ``commentary``."
+msgstr "OpenAI 요청의 ``tool_choice`` 는 ``auto`` 와 ``none`` 만 지원합니다. ``self``, ``user``, ``commentary`` 는 메시지 채널용으로 예약되어 있어 활성 도구 이름으로 사용할 수 없습니다."
+
+#: models/builtin/llm/muse-spark-open.rst:24
+msgid "Specifications"
+msgstr "사양"
+
+#: models/builtin/llm/muse-spark-open.rst:28
+msgid "Model Spec 1 (pytorch, 816 Billion)"
+msgstr "Model Spec 1 (pytorch, 816 Billion)"
+
+#: models/builtin/llm/muse-spark-open.rst:31
+msgid "**Model Format:** pytorch"
+msgstr "**모델 형식:** pytorch"
+
+#: models/builtin/llm/muse-spark-open.rst:32
+msgid "**Model Size (in billions):** 816"
+msgstr "**모델 크기(10억 매개변수 단위):** 816"
+
+#: models/builtin/llm/muse-spark-open.rst:33
+msgid "**Quantizations:** none"
+msgstr "**양자화 방식:** none"
+
+#: models/builtin/llm/muse-spark-open.rst:34
+msgid "**Engines**: vLLM, SGLang"
+msgstr "**추론 엔진**: vLLM, SGLang"
+
+#: models/builtin/llm/muse-spark-open.rst:35
+msgid "**Model ID:** meta-models/Muse-Spark-Open-816B-A42B"
+msgstr "**모델 ID:** meta-models/Muse-Spark-Open-816B-A42B"
+
+#: models/builtin/llm/muse-spark-open.rst:36
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B>`__, `ModelScope <https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B>`__"
+msgstr "**모델 저장소**:  `Hugging Face <https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B>`__, `ModelScope <https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B>`__"
+
+#: models/builtin/llm/muse-spark-open.rst:38 models/builtin/llm/muse-spark-open.rst:54
+msgid "For SGLang, Xinference defaults expert parallelism to tensor parallelism (EP = TP). Use GPUs with enough memory for the checkpoint and KV cache. Adjust the worker and GPU counts together with TP and EP::"
+msgstr "SGLang에서 Xinference는 기본적으로 EP = TP를 사용합니다. 모델과 KV 캐시를 위한 GPU 메모리를 확보하고 워커 및 GPU 수에 맞춰 TP와 EP를 조정하세요.::"
+
+#: models/builtin/llm/muse-spark-open.rst:44
+msgid "Model Spec 2 (fp4, 816 Billion)"
+msgstr "Model Spec 2 (fp4, 816 Billion)"
+
+#: models/builtin/llm/muse-spark-open.rst:47
+msgid "**Model Format:** fp4"
+msgstr "**모델 형식:** fp4"
+
+#: models/builtin/llm/muse-spark-open.rst:49
+msgid "**Quantizations:** FP4"
+msgstr "**양자화 방식:** FP4"
+
+#: models/builtin/llm/muse-spark-open.rst:51
+msgid "**Model ID:** meta-models/Muse-Spark-Open-816B-A42B-NVFP4"
+msgstr "**모델 ID:** meta-models/Muse-Spark-Open-816B-A42B-NVFP4"
+
+#: models/builtin/llm/muse-spark-open.rst:52
+msgid "**Model Hubs**:  `Hugging Face <https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B-NVFP4>`__, `ModelScope <https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B-NVFP4>`__"
+msgstr "**모델 저장소**:  `Hugging Face <https://huggingface.co/meta-models/Muse-Spark-Open-816B-A42B-NVFP4>`__, `ModelScope <https://modelscope.cn/models/meta-models/Muse-Spark-Open-816B-A42B-NVFP4>`__"

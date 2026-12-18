@@ -259,6 +259,7 @@ QWEN_TOOL_CALL_FAMILY: Set[str] = set()
 GLM5_TOOL_CALL_FAMILY: Set[str] = set()
 KIMI_K3_TOOL_CALL_FAMILY: Set[str] = set()
 MINICPM5_TOOL_CALL_FAMILY: Set[str] = set()
+MUSE_TOOL_CALL_FAMILY: Set[str] = set()
 
 TOOL_CALL_FAMILIES_BY_PARSER_GROUP = {
     "deepseek": DEEPSEEK_TOOL_CALL_FAMILY,
@@ -268,10 +269,11 @@ TOOL_CALL_FAMILIES_BY_PARSER_GROUP = {
     "kimi-k3": KIMI_K3_TOOL_CALL_FAMILY,
     "llama3": LLAMA3_TOOL_CALL_FAMILY,
     "minicpm5": MINICPM5_TOOL_CALL_FAMILY,
+    "muse": MUSE_TOOL_CALL_FAMILY,
     "qwen": QWEN_TOOL_CALL_FAMILY,
 }
 CHAT_TEMPLATE_TOOL_PARSER_GROUPS = frozenset(
-    {"deepseek", "gemma", "glm5", "llama3", "minicpm5", "qwen"}
+    {"deepseek", "gemma", "glm5", "llama3", "minicpm5", "muse", "qwen"}
 )
 MULTIMODAL_CHAT_TEMPLATE_TOOL_PARSER_GROUPS = CHAT_TEMPLATE_TOOL_PARSER_GROUPS - {
     "deepseek",
@@ -519,6 +521,7 @@ class ChatModelMixin:
         compact = re.sub(r"\s*([|=])\s*", r"\1", chat_template)
         return (
             "tool_call.arguments|items" in compact
+            or ("args=tc.function.arguments" in compact and "args.items()" in compact)
             or (
                 (
                     "_args=tc.arguments" in compact

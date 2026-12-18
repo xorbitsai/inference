@@ -41,6 +41,7 @@ from xoscar.utils import get_next_port
 from .... import inference_diagnostics
 from ....cache_isolation import redact_cache_salt, validate_cache_salt
 from ....constants import XINFERENCE_MAX_TOKENS, XINFERENCE_TRUST_REMOTE_CODE
+from ....core.exceptions import InvalidModelRequestError
 from ....core.replica_load import BacklogTimer, EngineLoad
 from ....request_priority import SGLANG_PRIORITY_DISABLED, validate_request_priority
 from ....types import (
@@ -68,6 +69,13 @@ from ..tool_controls import (
     single_tool_stream,
     stream_forced_completion,
 )
+from ..tool_parsers.muse_tool_parser import (
+    is_muse_family,
+    muse_anthropic_config,
+    muse_python_error,
+    muse_stop_boundary,
+    validate_muse_tools,
+)
 from ..utils import (
     CHAT_TEMPLATE_TOOL_PARSER_GROUPS,
     QWEN_TOOL_CALL_SYMBOLS,
@@ -92,6 +100,7 @@ class SGLANGModelConfig(TypedDict, total=False):
     tokenizer_mode: str
     trust_remote_code: bool
     tp_size: int
+    ep_size: int
     mem_fraction_static: float
     log_level: str
     launch_timeout: float
@@ -211,6 +220,7 @@ SGLANG_SUPPORTED_VISION_MODEL_LIST = [
     "MiniCPMV4_6ForConditionalGeneration",
     "MiniCPMV4_7ForConditionalGeneration",
     "MllamaForConditionalGeneration",
+    "MuseSparkForConditionalGeneration",
     "Qwen3_5ForConditionalGeneration",
     "Qwen3_5MoeForConditionalGeneration",
     "MiniMaxM3SparseForConditionalGeneration",
@@ -633,7 +643,9 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         if self.model_family.has_architecture("BailingMoeV3ForCausalLM"):
             return LING3_FLASH_SGLANG_LAUNCH_TIMEOUT
         if self.model_family.has_architecture(
-            "DeepseekV41ForCausalLM", "KimiK31ForConditionalGeneration"
+            "DeepseekV41ForCausalLM",
+            "KimiK31ForConditionalGeneration",
+            "MuseSparkForConditionalGeneration",
         ):
             return LARGE_MODEL_SGLANG_LAUNCH_TIMEOUT
         return 300.0
@@ -752,6 +764,15 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
             and XINFERENCE_TRUST_REMOTE_CODE
         )
         model_config.setdefault("tp_size", cuda_count * self._n_worker)
+        if is_muse_family(self.model_family):
+            # Both BF16 and NVFP4 require expert tensor parallelism of one.
+            tp = model_config["tp_size"]
+            ep = model_config.setdefault("ep_size", tp)
+            if ep != tp or ep < 1 or 256 % ep:
+                raise ValueError(
+                    "Muse-Spark-Open requires ep_size == tp_size and ep_size "
+                    f"to divide 256 experts (got ep_size={ep}, tp_size={tp})"
+                )
         # See https://github.com/sgl-project/sglang/blob/00023d622a6d484e67ef4a0e444f708b8fc861c8/python/sglang/srt/server_args.py#L100-L109
         mem_fraction_static = model_config.get("mem_fraction_static")
         if mem_fraction_static is None:
@@ -1397,6 +1418,8 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                 self._validate_structured_reasoning(True)
 
     async def async_prepare_anthropic_request(self, messages: List[Dict], config: Dict):
+        if is_muse_family(getattr(self, "model_family", None)):
+            config = muse_anthropic_config(config)
         self._validate_forced_tools(config)
         self._apply_thinking_budget(dict(config))
         if config.get("response_format"):
@@ -1546,13 +1569,35 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         config = dict(generate_config or {})
         continuous_usage = continuous_usage_requested(config)
         anthropic = config.get("_anthropic_request", False)
+        muse = is_muse_family(getattr(self, "model_family", None))
+        if muse:
+            validate_muse_tools(config)
+            if anthropic:
+                config = muse_anthropic_config(config)
         self._apply_thinking_budget(config)
         if anthropic and is_forced_tool_choice(config):
             return await self._forced_tool_chat(messages, config, request_id)
         plain_json = bool(
             not anthropic
-            and (config.get("response_format") or {}).get("type")
-            in {"json_schema", "json_object"}
+            and (
+                (config.get("response_format") or {}).get("type")
+                in {"json_schema", "json_object"}
+                or (muse and config.get("json_schema") is not None)
+            )
+        )
+        raw_muse_output = muse and plain_json
+        if muse and not anthropic and is_forced_tool_choice(config):
+            raise InvalidModelRequestError(
+                "Muse-Spark-Open does not support forced tool_choice. Use 'auto' or 'none'."
+            )
+        anthropic_schema = (
+            muse
+            and anthropic
+            and (
+                config.get("_require_structured_output")
+                or (config.get("response_format") or {}).get("type")
+                in ("json_schema", "json_object")
+            )
         )
         parallel = config.pop("parallel_tool_calls", True)
         choice = config.pop("tool_choice", None)
@@ -1561,19 +1606,25 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         prompt, images, tools, context, config = await self._prepare_chat_inputs(
             messages, config
         )
-        parser = None if plain_json else self.reasoning_parser
+        # With thinking disabled the grammar applies before any Muse header.
+        if anthropic_schema and (context or {}).get("enable_thinking") is False:
+            raw_muse_output = True
+        should_parse_tools = bool(tools) and not raw_muse_output
+        parser = None if plain_json or raw_muse_output else self.reasoning_parser
+        if parser is not None:
+            parser = parser.for_request(tools)
         context = {**context, "_anthropic_request": anthropic}
         completion = await self.async_generate(
             prompt,
             image_data=images,
             generate_config=cast(SGLANGGenerateConfig, config),
-            tools=tools,
+            tools=tools if should_parse_tools else None,
             request_id=request_id,
         )
         if config.get("stream"):
             assert isinstance(completion, AsyncGenerator)
             stream_ctx = with_continuous_usage(context, continuous_usage)
-            if tools:
+            if should_parse_tools:
                 chunks = self._async_to_tool_completion_chunks(
                     completion, stream_ctx, tools
                 )
@@ -1590,7 +1641,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                 else chunks
             )
         assert not isinstance(completion, AsyncGenerator)
-        if tools:
+        if should_parse_tools:
             result = self._post_process_completion(
                 self.model_family, self.model_uid, completion, tools
             )
@@ -1666,6 +1717,16 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                     max_new_tokens=1,
                     stream=False,
                 )
+        if "json_schema" in config and is_muse_family(
+            getattr(self, "model_family", None)
+        ):
+            schema = config["json_schema"]
+            if schema is None:
+                # Let response_format supply the constraint when the native field is null.
+                config.pop("json_schema")
+            elif isinstance(schema, dict):
+                # An empty object is a valid schema.
+                config["json_schema"] = json.dumps(schema)
         sanitized_generate_config = self._sanitize_generate_config(
             cast(SGLANGGenerateConfig, config)
         )
@@ -1700,7 +1761,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         thinking = bool(
             parser and parser.reasoning_end_tag and parser.is_enable_thinking()
         )
-        if thinking or tools:
+        if thinking or tools or is_muse_family(getattr(self, "model_family", None)):
             sanitized_generate_config["skip_special_tokens"] = False
         if sanitized_generate_config.get("json_schema"):
             if anthropic:
@@ -1769,7 +1830,12 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                 result = self._convert_state_to_completion(
                     request_id,
                     model=self.model_uid,
-                    output_text=state["text"],
+                    output_text=state["text"]
+                    + (
+                        muse_stop_boundary(state["meta_info"].get("finish_reason"))
+                        if tools and is_muse_family(getattr(self, "model_family", None))
+                        else ""
+                    ),
                     meta_info=state["meta_info"],
                 )
                 if prefill:
@@ -1815,6 +1881,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                 finish_reason = None
                 handoff_checked = False
                 saw_usage = False
+                muse = is_muse_family(getattr(self, "model_family", None))
                 async for meta_info, out in self._stream_generate(
                     prompt,
                     image_data,
@@ -1845,6 +1912,10 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                         # Keep terminal metadata without replacing buffered tool text.
                         continue
                     chunk = new_chunk
+                    if muse and finish_reason is not None:
+                        # Only final_chunk may close the Muse stream. A terminal
+                        # text delta must not clear history before the stop boundary.
+                        chunk["choices"][0]["finish_reason"] = None
                     if tools and not getattr(
                         getattr(self, "tool_parser", None),
                         "handles_tool_call_marker",
@@ -1894,6 +1965,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                     assert chunk is not None
                     yield chunk
 
+                boundary = muse_stop_boundary(finish_reason) if tools and muse else ""
                 if isinstance(finish_reason, dict):
                     finish_reason = finish_reason.get("type")
                 finish_reason = (
@@ -1906,7 +1978,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                     else finish_reason
                 )
                 final_chunk = generate_completion_chunk(
-                    "",
+                    boundary,
                     finish_reason=finish_reason,
                     chunk_id=request_id,
                     model_uid=self.model_uid,
@@ -2092,6 +2164,9 @@ class SGLANGVisionModel(SGLANGModel):
 
     @classmethod
     def validate_launch(cls, llm_family: LLMFamilyV2) -> None:
+        error = muse_python_error(llm_family)
+        if error:
+            raise ValueError(error)
         super().validate_launch(llm_family)
         if llm_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
             if not cls._is_linux() or not cls._has_cuda_device():
@@ -2106,6 +2181,10 @@ class SGLANGVisionModel(SGLANGModel):
 
     def load(self):
         # Reused virtual environments may satisfy the shared SGLang requirement only.
+        if self.model_family.has_architecture("MuseSparkForConditionalGeneration"):
+            installed = _get_sglang_version()
+            if installed is None or installed < Version("0.5.23"):
+                raise ValueError("Muse-Spark-Open requires SGLang >= 0.5.23")
         error = _kimi_k31_runtime_error(self.model_family)
         if error:
             raise ValueError(error)
@@ -2187,6 +2266,9 @@ class SGLANGVisionModel(SGLANGModel):
     def match_json(
         cls, llm_family: "LLMFamilyV2", llm_spec: "LLMSpecV1", quantization: str
     ) -> Union[bool, Tuple[bool, str]]:
+        error = muse_python_error(llm_family)
+        if error:
+            return False, error
         if not cls._has_cuda_device():
             return False, "SGLang vision engine requires CUDA GPUs"
         if not cls._is_linux():
@@ -2233,8 +2315,16 @@ class SGLANGVisionModel(SGLANGModel):
                     False,
                     f"Qwen3.8-Flash-Next requires SGLang >= 0.5.22; found {installed or 'not installed'}",
                 )
+        if (
+            llm_family.has_architecture("MuseSparkForConditionalGeneration")
+            and not _virtual_env_allows_missing_sglang()
+        ):
+            installed = _get_sglang_version()
+            if installed is None or installed < Version("0.5.23"):
+                return False, "Muse-Spark-Open requires SGLang >= 0.5.23"
         supported_formats = ["pytorch", "gptq", "awq", "fp8", "bnb"]
         if llm_family.has_architecture(
+            "MuseSparkForConditionalGeneration",
             "Qwen3_5ForConditionalGeneration",
             "Qwen3_5MoeForConditionalGeneration",
             "Qwen4ExpForConditionalGeneration",
