@@ -13,6 +13,7 @@
 # limitations under the License.
 import concurrent.futures
 import glob
+import itertools
 import logging
 import os
 import queue
@@ -179,6 +180,38 @@ def _map_repetition_penalty(generate_config: Dict[str, Any]) -> None:
     if "repetition_penalty" in generate_config:
         penalty = generate_config.pop("repetition_penalty")
         generate_config.setdefault("repeat_penalty", penalty)
+
+
+def _has_server_reasoning(response: Any) -> bool:
+    """Whether llama-server already put the thinking in ``reasoning_content``.
+
+    With its default ``reasoning_format`` (deepseek), llama-server strips the
+    think block from ``content``. Re-parsing that content as raw model output
+    would treat the answer as unfinished reasoning.
+    """
+    if not isinstance(response, dict):
+        return False
+    for choice in response.get("choices") or []:
+        if not isinstance(choice, dict):
+            continue
+        part = choice.get("message") or choice.get("delta")
+        if isinstance(part, dict) and part.get("reasoning_content"):
+            return True
+    return False
+
+
+def _first_text_field(chunk: Any) -> Optional[str]:
+    if not isinstance(chunk, dict):
+        return None
+    for choice in chunk.get("choices") or []:
+        delta = choice.get("delta") if isinstance(choice, dict) else None
+        if not isinstance(delta, dict):
+            continue
+        if delta.get("reasoning_content"):
+            return "reasoning_content"
+        if delta.get("content"):
+            return "content"
+    return None
 
 
 def _is_tool_call_arguments_parse_error(msg: Any) -> bool:
@@ -806,10 +839,25 @@ class XllamaCppModel(LLM, ChatModelMixin):
                         )
                     yield r
 
-            return _owned_native_stream(
-                self._to_chat_completion_chunks(_to_iterator(), self.reasoning_parser),
-                native_task,
-            )
+            def _to_chat_chunks():
+                chunks = _to_iterator()
+                held: List[Any] = []
+                parser = self.reasoning_parser
+                if parser is not None:
+                    # Hold chunks until the first text shows whether
+                    # llama-server split the thinking out itself.
+                    for chunk in chunks:
+                        held.append(chunk)
+                        field = _first_text_field(chunk)
+                        if field == "reasoning_content":
+                            parser = None
+                        if field is not None:
+                            break
+                yield from self._to_chat_completion_chunks(
+                    itertools.chain(held, chunks), parser
+                )
+
+            return _owned_native_stream(_to_chat_chunks(), native_task)
         else:
             r = q.get()
             native_task.result()
@@ -819,5 +867,8 @@ class XllamaCppModel(LLM, ChatModelMixin):
                 if diagnostics is not None:
                     diagnostics.llama_output(r)
                 _annotate_stop_sequence(r, stop_sequences)
+            server_reasoning = _has_server_reasoning(r)
             r = self._normalize_disabled_thinking_reasoning_content(r, tools)
-            return self._to_chat_completion(r, self.reasoning_parser)
+            return self._to_chat_completion(
+                r, None if server_reasoning else self.reasoning_parser
+            )

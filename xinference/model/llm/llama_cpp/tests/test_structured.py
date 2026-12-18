@@ -324,6 +324,114 @@ def test_llamacpp_chat_moves_reasoning_content_to_content_when_thinking_disabled
     assert "reasoning_content" not in message
 
 
+def _server_split_chunk(delta, finish_reason=None):
+    return {
+        "choices": [{"finish_reason": finish_reason, "index": 0, "delta": delta}],
+        "created": 123,
+        "id": "chatcmpl-test",
+        "model": "test-model",
+        "object": "chat.completion.chunk",
+    }
+
+
+# llama-server (reasoning_format=deepseek, its default) already returns the
+# thinking in reasoning_content and only the answer in content.
+@pytest.mark.parametrize("auto_insert_start_tag", [True, False])
+@pytest.mark.parametrize("reasoning_content", [True, False])
+@pytest.mark.parametrize("stream", [False, True])
+def test_llamacpp_chat_keeps_reasoning_split_by_server(
+    stream, reasoning_content, auto_insert_start_tag
+):
+    if stream:
+        responses = [
+            _server_split_chunk({"role": "assistant", "content": None}),
+            _server_split_chunk({"reasoning_content": "Two plus two"}),
+            _server_split_chunk({"reasoning_content": " is four."}),
+            _server_split_chunk({"content": "The answer"}),
+            _server_split_chunk({"content": " is 4."}),
+            _server_split_chunk({}, "stop"),
+        ]
+    else:
+        responses = [
+            {
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "content": "The answer is 4.",
+                            "reasoning_content": "Two plus two is four.",
+                        },
+                    }
+                ],
+                "created": 123,
+                "id": "chatcmpl-test",
+                "model": "test-model",
+                "object": "chat.completion",
+                "usage": {
+                    "prompt_tokens": 10,
+                    "completion_tokens": 20,
+                    "total_tokens": 30,
+                },
+            }
+        ]
+    model = _new_fake_llamacpp_model(responses)
+    model.reasoning_parser = ReasoningParser(
+        reasoning_content=reasoning_content,
+        reasoning_start_tag="<think>",
+        reasoning_end_tag="</think>",
+        auto_insert_start_tag=auto_insert_start_tag,
+    )
+
+    response = model.chat(
+        [{"role": "user", "content": "What is 2+2?"}], {"stream": stream}
+    )
+
+    if stream:
+        content = reasoning = ""
+        for chunk in response:
+            for choice in chunk["choices"]:
+                content += choice["delta"].get("content") or ""
+                reasoning += choice["delta"].get("reasoning_content") or ""
+    else:
+        message = response["choices"][0]["message"]
+        content = message["content"]
+        reasoning = message.get("reasoning_content") or ""
+    assert content == "The answer is 4."
+    if reasoning_content:
+        assert reasoning == "Two plus two is four."
+
+
+def test_llamacpp_chat_still_parses_reasoning_left_in_content():
+    model = _new_fake_llamacpp_model(
+        [
+            _server_split_chunk({"role": "assistant", "content": None}),
+            _server_split_chunk({"content": "<think>"}),
+            _server_split_chunk({"content": "Two plus two is four."}),
+            _server_split_chunk({"content": "</think>"}),
+            _server_split_chunk({"content": "The answer is 4."}),
+            _server_split_chunk({}, "stop"),
+        ]
+    )
+    model.reasoning_parser = ReasoningParser(
+        reasoning_content=True,
+        reasoning_start_tag="<think>",
+        reasoning_end_tag="</think>",
+    )
+
+    content = reasoning = ""
+    for chunk in model.chat(
+        [{"role": "user", "content": "What is 2+2?"}], {"stream": True}
+    ):
+        for choice in chunk["choices"]:
+            content += choice["delta"].get("content") or ""
+            reasoning += choice["delta"].get("reasoning_content") or ""
+
+    assert content == "The answer is 4."
+    assert reasoning == "Two plus two is four."
+
+
 class CarType(str, Enum):
     sedan = "sedan"
     suv = "SuV"
