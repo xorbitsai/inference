@@ -6094,18 +6094,20 @@ class RESTfulAPI(CancelMixin):
         if not model:
             try:
                 models = await (await self._get_supervisor_ref()).list_models()
+                required_ability = "inpainting" if mask is not None else "image2image"
                 image_models = [
                     name
                     for name, info in models.items()
                     if info.get("model_type") == "image"
-                    and (
-                        "image2image" in info.get("model_ability", [])
-                        or "inpainting" in info.get("model_ability", [])
-                    )
+                    and required_ability in info.get("model_ability", [])
                 ]
                 if not image_models:
                     raise HTTPException(
-                        status_code=400, detail="No available image models found"
+                        status_code=400,
+                        detail=(
+                            "No available image models found that support "
+                            f"{required_ability}"
+                        ),
                     )
                 model = image_models[0]
             except HTTPException:
