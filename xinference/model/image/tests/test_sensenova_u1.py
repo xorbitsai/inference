@@ -496,6 +496,7 @@ async def test_variations_invalid_size_is_a_client_error(variations_client, size
     ("call", "match"),
     [
         (lambda: sensenova_u1.SenseNovaU1Model._parse_size("64"), "Invalid image size"),
+        (lambda: sensenova_u1.SenseNovaU1Model._parse_size(None), "Invalid image size"),
         (
             lambda: sensenova_u1.SenseNovaU1Model._validate_size(0, 64),
             "must be positive",

@@ -318,7 +318,9 @@ class SenseNovaU1Model(SDAPIDiffusionModelMixin):
         return [PIL.Image.fromarray(image) for image in array]
 
     @staticmethod
-    def _parse_size(size: str) -> Tuple[int, int]:
+    def _parse_size(size: Optional[str]) -> Tuple[int, int]:
+        if not isinstance(size, str):
+            raise InvalidModelRequestError(f"Invalid image size: {size!r}.")
         dimensions = [int(value) for value in re.split(r"[^\d]+", size) if value]
         if len(dimensions) != 2:
             raise InvalidModelRequestError(f"Invalid image size: {size!r}.")
