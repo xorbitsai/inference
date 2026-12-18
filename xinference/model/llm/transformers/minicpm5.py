@@ -91,30 +91,3 @@ class MiniCPM5MoEChatModel(PytorchChatModel):
                 req.decoder = _IncrementalDecoder(
                     self._tokenizer, self._special_token_ids_to_skip_for_tools
                 )
-
-    def handle_chat_result_streaming(self, req: InferenceRequest) -> None:
-        super().handle_chat_result_streaming(req)
-        if not req.tools:
-            return
-
-        previous_texts = req.extra_kwargs.setdefault("previous_tool_texts", [""])
-        tool_state = req.extra_kwargs.setdefault("tool_call_state", {})
-        results = []
-        for chunk in req.completion:
-            if not chunk["choices"]:
-                results.append(chunk)
-                continue
-            reasoning, content = self._split_reasoning_tool_chunk(chunk)
-            if reasoning is not None:
-                results.append(reasoning)
-            if content is not None:
-                parsed = self._post_process_completion_chunks(
-                    self.model_family,
-                    self.model_uid,
-                    content,
-                    previous_texts=previous_texts,
-                    tool_call_state=tool_state,
-                    tools=req.tools,
-                )
-                results.extend(parsed)
-        req.completion = results
