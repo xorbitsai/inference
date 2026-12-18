@@ -20,6 +20,7 @@ from types import ModuleType, SimpleNamespace
 import numpy as np
 import pytest
 
+from ....core.exceptions import InvalidModelRequestError
 from ..minimax_music3_mlx import MLXMiniMaxMusic3Model
 
 
@@ -144,7 +145,7 @@ def test_music_rejects_invalid_requests_before_generation(override):
     model._model = object()
     request = {"input": "[instrumental]", "instruct": "Piano"}
     request.update(override)
-    with pytest.raises(ValueError):
+    with pytest.raises(InvalidModelRequestError):
         model.speech(**request)
 
 
