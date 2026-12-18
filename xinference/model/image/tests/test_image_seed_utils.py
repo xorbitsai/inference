@@ -17,6 +17,7 @@
 import pytest
 from PIL import Image
 
+from ...core.exceptions import InvalidModelRequestError
 from .. import utils
 from ..utils import MAX_IMAGE_SEED, handle_image_result, resolve_image_seed_list
 
@@ -41,6 +42,23 @@ def test_resolve_image_seed_list_keeps_scalar_seed_backward_compatible():
 def test_resolve_image_seed_list_rejects_invalid_values(seeds, n):
     with pytest.raises(ValueError):
         resolve_image_seed_list(seeds, n)
+
+
+@pytest.mark.parametrize(
+    "seeds, n",
+    [([1, 2], 1), ([-2], 1), ([MAX_IMAGE_SEED + 1], 1), ([True], 1), ([1.5], 1)],
+)
+def test_resolve_image_seed_list_rejects_invalid_values_as_invalid_model_request(
+    seeds, n
+):
+    """Invalid seeds must raise InvalidModelRequestError so the API returns 400."""
+    with pytest.raises(InvalidModelRequestError):
+        resolve_image_seed_list(seeds, n)
+
+
+def test_resolve_image_seed_list_n_must_be_positive():
+    with pytest.raises(InvalidModelRequestError):
+        resolve_image_seed_list([1], 0)
 
 
 def test_handle_image_result_url_raises_when_saving_fails(monkeypatch, tmp_path):
