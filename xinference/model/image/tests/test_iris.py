@@ -184,6 +184,7 @@ def test_iris_turbo_rejects_conflicting_parameters(loaded_model, options):
         {"size": "1000*1024"},
         {"size": "0x16"},
         {"size": "garbage"},
+        {"size": None},
         {"width": 15},
         {"height": -16},
     ],

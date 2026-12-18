@@ -143,7 +143,9 @@ class IrisModel(SDAPIDiffusionModelMixin):
         config.update(
             {key: value for key, value in kwargs.items() if value is not None}
         )
-        dimensions = re.fullmatch(r"(\d+)[*xX](\d+)", size)
+        dimensions = (
+            re.fullmatch(r"(\d+)[*xX](\d+)", size) if isinstance(size, str) else None
+        )
         if dimensions is None:
             raise InvalidModelRequestError(f"Invalid image size: {size!r}")
         width, height = map(int, dimensions.groups())
