@@ -11,6 +11,7 @@ import pytest
 import torch
 from PIL import Image
 
+from ....core.exceptions import InvalidModelRequestError
 from .. import load_model_family_from_json
 from ..core import ImageModelFamilyV2
 from ..engine import DiffusersImageModel, MingImageEngineModel
@@ -259,16 +260,16 @@ def test_ming_image_edit_outputs(monkeypatch, name, expected_task, expected_coun
     assert len(images) == expected_count
     assert calls[1]["prompt"] == "Decompose this image into 2 layers."
 
-    with pytest.raises(ValueError, match="exactly one prompt"):
+    with pytest.raises(InvalidModelRequestError, match="exactly one prompt"):
         model.image_to_image(Image.new("RGB", (8, 8)), ["first", "second"])
 
-    with pytest.raises(ValueError, match="exactly one reference image"):
+    with pytest.raises(InvalidModelRequestError, match="exactly one reference image"):
         model.image_to_image(
             Image.new("RGB", (8, 8)),
             "edit",
             reference_images=[Image.new("RGB", (8, 8))],
         )
-    with pytest.raises(ValueError, match="negative_prompt"):
+    with pytest.raises(InvalidModelRequestError, match="negative_prompt"):
         model.image_to_image(Image.new("RGB", (8, 8)), "edit", negative_prompt="bad")
     assert model.image_to_image(Image.new("RGB", (8, 8)), "edit", negative_prompt=" ")
 
@@ -414,6 +415,32 @@ def test_ming_image_text_to_image_route_rejects_invalid_size(
     run_generation.assert_not_called()
     model._processor.assert_not_called()
     model._model.generate.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "body, detail",
+    [
+        ({"prompt": ["a poster", "a flyer"]}, "exactly one prompt"),
+        ({"prompt": "a poster", "n": 0}, "n must be a positive integer"),
+        (
+            {"prompt": "a poster", "kwargs": '{"negative_prompt": "blurry"}'},
+            "does not support negative_prompt",
+        ),
+    ],
+)
+def test_ming_image_text_to_image_route_rejects_invalid_requests(
+    monkeypatch, body, detail
+):
+    model = _ming_image_for_size_test("Ming-Image-0.2-Design", (1, 1))
+    run_generation = Mock(
+        side_effect=AssertionError("invalid request reached inference")
+    )
+    monkeypatch.setattr(model._infer, "run_generation", run_generation)
+    with _ming_image_generation_client(model) as client:
+        response = client.post("/v1/images/generations", json={"model": "ming", **body})
+    assert response.status_code == 400, response.text
+    assert detail in response.json()["detail"]
+    run_generation.assert_not_called()
 
 
 def test_ming_image_vendored_inference_imports():
