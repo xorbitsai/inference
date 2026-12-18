@@ -1147,10 +1147,41 @@ async def test_prefill_failure_closes_already_returned_decode_stream(
     assert not actor._request_set and not actor._direct_transfers
 
 
+async def _recover_trt_prefill(actor, prefill):
+    from ..supervisor import SupervisorActor
+    from ..worker import WorkerActor
+
+    supervisor = SupervisorActor()
+    supervisor._pd_model_mapping = {"pd": actor}
+    supervisor._pd_roles = {"pd": {0: "prefill"}}
+    worker = MagicMock(_control_fence=None)
+    worker.get_supervisor_ref = AsyncMock(return_value=supervisor)
+    worker.launch_builtin_model = AsyncMock(return_value="replacement:1234")
+    worker.wait_for_load = AsyncMock()
+    replacement = MagicMock(
+        generate=AsyncMock(return_value=prefill.generate.return_value),
+        abort_request=AsyncMock(return_value="DONE"),
+    )
+    worker._model_uid_to_model = {"pd-rep0": replacement}
+    await WorkerActor.recover_model(
+        worker,
+        dict(
+            model_uid="pd-rep0",
+            model_engine="TRT-LLM",
+            _xavier_cache_config=dict(
+                role="prefill", heterogeneous=True, rank=1, address="host", uid="cache"
+            ),
+        ),
+    )
+    assert actor.get_prefill_actor("pd-rep0") is replacement
+    return replacement
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize("recovered", [False, True])
 async def test_cross_engine_router_releases_trt_source_owner(
-    router, monkeypatch, failed
+    router, monkeypatch, failed, recovered
 ):
     monkeypatch.setattr("xinference.core.pd_model.XINFERENCE_PD_LOAD_ROUTING", True)
     transfer = AsyncMock()
@@ -1158,7 +1189,10 @@ async def test_cross_engine_router_releases_trt_source_owner(
     monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=transfer))
     actor, prefill, decode = router
     actor._model_engine = "heterogeneous"
-    await actor.add_prefill_actor("p", prefill, model_engine="TRT-LLM")
+    await actor.remove_prefill_actor("p")
+    await actor.add_prefill_actor("pd-rep0", prefill, model_engine="TRT-LLM")
+    if recovered:
+        prefill = await _recover_trt_prefill(actor, prefill)
     prefill.release_trt_pd_request = AsyncMock()
     if failed:
         decode.generate.side_effect = RuntimeError("transfer failed")

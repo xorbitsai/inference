@@ -1032,6 +1032,38 @@ async def test_conflicting_vllm_pd_block_sizes_fail_before_launch(
 
 
 @pytest.mark.asyncio
+async def test_mixed_prefill_recovery_with_older_supervisor():
+    from ..worker import WorkerActor
+
+    worker = MagicMock(_control_fence=None)
+    supervisor = AsyncMock()
+    worker.get_supervisor_ref = AsyncMock(return_value=supervisor)
+    worker.launch_builtin_model = AsyncMock(return_value="new:1234")
+    worker.wait_for_load = AsyncMock()
+    replacement = MagicMock()
+    worker._model_uid_to_model = {"pd-rep0": replacement}
+    launch = dict(
+        model_uid="pd-rep0",
+        model_engine="TRT-LLM",
+        _xavier_cache_config=dict(role="prefill", heterogeneous=True),
+    )
+
+    async def legacy_register(model_uid, replica_uid, model_ref):
+        assert (model_uid, replica_uid, model_ref) == ("pd", "pd-rep0", replacement)
+
+    register = supervisor.register_pd_replica
+    register.side_effect = legacy_register
+    await WorkerActor.recover_model(worker, launch)
+    register.assert_awaited_with("pd", "pd-rep0", replacement)
+
+    register.reset_mock()
+    register.side_effect = TypeError("invalid replica")
+    with pytest.raises(TypeError, match="invalid replica"):
+        await WorkerActor.recover_model(worker, launch)
+    register.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_nixl_worker_recovery_refreshes_route_without_collectives():
     from ..worker import WorkerActor
 
