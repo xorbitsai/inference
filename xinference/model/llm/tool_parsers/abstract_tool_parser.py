@@ -17,6 +17,7 @@ from typing import (
     List,
     NamedTuple,
     Optional,
+    Set,
     Tuple,
 )
 
@@ -210,6 +211,15 @@ class _StreamProgress:
             self._saved.pop(key, None)
 
 
+# The JSON Schema types of the Python literals that chat templates write.
+_LITERAL_TYPES = {
+    type(None): "null",
+    bool: "boolean",
+    dict: "object",
+    list: "array",
+}
+
+
 class ToolParser:
     """
     Abstract ToolParser class that should not be used directly. Provided
@@ -303,7 +313,7 @@ class ToolParser:
         self._stream_progress().drop(current_text, keep=keep)
 
     @staticmethod
-    def _decode_value(value: str) -> Any:
+    def _decode_value(value: str, schema: Any = None) -> Any:
         """
         Decode an argument value that a format writes as raw text.
 
@@ -312,19 +322,69 @@ class ToolParser:
         ``None`` or ``{'a': False}``. Read those when the text is not JSON.
         Other text stays as it is, including Python strings and any value
         that JSON cannot hold unchanged, such as tuples or non-string keys.
+
+        ``True`` can also be a string, so a Python literal needs the
+        parameter's ``schema``. It stays text without one, and when the schema
+        allows a string but not the literal's type.
         """
         try:
             return json.loads(value)
         except Exception:
             pass
+        if not isinstance(schema, dict):
+            return value
         try:
             decoded = ast.literal_eval(value)
-            if decoded is None or isinstance(decoded, (bool, dict, list)):
-                if json.loads(json.dumps(decoded)) == decoded:
+            kind = _LITERAL_TYPES.get(type(decoded))
+            if kind and json.loads(json.dumps(decoded)) == decoded:
+                allowed = ToolParser._allowed_types(schema)
+                if kind in allowed or "string" not in allowed:
                     return decoded
         except Exception:
             pass
         return value
+
+    @staticmethod
+    def _allowed_types(schema: Any) -> Set[str]:
+        """
+        Return which of string, null, boolean, object and array a schema allows.
+
+        Keywords that are not read here, such as ``$ref``, exclude nothing.
+        """
+        allowed = {"string", *_LITERAL_TYPES.values()}
+        if not isinstance(schema, dict):
+            return allowed
+        kinds = schema.get("type")
+        if kinds is not None:
+            allowed &= set(kinds if isinstance(kinds, list) else [kinds])
+        values = [schema["const"]] if "const" in schema else schema.get("enum")
+        if values:
+            allowed &= {
+                "string" if isinstance(v, str) else _LITERAL_TYPES.get(type(v))
+                for v in values
+            }
+        for key in ("anyOf", "oneOf"):
+            if schema.get(key):
+                allowed &= set().union(*map(ToolParser._allowed_types, schema[key]))
+        for option in schema.get("allOf") or ():
+            allowed &= ToolParser._allowed_types(option)
+        return allowed
+
+    @staticmethod
+    def _parameter_schema(function_name: Optional[str], parameter_name: str) -> Any:
+        """Return the schema the request's tools declare for the parameter."""
+        for tool in request_tools_var.get() or ():
+            function = tool.get("function", tool) if isinstance(tool, dict) else None
+            if not isinstance(function, dict) or function.get("name") != function_name:
+                continue
+            parameters = function.get("parameters")
+            properties = (
+                parameters.get("properties") if isinstance(parameters, dict) else None
+            )
+            return (
+                properties.get(parameter_name) if isinstance(properties, dict) else None
+            )
+        return None
 
     @staticmethod
     def _is_string_parameter(function_name: Optional[str], parameter_name: str) -> bool:
@@ -336,19 +396,8 @@ class ToolParser:
         ``404`` from the number ``404``. Their parsers keep such values as text
         and decode the others as JSON.
         """
-        for tool in request_tools_var.get() or ():
-            function = tool.get("function", tool) if isinstance(tool, dict) else None
-            if not isinstance(function, dict) or function.get("name") != function_name:
-                continue
-            parameters = function.get("parameters")
-            properties = (
-                parameters.get("properties") if isinstance(parameters, dict) else None
-            )
-            schema = (
-                properties.get(parameter_name) if isinstance(properties, dict) else None
-            )
-            return isinstance(schema, dict) and schema.get("type") == "string"
-        return False
+        schema = ToolParser._parameter_schema(function_name, parameter_name)
+        return isinstance(schema, dict) and schema.get("type") == "string"
 
     @staticmethod
     def _partial_marker_length(text: str, markers: Iterable[str]) -> int:

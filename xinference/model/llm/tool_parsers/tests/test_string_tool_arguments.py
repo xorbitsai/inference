@@ -324,6 +324,59 @@ PYTHON_DECODED = {
 }
 
 
+NULL = {"type": "null"}
+STRING = {"type": "string"}
+
+
+@pytest.mark.parametrize(
+    "schema, text, expected",
+    [
+        ({"anyOf": [STRING, NULL]}, "True", "True"),
+        ({"anyOf": [STRING, NULL]}, "{'a': None}", "{'a': None}"),
+        ({"anyOf": [STRING, NULL]}, "None", None),
+        ({"type": ["string", "null"]}, "True", "True"),
+        ({"oneOf": [STRING, {"type": "integer"}]}, "None", "None"),
+        ({"allOf": [STRING]}, "True", "True"),
+        ({"enum": ["True", "False"]}, "True", "True"),
+        ({"anyOf": [STRING, {"type": "boolean"}]}, "True", True),
+        ({"anyOf": [STRING, {"$ref": "#/$defs/Options"}]}, "{'a': None}", {"a": None}),
+        (None, "True", "True"),
+    ],
+)
+@pytest.mark.parametrize("parser_name", PARSERS)
+def test_python_literals_follow_the_schema(parser_name, schema, text, expected):
+    parser_cls, render = PARSERS[parser_name]
+    model = _model(parser_cls)
+    tools = _tools("save")
+    properties = tools[0]["function"]["parameters"]["properties"]
+    properties.pop("content")
+    if schema is not None:
+        properties["content"] = schema
+    output = render([("content", text)])
+
+    result = model._post_process_completion(
+        None, "test-model", _completion(output), tools
+    )
+    tool_calls = result["choices"][0]["message"]["tool_calls"]
+    assert json.loads(tool_calls[0]["function"]["arguments"]) == {"content": expected}
+
+    chunks = model._to_tool_completion_chunks(_chunks(output), tools=tools)
+    assert _streamed_arguments(chunks) == [{"content": expected}]
+
+
+def test_minimax_m3_nested_python_literals_stay_text():
+    # The parser does not look up the schemas of nested elements.
+    output = _minimax([("options", "<mode>True</mode>")])
+
+    result = _model(MiniMaxM3ToolParser)._post_process_completion(
+        None, "test-model", _completion(output), TOOLS
+    )
+    tool_calls = result["choices"][0]["message"]["tool_calls"]
+    assert json.loads(tool_calls[0]["function"]["arguments"]) == {
+        "options": {"mode": "True"}
+    }
+
+
 @pytest.mark.parametrize("parser_name", PARSERS)
 def test_python_literals_are_decoded(parser_name):
     parser_cls, render = PARSERS[parser_name]

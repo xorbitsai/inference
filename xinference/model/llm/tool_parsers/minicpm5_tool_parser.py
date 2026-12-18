@@ -32,13 +32,13 @@ class MiniCPM5ToolParser(ToolParser):
     _PARAM_OPEN_RE = re.compile(r"<param\s+name=['\"]([^'\"]+)['\"]\s*>")
 
     @staticmethod
-    def _parse_value(value: str, is_string: bool = False) -> Any:
+    def _parse_value(value: str, is_string: bool = False, schema: Any = None) -> Any:
         value = value.strip()
         if value.startswith("<![CDATA[") and value.endswith("]]>"):
             value = value[9:-3]
         if is_string:
             return value
-        return ToolParser._decode_value(value)
+        return ToolParser._decode_value(value, schema)
 
     @classmethod
     def _find_closing_tag(cls, text: str, tag: str, start: int) -> Optional[int]:
@@ -85,6 +85,7 @@ class MiniCPM5ToolParser(ToolParser):
                 arguments[param_match.group(1)] = cls._parse_value(
                     model_output[param_match.end() : param_end],
                     cls._is_string_parameter(match.group(1), param_match.group(1)),
+                    cls._parameter_schema(match.group(1), param_match.group(1)),
                 )
                 param_position = param_end + len("</param>")
             results.append((None, match.group(1), arguments))

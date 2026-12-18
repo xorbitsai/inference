@@ -62,14 +62,16 @@ class MiniMaxM3ToolParser(ToolParser):
             re.DOTALL,
         )
 
-    def _parse_param_value(self, value: str, is_string: bool = False) -> Any:
+    def _parse_param_value(
+        self, value: str, is_string: bool = False, schema: Any = None
+    ) -> Any:
         # A string value sits inline between the tags, so its whitespace is data.
         if is_string:
             return value
         value = value.strip()
         if not value:
             return value
-        return self._decode_value(value)
+        return self._decode_value(value, schema)
 
     def _parse_xml_element(self, element: ET.Element) -> Any:
         children = list(element)
@@ -194,7 +196,9 @@ class MiniMaxM3ToolParser(ToolParser):
             # the model emits text that is not valid nested XML.
             return {
                 key: self._parse_param_value(
-                    value, self._is_string_parameter(name, key)
+                    value,
+                    self._is_string_parameter(name, key),
+                    self._parameter_schema(name, key),
                 )
                 for key, value in self.param_regex.findall(body)
             }
@@ -206,8 +210,12 @@ class MiniMaxM3ToolParser(ToolParser):
                 key = element.attrib["name"]
             else:
                 key = element.tag
-            if len(element) == 0 and self._is_string_parameter(name, key):
-                value = self._parse_param_value(element.text or "", is_string=True)
+            if len(element) == 0:
+                value = self._parse_param_value(
+                    element.text or "",
+                    self._is_string_parameter(name, key),
+                    self._parameter_schema(name, key),
+                )
             else:
                 value = self._parse_xml_element(element)
             if key not in args:
