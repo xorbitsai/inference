@@ -745,6 +745,11 @@ class EmbeddingModel(abc.ABC):
                     truncation=True,
                     max_length=n_tokens,
                 ).input_ids
+                if len(ids) > n_tokens:
+                    # Hugging Face tokenizers ignore max_length=0 and leave the
+                    # text whole when the limit cannot hold the special tokens
+                    # (e.g. 1 for [CLS] ... [SEP]). Nothing of the text fits.
+                    return ""
                 return tokenizer.decode(ids, skip_special_tokens=True)
             except Exception:
                 logger.debug(
