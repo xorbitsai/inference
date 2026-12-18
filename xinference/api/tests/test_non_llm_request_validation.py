@@ -681,6 +681,54 @@ async def test_qwen3_vl_vllm_rerank_forwards_media_as_url_objects(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("model_name", ["bge-reranker-base", "nemotron"])
+async def test_sentence_transformers_rerank_rejects_max_chunks_per_doc(
+    api_client, model_name
+):
+    import torch
+
+    from ...model.rerank import _install
+    from ...model.rerank.nemotron import NEMOTRON_RERANK_MODEL_NAME
+    from ...model.rerank.rerank_family import BUILTIN_RERANK_MODELS
+    from ...model.rerank.sentence_transformers.core import (
+        SentenceTransformerRerankModel,
+    )
+
+    _install()
+    if model_name == "nemotron":
+        model_name = NEMOTRON_RERANK_MODEL_NAME
+    family = BUILTIN_RERANK_MODELS[model_name][0]
+    model = SentenceTransformerRerankModel(
+        "test", "unused", family, "none", device="cpu"
+    )
+    model.batch_size = 4
+    model.batch_interval = 0
+    model._model = Mock()
+    model._model.predict.return_value = torch.tensor([-1.0])
+    actor = ModelActor("test:123", "test:345", model, "test-rep0")  # type: ignore
+    actor._model_state = "ready"
+    actor.record_metrics = AsyncMock()
+    api_client.model.rerank.side_effect = actor.rerank
+
+    async with api_client.client as client:
+        response = await client.post(
+            "/v1/rerank",
+            json={
+                "model": "test",
+                "query": "q",
+                "documents": ["text"],
+                "max_chunks_per_doc": 1,
+            },
+        )
+    assert response.status_code == 400, response.text
+    assert response.json() == {
+        "detail": "rerank hasn't support `max_chunks_per_doc` parameter."
+    }
+    model._model.predict.assert_not_called()
+    api_client.api._report_error_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_nemotron_rerank_reports_only_backend_failure(
     api_client, nemotron_rerank_predict
 ):
