@@ -41,6 +41,7 @@ from .reasoning_parser import (
     SeedOssReasoningParser,
 )
 from .tool_parsers import TOOL_PARSERS
+from .tool_parsers.muse_tool_parser import is_muse_family
 
 if TYPE_CHECKING:
     from .llm_family import LLMFamilyV2, LLMSpecV1
@@ -528,7 +529,7 @@ class LLM(abc.ABC):
                 "enable_thinking cannot be disabled for non hybrid model, will be ignored"
             )
         abilities = self.model_family.model_ability or []
-        if self.model_family.model_name == "Muse-Spark-Open":
+        if is_muse_family(self.model_family):
             self.reasoning_parser = MuseReasoningParser(reasoning_content)
             return
         if self.model_family.model_name in ("Kimi-K3", "Kimi-K3.1-Pro"):

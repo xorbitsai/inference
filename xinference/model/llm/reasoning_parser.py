@@ -821,12 +821,16 @@ class MuseReasoningParser(ReasoningParser):
         return True
 
     def _split(self, text: str, streaming: bool = False):
+        from .core import chat_context_var
         from .tool_parsers.muse_tool_parser import _EOM, _START, muse_messages
 
+        visible = chat_context_var.get({}).get(
+            "reasoning_content", self.reasoning_content
+        )
         reasoning, content = [], []
         for recipient, body in muse_messages(text, streaming):
             if recipient == "self":
-                if self.reasoning_content:
+                if visible:
                     reasoning.append(body)
                 continue
             if recipient in {"user", "commentary"}:

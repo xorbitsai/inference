@@ -41,6 +41,7 @@ from xoscar.utils import get_next_port
 from .... import inference_diagnostics
 from ....cache_isolation import redact_cache_salt, validate_cache_salt
 from ....constants import XINFERENCE_MAX_TOKENS, XINFERENCE_TRUST_REMOTE_CODE
+from ....core.exceptions import InvalidModelRequestError
 from ....core.replica_load import BacklogTimer, EngineLoad
 from ....request_priority import SGLANG_PRIORITY_DISABLED, validate_request_priority
 from ....types import (
@@ -68,7 +69,11 @@ from ..tool_controls import (
     single_tool_stream,
     stream_forced_completion,
 )
-from ..tool_parsers.muse_tool_parser import is_muse_family, validate_muse_tools
+from ..tool_parsers.muse_tool_parser import (
+    is_muse_family,
+    muse_python_error,
+    validate_muse_tools,
+)
 from ..utils import (
     CHAT_TEMPLATE_TOOL_PARSER_GROUPS,
     QWEN_TOOL_CALL_SYMBOLS,
@@ -1550,16 +1555,26 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         config = dict(generate_config or {})
         continuous_usage = continuous_usage_requested(config)
         anthropic = config.get("_anthropic_request", False)
-        if is_muse_family(getattr(self, "model_family", None)):
-            validate_muse_tools(config.get("tools"))
+        muse = is_muse_family(getattr(self, "model_family", None))
+        if muse:
+            validate_muse_tools(config)
         self._apply_thinking_budget(config)
         if anthropic and is_forced_tool_choice(config):
             return await self._forced_tool_chat(messages, config, request_id)
         plain_json = bool(
             not anthropic
-            and (config.get("response_format") or {}).get("type")
-            in {"json_schema", "json_object"}
+            and (
+                (config.get("response_format") or {}).get("type")
+                in {"json_schema", "json_object"}
+                or (muse and config.get("json_schema") is not None)
+            )
         )
+        raw_muse_output = muse and plain_json
+        if raw_muse_output and is_forced_tool_choice(config):
+            raise InvalidModelRequestError(
+                "Muse-Spark-Open cannot combine forced tool_choice with "
+                "a constrained response. Use tool_choice='auto' or remove the output constraint."
+            )
         parallel = config.pop("parallel_tool_calls", True)
         choice = config.pop("tool_choice", None)
         if choice == "none":
@@ -1567,6 +1582,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         prompt, images, tools, context, config = await self._prepare_chat_inputs(
             messages, config
         )
+        should_parse_tools = bool(tools) and not raw_muse_output
         parser = None if plain_json else self.reasoning_parser
         if parser is not None:
             parser = parser.for_request(tools)
@@ -1581,7 +1597,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         if config.get("stream"):
             assert isinstance(completion, AsyncGenerator)
             stream_ctx = with_continuous_usage(context, continuous_usage)
-            if tools:
+            if should_parse_tools:
                 chunks = self._async_to_tool_completion_chunks(
                     completion, stream_ctx, tools
                 )
@@ -1598,7 +1614,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                 else chunks
             )
         assert not isinstance(completion, AsyncGenerator)
-        if tools:
+        if should_parse_tools:
             result = self._post_process_completion(
                 self.model_family, self.model_uid, completion, tools
             )
@@ -1674,6 +1690,16 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                     max_new_tokens=1,
                     stream=False,
                 )
+        if "json_schema" in config and is_muse_family(
+            getattr(self, "model_family", None)
+        ):
+            schema = config["json_schema"]
+            if schema is None:
+                # Let response_format supply the constraint when the native field is null.
+                config.pop("json_schema")
+            elif isinstance(schema, dict):
+                # An empty object is a valid schema.
+                config["json_schema"] = json.dumps(schema)
         sanitized_generate_config = self._sanitize_generate_config(
             cast(SGLANGGenerateConfig, config)
         )
@@ -2100,6 +2126,9 @@ class SGLANGVisionModel(SGLANGModel):
 
     @classmethod
     def validate_launch(cls, llm_family: LLMFamilyV2) -> None:
+        error = muse_python_error(llm_family)
+        if error:
+            raise ValueError(error)
         super().validate_launch(llm_family)
         if llm_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
             if not cls._is_linux() or not cls._has_cuda_device():
@@ -2199,6 +2228,9 @@ class SGLANGVisionModel(SGLANGModel):
     def match_json(
         cls, llm_family: "LLMFamilyV2", llm_spec: "LLMSpecV1", quantization: str
     ) -> Union[bool, Tuple[bool, str]]:
+        error = muse_python_error(llm_family)
+        if error:
+            return False, error
         if not cls._has_cuda_device():
             return False, "SGLang vision engine requires CUDA GPUs"
         if not cls._is_linux():

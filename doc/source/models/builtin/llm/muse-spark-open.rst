@@ -11,6 +11,14 @@ Muse-Spark-Open
 - **Description:** Meta Muse Spark Open is a multimodal mixture-of-experts model with 816B total and 42B active parameters.
 
 
+Runtime requirements
+^^^^^^^^^^^^^^^^^^^^
+
+Use Python 3.11 or later with vLLM >= 0.33.0 or SGLang >= 0.5.23.
+For gated Hugging Face downloads, request access to the checkpoint and authenticate on the worker.
+Check the `deployment recipes <https://huggingface.co/blog/meta-muse-spark-open>`__ for GPU memory and parallelism requirements before downloading.
+
+
 Specifications
 ^^^^^^^^^^^^^^
 

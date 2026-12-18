@@ -105,7 +105,11 @@ from ..tool_controls import (
     stream_forced_completion,
     validate_forced_tool_choice,
 )
-from ..tool_parsers.muse_tool_parser import is_muse_family, validate_muse_tools
+from ..tool_parsers.muse_tool_parser import (
+    is_muse_family,
+    muse_python_error,
+    validate_muse_tools,
+)
 from ..utils import (
     CHAT_TEMPLATE_TOOL_PARSER_GROUPS,
     MULTIMODAL_CHAT_TEMPLATE_TOOL_PARSER_GROUPS,
@@ -4461,6 +4465,9 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
 
     @classmethod
     def validate_launch(cls, llm_family: "LLMFamilyV2") -> None:
+        error = muse_python_error(llm_family)
+        if error:
+            raise ValueError(error)
         if llm_family.has_architecture(QWEN4_MOE_ARCHITECTURE):
             if not _virtual_env_allows_missing_vllm():
                 error = _qwen4_runtime_error()
@@ -4498,6 +4505,9 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
     def match_json(
         cls, llm_family: "LLMFamilyV2", llm_spec: "LLMSpecV1", quantization: str
     ) -> Union[bool, Tuple[bool, str]]:
+        error = muse_python_error(llm_family)
+        if error:
+            return False, error
         if (
             not cls._has_cuda_device()
             and not cls._has_mlu_device()
@@ -5087,7 +5097,7 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
         anthropic = generate_config.pop("_anthropic_request", False)
         muse = is_muse_family(getattr(self, "model_family", None))
         if muse:
-            validate_muse_tools(generate_config.get("tools"))
+            validate_muse_tools(generate_config)
         if (anthropic and is_forced_tool_choice(generate_config)) or (
             self._deepseek_v41_forces_tools(generate_config)
         ):
@@ -5107,6 +5117,11 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                 or bool(active_guided_constraints(generate_config))
             )
         )
+        if raw_muse_output and is_forced_tool_choice(generate_config):
+            raise InvalidModelRequestError(
+                "Muse-Spark-Open cannot combine forced tool_choice with "
+                "a constrained response. Use tool_choice='auto' or remove the output constraint."
+            )
         parallel_tool_calls = generate_config.pop("parallel_tool_calls", True)
         self._normalize_tool_choice_for_prompt(generate_config)
         (
@@ -5118,7 +5133,8 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
         generate_config = generate_config or {}
         if anthropic:
             generate_config["_anthropic_request"] = True
-        parser = None if raw_muse_output and not tools else self.reasoning_parser
+        should_parse_tools = bool(tools) and not raw_muse_output
+        parser = None if raw_muse_output else self.reasoning_parser
         if parser is not None:
             parser = parser.for_request(tools)
         chat_template_kwargs = {
@@ -5145,7 +5161,7 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
             )
             assert isinstance(agen, AsyncGenerator)
             stream_ctx = with_continuous_usage(chat_template_kwargs, continuous_usage)
-            if tools:
+            if should_parse_tools:
                 result_stream = self._async_to_tool_completion_chunks(
                     agen, stream_ctx, tools
                 )
@@ -5171,7 +5187,7 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                 request_id=request_id,
             )
             assert not isinstance(c, AsyncGenerator)
-            if tools:
+            if should_parse_tools:
                 result = self._post_process_completion(
                     self.model_family, self.model_uid, c, tools
                 )

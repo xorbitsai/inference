@@ -10,7 +10,15 @@
 - **Abilities:** {{ model_ability | join(', ') }}
 - **Description:** {{ model_description }}
 
-{% if model_name == "qwen4-35b-a3b" %}
+{% if model_name == "Muse-Spark-Open" %}
+Runtime requirements
+^^^^^^^^^^^^^^^^^^^^
+
+Use Python 3.11 or later with vLLM >= 0.33.0 or SGLang >= 0.5.23.
+For gated Hugging Face downloads, request access to the checkpoint and authenticate on the worker.
+Check the `deployment recipes <https://huggingface.co/blog/meta-muse-spark-open>`__ for GPU memory and parallelism requirements before downloading.
+
+{% elif model_name == "qwen4-35b-a3b" %}
 Runtime requirements
 ^^^^^^^^^^^^^^^^^^^^
 

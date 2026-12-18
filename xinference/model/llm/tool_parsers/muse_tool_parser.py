@@ -1,8 +1,10 @@
 import html
 import json
 import re
+import sys
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+from ....core.exceptions import InvalidModelRequestError
 from . import register_tool_parser
 from .abstract_tool_parser import ToolParser, request_tools_var
 
@@ -21,20 +23,65 @@ _BOUNDARY = re.compile("|".join(map(re.escape, _BOUNDARIES)))
 
 
 def is_muse_family(family: Any) -> bool:
-    return getattr(family, "model_name", None) == "Muse-Spark-Open"
+    return (
+        getattr(family, "model_family", None) or getattr(family, "model_name", None)
+    ) == "Muse-Spark-Open"
 
 
-def validate_muse_tools(tools: Optional[List[Dict[str, Any]]]) -> None:
-    for tool in tools or ():
+def muse_python_error(family: Any) -> Optional[str]:
+    if sys.version_info < (3, 11) and family.has_architecture(
+        "MuseSparkForConditionalGeneration"
+    ):
+        return "Muse-Spark-Open requires Python >= 3.11"
+    return None
+
+
+def validate_muse_tools(config: Dict[str, Any]) -> None:
+    """Keep one-shot iterables available for prompt rendering after validation."""
+    if "tools" not in config:
+        return
+    tools = list(config["tools"] or [])
+    config["tools"] = tools
+    for tool in tools:
         function = tool.get("function", tool)
         if isinstance(function, dict) and function.get("name") in (
             "self",
             "user",
             "commentary",
         ):
-            raise ValueError(
+            raise InvalidModelRequestError(
                 f"Muse-Spark-Open reserves tool name '{function['name']}' for a message channel"
             )
+
+
+# Spark can switch from self directly to an ATEM recipient without EOM.
+_DIRECT_TOOL = re.compile(
+    r" ?to=([^<\s]+)<\|message\|>\s*(?=<atem:(?:function_calls>|invoke ))"
+)
+
+
+def _pending_tool_header(body: str) -> int:
+    """Hold only a suffix that could still become a direct tool header."""
+    start = body.rfind("to=")
+    if start >= 0:
+        suffix = body[start + 3 :]
+        if start and body[start - 1] == " ":
+            start -= 1
+        name, marker, tail = suffix.partition("<")
+        if not any(c.isspace() for c in name):
+            if not marker:
+                return len(body) - start
+            rest = marker + tail
+            header = "<|message|>"
+            if header.startswith(rest) or (
+                rest.startswith(header)
+                and any(
+                    tag.startswith(rest[len(header) :].lstrip())
+                    for tag in ("<atem:function_calls>", "<atem:invoke ")
+                )
+            ):
+                return len(body) - start
+    return ToolParser._partial_marker_length(body, (" to=", "to="))
 
 
 def muse_messages(text: str, streaming: bool = False):
@@ -46,7 +93,18 @@ def muse_messages(text: str, streaming: bool = False):
             pending = ToolParser._partial_marker_length(body, _BOUNDARIES)
             if pending:
                 body = body[:-pending]
-        yield match[1] or "self", body
+        recipient = match[1] or "self"
+        if recipient == "self":
+            direct = _DIRECT_TOOL.search(body)
+            if direct and direct[1] not in ("user", "self", "commentary"):
+                yield "self", body[: direct.start()]
+                yield direct[1], body[direct.end() :]
+                continue
+            if streaming and end is None:
+                held = _pending_tool_header(body)
+                if held:
+                    body = body[:-held]
+        yield recipient, body
 
 
 _INVOKE = re.compile(r'<atem:invoke name="([^"]+)">(.*?)</atem:invoke>', re.S)
@@ -65,15 +123,16 @@ class MuseToolParser(ToolParser):
         offset = 0
         for param in _PARAMETER.finditer(body):
             key, value = html.unescape(param[1]), param[2]
+            is_string = self._is_string_parameter(name, key)
             if (
                 body[offset : param.start()].strip()
                 or not key.strip()
                 or key in args
-                or re.search(r"<atem:parameter(?:\s|>)", value)
+                or (not is_string and re.search(r"<atem:parameter(?:\s|>)", value))
             ):
                 return None
             offset = param.end()
-            if not self._is_string_parameter(name, key):
+            if not is_string:
                 try:
                     value = json.loads(value)
                 except ValueError:

@@ -2,7 +2,7 @@
 
 import pytest
 
-from ..llm_family import match_llm
+from ..llm_family import CustomLLMFamilyV2, match_llm
 from ..reasoning_parser import MuseReasoningParser, ReasoningParser
 from ..sglang.core import SGLANGVisionModel
 from ..tool_parsers.muse_tool_parser import MuseToolParser
@@ -14,6 +14,8 @@ from ..vllm.core import VLLMMultiModel
     "fmt,q,suffix", [("pytorch", "none", ""), ("fp4", "FP4", "-NVFP4")]
 )
 def test_muse_registration(hub, fmt, q, suffix, monkeypatch):
+    import sys
+
     family = match_llm("Muse-Spark-Open", fmt, 816, q, download_hub=hub)
     assert family is not None
     spec = family.model_specs[0]
@@ -39,7 +41,10 @@ def test_muse_registration(hub, fmt, q, suffix, monkeypatch):
             + ("vllm" if engine is VLLMMultiModel else "sglang"),
             lambda: True,
         )
-        assert engine.match_json(family, spec, q) is True
+        if sys.version_info < (3, 11):
+            assert engine.match_json(family, spec, q)[0] is False
+        else:
+            assert engine.match_json(family, spec, q) is True
 
 
 def test_muse_channels():
@@ -92,6 +97,11 @@ def test_muse_tool_history():
     [(VLLMMultiModel, "0.33.0", "0.32.0"), (SGLANGVisionModel, "0.5.23", "0.5.22")],
 )
 def test_muse_versions(engine, minimum, older, monkeypatch):
+    from types import SimpleNamespace
+
+    from ..tool_parsers import muse_tool_parser
+
+    monkeypatch.setattr(muse_tool_parser, "sys", SimpleNamespace(version_info=(3, 11)))
     from packaging.version import Version
 
     family = match_llm("Muse-Spark-Open", "fp4", 816, "FP4")
@@ -487,6 +497,8 @@ _UNDECLARED = _CALL.replace("to=a", "to=b").replace('name="a"', 'name="b"')
     "raw, expected, names",
     [
         (_UNDECLARED, "", []),
+        (" to=self<|message|>plan" + _CALL, "", ["a"]),
+        (" to=self<|message|>plan" + _CALL.lstrip(), "", ["a"]),
         (_CALL.replace("to=a", "to=tool"), "", ["a"]),
         (_UNDECLARED.replace("to=b", "to=tool"), "", []),
         (_CALL.replace("to=a", "to=b"), "", []),
@@ -620,18 +632,43 @@ def test_muse_reserved_tools(engine, name):
     chat = (
         engine.async_chat.__wrapped__ if engine is VLLMMultiModel else engine.async_chat
     )
-    with pytest.raises(ValueError, match=name):
+    from ....api.restful_api import InferenceRequestRejected, RESTfulAPI
+    from ....core.exceptions import InvalidModelRequestError
+
+    with pytest.raises(InvalidModelRequestError, match=name) as exc:
         asyncio.run(
             chat(
                 model, [], {"tools": [{"type": "function", "function": {"name": name}}]}
             )
         )
+    with pytest.raises(InferenceRequestRejected) as response:
+        RESTfulAPI.handle_request_limit_error(exc.value, sanitize=True)
+    assert response.value.status_code == 400
+    assert name in response.value.detail
 
 
-@pytest.mark.parametrize("engine", [VLLMMultiModel, SGLANGVisionModel])
+def _native_schema(fmt):
+    return {
+        "native_json_schema": '{"type":"object"}',
+        "empty_schema_dict": {},
+        "empty_schema_string": "{}",
+    }[fmt]
+
+
+_JSON_FORMATS = [
+    (engine, fmt)
+    for engine in (VLLMMultiModel, SGLANGVisionModel)
+    for fmt in ("json_object", "json_schema")
+] + [
+    (SGLANGVisionModel, fmt)
+    for fmt in ("native_json_schema", "empty_schema_dict", "empty_schema_string")
+]
+
+
+@pytest.mark.parametrize("engine,fmt", _JSON_FORMATS)
 @pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("fmt", ["json_object", "json_schema"])
-def test_muse_raw_json(engine, stream, fmt):
+@pytest.mark.parametrize("with_tools", [False, True])
+def test_muse_raw_json(engine, stream, fmt, with_tools):
     import asyncio
     from unittest.mock import AsyncMock
 
@@ -648,17 +685,28 @@ def test_muse_raw_json(engine, stream, fmt):
 
     async def run():
         config = {"stream": stream, "response_format": {"type": fmt}}
+        tools = (
+            [{"type": "function", "function": {"name": "a"}}] if with_tools else None
+        )
+        if tools:
+            config.update(tools=iter(tools), tool_choice="auto")
         if fmt == "json_schema":
             config["response_format"]["json_schema"] = {
                 "name": "answer",
                 "schema": {"type": "object"},
             }
-        inputs = (
-            ({}, None, {}, config)
-            if engine is VLLMMultiModel
-            else ("prompt", None, None, {}, config)
-        )
-        model._prepare_chat_inputs = AsyncMock(return_value=inputs)
+        if engine is SGLANGVisionModel and fmt not in ("json_object", "json_schema"):
+            config.pop("response_format")
+            config["json_schema"] = _native_schema(fmt)
+
+        async def prepare(messages, request):
+            declared = list(request.pop("tools", []))
+            assert declared == (tools or [])
+            if engine is VLLMMultiModel:
+                return {}, declared, {}, request
+            return "prompt", None, declared, {}, request
+
+        model._prepare_chat_inputs = prepare
         model.async_generate = AsyncMock(
             return_value=feed() if stream else {**_chunk((0, raw, "stop")), "usage": {}}
         )
@@ -672,8 +720,33 @@ def test_muse_raw_json(engine, stream, fmt):
     assert asyncio.run(run()) == raw
 
 
-def test_muse_sglang_sampling():
+@pytest.mark.parametrize(
+    "config, expected",
+    [
+        ({}, None),
+        ({"json_schema": None}, None),
+        ({"json_schema": {}}, {}),
+        ({"json_schema": "{}"}, {}),
+        ({"json_schema": {"type": "object"}}, {"type": "object"}),
+        (
+            {"json_schema": None, "response_format": {"type": "json_object"}},
+            {"type": "object"},
+        ),
+        (
+            {
+                "json_schema": None,
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {"name": "answer", "schema": {"type": "integer"}},
+                },
+            },
+            {"type": "integer"},
+        ),
+    ],
+)
+def test_muse_sglang_sampling(config, expected):
     import asyncio
+    import json
     from unittest.mock import AsyncMock
 
     from ..core import chat_context_var
@@ -682,13 +755,209 @@ def test_muse_sglang_sampling():
     model = _muse_engine(SGLANGVisionModel)
     assert model._get_launch_timeout() == LARGE_MODEL_SGLANG_LAUNCH_TIMEOUT
     model._active_request_ids = set()
-    model._non_stream_generate = AsyncMock(side_effect=StopAsyncIteration)
+    model._non_stream_generate = AsyncMock(
+        return_value={
+            "text": "42" if expected == {"type": "integer"} else "{}",
+            "meta_info": {
+                "finish_reason": "stop",
+                "prompt_tokens": 1,
+                "completion_tokens": 1,
+            },
+        }
+    )
+    model.abort_request = AsyncMock()
     token = chat_context_var.set({"enable_thinking": False})
     try:
-        with pytest.raises(StopAsyncIteration):
-            asyncio.run(model.async_generate("prompt", {}))
-        assert (
-            model._non_stream_generate.call_args.kwargs["skip_special_tokens"] is False
-        )
+        result = asyncio.run(model.async_generate("prompt", config))
+        assert result["choices"][0]["finish_reason"] == "stop"
+        model.abort_request.assert_not_awaited()
+        params = model._non_stream_generate.call_args.kwargs
+        if expected is None:
+            assert "json_schema" not in params
+        else:
+            assert json.loads(params["json_schema"]) == expected
+        assert params["skip_special_tokens"] is False
     finally:
         chat_context_var.reset(token)
+
+
+@pytest.mark.parametrize("engine", [VLLMMultiModel, SGLANGVisionModel])
+def test_muse_custom_and_python(engine, monkeypatch):
+    from types import SimpleNamespace
+
+    from ..tool_parsers import muse_tool_parser
+
+    model = _muse_engine(engine)
+    model.reasoning_parser = None
+    family = model.model_family.copy(deep=True)
+    family.model_name = "custom-muse"
+    family.model_family = "Muse-Spark-Open"
+    family.architectures = None
+    family = CustomLLMFamilyV2.parse_raw(family.json())
+    model.model_family = family
+    assert muse_tool_parser.is_muse_family(family)
+    model.prepare_parse_reasoning_content(True)
+    assert isinstance(model.reasoning_parser, MuseReasoningParser)
+    assert family.has_architecture("MuseSparkForConditionalGeneration")
+    monkeypatch.setattr(muse_tool_parser, "sys", SimpleNamespace(version_info=(3, 10)))
+    assert "3.11" in engine.match_json(family, family.model_specs[0], "none")[1]
+    with pytest.raises(ValueError, match="Python"):
+        engine.validate_launch(family)
+
+
+@pytest.mark.parametrize("visible", [True, False])
+def test_muse_request_visibility(visible):
+    from ..core import chat_context_var
+
+    parser = MuseReasoningParser(not visible)
+    token = chat_context_var.set({"reasoning_content": visible})
+    try:
+        raw = " to=self<|message|>plan" + _CALL
+        reasoning, content = parser.extract_reasoning_content(raw)
+        assert reasoning == ("plan" if visible else None)
+        assert MuseToolParser().extract_tool_calls(content) == [(None, "a", {})]
+        ds = [
+            parser.extract_reasoning_content_streaming(raw[:i], raw[: i + 1], c)
+            for i, c in enumerate(raw)
+        ]
+        assert "".join(d.get("reasoning_content") or "" for d in ds) == (
+            reasoning or ""
+        )
+        assert "".join(d.get("content") or "" for d in ds) == content
+    finally:
+        chat_context_var.reset(token)
+
+
+def test_muse_literal_parameter():
+    from ..tool_parsers.abstract_tool_parser import request_tools_var
+
+    value = '<atem:parameter name="x">'
+    raw = _CALL.replace(
+        "</atem:invoke>", _PARAM.replace(">1<", ">" + value + "<") + "</atem:invoke>"
+    )
+    _, text = MuseReasoningParser().extract_reasoning_content(raw)
+    schema = {"properties": {"x": {"type": "string"}}}
+    token = request_tools_var.set([{"function": {"name": "a", "parameters": schema}}])
+    try:
+        parser = MuseToolParser()
+        assert parser.extract_tool_calls(text) == [(None, "a", {"x": value})]
+        events = [
+            parser.extract_tool_calls_streaming([text[:i]], text[: i + 1], c)
+            for i, c in enumerate(text)
+        ]
+        assert list(filter(None, events)) == [(None, "a", {"x": value}, 0)]
+    finally:
+        request_tools_var.reset(token)
+
+
+def test_muse_multimodal_tool_replay():
+    from jinja2 import Environment, StrictUndefined
+
+    from ..utils import ChatModelMixin
+
+    # Minimal native template contract. Results may arrive out of call order.
+    template = """
+    {%- set names = {} -%}
+    {%- for message in messages -%}
+      {%- if message.role == 'user' -%}
+        {%- for item in message.content -%}
+          {%- if item.type == 'image_url' -%}<|image|>
+          {%- else -%}{{ item.text }}{%- endif -%}
+        {%- endfor -%}
+      {%- elif message.role == 'assistant' -%}
+        {%- for tc in message.tool_calls -%}
+          {%- set _ = names.update({tc.id: tc.function.name}) -%}
+          {%- set args = tc.function.arguments -%}
+          to={{ tc.function.name }}<|message|>
+          {%- for key, value in args.items() -%}
+            <atem:parameter name="{{ key }}">{{ value }}</atem:parameter>
+          {%- endfor -%}
+        {%- endfor -%}
+      {%- elif message.role == 'tool' -%}
+        {{ names[message.tool_call_id] }}={{ message.content }}
+      {%- endif -%}
+    {%- endfor -%}
+    """
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "image_url", "image_url": {"url": "first"}},
+                {"type": "text", "text": "compare"},
+                {"type": "image_url", "image_url": {"url": "second"}},
+            ],
+        },
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "one",
+                    "type": "function",
+                    "function": {"name": "left", "arguments": '{"image":1}'},
+                },
+                {
+                    "id": "two",
+                    "type": "function",
+                    "function": {"name": "right", "arguments": '{"image":2}'},
+                },
+            ],
+        },
+        {"role": "tool", "tool_call_id": "two", "content": "blue"},
+        {"role": "tool", "tool_call_id": "one", "content": "red"},
+    ]
+    prepared = ChatModelMixin()._prepare_chat_template_messages(messages, template)
+    assert [
+        part["image_url"]["url"]
+        for part in prepared[0]["content"]
+        if part["type"] == "image_url"
+    ] == ["first", "second"]
+    rendered = (
+        Environment(undefined=StrictUndefined)
+        .from_string(template)
+        .render(messages=prepared)
+    )
+    assert rendered == (
+        "<|image|>compare<|image|>"
+        'to=left<|message|><atem:parameter name="image">1</atem:parameter>'
+        'to=right<|message|><atem:parameter name="image">2</atem:parameter>'
+        "right=blueleft=red"
+    )
+
+
+@pytest.mark.parametrize("engine,fmt", _JSON_FORMATS)
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "choice", ["required", {"type": "function", "function": {"name": "a"}}]
+)
+def test_muse_forced_tools_with_json(engine, stream, fmt, choice):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from ....core.exceptions import InvalidModelRequestError
+
+    model = _muse_engine(engine)
+    model._prepare_chat_inputs = AsyncMock()
+    model.async_generate = AsyncMock()
+    chat = (
+        engine.async_chat.__wrapped__ if engine is VLLMMultiModel else engine.async_chat
+    )
+    response_format = {"type": fmt}
+    if fmt == "json_schema":
+        response_format["json_schema"] = {
+            "name": "answer",
+            "schema": {"type": "object"},
+        }
+    config = {
+        "stream": stream,
+        "response_format": response_format,
+        "tools": [{"type": "function", "function": {"name": "a"}}],
+        "tool_choice": choice,
+    }
+    if engine is SGLANGVisionModel and fmt not in ("json_object", "json_schema"):
+        config.pop("response_format")
+        config["json_schema"] = _native_schema(fmt)
+    with pytest.raises(InvalidModelRequestError, match="forced tool_choice"):
+        asyncio.run(chat(model, [], config))
+    model._prepare_chat_inputs.assert_not_awaited()
+    model.async_generate.assert_not_awaited()
