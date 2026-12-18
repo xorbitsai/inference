@@ -1876,7 +1876,9 @@ class VLLMModel(WeightCachedModel, LLM):
 
             logger.debug(f"Start xavier for vllm with config: {self._xavier_config}")
             self._engine = XavierEngine.from_engine_args(
-                engine_args, xavier_config=self._xavier_config
+                engine_args,
+                xavier_config=self._xavier_config,
+                **self._scheduler_stat_logger_options(engine_args),
             )
         elif use_native_mp:
             (

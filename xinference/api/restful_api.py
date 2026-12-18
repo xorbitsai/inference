@@ -5647,6 +5647,7 @@ class RESTfulAPI(CancelMixin):
 
     async def sdapi_txt2img(self, request: Request) -> Response:
         body = await self._parse_sdapi_request(SDAPITxt2imgRequst, request)
+        extra_kwargs = _parse_kwargs(body.kwargs or None)
         model_uid = body.model or body.override_settings.get("sd_model_checkpoint")
         self._check_model_access(request, model_uid, "image")
         self._set_trace_model(model_uid)
@@ -5658,7 +5659,7 @@ class RESTfulAPI(CancelMixin):
 
         try:
             kwargs = body.dict(exclude_none=True)
-            kwargs.update(json.loads(body.kwargs) if body.kwargs else {})
+            kwargs.update(extra_kwargs)
             image_list = await model.txt2img(
                 **kwargs,
             )
@@ -5683,6 +5684,7 @@ class RESTfulAPI(CancelMixin):
 
     async def sdapi_img2img(self, request: Request) -> Response:
         body = await self._parse_sdapi_request(SDAPIImg2imgRequst, request)
+        extra_kwargs = _parse_kwargs(body.kwargs or None)
         model_uid = body.model or body.override_settings.get("sd_model_checkpoint")
         self._check_model_access(request, model_uid, "image")
         self._set_trace_model(model_uid)
@@ -5694,7 +5696,7 @@ class RESTfulAPI(CancelMixin):
 
         try:
             kwargs = body.dict(exclude_none=True)
-            kwargs.update(json.loads(body.kwargs) if body.kwargs else {})
+            kwargs.update(extra_kwargs)
             image_list = await model.img2img(
                 **kwargs,
             )
@@ -6092,18 +6094,20 @@ class RESTfulAPI(CancelMixin):
         if not model:
             try:
                 models = await (await self._get_supervisor_ref()).list_models()
+                required_ability = "inpainting" if mask is not None else "image2image"
                 image_models = [
                     name
                     for name, info in models.items()
                     if info.get("model_type") == "image"
-                    and (
-                        "image2image" in info.get("model_ability", [])
-                        or "inpainting" in info.get("model_ability", [])
-                    )
+                    and required_ability in (info.get("model_ability") or [])
                 ]
                 if not image_models:
                     raise HTTPException(
-                        status_code=400, detail="No available image models found"
+                        status_code=400,
+                        detail=(
+                            "No available image models found that support "
+                            f"{required_ability}"
+                        ),
                     )
                 model = image_models[0]
             except HTTPException:
@@ -6362,7 +6366,11 @@ class RESTfulAPI(CancelMixin):
         self._set_trace_model(model_uid)
         self._set_trace_model_type("flexible")
         self._check_model_access(request, model_uid, None)
+        # Launchers such as YOLO take keyword arguments only, so "args" may be
+        # omitted or null.
         args = payload.get("args")
+        if args is None:
+            args = []
 
         exclude = {"model", "args"}
         kwargs = {key: value for key, value in payload.items() if key not in exclude}
@@ -6613,6 +6621,11 @@ class RESTfulAPI(CancelMixin):
                     )
                 raw_body.extend(chunk)
             body = WorldGenerationRequest.parse_obj(json.loads(raw_body))
+        except RecursionError:
+            # A body nested past the decoder's depth limit raises RecursionError.
+            raise HTTPException(
+                status_code=400, detail="Request body must be valid JSON"
+            ) from None
         except (TypeError, ValueError) as e:
             raise HTTPException(status_code=400, detail=f"Invalid request body: {e}")
         model_uid = body.model
