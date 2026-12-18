@@ -65,11 +65,17 @@ class RerankRequest(BaseModel):
 class TextToImageRequest(BaseModel):
     model: str
     prompt: Union[str, List[str]] = Field(description="The input to embed.")
-    n: Optional[int] = 1
+    n: StrictInt = 1
     response_format: Optional[str] = "url"
     size: Optional[str] = "1024*1024"
     kwargs: Optional[str] = None
     user: Optional[str] = None
+
+    @validator("n")
+    def validate_n(cls, value):
+        if value < 1:
+            raise ValueError("n must be a positive integer")
+        return value
 
 
 class SDAPIOptionsRequest(BaseModel):
@@ -139,9 +145,15 @@ class SDAPIInterrupt(BaseModel):
 class TextToVideoRequest(BaseModel):
     model: str
     prompt: Union[str, List[str]] = Field(description="The input to embed.")
-    n: Optional[int] = 1
+    n: StrictInt = 1
     kwargs: Optional[str] = None
     user: Optional[str] = None
+
+    @validator("n")
+    def validate_n(cls, value):
+        if value < 1:
+            raise ValueError("n must be a positive integer")
+        return value
 
 
 class WorldGenerationRequest(BaseModel):
