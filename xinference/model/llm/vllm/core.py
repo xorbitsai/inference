@@ -105,6 +105,7 @@ from ..tool_controls import (
     stream_forced_completion,
     validate_forced_tool_choice,
 )
+from ..tool_parsers.muse_tool_parser import is_muse_family, validate_muse_tools
 from ..utils import (
     CHAT_TEMPLATE_TOOL_PARSER_GROUPS,
     MULTIMODAL_CHAT_TEMPLATE_TOOL_PARSER_GROUPS,
@@ -3377,10 +3378,7 @@ class VLLMModel(WeightCachedModel, LLM):
                 enable_thinking = self.reasoning_parser.is_enable_thinking()
 
         # Muse needs recipient delimiters even when only reasoning_effort is set.
-        if (
-            getattr(getattr(self, "model_family", None), "model_name", None)
-            == "Muse-Spark-Open"
-        ):
+        if is_muse_family(getattr(self, "model_family", None)):
             if generate_config is None:
                 generate_config = {}
             generate_config["skip_special_tokens"] = False
@@ -5087,6 +5085,9 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
         generate_config = dict(generate_config or {})
         continuous_usage = continuous_usage_requested(generate_config)
         anthropic = generate_config.pop("_anthropic_request", False)
+        muse = is_muse_family(getattr(self, "model_family", None))
+        if muse:
+            validate_muse_tools(generate_config.get("tools"))
         if (anthropic and is_forced_tool_choice(generate_config)) or (
             self._deepseek_v41_forces_tools(generate_config)
         ):
@@ -5095,6 +5096,17 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
             )
         self._prepare_openai_json_thinking(generate_config, anthropic)
         plain_json = self._use_legacy_constraints(generate_config, anthropic)
+        # A grammar applied from token zero produces no Muse recipient header.
+        raw_muse_output = (
+            muse
+            and not anthropic
+            and not generate_config.get("_structured_reasoning")
+            and (
+                (generate_config.get("response_format") or {}).get("type")
+                in {"json_object", "json_schema"}
+                or bool(active_guided_constraints(generate_config))
+            )
+        )
         parallel_tool_calls = generate_config.pop("parallel_tool_calls", True)
         self._normalize_tool_choice_for_prompt(generate_config)
         (
@@ -5106,7 +5118,7 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
         generate_config = generate_config or {}
         if anthropic:
             generate_config["_anthropic_request"] = True
-        parser = self.reasoning_parser
+        parser = None if raw_muse_output and not tools else self.reasoning_parser
         if parser is not None:
             parser = parser.for_request(tools)
         chat_template_kwargs = {

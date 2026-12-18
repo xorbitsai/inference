@@ -487,6 +487,9 @@ _UNDECLARED = _CALL.replace("to=a", "to=b").replace('name="a"', 'name="b"')
     "raw, expected, names",
     [
         (_UNDECLARED, "", []),
+        (_CALL.replace("to=a", "to=tool"), "", ["a"]),
+        (_UNDECLARED.replace("to=b", "to=tool"), "", []),
+        (_CALL.replace("to=a", "to=b"), "", []),
         (_SPLIT_EOM + "B", "A<|eom|>B", []),
         (_SPLIT_EOM + _EXAMPLE, "A<|eom|>" + _EXAMPLE, []),
         (_SPLIT_EOM + _EXAMPLE + _SEP + _CALL, "A<|eom|>" + _EXAMPLE, ["a"]),
@@ -579,3 +582,113 @@ def test_muse_multi_channel_stream_without_tools(asynchronous, fragmented, middl
     assert "".join(c["delta"].get("content") or "" for c in choices) == "workingok"
     assert not any(c["delta"].get("tool_calls") for c in choices)
     assert [c["finish_reason"] for c in choices if c["finish_reason"]] == ["stop"]
+
+
+@pytest.mark.parametrize("visible", [True, False])
+def test_spark_implicit_reasoning(visible):
+    raw = "<|message|>one" + _SEP + "<|message|>two" + _SEP + " to=user<|message|>ok"
+    parser = MuseReasoningParser(visible).for_request(None)
+    assert parser.extract_reasoning_content(raw) == (
+        "onetwo" if visible else None,
+        "ok",
+    )
+    ds = [
+        parser.extract_reasoning_content_streaming(raw[:i], raw[: i + 1], c)
+        for i, c in enumerate(raw)
+    ]
+    assert "".join(d.get("reasoning_content") or "" for d in ds) == (
+        "onetwo" if visible else ""
+    )
+    assert "".join(d.get("content") or "" for d in ds) == "ok"
+
+
+def _muse_engine(engine):
+    model = object.__new__(engine)
+    model.model_family = match_llm("Muse-Spark-Open", "pytorch", 816, "none")
+    model.reasoning_parser = MuseReasoningParser(True)
+    model._model_config = {}
+    model.model_uid = "muse"
+    return model
+
+
+@pytest.mark.parametrize("engine", [VLLMMultiModel, SGLANGVisionModel])
+@pytest.mark.parametrize("name", ["self", "user", "commentary"])
+def test_muse_reserved_tools(engine, name):
+    import asyncio
+
+    model = _muse_engine(engine)
+    chat = (
+        engine.async_chat.__wrapped__ if engine is VLLMMultiModel else engine.async_chat
+    )
+    with pytest.raises(ValueError, match=name):
+        asyncio.run(
+            chat(
+                model, [], {"tools": [{"type": "function", "function": {"name": name}}]}
+            )
+        )
+
+
+@pytest.mark.parametrize("engine", [VLLMMultiModel, SGLANGVisionModel])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("fmt", ["json_object", "json_schema"])
+def test_muse_raw_json(engine, stream, fmt):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    model = _muse_engine(engine)
+    chat = (
+        engine.async_chat.__wrapped__ if engine is VLLMMultiModel else engine.async_chat
+    )
+    raw = '{"answer":42}'
+
+    async def feed():
+        for c in raw:
+            yield _chunk((0, c, None))
+        yield _chunk((0, "", "stop"))
+
+    async def run():
+        config = {"stream": stream, "response_format": {"type": fmt}}
+        if fmt == "json_schema":
+            config["response_format"]["json_schema"] = {
+                "name": "answer",
+                "schema": {"type": "object"},
+            }
+        inputs = (
+            ({}, None, {}, config)
+            if engine is VLLMMultiModel
+            else ("prompt", None, None, {}, config)
+        )
+        model._prepare_chat_inputs = AsyncMock(return_value=inputs)
+        model.async_generate = AsyncMock(
+            return_value=feed() if stream else {**_chunk((0, raw, "stop")), "usage": {}}
+        )
+        result = await chat(model, [], config)
+        if stream:
+            return "".join(
+                [c["choices"][0]["delta"].get("content") or "" async for c in result]
+            )
+        return result["choices"][0]["message"]["content"]
+
+    assert asyncio.run(run()) == raw
+
+
+def test_muse_sglang_sampling():
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from ..core import chat_context_var
+    from ..sglang.core import LARGE_MODEL_SGLANG_LAUNCH_TIMEOUT
+
+    model = _muse_engine(SGLANGVisionModel)
+    assert model._get_launch_timeout() == LARGE_MODEL_SGLANG_LAUNCH_TIMEOUT
+    model._active_request_ids = set()
+    model._non_stream_generate = AsyncMock(side_effect=StopAsyncIteration)
+    token = chat_context_var.set({"enable_thinking": False})
+    try:
+        with pytest.raises(StopAsyncIteration):
+            asyncio.run(model.async_generate("prompt", {}))
+        assert (
+            model._non_stream_generate.call_args.kwargs["skip_special_tokens"] is False
+        )
+    finally:
+        chat_context_var.reset(token)

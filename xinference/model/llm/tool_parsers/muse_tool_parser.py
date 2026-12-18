@@ -14,10 +14,27 @@ _START = "<|start|>assistant"
 _EOM = "<|eom|>"
 _HEADER = re.compile(
     r"(?:^(?:<\|start\|>assistant)?|(?<=<\|eom\|>)\s*<\|start\|>assistant)"
-    r"\s*to=([^<\s]+)<\|message\|>"
+    r"\s*(?:to=([^<\s]+))?<\|message\|>"
 )
 _BOUNDARIES = (_EOM, "<|eot|>", "<|end_of_text|>")
 _BOUNDARY = re.compile("|".join(map(re.escape, _BOUNDARIES)))
+
+
+def is_muse_family(family: Any) -> bool:
+    return getattr(family, "model_name", None) == "Muse-Spark-Open"
+
+
+def validate_muse_tools(tools: Optional[List[Dict[str, Any]]]) -> None:
+    for tool in tools or ():
+        function = tool.get("function", tool)
+        if isinstance(function, dict) and function.get("name") in (
+            "self",
+            "user",
+            "commentary",
+        ):
+            raise ValueError(
+                f"Muse-Spark-Open reserves tool name '{function['name']}' for a message channel"
+            )
 
 
 def muse_messages(text: str, streaming: bool = False):
@@ -29,7 +46,7 @@ def muse_messages(text: str, streaming: bool = False):
             pending = ToolParser._partial_marker_length(body, _BOUNDARIES)
             if pending:
                 body = body[:-pending]
-        yield match[1], body
+        yield match[1] or "self", body
 
 
 _INVOKE = re.compile(r'<atem:invoke name="([^"]+)">(.*?)</atem:invoke>', re.S)
@@ -107,11 +124,12 @@ class MuseToolParser(ToolParser):
             if name in {"user", "commentary", "self"}:
                 continue
             for invocation in _INVOKE.finditer(body):
-                if html.unescape(invocation[1]) != name:
+                function_name = html.unescape(invocation[1])
+                if name != "tool" and function_name != name:
                     continue
-                args = self._parse_parameters(name, invocation[2])
+                args = self._parse_parameters(function_name, invocation[2])
                 if args is not None:
-                    events.append((None, name, args))
+                    events.append((None, function_name, args))
         return events
 
     def extract_tool_calls(self, model_output: str):

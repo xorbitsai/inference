@@ -68,6 +68,7 @@ from ..tool_controls import (
     single_tool_stream,
     stream_forced_completion,
 )
+from ..tool_parsers.muse_tool_parser import is_muse_family, validate_muse_tools
 from ..utils import (
     CHAT_TEMPLATE_TOOL_PARSER_GROUPS,
     QWEN_TOOL_CALL_SYMBOLS,
@@ -631,12 +632,12 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         return dict(host=handoff.config["host"], port=handoff.config["port"])
 
     def _get_launch_timeout(self) -> float:
-        if self.model_family.has_architecture("MuseSparkForConditionalGeneration"):
-            return 3600.0
         if self.model_family.has_architecture("BailingMoeV3ForCausalLM"):
             return LING3_FLASH_SGLANG_LAUNCH_TIMEOUT
         if self.model_family.has_architecture(
-            "DeepseekV41ForCausalLM", "KimiK31ForConditionalGeneration"
+            "DeepseekV41ForCausalLM",
+            "KimiK31ForConditionalGeneration",
+            "MuseSparkForConditionalGeneration",
         ):
             return LARGE_MODEL_SGLANG_LAUNCH_TIMEOUT
         return 300.0
@@ -1549,6 +1550,8 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         config = dict(generate_config or {})
         continuous_usage = continuous_usage_requested(config)
         anthropic = config.get("_anthropic_request", False)
+        if is_muse_family(getattr(self, "model_family", None)):
+            validate_muse_tools(config.get("tools"))
         self._apply_thinking_budget(config)
         if anthropic and is_forced_tool_choice(config):
             return await self._forced_tool_chat(messages, config, request_id)
@@ -1705,7 +1708,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         thinking = bool(
             parser and parser.reasoning_end_tag and parser.is_enable_thinking()
         )
-        if thinking or tools:
+        if thinking or tools or is_muse_family(getattr(self, "model_family", None)):
             sanitized_generate_config["skip_special_tokens"] = False
         if sanitized_generate_config.get("json_schema"):
             if anthropic:
