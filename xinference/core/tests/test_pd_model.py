@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 import xoscar as xo
 
-from ..exceptions import InvalidModelRequestError
+from ..exceptions import InvalidModelRequestError, RequestIdConflictError
 from ..pd_model import PDModelActor, RoundRobinSchedulingPolicy
 from ..replica_config import ReplicaConfig, validate_pd_replica_configs
 from ..rpc_context import actor_call, get_current_rpc_metadata, rpc_context
@@ -766,6 +766,75 @@ async def test_aborted_prefill_does_not_start_decode(router):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("blocked", ["abort_request", "release_trt_pd_request"])
+async def test_pd_reserves_id_while_remote_cleanup_is_pending(router, blocked):
+    actor, prefill, decode = router
+    actor._model_engine = "trt-llm"
+    prefill.release_trt_pd_request = AsyncMock()
+    entered, resume = asyncio.Event(), asyncio.Event()
+
+    async def pause(*args, **kwargs):
+        entered.set()
+        await resume.wait()
+        return "DONE"
+
+    getattr(prefill, blocked).side_effect = pause
+    decode.generate.return_value = AsyncMock()
+    stream = await actor._infer("generate", "old", {}, request_id="r")
+    abort = asyncio.create_task(actor.abort_request("r", block_duration=0))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        await asyncio.wait_for(stream.aclose(), 2)
+        decode.decrease_serve_count.assert_awaited_once()
+        with pytest.raises(RequestIdConflictError):
+            await actor._infer("generate", "new", {}, request_id="r")
+    finally:
+        resume.set()
+        await abort
+    prefill.release_trt_pd_request.assert_awaited_once()
+    assert not actor._request_set and not actor._request_owners
+    decode.generate.return_value = b"done"
+    assert await actor._infer("generate", "new", {}, request_id="r") == b"done"
+
+
+@pytest.mark.asyncio
+async def test_late_prefill_reclaims_only_its_own_handoff(router, monkeypatch):
+    actor, prefill, decode = router
+    peer = AsyncMock()
+    monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=peer))
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def run_prefill(prompt, *args, **kwargs):
+        if prompt == "old":
+            started.set()
+            await finish.wait()
+        return {
+            "_pd_kv_transfer_params": {
+                "do_remote_prefill": True,
+                "xavier_direct": {"ticket": prompt, "rank": 0, "address": "host"},
+            }
+        }
+
+    prefill.generate.side_effect = run_prefill
+    old = asyncio.create_task(actor._infer("generate", "old", {}, request_id="r"))
+    await started.wait()
+    await actor.abort_request("r", block_duration=0)
+    decode.generate.return_value = AsyncMock()
+    new = await actor._infer("generate", "new", {}, request_id="r")
+    try:
+        finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await old
+        decode.generate.assert_awaited_once()
+        peer.abandon_direct_gpu_v1.assert_awaited_once_with("old")
+        assert actor._direct_transfers["r"]["ticket"] == "new"
+    finally:
+        await new.aclose()
+    peer.abandon_direct_gpu_v1.assert_awaited_with("new")
+    assert not actor._request_set and not actor._direct_transfers
+
+
+@pytest.mark.asyncio
 async def test_recovered_replica_replaces_stale_reference(router):
     actor, prefill, decode = router
     replacement = MagicMock()
@@ -1204,6 +1273,66 @@ async def test_cross_engine_router_releases_trt_source_owner(
     assert prefill.release_trt_pd_request.call_args.args == ("trt",)
     assert not actor._pd_load
     assert not actor._trt_prefill_requests and not actor._request_set
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recovered", [False, True])
+@pytest.mark.parametrize("finish", [False, True])
+async def test_late_stream_cleanup_preserves_reused_pd_request(
+    router, monkeypatch, recovered, finish
+):
+    monkeypatch.setattr("xinference.core.pd_model.XINFERENCE_PD_LOAD_ROUTING", True)
+    directory = AsyncMock()
+    directory.source.return_value = None
+    monkeypatch.setattr(xo, "actor_ref", AsyncMock(return_value=directory))
+    actor, prefill, decode = router
+    actor._model_engine = "heterogeneous"
+    await actor.remove_prefill_actor("p")
+    await actor.add_prefill_actor("pd-rep0", prefill, model_engine="TRT-LLM")
+    prefill.release_trt_pd_request = AsyncMock()
+
+    async def chunks():
+        yield b"first"
+        yield b"last"
+
+    async def start():
+        decode.generate.return_value = chunks()
+        stream = await actor.generate("prompt", {"stream": True}, request_id="r")
+        stream._actor_ref = actor
+        stream._gc_destroy = False
+        assert await anext(stream) == b"first"
+        return stream
+
+    old = await start()
+    await actor.abort_request("r", block_duration=0)
+    prefill.release_trt_pd_request.assert_awaited_once()
+    if recovered:
+        prefill = await _recover_trt_prefill(actor, prefill)
+        prefill.release_trt_pd_request = AsyncMock()
+    prefill.release_trt_pd_request.reset_mock()
+    decode.abort_request.reset_mock()
+    new = await start()
+    handoff = actor._direct_transfers["r"]
+    try:
+        # The old SSE response may disconnect after an explicit zero-block abort.
+        assert await actor.abort_request("r", stream_uid=old._uid) == "NO_OP"
+        if finish:
+            assert [chunk async for chunk in old] == [b"last"]
+        else:
+            await old.destroy()
+        decode.decrease_serve_count.assert_awaited_once()
+        decode.abort_request.assert_not_awaited()
+        prefill.release_trt_pd_request.assert_not_awaited()
+        assert actor._direct_transfers["r"] is handoff
+        assert actor._pd_load["r"] == (prefill, decode, 0)
+        with pytest.raises(RequestIdConflictError):
+            await actor._infer("generate", "duplicate", {}, request_id="r")
+    finally:
+        await new.destroy()
+    prefill.release_trt_pd_request.assert_awaited_once()
+    assert decode.decrease_serve_count.await_count == 2
+    assert not actor._request_set and not actor._trt_prefill_requests
+    assert not actor._pd_load and not actor._direct_transfers
 
 
 @pytest.mark.asyncio

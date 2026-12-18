@@ -395,8 +395,7 @@ class _SSERequestAbortController:
         )
 
     def bind_model_iterator(self, iterator: Any) -> None:
-        # Only ModelActor's tracked streams advertise this marker. Other
-        # streams retain their existing request-ID cancellation path.
+        # ModelActor and PDModelActor advertise the streams they can cancel by UID.
         from xoscar.api import IteratorWrapper
 
         if (
