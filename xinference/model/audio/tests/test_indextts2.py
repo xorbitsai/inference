@@ -75,7 +75,7 @@ def test_resolve_duration_factor_raises_client_error(speed, duration_factor):
 def _model(is_v2_5: bool) -> Indextts2:
     model = Indextts2.__new__(Indextts2)
     model._is_v2_5 = is_v2_5
-    model._model = SimpleNamespace()
+    model._model = SimpleNamespace()  # type: ignore[assignment]
     return model
 
 
