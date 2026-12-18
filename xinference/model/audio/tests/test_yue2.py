@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# CI: linux
+
 import io
 import sys
 from types import ModuleType, SimpleNamespace
