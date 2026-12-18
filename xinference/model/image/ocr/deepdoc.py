@@ -66,7 +66,7 @@ def _parse_threshold(kwargs: Dict[str, Any], default: float = 0.2) -> float:
         return default
     try:
         return float(value)
-    except (TypeError, ValueError) as e:
+    except (TypeError, ValueError, OverflowError) as e:
         raise InvalidModelRequestError(
             f"Invalid threshold: {value!r}, expected a number"
         ) from e

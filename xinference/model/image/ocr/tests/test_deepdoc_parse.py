@@ -335,15 +335,18 @@ class TestParseTaskRouting:
         with pytest.raises(InvalidModelRequestError, match="'parse'"):
             model.ocr(make_image(), task="nope")
 
+    @pytest.mark.parametrize(
+        "threshold", ["high", pytest.param(10**400, id="huge-int")]
+    )
     @pytest.mark.parametrize("task", ["layout", "table"])
-    def test_invalid_threshold_is_a_client_error(self, task):
+    def test_invalid_threshold_is_a_client_error(self, task, threshold):
         # Image uploads go through the per-page route, which only maps
         # InvalidModelRequestError to 400; a plain ValueError becomes a 500.
         model = make_model(FakePdfParser([]))
         model._layout_recognizer = FakeLayoutRecognizer()
         model._table_recognizer = FakeTableRecognizer()
         with pytest.raises(InvalidModelRequestError, match="Invalid threshold"):
-            model.ocr(make_image(), task=task, threshold="high")
+            model.ocr(make_image(), task=task, threshold=threshold)
 
 
 class TestParserStateIsReleased:
