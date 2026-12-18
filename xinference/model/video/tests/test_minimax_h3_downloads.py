@@ -100,7 +100,7 @@ def downloads(monkeypatch, tmp_path):
     monkeypatch.setattr(
         model_utils,
         "create_symlink",
-        lambda source, target: Path(target).symlink_to(
+        lambda source, target, **kwargs: Path(target).symlink_to(
             source, target_is_directory=True
         ),
     )
