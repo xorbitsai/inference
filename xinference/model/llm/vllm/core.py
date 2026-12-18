@@ -108,6 +108,7 @@ from ..tool_controls import (
 from ..tool_parsers.muse_tool_parser import (
     is_muse_family,
     muse_python_error,
+    muse_stop_boundary,
     validate_muse_tools,
 )
 from ..utils import (
@@ -3789,6 +3790,11 @@ class VLLMModel(WeightCachedModel, LLM):
                     include_stop_sequence=anthropic,
                 )
 
+                if tools and is_muse_family(getattr(self, "model_family", None)):
+                    for sample, item in zip(_request_output.outputs, chunk["choices"]):
+                        item["text"] += muse_stop_boundary(
+                            sample.finish_reason, getattr(sample, "stop_reason", None)
+                        )
                 for choice in chunk["choices"]:
                     # Index by sample: vLLM V1 can return the n samples in
                     # separate outputs, in any order.
@@ -3957,6 +3963,11 @@ class VLLMModel(WeightCachedModel, LLM):
                 request_output=final_output,
                 include_stop_sequence=anthropic,
             )
+            if tools and is_muse_family(getattr(self, "model_family", None)):
+                for sample, item in zip(final_output.outputs, completion["choices"]):
+                    item["text"] += muse_stop_boundary(
+                        sample.finish_reason, getattr(sample, "stop_reason", None)
+                    )
             if diagnostics is not None:
                 diagnostics.vllm_output(final_output, completion["usage"])
             from .xavier.transport import uses_direct_handoff
@@ -5119,11 +5130,19 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
                 or bool(active_guided_constraints(generate_config))
             )
         )
-        if raw_muse_output and is_forced_tool_choice(generate_config):
+        if muse and not anthropic and is_forced_tool_choice(generate_config):
             raise InvalidModelRequestError(
-                "Muse-Spark-Open cannot combine forced tool_choice with "
-                "a constrained response. Use tool_choice='auto' or remove the output constraint."
+                "Muse-Spark-Open does not support forced tool_choice. Use 'auto' or 'none'."
             )
+        anthropic_schema = (
+            muse
+            and anthropic
+            and (
+                generate_config.get("_require_structured_output")
+                or (generate_config.get("response_format") or {}).get("type")
+                in ("json_schema", "json_object")
+            )
+        )
         parallel_tool_calls = generate_config.pop("parallel_tool_calls", True)
         self._normalize_tool_choice_for_prompt(generate_config)
         (
@@ -5135,12 +5154,9 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
         generate_config = generate_config or {}
         if anthropic:
             generate_config["_anthropic_request"] = True
-        # Forced Anthropic tools recurse with a JSON grammar. With thinking
-        # disabled the grammar applies from token zero, before any Muse header.
+        # With thinking disabled the grammar applies before any Muse header.
         if (
-            muse
-            and anthropic
-            and generate_config.get("_require_structured_output")
+            anthropic_schema
             and (chat_template_kwargs or {}).get("enable_thinking") is False
         ):
             raw_muse_output = True
@@ -5167,7 +5183,7 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
             agen = await self.async_generate(
                 inputs,
                 generate_config,
-                tools=True if tools else False,
+                tools=should_parse_tools,
                 request_id=request_id,
             )
             assert isinstance(agen, AsyncGenerator)
@@ -5194,7 +5210,7 @@ class VLLMMultiModel(VLLMModel, ChatModelMixin):
             c = await self.async_generate(
                 inputs,
                 generate_config,
-                tools=True if tools else False,
+                tools=should_parse_tools,
                 request_id=request_id,
             )
             assert not isinstance(c, AsyncGenerator)

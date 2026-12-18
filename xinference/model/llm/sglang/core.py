@@ -72,6 +72,7 @@ from ..tool_controls import (
 from ..tool_parsers.muse_tool_parser import (
     is_muse_family,
     muse_python_error,
+    muse_stop_boundary,
     validate_muse_tools,
 )
 from ..utils import (
@@ -1580,11 +1581,19 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
             )
         )
         raw_muse_output = muse and plain_json
-        if raw_muse_output and is_forced_tool_choice(config):
+        if muse and not anthropic and is_forced_tool_choice(config):
             raise InvalidModelRequestError(
-                "Muse-Spark-Open cannot combine forced tool_choice with "
-                "a constrained response. Use tool_choice='auto' or remove the output constraint."
+                "Muse-Spark-Open does not support forced tool_choice. Use 'auto' or 'none'."
             )
+        anthropic_schema = (
+            muse
+            and anthropic
+            and (
+                config.get("_require_structured_output")
+                or (config.get("response_format") or {}).get("type")
+                in ("json_schema", "json_object")
+            )
+        )
         parallel = config.pop("parallel_tool_calls", True)
         choice = config.pop("tool_choice", None)
         if choice == "none":
@@ -1592,14 +1601,8 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
         prompt, images, tools, context, config = await self._prepare_chat_inputs(
             messages, config
         )
-        # Forced Anthropic tools recurse with a JSON grammar. With thinking
-        # disabled the grammar applies from token zero, before any Muse header.
-        if (
-            muse
-            and anthropic
-            and config.get("_require_structured_output")
-            and (context or {}).get("enable_thinking") is False
-        ):
+        # With thinking disabled the grammar applies before any Muse header.
+        if anthropic_schema and (context or {}).get("enable_thinking") is False:
             raw_muse_output = True
         should_parse_tools = bool(tools) and not raw_muse_output
         parser = None if plain_json or raw_muse_output else self.reasoning_parser
@@ -1610,7 +1613,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
             prompt,
             image_data=images,
             generate_config=cast(SGLANGGenerateConfig, config),
-            tools=tools,
+            tools=tools if should_parse_tools else None,
             request_id=request_id,
         )
         if config.get("stream"):
@@ -1822,7 +1825,12 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                 result = self._convert_state_to_completion(
                     request_id,
                     model=self.model_uid,
-                    output_text=state["text"],
+                    output_text=state["text"]
+                    + (
+                        muse_stop_boundary(state["meta_info"].get("finish_reason"))
+                        if tools and is_muse_family(getattr(self, "model_family", None))
+                        else ""
+                    ),
                     meta_info=state["meta_info"],
                 )
                 if prefill:
@@ -1868,6 +1876,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                 finish_reason = None
                 handoff_checked = False
                 saw_usage = False
+                muse = is_muse_family(getattr(self, "model_family", None))
                 async for meta_info, out in self._stream_generate(
                     prompt,
                     image_data,
@@ -1898,6 +1907,10 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                         # Keep terminal metadata without replacing buffered tool text.
                         continue
                     chunk = new_chunk
+                    if muse and finish_reason is not None:
+                        # Only final_chunk may close the Muse stream. A terminal
+                        # text delta must not clear history before the stop boundary.
+                        chunk["choices"][0]["finish_reason"] = None
                     if tools and not getattr(
                         getattr(self, "tool_parser", None),
                         "handles_tool_call_marker",
@@ -1947,6 +1960,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                     assert chunk is not None
                     yield chunk
 
+                boundary = muse_stop_boundary(finish_reason) if tools and muse else ""
                 if isinstance(finish_reason, dict):
                     finish_reason = finish_reason.get("type")
                 finish_reason = (
@@ -1959,7 +1973,7 @@ class SGLANGModel(WeightCachedModel, LLM, ChatModelMixin):
                     else finish_reason
                 )
                 final_chunk = generate_completion_chunk(
-                    "",
+                    boundary,
                     finish_reason=finish_reason,
                     chunk_id=request_id,
                     model_uid=self.model_uid,

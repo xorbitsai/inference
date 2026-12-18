@@ -84,12 +84,17 @@ def _pending_tool_header(body: str) -> int:
     return ToolParser._partial_marker_length(body, (" to=", "to="))
 
 
-def muse_messages(text: str, streaming: bool = False):
-    for recipient, body, _ in _channels(text, streaming):
-        yield recipient, body
+def muse_stop_boundary(reason: Any, matched: Any = None) -> str:
+    """Restore a stripped checkpoint stop, never infer closure from stop alone."""
+    if isinstance(reason, dict):
+        matched = reason.get("matched")
+        reason = reason.get("type")
+    if reason == "stop" and matched in (200001, 200008, *_BOUNDARIES):
+        return _EOM
+    return ""
 
 
-def _channels(text: str, streaming: bool, complete: bool = True):
+def _channels(text: str, streaming: bool):
     """Only release a channel after its complete recipient is known."""
     for match in _HEADER.finditer(text):
         end = _BOUNDARY.search(text, match.end())
@@ -98,7 +103,7 @@ def _channels(text: str, streaming: bool, complete: bool = True):
             pending = ToolParser._partial_marker_length(body, _BOUNDARIES)
             if pending:
                 body = body[:-pending]
-        settled = end is not None or (complete and not streaming)
+        settled = end is not None
         recipient = match[1] or "self"
         if recipient == "self":
             direct = _DIRECT_TOOL.search(body)
@@ -224,9 +229,7 @@ class MuseToolParser(ToolParser):
         # Standalone parsing has no request schema. An explicit list is authoritative.
         return args if tools is None else None
 
-    def _events(
-        self, model_output: str, streaming: bool = False, *, complete: bool = True
-    ):
+    def _events(self, model_output: str, streaming: bool = False):
         events: List[Union[_TextEvent, _ToolEvent]] = []
         # Only the first channel can start without an explicit end marker.
         if not model_output.startswith(_START):
@@ -242,7 +245,7 @@ class MuseToolParser(ToolParser):
             if not end:
                 return events
             model_output = rest
-        for name, body, settled in _channels(model_output, streaming, complete):
+        for name, body, settled in _channels(model_output, streaming):
             if name in {"user", "commentary"} and body:
                 events.append((body, None, None))
             if name in {"user", "commentary", "self"}:
@@ -256,26 +259,7 @@ class MuseToolParser(ToolParser):
         return events
 
     def extract_tool_calls(self, model_output: str):
-        return self.extract_tool_calls_with_finish_reason(model_output, "stop")
-
-    def extract_tool_calls_with_finish_reason(
-        self, model_output: str, finish_reason: str
-    ):
-        # A truncated final parameter may contain literal sibling invocation tags.
-        # Keep complete calls and visible text, but defer ambiguous recovery.
-        complete = finish_reason in ("stop", "tool_calls")
-        return self._events(model_output, complete=complete) or [("", None, None)]
-
-    def flush_streaming_tool_calls(self, text: str, finish_reason: str):
-        if finish_reason not in ("stop", "tool_calls") or not _SIBLING.search(text):
-            return []
-        emitted = sum(bool(name) for _, name, _ in self._events(text, True))
-        calls = [(name, args) for _, name, args in self._events(text) if name]
-        return [
-            (None, name, args, i)
-            for i, (name, args) in enumerate(calls)
-            if i >= emitted
-        ]
+        return self._events(model_output) or [("", None, None)]
 
     def flush_streaming_content(self, text: str) -> Optional[str]:
         if text and _START.startswith(text) and text != _START:

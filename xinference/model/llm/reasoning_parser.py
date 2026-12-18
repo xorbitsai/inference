@@ -822,13 +822,13 @@ class MuseReasoningParser(ReasoningParser):
 
     def _split(self, text: str, streaming: bool = False):
         from .core import chat_context_var
-        from .tool_parsers.muse_tool_parser import _EOM, _START, muse_messages
+        from .tool_parsers.muse_tool_parser import _EOM, _START, _channels
 
         visible = chat_context_var.get({}).get(
             "reasoning_content", self.reasoning_content
         )
         reasoning, content = [], []
-        for recipient, body in muse_messages(text, streaming):
+        for recipient, body, closed in _channels(text, streaming):
             if recipient == "self":
                 if visible:
                     reasoning.append(body)
@@ -845,9 +845,11 @@ class MuseReasoningParser(ReasoningParser):
                     continue
             elif not self._preserve_tools:
                 continue
-            if content:
+            if content and content[-1] != _EOM:
                 content.append(_EOM)
             content.append(f"{_START} to={recipient}<|message|>{body}")
+            if closed and recipient not in {"user", "commentary"}:
+                content.append(_EOM)
         return "".join(reasoning), "".join(content)
 
     def extract_reasoning_content(self, model_output):
@@ -889,7 +891,15 @@ class MuseReasoningParser(ReasoningParser):
 
         previous = "".join(history)
         history.clear()
+        from .tool_parsers.muse_tool_parser import _channels
+
+        # A synthetic EOT may flush pending visible text, but must never
+        # certify that an unfinished tool parameter really ended.
         boundary = tail + "<|eot|>"
+        if self._preserve_tools:
+            for recipient, _, closed in _channels(previous + tail, False):
+                if not closed and recipient not in {"user", "self", "commentary"}:
+                    boundary = tail
         # The shared converter only parses non-terminal chunks. Check the
         # actual channel delta so hidden reasoning and bare EOT emit nothing.
         release = self.extract_reasoning_content_streaming(

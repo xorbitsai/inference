@@ -665,7 +665,10 @@ _JSON_FORMATS = [
 ]
 
 
-@pytest.mark.parametrize("engine,fmt", _JSON_FORMATS)
+@pytest.mark.parametrize(
+    "engine,fmt",
+    _JSON_FORMATS + [(e, "anthropic") for e in (VLLMMultiModel, SGLANGVisionModel)],
+)
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("with_tools", [False, True])
 def test_muse_raw_json(engine, stream, fmt, with_tools):
@@ -690,27 +693,36 @@ def test_muse_raw_json(engine, stream, fmt, with_tools):
         )
         if tools:
             config.update(tools=iter(tools), tool_choice="auto")
-        if fmt == "json_schema":
+        if fmt == "anthropic":
+            config["_anthropic_request"] = True
+            config["response_format"]["type"] = "json_schema"
+        if fmt in ("json_schema", "anthropic"):
             config["response_format"]["json_schema"] = {
                 "name": "answer",
                 "schema": {"type": "object"},
             }
-        if engine is SGLANGVisionModel and fmt not in ("json_object", "json_schema"):
+        if engine is SGLANGVisionModel and fmt not in (
+            "json_object",
+            "json_schema",
+            "anthropic",
+        ):
             config.pop("response_format")
             config["json_schema"] = _native_schema(fmt)
 
         async def prepare(messages, request):
             declared = list(request.pop("tools", []))
             assert declared == (tools or [])
+            context = {"enable_thinking": False} if fmt == "anthropic" else {}
             if engine is VLLMMultiModel:
-                return {}, declared, {}, request
-            return "prompt", None, declared, {}, request
+                return {}, declared, context, request
+            return "prompt", None, declared, context, request
 
         model._prepare_chat_inputs = prepare
         model.async_generate = AsyncMock(
             return_value=feed() if stream else {**_chunk((0, raw, "stop")), "usage": {}}
         )
         result = await chat(model, [], config)
+        assert not model.async_generate.await_args.kwargs["tools"]
         if stream:
             return "".join(
                 [c["choices"][0]["delta"].get("content") or "" async for c in result]
@@ -960,7 +972,10 @@ def test_muse_multimodal_tool_replay(engine, monkeypatch):
     )
 
 
-@pytest.mark.parametrize("engine,fmt", _JSON_FORMATS)
+@pytest.mark.parametrize(
+    "engine,fmt",
+    _JSON_FORMATS + [(e, None) for e in (VLLMMultiModel, SGLANGVisionModel)],
+)
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize(
     "choice", ["required", {"type": "function", "function": {"name": "a"}}]
@@ -989,7 +1004,9 @@ def test_muse_forced_tools_with_json(engine, stream, fmt, choice):
         "tools": [{"type": "function", "function": {"name": "a"}}],
         "tool_choice": choice,
     }
-    if engine is SGLANGVisionModel and fmt not in ("json_object", "json_schema"):
+    if fmt is None:
+        config.pop("response_format")
+    elif engine is SGLANGVisionModel and fmt not in ("json_object", "json_schema"):
         config.pop("response_format")
         config["json_schema"] = _native_schema(fmt)
     with pytest.raises(InvalidModelRequestError, match="forced tool_choice"):
@@ -1126,14 +1143,15 @@ def test_muse_recover_after_unclosed_parameter(gap, args, prefix):
             is None
         )
         expected = ([(None, "a", {})] if prefix else []) + [(None, "b", args)]
-        assert parser.extract_tool_calls(text) == expected
+        assert parser.extract_tool_calls(text + "<|eom|>") == expected
         events = [
             parser.extract_tool_calls_streaming([text[:i]], text[: i + 1], c)
             for i, c in enumerate(text)
         ]
         assert len(list(filter(None, events))) == int(prefix)
-        assert not parser.flush_streaming_tool_calls(text, "length")
-        events.extend(parser.flush_streaming_tool_calls(text, "stop"))
+        events.append(
+            parser.extract_tool_calls_streaming([text], text + "<|eom|>", "<|eom|>")
+        )
         assert list(filter(None, events)) == [
             (*call, index) for index, call in enumerate(expected)
         ]
@@ -1170,7 +1188,6 @@ def test_muse_literal_sibling_in_string(recipient, embedded, gap, wrapper):
                 assert "</atem:parameter></atem:invoke>" in text[: i + 1]
                 events.append(event)
         assert events == [(*expected, 0)]
-        assert not parser.flush_streaming_tool_calls(text, "stop")
         following = (
             text.rsplit("</atem:function_calls>", 1)[0]
             + '<atem:invoke name="a"></atem:invoke></atem:function_calls>'
@@ -1195,7 +1212,7 @@ def test_muse_multiple_siblings_after_broken_parameter(async_mode):
         "</atem:function_calls>"
     )
     _, text = MuseReasoningParser().extract_reasoning_content(raw)
-    assert MuseToolParser().extract_tool_calls(text) == [
+    assert MuseToolParser().extract_tool_calls(text + "<|eom|>") == [
         (None, "a", {}),
         (None, "a", {"x": "ok"}),
     ]
@@ -1209,16 +1226,22 @@ def test_muse_multiple_siblings_after_broken_parameter(async_mode):
         for choice in choices
         for call in choice["delta"].get("tool_calls") or []
     ] == [0, 1, 2]
-    for reason in ("stop", "length"):
+    for reason, suffix, expected in [
+        ("stop", "", []),
+        ("length", "", []),
+        ("length", _SEP + " to=self<|message|>private", [0, 1]),
+        ("stop", "<|eot|>", [0, 1]),
+    ]:
         choices = _stream(
-            [_chunk((0, c, None)) for c in raw] + [_chunk((0, "", reason))], async_mode
+            [_chunk((0, c, None)) for c in raw] + [_chunk((0, suffix, reason))],
+            async_mode,
         )
         calls = [
             call
             for choice in choices
             for call in choice["delta"].get("tool_calls") or []
         ]
-        assert [call["index"] for call in calls] == ([0, 1] if reason == "stop" else [])
+        assert [call["index"] for call in calls] == expected
 
 
 def test_muse_truncated_sibling_recovery():
@@ -1237,8 +1260,10 @@ def test_muse_truncated_sibling_recovery():
         (raw, "length", 0),
         (_CALL + _SEP + raw, "length", 1),
         (raw + _SEP + _CALL, "length", 2),
-        (raw, "stop", 1),
-        (raw, "tool_calls", 1),
+        (raw, "stop", 0),
+        (raw, "tool_calls", 0),
+        (raw + _SEP + " to=self<|message|>private", "length", 1),
+        (raw + "<|eot|>", "stop", 1),
     ]:
         choice = model._post_process_completion(
             family,
@@ -1247,7 +1272,7 @@ def test_muse_truncated_sibling_recovery():
             tools=[{"type": "function", "function": {"name": "a"}}],
         )["choices"][0]
         assert choice["finish_reason"] == (
-            "length" if reason == "length" else "tool_calls"
+            "tool_calls" if count and reason == "stop" else reason
         )
         assert len(choice["message"]["tool_calls"]) == count
 
@@ -1262,8 +1287,68 @@ def test_muse_ambiguous_nested_argument():
     _, text = MuseReasoningParser().extract_reasoning_content(raw)
     parser = MuseToolParser()
     assert parser.extract_tool_calls(text) == [("", None, None)]
-    assert not parser.flush_streaming_tool_calls(text, "stop")
     assert not any(
         parser.extract_tool_calls_streaming([text[:i]], text[: i + 1], c)
         for i, c in enumerate(text)
     )
+
+
+@pytest.mark.parametrize("cause", [None, "custom", 123, 200001, 200008, "<|eot|>"])
+def test_muse_stop_boundary(cause):
+    from ..tool_parsers.muse_tool_parser import muse_stop_boundary
+
+    expected = "<|eom|>" if cause in (200001, 200008, "<|eot|>") else ""
+    assert muse_stop_boundary("stop", cause) == expected
+    assert muse_stop_boundary({"type": "stop", "matched": cause}) == expected
+    assert not muse_stop_boundary("length", cause)
+
+
+@pytest.mark.parametrize("separate_stop", [False, True])
+@pytest.mark.parametrize("tool_reply", [False, True])
+def test_muse_sglang_single_terminal_chunk(separate_stop, tool_reply):
+    import asyncio
+
+    model = _muse_engine(SGLANGVisionModel)
+    model._active_request_ids = set()
+    model.tool_parser = MuseToolParser()
+    tools = [{"type": "function", "function": {"name": "a"}}]
+    raw = (
+        " to=tool<|message|><atem:function_calls>"
+        '<atem:invoke name="a"><atem:parameter name="x">bad</atem:invoke>'
+        '<atem:invoke name="a"></atem:invoke></atem:function_calls>'
+        if tool_reply
+        else " to=user<|message|>ok"
+    )
+
+    async def feed(*args, **kwargs):
+        meta = {"prompt_tokens": 1, "completion_tokens": 2, "finish_reason": None}
+        yield meta, raw[:-1]
+        if separate_stop:
+            yield meta, raw[-1]
+        yield {**meta, "finish_reason": {"type": "stop", "matched": 200008}}, (
+            "" if separate_stop else raw[-1]
+        )
+
+    async def collect():
+        model._stream_generate = feed
+        stream = await model.async_generate("prompt", {"stream": True}, tools=tools)
+        return [
+            choice
+            async for chunk in model._async_to_tool_completion_chunks(
+                stream, tools=tools
+            )
+            for choice in chunk["choices"]
+        ]
+
+    choices = asyncio.run(collect())
+    assert [c["finish_reason"] for c in choices if c["finish_reason"]] == [
+        "tool_calls" if tool_reply else "stop"
+    ]
+    assert "".join(c["delta"].get("content") or "" for c in choices) == (
+        "" if tool_reply else "ok"
+    )
+    assert [
+        call["function"]["name"]
+        for c in choices
+        for call in c["delta"].get("tool_calls") or []
+    ] == (["a"] if tool_reply else [])
