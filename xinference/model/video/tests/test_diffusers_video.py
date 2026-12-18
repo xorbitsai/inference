@@ -59,6 +59,35 @@ def test_base_diffusers_video_rejects_lightning_and_strips_false(ability, image_
     assert "use_lightning" not in model._model.call_args.kwargs
 
 
+@pytest.mark.parametrize(
+    ("ability", "image_args"),
+    [
+        ("text_to_video", ()),
+        ("image_to_video", ("image",)),
+        ("firstlastframe_to_video", ("first_frame", "last_frame")),
+    ],
+)
+@pytest.mark.parametrize("n", [0, -1, None, True, 1.5, "2"])
+def test_base_diffusers_video_rejects_invalid_n(ability, image_args, n):
+    model = DiffusersVideoModel(
+        "wan",
+        "/tmp/wan",
+        SimpleNamespace(
+            model_family="Wan",
+            model_ability=[],
+            default_generate_config={"width": 32, "height": 32},
+        ),
+    )
+    model._model = MagicMock(return_value="result")
+    model._output_to_video = MagicMock(return_value="video")
+    generate = getattr(model, ability)
+    options = {name: Image.new("RGB", (32, 32)) for name in image_args}
+
+    with pytest.raises(InvalidModelRequestError, match="n must be at least 1"):
+        generate(prompt="test", n=n, **options)
+    model._model.assert_not_called()
+
+
 def test_process_seed_builds_generator_or_ignores_it(monkeypatch):
     import torch
 
