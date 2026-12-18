@@ -19,6 +19,8 @@ import tempfile
 import threading
 from typing import TYPE_CHECKING, Any, Optional
 
+from ...core.exceptions import InvalidModelRequestError
+
 if TYPE_CHECKING:
     from .core import AudioModelFamilyV2
 
@@ -154,15 +156,19 @@ class AukModel:
         **kwargs,
     ):
         if stream:
-            raise ValueError("AuK does not support streaming generation.")
+            raise InvalidModelRequestError("AuK does not support streaming generation.")
         if not input or not input.strip():
-            raise ValueError("input must be a non-empty string")
+            raise InvalidModelRequestError("input must be a non-empty string")
         try:
             speed = float(speed)
         except (TypeError, ValueError):
-            raise ValueError(f"speed must be greater than 0, got {speed!r}") from None
+            raise InvalidModelRequestError(
+                f"speed must be greater than 0, got {speed!r}"
+            ) from None
         if speed <= 0:
-            raise ValueError(f"speed must be greater than 0, got {speed!r}")
+            raise InvalidModelRequestError(
+                f"speed must be greater than 0, got {speed!r}"
+            )
         if voice:
             logger.warning(
                 "AuK does not use preset OpenAI voices; ignoring voice=%r.", voice
@@ -187,9 +193,9 @@ class AukModel:
         else:
             gen_seconds = float(gen_seconds)
             if gen_seconds <= 0:
-                raise ValueError("gen_seconds must be greater than 0")
+                raise InvalidModelRequestError("gen_seconds must be greater than 0")
         if nfe <= 0:
-            raise ValueError("nfe must be greater than 0")
+            raise InvalidModelRequestError("nfe must be greater than 0")
         if seed is not None:
             seed = int(seed)
 

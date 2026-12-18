@@ -12,12 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# CI: linux
+
 import os
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from ....core.exceptions import InvalidModelRequestError
 from .. import auk as auk_module
 from .. import load_model_family_from_json
 from ..auk import AukModel, _estimate_gen_seconds
@@ -168,14 +171,29 @@ def test_speech_without_prompt_uses_instruction_tts(model_spec, monkeypatch):
 @pytest.mark.parametrize("speed", [0, -1, "bad"])
 def test_speech_rejects_invalid_speed(model_spec, speed):
     model = AukModel("auk", "/models/auk", model_spec)
-    with pytest.raises(ValueError, match="speed must be greater than 0"):
+    with pytest.raises(InvalidModelRequestError, match="speed must be greater than 0"):
         model.speech("hello", voice="", speed=speed)
 
 
 def test_speech_rejects_streaming(model_spec):
     model = AukModel("auk", "/models/auk", model_spec)
-    with pytest.raises(ValueError, match="does not support streaming"):
+    with pytest.raises(InvalidModelRequestError, match="does not support streaming"):
         model.speech("hello", voice="", stream=True)
+
+
+@pytest.mark.parametrize(
+    "kwargs, message",
+    [
+        ({"input": "  "}, "input must be a non-empty string"),
+        ({"gen_seconds": 0}, "gen_seconds must be greater than 0"),
+        ({"nfe": 0}, "nfe must be greater than 0"),
+    ],
+)
+def test_speech_rejects_invalid_request_options(model_spec, kwargs, message):
+    model = AukModel("auk", "/models/auk", model_spec)
+    request = {"input": "hello", "voice": "", **kwargs}
+    with pytest.raises(InvalidModelRequestError, match=message):
+        model.speech(**request)
 
 
 def test_builtin_catalog_has_huggingface_and_modelscope_sources():
