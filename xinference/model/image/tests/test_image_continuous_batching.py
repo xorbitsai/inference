@@ -92,6 +92,38 @@ def test_config_rejects_invalid_values(kwargs):
         ImageBatchingConfig.from_launch_kwargs(kwargs)
 
 
+_TIMING_OPTIONS = [
+    ("batching_delay_ms", "delay_ms"),
+    ("batching_fusion_window_ms", "fusion_window_ms"),
+    ("batching_text_fusion_window_ms", "text_fusion_window_ms"),
+]
+
+
+@pytest.mark.parametrize("key", [key for key, _ in _TIMING_OPTIONS])
+@pytest.mark.parametrize(
+    "value",
+    [
+        float("inf"),
+        "nan",
+        1e13,
+        (threading.TIMEOUT_MAX + 1) * 1000,
+        pytest.param(10**400, id="int-overflow"),
+    ],
+)
+def test_config_rejects_waits_the_platform_cannot_take(key, value):
+    # These options become Condition.wait() timeouts in the scheduler and the
+    # coalescer, where an infinite or oversized value kills the waiting thread.
+    with pytest.raises(ValueError, match=key):
+        ImageBatchingConfig.from_launch_kwargs({key: value})
+
+
+@pytest.mark.parametrize(("key", "field"), _TIMING_OPTIONS)
+def test_config_accepts_the_longest_wait(key, field):
+    limit = threading.TIMEOUT_MAX * 1000
+    config = ImageBatchingConfig.from_launch_kwargs({key: limit})
+    assert getattr(config, field) == limit
+
+
 # ---------------------------------------------------------------------------
 # Fusion helpers
 # ---------------------------------------------------------------------------
